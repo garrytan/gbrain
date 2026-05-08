@@ -1,7 +1,7 @@
 defmodule GBrainWeb.BrainComponentsTest do
   use ExUnit.Case, async: true
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   alias GBrainWeb.BrainComponents
 
   describe "status_kind/1 totality" do

@@ -5,7 +5,7 @@ defmodule GBrainWeb.Workspace.BrainSettingsLiveTest do
   import GBrain.TestHelpers
 
   alias GBrain.Accounts
-  alias GBrain.Brains
+  alias GBrain.Harnesses
   alias GBrain.Orgs.Membership
   alias GBrain.Repo
 
@@ -66,11 +66,11 @@ defmodule GBrainWeb.Workspace.BrainSettingsLiveTest do
 
       html =
         lv
-        |> form("form", brain: %{name: "Second Brain"})
+        |> form("form", harness: %{name: "Second Brain"})
         |> render_submit()
 
       assert html =~ "Second Brain"
-      assert Brains.get(brain.id).name == "Second Brain"
+      assert Harnesses.get(brain.id).name == "Second Brain"
     end
 
     test "submitting an empty name surfaces a validation error and doesn't persist", %{
@@ -81,11 +81,11 @@ defmodule GBrainWeb.Workspace.BrainSettingsLiveTest do
 
       html =
         lv
-        |> form("form", brain: %{name: ""})
+        |> form("form", harness: %{name: ""})
         |> render_submit()
 
       assert html =~ "can&#39;t be blank"
-      assert Brains.get(brain.id).name == "First Brain"
+      assert Harnesses.get(brain.id).name == "First Brain"
     end
   end
 

@@ -36,25 +36,25 @@ defmodule Mix.Tasks.Gbrain.Brain.Exec do
 
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
+    harness_id = parse_harness_id()
 
-    case GBrain.Brains.get(brain_id) do
+    case GBrain.Harnesses.get(harness_id) do
       nil ->
-        Mix.raise("No brain with id #{brain_id}")
+        Mix.raise("No brain with id #{harness_id}")
 
       brain ->
-        case GBrain.Brains.exec(brain, args) do
+        case GBrain.Harnesses.exec(brain, args) do
           {:ok, output} ->
             IO.write(output)
 
           {:error, :no_machine} ->
             Mix.raise(
-              "Brain ##{brain_id} has no machine — provision it first (`mix gbrain.brain.info`)."
+              "Brain ##{harness_id} has no machine — provision it first (`mix gbrain.brain.info`)."
             )
 
           {:error, :no_external_id} ->
             Mix.raise(
-              "Brain ##{brain_id} has a machine row but no provider id — provisioning may have aborted partway."
+              "Brain ##{harness_id} has a machine row but no provider id — provisioning may have aborted partway."
             )
 
           {:error, reason} ->
@@ -63,7 +63,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Exec do
     end
   end
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id> in the environment.")

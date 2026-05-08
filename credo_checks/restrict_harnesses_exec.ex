@@ -1,16 +1,17 @@
-defmodule GBrainCredo.RestrictBrainsExec do
+defmodule GBrainCredo.RestrictHarnessesExec do
   @moduledoc """
-  Custom Credo check that restricts callers of `GBrain.Brains.exec/2`
+  Custom Credo check that restricts callers of `GBrain.Harnesses.exec/2`
   to a small allowlist.
 
-  `Brains.exec/2` shells into a brain's runtime container. Its two
+  `Harnesses.exec/2` shells into a Harness's runtime container. Its two
   legitimate roles are documented on the function itself
-  (`lib/gbrain/brains.ex`):
+  (`lib/gbrain/harnesses.ex`):
 
     * **Bootstrap channel** — pairing approval, which can't use the
       protocol because pairing is what authorizes the protocol.
     * **Operator escape hatch** — the `mix gbrain.brain.{exec,info,
-      ask}` debug surface.
+      ask}` debug surface (rename to `gbrain.harness.*` deferred to
+      Phase 3 of the Brain → Harness rename).
 
   Anything else (write files in `/data`, register crons, drive
   supervisord) should be an OpenClaw RPC, not a shell-in.
@@ -26,16 +27,16 @@ defmodule GBrainCredo.RestrictBrainsExec do
     category: :warning,
     explanations: [
       check: """
-      `GBrain.Brains.exec/2` is restricted to a small allowlist of
+      `GBrain.Harnesses.exec/2` is restricted to a small allowlist of
       bootstrap + operator-debug callers. New features should expose
       their behavior as OpenClaw RPCs instead of shelling into the
       container.
 
-      See the `exec/2` docstring in `lib/gbrain/brains.ex` for the
+      See the `exec/2` docstring in `lib/gbrain/harnesses.ex` for the
       legitimate roles and the smell to avoid.
       """,
       params: [
-        allowlist: "Modules permitted to call `GBrain.Brains.exec/2`."
+        allowlist: "Modules permitted to call `GBrain.Harnesses.exec/2`."
       ]
     ],
     param_defaults: [
@@ -84,19 +85,19 @@ defmodule GBrainCredo.RestrictBrainsExec do
   end
 
   defp walk(
-         {{:., _, [{:__aliases__, meta, [:Brains]}, :exec]}, _, args} = ast,
+         {{:., _, [{:__aliases__, meta, [:Harnesses]}, :exec]}, _, args} = ast,
          ctx
        )
        when is_list(args) do
-    {ast, put_issue(ctx, issue_for(ctx, meta, "Brains"))}
+    {ast, put_issue(ctx, issue_for(ctx, meta, "Harnesses"))}
   end
 
   defp walk(
-         {{:., _, [{:__aliases__, meta, [:GBrain, :Brains]}, :exec]}, _, args} = ast,
+         {{:., _, [{:__aliases__, meta, [:GBrain, :Harnesses]}, :exec]}, _, args} = ast,
          ctx
        )
        when is_list(args) do
-    {ast, put_issue(ctx, issue_for(ctx, meta, "GBrain.Brains"))}
+    {ast, put_issue(ctx, issue_for(ctx, meta, "GBrain.Harnesses"))}
   end
 
   defp walk(ast, ctx), do: {ast, ctx}
@@ -108,7 +109,7 @@ defmodule GBrainCredo.RestrictBrainsExec do
         "Calls to `#{prefix}.exec/2` are restricted. Expose the behavior as " <>
           "an OpenClaw RPC instead, or — if this is genuinely a bootstrap or " <>
           "operator-debug caller — extend the allowlist in " <>
-          "`credo_checks/restrict_brains_exec.ex`.",
+          "`credo_checks/restrict_harnesses_exec.ex`.",
       trigger: "#{prefix}.exec",
       line_no: meta[:line],
       column: meta[:column]

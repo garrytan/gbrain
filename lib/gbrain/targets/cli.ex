@@ -334,17 +334,17 @@ defmodule GBrain.Targets.CLI do
   end
 
   @doc """
-  Tenant brain Fly app name for `(target, brain_id)`. Mirrors the
+  Tenant brain Fly app name for `(target, harness_id)`. Mirrors the
   format `Adapters.Fly.Safety` enforces, but built without booting
   the app — these task wrappers don't need a live config.
   """
   @spec tenant_app_name!(String.t(), pos_integer()) :: String.t()
-  def tenant_app_name!(target, brain_id)
-      when target in ~w(staging production) and is_integer(brain_id) and brain_id > 0 do
-    "gbrain-tenant-#{target}-#{brain_id}"
+  def tenant_app_name!(target, harness_id)
+      when target in ~w(staging production) and is_integer(harness_id) and harness_id > 0 do
+    "gbrain-tenant-#{target}-#{harness_id}"
   end
 
-  def tenant_app_name!(target, _brain_id) do
+  def tenant_app_name!(target, _harness_id) do
     Mix.raise(
       "tenant_app_name!: target must be \"staging\" or \"production\" (got #{inspect(target)})"
     )

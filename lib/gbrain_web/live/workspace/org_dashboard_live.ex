@@ -13,7 +13,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Brains, Orgs}
+  alias GBrain.{Harnesses, Orgs}
   alias GBrainWeb.Workspace.Layout
 
   import GBrainWeb.BrainComponents, only: [status_pill: 1]
@@ -54,8 +54,8 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         # the expected ceiling; revisit if it grows past a screen.
         brains =
           org
-          |> Brains.list_for_org()
-          |> Enum.map(&Brains.with_runtime/1)
+          |> Harnesses.list_for_org()
+          |> Enum.map(&Harnesses.with_runtime/1)
 
         {:ok,
          socket
@@ -120,7 +120,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         </p>
       </div>
       <div class="flex items-center justify-between text-xs">
-        <.status_pill status={Brains.derive_status(@brain)} />
+        <.status_pill status={Harnesses.derive_status(@brain)} />
       </div>
     </.link>
     """

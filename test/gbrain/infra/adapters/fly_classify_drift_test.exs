@@ -1,7 +1,7 @@
 defmodule GBrain.Infra.Adapters.FlyClassifyDriftTest do
   @moduledoc """
   Tests `GBrain.Infra.Adapters.Fly.classify_drift/2` — the pure
-  classifier behind `Brains.audit_tenant_drift/0`. Exercised
+  classifier behind `Harnesses.audit_tenant_drift/0`. Exercised
   directly so we don't have to stand up a fake adapter just to
   verify the classification rules.
 
@@ -46,7 +46,7 @@ defmodule GBrain.Infra.Adapters.FlyClassifyDriftTest do
 
     test "flags missing: known brain but no app on Fly" do
       live = ["gbrain-staging"]
-      assert %{missing: [%{name: name, brain_id: 7}]} = Fly.classify_drift(live, [7])
+      assert %{missing: [%{name: name, harness_id: 7}]} = Fly.classify_drift(live, [7])
       assert name == "gbrain-tenant-staging-7"
     end
 

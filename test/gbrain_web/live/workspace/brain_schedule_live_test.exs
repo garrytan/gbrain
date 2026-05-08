@@ -4,7 +4,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Notes.StubClient
   alias GBrain.Repo
@@ -19,7 +19,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
     brain = brain_fixture(org)
 
     %Machine{
-      brain_id: brain.id,
+      harness_id: brain.id,
       adapter: :docker,
       status: :running,
       external_id: "gbrain-b#{brain.id}",
@@ -29,15 +29,15 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
     }
     |> Repo.insert!()
 
-    %{brain_id: brain.id, auth_token: "tok-test-#{brain.id}"}
+    %{harness_id: brain.id, auth_token: "tok-test-#{brain.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
 
     %{user: user, brain: brain}
   end
 
-  defp put_cron_response(brain_id, body) do
-    StubClient.put_cron(brain_id, body)
+  defp put_cron_response(harness_id, body) do
+    StubClient.put_cron(harness_id, body)
   end
 
   describe "auth + access" do

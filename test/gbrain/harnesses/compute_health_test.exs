@@ -1,6 +1,6 @@
-defmodule GBrain.Brains.ComputeHealthTest do
+defmodule GBrain.Harnesses.ComputeHealthTest do
   @moduledoc """
-  `Brains.classify_compute_health/2` is a pure function over an
+  `Harnesses.classify_compute_health/2` is a pure function over an
   adapter snapshot. We exercise every branch directly here so the
   diagnostic UI's behaviour is pinned independently of the adapter
   test suites.
@@ -8,7 +8,7 @@ defmodule GBrain.Brains.ComputeHealthTest do
 
   use ExUnit.Case, async: true
 
-  alias GBrain.Brains
+  alias GBrain.Harnesses
 
   @now ~U[2026-04-28 18:00:00Z]
 
@@ -35,7 +35,7 @@ defmodule GBrain.Brains.ComputeHealthTest do
 
   describe "classify_compute_health/2" do
     test "started + no recent crashes is :ok" do
-      assert {:ok, details} = Brains.classify_compute_health(snap(:started, []), @now)
+      assert {:ok, details} = Harnesses.classify_compute_health(snap(:started, []), @now)
       assert details.restart_count == 0
       assert details.image_ref == "registry.fly.io/runtime:test"
     end
@@ -48,7 +48,7 @@ defmodule GBrain.Brains.ComputeHealthTest do
       ]
 
       assert {:crash_looping, details} =
-               Brains.classify_compute_health(snap(:started, events, restart_count: 3), @now)
+               Harnesses.classify_compute_health(snap(:started, events, restart_count: 3), @now)
 
       assert details.restart_count == 3
       assert details.cap_reached == false
@@ -64,7 +64,7 @@ defmodule GBrain.Brains.ComputeHealthTest do
         event("exit", 600, exit_code: 1)
       ]
 
-      assert {:ok, _} = Brains.classify_compute_health(snap(:started, events), @now)
+      assert {:ok, _} = Harnesses.classify_compute_health(snap(:started, events), @now)
     end
 
     test "restart_count >= 10 surfaces cap_reached on crash_looping" do
@@ -74,7 +74,7 @@ defmodule GBrain.Brains.ComputeHealthTest do
         end
 
       assert {:crash_looping, details} =
-               Brains.classify_compute_health(
+               Harnesses.classify_compute_health(
                  snap(:started, events, restart_count: 10),
                  @now
                )
@@ -90,36 +90,36 @@ defmodule GBrain.Brains.ComputeHealthTest do
       ]
 
       assert {:crash_looping, %{oom_killed: true}} =
-               Brains.classify_compute_health(snap(:started, events), @now)
+               Harnesses.classify_compute_health(snap(:started, events), @now)
     end
 
     test "stopped state is :stopped, not :error" do
       events = [event("exit", 30, exit_code: 0)]
 
-      assert {:stopped, details} = Brains.classify_compute_health(snap(:stopped, events), @now)
+      assert {:stopped, details} = Harnesses.classify_compute_health(snap(:stopped, events), @now)
       assert details.last_event.exit_code == 0
       assert details.since != nil
     end
 
     test ":missing snapshot is :missing" do
       assert {:missing, %{reason: :machine_not_in_provider}} =
-               Brains.classify_compute_health(snap(:missing, []), @now)
+               Harnesses.classify_compute_health(snap(:missing, []), @now)
     end
 
     test "unknown state surfaces as :error rather than asserting health" do
       assert {:error, {:unknown_state, :weird}} =
-               Brains.classify_compute_health(snap(:weird, []), @now)
+               Harnesses.classify_compute_health(snap(:weird, []), @now)
     end
   end
 
   describe "diagnose_compute_health/1" do
     test ":ok renders a healthy line" do
-      assert Brains.diagnose_compute_health({:ok, %{}}) =~ "healthy"
+      assert Harnesses.diagnose_compute_health({:ok, %{}}) =~ "healthy"
     end
 
     test "OOM diagnosis names memory specifically" do
       result =
-        Brains.diagnose_compute_health(
+        Harnesses.diagnose_compute_health(
           {:crash_looping, %{oom_killed: true, exit_code: 137, cap_reached: false}}
         )
 
@@ -128,7 +128,7 @@ defmodule GBrain.Brains.ComputeHealthTest do
 
     test "exit_code=1 diagnosis names the entrypoint" do
       result =
-        Brains.diagnose_compute_health(
+        Harnesses.diagnose_compute_health(
           {:crash_looping, %{oom_killed: false, exit_code: 1, cap_reached: false}}
         )
 
@@ -137,7 +137,7 @@ defmodule GBrain.Brains.ComputeHealthTest do
 
     test "cap-reached diagnosis names manual reprovision" do
       result =
-        Brains.diagnose_compute_health(
+        Harnesses.diagnose_compute_health(
           {:crash_looping, %{oom_killed: false, exit_code: nil, cap_reached: true}}
         )
 
@@ -145,15 +145,15 @@ defmodule GBrain.Brains.ComputeHealthTest do
     end
 
     test ":missing reasons render distinct copy" do
-      assert Brains.diagnose_compute_health({:missing, %{reason: :no_machine_row}}) =~
+      assert Harnesses.diagnose_compute_health({:missing, %{reason: :no_machine_row}}) =~
                "never been provisioned"
 
-      assert Brains.diagnose_compute_health({:missing, %{reason: :no_external_id}}) =~
+      assert Harnesses.diagnose_compute_health({:missing, %{reason: :no_external_id}}) =~
                "still in flight"
     end
 
     test ":error diagnosis is transient-friendly" do
-      assert Brains.diagnose_compute_health({:error, :timeout}) =~ "Couldn't read"
+      assert Harnesses.diagnose_compute_health({:error, :timeout}) =~ "Couldn't read"
     end
   end
 end

@@ -1,4 +1,4 @@
-defmodule GBrain.Workers.ProvisionBrain do
+defmodule GBrain.Workers.ProvisionHarness do
   @moduledoc """
   Provisions a brain's compute via the configured `MachineAdapter`.
 
@@ -15,22 +15,22 @@ defmodule GBrain.Workers.ProvisionBrain do
 
   use Oban.Worker, queue: :provisioning, max_attempts: 5
 
-  alias GBrain.Brains
-  alias GBrain.Brains.{Brain, Machine}
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.{Harness, Machine}
 
   @impl Oban.Worker
-  def perform(%Oban.Job{args: %{"brain_id" => brain_id}}) do
-    case Brains.get(brain_id) do
+  def perform(%Oban.Job{args: %{"harness_id" => harness_id}}) do
+    case Harnesses.get(harness_id) do
       nil ->
-        {:error, "brain #{brain_id} not found"}
+        {:error, "brain #{harness_id} not found"}
 
-      %Brain{} = brain ->
-        case Brains.current_machine(brain) do
+      %Harness{} = brain ->
+        case Harnesses.current_machine(brain) do
           %Machine{status: :running} ->
             :ok
 
           _ ->
-            case Brains.provision(brain) do
+            case Harnesses.provision(brain) do
               {:ok, %Machine{}} -> :ok
               {:error, reason} -> {:error, inspect(reason)}
             end

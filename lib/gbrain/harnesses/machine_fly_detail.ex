@@ -1,4 +1,4 @@
-defmodule GBrain.Brains.MachineFlyDetail do
+defmodule GBrain.Harnesses.MachineFlyDetail do
   use Ecto.Schema
   import Ecto.Changeset
 
@@ -11,7 +11,7 @@ defmodule GBrain.Brains.MachineFlyDetail do
     field :fly_region, :string
     field :private_host, :string
 
-    belongs_to :machine, GBrain.Brains.Machine
+    belongs_to :machine, GBrain.Harnesses.Machine
 
     timestamps(type: :utc_datetime_usec)
   end

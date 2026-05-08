@@ -1,7 +1,7 @@
-defmodule GBrain.Brains.MachineTest do
+defmodule GBrain.Harnesses.MachineTest do
   use GBrain.DataCase, async: true
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   import GBrain.TestHelpers
 
   describe "create_changeset/1" do
@@ -10,7 +10,7 @@ defmodule GBrain.Brains.MachineTest do
 
       cs =
         Machine.create_changeset(%{
-          brain_id: brain.id,
+          harness_id: brain.id,
           adapter: :docker,
           status: :pending
         })
@@ -21,24 +21,24 @@ defmodule GBrain.Brains.MachineTest do
     test "rejects unknown adapter" do
       brain = brain_fixture(org_fixture())
 
-      cs = Machine.create_changeset(%{brain_id: brain.id, adapter: :nope})
+      cs = Machine.create_changeset(%{harness_id: brain.id, adapter: :nope})
       refute cs.valid?
       assert "is invalid" in errors_on(cs).adapter
     end
 
-    test "requires brain_id and adapter" do
+    test "requires harness_id and adapter" do
       cs = Machine.create_changeset(%{})
       refute cs.valid?
-      assert "can't be blank" in errors_on(cs).brain_id
+      assert "can't be blank" in errors_on(cs).harness_id
       assert "can't be blank" in errors_on(cs).adapter
     end
 
-    test "enforces unique brain_id" do
+    test "enforces unique harness_id" do
       brain = brain_fixture(org_fixture())
       assert {:ok, _} = insert_machine(brain, :docker)
 
       assert {:error, cs} = insert_machine(brain, :docker)
-      assert "has already been taken" in errors_on(cs).brain_id
+      assert "has already been taken" in errors_on(cs).harness_id
     end
   end
 
@@ -134,7 +134,7 @@ defmodule GBrain.Brains.MachineTest do
   end
 
   defp insert_machine(brain, adapter) do
-    %{brain_id: brain.id, adapter: adapter, status: :pending}
+    %{harness_id: brain.id, adapter: adapter, status: :pending}
     |> Machine.create_changeset()
     |> GBrain.Repo.insert()
   end

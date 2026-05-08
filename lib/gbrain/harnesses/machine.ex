@@ -1,4 +1,4 @@
-defmodule GBrain.Brains.Machine do
+defmodule GBrain.Harnesses.Machine do
   use Ecto.Schema
   import Ecto.Changeset
 
@@ -10,31 +10,32 @@ defmodule GBrain.Brains.Machine do
   # intent). `:ok` while the agent presence channel is healthy;
   # `:degraded` when meta says `gateway_ok: false` despite the channel
   # being up; `:unreachable` when presence shows `leave`; `:unknown`
-  # for never-seen rows. See `docs/plans/brain-health.md → Data model`.
+  # for never-seen rows. See `docs/plans/agent-health.md → Data model`.
   @agent_statuses ~w(ok degraded unreachable unknown)a
 
   schema "machines" do
     field :adapter, Ecto.Enum, values: @adapters
     field :status, Ecto.Enum, values: @statuses, default: :pending
     field :external_id, :string
-    # Adapter-output, agent-agnostic URL string the mothership uses to
-    # reach this brain's agent. e.g. "ws://127.0.0.1:18234" (dev) or
+    # Adapter-output, runtime-agnostic URL string the mothership uses to
+    # reach this Agent's runtime. e.g. "ws://127.0.0.1:18234" (dev) or
     # "ws://abc.vm.app.internal:18789" (Fly). The protocol spoken over
-    # this URL depends on the agent (brain.agent), not the adapter.
+    # this URL depends on the runtime (agent.agent — vestige field name),
+    # not the adapter.
     field :endpoint_url, :string
     field :last_healthy_at, :utc_datetime_usec
 
-    # Cached agent-health columns. Kept in sync by BrainAgentChannel on
-    # join + update_meta. The sidebar reads these on cold mount, before
-    # the first Phoenix.Presence diff lands. NULL until a brain has
-    # ever reported presence.
+    # Cached runtime-health columns. Kept in sync by the agent presence
+    # channel on join + update_meta. The sidebar reads these on cold
+    # mount, before the first Phoenix.Presence diff lands. NULL until an
+    # Agent has ever reported presence.
     field :last_agent_at, :utc_datetime_usec
     field :last_agent_status, Ecto.Enum, values: @agent_statuses
     field :last_agent_latency_ms, :integer
     field :consecutive_failures, :integer, default: 0
 
-    belongs_to :brain, GBrain.Brains.Brain
-    has_one :fly_detail, GBrain.Brains.MachineFlyDetail
+    belongs_to :harness, GBrain.Harnesses.Harness
+    has_one :fly_detail, GBrain.Harnesses.MachineFlyDetail
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -61,12 +62,12 @@ defmodule GBrain.Brains.Machine do
 
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:brain_id, :adapter, :status, :external_id])
-    |> validate_required([:brain_id, :adapter])
+    |> cast(attrs, [:harness_id, :adapter, :status, :external_id])
+    |> validate_required([:harness_id, :adapter])
     |> validate_inclusion(:adapter, @adapters)
     |> validate_inclusion(:status, @statuses)
-    |> unique_constraint(:brain_id)
-    |> foreign_key_constraint(:brain_id)
+    |> unique_constraint(:harness_id)
+    |> foreign_key_constraint(:harness_id)
   end
 
   def external_id_changeset(%__MODULE__{} = machine, external_id) do

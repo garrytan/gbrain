@@ -14,7 +14,7 @@ defmodule GBrain.OpenClaw do
   list `GBrain.Infra` in its deps. Any direct reference from an
   OpenClaw module to `GBrain.Infra.*` fails `mix compile
   --warnings-as-errors`. Compute calls have to go through
-  `GBrain.Brains` (`Brains.exec/2`, etc.), which threads per-tenant
+  `GBrain.Harnesses` (`Harnesses.exec/2`, etc.), which threads per-tenant
   Fly safety opts internally.
 
   Today we reach OpenClaw by `exec`ing the `openclaw agent` CLI
@@ -43,8 +43,8 @@ defmodule GBrain.OpenClaw do
     # Gateway-protocol layer. Allowed to call into the parent
     # `GBrain` context (Brains, Repo, AgentControl, …) but
     # explicitly NOT into `GBrain.Infra` — compute is hidden
-    # behind Brains. Adding `GBrain.Infra` here would defeat the
-    # whole rule; refactor the call to go through `Brains.*`
+    # behind Harnesses. Adding `GBrain.Infra` here would defeat the
+    # whole rule; refactor the call to go through `Harnesses.*`
     # instead.
     deps: [GBrain],
     exports: [Credential, Cron, JWT, Message, Notes, Pairing, PendingRegistry]
@@ -53,8 +53,8 @@ defmodule GBrain.OpenClaw do
 
   alias GBrain.Repo
   alias GBrain.Accounts.User
-  alias GBrain.Brains
-  alias GBrain.Brains.Brain
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.Harness
   alias GBrain.OpenClaw.Message
   alias GBrain.OpenClaw.PendingRegistry
 
@@ -92,9 +92,9 @@ defmodule GBrain.OpenClaw do
   Wire shape pinned: openclaw v3 protocol, method name `"agent"`. If
   openclaw moves the method, change it here in one place.
   """
-  @spec chat(Brain.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
-  def chat(%Brain{} = brain, message, opts \\ []) when is_binary(message) do
-    agent_id = Keyword.get(opts, :agent, @default_agent)
+  @spec chat(Harness.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
+  def chat(%Harness{} = brain, message, opts \\ []) when is_binary(message) do
+    harness_id = Keyword.get(opts, :agent, @default_agent)
     session_id = Keyword.get(opts, :session_id, "brain-#{brain.id}")
     thinking = Keyword.get(opts, :thinking, @default_thinking)
     timeout_seconds = Keyword.get(opts, :timeout_seconds, @default_timeout_seconds)
@@ -102,7 +102,7 @@ defmodule GBrain.OpenClaw do
     params = %{
       "message" => message,
       "idempotencyKey" => new_idempotency_key(),
-      "agentId" => agent_id,
+      "agentId" => harness_id,
       "sessionId" => session_id,
       "thinking" => thinking,
       "timeout" => timeout_seconds
@@ -110,8 +110,8 @@ defmodule GBrain.OpenClaw do
 
     final_timeout_ms = timeout_seconds * 1_000 + 30_000
 
-    with {:ok, %{endpoint_url: url}} <- Brains.endpoint(brain),
-         {:ok, token} <- Brains.auth_token(brain),
+    with {:ok, %{endpoint_url: url}} <- Harnesses.endpoint(brain),
+         {:ok, token} <- Harnesses.auth_token(brain),
          :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000),
          client = GBrain.AgentControl.client_for(brain),
          {:ok, payload} <-
@@ -176,9 +176,9 @@ defmodule GBrain.OpenClaw do
   when it lands. Multi-player: every subscriber to the brain's topic
   receives both messages in real time.
   """
-  @spec send_message(Brain.t(), User.t(), String.t()) ::
+  @spec send_message(Harness.t(), User.t(), String.t()) ::
           {:ok, Message.t()} | {:error, term()}
-  def send_message(%Brain{} = brain, %User{} = user, content) when is_binary(content) do
+  def send_message(%Harness{} = brain, %User{} = user, content) when is_binary(content) do
     content = String.trim(content)
 
     cond do
@@ -193,7 +193,7 @@ defmodule GBrain.OpenClaw do
           {:ok, msg} ->
             broadcast_message(brain, msg)
 
-            GBrain.Brains.AdminBus.broadcast(brain.id, %{
+            GBrain.Harnesses.AdminBus.broadcast(brain.id, %{
               kind: :chat_user_message,
               source: :open_claw,
               summary: "#{user.name || user.email}: #{preview(content)}",
@@ -217,12 +217,12 @@ defmodule GBrain.OpenClaw do
   end
 
   @doc "Recent messages for a brain, oldest first."
-  @spec list_messages(Brain.t(), keyword()) :: [Message.t()]
-  def list_messages(%Brain{id: brain_id}, opts \\ []) do
+  @spec list_messages(Harness.t(), keyword()) :: [Message.t()]
+  def list_messages(%Harness{id: harness_id}, opts \\ []) do
     limit = Keyword.get(opts, :limit, 200)
 
     from(m in Message,
-      where: m.brain_id == ^brain_id,
+      where: m.harness_id == ^harness_id,
       order_by: [asc: m.id],
       limit: ^limit,
       preload: :user
@@ -231,7 +231,7 @@ defmodule GBrain.OpenClaw do
   end
 
   defp create_user_message(brain, user, content) do
-    case %{brain_id: brain.id, user_id: user.id, content: content}
+    case %{harness_id: brain.id, user_id: user.id, content: content}
          |> Message.user_changeset()
          |> Repo.insert() do
       {:ok, msg} -> {:ok, Repo.preload(msg, :user)}
@@ -240,7 +240,7 @@ defmodule GBrain.OpenClaw do
   end
 
   defp create_assistant_message(brain, content) do
-    %{brain_id: brain.id, content: content}
+    %{harness_id: brain.id, content: content}
     |> Message.assistant_changeset()
     |> Repo.insert()
   end
@@ -251,9 +251,9 @@ defmodule GBrain.OpenClaw do
   events, "X joined", etc. — anything that is *not* the agent talking
   but belongs visually inline with the conversation.
   """
-  @spec system_message(Brain.t(), String.t()) :: {:ok, Message.t()} | {:error, term()}
-  def system_message(%Brain{} = brain, content) when is_binary(content) do
-    case %{brain_id: brain.id, content: content}
+  @spec system_message(Harness.t(), String.t()) :: {:ok, Message.t()} | {:error, term()}
+  def system_message(%Harness{} = brain, content) when is_binary(content) do
+    case %{harness_id: brain.id, content: content}
          |> Message.system_changeset()
          |> Repo.insert() do
       {:ok, msg} ->
@@ -265,7 +265,7 @@ defmodule GBrain.OpenClaw do
     end
   end
 
-  defp ask_assistant_async(%Brain{} = brain, prompt) do
+  defp ask_assistant_async(%Harness{} = brain, prompt) do
     PendingRegistry.mark_pending(brain.id)
     broadcast_pending(brain, true)
 
@@ -278,7 +278,7 @@ defmodule GBrain.OpenClaw do
               _ -> :ok
             end
 
-            GBrain.Brains.AdminBus.broadcast(brain.id, %{
+            GBrain.Harnesses.AdminBus.broadcast(brain.id, %{
               kind: :chat_assistant_reply,
               source: :open_claw,
               summary: "brain replied (#{String.length(reply)} chars)",
@@ -291,7 +291,7 @@ defmodule GBrain.OpenClaw do
             # subtle inline metadata, like Slack's "X left the channel."
             _ = system_message(brain, summary)
 
-            GBrain.Brains.AdminBus.broadcast(brain.id, %{
+            GBrain.Harnesses.AdminBus.broadcast(brain.id, %{
               kind: :chat_error,
               source: :open_claw,
               summary: summary,
@@ -343,9 +343,9 @@ defmodule GBrain.OpenClaw do
   #     existing status reflects reality — don't trample.
   defp maybe_mark_degraded(brain, reason)
        when reason in [:gateway_readiness_timeout, :pairing_timeout] do
-    case GBrain.Brains.current_machine(brain) do
-      %GBrain.Brains.Machine{status: :running} ->
-        GBrain.Brains.Lifecycle.mark_degraded(brain, reason: "chat: #{inspect(reason)}")
+    case GBrain.Harnesses.current_machine(brain) do
+      %GBrain.Harnesses.Machine{status: :running} ->
+        GBrain.Harnesses.Lifecycle.mark_degraded(brain, reason: "chat: #{inspect(reason)}")
 
       _ ->
         :ok
@@ -424,19 +424,19 @@ defmodule GBrain.OpenClaw do
   Used by the chat LiveView so the "thinking…" indicator survives
   refreshes and renders for any newly-joined teammate too.
   """
-  @spec pending?(Brain.t() | integer()) :: boolean()
-  def pending?(%Brain{id: id}), do: pending?(id)
-  def pending?(brain_id) when is_integer(brain_id), do: PendingRegistry.pending?(brain_id)
+  @spec pending?(Harness.t() | integer()) :: boolean()
+  def pending?(%Harness{id: id}), do: pending?(id)
+  def pending?(harness_id) when is_integer(harness_id), do: PendingRegistry.pending?(harness_id)
 
   @doc "Broadcast a pending-state transition to the brain's topic."
-  def broadcast_pending(%Brain{} = brain, pending?) when is_boolean(pending?) do
-    Phoenix.PubSub.broadcast(@pubsub, Brains.topic(brain), {:brain_event, :pending, pending?})
+  def broadcast_pending(%Harness{} = brain, pending?) when is_boolean(pending?) do
+    Phoenix.PubSub.broadcast(@pubsub, Harnesses.topic(brain), {:brain_event, :pending, pending?})
     :ok
   end
 
   @doc "Broadcast a chat message to the brain's topic."
-  def broadcast_message(%Brain{} = brain, %Message{} = msg) do
-    Phoenix.PubSub.broadcast(@pubsub, Brains.topic(brain), {:brain_event, :message, msg})
+  def broadcast_message(%Harness{} = brain, %Message{} = msg) do
+    Phoenix.PubSub.broadcast(@pubsub, Harnesses.topic(brain), {:brain_event, :message, msg})
     :ok
   end
 
@@ -446,13 +446,13 @@ defmodule GBrain.OpenClaw do
   The session id we use for a brain. Stable across calls; the
   gateway uses this as the key for its persistent transcript.
   """
-  @spec session_id(Brain.t()) :: String.t()
-  def session_id(%Brain{id: id}), do: "brain-#{id}"
+  @spec session_id(Harness.t()) :: String.t()
+  def session_id(%Harness{id: id}), do: "brain-#{id}"
 
   # ── Internals ───────────────────────────────────────────────────
 
-  defp external_machine_id(%Brain{} = brain) do
-    case Brains.current_machine(brain) do
+  defp external_machine_id(%Harness{} = brain) do
+    case Harnesses.current_machine(brain) do
       %{external_id: id} when is_binary(id) -> id
       _ -> nil
     end

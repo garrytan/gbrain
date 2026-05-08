@@ -4,7 +4,7 @@ defmodule GBrain.TestHelpers do
   alias GBrain.Repo
   alias GBrain.Accounts.User
   alias GBrain.Orgs.{Org, Membership}
-  alias GBrain.Brains.Brain
+  alias GBrain.Harnesses.Harness
 
   @doc "Create a User with a unique email."
   def user_fixture(attrs \\ %{}) do
@@ -59,7 +59,7 @@ defmodule GBrain.TestHelpers do
 
     {:ok, brain} =
       base
-      |> Brain.create_changeset()
+      |> Harness.create_changeset()
       |> Repo.insert()
 
     brain

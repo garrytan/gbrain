@@ -34,7 +34,7 @@ defmodule GBrain.Infra.Adapters.DockerTest do
       queue(agent, [
         fn args ->
           assert "app=gbrain" in args
-          assert "gbrain.brain_id=42" in args
+          assert "gbrain.harness_id=42" in args
           assert "gbrain.kind=volume" in args
           {:ok, "gbrain-alice\n"}
         end
@@ -42,7 +42,7 @@ defmodule GBrain.Infra.Adapters.DockerTest do
 
       assert {:ok, _} =
                Docker.create_volume("alice",
-                 labels: [{"app", "gbrain"}, {"gbrain.brain_id", "42"}]
+                 labels: [{"app", "gbrain"}, {"gbrain.harness_id", "42"}]
                )
     end
   end
@@ -124,7 +124,7 @@ defmodule GBrain.Infra.Adapters.DockerTest do
       queue(agent, [
         fn args ->
           assert "app=gbrain" in args
-          assert "gbrain.brain_id=42" in args
+          assert "gbrain.harness_id=42" in args
           assert "gbrain.kind=machine" in args
           {:ok, "abc123\n"}
         end
@@ -132,7 +132,7 @@ defmodule GBrain.Infra.Adapters.DockerTest do
 
       assert {:ok, _} =
                Docker.create_machine("alice",
-                 labels: [{"app", "gbrain"}, {"gbrain.brain_id", "42"}]
+                 labels: [{"app", "gbrain"}, {"gbrain.harness_id", "42"}]
                )
     end
 

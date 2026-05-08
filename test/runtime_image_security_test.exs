@@ -74,7 +74,7 @@ defmodule RuntimeImageSecurityTest do
     entry = read!("entrypoint.sh")
 
     assert entry =~ ~r/GATEWAY_AUTH_TOKEN/,
-           "Entrypoint must consume GATEWAY_AUTH_TOKEN from env (passed by Brains.provision/1)."
+           "Entrypoint must consume GATEWAY_AUTH_TOKEN from env (passed by Harnesses.provision/1)."
 
     # Stronger: the FATAL message has to mention the env var so an
     # operator hitting this in logs knows what's missing.

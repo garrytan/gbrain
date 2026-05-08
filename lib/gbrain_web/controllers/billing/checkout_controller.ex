@@ -22,7 +22,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   use GBrainWeb, :controller
 
-  alias GBrain.{Abilities, Accounts, Brains, Customers, Orgs, Plans, Billing.Stripe}
+  alias GBrain.{Abilities, Accounts, Harnesses, Customers, Orgs, Plans, Billing.Stripe}
 
   # ── Entry points ─────────────────────────────────────────────────
 
@@ -64,7 +64,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
          "paid" <- session["payment_status"],
          :ok <- authorize_session_for(current_user, session),
          {:ok, brain, _entitlement, _org} <- finalize(session, pending) do
-      {:ok, _job} = Brains.enqueue_provision(brain)
+      {:ok, _job} = Harnesses.enqueue_provision(brain)
 
       conn
       |> delete_session(:pending_brain)
@@ -193,8 +193,8 @@ defmodule GBrainWeb.Billing.CheckoutController do
     subscription_id = extract_subscription_id(session)
     customer_id = session["customer"]
 
-    case Brains.get_brain_by_subscription(subscription_id) do
-      %GBrain.Brains.Brain{} = existing ->
+    case Harnesses.get_brain_by_subscription(subscription_id) do
+      %GBrain.Harnesses.Harness{} = existing ->
         org = Orgs.get(existing.org_id)
         {:already_provisioned, existing, org}
 
@@ -208,14 +208,14 @@ defmodule GBrainWeb.Billing.CheckoutController do
              org_id <- Map.get(pending, "org_id"),
              org when not is_nil(org) <- org_id && GBrain.Repo.get(GBrain.Orgs.Org, org_id),
              {:ok, brain} <- create_brain(org, pending, acting_user: user),
-             {:ok, entitlement} <- Brains.record_entitlement(brain, subscription_id) do
+             {:ok, entitlement} <- Harnesses.record_entitlement(brain, subscription_id) do
           {:ok, brain, entitlement, org}
         end
     end
   end
 
   defp create_brain(org, %{"name" => name}, opts) do
-    Brains.create(org, %{"name" => name}, opts)
+    Harnesses.create(org, %{"name" => name}, opts)
   end
 
   defp create_brain(_, _, _), do: {:error, :missing_brain_attrs}

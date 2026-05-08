@@ -7,19 +7,19 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Brains.Brain
-  alias GBrain.{Brains, Orgs}
+  alias GBrain.Harnesses.Harness
+  alias GBrain.{Harnesses, Orgs}
   alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.Workspace.BrainSidebar.Components
   import GBrainWeb.Workspace.UI
 
   @impl true
-  def mount(%{"brain_id" => brain_id}, _session, socket) do
+  def mount(%{"harness_id" => harness_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    with {:ok, brain, org} <- BrainAccess.authorize(user, brain_id),
+    with {:ok, brain, org} <- BrainAccess.authorize(user, harness_id),
          true <- Orgs.admin?(org, user) || {:not_admin, org} do
-      brain = Brains.with_runtime(brain)
+      brain = Harnesses.with_runtime(brain)
 
       {:ok,
        socket
@@ -27,7 +27,7 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
        |> assign(:user, user)
        |> assign(:brain, brain)
        |> assign(:org, org)
-       |> assign(:status, Brains.derive_status(brain))
+       |> assign(:status, Harnesses.derive_status(brain))
        |> assign(:name_form, name_form(brain))}
     else
       {:redirect, path, msg} ->
@@ -42,20 +42,20 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
   end
 
   @impl true
-  def handle_event("validate_name", %{"brain" => params}, socket) do
+  def handle_event("validate_name", %{"harness" => params}, socket) do
     changeset =
       socket.assigns.brain
-      |> Brain.update_changeset(params)
+      |> Harness.update_changeset(params)
       |> Map.put(:action, :validate)
 
     {:noreply, assign(socket, :name_form, to_form(changeset))}
   end
 
   @impl true
-  def handle_event("rename", %{"brain" => params}, socket) do
-    case Brains.update(socket.assigns.brain, params) do
+  def handle_event("rename", %{"harness" => params}, socket) do
+    case Harnesses.update(socket.assigns.brain, params) do
       {:ok, brain} ->
-        brain = Brains.with_runtime(brain)
+        brain = Harnesses.with_runtime(brain)
 
         {:noreply,
          socket
@@ -71,7 +71,7 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
 
   defp name_form(brain) do
     brain
-    |> Brain.update_changeset(%{})
+    |> Harness.update_changeset(%{})
     |> to_form()
   end
 

@@ -31,11 +31,11 @@ defmodule Mix.Tasks.Gbrain.Brain.Compute do
   def run(_args) do
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
-    brain = GBrain.Brains.get(brain_id) || Mix.raise("No brain with id #{brain_id}")
-    brain = GBrain.Brains.with_runtime(brain)
+    harness_id = parse_harness_id()
+    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
+    brain = GBrain.Harnesses.with_runtime(brain)
 
-    health = GBrain.Brains.compute_health(brain)
+    health = GBrain.Harnesses.compute_health(brain)
 
     print_state(health)
     print_events(health)
@@ -102,7 +102,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Compute do
 
   defp print_diagnosis(health) do
     section("Diagnosis")
-    IO.puts("  " <> GBrain.Brains.diagnose_compute_health(health))
+    IO.puts("  " <> GBrain.Harnesses.diagnose_compute_health(health))
   end
 
   defp section(title) do
@@ -131,7 +131,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Compute do
 
   defp pad(s, n), do: String.pad_trailing(to_string(s), n)
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id> in the environment.")

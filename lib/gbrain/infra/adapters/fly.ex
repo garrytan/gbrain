@@ -55,7 +55,7 @@ defmodule GBrain.Infra.Adapters.Fly do
   Per-tenant compute specs (image, machine size, RAM, volume size)
   come from the brain's plan, not from this config —
   `priv/plans/<id>/plan.md` carries the `docker:` and `fly:` blocks
-  the orchestrator (`GBrain.Brains`) reads at provision time. That
+  the orchestrator (`GBrain.Harnesses`) reads at provision time. That
   way a "starter" plan and a "pro" plan running on the same
   mothership get different machine sizes without an env-var
   redeploy.
@@ -92,8 +92,8 @@ defmodule GBrain.Infra.Adapters.Fly do
   # ── App lifecycle ─────────────────────────────────────────────────
 
   @impl true
-  def ensure_app(brain_id) when is_integer(brain_id) do
-    app_name = Safety.tenant_app_name!(brain_id)
+  def ensure_app(harness_id) when is_integer(harness_id) do
+    app_name = Safety.tenant_app_name!(harness_id)
     network = app_name
     org = org_slug!()
 
@@ -103,7 +103,7 @@ defmodule GBrain.Infra.Adapters.Fly do
       "network" => network
     }
 
-    Logger.info("[fly] ensure_app brain=#{brain_id} app=#{app_name} org=#{org}")
+    Logger.info("[fly] ensure_app brain=#{harness_id} app=#{app_name} org=#{org}")
 
     # IP allocation + audit live on Fly's GraphQL API
     # (`api.fly.io/graphql`), not the Machines REST endpoint, so they
@@ -178,16 +178,16 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
-  def destroy_app(brain_id) when is_integer(brain_id) do
-    app_name = Safety.tenant_app_name!(brain_id)
+  def destroy_app(harness_id) when is_integer(harness_id) do
+    app_name = Safety.tenant_app_name!(harness_id)
 
-    Logger.warning("[fly] destroy_app brain=#{brain_id} app=#{app_name}")
+    Logger.warning("[fly] destroy_app brain=#{harness_id} app=#{app_name}")
 
     # Pre-flight: GET the app, verify it really is this brain's app
     # before issuing the cascading destroy.
     case get("/apps/#{app_name}") do
       {:ok, app} ->
-        :ok = Safety.assert_belongs_to_brain!(app, brain_id)
+        :ok = Safety.assert_belongs_to_brain!(app, harness_id)
 
         case delete("/apps/#{app_name}") do
           {:ok, _} -> :ok
@@ -546,8 +546,8 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   @impl true
   @spec per_call_opts(integer()) :: keyword()
-  def per_call_opts(brain_id) when is_integer(brain_id) do
-    [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain_id)]
+  def per_call_opts(harness_id) when is_integer(harness_id) do
+    [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(harness_id)]
   end
 
   @doc """
@@ -579,21 +579,21 @@ defmodule GBrain.Infra.Adapters.Fly do
   @doc """
   Drift classifier for the Fly fleet. Pulls the live app list,
   compares against the mothership's known brain ids, and returns
-  per-bucket diffs. Surfaces from `Brains.audit_tenant_drift/0`
+  per-bucket diffs. Surfaces from `Harnesses.audit_tenant_drift/0`
   through the adapter callback so context code stays
   provider-neutral.
   """
   @impl true
   @spec audit_drift([integer()]) ::
           {:ok, :not_applicable | GBrain.Infra.MachineAdapter.drift()} | {:error, term()}
-  def audit_drift(known_brain_ids) when is_list(known_brain_ids) do
+  def audit_drift(known_harness_ids) when is_list(known_harness_ids) do
     case list_org_apps() do
       {:ok, []} ->
         {:ok, :not_applicable}
 
       {:ok, apps} ->
         live_names = for app <- apps, name = app["name"], is_binary(name), do: name
-        {:ok, classify_drift(live_names, known_brain_ids)}
+        {:ok, classify_drift(live_names, known_harness_ids)}
 
       {:error, _} = err ->
         err
@@ -607,13 +607,13 @@ defmodule GBrain.Infra.Adapters.Fly do
   without standing up a fake adapter that fetches the list.
   """
   @spec classify_drift([String.t()], [integer()]) :: GBrain.Infra.MachineAdapter.drift()
-  def classify_drift(live_names, known_brain_ids) do
+  def classify_drift(live_names, known_harness_ids) do
     target = GBrain.Infra.Adapters.Fly.Safety.current_target!()
     mothership = "gbrain-#{target}"
     allowlist = Application.get_env(:gbrain, :fly, []) |> Keyword.get(:allowlisted_apps, [])
 
     expected_tenant_names =
-      known_brain_ids
+      known_harness_ids
       |> Enum.map(&GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!/1)
       |> MapSet.new()
 
@@ -628,7 +628,7 @@ defmodule GBrain.Infra.Adapters.Fly do
       expected_tenant_names
       |> MapSet.difference(live_set)
       |> MapSet.to_list()
-      |> Enum.map(fn name -> %{name: name, brain_id: brain_id_from_tenant_name(name)} end)
+      |> Enum.map(fn name -> %{name: name, harness_id: harness_id_from_tenant_name(name)} end)
 
     unknown =
       Enum.reject(live_names, fn name ->
@@ -641,10 +641,10 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   # Reverse the `gbrain-tenant-<target>-<id>` shape from
-  # Fly.Safety.tenant_app_name! into a `brain_id` integer. nil if
+  # Fly.Safety.tenant_app_name! into a `harness_id` integer. nil if
   # parsing fails (defensive — this drives a UI report, not control
   # flow).
-  defp brain_id_from_tenant_name(name) do
+  defp harness_id_from_tenant_name(name) do
     case Regex.run(~r/-(\d+)$/, name) do
       [_, id_str] ->
         case Integer.parse(id_str) do

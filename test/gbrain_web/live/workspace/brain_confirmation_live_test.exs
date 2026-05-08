@@ -125,7 +125,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
       {:ok, conn: conn, org: org, brain: brain}
     end
 
-    test "answer=yes with matching name enqueues DeleteBrain and switches to watch mode", %{
+    test "answer=yes with matching name enqueues DeleteHarness and switches to watch mode", %{
       conn: conn,
       brain: brain
     } do
@@ -146,10 +146,10 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
       refute html =~ "What confirming will do"
 
       # Worker enqueued (Oban testing-mode keeps it pending).
-      assert [%Oban.Job{worker: "GBrain.Workers.DeleteBrain", args: args}] =
+      assert [%Oban.Job{worker: "GBrain.Workers.DeleteHarness", args: args}] =
                GBrain.Repo.all(Oban.Job)
 
-      assert args["brain_id"] == brain.id
+      assert args["harness_id"] == brain.id
       assert is_integer(args["confirmed_by_user_id"])
     end
 
@@ -164,7 +164,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
       |> form("form", confirmation: %{confirmation_text: "Watch SF", answer: "yes"})
       |> render_submit()
 
-      # Simulate the broadcast that fires after Brains.delete/2 deletes
+      # Simulate the broadcast that fires after Harnesses.delete/2 deletes
       # the row. The LV stays mounted and renders a button — we don't
       # auto-redirect (accessibility).
       send(lv.pid, {:brain_event, :status, :destroyed})
@@ -187,7 +187,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
         |> render_submit()
 
       assert GBrain.Repo.all(Oban.Job) == []
-      assert GBrain.Brains.get(brain.id)
+      assert GBrain.Harnesses.get(brain.id)
     end
   end
 end

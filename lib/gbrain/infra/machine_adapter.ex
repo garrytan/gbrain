@@ -3,7 +3,7 @@ defmodule GBrain.Infra.MachineAdapter do
   Behaviour every backend (Docker for dev, Fly for prod) implements.
 
   Thin wrapper over the underlying platform. No business logic here —
-  orchestration lives in `GBrain.Brains`. Adapters take a string `name`
+  orchestration lives in `GBrain.Harnesses`. Adapters take a string `name`
   for naming containers, machines, and volumes — derived by the caller
   from `brain.id` (currently `b<id>`).
 
@@ -20,13 +20,13 @@ defmodule GBrain.Infra.MachineAdapter do
   All other callbacks accept an optional `:app_name` in opts. The
   Fly adapter requires it (every URL it builds is scoped to that
   app); Docker and Stub ignore it. Callers get the right value via
-  `per_call_opts(brain_id)` — the adapter knows how to compute its
+  `per_call_opts(harness_id)` — the adapter knows how to compute its
   own per-tenant opts (Fly: `[app_name: ...]`; Docker/Stub: `[]`)
-  so callers in `GBrain.Brains` don't need to import Fly internals.
+  so callers in `GBrain.Harnesses` don't need to import Fly internals.
   """
 
   @type name :: String.t()
-  @type brain_id :: integer()
+  @type harness_id :: integer()
   @type machine_id :: String.t()
   @type volume_id :: String.t()
   @type endpoint :: %{host: String.t(), port: non_neg_integer()}
@@ -41,8 +41,8 @@ defmodule GBrain.Infra.MachineAdapter do
   """
   @type labels :: [{String.t() | atom(), String.t() | atom()}]
 
-  @callback ensure_app(brain_id()) :: :ok | {:error, term()}
-  @callback destroy_app(brain_id()) :: :ok | {:error, term()}
+  @callback ensure_app(harness_id()) :: :ok | {:error, term()}
+  @callback destroy_app(harness_id()) :: :ok | {:error, term()}
 
   @callback create_volume(name :: name(), opts :: keyword()) ::
               {:ok, %{id: volume_id()}} | {:error, term()}
@@ -138,7 +138,7 @@ defmodule GBrain.Infra.MachineAdapter do
 
   @doc """
   Read-only deep-state probe of a machine. Returns a normalized
-  snapshot the classifier in `GBrain.Brains.compute_health/1`
+  snapshot the classifier in `GBrain.Harnesses.compute_health/1`
   consumes.
 
   Distinct from `get_status/2`, which returns just a state atom and
@@ -172,13 +172,13 @@ defmodule GBrain.Infra.MachineAdapter do
   @doc """
   Per-call opts the adapter wants threaded through every per-tenant
   call (`create_machine`, `destroy_machine`, `inspect_machine`, `exec`,
-  …). Lets `GBrain.Brains` stay provider-neutral — it asks the adapter
+  …). Lets `GBrain.Harnesses` stay provider-neutral — it asks the adapter
   what to pass instead of importing Fly internals to compute it.
 
-  Fly returns `[app_name: Safety.tenant_app_name!(brain_id)]`. Docker
+  Fly returns `[app_name: Safety.tenant_app_name!(harness_id)]`. Docker
   and Stub return `[]`. Callers pass the result through unchanged.
   """
-  @callback per_call_opts(brain_id()) :: keyword()
+  @callback per_call_opts(harness_id()) :: keyword()
 
   @typedoc """
   Result of `audit_drift/1`. `:not_applicable` for adapters that
@@ -194,7 +194,7 @@ defmodule GBrain.Infra.MachineAdapter do
   """
   @type drift :: %{
           orphans: [String.t()],
-          missing: [%{name: String.t(), brain_id: integer() | nil}],
+          missing: [%{name: String.t(), harness_id: integer() | nil}],
           unknown: [String.t()]
         }
 
@@ -203,11 +203,11 @@ defmodule GBrain.Infra.MachineAdapter do
   expected set. Fly does the real work; Docker/Stub return
   `{:ok, :not_applicable}` (drift is a fleet-wide concept).
 
-  `known_brain_ids` is a list of every `brain.id` the mothership
+  `known_harness_ids` is a list of every `brain.id` the mothership
   thinks should have a tenant app. The adapter is responsible for
   mapping those to platform names (Fly: `tenant_app_name!/1`).
   """
-  @callback audit_drift([brain_id()]) ::
+  @callback audit_drift([harness_id()]) ::
               {:ok, :not_applicable | drift()} | {:error, term()}
 
   @doc "Returns the configured adapter module."

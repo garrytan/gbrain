@@ -84,9 +84,9 @@
           {Credo.Check.Warning.UnusedStringOperation, []},
           {Credo.Check.Warning.UnusedTupleOperation, []},
 
-          # Project-local check — see credo_checks/restrict_brains_exec.ex
-          # and the docstring on GBrain.Brains.exec/2.
-          {GBrainCredo.RestrictBrainsExec, []}
+          # Project-local check — see credo_checks/restrict_harnesses_exec.ex
+          # and the docstring on GBrain.Harnesses.exec/2.
+          {GBrainCredo.RestrictHarnessesExec, []}
         ],
         disabled: []
       }

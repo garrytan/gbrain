@@ -1,14 +1,14 @@
-defmodule GBrain.BrainsDeriveStatusTest do
+defmodule GBrain.HarnessesDeriveStatusTest do
   use GBrain.DataCase, async: false
 
   import GBrain.TestHelpers
 
-  alias GBrain.Brains
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.Machine
 
   defp brain_with_machine!(attrs) do
     brain = brain_fixture(org_fixture())
-    attrs = Keyword.merge([brain_id: brain.id, adapter: :docker, status: :pending], attrs)
+    attrs = Keyword.merge([harness_id: brain.id, adapter: :docker, status: :pending], attrs)
 
     machine = struct(Machine, attrs) |> Repo.insert!()
     {brain, machine}
@@ -17,42 +17,42 @@ defmodule GBrain.BrainsDeriveStatusTest do
   describe "derive_status/2 — lifecycle states pass through directly" do
     test ":no_machine when the brain has never been provisioned" do
       brain = brain_fixture(org_fixture())
-      assert Brains.derive_status(brain) == :no_machine
+      assert Harnesses.derive_status(brain) == :no_machine
     end
 
     test ":pending renders directly" do
       {brain, _m} = brain_with_machine!(status: :pending)
-      assert Brains.derive_status(brain) == :pending
+      assert Harnesses.derive_status(brain) == :pending
     end
 
     test ":provisioning renders directly (booting)" do
       {brain, _m} = brain_with_machine!(status: :provisioning)
-      assert Brains.derive_status(brain) == :provisioning
+      assert Harnesses.derive_status(brain) == :provisioning
     end
 
     test ":stopped renders directly (shutting down/down)" do
       {brain, _m} = brain_with_machine!(status: :stopped)
-      assert Brains.derive_status(brain) == :stopped
+      assert Harnesses.derive_status(brain) == :stopped
     end
 
     test ":upgrading renders directly (recreate-on-current-image in flight)" do
       {brain, _m} = brain_with_machine!(status: :upgrading)
-      assert Brains.derive_status(brain) == :upgrading
+      assert Harnesses.derive_status(brain) == :upgrading
     end
 
     test ":destroyed renders directly" do
       {brain, _m} = brain_with_machine!(status: :destroyed)
-      assert Brains.derive_status(brain) == :destroyed
+      assert Harnesses.derive_status(brain) == :destroyed
     end
 
     test ":destroying renders directly so the UI shows teardown in flight" do
       {brain, _m} = brain_with_machine!(status: :destroying)
-      assert Brains.derive_status(brain) == :destroying
+      assert Harnesses.derive_status(brain) == :destroying
     end
 
     test "lifecycle :degraded (set by adapter failure) renders directly" do
       {brain, _m} = brain_with_machine!(status: :degraded)
-      assert Brains.derive_status(brain) == :degraded
+      assert Harnesses.derive_status(brain) == :degraded
     end
   end
 
@@ -67,7 +67,7 @@ defmodule GBrain.BrainsDeriveStatusTest do
           last_agent_status: :ok
         )
 
-      assert Brains.derive_status(brain, now) == :running
+      assert Harnesses.derive_status(brain, now) == :running
     end
 
     test ":degraded when agent meta says gateway_ok=false (last_agent_status is :degraded)" do
@@ -80,14 +80,14 @@ defmodule GBrain.BrainsDeriveStatusTest do
           last_agent_status: :degraded
         )
 
-      assert Brains.derive_status(brain, now) == :degraded
+      assert Harnesses.derive_status(brain, now) == :degraded
     end
 
     test ":unreachable when last_agent_at is nil — agent has never reported" do
       now = DateTime.utc_now()
       {brain, _m} = brain_with_machine!(status: :running, last_agent_at: nil)
 
-      assert Brains.derive_status(brain, now) == :unreachable
+      assert Harnesses.derive_status(brain, now) == :unreachable
     end
 
     test ":unreachable when last_agent_at is older than 90s — presence has gone stale" do
@@ -101,7 +101,7 @@ defmodule GBrain.BrainsDeriveStatusTest do
           last_agent_status: :ok
         )
 
-      assert Brains.derive_status(brain, now) == :unreachable
+      assert Harnesses.derive_status(brain, now) == :unreachable
     end
 
     test "stale beats degraded — if the brain is stale we don't pretend we know its agent state" do
@@ -115,7 +115,7 @@ defmodule GBrain.BrainsDeriveStatusTest do
           last_agent_status: :degraded
         )
 
-      assert Brains.derive_status(brain, now) == :unreachable
+      assert Harnesses.derive_status(brain, now) == :unreachable
     end
 
     test "fresh boundary: 89s ago is still :running, 91s is :unreachable" do
@@ -129,8 +129,8 @@ defmodule GBrain.BrainsDeriveStatusTest do
       {brain_b, _} =
         brain_with_machine!(status: :running, last_agent_at: just_out, last_agent_status: :ok)
 
-      assert Brains.derive_status(brain_a, now) == :running
-      assert Brains.derive_status(brain_b, now) == :unreachable
+      assert Harnesses.derive_status(brain_a, now) == :running
+      assert Harnesses.derive_status(brain_b, now) == :unreachable
     end
   end
 end

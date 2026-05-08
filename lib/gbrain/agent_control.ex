@@ -20,7 +20,7 @@ defmodule GBrain.AgentControl do
   agent-axis abstraction one function call wide.
   """
 
-  alias GBrain.Brains.Brain
+  alias GBrain.Harnesses.Harness
   alias GBrain.OpenClaw.Credential, as: OpenClawCredential
   alias GBrain.Repo
 
@@ -28,8 +28,8 @@ defmodule GBrain.AgentControl do
   Returns the protocol-client module for a brain's agent. Add a clause
   here when adding a new agent.
   """
-  @spec client_for(Brain.t() | atom()) :: module()
-  def client_for(%Brain{agent: agent}), do: client_for(agent)
+  @spec client_for(Harness.t() | atom()) :: module()
+  def client_for(%Harness{agent: agent}), do: client_for(agent)
 
   def client_for(:openclaw),
     do: Application.get_env(:gbrain, :openclaw_ws_client_module, OpenclawGateway)
@@ -39,9 +39,9 @@ defmodule GBrain.AgentControl do
   none has been provisioned yet). The row's `auth_token` is
   Cloak-decrypted on read; callers can use it directly.
   """
-  @spec credentials_for(Brain.t()) :: struct() | nil
-  def credentials_for(%Brain{agent: :openclaw, id: brain_id}) do
-    Repo.get_by(OpenClawCredential, brain_id: brain_id)
+  @spec credentials_for(Harness.t()) :: struct() | nil
+  def credentials_for(%Harness{agent: :openclaw, id: harness_id}) do
+    Repo.get_by(OpenClawCredential, harness_id: harness_id)
   end
 
   @doc """
@@ -59,8 +59,8 @@ defmodule GBrain.AgentControl do
   open real WS connections to the Stub adapter (there's nothing
   listening). Production-like envs use the real `OpenClaw.Pairing`.
   """
-  @spec ensure_paired(Brain.t(), keyword()) :: :ok | {:error, term()}
-  def ensure_paired(%Brain{agent: :openclaw} = brain, opts \\ []) do
+  @spec ensure_paired(Harness.t(), keyword()) :: :ok | {:error, term()}
+  def ensure_paired(%Harness{agent: :openclaw} = brain, opts \\ []) do
     pairing_module(:openclaw).ensure_paired(brain, opts)
   end
 

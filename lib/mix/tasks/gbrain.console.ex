@@ -11,8 +11,8 @@ defmodule Mix.Tasks.Gbrain.Console do
 
   Examples:
 
-      iex(gbrain-dev@host)1> brain = GBrain.Brains.get(2) |> GBrain.Brains.with_runtime()
-      iex(gbrain-dev@host)2> GBrain.Brains.last_provision_job(brain)
+      iex(gbrain-dev@host)1> brain = GBrain.Harnesses.get(2) |> GBrain.Harnesses.with_runtime()
+      iex(gbrain-dev@host)2> GBrain.Harnesses.last_provision_job(brain)
 
   Requires that `mix gbrain.server` is already running in another
   terminal (so the gbrain-dev node exists for us to attach to). If

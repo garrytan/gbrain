@@ -24,19 +24,19 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Brains, Orgs}
+  alias GBrain.{Harnesses, Orgs}
   alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.ConfirmationComponent
 
   @impl true
-  def mount(%{"brain_id" => brain_id} = params, _session, socket) do
+  def mount(%{"harness_id" => harness_id} = params, _session, socket) do
     user = socket.assigns[:current_user]
     intent = params["intent"] || "destroy"
 
-    with {:ok, brain, org} <- BrainAccess.authorize(user, brain_id),
+    with {:ok, brain, org} <- BrainAccess.authorize(user, harness_id),
          true <- Orgs.admin?(org, user) || {:not_admin, org},
          :ok <- valid_intent?(intent) do
-      brain = Brains.with_runtime(brain)
+      brain = Harnesses.with_runtime(brain)
 
       {:ok,
        socket
@@ -213,9 +213,9 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
     # `:destroyed` broadcast that fires after the worker deletes the
     # brain row. The watcher stays mounted; the LV redirects back to
     # the org dashboard once the brain row is gone.
-    :ok = Brains.subscribe(brain.id)
+    :ok = Harnesses.subscribe(brain.id)
 
-    {:ok, _job} = Brains.enqueue_delete(brain, confirmed_by_user_id: user.id)
+    {:ok, _job} = Harnesses.enqueue_delete(brain, confirmed_by_user_id: user.id)
 
     {:noreply,
      socket
@@ -229,7 +229,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
   defp dispatch("reprovision", socket) do
     %{brain: brain} = socket.assigns
 
-    case Brains.reset(brain) do
+    case Harnesses.reset(brain) do
       {:ok, _job} ->
         {:noreply,
          socket

@@ -1,8 +1,8 @@
-defmodule GBrain.Brains.LogStreamer do
+defmodule GBrain.Harnesses.LogStreamer do
   @moduledoc """
   Per-brain log streamer. After a brain's machine is provisioned,
-  `Brains.provision/1` starts one of these under
-  `GBrain.Brains.LogStreamerSupervisor`. The streamer broadcasts log
+  `Harnesses.provision/1` starts one of these under
+  `GBrain.Harnesses.LogStreamerSupervisor`. The streamer broadcasts log
   lines and status transitions to the brain's PubSub topic so
   LiveViews see real-time output.
 
@@ -27,20 +27,20 @@ defmodule GBrain.Brains.LogStreamer do
 
   use Task, restart: :transient
 
-  alias GBrain.Brains
-  alias GBrain.Brains.{Brain, Machine}
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.{Harness, Machine}
 
   @poll_ms 2_000
   @max_idle_polls 1_800
 
-  @registry GBrain.Brains.LogStreamerRegistry
+  @registry GBrain.Harnesses.LogStreamerRegistry
 
   @doc """
   Start streaming for a brain under the LogStreamerSupervisor.
 
   Idempotent: if a streamer is already running for this brain id (looked
   up via the unique Registry), returns `{:ok, existing_pid}` instead of
-  spawning a duplicate. This matters because `Brains.provision/1` calls
+  spawning a duplicate. This matters because `Harnesses.provision/1` calls
   `start/1` on success, and a flapping container plus a manual
   Reprovision could otherwise stack streamers up.
 
@@ -51,38 +51,38 @@ defmodule GBrain.Brains.LogStreamer do
   lives in tests) instead of racing the test pid exit from inside a
   detached Task.
   """
-  @spec start(Brain.t() | integer()) ::
+  @spec start(Harness.t() | integer()) ::
           DynamicSupervisor.on_start_child() | {:ok, :no_op}
-  def start(%Brain{} = brain), do: start_with_machine(brain, Brains.current_machine(brain))
+  def start(%Harness{} = brain), do: start_with_machine(brain, Harnesses.current_machine(brain))
 
-  def start(brain_id) when is_integer(brain_id) do
-    case Brains.get(brain_id) do
+  def start(harness_id) when is_integer(harness_id) do
+    case Harnesses.get(harness_id) do
       nil -> {:ok, :no_op}
-      %Brain{} = brain -> start(brain)
+      %Harness{} = brain -> start(brain)
     end
   end
 
   defp start_with_machine(_brain, nil), do: {:ok, :no_op}
 
-  defp start_with_machine(%Brain{} = brain, %Machine{adapter: :docker}) do
+  defp start_with_machine(%Harness{} = brain, %Machine{adapter: :docker}) do
     spawn_streamer(brain.id, {:docker, brain})
   end
 
-  defp start_with_machine(%Brain{} = brain, %Machine{adapter: :fly} = machine) do
+  defp start_with_machine(%Harness{} = brain, %Machine{adapter: :fly} = machine) do
     machine = GBrain.Repo.preload(machine, :fly_detail)
     spawn_streamer(brain.id, {:fly, brain, machine})
   end
 
   defp start_with_machine(_brain, %Machine{}), do: {:ok, :no_op}
 
-  defp spawn_streamer(brain_id, payload) do
+  defp spawn_streamer(harness_id, payload) do
     # `Registry.lookup` raises ArgumentError if the named registry isn't
     # running (e.g. a stale dev server booted before this child was
     # added to the supervision tree). The streamer is best-effort live
     # logs — never block provisioning on its absence.
     existing =
       try do
-        Registry.lookup(@registry, brain_id)
+        Registry.lookup(@registry, harness_id)
       rescue
         ArgumentError -> []
       end
@@ -93,24 +93,24 @@ defmodule GBrain.Brains.LogStreamer do
 
       [] ->
         Task.Supervisor.start_child(
-          GBrain.Brains.LogStreamerSupervisor,
+          GBrain.Harnesses.LogStreamerSupervisor,
           __MODULE__,
           :run,
-          [brain_id, payload],
+          [harness_id, payload],
           restart: :transient
         )
     end
   end
 
   @doc false
-  def run(brain_id, payload) do
+  def run(harness_id, payload) do
     # Always exit cleanly. Whatever the underlying source does — Docker
     # daemon dies mid-stream, Fly API 502s in a loop, schema drift —
     # this Task should never raise back to its supervisor, because
     # abnormal exits count against the supervisor's restart budget and
     # a flapping streamer mustn't take down siblings.
     try do
-      case Registry.register(@registry, brain_id, nil) do
+      case Registry.register(@registry, harness_id, nil) do
         {:ok, _} -> :ok
         # Another streamer slipped in between our caller's lookup and
         # this register — yield to it.
@@ -118,8 +118,8 @@ defmodule GBrain.Brains.LogStreamer do
       end
 
       case payload do
-        {:docker, %Brain{} = brain} -> stream_docker(brain)
-        {:fly, %Brain{} = brain, %Machine{} = machine} -> poll_fly(brain, machine, nil, 0)
+        {:docker, %Harness{} = brain} -> stream_docker(brain)
+        {:fly, %Harness{} = brain, %Machine{} = machine} -> poll_fly(brain, machine, nil, 0)
       end
     catch
       :throw, :already_running ->
@@ -130,19 +130,23 @@ defmodule GBrain.Brains.LogStreamer do
         # tally an abnormal exit. The brain's chat is unaffected — only
         # the live log stream stops.
         require Logger
-        Logger.warning("[log_streamer] #{inspect(kind)} #{inspect(reason)} for brain=#{brain_id}")
+
+        Logger.warning(
+          "[log_streamer] #{inspect(kind)} #{inspect(reason)} for brain=#{harness_id}"
+        )
+
         :ok
     end
   end
 
   # ── Docker: docker logs -f via Port ─────────────────────────────
 
-  defp stream_docker(%Brain{id: brain_id} = brain) do
-    container = "gbrain-b#{brain_id}"
+  defp stream_docker(%Harness{id: harness_id} = brain) do
+    container = "gbrain-b#{harness_id}"
 
     case System.find_executable("docker") do
       nil ->
-        Brains.log(brain, "[streamer] docker binary not on PATH; no log stream available")
+        Harnesses.log(brain, "[streamer] docker binary not on PATH; no log stream available")
         :ok
 
       docker ->
@@ -155,7 +159,7 @@ defmodule GBrain.Brains.LogStreamer do
             args: ["logs", "-f", "--tail", "200", container]
           ])
 
-        Brains.log(brain, "[streamer] following docker logs for #{container}")
+        Harnesses.log(brain, "[streamer] following docker logs for #{container}")
         docker_loop(brain, port)
     end
   end
@@ -163,11 +167,11 @@ defmodule GBrain.Brains.LogStreamer do
   defp docker_loop(brain, port) do
     receive do
       {^port, {:data, {_kind, line}}} ->
-        Brains.log(brain, sanitize(line))
+        Harnesses.log(brain, sanitize(line))
         docker_loop(brain, port)
 
       {^port, {:exit_status, status}} ->
-        Brains.log(brain, "[streamer] docker logs exited (status #{status})")
+        Harnesses.log(brain, "[streamer] docker logs exited (status #{status})")
         :ok
     end
   end
@@ -178,7 +182,7 @@ defmodule GBrain.Brains.LogStreamer do
     :ok
   end
 
-  defp poll_fly(%Brain{} = brain, %Machine{} = machine, last_state, idle_polls) do
+  defp poll_fly(%Harness{} = brain, %Machine{} = machine, last_state, idle_polls) do
     fly_machine_id = fly_machine_id(machine)
 
     case fly_machine_id && fetch_fly_status(brain, fly_machine_id) do
@@ -186,7 +190,7 @@ defmodule GBrain.Brains.LogStreamer do
         :ok
 
       {:ok, :missing} ->
-        Brains.log(brain, "[streamer] machine no longer exists on Fly")
+        Harnesses.log(brain, "[streamer] machine no longer exists on Fly")
         :ok
 
       {:ok, state} when state == last_state ->
@@ -194,13 +198,13 @@ defmodule GBrain.Brains.LogStreamer do
         poll_fly(brain, machine, state, idle_polls + 1)
 
       {:ok, state} ->
-        Brains.log(brain, "[streamer] fly state: #{state}")
-        Brains.broadcast_status(brain, map_fly_state(state))
+        Harnesses.log(brain, "[streamer] fly state: #{state}")
+        Harnesses.broadcast_status(brain, map_fly_state(state))
         Process.sleep(@poll_ms)
         poll_fly(brain, machine, state, 0)
 
       {:error, reason} ->
-        Brains.log(brain, "[streamer] fly poll error: #{inspect(reason)}")
+        Harnesses.log(brain, "[streamer] fly poll error: #{inspect(reason)}")
         Process.sleep(@poll_ms)
         poll_fly(brain, machine, last_state, idle_polls + 1)
     end
@@ -213,12 +217,12 @@ defmodule GBrain.Brains.LogStreamer do
   defp fly_machine_id(%Machine{fly_detail: %{fly_machine_id: id}}), do: id
   defp fly_machine_id(%Machine{}), do: nil
 
-  defp fetch_fly_status(%Brain{id: brain_id}, fly_machine_id) do
+  defp fetch_fly_status(%Harness{id: harness_id}, fly_machine_id) do
     adapter = GBrain.Infra.MachineAdapter.adapter()
 
     opts =
       if adapter == GBrain.Infra.Adapters.Fly do
-        [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain_id)]
+        [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(harness_id)]
       else
         []
       end

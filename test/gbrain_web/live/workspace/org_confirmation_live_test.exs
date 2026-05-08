@@ -110,7 +110,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
       # Per-brain delete jobs enqueued, plus the org-level worker.
       jobs = GBrain.Repo.all(Oban.Job)
       workers = Enum.map(jobs, & &1.worker)
-      assert "GBrain.Workers.DeleteBrain" in workers
+      assert "GBrain.Workers.DeleteHarness" in workers
       assert "GBrain.Workers.DeleteOrg" in workers
     end
 

@@ -18,7 +18,7 @@ defmodule GBrainWeb.Gates.Waitlist do
 
   Defense in depth: the same approval check runs at the LV layer
   (`GBrainWeb.Workspace.WaitlistMount`) and at the data layer
-  (`GBrain.Brains.create/2`). The HTTP plug is the primary gate; the
+  (`GBrain.Harnesses.create/2`). The HTTP plug is the primary gate; the
   others catch bypasses.
   """
 

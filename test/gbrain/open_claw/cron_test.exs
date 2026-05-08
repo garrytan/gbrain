@@ -3,7 +3,7 @@ defmodule GBrain.OpenClaw.CronTest do
 
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   alias GBrain.OpenClaw.Cron
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Notes.StubClient
@@ -19,7 +19,7 @@ defmodule GBrain.OpenClaw.CronTest do
     # Gateway and notes endpoints can both ride the same scheme in
     # tests because no real socket binds.
     %Machine{
-      brain_id: brain.id,
+      harness_id: brain.id,
       adapter: :docker,
       status: :running,
       external_id: "gbrain-b#{brain.id}",
@@ -29,15 +29,15 @@ defmodule GBrain.OpenClaw.CronTest do
     }
     |> Repo.insert!()
 
-    %{brain_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
+    %{harness_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
 
     brain
   end
 
-  defp put_cron_response(brain_id, body) do
-    StubClient.put_cron(brain_id, body)
+  defp put_cron_response(harness_id, body) do
+    StubClient.put_cron(harness_id, body)
   end
 
   describe "list/1 — preconditions" do
@@ -50,7 +50,7 @@ defmodule GBrain.OpenClaw.CronTest do
       brain = brain_fixture(org_fixture())
 
       %Machine{
-        brain_id: brain.id,
+        harness_id: brain.id,
         adapter: :docker,
         status: :running,
         endpoint_url: nil
@@ -64,7 +64,7 @@ defmodule GBrain.OpenClaw.CronTest do
       brain = brain_fixture(org_fixture())
 
       %Machine{
-        brain_id: brain.id,
+        harness_id: brain.id,
         adapter: :docker,
         status: :running,
         endpoint_url: "ws://127.0.0.1:18789"

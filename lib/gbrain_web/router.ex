@@ -132,12 +132,12 @@ defmodule GBrainWeb.Router do
            AccountIdentityConfirmationLive,
            :show
 
-      live "/brains/:brain_id/chat", BrainChatLive, :show
-      live "/brains/:brain_id/notes", BrainNotesLive, :show
-      live "/brains/:brain_id/notes/*path", BrainNotesLive, :show
-      live "/brains/:brain_id/schedule", BrainScheduleLive, :show
-      live "/brains/:brain_id/settings", BrainSettingsLive, :show
-      live "/brains/:brain_id/confirmation", BrainConfirmationLive, :show
+      live "/brains/:harness_id/chat", BrainChatLive, :show
+      live "/brains/:harness_id/notes", BrainNotesLive, :show
+      live "/brains/:harness_id/notes/*path", BrainNotesLive, :show
+      live "/brains/:harness_id/schedule", BrainScheduleLive, :show
+      live "/brains/:harness_id/settings", BrainSettingsLive, :show
+      live "/brains/:harness_id/confirmation", BrainConfirmationLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
       live "/orgs/:org_id/settings", OrgSettingsLive, :show
       live "/orgs/:org_id/confirmation", OrgConfirmationLive, :show
@@ -155,7 +155,7 @@ defmodule GBrainWeb.Router do
   # Allow-list-gated operator surface. The pipeline 404s any user not
   # in :gbrain, :admin_emails — the section's existence isn't part
   # of the public surface. V1 surfaces a live activity tail per brain;
-  # the data isn't persisted (PubSub-only via Brains.AdminBus).
+  # the data isn't persisted (PubSub-only via Harnesses.AdminBus).
 
   scope "/admin", GBrainWeb.Admin do
     pipe_through [:browser, :require_admin]
@@ -164,8 +164,8 @@ defmodule GBrainWeb.Router do
       on_mount: [{GBrainWeb.Admin.Auth, :require_admin}] do
       live "/", BrainsLive, :index
       live "/brains", BrainsLive, :index
-      live "/brains/:brain_id/activity", BrainActivityLive, :show
-      live "/brains/:brain_id/skills", BrainSkillsLive, :show
+      live "/brains/:harness_id/activity", BrainActivityLive, :show
+      live "/brains/:harness_id/skills", BrainSkillsLive, :show
       live "/waitlist", WaitlistLive, :index
     end
   end

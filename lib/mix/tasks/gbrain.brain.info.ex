@@ -10,7 +10,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
     * **Brain** — id, name, org, agent type
     * **Machine** — adapter, lifecycle status, external id, endpoint,
       last_agent_at + last_agent_status (the cached presence row)
-    * **Derived status** — what `Brains.derive_status/1` returns,
+    * **Derived status** — what `Harnesses.derive_status/1` returns,
       i.e. the truthful pill the UI should be showing
     * **Gateway** — `openclaw gateway health` from inside the container
     * **Tasks** — `openclaw tasks list` (most recent few)
@@ -30,9 +30,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
   def run(_args) do
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
-    brain = GBrain.Brains.get(brain_id) || Mix.raise("No brain with id #{brain_id}")
-    brain = GBrain.Brains.with_runtime(brain)
+    harness_id = parse_harness_id()
+    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
+    brain = GBrain.Harnesses.with_runtime(brain)
 
     print_section("Brain", [
       {"id", brain.id},
@@ -45,13 +45,13 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
 
     print_section("Machine", machine_lines(machine))
 
-    health = GBrain.Brains.compute_health(brain)
+    health = GBrain.Harnesses.compute_health(brain)
     print_section("Compute", compute_lines(health))
 
     print_section("Timeline", timeline_lines(brain))
 
     print_section("Derived status", [
-      {"status", inspect(GBrain.Brains.derive_status(brain))}
+      {"status", inspect(GBrain.Harnesses.derive_status(brain))}
     ])
 
     if machine && machine.external_id do
@@ -68,7 +68,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
   defp compute_lines({tag, details}) do
     base = [
       {"tag", inspect(tag)},
-      {"diagnosis", GBrain.Brains.diagnose_compute_health({tag, details})}
+      {"diagnosis", GBrain.Harnesses.diagnose_compute_health({tag, details})}
     ]
 
     case details do
@@ -88,7 +88,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
   defp extra_compute_lines(_, _), do: []
 
   defp timeline_lines(brain) do
-    case GBrain.Brains.Lifecycle.timeline(brain, limit: 8) do
+    case GBrain.Harnesses.Lifecycle.timeline(brain, limit: 8) do
       [] ->
         [{"(none)", "—"}]
 
@@ -147,7 +147,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
         "── #{title} " <> String.duplicate("─", max(0, 60 - byte_size(title))) <> IO.ANSI.reset()
     )
 
-    case GBrain.Brains.exec(brain, cmd) do
+    case GBrain.Harnesses.exec(brain, cmd) do
       {:ok, output} ->
         output
         |> String.trim()
@@ -175,7 +175,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
   defp indent(text, prefix),
     do: text |> String.split("\n") |> Enum.map_join("\n", &(prefix <> &1))
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id> in the environment.")

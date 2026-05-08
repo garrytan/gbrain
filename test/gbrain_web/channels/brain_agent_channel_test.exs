@@ -3,18 +3,18 @@ defmodule GBrainWeb.BrainAgentChannelTest do
 
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.{AgentPresence, Machine}
+  alias GBrain.Harnesses.{AgentPresence, Machine}
   alias GBrain.OpenClaw.Credential
   alias GBrain.Repo
   alias GBrainWeb.BrainAgentSocket
 
   defp running_machine!(brain) do
-    %Machine{brain_id: brain.id, adapter: :docker, status: :running}
+    %Machine{harness_id: brain.id, adapter: :docker, status: :running}
     |> Repo.insert!()
   end
 
   defp insert_credential!(brain, token \\ "tok-#{System.unique_integer([:positive])}") do
-    %{brain_id: brain.id, auth_token: token}
+    %{harness_id: brain.id, auth_token: token}
     |> Credential.create_changeset()
     |> Repo.insert!()
 
@@ -22,16 +22,16 @@ defmodule GBrainWeb.BrainAgentChannelTest do
   end
 
   defp connect_brain(brain, token) do
-    connect(BrainAgentSocket, %{"token" => token, "brain_id" => brain.id})
+    connect(BrainAgentSocket, %{"token" => token, "harness_id" => brain.id})
   end
 
   describe "BrainAgentSocket.connect/3" do
-    test "accepts a valid token + brain_id" do
+    test "accepts a valid token + harness_id" do
       brain = brain_fixture(org_fixture())
       token = insert_credential!(brain)
 
       assert {:ok, socket} = connect_brain(brain, token)
-      assert socket.assigns.brain_id == brain.id
+      assert socket.assigns.harness_id == brain.id
     end
 
     test "rejects when the token doesn't match" do
@@ -47,10 +47,10 @@ defmodule GBrainWeb.BrainAgentChannelTest do
     end
 
     test "rejects when token is missing" do
-      assert :error = connect(BrainAgentSocket, %{"brain_id" => 1})
+      assert :error = connect(BrainAgentSocket, %{"harness_id" => 1})
     end
 
-    test "rejects when brain_id is missing" do
+    test "rejects when harness_id is missing" do
       assert :error = connect(BrainAgentSocket, %{"token" => "x"})
     end
 
@@ -60,9 +60,9 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       assert :error = connect_brain(brain, "")
     end
 
-    test "rejects non-positive brain_id" do
-      assert :error = connect(BrainAgentSocket, %{"token" => "x", "brain_id" => 0})
-      assert :error = connect(BrainAgentSocket, %{"token" => "x", "brain_id" => -1})
+    test "rejects non-positive harness_id" do
+      assert :error = connect(BrainAgentSocket, %{"token" => "x", "harness_id" => 0})
+      assert :error = connect(BrainAgentSocket, %{"token" => "x", "harness_id" => -1})
     end
   end
 
@@ -79,13 +79,13 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       assert {:ok, _, joined_socket} =
                subscribe_and_join(socket, AgentPresence.topic(brain.id), %{})
 
-      assert joined_socket.assigns.brain_id == brain.id
+      assert joined_socket.assigns.harness_id == brain.id
     end
 
     test "rejects squatting another brain's topic with a valid socket",
          %{socket: socket} do
       # Socket is auth'd for brain.id, but we try to join a different topic.
-      other_topic = AgentPresence.topic(socket.assigns.brain_id + 999)
+      other_topic = AgentPresence.topic(socket.assigns.harness_id + 999)
 
       assert {:error, %{reason: "invalid_topic"}} =
                subscribe_and_join(socket, other_topic, %{})
@@ -93,10 +93,10 @@ defmodule GBrainWeb.BrainAgentChannelTest do
 
     test "rejects topics with the wrong shape", %{socket: socket} do
       assert {:error, %{reason: "invalid_topic"}} =
-               subscribe_and_join(socket, "brains:#{socket.assigns.brain_id}", %{})
+               subscribe_and_join(socket, "brains:#{socket.assigns.harness_id}", %{})
 
       assert {:error, %{reason: "invalid_topic"}} =
-               subscribe_and_join(socket, "brains:#{socket.assigns.brain_id}:machine", %{})
+               subscribe_and_join(socket, "brains:#{socket.assigns.harness_id}:machine", %{})
     end
   end
 
@@ -114,7 +114,7 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       # The :after_join handle_info runs as part of subscribe_and_join's flush.
       Process.sleep(50)
 
-      machine = Repo.get_by(Machine, brain_id: brain.id)
+      machine = Repo.get_by(Machine, harness_id: brain.id)
       assert machine.last_agent_status == :ok
       assert machine.last_agent_at != nil
       assert machine.consecutive_failures == 0
@@ -123,7 +123,7 @@ defmodule GBrainWeb.BrainAgentChannelTest do
     test "join leaves a healthy :running row at :running (no spurious transition)",
          %{brain: brain} do
       Process.sleep(50)
-      machine = Repo.get_by(Machine, brain_id: brain.id)
+      machine = Repo.get_by(Machine, harness_id: brain.id)
       assert machine.status == :running
     end
 
@@ -142,7 +142,7 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       :timer.sleep(50)
       refute_reply ref, _, _, 0
 
-      machine = Repo.get_by(Machine, brain_id: brain.id)
+      machine = Repo.get_by(Machine, harness_id: brain.id)
       assert machine.last_agent_status == :ok
       assert is_integer(machine.last_agent_latency_ms)
       assert machine.last_agent_latency_ms >= 0
@@ -156,7 +156,7 @@ defmodule GBrainWeb.BrainAgentChannelTest do
 
       :timer.sleep(50)
 
-      machine = Repo.get_by(Machine, brain_id: brain.id)
+      machine = Repo.get_by(Machine, harness_id: brain.id)
       assert machine.last_agent_status == :degraded
     end
 
@@ -173,7 +173,7 @@ defmodule GBrainWeb.BrainAgentChannelTest do
 
       :timer.sleep(50)
 
-      machine = Repo.get_by(Machine, brain_id: brain.id)
+      machine = Repo.get_by(Machine, harness_id: brain.id)
       assert machine.last_agent_status == :ok
       # Connection still alive — sending another well-formed message works.
       push(socket, "update_meta", %{"gateway_ok" => true})
@@ -192,7 +192,7 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       brain = brain_fixture(org_fixture())
 
       _machine =
-        %Machine{brain_id: brain.id, adapter: :docker, status: :degraded}
+        %Machine{harness_id: brain.id, adapter: :docker, status: :degraded}
         |> Repo.insert!()
 
       token = insert_credential!(brain)
@@ -202,12 +202,12 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       # hide the composer here. The fix is that successful presence
       # rejoin is proof the brain is alive, so the lifecycle row should
       # auto-advance.
-      assert Repo.get_by(Machine, brain_id: brain.id).status == :degraded
+      assert Repo.get_by(Machine, harness_id: brain.id).status == :degraded
 
       {:ok, _, _joined} = subscribe_and_join(socket, AgentPresence.topic(brain.id), %{})
       Process.sleep(50)
 
-      assert Repo.get_by(Machine, brain_id: brain.id).status == :running
+      assert Repo.get_by(Machine, harness_id: brain.id).status == :running
     end
 
     test "a healthy heartbeat (gateway_ok=true) flips :degraded → :running",
@@ -222,7 +222,7 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       # Start :running so the join doesn't do the recovery for us —
       # we want to test the heartbeat path specifically.
       _machine =
-        %Machine{brain_id: brain.id, adapter: :docker, status: :running}
+        %Machine{harness_id: brain.id, adapter: :docker, status: :running}
         |> Repo.insert!()
 
       token = insert_credential!(brain)
@@ -234,12 +234,12 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       # connected. (Production source: `do_recreate`'s ensure_paired
       # retry timing out post-success.)
       {:ok, _} =
-        GBrain.Brains.Lifecycle.mark_degraded(brain,
+        GBrain.Harnesses.Lifecycle.mark_degraded(brain,
           source: :brains,
           reason: "simulated post-recovery cosmetic"
         )
 
-      assert Repo.get_by(Machine, brain_id: brain.id).status == :degraded
+      assert Repo.get_by(Machine, harness_id: brain.id).status == :degraded
 
       push(joined, "update_meta", %{
         "client_sent_at_ms" => System.system_time(:millisecond),
@@ -248,14 +248,14 @@ defmodule GBrainWeb.BrainAgentChannelTest do
 
       Process.sleep(100)
 
-      assert Repo.get_by(Machine, brain_id: brain.id).status == :running
+      assert Repo.get_by(Machine, harness_id: brain.id).status == :running
     end
 
     test "an unhealthy heartbeat (gateway_ok=false) does NOT lift :degraded" do
       brain = brain_fixture(org_fixture())
 
       _machine =
-        %Machine{brain_id: brain.id, adapter: :docker, status: :degraded}
+        %Machine{harness_id: brain.id, adapter: :docker, status: :degraded}
         |> Repo.insert!()
 
       token = insert_credential!(brain)
@@ -268,10 +268,10 @@ defmodule GBrainWeb.BrainAgentChannelTest do
       # push gateway_ok=false.
       {:ok, _, joined} = subscribe_and_join(socket, AgentPresence.topic(brain.id), %{})
       Process.sleep(50)
-      assert Repo.get_by(Machine, brain_id: brain.id).status == :running
+      assert Repo.get_by(Machine, harness_id: brain.id).status == :running
 
       {:ok, _} =
-        GBrain.Brains.Lifecycle.mark_degraded(brain,
+        GBrain.Harnesses.Lifecycle.mark_degraded(brain,
           source: :brains,
           reason: "test: simulated brain-side trouble"
         )
@@ -285,7 +285,7 @@ defmodule GBrainWeb.BrainAgentChannelTest do
 
       # A heartbeat that says "I'm not OK" must not auto-recover. The
       # row stays :degraded until the brain reports healthy.
-      assert Repo.get_by(Machine, brain_id: brain.id).status == :degraded
+      assert Repo.get_by(Machine, harness_id: brain.id).status == :degraded
     end
   end
 end

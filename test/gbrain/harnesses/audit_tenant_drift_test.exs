@@ -1,6 +1,6 @@
-defmodule GBrain.Brains.AuditTenantDriftTest do
+defmodule GBrain.Harnesses.AuditTenantDriftTest do
   @moduledoc """
-  `Brains.audit_tenant_drift/0` delegates the real classification
+  `Harnesses.audit_tenant_drift/0` delegates the real classification
   work to the configured adapter's `audit_drift/1` callback. The
   Brains-level test only verifies the delegation: when the adapter
   reports `:not_applicable`, Brains passes it through.
@@ -11,7 +11,7 @@ defmodule GBrain.Brains.AuditTenantDriftTest do
   """
   use GBrain.DataCase, async: false
 
-  alias GBrain.Brains
+  alias GBrain.Harnesses
   alias GBrain.Infra.Adapters.Stub
 
   setup do
@@ -30,7 +30,7 @@ defmodule GBrain.Brains.AuditTenantDriftTest do
   describe "audit_tenant_drift/0" do
     test "delegates to the configured adapter and surfaces :not_applicable", %{agent: agent} do
       Stub.with_agent(agent, fn ->
-        assert {:ok, :not_applicable} = Brains.audit_tenant_drift()
+        assert {:ok, :not_applicable} = Harnesses.audit_tenant_drift()
       end)
     end
   end

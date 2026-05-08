@@ -122,11 +122,11 @@ defmodule GBrain.Orgs do
           already
       end
 
-    # Enqueue brain deletes. Brains.enqueue_delete already flips each
+    # Enqueue brain deletes. Harnesses.enqueue_delete already flips each
     # machine to :destroying + broadcasts; we don't need to mirror that
     # state machine here.
-    for brain <- GBrain.Brains.list_for_org(org) do
-      _ = GBrain.Brains.enqueue_delete(brain, confirmed_by_user_id: confirmed_by)
+    for brain <- GBrain.Harnesses.list_for_org(org) do
+      _ = GBrain.Harnesses.enqueue_delete(brain, confirmed_by_user_id: confirmed_by)
     end
 
     args = %{
@@ -150,7 +150,7 @@ defmodule GBrain.Orgs do
   """
   @spec delete(Org.t()) :: :ok | {:error, :brains_remaining | term()}
   def delete(%Org{} = org) do
-    case GBrain.Brains.list_for_org(org) do
+    case GBrain.Harnesses.list_for_org(org) do
       [] ->
         case Repo.delete(org) do
           {:ok, _} ->

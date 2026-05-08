@@ -1,7 +1,7 @@
-defmodule GBrain.Brains.LifecycleTest do
+defmodule GBrain.Harnesses.LifecycleTest do
   use GBrain.DataCase, async: true
 
-  alias GBrain.Brains.{Lifecycle, Machine, MachineTransition}
+  alias GBrain.Harnesses.{Lifecycle, Machine, MachineTransition}
   alias GBrain.Repo
   import GBrain.TestHelpers
 
@@ -9,7 +9,7 @@ defmodule GBrain.Brains.LifecycleTest do
     brain = brain_fixture(org_fixture())
 
     {:ok, _} =
-      %{brain_id: brain.id, adapter: :docker, status: status}
+      %{harness_id: brain.id, adapter: :docker, status: status}
       |> Machine.create_changeset()
       |> Repo.insert()
 

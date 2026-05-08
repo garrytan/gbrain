@@ -1,15 +1,15 @@
-defmodule GBrain.Brains.AdminBusTest do
+defmodule GBrain.Harnesses.AdminBusTest do
   use GBrain.DataCase, async: true
 
-  alias GBrain.Brains.AdminBus
+  alias GBrain.Harnesses.AdminBus
 
   describe "subscribe + broadcast" do
     test "subscribers receive broadcasts on the brain's topic" do
-      brain_id = System.unique_integer([:positive])
-      :ok = AdminBus.subscribe(brain_id)
+      harness_id = System.unique_integer([:positive])
+      :ok = AdminBus.subscribe(harness_id)
 
       :ok =
-        AdminBus.broadcast(brain_id, %{
+        AdminBus.broadcast(harness_id, %{
           kind: :chat_user_message,
           source: :test,
           summary: "hello"
@@ -19,20 +19,20 @@ defmodule GBrain.Brains.AdminBusTest do
     end
 
     test "broadcasts include an :at timestamp when caller doesn't supply one" do
-      brain_id = System.unique_integer([:positive])
-      :ok = AdminBus.subscribe(brain_id)
+      harness_id = System.unique_integer([:positive])
+      :ok = AdminBus.subscribe(harness_id)
 
       :ok =
-        AdminBus.broadcast(brain_id, %{kind: :other, source: :test, summary: "x"})
+        AdminBus.broadcast(harness_id, %{kind: :other, source: :test, summary: "x"})
 
       assert_receive {:admin_event, %{at: %DateTime{}}}
     end
 
     test "broadcasts default :detail to nil" do
-      brain_id = System.unique_integer([:positive])
-      :ok = AdminBus.subscribe(brain_id)
+      harness_id = System.unique_integer([:positive])
+      :ok = AdminBus.subscribe(harness_id)
 
-      :ok = AdminBus.broadcast(brain_id, %{kind: :other, source: :test, summary: "x"})
+      :ok = AdminBus.broadcast(harness_id, %{kind: :other, source: :test, summary: "x"})
 
       assert_receive {:admin_event, %{detail: nil}}
     end
@@ -48,8 +48,8 @@ defmodule GBrain.Brains.AdminBusTest do
     end
 
     test "no subscribers means broadcast is still :ok" do
-      brain_id = System.unique_integer([:positive])
-      assert :ok = AdminBus.broadcast(brain_id, %{kind: :other, source: :t, summary: "drop"})
+      harness_id = System.unique_integer([:positive])
+      assert :ok = AdminBus.broadcast(harness_id, %{kind: :other, source: :t, summary: "drop"})
     end
   end
 end

@@ -28,8 +28,8 @@ defmodule Mix.Tasks.Gbrain.Brain.Ssh do
   def run(args) do
     {target_args, command_args} = split_at_dashdash(args)
     target = GBrain.Targets.CLI.resolve_target!(target_args)
-    brain_id = parse_brain_id()
-    app = GBrain.Targets.CLI.tenant_app_name!(target, brain_id)
+    harness_id = parse_harness_id()
+    app = GBrain.Targets.CLI.tenant_app_name!(target, harness_id)
 
     flyctl_args =
       ["ssh", "console", "-a", app] ++
@@ -41,7 +41,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ssh do
 
     Mix.shell().info(
       IO.ANSI.faint() <>
-        "[ssh] target=#{target} brain=#{brain_id} app=#{app}#{if command_args != [], do: " cmd=#{inspect(command_args)}", else: ""}" <>
+        "[ssh] target=#{target} brain=#{harness_id} app=#{app}#{if command_args != [], do: " cmd=#{inspect(command_args)}", else: ""}" <>
         IO.ANSI.reset()
     )
 
@@ -55,7 +55,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ssh do
     end
   end
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id> in the environment.")

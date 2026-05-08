@@ -18,21 +18,21 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Brains
+  alias GBrain.Harnesses
   alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.Workspace.BrainSidebar.Components
   import GBrainWeb.Workspace.UI
 
   @impl true
-  def mount(%{"brain_id" => brain_id}, _session, socket) do
+  def mount(%{"harness_id" => harness_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    case BrainAccess.authorize(user, brain_id) do
+    case BrainAccess.authorize(user, harness_id) do
       {:redirect, path, msg} ->
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
       {:ok, brain, org} ->
-        brain = Brains.with_runtime(brain)
+        brain = Harnesses.with_runtime(brain)
 
         {:ok,
          socket
@@ -40,7 +40,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
          |> assign(:user, user)
          |> assign(:brain, brain)
          |> assign(:org, org)
-         |> assign(:status, Brains.derive_status(brain))
+         |> assign(:status, Harnesses.derive_status(brain))
          |> assign(:selected, nil)
          |> assign(:rendered, nil)
          |> assign(:filter, "")
@@ -94,7 +94,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   end
 
   defp load_notes(socket) do
-    case Brains.list_notes(socket.assigns.brain) do
+    case Harnesses.list_notes(socket.assigns.brain) do
       {:ok, notes} ->
         socket
         |> assign(:notes, notes)
@@ -108,7 +108,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   end
 
   defp load_note(socket, path) do
-    case Brains.read_note(socket.assigns.brain, path) do
+    case Harnesses.read_note(socket.assigns.brain, path) do
       {:ok, body} ->
         rendered = render_markdown(body)
         assign(socket, selected: %{path: path, body: body}, rendered: rendered)

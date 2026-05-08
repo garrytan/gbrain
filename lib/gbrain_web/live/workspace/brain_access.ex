@@ -11,10 +11,10 @@ defmodule GBrainWeb.Workspace.BrainAccess do
   the read+chat gate, not a write/admin gate.
   """
 
-  alias GBrain.{Brains, Orgs}
+  alias GBrain.{Harnesses, Orgs}
 
   @type access_result ::
-          {:ok, GBrain.Brains.Brain.t(), GBrain.Orgs.Org.t()}
+          {:ok, GBrain.Harnesses.Harness.t(), GBrain.Orgs.Org.t()}
           | {:redirect, String.t(), String.t()}
 
   @doc """
@@ -22,7 +22,7 @@ defmodule GBrainWeb.Workspace.BrainAccess do
 
   Returns:
     * `{:ok, brain, org}` — happy path. Brain has not yet been runtime-
-      preloaded; caller usually follows up with `Brains.with_runtime/1`.
+      preloaded; caller usually follows up with `Harnesses.with_runtime/1`.
     * `{:redirect, path, message}` — caller should `put_flash` + redirect.
 
   Each failure mode picks its own redirect target so the user lands
@@ -30,25 +30,25 @@ defmodule GBrainWeb.Workspace.BrainAccess do
   workspace.
   """
   @spec authorize(map() | nil, String.t()) :: access_result()
-  def authorize(nil, _brain_id), do: {:redirect, "/", "Sign in to view this brain."}
+  def authorize(nil, _harness_id), do: {:redirect, "/", "Sign in to view this brain."}
 
-  def authorize(user, brain_id) when is_binary(brain_id) do
-    with {:ok, brain} <- fetch_brain(brain_id),
+  def authorize(user, harness_id) when is_binary(harness_id) do
+    with {:ok, brain} <- fetch_brain(harness_id),
          {:ok, org} <- fetch_member_org(brain, user) do
       {:ok, brain, org}
     end
   end
 
-  defp fetch_brain(brain_id) do
-    with {id, ""} <- Integer.parse(brain_id),
-         %Brains.Brain{} = brain <- Brains.get(id) do
+  defp fetch_brain(harness_id) do
+    with {id, ""} <- Integer.parse(harness_id),
+         %Harnesses.Harness{} = brain <- Harnesses.get(id) do
       {:ok, brain}
     else
       _ -> {:redirect, "/workspace", "Brain not found."}
     end
   end
 
-  defp fetch_member_org(%Brains.Brain{org_id: org_id}, user) do
+  defp fetch_member_org(%Harnesses.Harness{org_id: org_id}, user) do
     case Orgs.get(org_id) do
       %Orgs.Org{} = org ->
         if Orgs.member?(org, user),

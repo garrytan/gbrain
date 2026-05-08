@@ -1,7 +1,7 @@
-defmodule GBrain.Brains.MachineFlyDetailTest do
+defmodule GBrain.Harnesses.MachineFlyDetailTest do
   use GBrain.DataCase, async: true
 
-  alias GBrain.Brains.{Machine, MachineFlyDetail}
+  alias GBrain.Harnesses.{Machine, MachineFlyDetail}
   alias GBrain.Repo
   import GBrain.TestHelpers
 
@@ -9,7 +9,7 @@ defmodule GBrain.Brains.MachineFlyDetailTest do
     brain = brain_fixture(org_fixture())
 
     {:ok, machine} =
-      %{brain_id: brain.id, adapter: :fly, status: :pending}
+      %{harness_id: brain.id, adapter: :fly, status: :pending}
       |> Machine.create_changeset()
       |> Repo.insert()
 
@@ -48,7 +48,7 @@ defmodule GBrain.Brains.MachineFlyDetailTest do
   test "enforces unique fly_machine_id when present", %{machine: machine} do
     {:ok, second} =
       %{
-        brain_id: brain_fixture(org_fixture()).id,
+        harness_id: brain_fixture(org_fixture()).id,
         adapter: :fly,
         status: :pending
       }

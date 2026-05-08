@@ -25,12 +25,12 @@ defmodule Mix.Tasks.Gbrain.Brain.Delete do
   def run(args) do
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
+    harness_id = parse_harness_id()
     skip_stripe? = "--skip-stripe" in args
 
-    case GBrain.Brains.get(brain_id) do
+    case GBrain.Harnesses.get(harness_id) do
       nil ->
-        Mix.raise("No brain with id #{brain_id}")
+        Mix.raise("No brain with id #{harness_id}")
 
       brain ->
         Mix.shell().info(
@@ -39,7 +39,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Delete do
             IO.ANSI.reset()
         )
 
-        case GBrain.Brains.delete(brain, cancel_subscription: not skip_stripe?) do
+        case GBrain.Harnesses.delete(brain, cancel_subscription: not skip_stripe?) do
           :ok ->
             Mix.shell().info(IO.ANSI.green() <> "  → Done." <> IO.ANSI.reset())
 
@@ -49,7 +49,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Delete do
     end
   end
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id>")

@@ -1,9 +1,9 @@
-defmodule GBrain.Brains.LogStreamerTest do
+defmodule GBrain.Harnesses.LogStreamerTest do
   use GBrain.DataCase, async: false
 
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.LogStreamer
+  alias GBrain.Harnesses.LogStreamer
 
   # The streamer's docker/fly streaming paths require real
   # infrastructure (Docker daemon running, Fly machines API
@@ -19,7 +19,7 @@ defmodule GBrain.Brains.LogStreamerTest do
     brain = brain_fixture(org_fixture())
 
     assert {:ok, :no_op} = LogStreamer.start(brain)
-    assert Registry.lookup(GBrain.Brains.LogStreamerRegistry, brain.id) == []
+    assert Registry.lookup(GBrain.Harnesses.LogStreamerRegistry, brain.id) == []
   end
 
   test "no-ops when the brain doesn't exist" do

@@ -1,11 +1,11 @@
-defmodule GBrain.Workers.ProvisionBrainTest do
+defmodule GBrain.Workers.ProvisionHarnessTest do
   use GBrain.DataCase, async: false
 
   import GBrain.TestHelpers
 
-  alias GBrain.Brains
+  alias GBrain.Harnesses
   alias GBrain.Infra.Adapters.Stub
-  alias GBrain.Workers.ProvisionBrain
+  alias GBrain.Workers.ProvisionHarness
 
   setup do
     {:ok, agent} = Stub.start_link()
@@ -16,10 +16,10 @@ defmodule GBrain.Workers.ProvisionBrainTest do
     brain = brain_fixture(org_fixture())
 
     Stub.with_agent(agent, fn ->
-      assert :ok = perform_job(ProvisionBrain, %{"brain_id" => brain.id})
+      assert :ok = perform_job(ProvisionHarness, %{"harness_id" => brain.id})
     end)
 
-    machine = Brains.current_machine(brain)
+    machine = Harnesses.current_machine(brain)
     assert machine != nil
     assert machine.status == :running
 
@@ -32,16 +32,16 @@ defmodule GBrain.Workers.ProvisionBrainTest do
     brain = brain_fixture(org_fixture())
 
     Stub.with_agent(agent, fn ->
-      :ok = perform_job(ProvisionBrain, %{"brain_id" => brain.id})
+      :ok = perform_job(ProvisionHarness, %{"harness_id" => brain.id})
       first_calls = length(Stub.calls(agent))
 
-      :ok = perform_job(ProvisionBrain, %{"brain_id" => brain.id})
+      :ok = perform_job(ProvisionHarness, %{"harness_id" => brain.id})
       assert length(Stub.calls(agent)) == first_calls
     end)
   end
 
   test "errors out cleanly when the brain doesn't exist" do
-    assert {:error, _} = perform_job(ProvisionBrain, %{"brain_id" => 99_999_999})
+    assert {:error, _} = perform_job(ProvisionHarness, %{"harness_id" => 99_999_999})
   end
 
   defp perform_job(worker, args) do

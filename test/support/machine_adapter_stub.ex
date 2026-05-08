@@ -41,16 +41,16 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def ensure_app(brain_id) do
-    record({:ensure_app, brain_id})
-    Agent.update(agent(), fn s -> %{s | apps: MapSet.put(s.apps, brain_id)} end)
+  def ensure_app(harness_id) do
+    record({:ensure_app, harness_id})
+    Agent.update(agent(), fn s -> %{s | apps: MapSet.put(s.apps, harness_id)} end)
     :ok
   end
 
   @impl true
-  def destroy_app(brain_id) do
-    record({:destroy_app, brain_id})
-    Agent.update(agent(), fn s -> %{s | apps: MapSet.delete(s.apps, brain_id)} end)
+  def destroy_app(harness_id) do
+    record({:destroy_app, harness_id})
+    Agent.update(agent(), fn s -> %{s | apps: MapSet.delete(s.apps, harness_id)} end)
     :ok
   end
 
@@ -139,13 +139,13 @@ defmodule GBrain.Infra.Adapters.Stub do
     # mount in a separate process from the test pid, so we can't use
     # the test's process dictionary). Brain id comes from the
     # `b<id>` adapter name shape.
-    brain_id =
+    harness_id =
       case Integer.parse(String.trim_leading(name, "b")) do
         {n, _} -> n
         :error -> 0
       end
 
-    {:ok, %{host: "127.0.0.1", port: 28_000 + brain_id}}
+    {:ok, %{host: "127.0.0.1", port: 28_000 + harness_id}}
   end
 
   @impl true
@@ -184,10 +184,10 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def per_call_opts(_brain_id), do: []
+  def per_call_opts(_harness_id), do: []
 
   @impl true
-  def audit_drift(_known_brain_ids), do: {:ok, :not_applicable}
+  def audit_drift(_known_harness_ids), do: {:ok, :not_applicable}
 
   @impl true
   def exec(id, cmd, opts \\ []) do

@@ -35,8 +35,8 @@ defmodule Mix.Tasks.Gbrain.Brain.Ask do
 
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
-    brain = GBrain.Brains.get(brain_id) || Mix.raise("No brain with id #{brain_id}")
+    harness_id = parse_harness_id()
+    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
 
     session_id = opts[:session_id] || "brain-#{brain.id}"
     thinking = opts[:thinking] || "minimal"
@@ -52,7 +52,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ask do
       message
     ]
 
-    case GBrain.Brains.exec(brain, cmd) do
+    case GBrain.Harnesses.exec(brain, cmd) do
       {:ok, output} ->
         IO.write(output)
 
@@ -61,7 +61,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ask do
     end
   end
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id> in the environment.")

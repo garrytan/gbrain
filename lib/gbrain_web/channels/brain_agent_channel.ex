@@ -20,7 +20,7 @@ defmodule GBrainWeb.BrainAgentChannel do
   ## Defense-in-depth
 
   The socket already authenticated the brain by token and assigned
-  `brain_id`. We *also* verify that the brain id parsed from the
+  `harness_id`. We *also* verify that the brain id parsed from the
   topic matches the assigned one — so a brain with a valid token
   cannot squat another brain's topic.
 
@@ -29,21 +29,21 @@ defmodule GBrainWeb.BrainAgentChannel do
   This module lives under `lib/gbrain_web/channels/` because a
   Phoenix.Channel is a web-layer concern (parallel to controllers and
   LiveViews). It does not import from `GBrain.Infra`. It calls into
-  `GBrain.Brains.AgentPresence` (already exported) and the Machine
+  `GBrain.Harnesses.AgentPresence` (already exported) and the Machine
   schema.
   """
 
   use GBrainWeb, :channel
 
-  alias GBrain.Brains
-  alias GBrain.Brains.{AgentPresence, Lifecycle}
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.{AgentPresence, Lifecycle}
 
   require Logger
 
   @impl true
   def join(topic, _params, socket) do
-    with {:ok, topic_brain_id} <- AgentPresence.brain_id_from_topic(topic),
-         true <- topic_brain_id == socket.assigns.brain_id do
+    with {:ok, topic_harness_id} <- AgentPresence.harness_id_from_topic(topic),
+         true <- topic_harness_id == socket.assigns.harness_id do
       send(self(), :after_join)
       {:ok, socket}
     else
@@ -53,12 +53,12 @@ defmodule GBrainWeb.BrainAgentChannel do
 
   @impl true
   def handle_info(:after_join, socket) do
-    brain_id = socket.assigns.brain_id
+    harness_id = socket.assigns.harness_id
     now = DateTime.utc_now()
     now_ms = System.system_time(:millisecond)
 
     {:ok, _ref} =
-      AgentPresence.track(socket, "brain:#{brain_id}", %{
+      AgentPresence.track(socket, "brain:#{harness_id}", %{
         joined_at_ms: now_ms,
         last_seen_at_ms: now_ms,
         gateway_ok: nil,
@@ -66,7 +66,7 @@ defmodule GBrainWeb.BrainAgentChannel do
         latency_ms: nil
       })
 
-    Brains.update_agent_health(brain_id, %{
+    Harnesses.update_agent_health(harness_id, %{
       last_agent_at: now,
       last_agent_status: :ok,
       last_agent_latency_ms: nil,
@@ -80,18 +80,18 @@ defmodule GBrainWeb.BrainAgentChannel do
     # UI un-bouncers the chat composer without operator intervention.
     # Idempotent against a healthy :running row — Lifecycle returns
     # {:error, _} on the no-op transition and we ignore it.
-    maybe_recover_from_degraded(brain_id)
+    maybe_recover_from_degraded(harness_id)
 
     {:noreply, socket}
   end
 
-  defp maybe_recover_from_degraded(brain_id) do
-    case Brains.get(brain_id) do
+  defp maybe_recover_from_degraded(harness_id) do
+    case Harnesses.get(harness_id) do
       nil ->
         :ok
 
       brain ->
-        case Brains.current_machine(brain) do
+        case Harnesses.current_machine(brain) do
           %{status: :degraded} ->
             _ =
               Lifecycle.mark_running(brain,
@@ -109,17 +109,17 @@ defmodule GBrainWeb.BrainAgentChannel do
 
   @impl true
   def handle_in("update_meta", payload, socket) when is_map(payload) do
-    brain_id = socket.assigns.brain_id
+    harness_id = socket.assigns.harness_id
     server_received_at_ms = System.system_time(:millisecond)
     now = DateTime.utc_now()
 
     meta = sanitize_meta(payload, server_received_at_ms)
 
-    AgentPresence.update(socket, "brain:#{brain_id}", fn current ->
+    AgentPresence.update(socket, "brain:#{harness_id}", fn current ->
       Map.merge(current, meta)
     end)
 
-    Brains.update_agent_health(brain_id, %{
+    Harnesses.update_agent_health(harness_id, %{
       last_agent_at: now,
       last_agent_status: derive_agent_status(meta),
       last_agent_latency_ms: meta[:latency_ms],
@@ -134,7 +134,7 @@ defmodule GBrainWeb.BrainAgentChannel do
     # after_join hook only fires once per connection, so heartbeats
     # need to do the same self-heal: a healthy gateway_ok=true tick
     # is itself proof the brain is alive.
-    if meta[:gateway_ok] == true, do: maybe_recover_from_degraded(brain_id)
+    if meta[:gateway_ok] == true, do: maybe_recover_from_degraded(harness_id)
 
     {:noreply, socket}
   end
@@ -143,7 +143,7 @@ defmodule GBrainWeb.BrainAgentChannel do
     # Unknown event types — log and ignore. Don't disconnect; this is
     # a forward-compat surface (we may add events later).
     Logger.debug(
-      "[brain_agent_channel] dropping unknown event from brain=#{socket.assigns.brain_id}"
+      "[brain_agent_channel] dropping unknown event from brain=#{socket.assigns.harness_id}"
     )
 
     {:noreply, socket}

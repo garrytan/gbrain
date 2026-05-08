@@ -10,20 +10,20 @@ defmodule GBrainWeb.Admin.BrainSkillsLive do
   expect?" debugging. The user-facing surfaces under /workspace are
   Chat, Notes, Settings.
 
-  Data comes from `Brains.list_skills/1`, which speaks to the
+  Data comes from `Harnesses.list_skills/1`, which speaks to the
   openclaw gateway's `skills.status` method over WS. Read once at
   mount; the Refresh button re-queries.
   """
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Brains
+  alias GBrain.Harnesses
 
   @impl true
-  def mount(%{"brain_id" => brain_id}, _session, socket) do
-    case parse_id(brain_id) do
+  def mount(%{"harness_id" => harness_id}, _session, socket) do
+    case parse_id(harness_id) do
       {:ok, id} ->
-        case Brains.get(id) do
+        case Harnesses.get(id) do
           nil ->
             {:ok,
              socket
@@ -31,13 +31,13 @@ defmodule GBrainWeb.Admin.BrainSkillsLive do
              |> redirect(to: ~p"/admin/brains")}
 
           brain ->
-            brain = Brains.with_runtime(brain)
+            brain = Harnesses.with_runtime(brain)
 
             {:ok,
              socket
              |> assign(:page_title, "admin · #{brain.name} · skills")
              |> assign(:brain, brain)
-             |> assign(:status, Brains.derive_status(brain))
+             |> assign(:status, Harnesses.derive_status(brain))
              |> load_skills()}
         end
 
@@ -55,7 +55,7 @@ defmodule GBrainWeb.Admin.BrainSkillsLive do
   end
 
   defp load_skills(socket) do
-    case Brains.list_skills(socket.assigns.brain) do
+    case Harnesses.list_skills(socket.assigns.brain) do
       {:ok, %{"skills" => skills}} when is_list(skills) ->
         socket
         |> assign(:skills, skills)

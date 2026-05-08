@@ -19,7 +19,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ping do
   and is safe to leave running — it's a long-running tail-style
   command. Ctrl-C to stop.
 
-  Adapter-agnostic: reads the endpoint via `Brains.endpoint/1`
+  Adapter-agnostic: reads the endpoint via `Harnesses.endpoint/1`
   (Docker on dev, Fly flycast on staging/prod).
   """
 
@@ -41,9 +41,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Ping do
 
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
-    brain = GBrain.Brains.get(brain_id) || Mix.raise("No brain with id #{brain_id}")
-    brain = GBrain.Brains.with_runtime(brain)
+    harness_id = parse_harness_id()
+    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
+    brain = GBrain.Harnesses.with_runtime(brain)
 
     {host, port} = resolve_endpoint!(brain)
 
@@ -133,7 +133,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ping do
   end
 
   defp resolve_endpoint!(brain) do
-    case GBrain.Brains.endpoint(brain) do
+    case GBrain.Harnesses.endpoint(brain) do
       {:ok, %{endpoint_url: url}} when is_binary(url) ->
         case URI.parse(url) do
           %URI{host: host, port: port} when is_binary(host) and is_integer(port) ->
@@ -150,7 +150,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ping do
 
   defp format_ms(us), do: :erlang.float_to_binary(us / 1000, decimals: 2)
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id> in the environment.")

@@ -174,7 +174,7 @@ defmodule GBrain.OrgsTest do
 
       jobs = GBrain.Repo.all(Oban.Job)
       workers = Enum.frequencies_by(jobs, & &1.worker)
-      assert workers["GBrain.Workers.DeleteBrain"] == 2
+      assert workers["GBrain.Workers.DeleteHarness"] == 2
       assert workers["GBrain.Workers.DeleteOrg"] == 1
     end
 

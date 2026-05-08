@@ -52,10 +52,10 @@ defmodule GBrain.Infra.Adapters.Docker do
   # the behaviour for the Fly adapter to use for per-tenant app
   # lifecycle.
   @impl true
-  def ensure_app(_brain_id), do: :ok
+  def ensure_app(_harness_id), do: :ok
 
   @impl true
-  def destroy_app(_brain_id), do: :ok
+  def destroy_app(_harness_id), do: :ok
 
   # Docker has no "org" concept. Drift checks are a Fly-only feature;
   # returning [] makes the janitor a no-op in dev.
@@ -65,12 +65,12 @@ defmodule GBrain.Infra.Adapters.Docker do
   # Docker calls don't need any per-tenant opts — there's no
   # multi-app namespace to scope to.
   @impl true
-  def per_call_opts(_brain_id), do: []
+  def per_call_opts(_harness_id), do: []
 
   # Drift is a fleet-wide concept; Docker dev runs one host with
   # locally-named containers. Always-applicable answer: `:not_applicable`.
   @impl true
-  def audit_drift(_known_brain_ids), do: {:ok, :not_applicable}
+  def audit_drift(_known_harness_ids), do: {:ok, :not_applicable}
 
   @impl true
   def create_volume(name, opts \\ []) do

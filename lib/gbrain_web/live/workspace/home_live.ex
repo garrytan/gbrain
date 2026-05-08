@@ -16,7 +16,7 @@ defmodule GBrainWeb.Workspace.HomeLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Brains, Orgs}
+  alias GBrain.{Harnesses, Orgs}
   alias GBrainWeb.Workspace.Layout
   import GBrainWeb.Workspace.UI
 
@@ -38,7 +38,7 @@ defmodule GBrainWeb.Workspace.HomeLive do
           orgs when is_list(orgs) ->
             org_summaries =
               Enum.map(orgs, fn %{org: org} ->
-                %{org: org, brain_count: length(Brains.list_for_org(org))}
+                %{org: org, brain_count: length(Harnesses.list_for_org(org))}
               end)
 
             {:ok,

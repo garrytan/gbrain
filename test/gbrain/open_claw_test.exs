@@ -3,7 +3,7 @@ defmodule GBrain.OpenClawTest do
 
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   alias GBrain.OpenClaw
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Message
@@ -22,7 +22,7 @@ defmodule GBrain.OpenClawTest do
       )
 
     %Machine{
-      brain_id: brain.id,
+      harness_id: brain.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
       external_id: attrs[:external_id],
@@ -32,7 +32,7 @@ defmodule GBrain.OpenClawTest do
   end
 
   defp insert_credential!(brain) do
-    %{brain_id: brain.id, auth_token: "tok-test-#{brain.id}"}
+    %{harness_id: brain.id, auth_token: "tok-test-#{brain.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
   end
@@ -54,7 +54,7 @@ defmodule GBrain.OpenClawTest do
       brain = brain_fixture(org_fixture(creator: user))
       _ = running_machine!(brain)
 
-      :ok = GBrain.Brains.subscribe(brain)
+      :ok = GBrain.Harnesses.subscribe(brain)
 
       # Trigger the async assistant call. The Stub adapter has no agent
       # bound in this process, so the task will quickly fail and clear
@@ -75,7 +75,7 @@ defmodule GBrain.OpenClawTest do
   describe "system_message/2" do
     test "inserts a :system message and broadcasts it on the brain topic" do
       brain = brain_fixture(org_fixture())
-      :ok = GBrain.Brains.subscribe(brain)
+      :ok = GBrain.Harnesses.subscribe(brain)
 
       assert {:ok, %Message{role: :system, content: "Brain reset by Brad"}} =
                OpenClaw.system_message(brain, "Brain reset by Brad")
@@ -114,7 +114,7 @@ defmodule GBrain.OpenClawTest do
       brain = brain_fixture(org_fixture(creator: user))
       _ = running_machine!(brain)
 
-      :ok = GBrain.Brains.subscribe(brain)
+      :ok = GBrain.Harnesses.subscribe(brain)
 
       assert {:ok, %Message{role: :user, content: "Hello"}} =
                OpenClaw.send_message(brain, user, "Hello")
@@ -190,7 +190,7 @@ defmodule GBrain.OpenClawTest do
     end
   end
 
-  describe "Brains.list_skills/1 (skills RPC preflight)" do
+  describe "Harnesses.list_skills/1 (skills RPC preflight)" do
     # Skills shares the chat preflight: pair first, then RPC. Without
     # ensure_paired the gateway answers "pairing required" the moment
     # it loses session state (restart, redeploy) — which is exactly
@@ -215,12 +215,12 @@ defmodule GBrain.OpenClawTest do
 
       {result, calls} =
         GBrain.OpenClaw.Pairing.Stub.with_recording(fn ->
-          GBrain.Brains.list_skills(brain)
+          GBrain.Harnesses.list_skills(brain)
         end)
 
       assert {:ok, %{"skills" => []}} = result
-      assert [{:ensure_paired, brain_id, _opts}] = calls
-      assert brain_id == brain.id
+      assert [{:ensure_paired, harness_id, _opts}] = calls
+      assert harness_id == brain.id
       assert_received :skills_called
     end
 
@@ -249,7 +249,7 @@ defmodule GBrain.OpenClawTest do
       Application.put_env(:gbrain, :openclaw_pairing_module, PairingErr)
       on_exit(fn -> Application.put_env(:gbrain, :openclaw_pairing_module, prior) end)
 
-      assert {:error, :pairing_timeout} = GBrain.Brains.list_skills(brain)
+      assert {:error, :pairing_timeout} = GBrain.Harnesses.list_skills(brain)
       refute_received :skills_called
     end
   end

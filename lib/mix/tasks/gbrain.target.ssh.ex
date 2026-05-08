@@ -14,7 +14,7 @@ defmodule Mix.Tasks.Gbrain.Target.Ssh do
   With `--`, runs a single command in the container instead of an
   interactive shell:
 
-      mix gbrain.target.ssh staging -- bin/gbrain rpc 'GBrain.Brains.list() |> length()'
+      mix gbrain.target.ssh staging -- bin/gbrain rpc 'GBrain.Harnesses.list() |> length()'
 
   `FLY_ACCESS_TOKEN` is auto-sourced from `.env` if not already in
   the env.

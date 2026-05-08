@@ -5,7 +5,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
   alias Oban.Job
@@ -15,9 +15,9 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
   end
 
   # Insert a running machine for the brain. status :running + external_id set
-  # mirrors what `Brains.provision/1` produces after a successful adapter call.
+  # mirrors what `Harnesses.provision/1` produces after a successful adapter call.
   # Also seeds `last_agent_*` columns to a healthy reading so the new
-  # `Brains.derive_status/1` returns `:running`. Tests that want
+  # `Harnesses.derive_status/1` returns `:running`. Tests that want
   # `:unreachable` or `:degraded` override the relevant attrs.
   defp running_machine!(brain, attrs \\ []) do
     now = DateTime.utc_now()
@@ -37,7 +37,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       )
 
     %Machine{
-      brain_id: brain.id,
+      harness_id: brain.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
       external_id: attrs[:external_id],
@@ -126,7 +126,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       assert html =~ "animate-bounce"
 
       assert %Message{user_id: uid} =
-               Repo.get_by(Message, brain_id: brain.id, role: :user, content: "Hello brain")
+               Repo.get_by(Message, harness_id: brain.id, role: :user, content: "Hello brain")
 
       assert uid == user.id
     end
@@ -159,13 +159,13 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       count =
         Repo.one(
           from(m in Message,
-            where: m.brain_id == ^brain.id and m.role == :user,
+            where: m.harness_id == ^brain.id and m.role == :user,
             select: count(m.id)
           )
         )
 
       assert count == 20
-      refute Repo.get_by(Message, brain_id: brain.id, content: "one too many")
+      refute Repo.get_by(Message, harness_id: brain.id, content: "one too many")
     end
 
     test "renders existing messages on mount", %{conn: conn} do
@@ -175,7 +175,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       _machine = running_machine!(brain)
 
       {:ok, _} =
-        %{brain_id: brain.id, user_id: user.id, content: "earlier note"}
+        %{harness_id: brain.id, user_id: user.id, content: "earlier note"}
         |> Message.user_changeset()
         |> Repo.insert()
 
@@ -192,7 +192,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       _machine = running_machine!(brain)
 
       {:ok, _} =
-        %{brain_id: brain.id, content: "Some **bold** and `code` and:\n\n- one\n- two"}
+        %{harness_id: brain.id, content: "Some **bold** and `code` and:\n\n- one\n- two"}
         |> Message.assistant_changeset()
         |> Repo.insert()
 
@@ -212,7 +212,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       _machine = running_machine!(brain)
 
       {:ok, _} =
-        %{brain_id: brain.id, user_id: user.id, content: "I love **markdown**"}
+        %{harness_id: brain.id, user_id: user.id, content: "I love **markdown**"}
         |> Message.user_changeset()
         |> Repo.insert()
 
@@ -389,7 +389,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       _machine = running_machine!(brain)
 
       {:ok, _} =
-        %{brain_id: brain.id, content: "Gateway closed unexpectedly"}
+        %{harness_id: brain.id, content: "Gateway closed unexpectedly"}
         |> Message.system_changeset()
         |> Repo.insert()
 
@@ -420,17 +420,17 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       _machine = running_machine!(brain)
 
       {:ok, _} =
-        %{brain_id: brain.id, user_id: me.id, content: "from me"}
+        %{harness_id: brain.id, user_id: me.id, content: "from me"}
         |> Message.user_changeset()
         |> Repo.insert()
 
       {:ok, _} =
-        %{brain_id: brain.id, user_id: teammate.id, content: "from teammate"}
+        %{harness_id: brain.id, user_id: teammate.id, content: "from teammate"}
         |> Message.user_changeset()
         |> Repo.insert()
 
       {:ok, _} =
-        %{brain_id: brain.id, content: "from the brain"}
+        %{harness_id: brain.id, content: "from the brain"}
         |> Message.assistant_changeset()
         |> Repo.insert()
 
@@ -467,7 +467,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     # plus a "Try again" link to the reprovision confirmation. The
     # render path was previously uncovered.
     defp insert_failed_provision_job!(brain, errors) do
-      Job.new(%{brain_id: brain.id}, worker: "GBrain.Workers.ProvisionBrain")
+      Job.new(%{harness_id: brain.id}, worker: "GBrain.Workers.ProvisionHarness")
       |> Ecto.Changeset.change(%{state: "discarded", errors: errors})
       |> Repo.insert!()
     end
@@ -511,7 +511,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       org = org_fixture(creator: user)
       brain = brain_fixture(org)
 
-      Job.new(%{brain_id: brain.id}, worker: "GBrain.Workers.ProvisionBrain")
+      Job.new(%{harness_id: brain.id}, worker: "GBrain.Workers.ProvisionHarness")
       |> Ecto.Changeset.change(%{state: "executing"})
       |> Repo.insert!()
 
@@ -600,7 +600,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       # The chat LV used to start with @log = [] and only fill it from
       # PubSub, so a refresh hid every provision-flow event the user
       # had just seen mid-boot. Persistence + cold-mount seeding fix
-      # that — `Brains.log_persistent/2` writes to the transitions
+      # that — `Harnesses.log_persistent/2` writes to the transitions
       # timeline, and the LV reads the timeline back on mount.
       user = user_fixture()
       org = org_fixture(creator: user)
@@ -616,11 +616,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
           last_agent_status: nil
         )
 
-      :ok = GBrain.Brains.log_persistent(brain, "Creating volume…")
-      :ok = GBrain.Brains.log_persistent(brain, "Volume ready (vol_xyz)")
+      :ok = GBrain.Harnesses.log_persistent(brain, "Creating volume…")
+      :ok = GBrain.Harnesses.log_persistent(brain, "Volume ready (vol_xyz)")
 
       # Sanity: the helper actually wrote to the transitions timeline.
-      timeline = GBrain.Brains.Lifecycle.timeline(brain)
+      timeline = GBrain.Harnesses.Lifecycle.timeline(brain)
       assert Enum.any?(timeline, &(&1.reason == "Creating volume…"))
       assert Enum.any?(timeline, &(&1.reason == "Volume ready (vol_xyz)"))
 

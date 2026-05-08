@@ -20,7 +20,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
 
   @moduletag :integration
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   alias GBrain.Infra.Adapters.Docker
   alias GBrain.OpenClaw.{Credential, Pairing}
 
@@ -81,7 +81,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
     auth_token = Credential.generate_token()
 
     {:ok, %Credential{}} =
-      %{brain_id: brain.id, auth_token: auth_token}
+      %{harness_id: brain.id, auth_token: auth_token}
       |> Credential.create_changeset()
       |> GBrain.Repo.insert()
 
@@ -98,7 +98,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
     endpoint_url = "ws://#{host}:#{port}"
 
     {:ok, %Machine{} = _machine} =
-      %{brain_id: brain.id, adapter: :docker, status: :running, external_id: external_id}
+      %{harness_id: brain.id, adapter: :docker, status: :running, external_id: external_id}
       |> Machine.create_changeset()
       |> GBrain.Repo.insert()
       |> elem(1)

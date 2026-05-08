@@ -38,25 +38,26 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
   @impl Mix.Task
   def run(_args) do
     Mix.Task.run("app.start")
-    brain_id = parse_brain_id()
+    harness_id = parse_harness_id()
 
-    brain = GBrain.Brains.get(brain_id) || Mix.raise("No brain with id #{brain_id}")
+    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
 
     machine =
-      GBrain.Brains.current_machine(brain) || Mix.raise("Brain ##{brain_id} has no machine row")
+      GBrain.Harnesses.current_machine(brain) ||
+        Mix.raise("Brain ##{harness_id} has no machine row")
 
     cred =
       GBrain.AgentControl.credentials_for(brain) ||
         Mix.raise(
-          "Brain ##{brain_id} has no #{brain.agent}_credentials row. " <>
-            "Re-provision via `mix gbrain.runtime.upgrade BRAIN=#{brain_id}`."
+          "Brain ##{harness_id} has no #{brain.agent}_credentials row. " <>
+            "Re-provision via `mix gbrain.runtime.upgrade BRAIN=#{harness_id}`."
         )
 
     endpoint_url =
       machine.endpoint_url ||
         Mix.raise(
-          "Brain ##{brain_id} has no endpoint_url on its machine row. " <>
-            "Re-provision via `mix gbrain.runtime.upgrade BRAIN=#{brain_id}`."
+          "Brain ##{harness_id} has no endpoint_url on its machine row. " <>
+            "Re-provision via `mix gbrain.runtime.upgrade BRAIN=#{harness_id}`."
         )
 
     Mix.shell().info(
@@ -76,7 +77,7 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
     end
   end
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id>")

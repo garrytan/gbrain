@@ -5,7 +5,7 @@ defmodule GBrainWeb.BrainComponents do
   Every page that shows a brain status — sidebar, home cards, chat
   panes, skills page — routes through this module. The rule:
 
-    * Compute the brain's status with `GBrain.Brains.derive_status/1`.
+    * Compute the brain's status with `GBrain.Harnesses.derive_status/1`.
     * Render the visual with `<.status_pill status={@status} />`.
     * Branch on `status_kind/1` rather than pattern-matching on the
       raw status atom — so the answer to "what page should this
@@ -40,7 +40,7 @@ defmodule GBrainWeb.BrainComponents do
   @doc """
   Classifies a brain status atom into a UI rendering category.
 
-  Total: every atom returned by `GBrain.Brains.derive_status/1` has a
+  Total: every atom returned by `GBrain.Harnesses.derive_status/1` has a
   matching clause. Adding a new status atom without adding a clause
   here is a compile-time error in any LiveView that pattern-matches
   on the result.
@@ -108,7 +108,7 @@ defmodule GBrainWeb.BrainComponents do
   The dot + label visual used everywhere a brain status appears.
 
   Pass an already-derived `:status` atom — the LiveView that owns the
-  brain is responsible for calling `Brains.derive_status/1` (or
+  brain is responsible for calling `Harnesses.derive_status/1` (or
   overriding from a presence diff).
 
   ## Examples

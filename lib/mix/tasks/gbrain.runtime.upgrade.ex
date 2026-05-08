@@ -20,11 +20,11 @@ defmodule Mix.Tasks.Gbrain.Runtime.Upgrade do
   def run(_args) do
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
+    harness_id = parse_harness_id()
 
-    case GBrain.Brains.get(brain_id) do
+    case GBrain.Harnesses.get(harness_id) do
       nil ->
-        Mix.raise("No brain with id #{brain_id}")
+        Mix.raise("No brain with id #{harness_id}")
 
       brain ->
         Mix.shell().info(
@@ -33,7 +33,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Upgrade do
             IO.ANSI.reset()
         )
 
-        case GBrain.Brains.recreate_machine(brain) do
+        case GBrain.Harnesses.recreate_machine(brain) do
           {:ok, machine} ->
             Mix.shell().info(
               IO.ANSI.green() <>
@@ -47,7 +47,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Upgrade do
     end
   end
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id>")

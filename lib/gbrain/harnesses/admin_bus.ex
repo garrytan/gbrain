@@ -1,4 +1,4 @@
-defmodule GBrain.Brains.AdminBus do
+defmodule GBrain.Harnesses.AdminBus do
   @moduledoc """
   Per-brain live activity bus for admin observability. **No
   persistence** — the bus is Phoenix.PubSub and nothing else. If
@@ -54,14 +54,14 @@ defmodule GBrain.Brains.AdminBus do
 
   @doc "Topic for a given brain id."
   @spec topic(integer()) :: String.t()
-  def topic(brain_id) when is_integer(brain_id), do: "brain_admin:#{brain_id}"
+  def topic(harness_id) when is_integer(harness_id), do: "brain_admin:#{harness_id}"
 
   @doc """
   Subscribe the calling process to a brain's admin bus. Returns `:ok`.
   """
   @spec subscribe(integer()) :: :ok | {:error, term()}
-  def subscribe(brain_id) when is_integer(brain_id) do
-    Phoenix.PubSub.subscribe(@pubsub, topic(brain_id))
+  def subscribe(harness_id) when is_integer(harness_id) do
+    Phoenix.PubSub.subscribe(@pubsub, topic(harness_id))
   end
 
   @doc """
@@ -75,12 +75,12 @@ defmodule GBrain.Brains.AdminBus do
   is effectively a no-op.
   """
   @spec broadcast(integer(), map()) :: :ok | {:error, term()}
-  def broadcast(brain_id, event) when is_integer(brain_id) and is_map(event) do
+  def broadcast(harness_id, event) when is_integer(harness_id) and is_map(event) do
     full =
       event
       |> Map.put_new(:detail, nil)
       |> Map.put_new(:at, DateTime.utc_now())
 
-    Phoenix.PubSub.broadcast(@pubsub, topic(brain_id), {:admin_event, full})
+    Phoenix.PubSub.broadcast(@pubsub, topic(harness_id), {:admin_event, full})
   end
 end

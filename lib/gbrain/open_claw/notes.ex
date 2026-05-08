@@ -19,8 +19,8 @@ defmodule GBrain.OpenClaw.Notes do
   token can't be used for GET /notes/secrets.md.
   """
 
-  alias GBrain.Brains
-  alias GBrain.Brains.Brain
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.Harness
   alias GBrain.OpenClaw.JWT
 
   @list_path "/notes"
@@ -38,12 +38,12 @@ defmodule GBrain.OpenClaw.Notes do
   List the brain's notes. Returns `{:ok, [%{path:, bytes:, mtime:}, ...]}`.
 
   `mtime` is a `DateTime`. `path` is relative to the notes root —
-  same shape `Brains.list_notes/1` already returns, so the
+  same shape `Harnesses.list_notes/1` already returns, so the
   LiveView doesn't change.
   """
-  @spec list(Brain.t()) :: {:ok, [map()]} | {:error, term()}
-  def list(%Brain{} = brain) do
-    with {:ok, _machine} <- Brains.endpoint(brain),
+  @spec list(Harness.t()) :: {:ok, [map()]} | {:error, term()}
+  def list(%Harness{} = brain) do
+    with {:ok, _machine} <- Harnesses.endpoint(brain),
          {:ok, jwt} <- JWT.mint(brain, "GET", @list_path),
          {:ok, url} <- list_url(brain),
          {:ok, %{status: 200, body: body}} <-
@@ -61,13 +61,13 @@ defmodule GBrain.OpenClaw.Notes do
   @doc """
   Read a single markdown note. `path` is the relative path returned
   by `list/1`. Refuses paths that contain `..`, start with `/`, or
-  don't end in `.md` — same boundary `Brains.read_note/2` enforced
+  don't end in `.md` — same boundary `Harnesses.read_note/2` enforced
   in the exec implementation.
 
   Returns `{:ok, content_string}` on success.
   """
-  @spec read(Brain.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def read(%Brain{} = brain, path) when is_binary(path) do
+  @spec read(Harness.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
+  def read(%Harness{} = brain, path) when is_binary(path) do
     if safe_note_path?(path) do
       do_read(brain, path)
     else
@@ -78,7 +78,7 @@ defmodule GBrain.OpenClaw.Notes do
   defp do_read(brain, path) do
     request_path = "/notes/" <> path
 
-    with {:ok, _machine} <- Brains.endpoint(brain),
+    with {:ok, _machine} <- Harnesses.endpoint(brain),
          {:ok, jwt} <- JWT.mint(brain, "GET", request_path),
          {:ok, base} <- base_url(brain),
          url = base <> request_path,
@@ -111,15 +111,15 @@ defmodule GBrain.OpenClaw.Notes do
   # the host:port (each adapter knows its own port-mapping
   # convention — Docker host-port-map, Fly direct 6PN port). We just
   # decide http vs https from the gateway endpoint's scheme.
-  defp base_url(%Brain{} = brain) do
-    with {:ok, %{host: host, port: port}} <- Brains.notes_endpoint(brain) do
+  defp base_url(%Harness{} = brain) do
+    with {:ok, %{host: host, port: port}} <- Harnesses.notes_endpoint(brain) do
       scheme = scheme_for(brain)
       {:ok, "#{scheme}://#{host}:#{port}"}
     end
   end
 
-  defp scheme_for(%Brain{} = brain) do
-    case Brains.endpoint(brain) do
+  defp scheme_for(%Harness{} = brain) do
+    case Harnesses.endpoint(brain) do
       {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
       _ -> "http"
     end

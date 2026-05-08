@@ -2,7 +2,7 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
   @moduledoc """
   Live tail of all brain↔mothership activity for an admin.
 
-  Subscribes to `GBrain.Brains.AdminBus` for the brain at mount and
+  Subscribes to `GBrain.Harnesses.AdminBus` for the brain at mount and
   appends every event to an in-memory buffer (capped — operators
   don't need a permanent log, they need to see what's happening
   *now*). When the buffer fills, the oldest events fall off.
@@ -15,17 +15,17 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Brains, Orgs}
-  alias GBrain.Brains.AdminBus
-  alias GBrain.Brains.Lifecycle
+  alias GBrain.{Harnesses, Orgs}
+  alias GBrain.Harnesses.AdminBus
+  alias GBrain.Harnesses.Lifecycle
 
   @buffer_cap 500
 
   @impl true
-  def mount(%{"brain_id" => brain_id}, _session, socket) do
-    case parse_id(brain_id) do
+  def mount(%{"harness_id" => harness_id}, _session, socket) do
+    case parse_id(harness_id) do
       {:ok, id} ->
-        case Brains.get(id) do
+        case Harnesses.get(id) do
           nil ->
             {:ok,
              socket
@@ -33,7 +33,7 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
              |> redirect(to: ~p"/admin/brains")}
 
           brain ->
-            brain = Brains.with_runtime(brain)
+            brain = Harnesses.with_runtime(brain)
             if connected?(socket), do: AdminBus.subscribe(brain.id)
 
             {:ok,
@@ -58,14 +58,14 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
   # so we re-run it on each render rather than caching across events.
   defp assign_diagnostics(socket, brain) do
     org = brain.org_id && Orgs.get(brain.org_id)
-    {tag, details} = Brains.compute_health(brain)
+    {tag, details} = Harnesses.compute_health(brain)
 
     socket
     |> assign(:org, org)
-    |> assign(:derived_status, Brains.derive_status(brain))
+    |> assign(:derived_status, Harnesses.derive_status(brain))
     |> assign(:compute_tag, tag)
     |> assign(:compute_details, details)
-    |> assign(:compute_diagnosis, Brains.diagnose_compute_health({tag, details}))
+    |> assign(:compute_diagnosis, Harnesses.diagnose_compute_health({tag, details}))
     |> assign(:timeline, Lifecycle.timeline(brain, limit: 6))
   end
 

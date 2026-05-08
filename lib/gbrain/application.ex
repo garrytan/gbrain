@@ -44,9 +44,9 @@ defmodule GBrain.Application do
       #     runaway loop can't exhaust process memory.
       {Task.Supervisor,
        name: GBrain.ChatTaskSupervisor, max_restarts: 50, max_seconds: 60, max_children: 500},
-      {Registry, keys: :unique, name: GBrain.Brains.LogStreamerRegistry},
+      {Registry, keys: :unique, name: GBrain.Harnesses.LogStreamerRegistry},
       {Task.Supervisor,
-       name: GBrain.Brains.LogStreamerSupervisor,
+       name: GBrain.Harnesses.LogStreamerSupervisor,
        max_restarts: 50,
        max_seconds: 60,
        max_children: 500},
@@ -56,7 +56,7 @@ defmodule GBrain.Application do
       # CRDT-backed presence registry for brain agent liveness. Must
       # start before the Endpoint so any early connect attempts have a
       # tracker to register against.
-      GBrain.Brains.AgentPresence,
+      GBrain.Harnesses.AgentPresence,
       GBrainWeb.Endpoint
     ]
 

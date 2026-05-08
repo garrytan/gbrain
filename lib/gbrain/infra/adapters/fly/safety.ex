@@ -42,14 +42,14 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
   The Fly app name for a brain (by id). Validated on the way out —
   a caller can never receive a malformed name from this function.
 
-  Takes a brain_id integer (rather than a `%Brain{}` struct) so that
+  Takes a harness_id integer (rather than a `%Harness{}` struct) so that
   this module can live under `GBrain.Infra.*` without crossing the
   boundary into the context layer.
   """
   @spec tenant_app_name!(integer()) :: String.t()
-  def tenant_app_name!(brain_id) when is_integer(brain_id) and brain_id > 0 do
+  def tenant_app_name!(harness_id) when is_integer(harness_id) and harness_id > 0 do
     target = current_target!()
-    name = "#{@app_prefix}#{target}-#{brain_id}"
+    name = "#{@app_prefix}#{target}-#{harness_id}"
     assert_safe!(name)
     name
   end
@@ -149,8 +149,8 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
   an `"app_name"` (or `"name"` for app-level GET) field.
   """
   @spec assert_belongs_to_brain!(map(), integer()) :: :ok
-  def assert_belongs_to_brain!(resource, brain_id) when is_integer(brain_id) do
-    expected = tenant_app_name!(brain_id)
+  def assert_belongs_to_brain!(resource, harness_id) when is_integer(harness_id) do
+    expected = tenant_app_name!(harness_id)
     actual = resource["app_name"] || resource["name"]
 
     cond do
@@ -165,7 +165,7 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
         raise """
         REFUSING destructive Fly API call: resource is in app
         #{inspect(actual)}, expected #{inspect(expected)} for brain
-        id=#{brain_id}. Aborting before the API call goes out.
+        id=#{harness_id}. Aborting before the API call goes out.
         """
 
       true ->

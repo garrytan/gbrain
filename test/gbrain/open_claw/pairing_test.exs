@@ -3,8 +3,8 @@ defmodule GBrain.OpenClaw.PairingTest do
 
   alias GBrain.OpenClaw.Pairing
   alias GBrain.OpenClaw.Credential
-  alias GBrain.Brains
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.Machine
 
   import GBrain.TestHelpers
 
@@ -13,11 +13,11 @@ defmodule GBrain.OpenClaw.PairingTest do
     brain = brain_fixture(org_fixture())
 
     GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-      {:ok, _} = Brains.provision(brain)
+      {:ok, _} = Harnesses.provision(brain)
     end)
 
-    machine = Brains.current_machine(brain)
-    cred = GBrain.Repo.get_by(Credential, brain_id: brain.id)
+    machine = Harnesses.current_machine(brain)
+    cred = GBrain.Repo.get_by(Credential, harness_id: brain.id)
     {:ok, brain: brain, machine: machine, cred: cred, agent: agent}
   end
 
@@ -159,7 +159,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       # — we don't need to spend ~3.5s on a Fly Machines exec to
       # double-check.
       :ok =
-        Brains.update_agent_health(brain.id, %{
+        Harnesses.update_agent_health(brain.id, %{
           last_agent_at: DateTime.utc_now(),
           last_agent_status: :ok,
           last_agent_latency_ms: 12,
@@ -183,7 +183,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       # Brand-new or long-silent brain: last_agent_at is nil. The fast
       # path must NOT trigger here; we fall back to the exec probe.
       :ok =
-        Brains.update_agent_health(brain.id, %{
+        Harnesses.update_agent_health(brain.id, %{
           last_agent_at: nil,
           last_agent_status: nil,
           last_agent_latency_ms: nil,
@@ -213,7 +213,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       # gateway_ok=false from the brain side is exactly when we want
       # the readiness probe to re-verify, not skip.
       :ok =
-        Brains.update_agent_health(brain.id, %{
+        Harnesses.update_agent_health(brain.id, %{
           last_agent_at: DateTime.utc_now(),
           last_agent_status: :degraded,
           last_agent_latency_ms: 12,

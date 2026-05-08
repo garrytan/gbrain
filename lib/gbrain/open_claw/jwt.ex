@@ -28,8 +28,8 @@ defmodule GBrain.OpenClaw.JWT do
   `docs/plans/openclaw-workspace-surfaces.md`.
   """
 
-  alias GBrain.Brains
-  alias GBrain.Brains.Brain
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.Harness
 
   @default_ttl_seconds 60
   @issuer "gbrain-mothership"
@@ -46,18 +46,18 @@ defmodule GBrain.OpenClaw.JWT do
     * `:user_id` — sets the `sub` claim (audit trail). Default `nil`.
     * `:now` — override the clock for tests (DateTime). Default `DateTime.utc_now()`.
 
-  Errors mirror `GBrain.Brains.auth_token/1`:
+  Errors mirror `GBrain.Harnesses.auth_token/1`:
   `{:error, :no_credentials}` when the brain hasn't been paired.
   """
-  @spec mint(Brain.t(), String.t(), String.t(), keyword()) ::
+  @spec mint(Harness.t(), String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
-  def mint(%Brain{} = brain, method, path, opts \\ [])
+  def mint(%Harness{} = brain, method, path, opts \\ [])
       when is_binary(method) and is_binary(path) do
     ttl = Keyword.get(opts, :ttl_seconds, @default_ttl_seconds)
     user_id = Keyword.get(opts, :user_id)
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
-    with {:ok, secret} <- Brains.auth_token(brain) do
+    with {:ok, secret} <- Harnesses.auth_token(brain) do
       now_unix = DateTime.to_unix(now)
 
       claims = %{
@@ -92,11 +92,11 @@ defmodule GBrain.OpenClaw.JWT do
   Reasons include `:expired`, `:bad_audience`, `:bad_request`,
   `{:bad_algorithm, alg}`, `{:invalid_signature, _}`, etc.
   """
-  @spec verify(Brain.t(), String.t(), String.t(), String.t()) ::
+  @spec verify(Harness.t(), String.t(), String.t(), String.t()) ::
           {:ok, map()} | {:error, term()}
-  def verify(%Brain{} = brain, token, expected_method, expected_path)
+  def verify(%Harness{} = brain, token, expected_method, expected_path)
       when is_binary(token) and is_binary(expected_method) and is_binary(expected_path) do
-    with {:ok, secret} <- Brains.auth_token(brain) do
+    with {:ok, secret} <- Harnesses.auth_token(brain) do
       signer = Joken.Signer.create("HS256", secret)
       expected_aud = "brain:#{brain.id}"
       expected_req = "#{expected_method} #{expected_path}"

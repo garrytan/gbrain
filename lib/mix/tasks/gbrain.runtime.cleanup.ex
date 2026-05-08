@@ -8,14 +8,14 @@ defmodule Mix.Tasks.Gbrain.Runtime.Cleanup do
       mix gbrain.runtime.cleanup --force    # actually removes them
 
   An "orphan" is any Docker resource carrying `app=gbrain` whose
-  `gbrain.brain_id` label points at:
+  `gbrain.harness_id` label points at:
 
     * a brain row that no longer exists, or
     * a brain whose machine row is in a destroyed/missing state.
 
   Resources without the label are ignored entirely — we never touch
   containers we didn't create. Resources with the label but no
-  brain_id are listed but not auto-removed (manual review).
+  harness_id are listed but not auto-removed (manual review).
 
   Dev-only. The Fly adapter doesn't use this task; orphan Fly machines
   are surfaced through Fly's own console.
@@ -78,15 +78,15 @@ defmodule Mix.Tasks.Gbrain.Runtime.Cleanup do
     |> Enum.filter(&orphan?/1)
   end
 
-  defp orphan?(%{brain_id: nil}), do: false
+  defp orphan?(%{harness_id: nil}), do: false
 
-  defp orphan?(%{brain_id: id}) when is_integer(id) do
-    case GBrain.Brains.get(id) do
+  defp orphan?(%{harness_id: id}) when is_integer(id) do
+    case GBrain.Harnesses.get(id) do
       nil ->
         true
 
       brain ->
-        case GBrain.Brains.current_machine(brain) do
+        case GBrain.Harnesses.current_machine(brain) do
           nil -> true
           %{status: status} when status in [:destroyed] -> true
           _ -> false
@@ -106,13 +106,13 @@ defmodule Mix.Tasks.Gbrain.Runtime.Cleanup do
             "--filter",
             "label=app=gbrain",
             "--format",
-            "{{.Names}}|{{.Status}}|{{.Label \"gbrain.brain_id\"}}"
+            "{{.Names}}|{{.Status}}|{{.Label \"gbrain.harness_id\"}}"
           ],
         stderr_to_stdout: true
       )
 
-    parse_lines(out, fn [name, status, brain_id] ->
-      %{kind: :container, name: name, status: status, brain_id: parse_int(brain_id)}
+    parse_lines(out, fn [name, status, harness_id] ->
+      %{kind: :container, name: name, status: status, harness_id: parse_int(harness_id)}
     end)
   end
 
@@ -126,13 +126,13 @@ defmodule Mix.Tasks.Gbrain.Runtime.Cleanup do
           "--filter",
           "label=app=gbrain",
           "--format",
-          "{{.Name}}|active|{{.Label \"gbrain.brain_id\"}}"
+          "{{.Name}}|active|{{.Label \"gbrain.harness_id\"}}"
         ],
         stderr_to_stdout: true
       )
 
-    parse_lines(out, fn [name, status, brain_id] ->
-      %{kind: :volume, name: name, status: status, brain_id: parse_int(brain_id)}
+    parse_lines(out, fn [name, status, harness_id] ->
+      %{kind: :volume, name: name, status: status, harness_id: parse_int(harness_id)}
     end)
   end
 
@@ -167,8 +167,8 @@ defmodule Mix.Tasks.Gbrain.Runtime.Cleanup do
   defp report(orphans, kind) do
     Mix.shell().info(IO.ANSI.yellow() <> "Orphan #{kind}s:" <> IO.ANSI.reset())
 
-    Enum.each(orphans, fn %{name: name, status: status, brain_id: id} ->
-      Mix.shell().info("  • #{name}\t(brain_id=#{id || "?"}, status=#{status})")
+    Enum.each(orphans, fn %{name: name, status: status, harness_id: id} ->
+      Mix.shell().info("  • #{name}\t(harness_id=#{id || "?"}, status=#{status})")
     end)
   end
 end

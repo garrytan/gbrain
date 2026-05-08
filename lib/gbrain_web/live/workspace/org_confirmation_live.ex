@@ -20,7 +20,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Brains, Orgs}
+  alias GBrain.{Harnesses, Orgs}
   import GBrainWeb.ConfirmationComponent
 
   @impl true
@@ -66,7 +66,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
          |> redirect(to: ~p"/workspace/orgs/#{org.id}/settings")}
 
       true ->
-        brains = Brains.list_for_org(org)
+        brains = Harnesses.list_for_org(org)
 
         {:ok,
          socket
@@ -111,7 +111,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
       true ->
         # Subscribe BEFORE enqueueing so we don't miss the first event.
         :ok = Orgs.subscribe(org)
-        Enum.each(brains, &Brains.subscribe(&1.id))
+        Enum.each(brains, &Harnesses.subscribe(&1.id))
 
         {:ok, org, _job} = Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
 
@@ -232,17 +232,17 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
   end
 
   defp refresh_progress(socket, brains, org) do
-    remaining_brain_ids =
+    remaining_harness_ids =
       brains
       |> Enum.map(& &1.id)
-      |> Enum.filter(&Brains.get/1)
+      |> Enum.filter(&Harnesses.get/1)
       |> MapSet.new()
 
     items =
       Enum.map(socket.assigns.progress_items, fn item ->
         case item.id do
           {:brain, id} ->
-            if MapSet.member?(remaining_brain_ids, id) do
+            if MapSet.member?(remaining_harness_ids, id) do
               %{item | status: :in_progress}
             else
               %{item | status: :done}
@@ -253,7 +253,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
               is_nil(org) ->
                 %{item | status: :done}
 
-              MapSet.size(remaining_brain_ids) == 0 ->
+              MapSet.size(remaining_harness_ids) == 0 ->
                 %{item | status: :in_progress}
 
               true ->

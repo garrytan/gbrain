@@ -1,4 +1,4 @@
-defmodule GBrain.Brains.AgentPresence do
+defmodule GBrain.Harnesses.AgentPresence do
   @moduledoc """
   Phoenix.Presence registry for **brain agent liveness**. While a
   brain's openclaw process holds a Phoenix.Channel into the
@@ -41,26 +41,26 @@ defmodule GBrain.Brains.AgentPresence do
       "brains:3:agent"
   """
   @spec topic(integer()) :: String.t()
-  def topic(brain_id) when is_integer(brain_id), do: "brains:#{brain_id}:agent"
+  def topic(harness_id) when is_integer(harness_id), do: "brains:#{harness_id}:agent"
 
   @doc """
-  Parse a topic back to its brain_id, or `:error` if it doesn't match
+  Parse a topic back to its harness_id, or `:error` if it doesn't match
   the canonical shape. Used by `BrainAgentChannel.join/3` to verify
-  that the brain_id in the topic matches the brain_id in the socket
+  that the harness_id in the topic matches the harness_id in the socket
   assigns (defense-in-depth: a brain with a valid token must not be
   able to squat another brain's topic).
 
-      iex> AgentPresence.brain_id_from_topic("brains:3:agent")
+      iex> AgentPresence.harness_id_from_topic("brains:3:agent")
       {:ok, 3}
 
-      iex> AgentPresence.brain_id_from_topic("brains:nope:agent")
+      iex> AgentPresence.harness_id_from_topic("brains:nope:agent")
       :error
 
-      iex> AgentPresence.brain_id_from_topic("not-our-shape")
+      iex> AgentPresence.harness_id_from_topic("not-our-shape")
       :error
   """
-  @spec brain_id_from_topic(String.t()) :: {:ok, integer()} | :error
-  def brain_id_from_topic("brains:" <> rest) do
+  @spec harness_id_from_topic(String.t()) :: {:ok, integer()} | :error
+  def harness_id_from_topic("brains:" <> rest) do
     case String.split(rest, ":") do
       [id_str, "agent"] ->
         case Integer.parse(id_str) do
@@ -73,5 +73,5 @@ defmodule GBrain.Brains.AgentPresence do
     end
   end
 
-  def brain_id_from_topic(_), do: :error
+  def harness_id_from_topic(_), do: :error
 end

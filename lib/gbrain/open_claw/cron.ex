@@ -13,8 +13,8 @@ defmodule GBrain.OpenClaw.Cron do
   plan in docs/plans for the broader migration.
   """
 
-  alias GBrain.Brains
-  alias GBrain.Brains.Brain
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.Harness
   alias GBrain.OpenClaw.JWT
 
   @path "/cron"
@@ -29,9 +29,9 @@ defmodule GBrain.OpenClaw.Cron do
   List the brain's scheduled cron jobs. Returns the raw envelope
   the schedule UI already pattern-matches on (`%{"jobs" => [...]}`).
   """
-  @spec list(Brain.t()) :: {:ok, map()} | {:error, term()}
-  def list(%Brain{} = brain) do
-    with {:ok, _machine} <- Brains.endpoint(brain),
+  @spec list(Harness.t()) :: {:ok, map()} | {:error, term()}
+  def list(%Harness{} = brain) do
+    with {:ok, _machine} <- Harnesses.endpoint(brain),
          {:ok, jwt} <- JWT.mint(brain, "GET", @path),
          {:ok, url} <- url_for(brain),
          {:ok, %{status: 200, body: body}} when is_map(body) <-
@@ -46,8 +46,8 @@ defmodule GBrain.OpenClaw.Cron do
     end
   end
 
-  defp url_for(%Brain{} = brain) do
-    with {:ok, %{host: host, port: port}} <- Brains.notes_endpoint(brain) do
+  defp url_for(%Harness{} = brain) do
+    with {:ok, %{host: host, port: port}} <- Harnesses.notes_endpoint(brain) do
       scheme = scheme_for(brain)
       {:ok, "#{scheme}://#{host}:#{port}#{@path}"}
     end
@@ -56,8 +56,8 @@ defmodule GBrain.OpenClaw.Cron do
   # /cron and /notes share one HTTP server inside the brain — we own
   # it (the openclaw-to-gbrain-host plugin spins up the listener) so
   # we control keepAliveTimeout. Notes endpoint = the right port.
-  defp scheme_for(%Brain{} = brain) do
-    case Brains.endpoint(brain) do
+  defp scheme_for(%Harness{} = brain) do
+    case Harnesses.endpoint(brain) do
       {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
       _ -> "http"
     end

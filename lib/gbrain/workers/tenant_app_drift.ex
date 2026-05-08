@@ -5,7 +5,7 @@ defmodule GBrain.Workers.TenantAppDrift do
   in dev/test (Docker / Stub adapters return `[]` from
   `list_org_apps/0`).
 
-  Findings categories — see `GBrain.Brains.audit_tenant_drift/0`:
+  Findings categories — see `GBrain.Harnesses.audit_tenant_drift/0`:
     * `orphans` — Fly tenant apps with no matching Brain row.
     * `missing` — Brain rows whose Fly app doesn't exist.
     * `unknown` — Fly apps in our org that don't match any expected
@@ -24,11 +24,11 @@ defmodule GBrain.Workers.TenantAppDrift do
 
   require Logger
 
-  alias GBrain.Brains
+  alias GBrain.Harnesses
 
   @impl Oban.Worker
   def perform(%Oban.Job{}) do
-    case Brains.audit_tenant_drift() do
+    case Harnesses.audit_tenant_drift() do
       {:ok, :not_applicable} ->
         :ok
 

@@ -20,8 +20,8 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Brains, RateLimit}
-  alias GBrain.Brains.{Brain, Lifecycle}
+  alias GBrain.{Harnesses, RateLimit}
+  alias GBrain.Harnesses.{Harness, Lifecycle}
   alias GBrain.OpenClaw.Message, as: OpenClawMessage
   alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.Workspace.BrainSidebar.Components
@@ -38,22 +38,22 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   @max_log_lines 500
 
   @impl true
-  def mount(%{"brain_id" => brain_id}, _session, socket) do
+  def mount(%{"harness_id" => harness_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    case BrainAccess.authorize(user, brain_id) do
+    case BrainAccess.authorize(user, harness_id) do
       {:redirect, path, msg} ->
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
       {:ok, brain, org} ->
         if connected?(socket) do
-          :ok = Brains.subscribe(brain)
+          :ok = Harnesses.subscribe(brain)
           :ok = subscribe_agent_presence(brain)
           schedule_poll()
         end
 
-        brain = Brains.with_runtime(brain)
-        messages = Brains.list_messages(brain)
+        brain = Harnesses.with_runtime(brain)
+        messages = Harnesses.list_messages(brain)
 
         {:ok,
          socket
@@ -61,12 +61,12 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
          |> assign(:user, user)
          |> assign(:brain, brain)
          |> assign(:org, org)
-         |> assign(:status, Brains.derive_status(brain))
+         |> assign(:status, Harnesses.derive_status(brain))
          |> assign(:agent_present?, agent_present?(brain))
-         |> assign(:provision_job, Brains.last_provision_job(brain))
+         |> assign(:provision_job, Harnesses.last_provision_job(brain))
          |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
          |> assign(:messages, messages)
-         |> assign(:awaiting_reply?, Brains.thinking?(brain))
+         |> assign(:awaiting_reply?, Harnesses.thinking?(brain))
          |> assign(:log, persisted_log(brain))
          |> assign(:compute_health, nil)
          |> assign(:compute_health_at, nil)
@@ -80,7 +80,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   def handle_info(:poll, socket) do
     schedule_poll()
 
-    case Brains.get(socket.assigns.brain.id) do
+    case Harnesses.get(socket.assigns.brain.id) do
       nil ->
         {:noreply,
          socket
@@ -88,13 +88,13 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
          |> redirect(to: ~p"/workspace")}
 
       brain ->
-        brain = Brains.with_runtime(brain)
+        brain = Harnesses.with_runtime(brain)
 
         {:noreply,
          socket
          |> assign(:brain, brain)
-         |> assign(:status, Brains.derive_status(brain))
-         |> assign(:provision_job, Brains.last_provision_job(brain))
+         |> assign(:status, Harnesses.derive_status(brain))
+         |> assign(:provision_job, Harnesses.last_provision_job(brain))
          |> maybe_refresh_compute_health()}
     end
   end
@@ -112,13 +112,13 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
         true -> socket.assigns.agent_present?
       end
 
-    brain = Brains.with_runtime(brain)
+    brain = Harnesses.with_runtime(brain)
 
     {:noreply,
      socket
      |> assign(:agent_present?, agent_present?)
      |> assign(:brain, brain)
-     |> assign(:status, Brains.derive_status(brain))
+     |> assign(:status, Harnesses.derive_status(brain))
      |> maybe_refresh_compute_health()}
   end
 
@@ -133,12 +133,12 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     # the user-facing pill from (machine.status, presence). We don't
     # blindly trust the broadcast value because it's only one of two
     # axes that go into derive_status/1.
-    brain = Brains.with_runtime(socket.assigns.brain)
+    brain = Harnesses.with_runtime(socket.assigns.brain)
 
     {:noreply,
      socket
      |> assign(:brain, brain)
-     |> assign(:status, Brains.derive_status(brain))
+     |> assign(:status, Harnesses.derive_status(brain))
      |> maybe_refresh_compute_health()}
   end
 
@@ -188,7 +188,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
          )}
 
       :ok ->
-        case Brains.send_message(socket.assigns.brain, user, content) do
+        case Harnesses.send_message(socket.assigns.brain, user, content) do
           {:ok, msg} ->
             {:noreply,
              socket
@@ -224,7 +224,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
 
   # Cold-mount seed for the setup-details panel. Live PubSub events
   # only land while the LV is connected, so a refresh used to wipe the
-  # panel — even though `Brains.log_persistent/2` already writes each
+  # panel — even though `Harnesses.log_persistent/2` already writes each
   # provision-flow milestone to the machine_transitions timeline. We
   # project those rows back into the same `{at, msg}` shape the
   # in-memory log uses, so refreshes come up populated and live events
@@ -258,16 +258,16 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   # topic for this brain. When the brain's gateway joins/leaves the
   # channel, Phoenix.Presence emits a `presence_diff` event we render.
   # See docs/plans/brain-health.md.
-  defp subscribe_agent_presence(%Brain{id: brain_id}) do
-    topic = GBrain.Brains.AgentPresence.topic(brain_id)
+  defp subscribe_agent_presence(%Harness{id: harness_id}) do
+    topic = GBrain.Harnesses.AgentPresence.topic(harness_id)
     Phoenix.PubSub.subscribe(GBrain.PubSub, topic)
   end
 
   # Is the agent currently tracked in Phoenix.Presence? Cold-mount
   # check; subsequent updates flow through `presence_diff` broadcasts
   # so we don't need to re-list each render.
-  defp agent_present?(%Brain{id: brain_id}) do
-    case GBrain.Brains.AgentPresence.list(GBrain.Brains.AgentPresence.topic(brain_id)) do
+  defp agent_present?(%Harness{id: harness_id}) do
+    case GBrain.Harnesses.AgentPresence.list(GBrain.Harnesses.AgentPresence.topic(harness_id)) do
       map when map_size(map) > 0 -> true
       _ -> false
     end
@@ -359,7 +359,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
         last_at = socket.assigns[:compute_health_at]
 
         if compute_health_stale?(last_at, now) do
-          health = Brains.compute_health(socket.assigns.brain, now)
+          health = Harnesses.compute_health(socket.assigns.brain, now)
 
           socket
           |> assign(:compute_health, health)

@@ -4,7 +4,7 @@ defmodule GBrainWeb.Admin.BrainActivityLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.AdminBus
+  alias GBrain.Harnesses.AdminBus
 
   setup do
     prior = Application.get_env(:gbrain, :admin_emails)

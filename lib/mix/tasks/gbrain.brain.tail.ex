@@ -28,7 +28,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Tail do
   def run(args) do
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
+    harness_id = parse_harness_id()
     {opts, _, _} = OptionParser.parse(args, strict: [kinds: :string, limit: :integer])
 
     kinds_filter =
@@ -45,12 +45,12 @@ defmodule Mix.Tasks.Gbrain.Brain.Tail do
 
     limit = Keyword.get(opts, :limit)
 
-    case GBrain.Brains.get(brain_id) do
+    case GBrain.Harnesses.get(harness_id) do
       nil ->
-        Mix.raise("No brain with id #{brain_id}")
+        Mix.raise("No brain with id #{harness_id}")
 
       brain ->
-        :ok = GBrain.Brains.AdminBus.subscribe(brain.id)
+        :ok = GBrain.Harnesses.AdminBus.subscribe(brain.id)
 
         Mix.shell().info(
           IO.ANSI.bright() <>
@@ -115,7 +115,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Tail do
   defp format_at(%DateTime{} = at), do: Calendar.strftime(at, "%H:%M:%S")
   defp format_at(_), do: "?"
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id>")

@@ -12,15 +12,15 @@ defmodule GBrainWeb.Admin.BrainsLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Brains
-  alias GBrain.Brains.Brain
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.Harness
   alias GBrain.Repo
   import Ecto.Query
 
   @impl true
   def mount(_params, _session, socket) do
     brains =
-      from(b in Brain,
+      from(b in Harness,
         order_by: [asc: b.org_id, asc: b.id],
         preload: [machine: :fly_detail]
       )
@@ -59,7 +59,7 @@ defmodule GBrainWeb.Admin.BrainsLive do
               <td>{brain.id}</td>
               <td>{brain.name}</td>
               <td>{brain.org_id}</td>
-              <td>{Brains.derive_status(brain)}</td>
+              <td>{Harnesses.derive_status(brain)}</td>
               <td>
                 <.link
                   navigate={~p"/admin/brains/#{brain.id}/activity"}

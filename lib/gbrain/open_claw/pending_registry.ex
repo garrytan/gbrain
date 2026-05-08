@@ -6,7 +6,7 @@ defmodule GBrain.OpenClaw.PendingRegistry do
   flag. Refresh the page mid-request and the indicator vanished even
   though the OpenClaw task was still running. This registry holds that
   state in one place so any newly-mounted LiveView can ask
-  `pending?(brain_id)` and render correctly.
+  `pending?(harness_id)` and render correctly.
 
   In-memory only. If the BEAM restarts, in-flight tasks die anyway, so
   there's nothing to recover.
@@ -26,22 +26,22 @@ defmodule GBrain.OpenClaw.PendingRegistry do
   # booted before this module landed in the supervision tree.
 
   @spec mark_pending(integer()) :: :ok
-  def mark_pending(brain_id) when is_integer(brain_id) do
-    Agent.update(__MODULE__, &MapSet.put(&1, brain_id))
+  def mark_pending(harness_id) when is_integer(harness_id) do
+    Agent.update(__MODULE__, &MapSet.put(&1, harness_id))
   catch
     :exit, _ -> :ok
   end
 
   @spec mark_done(integer()) :: :ok
-  def mark_done(brain_id) when is_integer(brain_id) do
-    Agent.update(__MODULE__, &MapSet.delete(&1, brain_id))
+  def mark_done(harness_id) when is_integer(harness_id) do
+    Agent.update(__MODULE__, &MapSet.delete(&1, harness_id))
   catch
     :exit, _ -> :ok
   end
 
   @spec pending?(integer()) :: boolean()
-  def pending?(brain_id) when is_integer(brain_id) do
-    Agent.get(__MODULE__, &MapSet.member?(&1, brain_id))
+  def pending?(harness_id) when is_integer(harness_id) do
+    Agent.get(__MODULE__, &MapSet.member?(&1, harness_id))
   catch
     :exit, _ -> false
   end

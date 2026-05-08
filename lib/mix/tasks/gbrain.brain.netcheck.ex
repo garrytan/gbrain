@@ -43,15 +43,15 @@ defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
   def run(_args) do
     Mix.Task.run("app.start")
 
-    brain_id = parse_brain_id()
-    brain = GBrain.Brains.get(brain_id) || Mix.raise("No brain with id #{brain_id}")
-    brain = GBrain.Brains.with_runtime(brain)
+    harness_id = parse_harness_id()
+    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
+    brain = GBrain.Harnesses.with_runtime(brain)
 
     case extract_endpoint(brain) do
       {:error, reason} ->
         section("Endpoint")
         IO.puts("  no endpoint: #{reason}")
-        IO.puts("\n  Run `mix gbrain.brain.compute BRAIN=#{brain_id}` to see why.")
+        IO.puts("\n  Run `mix gbrain.brain.compute BRAIN=#{harness_id}` to see why.")
 
       {:ok, host, port} ->
         section("Endpoint")
@@ -64,7 +64,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
   end
 
   defp extract_endpoint(brain) do
-    case GBrain.Brains.endpoint(brain) do
+    case GBrain.Harnesses.endpoint(brain) do
       {:ok, %{endpoint_url: url}} when is_binary(url) ->
         case URI.parse(url) do
           %URI{host: host, port: port} when is_binary(host) and is_integer(port) ->
@@ -204,7 +204,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
 
   defp monotonic_ms, do: System.monotonic_time(:millisecond)
 
-  defp parse_brain_id do
+  defp parse_harness_id do
     case System.get_env("BRAIN") do
       nil ->
         Mix.raise("Pass BRAIN=<id> in the environment.")

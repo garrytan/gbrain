@@ -28,7 +28,7 @@ defmodule GBrain.OpenClaw.Message do
     field :role, Ecto.Enum, values: @roles
     field :content, :string
 
-    belongs_to :brain, GBrain.Brains.Brain
+    belongs_to :harness, GBrain.Harnesses.Harness
     belongs_to :user, GBrain.Accounts.User
 
     timestamps(type: :utc_datetime_usec, updated_at: false)
@@ -38,29 +38,29 @@ defmodule GBrain.OpenClaw.Message do
 
   def user_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:brain_id, :user_id, :content])
+    |> cast(attrs, [:harness_id, :user_id, :content])
     |> put_change(:role, :user)
-    |> validate_required([:brain_id, :user_id, :content])
+    |> validate_required([:harness_id, :user_id, :content])
     |> validate_length(:content, min: 1, max: 32_000)
-    |> foreign_key_constraint(:brain_id)
+    |> foreign_key_constraint(:harness_id)
     |> foreign_key_constraint(:user_id)
   end
 
   def assistant_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:brain_id, :content])
+    |> cast(attrs, [:harness_id, :content])
     |> put_change(:role, :assistant)
-    |> validate_required([:brain_id, :content])
+    |> validate_required([:harness_id, :content])
     |> validate_length(:content, min: 1, max: 64_000)
-    |> foreign_key_constraint(:brain_id)
+    |> foreign_key_constraint(:harness_id)
   end
 
   def system_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:brain_id, :content])
+    |> cast(attrs, [:harness_id, :content])
     |> put_change(:role, :system)
-    |> validate_required([:brain_id, :content])
+    |> validate_required([:harness_id, :content])
     |> validate_length(:content, min: 1, max: 4_000)
-    |> foreign_key_constraint(:brain_id)
+    |> foreign_key_constraint(:harness_id)
   end
 end

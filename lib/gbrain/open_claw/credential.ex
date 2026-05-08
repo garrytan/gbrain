@@ -24,7 +24,7 @@ defmodule GBrain.OpenClaw.Credential do
   schema "openclaw_credentials" do
     field :auth_token, GBrain.Encrypted.Binary
 
-    belongs_to :brain, GBrain.Brains.Brain
+    belongs_to :harness, GBrain.Harnesses.Harness
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -39,9 +39,9 @@ defmodule GBrain.OpenClaw.Credential do
 
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:brain_id, :auth_token])
-    |> validate_required([:brain_id, :auth_token])
-    |> unique_constraint(:brain_id)
-    |> foreign_key_constraint(:brain_id)
+    |> cast(attrs, [:harness_id, :auth_token])
+    |> validate_required([:harness_id, :auth_token])
+    |> unique_constraint(:harness_id)
+    |> foreign_key_constraint(:harness_id)
   end
 end

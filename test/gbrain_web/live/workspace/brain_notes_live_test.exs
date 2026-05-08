@@ -4,7 +4,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Notes.StubClient
   alias GBrain.Repo
@@ -13,7 +13,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
 
-  # Insert a running Machine + openclaw credential so Brains.list_notes
+  # Insert a running Machine + openclaw credential so Harnesses.list_notes
   # gets past its preconditions and hits the stubbed HTTP client.
   defp running_brain!(opts \\ []) do
     user = opts[:user] || user_fixture()
@@ -21,7 +21,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     brain = brain_fixture(org, name: opts[:name] || "test brain")
 
     %Machine{
-      brain_id: brain.id,
+      harness_id: brain.id,
       adapter: :docker,
       status: :running,
       external_id: "gbrain-b#{brain.id}",
@@ -31,7 +31,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     }
     |> Repo.insert!()
 
-    %{brain_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
+    %{harness_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
 
@@ -76,7 +76,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     brain = brain_fixture(org)
 
     # Path traversal attempt — the LiveView's load_note pipeline
-    # rejects it via Brains.read_note's :unsafe_path return before any
+    # rejects it via Harnesses.read_note's :unsafe_path return before any
     # exec fires. The mount must complete cleanly and the unsafe path
     # text must not echo into the rendered body. Brain has no machine,
     # so we also expect the no-machine error panel to render, which

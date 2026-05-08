@@ -37,11 +37,11 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
   # ── Test API ──────────────────────────────────────────────────────
 
   @doc """
-  Stage the response body for `GET /notes` against `brain_id`.
+  Stage the response body for `GET /notes` against `harness_id`.
   Entries are paths or `{path, body, mtime_ms}` tuples.
   """
   @spec put_list(integer(), [String.t() | {String.t(), String.t(), integer()}]) :: :ok
-  def put_list(brain_id, entries) when is_integer(brain_id) and is_list(entries) do
+  def put_list(harness_id, entries) when is_integer(harness_id) and is_list(entries) do
     notes =
       Enum.map(entries, fn
         {path, body, mtime_ms} ->
@@ -52,31 +52,31 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
       end)
 
     update_state(fn state ->
-      put_in(state, [:lists, brain_id], %{"notes" => notes})
+      put_in(state, [:lists, harness_id], %{"notes" => notes})
     end)
   end
 
-  @doc "Stage the body for `GET /notes/<path>` against `brain_id`."
+  @doc "Stage the body for `GET /notes/<path>` against `harness_id`."
   @spec put_read(integer(), String.t(), String.t()) :: :ok
-  def put_read(brain_id, path, body)
-      when is_integer(brain_id) and is_binary(path) and is_binary(body) do
+  def put_read(harness_id, path, body)
+      when is_integer(harness_id) and is_binary(path) and is_binary(body) do
     update_state(fn state ->
-      reads = get_in(state, [:reads, brain_id]) || %{}
-      put_in(state, [:reads, brain_id], Map.put(reads, path, body))
+      reads = get_in(state, [:reads, harness_id]) || %{}
+      put_in(state, [:reads, harness_id], Map.put(reads, path, body))
     end)
   end
 
   @doc """
   Override the HTTP status returned for a route (currently `:cron`)
-  against `brain_id`. Drives error-mapping tests through the same code
+  against `harness_id`. Drives error-mapping tests through the same code
   path the success cases use.
   """
   @spec put_status(integer(), atom(), integer()) :: :ok
-  def put_status(brain_id, route, status)
-      when is_integer(brain_id) and is_atom(route) and is_integer(status) do
+  def put_status(harness_id, route, status)
+      when is_integer(harness_id) and is_atom(route) and is_integer(status) do
     update_state(fn state ->
-      statuses = get_in(state, [:statuses, brain_id]) || %{}
-      put_in(state, [:statuses, brain_id], Map.put(statuses, route, status))
+      statuses = get_in(state, [:statuses, harness_id]) || %{}
+      put_in(state, [:statuses, harness_id], Map.put(statuses, route, status))
     end)
   end
 
@@ -85,26 +85,26 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
   @doc false
   def get(url, _opts) do
     %URI{path: path, port: port} = URI.parse(url)
-    brain_id = (port || 0) - @port_offset
+    harness_id = (port || 0) - @port_offset
     state = read_state()
 
     cond do
       path == "/notes" or path == "/notes/" ->
-        body = get_in(state, [:lists, brain_id]) || %{"notes" => []}
+        body = get_in(state, [:lists, harness_id]) || %{"notes" => []}
         {:ok, %{status: 200, body: body}}
 
       String.starts_with?(path || "", "/notes/") ->
         relative = String.slice(path, byte_size("/notes/")..-1//1)
 
-        case get_in(state, [:reads, brain_id, relative]) do
+        case get_in(state, [:reads, harness_id, relative]) do
           nil -> {:ok, %{status: 404, body: %{"error" => "not_found"}}}
           body -> {:ok, %{status: 200, body: body}}
         end
 
       path == "/cron" or path == "/cron/" ->
-        case get_in(state, [:statuses, brain_id, :cron]) do
+        case get_in(state, [:statuses, harness_id, :cron]) do
           nil ->
-            body = get_in(state, [:crons, brain_id]) || %{"jobs" => []}
+            body = get_in(state, [:crons, harness_id]) || %{"jobs" => []}
             {:ok, %{status: 200, body: body}}
 
           status ->
@@ -121,9 +121,9 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
   shape to `put_list/2` but for the `/cron` route.
   """
   @spec put_cron(integer(), map()) :: :ok
-  def put_cron(brain_id, body) when is_integer(brain_id) and is_map(body) do
+  def put_cron(harness_id, body) when is_integer(harness_id) and is_map(body) do
     update_state(fn state ->
-      put_in(state, [:crons, brain_id], body)
+      put_in(state, [:crons, harness_id], body)
     end)
   end
 

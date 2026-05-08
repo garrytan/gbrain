@@ -12,7 +12,7 @@ defmodule GBrain.OpenClaw.JWTTest do
     brain = brain_fixture(org, name: "JWT test brain")
 
     {:ok, _credential} =
-      %{brain_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
+      %{harness_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
       |> Credential.create_changeset()
       |> Repo.insert()
 
@@ -66,7 +66,7 @@ defmodule GBrain.OpenClaw.JWTTest do
       other_brain = brain_fixture(other_org)
 
       {:ok, _credential} =
-        %{brain_id: other_brain.id, auth_token: "shared-secret-#{other_brain.id}"}
+        %{harness_id: other_brain.id, auth_token: "shared-secret-#{other_brain.id}"}
         |> Credential.create_changeset()
         |> Repo.insert()
 

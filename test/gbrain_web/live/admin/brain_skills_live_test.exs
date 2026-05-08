@@ -4,7 +4,7 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Brains.Machine
+  alias GBrain.Harnesses.Machine
   alias GBrain.OpenClaw.Credential
   alias GBrain.Repo
 
@@ -40,7 +40,7 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
       )
 
     %Machine{
-      brain_id: brain.id,
+      harness_id: brain.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
       external_id: attrs[:external_id],
@@ -52,7 +52,7 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
   end
 
   defp insert_credential!(brain) do
-    %{brain_id: brain.id, auth_token: "tok-test-#{brain.id}"}
+    %{harness_id: brain.id, auth_token: "tok-test-#{brain.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
   end

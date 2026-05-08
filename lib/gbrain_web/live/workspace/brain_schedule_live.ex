@@ -4,7 +4,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
   each trigger in plain English (via `GBrain.Cron.Humanize`), what
   runs when it fires, and the last/next firing timestamps.
 
-  Data comes from `Brains.list_schedules/1`, which speaks to the
+  Data comes from `Harnesses.list_schedules/1`, which speaks to the
   brain's agent gateway. Read once at mount; the Refresh button
   re-queries.
 
@@ -15,21 +15,21 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Brains
+  alias GBrain.Harnesses
   alias GBrain.Cron.Humanize
   alias GBrainWeb.Workspace.BrainAccess
   import GBrainWeb.Workspace.BrainSidebar.Components
 
   @impl true
-  def mount(%{"brain_id" => brain_id}, _session, socket) do
+  def mount(%{"harness_id" => harness_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    case BrainAccess.authorize(user, brain_id) do
+    case BrainAccess.authorize(user, harness_id) do
       {:redirect, path, msg} ->
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
       {:ok, brain, org} ->
-        brain = Brains.with_runtime(brain)
+        brain = Harnesses.with_runtime(brain)
 
         {:ok,
          socket
@@ -37,7 +37,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
          |> assign(:user, user)
          |> assign(:brain, brain)
          |> assign(:org, org)
-         |> assign(:status, Brains.derive_status(brain))
+         |> assign(:status, Harnesses.derive_status(brain))
          |> load_schedules()}
     end
   end
@@ -48,7 +48,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
   end
 
   defp load_schedules(socket) do
-    case Brains.list_schedules(socket.assigns.brain) do
+    case Harnesses.list_schedules(socket.assigns.brain) do
       {:ok, %{"jobs" => jobs}} when is_list(jobs) ->
         socket
         |> assign(:schedules, jobs)
