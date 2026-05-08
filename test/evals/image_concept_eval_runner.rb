@@ -154,6 +154,7 @@ class ImageConceptEvalRunner
       status: :draft,
       visibility: :public,
       author: User.first,
+      newsroom: Newsroom.default,
       structured_content: { "body" => article_text }
     )
     post.save!(validate: false)
