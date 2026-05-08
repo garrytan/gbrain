@@ -61,7 +61,7 @@ end
 
 Machines transition through `:pending → :provisioning → :running → :degraded → :stopped → :destroyed`. The state-machine validator on `GBrain.Brains.Machine.transition_changeset/3` rejects skipping states (you can't go pending → running).
 
-State transitions go through `Brains` context functions, never directly on the schema.
+State transitions go through `Harnesses` context functions, never directly on the schema.
 
 `test/gbrain/brains/machine_test.exs` tests the transition table exhaustively.
 
@@ -73,7 +73,7 @@ The current `CheckoutController.success/2` uses `Brains.get_brain_by_subscriptio
 
 ### Oban job retries don't duplicate side effects
 
-Provisioning jobs may retry on transient failures. `Brains.provision/1` checks-before-creates: `ensure_machine_record` returns existing rows, the state transition is `pending → provisioning`, etc. Each retry is safe.
+Provisioning jobs may retry on transient failures. `Harnesses.provision/1` checks-before-creates: `ensure_machine_record` returns existing rows, the state transition is `pending → provisioning`, etc. Each retry is safe.
 
 ## Test file paths mirror source paths
 

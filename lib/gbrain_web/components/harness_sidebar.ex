@@ -83,7 +83,7 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
       id="brain-menu-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="Brain navigation"
+      aria-label="Harness navigation"
       hidden
       class="md:hidden fixed inset-0 z-50 bg-base-100 flex flex-col"
     >

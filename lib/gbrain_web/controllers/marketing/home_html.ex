@@ -3,12 +3,12 @@ defmodule GBrainWeb.Marketing.HomeHTML do
 
   embed_templates "home_html/*"
 
-  def brain_title(%{ability: ability}) when is_binary(ability) do
+  def harness_title(%{ability: ability}) when is_binary(ability) do
     case GBrain.Abilities.get(ability) do
       %{title: title} -> title
-      _ -> "Your brain"
+      _ -> "Your harness"
     end
   end
 
-  def brain_title(_), do: "Your brain"
+  def harness_title(_), do: "Your harness"
 end

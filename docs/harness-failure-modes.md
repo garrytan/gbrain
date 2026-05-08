@@ -1,6 +1,6 @@
-# Brain failure modes
+# Harness failure modes
 
-A running brain is the integration point for: a Phoenix mothership, a
+A running Harness is the integration point for: a Phoenix mothership, a
 Fly Machine (or Docker container in dev), a volume of state on disk,
 a JSONRPC/WS protocol to OpenClaw, a pairing handshake, a heartbeat
 loop, an activity bus, a billing subscription, and an image published
@@ -16,7 +16,7 @@ catalogued yet.
 
 The goal isn't "list the bugs." Bugs get fixed and disappear. The
 goal is to make the *failure shapes themselves* legible so that the
-next time the same shape happens (different commit, different brain,
+next time the same shape happens (different commit, different Harness,
 six months later), an operator or AI agent reading this doc
 recognizes it in 60 seconds instead of re-discovering it from
 scratch.
@@ -26,9 +26,9 @@ scratch.
 - A changelog. Bug fixes go in commits + PRs.
 - A bug tracker. Open issues go in GitHub.
 - A runbook for one-off recovery — that's
-  [`docs/runbooks/brain-runtime-invariants.md`](runbooks/brain-runtime-invariants.md)
-  (image invariants) and [`docs/brain-debug.md`](brain-debug.md)
-  (per-brain debug tooling). This doc is the catalog of *failure
+  [`docs/runbooks/harness-runtime-invariants.md`](runbooks/harness-runtime-invariants.md)
+  (image invariants) and [`docs/harness-debug.md`](harness-debug.md)
+  (per-harness debug tooling). This doc is the catalog of *failure
   shapes* those runbooks recover from.
 
 ## How to read an entry
@@ -39,8 +39,8 @@ scratch.
   `mothership` (Phoenix app), `web` (LiveView/UI), `image` (the
   runtime container), `network`, `billing`, `db`.
 - **Evidence** — what to check to confirm: what
-  `mix gbrain.brain.info BRAIN=<id>` shows, what
-  `mix gbrain.brain.tail` shows, which logs to grep, which DB
+  `mix gbrain.harness.info HARNESS=<id>` shows, what
+  `mix gbrain.harness.tail` shows, which logs to grep, which DB
   columns to inspect.
 - **Cause** — the actual root cause, not the proximate one.
 - **Fix** — recovery action. Often a mix task, sometimes "wait for
@@ -75,17 +75,17 @@ layers, write two entries and cross-link them. Don't merge them.
 
 ## Provisioning
 
-(initial brain bring-up: volume → machine → start → pair)
+(initial Harness bring-up: volume → machine → start → pair)
 
 ### Stripe success → no provision
 
 - **Layer:** billing / mothership
-- **Evidence:** Stripe dashboard shows successful charge; `Brains`
-  table has no row; user sees their pending brain stuck.
+- **Evidence:** Stripe dashboard shows successful charge; `Harnesses`
+  table has no row; user sees their pending Harness stuck.
 - **Cause:** the Phase 2 webhook polish hasn't shipped — provision
   is currently triggered from the success-page redirect, which
   fails if the user closes the tab.
-- **Fix:** manual `Brains.create_from_pending/3` from console, then
+- **Fix:** manual `Harnesses.create_from_pending/3` from console, then
   enqueue.
 - **Legibility:** ❌ — user sees nothing useful; mothership has no
   record of the failure. Webhook + idempotency on
@@ -95,12 +95,12 @@ layers, write two entries and cross-link them. Don't merge them.
 
 ## Pairing
 
-(`GBrain.OpenClaw.Pairing` — the mothership ↔ brain handshake)
+(`GBrain.OpenClaw.Pairing` — the mothership ↔ Harness handshake)
 
 ### Gateway readiness timeout
 
 - **Layer:** pairing / agent-protocol
-- **Evidence:** `[pair] gateway readiness timeout` in `Brains.log`.
+- **Evidence:** `[pair] gateway readiness timeout` in `Harnesses.log`.
   Machine is running per Fly/Docker but agent presence never went
   fresh.
 - **Cause:** OpenClaw gateway warmup took longer than the readiness
@@ -133,7 +133,7 @@ layers, write two entries and cross-link them. Don't merge them.
 
 - **Layer:** pairing
 - **Evidence:** `Pairing.default_readiness/2` falls through to
-  `Brains.exec(brain, ["openclaw", "gateway", "health"])`.
+  `Harnesses.exec(brain, ["openclaw", "gateway", "health"])`.
 - **Cause:** WS heartbeat older than 60s (2× the heartbeat
   interval), or `last_agent_status = :degraded`. The exec probe is
   the bootstrap channel saying "the protocol can't tell us; ask
@@ -147,7 +147,7 @@ layers, write two entries and cross-link them. Don't merge them.
 ## Runtime (image / container)
 
 The runtime image's invariants are catalogued separately —
-[`docs/runbooks/brain-runtime-invariants.md`](runbooks/brain-runtime-invariants.md)
+[`docs/runbooks/harness-runtime-invariants.md`](runbooks/harness-runtime-invariants.md)
 has the full symptom→cause table for image-side failures:
 
 - Permission denied creating `/data/.openclaw/openclaw.json.tmp`
@@ -201,12 +201,12 @@ mothership-side aspect worth catching there.
 - **Layer:** image / compute
 - **Evidence:** `mix gbrain.runtime.publish` ran; new SHA in
   `priv/plans/<id>/plan.md`'s `docker.image`; existing brains
-  still report the old image hash via `mix gbrain.brain.info`.
+  still report the old image hash via `mix gbrain.harness.info`.
 - **Cause:** Fly pins the digest at machine-create time. Bumping
   the plan's image SHA only affects new provisions until you
   recreate.
 - **Fix:** `Brains.recover_runtime/1` per brain, or batch.
-- **Legibility:** ⚠️ — `mix gbrain.brain.info` shows the running
+- **Legibility:** ⚠️ — `mix gbrain.harness.info` shows the running
   image; comparing to plan SHA is manual. A reconciler could
   surface `image_currency: :stale` automatically.
 
@@ -230,7 +230,7 @@ mothership-side aspect worth catching there.
 ## Partial transitions
 
 The class of failure where the system has *started* a transition
-but not finished it — and no axis on the brain row names the
+but not finished it — and no axis on the harness row names the
 in-between state. These are emergent today: a half-paired brain
 looks like "machine running + last_agent_at nil +
 pairing_started_at not nil," which the reconciler has no rule for.
@@ -245,7 +245,7 @@ below.
 - **Layer:** mothership / compute
 - **Evidence:** `brain.machine.status = :provisioning` more than ~3
   min after click; `Brains.last_provision_job(brain)` shows the
-  error; `mix gbrain.brain.info` shows the machine row but no
+  error; `mix gbrain.harness.info` shows the machine row but no
   `external_id`, or one with the machine never reaching running.
 - **Cause:** `Workers.ProvisionBrain` is a procedural recipe
   (volume → machine → start → wait healthy). A failure at step N
@@ -272,7 +272,7 @@ below.
 - **Fix:** none today beyond a manual `Pairing.run`. No reconciler
   picks this up.
 - **Legibility:** ❌ — emergent state, never named.
-  `:awaiting_pairing` should be a real state on the brain row.
+  `:awaiting_pairing` should be a real state on the harness row.
 
 ### Half-recovered brain
 
@@ -298,7 +298,7 @@ below.
 
 - **Layer:** image / compute
 - **Evidence:** plan's `docker.image` SHA is the new one,
-  `mix gbrain.brain.info` reports the running container also on
+  `mix gbrain.harness.info` reports the running container also on
   the new SHA, but the volume layout still expects the old
   binary's directory structure. Container boots, supervisord
   starts, gateway can't find its config or session storage.
@@ -337,10 +337,10 @@ below.
 - **Evidence:** two transitions writing the same machine row at
   ~the same timestamp; one silently wins; the loser's UI goes
   blank or shows a stale view.
-- **Cause:** no per-brain serialization. Admin clicks "destroy"
+- **Cause:** no per-harness serialization. Admin clicks "destroy"
   while a reconciler tick is running, or two operators in
   different tabs both click "recover" within a second.
-- **Fix:** today, the loser refreshes and reissues. Per-brain
+- **Fix:** today, the loser refreshes and reissues. Per-harness
   GenServer is the design fix — every action through one mailbox,
   FIFO, second click queues behind the first.
 - **Legibility:** ❌ — the race is invisible until you correlate
@@ -421,7 +421,7 @@ A quarantined brain is **excluded from the reconciler tick** —
 explicit short-circuit, not "no-op due to weird state."
 Everything else continues:
 
-- `mix gbrain.brain.info` works.
+- `mix gbrain.harness.info` works.
 - The activity feed renders.
 - Users can chat the brain (if the gateway is reachable).
 - The workspace page shows "your brain is paused while we
@@ -449,7 +449,7 @@ Email + admin page is enough for V1.
 
 Same data shape as automatic — `source: :manual`,
 `quarantined_by` is the operator's email. Triggered from the
-admin brain page ("Quarantine this brain" action) with a required
+admin brain page ("Quarantine this harness" action) with a required
 reason field.
 
 ### Clearing a quarantine
@@ -486,10 +486,10 @@ brain_quarantines
 
 Indexes:
 
-- `brain_id` — full history lookup.
+- `harness_id` — full history lookup.
 - `UNIQUE (brain_id) WHERE cleared_at IS NULL` — partial unique
   index enforcing "at most one active quarantine per brain" at
-  the DB level. The reconciler's "is this brain quarantined?"
+  the DB level. The reconciler's "is this harness quarantined?"
   check is `Repo.exists?(BrainQuarantine, brain_id: id, cleared_at: nil)`.
 
 Naming + design choices worth defending:
@@ -503,21 +503,21 @@ Naming + design choices worth defending:
   learn new shapes over time; a free-form column with a soft
   taxonomy in this doc gives flexibility without a migration per
   rule.
-- **No denormalized `quarantined?` flag on `brains`.** Partial
+- **No denormalized `quarantined?` flag on `harnesses`.** Partial
   index is enough; a denormalized flag is a sync bug waiting to
   happen.
 - **Quarantine events also write to the timeline.** Both
   `:quarantined` and `:unquarantined` go through
   `Brains.Lifecycle.log_event`. The table is the structured
   store; the timeline is the narrative. Don't pick one.
-- **`brain_quarantines` follows the per-brain table convention**
-  (`brain_entitlements`, `machine_fly_details`). Not
+- **`brain_quarantines` follows the per-harness table convention**
+  (`harness_entitlements`, `machine_fly_details`). Not
   `quarantines` — that'd suggest a generic, not-yet-existing
   abstraction.
 
 ### Recurrence is signal
 
-The point of the table (vs. columns on `brains`) is that
+The point of the table (vs. columns on `harnesses`) is that
 recurrence becomes queryable. If a brain has been quarantined
 four times in six months for `:pairing_threshold`, that's an
 underlying-issue signal — either the auto-classifier's threshold
@@ -565,8 +565,8 @@ count(*) > N` makes the pattern visible.
 - **Cause:** LiveView assigns aren't subscribed to the lifecycle
   event the destroy fired.
 - **Fix:** subscribe sidebar LiveViews to `Brains.AdminBus` for
-  the brain ids being shown.
-- **Legibility:** ⚠️ — `mix gbrain.brain.info` is the source of
+  the harness ids being shown.
+- **Legibility:** ⚠️ — `mix gbrain.harness.info` is the source of
   truth, but the UI doesn't always match it.
 
 ---
@@ -576,12 +576,12 @@ count(*) > N` makes the pattern visible.
 ### `flyctl` SSH "tunnel unavailable" on flaky networks
 
 - **Layer:** network / tooling
-- **Evidence:** `mix gbrain.brain.ssh BRAIN=N` hangs or returns
+- **Evidence:** `mix gbrain.harness.ssh HARNESS=N` hangs or returns
   "tunnel unavailable"; `flyctl ssh` from the same shell does the
   same.
 - **Cause:** raw UDP WireGuard blocked on the network. Mix tasks
   enable the WS fallback via `flyctl!/2 tunnel: true`.
-- **Fix:** prefer `mix gbrain.brain.*` over bare `flyctl` (the
+- **Fix:** prefer `mix gbrain.harness.*` over bare `flyctl` (the
   fallback is already wired).
 - **Legibility:** ✅ — mix tasks abstract this; documented in
   CLAUDE.md.
@@ -633,7 +633,7 @@ changes would convert most ❌ entries to ✅:
    `Brains.diagnose(brain)` that surfaces every axis:
    `desired_state`, `compute_state`, `agent_state`,
    `pairing_state`, `image_currency`, `last_n_transitions`,
-   `last_n_adapter_calls`. `mix gbrain.brain.info`, the admin UI,
+   `last_n_adapter_calls`. `mix gbrain.harness.info`, the admin UI,
    and an AI-agent debug session all read from the same struct.
 
 2. **`%BrainFailure{}`** — typed errors carrying evidence forward
@@ -641,7 +641,7 @@ changes would convert most ❌ entries to ✅:
    map (timestamps, urls, elapsed_ms, last-known-state). Errors
    are diagnostic documents, not opaque tuples.
 
-The per-brain GenServer + reconciler is the *delivery mechanism*
+The per-harness GenServer + reconciler is the *delivery mechanism*
 for those types — the actor that produces snapshots and consumes
 failures consistently. But the types are the abstraction. Get them
 right first; the OTP scaffolding is a downstream concern.
@@ -664,7 +664,7 @@ UI even before that).
 - Context functions: `Brains.quarantine/4`, `Brains.unquarantine/3`,
   `Brains.current_quarantine/1`, `Brains.quarantined?/1`.
 - `Lifecycle.log_event` integration on insert + clear.
-- Admin UI: badge on brain rows, quarantine/unquarantine actions
+- Admin UI: badge on harness rows, quarantine/unquarantine actions
   (page-based confirmation per `docs/confirmation.md`), filter on
   the list page.
 - Tests: schema constraint (partial unique index), context
@@ -679,15 +679,15 @@ skip (no reconciler yet), email notifications.
 - `MachineAdapter` and `OpenClaw` callers return `BrainFailure`
   instead of opaque tuples.
 - `%BrainSnapshot{}` struct + `Brains.diagnose/1`.
-- `mix gbrain.brain.info` reads from `Brains.diagnose/1`.
+- `mix gbrain.harness.info` reads from `Brains.diagnose/1`.
 - Admin brain page reads from the same.
 
 Pays back independent of Phase 2/3 — every error path becomes
 self-documenting.
 
-**Phase 2 — Per-brain GenServer.**
+**Phase 2 — Per-harness GenServer.**
 
-- One process per `brain_id`, registered via `Registry`.
+- One process per `harness_id`, registered via `Registry`.
 - Owns the WS connection, activity bus pump, exec proxy.
 - Serializes state mutations (kills the concurrent-action race
   class).
@@ -711,12 +711,12 @@ self-documenting.
 
 ## Related
 
-- [`docs/runbooks/brain-runtime-invariants.md`](runbooks/brain-runtime-invariants.md)
+- [`docs/runbooks/harness-runtime-invariants.md`](runbooks/harness-runtime-invariants.md)
   — image-side invariants + their symptom→cause table
-- [`docs/brain-debug.md`](brain-debug.md) — per-brain debug
+- [`docs/harness-debug.md`](harness-debug.md) — per-harness debug
   tooling (info / ask / exec / tail)
 - [`docs/architecture.md`](architecture.md) — adapter pattern,
   lifecycle states
-- `lib/gbrain/brains/lifecycle.ex` — single-writer for
+- `lib/gbrain/harnesses/lifecycle.ex` — single-writer for
   `Machine.status` (the column most ❌ entries are bottlenecked on)
 - `lib/gbrain/open_claw/pairing.ex` — the pairing state machine

@@ -541,7 +541,7 @@ defmodule GBrainWeb.Workspace.HarnessNotesLive do
     do: "This brain hasn't been provisioned yet."
 
   defp error_message(:no_external_id, _),
-    do: "Brain isn't running yet — wait for provisioning to finish, then refresh."
+    do: "Harness isn't running yet — wait for provisioning to finish, then refresh."
 
   defp error_message(reason, _), do: "Couldn't reach the brain: #{inspect(reason)}"
 end

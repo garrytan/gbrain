@@ -30,18 +30,18 @@ The actual gap, plain:
     and why."
   * No mix task to run that probe from a laptop without remoting in
     and reading logs.
-  * No surfacing of the result in the UI when the brain is unhealthy
+  * No surfacing of the result in the UI when the Harness is unhealthy
     — the user-facing copy stays generic.
 
 ## What this slice ships
 
 Three pieces, smallest first:
 
-  1. `Brains.compute_health/1` — pure read of Fly's Machines API for
-     this brain's machine. Returns a tagged tuple the UI + mix tasks
+  1. `Harnesses.compute_health/1` — pure read of Fly's Machines API for
+     this harness's machine. Returns a tagged tuple the UI + mix tasks
      consume.
   2. Mix tasks for diagnosing brains by id from a laptop — built on
-     top of `compute_health/1` and the existing `Brains.exec/2`.
+     top of `compute_health/1` and the existing `Harnesses.exec/2`.
   3. Wire the result into the chat error pane and the brain detail
      header so "Brain crashed at boot" replaces "Unreachable" in the
      specific case the probe identifies it.
@@ -86,7 +86,7 @@ explaining "Fly rejects undici" goes with it. If it doesn't, we've
 learned something concrete and the comment becomes a real reason — but
 "I read the source and it could happen" is not a reason.
 
-## The probe: `Brains.compute_health/1`
+## The probe: `Harnesses.compute_health/1`
 
 Pure function (modulo the one Fly API call). Takes a brain struct
 preloaded with `:machine`, returns one of:
@@ -134,10 +134,10 @@ top-level tag is what callers need.
 
 ### Where it lives
 
-`lib/gbrain/brains.ex` — `compute_health/1` is a context function. It
+`lib/gbrain/harnesses.ex` — `compute_health/1` is a context function. It
 calls a new `MachineAdapter` callback `inspect_machine/2` that returns
 the raw provider blob; the adapter-neutral classifier sits in
-`Brains`. This keeps the boundary rule (`GBrainWeb` and
+`Harnesses`. This keeps the boundary rule (`GBrainWeb` and
 `GBrain.OpenClaw` never reach into `GBrain.Infra` directly).
 
 The adapter callback is read-only. It does **not** start, stop, or
@@ -148,13 +148,13 @@ don't collapse — `inspect_machine/2` is the rich blob,
 
 ## The mix tasks
 
-All take `BRAIN=<id>` in the env, same convention as the existing
+All take `HARNESS=<id>` in the env, same convention as the existing
 `gbrain.brain.*` tasks. Each prints terse, copy-pasteable output.
 
-### `mix gbrain.brain.compute` *(new)*
+### `mix gbrain.harness.compute` *(new)*
 
 The thing we needed last week. Prints the full result of
-`Brains.compute_health/1` in human-readable form:
+`Harnesses.compute_health/1` in human-readable form:
 
 ```
 ── Compute (fly) ──────────────────────────────────────────────
@@ -178,7 +178,7 @@ match (`Enum.find` on event type/status/exit_code) — nothing fancy,
 just the four or five patterns we've seen so we don't have to read
 events to know what "crash_looping plus exit_code=1" means.
 
-### `mix gbrain.brain.netcheck` *(new)*
+### `mix gbrain.harness.netcheck` *(new)*
 
 Diagnoses the path between the mothership and the brain. Runs from
 the mothership process (so it sees the same network the LiveView
@@ -217,12 +217,12 @@ into a generic netcheck.
 It runs over the mothership's HTTP client config, so private 6PN
 and Flycast routing are exercised end-to-end.
 
-### `mix gbrain.brain.info` *(extend existing)*
+### `mix gbrain.harness.info` *(extend existing)*
 
 Adds a `── Compute ──` section between `Machine` and `Derived
 status`, populated from `compute_health/1`. So one `info` run shows:
 
-  * Brain row
+  * Harness row
   * Machine row (DB-side)
   * **Compute** (Fly-side) — new
   * Derived status
@@ -236,11 +236,11 @@ points you at the right layer without running the per-layer task.
 
 ### What's intentionally not new
 
-  * `mix gbrain.brain.ask` — already exists, sends a chat message via
-    `Brains.exec/2` and returns the agent's reply. Already covers
+  * `mix gbrain.harness.ask` — already exists, sends a chat message via
+    `Harnesses.exec/2` and returns the agent's reply. Already covers
     end-to-end "send a message and check it on the other side."
-  * `mix gbrain.brain.exec` — already exists.
-  * No `mix gbrain.brain.fly` shelling out to `flyctl`. The Mix task
+  * `mix gbrain.harness.exec` — already exists.
+  * No `mix gbrain.harness.fly` shelling out to `flyctl`. The Mix task
     surface is provider-neutral — it talks to whatever
     `MachineAdapter` the brain was provisioned with — so a brain
     running on Docker locally and a brain on Fly use the same task
@@ -248,7 +248,7 @@ points you at the right layer without running the per-layer task.
 
 ## UI surfaces
 
-Two places consume `Brains.compute_health/1`. Both call it on demand
+Two places consume `Harnesses.compute_health/1`. Both call it on demand
 (when the user hits a state worth showing), not on a poller. The
 result is cached for 30s per brain to keep the click-to-render fast
 and to keep us from hammering Fly's API from the LV process tree.
@@ -258,16 +258,16 @@ and to keep us from hammering Fly's API from the LV process tree.
 When chat fails today the pane reads "Brain isn't responding" with no
 specifics. The new path:
 
-  * On a chat send that errors, call `Brains.compute_health/1`.
+  * On a chat send that errors, call `Harnesses.compute_health/1`.
   * Render a copy variant per tag:
 
     | Tag | Headline | Body |
     |-----|----------|------|
     | `:ok` | "Agent isn't responding" | "The brain's container is up but the agent didn't reply. Try again — if it keeps happening, reset the brain." |
-    | `:crash_looping` | "Brain crashed at boot" | "Your brain's container failed to start. This is usually a runtime image problem; resetting the brain or contacting support is the next step." |
+    | `:crash_looping` | "Brain crashed at boot" | "Your brain's container failed to start. This is usually a runtime image problem; resetting the Harness or contacting support is the next step." |
     | `:stopped` | "Brain is stopped" | "Click 'Start' to bring it back online." |
     | `:missing` | "Brain has no machine yet" | (already covered by provisioning copy) |
-    | `:error` | "Couldn't reach the brain's host" | "We couldn't read the brain's status from the host platform. Try again in a minute." |
+    | `:error` | "Couldn't reach the harness's host" | "We couldn't read the harness's status from the host platform. Try again in a minute." |
 
 The headlines are user-facing copy. None of them say "Unreachable."
 
@@ -291,10 +291,10 @@ probe so an operator can verify a fix landed.
      `Adapters.DockerTest`) returns canned `docker inspect` JSON for
      each tag; assert the classifier returns the same tags as the Fly
      case.
-  4. `mix gbrain.brain.compute` — runs against an in-memory adapter
+  4. `mix gbrain.harness.compute` — runs against an in-memory adapter
      fake; asserts the printed output contains the tag + diagnosis
      sentence per case.
-  5. `mix gbrain.brain.netcheck` — exercises against a local TCP/WS
+  5. `mix gbrain.harness.netcheck` — exercises against a local TCP/WS
      test server fixture (start a `Cowboy` listener in `setup`,
      point the task at it). Each failure mode (DNS NXDOMAIN, TCP
      refused, 4xx upgrade, no pong) gets a case.
@@ -307,10 +307,10 @@ probe so an operator can verify a fix landed.
   1. Add `inspect_machine/2` to `MachineAdapter` behaviour. Default
      implementation in each adapter calls the existing read endpoint
      and returns the raw blob.
-  2. Add `Brains.compute_health/1` calling the new callback +
+  2. Add `Harnesses.compute_health/1` calling the new callback +
      classifying. Tests at the classifier layer.
-  3. Add `mix gbrain.brain.compute` and `mix gbrain.brain.netcheck`.
-     Extend `mix gbrain.brain.info`.
+  3. Add `mix gbrain.harness.compute` and `mix gbrain.harness.netcheck`.
+     Extend `mix gbrain.harness.info`.
   4. Wire the result into the chat error pane (small edit to
      `BrainChatLive` — replace the `agent_silent_pane` body with the
      tag-driven copy). Wire into the brain detail banner.
@@ -338,13 +338,13 @@ Each step is a separate commit; (1)–(3) ship independently of (4),
     fallback ("compute layer reports trouble; check `mix
     gbrain.brain.compute`") generic and harmless so an unknown
     pattern degrades gracefully.
-  * **Permissions.** `mix gbrain.brain.netcheck` runs from a
+  * **Permissions.** `mix gbrain.harness.netcheck` runs from a
     developer's laptop attached to staging via `mix
     gbrain.console`. It needs the mothership's Fly credentials. We
     already have those in the encrypted credentials file; no new
     secret surface.
   * **Should this be a poller instead?** Tempting, but a poll on
-    every brain costs us a Fly API call per brain per cadence, and
+    every harness costs us a Fly API call per brain per cadence, and
     the agent presence channel already gives us a "something's
     wrong" trigger. Keep this on-demand; if the lifecycle plan
     later wants a Layer 1 reaper, that's its decision.

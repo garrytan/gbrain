@@ -38,7 +38,7 @@ what makes a brief worth paying for.
    c. The brain's summarization skill reads the new meetings,
       filters by the instance's topics, writes the brief.
    d. The brief gets emailed to the recipients.
-5. The work log on the brain's home surface shows "today: 3 meetings
+5. The work log on the harness's home surface shows "today: 3 meetings
    pulled, 2 matched topics, 1 brief sent."
 ```
 
@@ -407,7 +407,7 @@ relevant items called out.
 
 ### M6 — work log surface
 
-End state: the brain's home page shows "this week: 14 meetings
+End state: the harness's home page shows "this week: 14 meetings
 pulled, 4 matched topics, 3 briefs sent — view briefs."
 
 - Read `ability_briefs` for the org's brain.

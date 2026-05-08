@@ -1,8 +1,8 @@
 defmodule GBrainWeb.Marketing.AbilityController do
   @moduledoc """
   The public ability page — an SEO surface and the entry point to
-  spinning up a brain. Clicking the CTA on this page kicks off the
-  one-shot path: sign in (if needed) → checkout → provisioned brain.
+  spinning up a harness. Clicking the CTA on this page kicks off the
+  one-shot path: sign in (if needed) → checkout → provisioned harness.
   """
 
   use GBrainWeb, :controller

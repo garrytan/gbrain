@@ -99,7 +99,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
         # non-JS client (or a determined-but-mistaken one) can't bypass.
         {:noreply,
          socket
-         |> put_flash(:error, "Type the brain name exactly to confirm.")
+         |> put_flash(:error, "Type the harness name exactly to confirm.")
          |> assign(:confirm_form, build_form(typed))}
 
       true ->
@@ -178,10 +178,10 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
       "You're about to permanently destroy this brain. This cannot be undone — even by support."
     )
     |> assign(:consequences, [
-      "Brain ##{harness.id} (#{harness.name}) is permanently destroyed.",
+      "Harness ##{harness.id} (#{harness.name}) is permanently destroyed.",
       "All chat history, sessions, and agent memory on its volume are erased.",
       "The Stripe subscription is canceled — billing stops immediately.",
-      "Other brains in this org are unaffected."
+      "Other harnesses in this org are unaffected."
     ])
   end
 
@@ -222,7 +222,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
      |> assign(:state, :watching)
      |> assign(:heading, "Destroying #{harness.name}…")
      |> assign(:progress_items, [
-       %{id: {:harness, harness.id}, label: ~s|Brain "#{harness.name}"|, status: :in_progress}
+       %{id: {:harness, harness.id}, label: ~s|Harness "#{harness.name}"|, status: :in_progress}
      ])}
   end
 

@@ -1,6 +1,6 @@
 # Plan: Unified chat stream — every event in one ordered, persisted, multi-viewer transcript
 
-**Status:** designing 2026-04-28. Cross-ref: [brain-control-channel.md](brain-control-channel.md) (the WS protocol layer this plan builds on), [brain-health.md](brain-health.md) (per-brain subscriber lifecycle pattern this plan mirrors).
+**Status:** designing 2026-04-28. Cross-ref: [brain-control-channel.md](brain-control-channel.md) (the WS protocol layer this plan builds on), [brain-health.md](brain-health.md) (per-harness subscriber lifecycle pattern this plan mirrors).
 
 ## What we're solving
 
@@ -12,7 +12,7 @@ That framing simplifies a bunch of incidental questions ("where do reasoning eve
 
 ## The shape
 
-Today there's `openclaw_messages` — rows with `role: :user | :assistant | :system`, ordered by `inserted_at`, broadcast on the brain's PubSub topic when written. The chat LV loads them on mount, subscribes for live updates, and renders them as bubbles.
+Today there's `openclaw_messages` — rows with `role: :user | :assistant | :system`, ordered by `inserted_at`, broadcast on the harness's PubSub topic when written. The chat LV loads them on mount, subscribes for live updates, and renders them as bubbles.
 
 Extend the same row model to cover the new event kinds:
 
@@ -35,9 +35,9 @@ That's it for the schema. No new table, no parallel cascade-delete to manage, no
 
 ### Subscriber that turns gateway events into rows
 
-One GenServer per brain holds a long-lived WS to the gateway, calls `sessions.messages.subscribe { sessionKey: "brain-#{id}" }`, and on each event frame inserts an `openclaw_messages` row with `kind: :agent_event` plus broadcasts it on the brain's existing PubSub topic. The same write path that already exists for `:user`/`:assistant`/`:system` messages — just a new kind feeding it.
+One GenServer per brain holds a long-lived WS to the gateway, calls `sessions.messages.subscribe { sessionKey: "brain-#{id}" }`, and on each event frame inserts an `openclaw_messages` row with `kind: :agent_event` plus broadcasts it on the harness's existing PubSub topic. The same write path that already exists for `:user`/`:assistant`/`:system` messages — just a new kind feeding it.
 
-Lifecycle: starts when the brain's machine reaches `:running`, stops on `:destroyed`. Reconnects on disconnect. Same shape as the brain-presence subscriber from [brain-health.md](brain-health.md) — this is a known pattern in the codebase.
+Lifecycle: starts when the harness's machine reaches `:running`, stops on `:destroyed`. Reconnects on disconnect. Same shape as the brain-presence subscriber from [brain-health.md](brain-health.md) — this is a known pattern in the codebase.
 
 ### The agent-event contract — what every agent module hands to mothership
 
@@ -46,7 +46,7 @@ The chat stream is brain-scoped, not agent-scoped. Today's brain runs openclaw; 
 ```elixir
 defmodule GBrain.AgentEvent do
   @moduledoc """
-  One activity event in a brain's chat stream — translated by the
+  One activity event in a harness's chat stream — translated by the
   agent module from its native event shape into this normalized form.
   """
 
@@ -125,7 +125,7 @@ A user who refreshes mid-reasoning gets the same thread they had before refresh,
 
 This is the part the user explicitly called out. Two layers of recovery:
 
-1. **Mothership crashes.** Subscriber dies. When mothership comes back, lifecycle wiring restarts subscribers for every brain in `:running` state. Events emitted during the outage are gone from our view — but openclaw still has them on the gateway side. On subscriber start, also call `sessions.preview` (or `chat.history` — depending on which one returns events vs. just transcripts) to backfill any rows we missed since the last `inserted_at` we recorded for that brain. Best-effort; if backfill fails or isn't possible, we log a "missed events during outage" system message into the stream so the gap is visible rather than silently invisible.
+1. **Mothership crashes.** Subscriber dies. When mothership comes back, lifecycle wiring restarts subscribers for every harness in `:running` state. Events emitted during the outage are gone from our view — but openclaw still has them on the gateway side. On subscriber start, also call `sessions.preview` (or `chat.history` — depending on which one returns events vs. just transcripts) to backfill any rows we missed since the last `inserted_at` we recorded for that brain. Best-effort; if backfill fails or isn't possible, we log a "missed events during outage" system message into the stream so the gap is visible rather than silently invisible.
 
 2. **Subscriber crashes alone (gateway / network blip).** Reconnect with backoff. Same backfill-from-gateway pattern on reconnect. The gap is small; backfill closes it.
 
@@ -157,7 +157,7 @@ Expanded, the same block shows every event:
 
 The `<summary>` changes with the run state without requiring the user to expand it:
 
-- **Running**: spinner + most-recent event verb ("Working… reading sources"). Updates as new events arrive. Gives users who never expand a non-zero signal that the brain is doing real work, not just sitting.
+- **Running**: spinner + most-recent event verb ("Working… reading sources"). Updates as new events arrive. Gives users who never expand a non-zero signal that the Harness is doing real work, not just sitting.
 - **Completed**: static summary ("Used 5 tools · 12s") so the trail block doesn't disappear from the conversation but doesn't dominate visually either.
 - **Failed / aborted**: state shown in the summary so the failure is visible without expanding.
 
@@ -215,7 +215,7 @@ LV picks up `:agent_event` rows from the existing `Brains.list_messages/2` and r
 On subscriber start (cold or after disconnect), call `sessions.preview` (or whatever method returns historical events) and merge events that aren't already in the table. If backfill itself fails, write one `:system` row noting the gap. Test against a stub gateway that returns events newer than the last seen `inserted_at`.
 
 ### M6 — Pruning + ops
-Oban worker to keep row count bounded — strategy TBD (probably "events older than N days, kept only if tied to a recent run"). Mix task `gbrain.brain.events <id>` for ad-hoc dumps, fitting the `gbrain.brain.*` family. Doc note in `docs/brain-debug.md`.
+Oban worker to keep row count bounded — strategy TBD (probably "events older than N days, kept only if tied to a recent run"). Mix task `gbrain.brain.events <id>` for ad-hoc dumps, fitting the `gbrain.brain.*` family. Doc note in `docs/harness-debug.md`.
 
 ## Open questions
 

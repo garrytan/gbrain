@@ -86,11 +86,11 @@ Single bash script at the repo root. Takes target as `$1`, dispatches:
 
 ## How existing mix tasks behave
 
-`mix gbrain.brain.ssh TARGET=staging BRAIN=42` (and similar mix tasks that don't go through `gb`) need to resolve the right token themselves. **Update `GBrain.Targets.CLI.ensure_fly_token!/0`:** check `<UPPER_TARGET>_FLY_ACCESS_TOKEN` first, fall back to existing `FLY_ACCESS_TOKEN`/`FLY_API_TOKEN`/`.env` lookups.
+`mix gbrain.harness.ssh TARGET=staging HARNESS=42` (and similar mix tasks that don't go through `gb`) need to resolve the right token themselves. **Update `GBrain.Targets.CLI.ensure_fly_token!/0`:** check `<UPPER_TARGET>_FLY_ACCESS_TOKEN` first, fall back to existing `FLY_ACCESS_TOKEN`/`FLY_API_TOKEN`/`.env` lookups.
 
 So both invocation paths work:
-- `./gb staging mix gbrain.brain.ssh BRAIN=42` — `gb` exports `FLY_ACCESS_TOKEN` → mix sees it directly via existing check.
-- `mix gbrain.brain.ssh TARGET=staging BRAIN=42` — no wrapper → `ensure_fly_token!/0` reads `STAGING_FLY_ACCESS_TOKEN` from `.env`.
+- `./gb staging mix gbrain.harness.ssh HARNESS=42` — `gb` exports `FLY_ACCESS_TOKEN` → mix sees it directly via existing check.
+- `mix gbrain.harness.ssh TARGET=staging HARNESS=42` — no wrapper → `ensure_fly_token!/0` reads `STAGING_FLY_ACCESS_TOKEN` from `.env`.
 
 ## Migration
 
@@ -122,7 +122,7 @@ production> exit
 # One-shot
 $ ./gb staging fly deploy
 $ ./gb production mix gbrain.runtime.publish
-$ ./gb staging mix gbrain.brain.ssh BRAIN=42
+$ ./gb staging mix gbrain.harness.ssh HARNESS=42
 
 # Onboarding (first time per target)
 $ ./gb setup staging

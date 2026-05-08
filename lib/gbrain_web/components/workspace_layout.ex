@@ -139,7 +139,7 @@ defmodule GBrainWeb.Workspace.Layout do
           navigate={~p"/workspace/orgs/#{@current_org.id}"}
           class="display text-3xl tracking-tight opacity-80 hover:opacity-100"
         >
-          Brains
+          Harnesses
         </.link>
         <.link
           :if={@current_org}

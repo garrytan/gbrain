@@ -1,7 +1,7 @@
 # Brain lifecycle state machine
 
 > **Status:** notes, not a plan yet. Captured live during the staging
-> bootable-brain push — we found that "what state is this brain in"
+> bootable-brain push — we found that "what state is this harness in"
 > is currently 5 signals with 4 different writers, and the UI tries
 > to merge them into one status atom and gets it wrong.
 >
@@ -22,9 +22,9 @@ of bugs, all surfaced as "Unreachable" in the UI:
      rejected by Fly's edge). UI: "Unreachable."
   3. The `Machine.status = :running` flip happens *before*
      `ensure_paired` runs. So during the pairing window the UI thinks
-     the brain is up *and* unreachable. UI: "Unreachable."
+     the Harness is up *and* unreachable. UI: "Unreachable."
   4. The `socket error: {}` opaque stringification swallowed every
-     diagnostic field for hours, so even `mix gbrain.brain.info`
+     diagnostic field for hours, so even `mix gbrain.harness.info`
      showed nothing. UI: still "Unreachable."
 
 Every single one rendered identically to the user. Some were
@@ -44,7 +44,7 @@ Five overlapping signals, four different writers:
 | `Machine.last_agent_at` (presence freshness) | `BrainAgentChannel`     | When the agent last checked in; >90s = stale  |
 | `Machine.last_agent_status` (health)       | `BrainAgentChannel`     | `:ok` or `:degraded` from the agent itself    |
 
-`derive_status/2` (`lib/gbrain/brains.ex:541`) merges these into one
+`derive_status/2` (`lib/gbrain/harnesses.ex:541`) merges these into one
 atom: `:no_machine | :pending | :provisioning | :upgrading | :running |
 :degraded | :unreachable | :stopped | :destroyed`. The merge logic
 is brittle because the writers don't coordinate transitions.
@@ -107,7 +107,7 @@ agent_unstarted          (compute is up, but the gateway hasn't booted yet)
                           compute layer says started)
 ```
 
-Note that `agent_paired` is the prerequisite for "the brain is
+Note that `agent_paired` is the prerequisite for "the Harness is
 usable from the UI" — that's what bridges into Layer 3.
 
 ### Layer 3: User-facing rollup
@@ -162,9 +162,9 @@ While we're touching this, fix the surrounding observability:
   * The brain detail page has no view for "compute up, agent never
     booted." Today it's just "Unreachable" with a stack trace
     leak (also fixed this session).
-  * `mix gbrain.brain.info` is the only way to introspect a stuck
+  * `mix gbrain.harness.info` is the only way to introspect a stuck
     brain, and it accidentally leaked into customer copy. Some
-    of what it shows should be a per-brain admin tab in the UI.
+    of what it shows should be a per-harness admin tab in the UI.
 
 ## Open design questions
 
@@ -196,7 +196,7 @@ While we're touching this, fix the surrounding observability:
 ## Order of operations when we pick this up
 
   1. Land the layered lifecycle columns (`compute_state`, `agent_state`)
-     on `Brain` (or `Machine` — whichever survives the data-model-cleanup
+     on `Harness` (or `Machine` — whichever survives the data-model-cleanup
      plan). Default values, no logic change yet.
   2. Make the provision worker write `compute_state` explicitly at
      each step. Backfill UI rollup to read it.

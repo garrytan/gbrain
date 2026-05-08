@@ -36,7 +36,7 @@ See [`docs/architecture.md` → "Targets"](../architecture.md) for the full data
 
 A bug in the adapter (or in any code that uses it) must not be able to delete `gbrain-staging`, `gbrain-production`, any other non-tenant app, OR a tenant app belonging to a different target. **Five** independent checks have to fail simultaneously for that to happen:
 
-1. **App name is constructed, not passed.** Adapter callbacks like `ensure_app/1` take an `integer()` brain id; the app name is computed inside `Safety.tenant_app_name!/1` as `"gbrain-tenant-#{current_target!()}-#{brain_id}"`. Per-resource callbacks (volumes, machines, exec) take an `:app_name` opt that the orchestrator (`GBrain.Brains`) populates by calling that same function — callers in the web layer never pass a raw app name string.
+1. **App name is constructed, not passed.** Adapter callbacks like `ensure_app/1` take an `integer()` harness id; the app name is computed inside `Safety.tenant_app_name!/1` as `"gbrain-tenant-#{current_target!()}-#{brain_id}"`. Per-resource callbacks (volumes, machines, exec) take an `:app_name` opt that the orchestrator (`GBrain.Brains`) populates by calling that same function — callers in the web layer never pass a raw app name string.
 2. **Allowlist regex on every URL.** Before any HTTP call, the adapter validates the app name against `~r/^gbrain-tenant-(staging|production)-\d+$/`. Anything else raises before the request goes out.
 3. **Hardcoded blocklist.** A list of known control-plane app names (`gbrain`, `gbrain-staging`, `gbrain-production`, `gbrain-staging-runtime`, `gbrain-production-runtime`) is rejected even if it somehow passed the allowlist regex.
 4. **Cross-target rejection.** Even when a name matches the regex AND clears the blocklist, the *embedded target* must equal the running process's `:gbrain, :target` config. A staging mothership refuses to act on `gbrain-tenant-production-*` and vice versa. Stops a corrupted DB row, a bad `:app_name` opt, or a janitor walking the org's app list from triggering destructive ops in the wrong environment.
@@ -110,9 +110,9 @@ Add `create_app/1` + `destroy_app/1` to `Adapters.Fly`. App name construction ro
 Drop the `:app_name` config in favor of the construction from `(target, brain)`. Every URL now uses `tenant_app_name(brain)`.
 
 ### M4 — Provision flow
-Update `provision/1` (or whatever the adapter's top-level entry is — there isn't one today; `Brains.provision` orchestrates create_volume + create_machine). Bundle into a single `Adapters.Fly.provision(brain, opts)` so the orchestration is one function inside the adapter, not split across `Brains.provision/1`.
+Update `provision/1` (or whatever the adapter's top-level entry is — there isn't one today; `Harnesses.provision` orchestrates create_volume + create_machine). Bundle into a single `Adapters.Fly.provision(brain, opts)` so the orchestration is one function inside the adapter, not split across `Harnesses.provision/1`.
 
-Or — leave `Brains.provision/1` as the orchestrator and have it call the new `create_app/destroy_app` ahead of the existing volume/machine calls. **Decision: leave the orchestrator in `Brains.provision/1`.** Adapters.Fly stays a flat behaviour implementation; the order of operations stays in the context module.
+Or — leave `Harnesses.provision/1` as the orchestrator and have it call the new `create_app/destroy_app` ahead of the existing volume/machine calls. **Decision: leave the orchestrator in `Harnesses.provision/1`.** Adapters.Fly stays a flat behaviour implementation; the order of operations stays in the context module.
 
 ### M5 — Flycast IPv6 allocation
 Allocate private Flycast on each new app. Update `endpoint.host` to `<tenant-app>.flycast` instead of `<machine>.vm.<tenants-app>.internal`. Test the Flycast resolve path manually before wiring it into provision.
@@ -133,7 +133,7 @@ Allocate private Flycast on each new app. Update `endpoint.host` to `<tenant-app
 
 2. **Volume size at create vs upgrade.** Some plans want bigger volumes than others. Currently `:fly` config has a single `:volume_size_gb`. Plans differ in machine size; same problem applies to volume size eventually. Not worth solving in M1; default to 1GB and revisit.
 
-3. **Cleanup of leftover apps.** If a brain is deleted in our DB but the destroy_app call failed (mid-incident), we have an orphaned tenant app. Need a janitor Oban worker that periodically reconciles "Fly apps starting with `gbrain-tenant-<target>-` but no matching brain row." Defer to a follow-up.
+3. **Cleanup of leftover apps.** If a brain is deleted in our DB but the destroy_app call failed (mid-incident), we have an orphaned tenant app. Need a janitor Oban worker that periodically reconciles "Fly apps starting with `gbrain-tenant-<target>-` but no matching harness row." Defer to a follow-up.
 
 4. **Cross-target safety.** A staging mothership theoretically could be misconfigured to look at production's apps. The construction `gbrain-tenant-#{target}-#{id}` carries the target as part of the name, so a staging mothership can never accidentally name a production app. Belt-and-suspenders: log + alert on any adapter call where the target in the constructed name doesn't match `Application.get_env(:gbrain, :target)`.
 

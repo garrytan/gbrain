@@ -26,7 +26,7 @@ Modals are the easy answer and the wrong one for us:
   (CLAUDE.md). Modal focus management, escape-key handling, and
   return-focus tracking are easy to half-do. Pages skip the whole
   problem.
-- **The user typing the brain's name to confirm a destroy is
+- **The user typing the harness's name to confirm a destroy is
   cheap to test.** Form input + server validation + redirect — three
   well-trodden lines per LiveView test.
 
@@ -42,8 +42,8 @@ POST /<resource_path>/confirmation                   → answer=yes|no
 ```
 
 A confirmation is a **sub-resource** of the thing being acted on.
-For a brain at `/workspace/brains/3`, the confirmation lives at
-`/workspace/brains/3/confirmation`. POSTing with `answer=yes`
+For a brain at `/workspace/harnesses/3`, the confirmation lives at
+`/workspace/harnesses/3/confirmation`. POSTing with `answer=yes`
 performs the action; `answer=no` is the cancel link (which is
 rendered as a `<.link>` to the resource's settings/list page, not a
 form submit, so users never POST `no` from the page itself — it's a

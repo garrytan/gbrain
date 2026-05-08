@@ -190,7 +190,7 @@ deploy.
 ## 5. The mothership's Fly API token
 
 The mothership needs a token that can **create** new apps inside the
-org (so it can provision per-brain tenant Fly apps). The token
+org (so it can provision per-harness tenant Fly apps). The token
 `./gb setup <target>` already minted for you in `.env` works for
 this — it's scoped to the target's org with full `rwcdC` (read /
 write / create / delete / control) mask, which covers app + Postgres
@@ -305,7 +305,7 @@ GBrain.Repo.delete(brain)
 
 `destroy_machine/1` calls `destroy_app/1` after volume cleanup,
 which runs the safety pre-flight (GET the app, confirm `app_name`
-matches the brain's expected app) before issuing the cascading
+matches the harness's expected app) before issuing the cascading
 delete. The control-plane app is structurally unreachable through
 this path — see `Safety.assert_belongs_to_brain!/2`.
 
@@ -318,9 +318,9 @@ in `runtime.exs` whenever `FLY_API_TOKEN` + `FLY_ORG` are set). It
 lists the org's Fly apps, compares them to the brains DB, and logs
 warnings for:
 
-- **Orphans** — Fly tenant app exists, no matching `Brain` row.
+- **Orphans** — Fly tenant app exists, no matching `Harness` row.
   Usually a leftover from a teardown that crashed mid-flight.
-- **Missing** — `Brain` row exists but Fly doesn't have its app.
+- **Missing** — `Harness` row exists but Fly doesn't have its app.
   The brain is broken; investigate the provision job logs.
 - **Unknown** — apps in the org that aren't the mothership, aren't
   tenant apps for this target, and aren't in the operator allowlist.
@@ -396,7 +396,7 @@ adapter, not at boot.)
 The `decision.md` plan calls for off-platform checkpoint export from
 day 1. Wire that up next:
 
-1. Daily Oban job: snapshot every brain volume via Fly API
+1. Daily Oban job: snapshot every harness volume via Fly API
 2. Weekly Oban job: copy the latest snapshot per brain to R2
    (Cloudflare) or another S3-compatible target
 3. Weekly automated restore drill: pick a random brain in staging,

@@ -43,9 +43,9 @@ or response shape = updating exactly one wrapper. Don't open-code
 | Method | Where wrapped | What it does |
 |---|---|---|
 | `health` | `GBrain.OpenClaw.Pairing.default_ws_call/2` | Round-trip ping used by the pairing loop to confirm the brain accepts our paired connection. |
-| `skills.status` | `GBrain.Brains.list_skills/1` | Read the brain's installed/eligible skills inventory; powers `/workspace/brains/:id/skills`. |
-| `agent` | `GBrain.Brains.send_agent_message/3` | Send one chat-style turn into the agent and return its reply. **Two-step method** — uses `expect_final: true`. Powers `/workspace/brains/:id/chat`. |
-| `sessions.messages.subscribe` | `GBrain.OpenClaw.SessionSubscriber.open_subscription/1` | Long-lived WS subscription to the brain's session events (tool calls, intermediate thoughts) so they stream into the chat thread as `:agent_event` rows. **Subscribe-style** — uses `OpenclawGateway.subscribe/6`, which keeps the WS open and forwards each `{type:"event"}` frame to the listener pid. |
+| `skills.status` | `GBrain.Brains.list_skills/1` | Read the harness's installed/eligible skills inventory; powers `/workspace/harnesses/:id/skills`. |
+| `agent` | `GBrain.Brains.send_agent_message/3` | Send one chat-style turn into the agent and return its reply. **Two-step method** — uses `expect_final: true`. Powers `/workspace/harnesses/:id/chat`. |
+| `sessions.messages.subscribe` | `GBrain.OpenClaw.SessionSubscriber.open_subscription/1` | Long-lived WS subscription to the harness's session events (tool calls, intermediate thoughts) so they stream into the chat thread as `:agent_event` rows. **Subscribe-style** — uses `OpenclawGateway.subscribe/6`, which keeps the WS open and forwards each `{type:"event"}` frame to the listener pid. |
 | `device.pair.approve` | `GBrain.OpenClaw.Pairing.default_approve/3` | In-container CLI call (not over WS) that approves a pairing request. The bootstrap step the WS handshake itself can't do until the device is approved. |
 
 ## Upgrade procedure
@@ -69,8 +69,8 @@ When OpenClaw publishes a new gateway protocol version:
    response shape changed, edit its wrapper in the table above.
 5. **Run probes against a real upgraded brain.**
    - `mix gbrain.openclaw.probe` — `health` round-trip.
-   - `BRAIN=N mix gbrain.brain.info` — multi-method snapshot.
-   - `BRAIN=N mix gbrain.brain.ask "ping"` — direct CLI exec
+   - `HARNESS=N mix gbrain.harness.info` — multi-method snapshot.
+   - `HARNESS=N mix gbrain.harness.ask "ping"` — direct CLI exec
      (validates the in-container CLI still works).
    - In iex: `GBrain.OpenClaw.chat(GBrain.Brains.get(N), "ping")`
      — exercises the `agent` two-step path.
@@ -94,7 +94,7 @@ its own client + its own package, not bolted onto this one.
 
 - [`docs/packages.md`](packages.md) — the convention
   `packages/openclaw_gateway/` follows.
-- [`docs/brain-debug.md`](brain-debug.md) — how to use the BRAIN=N
+- [`docs/harness-debug.md`](harness-debug.md) — how to use the HARNESS=N
   mix tasks during an upgrade.
 - [`packages/openclaw_gateway/README.md`](../packages/openclaw_gateway/README.md)
   — public-facing package docs.

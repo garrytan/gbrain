@@ -36,7 +36,7 @@ pane that live-tails this stream, console-style.
 
 The first cut (commit pulled before merge, see this branch's history
 for the diff) added a trace pane backed by `GBrain.Brains.LogStreamer`.
-That module already broadcasts log lines on the brain's PubSub topic;
+That module already broadcasts log lines on the harness's PubSub topic;
 the chat LV already subscribes; the not-ready pane already renders
 those lines via `<.setup_log>`. So plumbing was almost free — drop in
 a side pane, render the existing `:log` assign.
@@ -45,7 +45,7 @@ The flaw is in the source, not the plumbing:
 
 - `LogStreamer`'s Docker path spawns a `Port` to `docker logs -f` and
   reads stdout from the local Docker daemon socket
-  (`lib/gbrain/brains/log_streamer.ex:120-141`). That works on a
+  (`lib/gbrain/harnesses/log_streamer.ex:120-141`). That works on a
   developer's laptop and **nowhere else**: it depends on the
   mothership host having direct daemon access to the host running the
   brain container. Cross-host = no. Multi-tenant scale = no.
@@ -99,7 +99,7 @@ mothership                     gateway (in brain container)
 The mothership wraps this with one new module —
 `GBrain.OpenClaw.RuntimeTraceSubscriber` — that mirrors the shape of
 `GBrain.OpenClaw.SessionSubscriber` but persists nothing. Lines are
-broadcast on the brain's PubSub topic as `{:brain_event, :trace, line}`
+broadcast on the harness's PubSub topic as `{:brain_event, :trace, line}`
 and consumed only by chat LVs that have the trace pane open.
 
 Adapter-neutrality falls out for free: every adapter's brain runs the
@@ -163,9 +163,9 @@ on top of the structured trail, not as a replacement for it.
    opts)` returning `{:ok, sub_pid}` and forwarding
    `{:gateway_event, frame}` messages. Tests with a fake WS server.
 4. **`GBrain.OpenClaw.RuntimeTraceSubscriber` GenServer**, mirroring
-   `SessionSubscriber`'s shape: per-brain registry, exponential
+   `SessionSubscriber`'s shape: per-harness registry, exponential
    reconnect, lifecycle-driven start/stop. Broadcasts
-   `{:brain_event, :trace, line}` on the brain's PubSub topic. Tests
+   `{:brain_event, :trace, line}` on the harness's PubSub topic. Tests
    exercise reconnect + drop on adapter teardown.
 5. **Chat LV: trace pane behind a toggle.** Same UI as the pulled
    version (right-side console, monospace, newest at top), but now
@@ -180,11 +180,11 @@ on top of the structured trail, not as a replacement for it.
 
 ## Open questions
 
-- **Is the trace per-brain or per-session?** A brain hosts multiple
+- **Is the trace per-harness or per-session?** A brain hosts multiple
   sessions concurrently (the openclaw concept of "session" — one
   conversation thread). Should one chat LV's trace pane see only the
   IO for *that* session, or for the whole brain process? Per-session
-  is more readable; per-brain is simpler to subscribe to. Probably
+  is more readable; per-harness is simpler to subscribe to. Probably
   per-session, but spec should say so explicitly.
 - **Backpressure and rate limiting.** A misbehaving tool could spew
   megabytes of stdout. The subscriber needs a bytes-per-second cap
@@ -195,7 +195,7 @@ on top of the structured trail, not as a replacement for it.
   need a small ring buffer. Default to "new only" if undecided.
 - **Sensitive content.** Same concern as above re scope: the agent
   may run shell commands that print API keys to stderr. Consider
-  whether the trace pane needs an opt-in per-brain admin setting,
+  whether the trace pane needs an opt-in per-harness admin setting,
   not just a UI toggle.
 - **Fly logs API as a fallback path?** If branches (1) and (2) are
   blocked, we could short-term use Fly's logs API for Fly-adapter

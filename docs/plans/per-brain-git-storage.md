@@ -1,6 +1,6 @@
-# Per-brain git storage
+# Per-harness git storage
 
-Store each brain's scripts, notes, markdown, configs in a per-tenant git repo. Postgres holds pointers only.
+Store each harness's scripts, notes, markdown, configs in a per-tenant git repo. Postgres holds pointers only.
 
 ## Why
 - It's already files in `/workspace`.
@@ -39,13 +39,13 @@ container:
 **Web read:** `git show HEAD:path` on bare repo. No container exec.
 
 ## Concurrency
-- All writes funnel through the per-brain `StorageServer`.
+- All writes funnel through the per-harness `StorageServer`.
 - Agent pushes go to bare directly; serialized via repo lock + post-receive notification.
 - V1 conflict policy: last-write-wins. Revisit if it bites.
 
 ## Container sync
 - **Dev (Docker):** bind-mount bare repo at `/srv/repo.git`. Container pulls on tick + after every agent commit.
-- **Prod (Fly):** bare repo on control-plane volume, container clones over HTTPS at provision, pushes/pulls via short-lived per-brain token. Defer until Docker path is solid.
+- **Prod (Fly):** bare repo on control-plane volume, container clones over HTTPS at provision, pushes/pulls via short-lived per-harness token. Defer until Docker path is solid.
 
 ## V1 scope
 - Bare repos on control-plane disk, Docker adapter only.
@@ -68,5 +68,5 @@ container:
 
 ## Open questions
 - Bare-repo durability on Fly machine restarts: dedicated volume vs. periodic snapshot to object storage?
-- Agent push auth: per-brain SSH key or short-lived HTTP token?
+- Agent push auth: per-harness SSH key or short-lived HTTP token?
 - Do we expose `.git` history to users in the UI, or just "versions"?

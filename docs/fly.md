@@ -35,7 +35,7 @@ Two classes of compute, deployed differently:
 | Class | Deploy model | Who owns it |
 |-------|-------------|-------------|
 | **Mothership** (this repo) | One Fly app per target: `gbrain-staging` (in the `gbrain` org), `gbrain-production` (in the `gbrain-production` org). Deployed via `./gb <target> fly deploy`. | Us. |
-| **Brain runtime apps** (gbrain + OpenClaw container) | One Fly app per brain, provisioned on demand by the mothership via the Fly Machines API. App name = `gbrain-tenant-<target>-<brain.id>`; each app holds one machine + one volume on its own custom 6PN, so kernel-level eBPF blocks tenant ↔ tenant traffic. | The mothership manages them; engineers rarely touch one by hand. |
+| **Harness runtime apps** (gbrain + OpenClaw container) | One Fly app per brain, provisioned on demand by the mothership via the Fly Machines API. App name = `gbrain-tenant-<target>-<brain.id>`; each app holds one machine + one volume on its own custom 6PN, so kernel-level eBPF blocks tenant ↔ tenant traffic. | The mothership manages them; engineers rarely touch one by hand. |
 
 The control plane's `GBrain.Infra.MachineAdapter` is the one entry point
 that talks to the Machines API. Nothing else in the codebase pokes Fly
@@ -44,7 +44,7 @@ directly — see the "Architecture boundaries" section of the root
 
 ## Regions
 
-**Primary brain runtime region: ORD (Chicago).**
+**Primary harness runtime region: ORD (Chicago).**
 
 The choice is deliberate:
 
@@ -71,10 +71,10 @@ replicas before it was worth doing, which we don't have yet.
   `fly pg create` clusters, which are on a deprecation path).
 - **One cluster per target:** `gbrain-staging-pg`, `gbrain-production-pg`.
 - **Region:** ORD for both.
-- **What it holds:** control-plane data only — users, orgs, brains
-  metadata, subscriptions, Oban jobs. **Not** the brain runtime
+- **What it holds:** control-plane data only — users, orgs, harnesses
+  metadata, subscriptions, Oban jobs. **Not** the harness runtime
   content. Each brain's runtime data lives on its Fly Volume,
-  attached to its brain runtime machine.
+  attached to its harness runtime machine.
 
 Backups: Managed Postgres handles snapshots automatically. We still
 keep a plan for logical restores of the control plane; that lives
@@ -97,7 +97,7 @@ Sizes (current plan — revise as we learn):
 | App | Machine size | Why |
 |-----|--------------|-----|
 | Control plane (`gbrain-*`) | `shared-cpu-2x` / 1GB | Phoenix web + Oban; not CPU-heavy; light memory. |
-| Brain runtime (per-brain) | `performance-2x` / 8GB | gbrain + OpenClaw + headless browser. 8GB is the MVP working size; browser-heavy agents need the headroom. |
+| Harness runtime (per-harness) | `performance-2x` / 8GB | gbrain + OpenClaw + headless browser. 8GB is the MVP working size; browser-heavy agents need the headroom. |
 | Managed Postgres | Smallest supported tier that meets throughput | Same tier across envs; bump both if we bump either. |
 
 Counts:
@@ -105,7 +105,7 @@ Counts:
 | App | Staging | Prod |
 |-----|---------|------|
 | Control plane | 1 instance | 2+ instances (HA) |
-| Brain runtime machines | created ad hoc for test brains | as provisioned for paying brains |
+| Harness runtime machines | created ad hoc for test brains | as provisioned for paying brains |
 
 **Concrete rule for PRs:** if a PR changes `vm_size` in `fly.toml` for
 one env, it must change it in both — or explain in the PR description
@@ -207,7 +207,7 @@ Add control-plane instances (same size, more of them):
 **Don't scale VM size between staging and prod.** `fly scale vm
 <size>` changes the machine type. See the [sizing rule](#instance-sizing).
 
-Brain runtime machines scale one-per-brain and are not governed by the
+Harness runtime machines scale one-per-harness and are not governed by the
 control plane's `fly scale` command — they're each a single Machine
 provisioned via the API. Capacity planning for brains is "is ORD
 still taking new machines?" and we watch that proactively with the
@@ -219,12 +219,12 @@ Rough monthly drivers:
 
 - **Control plane:** small fixed — a couple of vms + one Managed
   Postgres cluster per env. Hundreds of dollars range.
-- **Brain runtime machines:** variable and dominant. Each paid brain = one
-  running 8GB machine + one persistent volume. Brain runtime cost is
+- **Harness runtime machines:** variable and dominant. Each paid brain = one
+  running 8GB machine + one persistent volume. Harness runtime cost is
   structurally per-customer and gets priced into the plan.
 - **Managed Postgres:** fixed per env, scales with DB tier.
 
-The business model passes brain runtime cost through to the team
+The business model passes harness runtime cost through to the team
 that provisioned it (that's the whole point of the org-pays-for-a-
 brain packaging). Control-plane cost is company overhead.
 

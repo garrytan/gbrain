@@ -47,19 +47,19 @@ Extends the existing mothership ↔ Claw integration pattern
 
 ## What we're building
 
-Three per-brain surfaces under `/workspace/brains/:id/`:
+Three per-harness surfaces under `/workspace/harnesses/:id/`:
 
 | Surface | Path | Audience | Source of truth |
 |---|---|---|---|
-| **Schedule** | `/workspace/brains/:id/schedule` | end users | Claw's cron registry |
-| **Notes** | `/workspace/brains/:id/notes/*path` | end users | Claw's on-disk markdown |
-| ~~Skills~~ | move to `/admin/brains/:id/skills` | operators | Claw's skill registry |
+| **Schedule** | `/workspace/harnesses/:id/schedule` | end users | Claw's cron registry |
+| **Notes** | `/workspace/harnesses/:id/notes/*path` | end users | Claw's on-disk markdown |
+| ~~Skills~~ | move to `/admin/harnesses/:id/skills` | operators | Claw's skill registry |
 
 The skills page exists today as a probe of the round-trip pattern. It's
 operator-shaped (lists technical state of installed skills), not
-user-shaped — relocate to `/admin/brains/:brain_id/skills` next to
-`/admin/brains/:brain_id/activity` rather than delete; it's useful for
-"is this brain configured the way I expect?" debugging.
+user-shaped — relocate to `/admin/harnesses/:brain_id/skills` next to
+`/admin/harnesses/:brain_id/activity` rather than delete; it's useful for
+"is this harness configured the way I expect?" debugging.
 
 ## Architecture: two transports, picked per workload
 
@@ -108,14 +108,14 @@ Lift, don't rewrite.
 
 - Move `lib/gbrain_web/live/workspace/brain_skills_live.ex` → `lib/gbrain_web/live/admin/brain_skills_live.ex`. Module rename: `GBrainWeb.Workspace.BrainSkillsLive` → `GBrainWeb.Admin.BrainSkillsLive`.
 - Move the test alongside it.
-- Router: drop the `/workspace/brains/:id/skills` route; add `live "/brains/:brain_id/skills", BrainSkillsLive, :show` inside the existing `:admin` `live_session` block.
+- Router: drop the `/workspace/harnesses/:id/skills` route; add `live "/brains/:brain_id/skills", BrainSkillsLive, :show` inside the existing `:admin` `live_session` block.
 - Strip the workspace layout, adopt admin's terse mono-styled chrome (match `BrainActivityLive`'s look).
-- No protocol changes — `Brains.list_skills/1` and `skills.status` JSONRPC stay as-is.
+- No protocol changes — `Harnesses.list_skills/1` and `skills.status` JSONRPC stay as-is.
 
 ## Surface 2: Schedule
 
 What "schedule" means: the set of cron triggers Claw has registered
-against this brain. Each entry has a cron expression, a target
+against this harness. Each entry has a cron expression, a target
 (skill/reflex name), a last-fired timestamp, and a next-fire
 timestamp. Render it in plain English ("Every weekday at 9:00 AM",
 not `0 9 * * 1-5`).
@@ -142,7 +142,7 @@ not `0 9 * * 1-5`).
 
 ### UI
 
-- New LiveView `GBrainWeb.Workspace.BrainScheduleLive` at `/workspace/brains/:id/schedule`.
+- New LiveView `GBrainWeb.Workspace.BrainScheduleLive` at `/workspace/harnesses/:id/schedule`.
 - Render a table: **Trigger** (human-readable, e.g. "Every weekday at 9:00 AM" derived from the cron via a small formatter — see Open Questions), **What runs**, **Last fired**, **Next**.
 - Empty state: "No schedule yet. Your brain runs only on demand." (or similar — tone consistent with rest of /workspace).
 - No mutation in V1 — read-only. Adding/removing schedules is a follow-up; for now the brain registers them itself or Brad does it via console.
@@ -156,8 +156,8 @@ brain — there's no shared note pool.
 ### Transport: plain HTTP over 6PN, bearer-token auth
 
 The Claw container runs a small HTTP listener (Node `http.createServer`,
-~30 LOC including the auth check) that serves files out of the brain's
-notes directory. The mothership proxies via `Req`, attaching the brain's
+~30 LOC including the auth check) that serves files out of the harness's
+notes directory. The mothership proxies via `Req`, attaching the harness's
 `auth_token` as `Authorization: Bearer <token>`.
 
 Why this and not JSONRPC-over-WS:
@@ -175,7 +175,7 @@ Why this and not JSONRPC-over-WS:
   below for the analysis.
 
 Why this is safe over Fly's 6PN without TLS: the threat model is "a
-malicious tenant sniffs another brain's traffic." On Fly each brain
+malicious tenant sniffs another brain's traffic." On Fly each harness
 runs in its own Firecracker microVM with its own virtual NIC; the
 hypervisor doesn't deliver other microVMs' packets to your NIC, and
 across hosts the 6PN transport is WireGuard-encrypted. A packet
@@ -190,8 +190,8 @@ threat model shifts.
 
 | Option | Issue for this workload |
 |---|---|
-| NFS | Auth is machine-level (AUTH_SYS / Kerberos), not per-request bearer — can't scope to brain. Client hangs lock up the BEAM process. Per-brain export = N exports to manage. Doesn't compose with Fly auto-stop. |
-| SFTP | Per-brain SSH keypair management is real ops surface. Per-request session setup is heavy. |
+| NFS | Auth is machine-level (AUTH_SYS / Kerberos), not per-request bearer — can't scope to brain. Client hangs lock up the BEAM process. Per-harness export = N exports to manage. Doesn't compose with Fly auto-stop. |
+| SFTP | Per-harness SSH keypair management is real ops surface. Per-request session setup is heavy. |
 | WebDAV | Authoring features (locking, versioning) we don't need. The handful of clients still using it are mostly Apple/iCloud. |
 | Plain HTTP + bearer | Battle-tested. Per-request auth. No state. Kid-simple to mock and test. |
 
@@ -257,13 +257,13 @@ Use a **controller**, not a LiveView, so the HTTP semantics
 (Cache-Control, ETag, content-type, Range) are first-class:
 
 ```
-GET /workspace/brains/:id/notes              → NotesController.index
-GET /workspace/brains/:id/notes/*path        → NotesController.show
+GET /workspace/harnesses/:id/notes              → NotesController.index
+GET /workspace/harnesses/:id/notes/*path        → NotesController.show
 ```
 
 Auth chain on every browser request:
 1. Standard Phoenix session — must be signed in.
-2. `BrainAccess.authorize` — must be a member of the brain's org.
+2. `BrainAccess.authorize` — must be a member of the harness's org.
 3. Mothership mints a per-request JWT (see "Auth model").
 4. `Req.get(brain_notes_url <> path, headers: [{"authorization", "Bearer #{jwt}"}])`.
 5. Forward Claw's response to the browser. For `.md`, parse with
@@ -288,7 +288,7 @@ route.
 Three layers, in order:
 
 1. **HTTP-level**: standard Phoenix session — must be signed in.
-2. **Authorization**: must be a member of the brain's org
+2. **Authorization**: must be a member of the harness's org
    (`BrainAccess`, already enforced in workspace LiveViews).
 3. **Brain → Claw**: per-request **JWT** (HS256), signed with the
    existing `openclaw_credentials.auth_token` as the shared secret.
@@ -306,7 +306,7 @@ Three layers, in order:
 header  { "alg": "HS256", "typ": "JWT" }                 // alg pinned
 payload {
   "iss": "gbrain-mothership",
-  "aud": "brain:5",                                       // brain id
+  "aud": "brain:5",                                       // harness id
   "sub": "user:42",                                       // signed-in user
   "iat": 1746518400,
   "exp": 1746518460,                                      // ~60s window
@@ -318,7 +318,7 @@ signature  HS256(secret, header.payload)
 Claw's HTTP handler verifies (via `jsonwebtoken.verify`):
 - Signature against the shared secret
 - `exp` not past
-- `aud` matches its own brain id
+- `aud` matches its own harness id
 - `req` matches the actual incoming `<method> <path>` (defends
   against a token captured for one path being replayed against
   another)
@@ -371,7 +371,7 @@ If the threat model shifts (e.g. we move off Fly to a flat L2
 network without microVM isolation, or want extra paranoia), HTTPS
 + certificate-fingerprint pinning is the upgrade path:
 - Generate a self-signed cert in the Claw container at boot.
-- Store the cert SHA-256 fingerprint in the `brains` row at the same
+- Store the cert SHA-256 fingerprint in the `harnesses` row at the same
   time the auth_token is registered.
 - Mothership verifies the fingerprint on every request via
   `Req.new(transport_opts: [verify_fun: ...])`.
@@ -392,9 +392,9 @@ good chance to exercise the upgrade path with low stakes. Existing
 tooling we'll be using:
 
 - [`docs/runbooks/runtime-image.md`](../runbooks/runtime-image.md) — build/publish flow.
-- [`docs/runbooks/brain-runtime-invariants.md`](../runbooks/brain-runtime-invariants.md) — failure-mode lookup table (cross-platform builds, image pinning gotchas, etc.).
+- [`docs/runbooks/harness-runtime-invariants.md`](../runbooks/harness-runtime-invariants.md) — failure-mode lookup table (cross-platform builds, image pinning gotchas, etc.).
 - `mix gbrain.runtime.publish openclaw --tag <sha> --tag latest` — builds + pushes the multi-platform image to `registry.fly.io/gbrain-runtime-openclaw`.
-- `mix gbrain.runtime.upgrade BRAIN=<id>` — recreates one brain's container on the current image. Volume survives.
+- `mix gbrain.runtime.upgrade HARNESS=<id>` — recreates one brain's container on the current image. Volume survives.
 - `Brains.recreate_machine/1` — the underlying context call. Volume preserved; only the container is replaced.
 
 ### Steps for each milestone that bumps the image
@@ -402,8 +402,8 @@ tooling we'll be using:
 1. **Build + publish**: `mix gbrain.runtime.publish openclaw --tag <sha> --tag latest`. CI normally does this on merge; manual run is fine for practice.
 2. **Bump the plan**: PR to `priv/plans/<id>/plan.md` setting `docker.image: registry.fly.io/gbrain-runtime-openclaw:<sha>`. Pin to the SHA, not `:latest`, so rollbacks are exact.
 3. **Deploy the mothership** so the new plan is what new provisions read.
-4. **Roll existing brains**: `mix gbrain.runtime.upgrade BRAIN=<id>` per brain. Watch the activity tail to confirm the new code is live.
-5. **Verify the surface works**: hit `/workspace/brains/<id>/schedule` (M2) or `/workspace/brains/<id>/notes` (M3) on the upgraded brain.
+4. **Roll existing brains**: `mix gbrain.runtime.upgrade HARNESS=<id>` per brain. Watch the activity tail to confirm the new code is live.
+5. **Verify the surface works**: hit `/workspace/harnesses/<id>/schedule` (M2) or `/workspace/harnesses/<id>/notes` (M3) on the upgraded brain.
 
 ### What we'll learn from doing this twice
 
@@ -413,16 +413,16 @@ tooling we'll be using:
 
 ### Path from manual to automatic (future work)
 
-The current `mix gbrain.runtime.upgrade BRAIN=<id>` is the floor.
+The current `mix gbrain.runtime.upgrade HARNESS=<id>` is the floor.
 Upgrade automation progresses in stages — don't skip levels:
 
 | Stage | What | When to build it |
 |---|---|---|
-| **(A) Manual one-by-one** ← we're here | `mix gbrain.runtime.upgrade BRAIN=<id>` per brain. | Already exists. Fine for 1-10 brains. |
+| **(A) Manual one-by-one** ← we're here | `mix gbrain.runtime.upgrade HARNESS=<id>` per brain. | Already exists. Fine for 1-10 brains. |
 | **(B) Manual bulk** | New `mix gbrain.brains.upgrade --all` (or `--plan <id>`) walks the table, calls `recreate_machine/1` on each, prints summary. | When (A) loop hurts — likely right after the first M2/M3 rollout. ~50 LOC. |
 | **(C) Oban-backed bulk** | Same trigger as (B), but enqueues `BrainUpgradeWorker` jobs. Free retries, concurrency control (don't hammer Fly's API), dashboard visibility. | When sync upgrades feel slow, or when we want to throttle. |
-| **(D) Drift detection, observation-only** | Periodic worker compares each brain's running image to its plan's `docker.image:`; logs / alerts on mismatch. **Doesn't act.** Natural extension of the existing `TenantAppDrift` worker. Operator triggers (B)/(C) to apply. | When we want passive monitoring of fleet health. |
-| **(E) Full auto-reconciliation** | Drift worker also fixes the mismatches it finds. | **Likely never.** Failure mode: ship a broken image, merge plan PR, worker auto-rolls every brain to the broken image before anyone notices. Massive blast radius. Stay at (D) and accept manual apply unless our canary/rollback signal is bulletproof. |
+| **(D) Drift detection, observation-only** | Periodic worker compares each harness's running image to its plan's `docker.image:`; logs / alerts on mismatch. **Doesn't act.** Natural extension of the existing `TenantAppDrift` worker. Operator triggers (B)/(C) to apply. | When we want passive monitoring of fleet health. |
+| **(E) Full auto-reconciliation** | Drift worker also fixes the mismatches it finds. | **Likely never.** Failure mode: ship a broken image, merge plan PR, worker auto-rolls every harness to the broken image before anyone notices. Massive blast radius. Stay at (D) and accept manual apply unless our canary/rollback signal is bulletproof. |
 
 **For this plan**: stay at (A) through M2 and the first few M3 brains —
 we want eyes on each upgrade the first few times. Build (B) as a
@@ -455,7 +455,7 @@ Each milestone is independently shippable.
 
 - **JWT module**: `GBrain.OpenClaw.JWT` — small wrapper around Joken. `mint(brain, method, path)` returns a 60s JWT with the claims spec'd in "Auth model." One module, one function pair, ~30 LOC including tests.
 - **Plugin**: Node HTTP server in `packages/openclaw-to-gbrain-host/src/notes.ts`. Two routes (`GET /notes`, `GET /notes/<path>`). JWT verify via `jsonwebtoken` (algorithm pinned to HS256, audience and request-claim checks) + path-traversal guard.
-- Brain runtime: expose the listening port (well-known port baked into the runtime image, or per-brain port registered via the existing presence channel — pick during implementation).
+- Harness runtime: expose the listening port (well-known port baked into the runtime image, or per-harness port registered via the existing presence channel — pick during implementation).
 - **Mothership**: `GBrain.OpenClaw.notes_url(brain)` (transport-encapsulating helper), `GBrain.Brains.list_notes/1`, `read_note/2`. Both call `JWT.mint/3` then `Req.get` with the JWT.
 - **Controller**: `NotesController` (index + show). Markdown render via Earmark; non-markdown responses pass-through.
 - **Deps**: `{:joken, "~> 2.6"}` added to `mix.exs`; `jsonwebtoken` added to the openclaw plugin's `package.json`.
@@ -472,9 +472,9 @@ Each milestone is independently shippable.
 
 2. **Where does Claw write notes on disk?** The Explore agent didn't surface a definitive path. Confirm with the OpenClaw team before implementing M3 — likely `~/.openclaw/agents/main/notes/` or similar but verify. The plugin handler's "notes root" must be that exact path; reject anything outside it.
 
-3. **How does the mothership discover the brain's HTTP port?** Two options:
+3. **How does the mothership discover the harness's HTTP port?** Two options:
    - Pin a well-known port in the runtime image (simple; collides if the image grows other listeners).
-   - Have the JS plugin announce the port via the existing presence-update channel after the HTTP server binds (slightly more wiring; future-proof for per-brain port assignment).
+   - Have the JS plugin announce the port via the existing presence-update channel after the HTTP server binds (slightly more wiring; future-proof for per-harness port assignment).
 
    Lean toward the well-known port for V1; revisit if a runtime image ever wants two HTTP listeners.
 

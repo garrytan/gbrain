@@ -10,8 +10,8 @@ surface clearly.
 
 All four were stuck in distinct shapes that all *rendered* as
 "Unreachable" in the UI. The diagnostic mix tasks shipped earlier
-this session (`mix gbrain.brain.compute`, `mix gbrain.brain.netcheck`,
-`mix gbrain.brain.info` — see [brain-diagnostics.md](brain-diagnostics.md))
+this session (`mix gbrain.harness.compute`, `mix gbrain.harness.netcheck`,
+`mix gbrain.harness.info` — see [brain-diagnostics.md](brain-diagnostics.md))
 gave us per-layer visibility for the first time.
 
 | Brain | Fly machine | Stored `endpoint_url` | Real failure | Recovery |
@@ -97,7 +97,7 @@ Every `Machine.status` write now goes through one of:
     transition (`source` enum: `:provision_worker | :brains |
     :agent_channel | :compute_reaper | :operator | :recovery_worker
     | :repair_worker`) and *why* (free-form `reason` string).
-  * Broadcasts the new status on the brain's pubsub topic.
+  * Broadcasts the new status on the harness's pubsub topic.
 
 No transition log entry without a real state change.
 
@@ -107,13 +107,13 @@ One row per transition (or important event). On `delete_all` cascade
 from `machines`. Indexed on `(machine_id, occurred_at)`. Surfaced via:
 
   * `Lifecycle.timeline(brain, limit: 50)` — newest-first.
-  * `mix gbrain.brain.info BRAIN=<id>` — `Timeline` section shows the
+  * `mix gbrain.harness.info HARNESS=<id>` — `Timeline` section shows the
     last 8 transitions inline alongside `Compute` and `Derived
     status` sections.
 
 The reasoning win: a brain's history is now a single SQL query, not
 a grep across scattered `Logger.info` lines. An LLM reading the
-timeline can spot "this brain went provisioning → running at 03:42,
+timeline can spot "this harness went provisioning → running at 03:42,
 then `[recovery_worker]` running → upgrading at 06:12" without
 needing the full session log.
 
@@ -189,7 +189,7 @@ file write. Worth its own slice — separate from state management.
 
 ### Endpoint port stamped at provision time creates rot
 
-The current model: `Brains.provision/1` reads the adapter's port at
+The current model: `Harnesses.provision/1` reads the adapter's port at
 provision time and stamps `endpoint_url`. If we change the port, all
 existing brains carry the stale URL forever until manually repaired.
 `repair_endpoint/1` is the manual fix; a sweep that runs it
@@ -208,7 +208,7 @@ manual reasoning-step about why the image changed. The timeline
 shows `:upgrading → :running` but doesn't carry the digest delta.
 Could put `metadata: %{"from_digest" => "...", "to_digest" => "..."}`
 on the transition row when we know both — useful for debugging
-"this brain was last on digest X" questions.
+"this harness was last on digest X" questions.
 
 ### `Brains.audit_tenant_drift` still calls `Fly.Safety` directly
 

@@ -53,7 +53,7 @@ filesystem path, primary key, URL. `Abilities.get("rules-committee-digest")`
 and `GET /abilities/rules-committee-digest` resolve to the same item.
 
 This pattern only applies to catalog content authored as on-disk
-folders. Database-backed entities (orgs, brains, users) do not.
+folders. Database-backed entities (orgs, harnesses, users) do not.
 
 ## Elixir code: snake_case as usual
 
@@ -204,8 +204,8 @@ HTTP-relevant rules:
   and depends on JavaScript. It's banned in this codebase. A grep
   for `data-confirm` should return zero hits.
 - **Confirmation lives under the resource.** A brain's at
-  `/workspace/brains/3`; its confirmation is at
-  `/workspace/brains/3/confirmation`. The `intent` query param
+  `/workspace/harnesses/3`; its confirmation is at
+  `/workspace/harnesses/3/confirmation`. The `intent` query param
   picks the action (`destroy`, `reprovision`, …).
 - **POST creates a confirmation answer.** `answer=yes` performs the
   action; `answer=no` is the cancel link rendered as a `<.link>`

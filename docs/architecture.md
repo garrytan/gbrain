@@ -7,14 +7,14 @@ GBrain is a Phoenix LiveView app that lets users provision and run gbrain instan
 | Term | Meaning |
 |------|---------|
 | **User** | A person who signed in. Lives in `users`. Has zero or more `customers` rows (Stripe Customer link, lazy-created on first payment). |
-| **Org** | The billing + membership unit. Owns brains. Has a name, a `payor_user_id` (the human responsible for billing), and a set of `org_memberships` (`:admin` or `:member`). |
-| **Brain** | A user-paid runtime instance. Owned by an org. At most one Stripe subscription via `brain_entitlements`; at most one compute machine via `machines`. |
+| **Org** | The billing + membership unit. Owns harnesses. Has a name, a `payor_user_id` (the human responsible for billing), and a set of `org_memberships` (`:admin` or `:member`). |
+| **Harness** | A user-paid runtime instance. Owned by an org. At most one Stripe subscription via `harness_entitlements`; at most one compute machine via `machines`. |
 | **Plan** | A pricing tier — a folder under `priv/plans/<id>/plan.md` with frontmatter (price, machine size, claude tokens) loaded at compile time by `GBrain.Plans`. |
-| **Ability** | An outcome-shaped feature unlock — a folder under `priv/abilities/<id>/ability.md`. Clicking one is the entry point to creating a brain configured to do that thing. |
-| **Machine** | The compute layer. 1:1 with a brain at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`. |
+| **Ability** | An outcome-shaped feature unlock — a folder under `priv/abilities/<id>/ability.md`. Clicking one is the entry point to creating a Harness configured to do that thing. |
+| **Machine** | The compute layer. 1:1 with a Harness at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`. |
 | **Adapter** | A `GBrain.Infra.MachineAdapter` implementation. Docker in dev, Fly in staging/prod. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata. |
 | **Target** | A deploy destination — `staging` or `production`. Both compile with `MIX_ENV=:prod`; differ in credentials + Fly resources. Selected via `GBRAIN_TARGET` at runtime. Distinct from `MIX_ENV` (build env). |
-| **Mothership / control plane** | This Phoenix app. Manages users, orgs, brains, billing, auth. Single-region (Fly), Postgres-backed. |
+| **Mothership / control plane** | This Phoenix app. Manages users, orgs, harnesses, billing, auth. Single-region (Fly), Postgres-backed. |
 
 ## The three web sections
 
@@ -34,17 +34,17 @@ Marketing is anonymous-friendly. Workspace requires sign-in. Auth and billing ar
 
 The system splits into two planes that scale and fail independently:
 
-1. **Mothership / control plane** — this Phoenix app. Handles auth, billing, brain lifecycle, admin (later). Single region, Postgres-backed. Low traffic, low latency sensitivity.
+1. **Mothership / control plane** — this Phoenix app. Handles auth, billing, harness lifecycle, admin (later). Single region, Postgres-backed. Low traffic, low latency sensitivity.
 
-2. **Brain runtime data plane** — one machine + volume per brain, anywhere the configured `MachineAdapter` can run them. In dev that's Docker on the developer's laptop; in staging/prod it's Fly Machines. Each runtime is independent — no shared state across brains.
+2. **Harness runtime data plane** — one machine + volume per brain, anywhere the configured `MachineAdapter` can run them. In dev that's Docker on the developer's laptop; in staging/prod it's Fly Machines. Each runtime is independent — no shared state across brains.
 
 Mothership outages don't break running brains. Brain failures are isolated to that brain.
 
 The two planes also exchange **two streams** at runtime:
 
-- **Channel-up: brain → mothership.** Each brain's `openclaw-to-gbrain-host` plugin connects to `BrainAgentChannel` (Phoenix.Channel) and reports liveness/health via `Phoenix.Presence`. This is what populates `last_agent_status` and the sidebar status pill — and it's the signal that re-attaches mothership-side per-brain background processes after a deploy (see `Brains.ensure_attached/1`).
+- **Channel-up: brain → mothership.** Each brain's `openclaw-to-gbrain-host` plugin connects to `BrainAgentChannel` (Phoenix.Channel) and reports liveness/health via `Phoenix.Presence`. This is what populates `last_agent_status` and the sidebar status pill — and it's the signal that re-attaches mothership-side per-harness background processes after a deploy (see `Brains.ensure_attached/1`).
 
-- **Channel-down: mothership → brain.** For each `:running` brain mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the brain's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
+- **Channel-down: mothership → brain.** For each `:running` brain mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the harness's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
 
 ## Targets
 
@@ -69,7 +69,7 @@ Mix env credentials (`config/credentials/dev.yml.enc`, `config/credentials/test.
 - `GBRAIN_TARGET_KEY=<base64key>` is the master key (a Fly secret in deployed envs; read from `targets/<name>/credentials.key` locally).
 - When `GBRAIN_TARGET` is unset, the runtime falls back to the mix-env layout — what dev and test rely on.
 
-**Why targets carry through to tenant Fly apps.** The Fly adapter constructs every per-brain app name as `gbrain-tenant-<target>-<brain.id>`. That means a staging mothership, by the structural shape of the names it generates, can never address a production tenant. See [`docs/plans/fly-adapter.md`](plans/fly-adapter.md) for the multi-tenant isolation design.
+**Why targets carry through to tenant Fly apps.** The Fly adapter constructs every per-harness app name as `gbrain-tenant-<target>-<brain.id>`. That means a staging mothership, by the structural shape of the names it generates, can never address a production tenant. See [`docs/plans/fly-adapter.md`](plans/fly-adapter.md) for the multi-tenant isolation design.
 
 **Mix tasks for managing target assets:**
 
@@ -127,11 +127,11 @@ openclaw_messages(id, brain_id, user_id, role, content, run_id, meta, inserted_a
 oban_jobs  -- standard Oban
 ```
 
-Per-brain data (the actual brain content — markdown notes, agent state) lives on the runtime's volume, not in this Postgres. `openclaw_messages` is a render cache + multi-player attribution + reasoning-trail layer on top of openclaw's own session JSONL on the volume.
+Per-harness data (the actual brain content — markdown notes, agent state) lives on the runtime's volume, not in this Postgres. `openclaw_messages` is a render cache + multi-player attribution + reasoning-trail layer on top of openclaw's own session JSONL on the volume.
 
 ## Slugs vs IDs
 
-User-created entities (orgs, brains) are addressed by integer primary key in URLs. **No slugs on user entities.** `Brad Gessler`'s org URL is `/workspace/orgs/42`, not `/workspace/orgs/brad-gessler`. Validation, derivation, and collision-handling friction was not worth the prettier URL in a logged-in app.
+User-created entities (orgs, harnesses) are addressed by integer primary key in URLs. **No slugs on user entities.** `Brad Gessler`'s org URL is `/workspace/orgs/42`, not `/workspace/orgs/brad-gessler`. Validation, derivation, and collision-handling friction was not worth the prettier URL in a logged-in app.
 
 Catalog content (`priv/abilities/<id>/`, `priv/plans/<id>/`) keeps folder-name-as-id because those are file system paths. Their public URL slugs use kebab-case per [http.md](http.md).
 
@@ -148,7 +148,7 @@ Catalog content (`priv/abilities/<id>/`, `priv/plans/<id>/`) keeps folder-name-a
    ↓ Stripe Checkout
    ↓
 /checkout/success?session_id=…
-   ↓ create Brain row
+   ↓ create Harness row
    ↓ create BrainEntitlement (links Stripe subscription)
    ↓ Brains.enqueue_provision(brain) → Oban job
    ↓ redirect to /workspace
@@ -168,7 +168,7 @@ Every brain at any moment is one `(adapter, agent)` combo. These two axes are **
 | Axis | What it is | Today's values | Determines |
 |---|---|---|---|
 | **Adapter** | Compute substrate — where the workload runs | `:docker` (dev), `:fly` (prod) | How the mothership *addresses* the runtime. Lifecycle primitives: `create_machine`, `destroy_machine`, `exec`. Adapter-specific extras live in `machine_<adapter>_details` tables (only `machine_fly_details` today). |
-| **Agent** | Software running inside that runtime | `:openclaw` (today; future: `:hermes`, …) | What protocol the mothership *speaks* once connected. What auth shape the agent expects. What state lives in the brain's volume. Agent-specific tables on the mothership side (e.g. `openclaw_messages`, `openclaw_credentials`). |
+| **Agent** | Software running inside that runtime | `:openclaw` (today; future: `:hermes`, …) | What protocol the mothership *speaks* once connected. What auth shape the agent expects. What state lives in the harness's volume. Agent-specific tables on the mothership side (e.g. `openclaw_messages`, `openclaw_credentials`). |
 
 The adapter axis lives on `machines`; the agent axis lives on `brains.agent`. The agent is on the brain (not the machine) because it's persistent across machine recreates: same volume + new container = same agent. Per-agent state never goes into a polymorphic `agent_*` table with a `:type` column — separate tables per agent, per the rule in CLAUDE.md.
 
@@ -184,7 +184,7 @@ See [docs/plans/brain-control-channel.md](plans/brain-control-channel.md) for th
 - `GBrain.Infra.Adapters.Fly` — staging/prod. HTTP against Fly Machines API via Req.
 - `GBrain.Infra.Adapters.Stub` — test support. Records calls in an Agent.
 
-Brains.provision/1 derives a string `name` from `brain.id` (`b<id>`) and hands it to whichever adapter is configured (`config :gbrain, :machine_adapter`). Adapters never know about Brain schemas; they get a string.
+Harnesses.provision/1 derives a string `name` from `harness.id` (`b<id>`) and hands it to whichever adapter is configured (`config :gbrain, :machine_adapter`). Adapters never know about Brain schemas; they get a string.
 
 Per-adapter detail rows hold provider-specific metadata. Today only `machine_fly_details` exists. Adding a new adapter (say Hetzner) means a new behaviour implementation plus optionally a new `machine_<x>_details` table.
 
@@ -220,7 +220,7 @@ Web never reaches into Infra directly. If a controller wants to provision a mach
 | `GBrain.Abilities` | Ability catalog loaded from `priv/abilities/*` |
 | `GBrain.Brains` | Brain CRUD + entitlement + provision/destroy |
 | `GBrain.Brains.{Brain, Entitlement, Machine, MachineFlyDetail}` | Schemas |
-| `GBrain.Workers.ProvisionBrain` | Oban job calling `Brains.provision/1` post-checkout |
+| `GBrain.Workers.ProvisionBrain` | Oban job calling `Harnesses.provision/1` post-checkout |
 | `GBrain.Infra.MachineAdapter` | Behaviour: create_volume, create_machine, start/stop/destroy, exec |
 | `GBrain.Infra.Adapters.{Docker, Fly, Stub}` | Adapter implementations |
 | `GBrain.Billing.Stripe` | Checkout session creation, Price find-or-create, session retrieval |
@@ -239,15 +239,15 @@ Editing: `mix credentials.edit ENV=<target>` decrypts to tmp, opens `$EDITOR`, v
 
 ## Layer rules
 
-- **LiveViews and controllers are thin.** They handle events and render. Business logic lives in context modules (`Brains`, `Orgs`, `Customers`, `Plans`).
+- **LiveViews and controllers are thin.** They handle events and render. Business logic lives in context modules (`Harnesses`, `Orgs`, `Customers`, `Plans`).
 - **Contexts are the public API.** Controllers, LiveViews, and Oban jobs call `Brains.*`, `Orgs.*`, etc. — never Ecto's `Repo` directly from the web layer.
 - **Infra modules are stateless.** `Infra.Adapters.*` are just wrappers. No caching, no state, no side effects beyond the HTTP/CLI call.
 - **Workers don't own business logic.** Oban jobs orchestrate context calls. If a worker is doing real logic, extract it to the context.
 - **Idempotency everywhere.** Every Oban job, every webhook handler, every external API call must be safe to repeat.
 
-## Brain runtime: tenant isolation invariant
+## Harness runtime: tenant isolation invariant
 
-Many brains run as separate containers on the same Linux host. The
+Many Harnesss run as separate containers on the same Linux host. The
 isolation rule: **no brain container has a network listener reachable
 from outside itself.**
 
@@ -272,7 +272,7 @@ When Phase 2 lands (the mothership↔gateway WS bridge that replaces
 `docker exec`), the gateway must bind on something the mothership can
 reach — at which point we have to:
 
-1. Drop `--auth none`. Use per-brain token auth on the gateway.
+1. Drop `--auth none`. Use per-harness token auth on the gateway.
 2. Bind on a brain-specific docker network interface, not `0.0.0.0`,
    or expose via a unix socket bind-mounted into the mothership.
 3. Update or delete the static checks above with an explicit

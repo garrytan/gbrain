@@ -217,7 +217,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
       Enum.map(harnesses, fn harness ->
         %{
           id: {:harness, harness.id},
-          label: ~s|Brain "#{harness.name}"|,
+          label: ~s|Harness "#{harness.name}"|,
           status: :in_progress
         }
       end)

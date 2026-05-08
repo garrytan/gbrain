@@ -156,7 +156,7 @@ end
 **Each gate is just a Plug.** No custom behaviour beyond the Plug
 contract. A gate may also expose helpers consumed by contexts
 (e.g., `GBrainWeb.Gates.Waitlist.allow_provision?/1` consumed by
-`Brains.create/2` for defense in depth) — that's gate-specific,
+`Harnesses.create/2` for defense in depth) — that's gate-specific,
 not framework-mandated.
 
 A gate declares its **phase** so the runner knows where in the
@@ -310,7 +310,7 @@ signed-in-but-pending user hitting `/workspace/orgs/123` and
 `/workspace/orgs/999` get the **same** redirect. No resource-existence
 signal. No probing.
 
-**Defense in depth at the data layer.** `Brains.create/2`,
+**Defense in depth at the data layer.** `Harnesses.create/2`,
 `Brains.enqueue_provision/1`, and any other "bring a brain into
 existence" function refuses if `:waitlist` is active and the acting
 user isn't approved:
@@ -566,7 +566,7 @@ users hitting `/workspace/...` bounce to `/`.
 - OAuth callback creates a `:pending` `:post_signin` entry on first
   sign-in.
 - `WaitlistController` + LiveView for `/waitlist/status`.
-- Defense in depth: `Brains.create/2` and `Brains.enqueue_provision/1`
+- Defense in depth: `Harnesses.create/2` and `Brains.enqueue_provision/1`
   refuse when gate is active and user isn't approved.
 - Tests for each layer (plug, socket, data layer) independently.
 - Telemetry events for gate denials (logged, not alerted).

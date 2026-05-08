@@ -25,7 +25,7 @@ suite blocks the merge regardless of which file changed.
 
 | Situation | Where it lives |
 | --- | --- |
-| Code that runs **inside** a brain runtime container, agent-axis (e.g. an OpenClaw plugin) | `packages/<name>/` |
+| Code that runs **inside** a harness runtime container, agent-axis (e.g. an OpenClaw plugin) | `packages/<name>/` |
 | Code that runs in the GBrain Host BEAM | `lib/` (Elixir), `assets/` (JS for LiveView) |
 | Glue specific to **one** runtime image (entrypoint shell, supervisord stanza) | `docker/<image>/` |
 | Reusable JS we'd want to share between multiple runtime images, or eventually publish | `packages/<name>/` |
@@ -80,7 +80,7 @@ Every package's `package.json` `description` AND its
 3. **What does it depend on?** Required env vars, sibling services,
    protocol contracts.
 4. **What is the failure mode?** "If you delete this, the Host UI
-   shows this brain as offline." Not abstract — concrete behavior.
+   shows this harness as offline." Not abstract — concrete behavior.
 
 This isn't documentation theater. The bar is: an LLM or
 unfamiliar engineer doing operational work in a production
@@ -108,7 +108,7 @@ Production install is `bun install --production` straight against
 ## Tests are mandatory and gated by CI
 
 Every package owns its own test suite — no exceptions. The Elixir
-suite doesn't cover JS, and JS bugs in a brain runtime can ship
+suite doesn't cover JS, and JS bugs in a harness runtime can ship
 silently into production if no one's running the package tests.
 
 CI runs each package's tests as a dedicated job, gated as a hard

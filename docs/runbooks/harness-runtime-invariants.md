@@ -1,6 +1,6 @@
-# Runbook: brain runtime invariants
+# Runbook: harness runtime invariants
 
-Hard-won rules the brain runtime container has to satisfy. Each
+Hard-won rules the harness runtime container has to satisfy. Each
 one was a multi-hour outage at some point. Skim before changing
 anything under `docker/runtimes/<id>/` or the mothership's
 container-exec code path.
@@ -41,7 +41,7 @@ and the brain wedges.
     `Adapters.Fly.wrap_exec_as_gbrain/1` is exposed and tested.
 
 If you add another exec entry point (a new mix task, a recipe
-helper, a debug tool), thread it through `Brains.exec/2` so the
+helper, a debug tool), thread it through `Harnesses.exec/2` so the
 adapter wrapper applies. Don't shell out to `docker exec` from
 arbitrary code — that's the kind of one-off that forgets the
 flag.
@@ -169,7 +169,7 @@ the other.
 
 | Symptom | Likely cause | Fix |
 |---|---|---|
-| `bash: line N: /data/.openclaw/openclaw.json.tmp: Permission denied` in entrypoint logs | Some root-uid code created `/data/.openclaw` before the runuser block reached its `mkdir`. Usually the readiness probe via root `docker exec`. | Make sure all exec callers go through `Brains.exec/2` (adapter applies the gbrain wrap). Audit any direct `System.cmd("docker", ["exec", ...])`. |
+| `bash: line N: /data/.openclaw/openclaw.json.tmp: Permission denied` in entrypoint logs | Some root-uid code created `/data/.openclaw` before the runuser block reached its `mkdir`. Usually the readiness probe via root `docker exec`. | Make sure all exec callers go through `Harnesses.exec/2` (adapter applies the gbrain wrap). Audit any direct `System.cmd("docker", ["exec", ...])`. |
 | Gateway crashes on `Missing config. Run openclaw setup or set gateway.mode=local` | Configs landed in `/home/gbrain/.openclaw/` instead of `/data/.openclaw/`. | Confirm `export HOME=/data` is at the top of the runuser heredoc in entrypoint.sh. |
 | `spawnerr: unknown error making dispatchers for 'openclaw-gateway': EACCES` from supervisord | supervisord is running as gbrain and can't open log fds. | `supervisord.conf`: remove `user=gbrain` from `[supervisord]`; keep `user=gbrain` on each `[program:*]`. |
 | `image with reference sha256:... was found but does not provide the specified platform` mid-build | Legacy Docker builder doing cross-platform multi-stage. | `docker buildx` must be installed; `mix gbrain.runtime.publish` will use `buildx build --load` automatically when `--platform` is set. |
@@ -181,10 +181,10 @@ the other.
 ## Related
 
 - [`docs/runbooks/runtime-image.md`](runtime-image.md) — build/publish/verify pipeline
-- [`docs/brain-debug.md`](../brain-debug.md) — when something's broken on a *specific* brain (info / ask / exec mix tasks)
+- [`docs/harness-debug.md`](../brain-debug.md) — when something's broken on a *specific* brain (info / ask / exec mix tasks)
 - [`docs/architecture.md`](../architecture.md) — adapter pattern, lifecycle states
 - [`docs/plans/staging-recovery-2026-04-28.md`](../plans/staging-recovery-2026-04-28.md) — the incident this runbook crystallized from
-- `lib/gbrain/brains/lifecycle.ex` — single-writer for `Machine.status`
+- `lib/gbrain/harnesses/lifecycle.ex` — single-writer for `Machine.status`
 - `lib/gbrain/infra/adapters/docker.ex` + `adapters/fly.ex` — both wrap exec as gbrain
 - `docker/runtimes/openclaw/entrypoint.sh` — the runuser pattern
 - `docker/runtimes/openclaw/supervisord.conf` — parent-as-root, programs-as-gbrain

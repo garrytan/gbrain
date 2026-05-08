@@ -86,7 +86,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         <.empty_state :if={@harnesses == []} />
 
         <div :if={@harnesses != []} class="mt-10">
-          <h2 class="display text-xl tracking-tight">Brains</h2>
+          <h2 class="display text-xl tracking-tight">Harnesses</h2>
           <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <li :for={h <- @harnesses}>
               <.harness_card harness={h} />

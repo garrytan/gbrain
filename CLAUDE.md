@@ -1,10 +1,10 @@
 # GBrain — Managed Hosting for GBrain
 
-A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garrytan/gbrain) as a managed service — OpenClaw-powered brains an org can spin up to reason through shared problems. Sign in, create an org, invite teammates, spin up brains. No terminal required.
+A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garrytan/gbrain) as a managed service — OpenClaw-powered Harnesses an org can spin up to reason through shared problems. Sign in, create an org, invite teammates, spin up Harnesses. No terminal required.
 
 **Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach orgs what they can do with one of these. DIY gbrain is free — the business is packaging powerful agent tech so an organization can use it together without each member setting it up.
 
-**First use cases we're designing around:** editorial research on SF government meetings (for Garry's List), and planning/zoning alerts for Silicon Valley real estate developers. Both are "agent crawls public sources on a schedule, writes markdown notes, surfaces what matters to the team." See [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md) for the pivot notes; personal-brain use cases (Gmail/Calendar ingestion, people-notes) are parked but not removed.
+**First use cases we're designing around:** editorial research on SF government meetings (for Garry's List), and planning/zoning alerts for Silicon Valley real estate developers. Both are "agent crawls public sources on a schedule, writes markdown notes, surfaces what matters to the team." See [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md) for the pivot notes; personal-harness use cases (Gmail/Calendar ingestion, people-notes) are parked but not removed.
 
 ## The signup flow (read before touching onboarding)
 
@@ -15,25 +15,25 @@ Sign in — Google OAuth (just for auth, not for ingestion)
   ↓
 Create an org — name, slug. The signing-in user becomes admin + payor.
   ↓
-Org dashboard — list of brains (empty at first), members link, "+ New brain" button.
+Org dashboard — list of harnesses (empty at first), members link, "+ New harness" button.
   ↓
 (Admin) Pick a plan — plans live in priv/plans/*; frontmatter carries price + machine size
   ↓
 Stripe Checkout — the payor user (org.payor_user_id) is billed
   ↓  (success page; webhook in Phase 2 polish)
-Create the Brain row + BrainEntitlement, enqueue ProvisionBrain Oban job
+Create the Harness row + Harnesses.Entitlement, enqueue ProvisionHarness Oban job
   ↓
 Provision the machine + volume via MachineAdapter (Docker in dev, Fly in staging/prod)
   ↓
-"Your brain is provisioning" — refresh shows it running
+"Your harness is provisioning" — refresh shows it running
 ```
 
 **Rules that follow from this order:**
 
-- **An org owns brains, not users.** Brains belong to an `org`; users are members of orgs via `org_memberships` (role: `:admin` or `:member`). Billing attaches to the org's payor (`orgs.payor_user_id` → `users.id`). Membership changes don't destroy brains.
-- **No brain exists before payment.** Pre-payment brain attrs (name, slug, plan_id) live in the user's session as `pending_brain`. The `brains` row is only inserted on Stripe success.
+- **An org owns harnesses, not users.** Harnesses belong to an `org`; users are members of orgs via `org_memberships` (role: `:admin` or `:member`). Billing attaches to the org's payor (`orgs.payor_user_id` → `users.id`). Membership changes don't destroy harnesses.
+- **No harness exists before payment.** Pre-payment harness attrs (name, slug, plan_id) live in the user's session as `pending_harness`. The `brains` row is only inserted on Stripe success.
 - **Sign-in is OAuth-only.** Google OAuth handles both sign-in and account creation. No password forms.
-- **Free-for-all brain access in V1.** Any org member (admin or member) can use any brain in the org. Per-brain ACLs are out of scope until a customer asks for them.
+- **Free-for-all harness access in V1.** Any org member (admin or member) can use any harness in the org. Per-harness ACLs are out of scope until a customer asks for them.
 - **The Stripe customer is the user, not the org.** Each user gets at most one `customers` row (created on first payment) holding their `stripe_customer_id`. An org's `payor_user_id` points at the user whose customer is billed for its subscriptions.
 
 ## Product principles (read these before building anything user-facing)
@@ -42,12 +42,12 @@ Provision the machine + volume via MachineAdapter (Docker in dev, Fly in staging
 The target user never opens a terminal. Every feature the CLI exposes must have a web equivalent. Tenants run `openclaw gateway run` (warm chat + autopilot loops) as a daemon; the Phoenix UI drives everything else by `exec`ing into the container via `MachineAdapter.exec/2`. `gbrain serve` (stdio MCP) is a power-user feature, not the critical path.
 
 ### 2. Teach what's possible — don't just configure
-Most teams have no idea what a shared brain can actually do for them. We tell them. Every ability is paired with **concrete, tangible outcomes** they can try immediately. Example: after picking "Watch SF government meetings," surface "your brain is now tracking agendas for City Hall, Planning Commission, and Board of Supervisors — here's what it noticed this week." The reveal — showing them something they didn't know was possible — is the "wow" moment that makes the product stick.
+Most teams have no idea what a shared harness can actually do for them. We tell them. Every ability is paired with **concrete, tangible outcomes** they can try immediately. Example: after picking "Watch SF government meetings," surface "your harness is now tracking agendas for City Hall, Planning Commission, and Board of Supervisors — here's what it noticed this week." The reveal — showing them something they didn't know was possible — is the "wow" moment that makes the product stick.
 
 ### 3. Abilities, not settings
 The centerpiece of the UI is **abilities** (pre-built, one-click unlocks with clear outcomes), not a channel-connection grid. "Watch a set of government meetings," "Monitor these town planning pages," "Summarize this week's activity for the team" — each is a packaged experience with a clear before/after. Abilities configure the gbrain skills/reflexes and any cron triggers automatically.
 
-Both **abilities** and **plans** (the tier a brain runs on) live on disk as folders, not database rows — see [Catalog layout](#catalog-layout) below. A folder is a unit of inventory: structured specs in frontmatter, prose in markdown, and any other artifacts (Dockerfiles, example configs, icons) as siblings. Git-first: one PR adds an ability or a new plan tier, and the product shows it.
+Both **abilities** and **plans** (the tier a harness runs on) live on disk as folders, not database rows — see [Catalog layout](#catalog-layout) below. A folder is a unit of inventory: structured specs in frontmatter, prose in markdown, and any other artifacts (Dockerfiles, example configs, icons) as siblings. Git-first: one PR adds an ability or a new plan tier, and the product shows it.
 
 ### 4. Agent-driven setup where possible, point-and-click elsewhere
 If an agent can walk a team member through configuring a watched source (pick which town's agendas to track, which keywords matter), it should. The only manual steps should be the ones an agent literally can't do for the user (OAuth consent, paste-this-API-key). Minimize clicks — every extra step is a dropoff.
@@ -110,12 +110,12 @@ docker/
 - **[docs/copy.md](docs/copy.md)** — Marketing voice + punctuation rules. **No em dashes in user-facing copy** is enforceable: `grep -rn "—" lib/gbrain_web/controllers/marketing/*_html/ priv/content/` should return zero hits.
 - **[docs/brand.md](docs/brand.md)** — Brand-asset layout: `priv/static/branding/` (committed artifacts, served at `/branding/*`) vs `priv/brand/` (generators). Inventory of marks, naming convention, how to add a new one. **Start here when adding logos, marks, favicons, or anything else under `/branding/*`.**
 - **[docs/brain-debug.md](docs/brain-debug.md)** — Mix tasks for jacking into a running brain by id (`gbrain.brain.info` / `.ask` / `.exec` / `.tail`). **Start here when a chat hangs, sidebar lies, or you need to see what the gateway thinks.** `mix gbrain.brain.tail BRAIN=<id>` is the agent/CLI face of the same activity feed the `/admin/brains/:id/activity` page shows.
-- **[docs/brain-failure-modes.md](docs/brain-failure-modes.md)** — Living catalog of every failure shape across mothership ↔ machine ↔ claw ↔ pairing ↔ image. Each entry has symptom, layer, evidence, cause, fix, and a legibility mark (✅/⚠️/❌). **Add an entry whenever you hit a new failure shape, before closing the work.** ❌ entries are the design backlog — places where the abstraction is eating the diagnostic instead of surfacing it.
+- **[docs/harness-failure-modes.md](docs/harness-failure-modes.md)** — Living catalog of every failure shape across mothership ↔ machine ↔ claw ↔ pairing ↔ image. Each entry has symptom, layer, evidence, cause, fix, and a legibility mark (✅/⚠️/❌). **Add an entry whenever you hit a new failure shape, before closing the work.** ❌ entries are the design backlog — places where the abstraction is eating the diagnostic instead of surfacing it.
 - **[docs/openclaw-protocol.md](docs/openclaw-protocol.md)** — Which OpenClaw protocol version we speak, every JSONRPC method we call (with the wrapper that owns it), and the upgrade procedure. **Read before bumping the OpenClaw runtime image.**
-- **[docs/architecture.md](docs/architecture.md)** — System design, data model, brain lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
+- **[docs/architecture.md](docs/architecture.md)** — System design, data model, harness lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target (staging/production) end-to-end: `mix targets.generate` → fly app → secrets → deploy. **Start here when you've forgotten which `mix targets.*` task to run when.**
-- **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a brain is stuck in `:provisioning` or you need to roll a runtime.**
-- **[docs/runbooks/brain-runtime-invariants.md](docs/runbooks/brain-runtime-invariants.md)** — Hard-won rules the brain runtime container must satisfy: uid parity for in-container exec, supervisord-as-root + per-program user=gbrain, runuser HOME, volume chown timing, buildx for cross-platform. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.** Includes a symptom→cause table for the common failure shapes.
+- **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning` or you need to roll a runtime.**
+- **[docs/runbooks/harness-runtime-invariants.md](docs/runbooks/harness-runtime-invariants.md)** — Hard-won rules the brain runtime container must satisfy: uid parity for in-container exec, supervisord-as-root + per-program user=gbrain, runuser HOME, volume chown timing, buildx for cross-platform. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.** Includes a symptom→cause table for the common failure shapes.
 - **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
 
 ## Quick start
@@ -160,7 +160,7 @@ docker ps                                # see gbrain-b<N> running
 docker exec -it gbrain-b<N> /bin/bash    # tap into it
 ```
 
-The brain detail page (`/workspace/brains/:id`) streams the container's
+The harness detail page (`/workspace/harnesses/:id`) streams the container's
 `docker logs -f` output into the Details expander so you don't need a
 separate terminal to watch it boot.
 
@@ -183,7 +183,7 @@ Anthropic key, etc.) in `.env` — those go in the encrypted file.
 Putting them in both places is the bug, not the feature.
 
 We deliberately don't short-circuit Stripe in dev: keeping the
-payment UX in our face every time we provision a brain forces us to
+payment UX in our face every time we provision a harness forces us to
 keep iterating on it.
 
 ## Code rules
@@ -317,7 +317,7 @@ with `tunnel: true` if it speaks to 6PN.
 
 ### 2. Compute layer ≠ agent-protocol layer. Use the contexts.
 
-A brain is two orthogonal axes (also enforced by `:boundary`, see
+A Harness is two orthogonal axes (also enforced by `:boundary`, see
 "Architecture boundaries" below):
 
 - **Compute** — Docker locally, Fly Machine on staging/prod. Hidden
@@ -326,12 +326,12 @@ A brain is two orthogonal axes (also enforced by `:boundary`, see
   behind `GBrain.OpenClaw` / future `GBrain.Hermes`, dispatched
   through `GBrain.AgentControl.client_for/1`.
 
-Tools that touch a brain go through `Brains.*` context functions
-(`Brains.exec/2`, `Brains.list_skills/1`, `Brains.chat/2`). Don't
+Tools that touch a Harness go through `Harnesses.*` context functions
+(`Harnesses.exec/2`, `Harnesses.list_skills/1`, `Harnesses.chat/2`). Don't
 shell out to `docker exec` or `flyctl ssh -C 'openclaw …'` from a
-new mix task — the existing `Brains` API already routes the call
+new mix task — the existing `Harnesses` API already routes the call
 to the right adapter, threads tenant safety opts, and logs to the
-activity bus. If the function you need doesn't exist on `Brains`,
+activity bus. If the function you need doesn't exist on `Harnesses`,
 add it; don't bypass.
 
 The `:boundary` rule that backs this: `GBrain.OpenClaw` lists
@@ -389,12 +389,12 @@ Rules:
 
 `forbidden reference to GBrain.Infra.Foo` from a web module means: **don't widen the boundary — add a passthrough**. The pattern:
 
-1. The web layer needed to do something (start a machine, ask the brain, …).
-2. That operation belongs in a context — usually `Brains`, because it acts on a brain (or `Orgs`, `Customers`, etc. for their respective concerns).
+1. The web layer needed to do something (start a machine, ask the harness, …).
+2. That operation belongs in a context — usually `Harnesses`, because it acts on a Harness (or `Orgs`, `Customers`, etc. for their respective concerns).
 3. Add a thin function on the context that takes the schema struct and calls the Infra adapter.
-4. Update the caller to use `Brains.the_new_function(brain)`.
+4. Update the caller to use `Harnesses.the_new_function(harness)`.
 
-Example — `Brains.provision/1`, `Brains.destroy_machine/1`, `Brains.enqueue_provision/1` all exist for this reason: they wrap `MachineAdapter` / Oban calls so LiveViews don't have to know those modules exist.
+Example — `Harnesses.provision/1`, `Harnesses.destroy_machine/1`, `Harnesses.enqueue_provision/1` all exist for this reason: they wrap `MachineAdapter` / Oban calls so LiveViews don't have to know those modules exist.
 
 **Don't** "fix" a boundary warning by adding the Infra module to `exports:`. The warning is the rule working. Write the passthrough.
 
@@ -416,7 +416,7 @@ Recipe — adding a sub-boundary inside an existing one (e.g., the `GBrain.OpenC
    `deps:` is what the sub-boundary is allowed to *call*. `exports:` is what others are allowed to *call into*. Omitting `GBrain.Infra` from `deps:` is what enforces the rule.
 3. **Run `mix compile`.** Boundary will surface every existing violation as a `forbidden reference …` warning. The first compile after adding a sub-boundary usually surfaces a few of these — that's the point.
 4. **Resolve violations one of two ways:**
-   - If the call really should go through a context (the common case): refactor the caller to use `Brains.exec/2`, `Brains.foo/1`, etc. Add the function to the context if it doesn't exist.
+   - If the call really should go through a context (the common case): refactor the caller to use `Harnesses.exec/2`, `Harnesses.foo/1`, etc. Add the function to the context if it doesn't exist.
    - If the call is referencing a module that *should* be public but isn't yet exported: add it to the parent boundary's `exports:` list in `lib/gbrain.ex`.
 5. **Smoke-test the boundary.** Add a temporary file with a deliberately-forbidden reference, run `mix compile`, confirm the warning appears, then delete the file. Catches the "did I actually wire this up right" class of mistake.
 
@@ -424,7 +424,7 @@ That's the entire procedure. If you ever find yourself reaching for a shell scri
 
 ### The point
 
-Agents (and humans) editing the web layer can't accidentally bypass brain lifecycle invariants, audit logging, or rate limiting by calling an adapter directly. Every operation on brain-owned infrastructure routes through a context function that can enforce those invariants in one place.
+Agents (and humans) editing the web layer can't accidentally bypass harness lifecycle invariants, audit logging, or rate limiting by calling an adapter directly. Every operation on harness-owned infrastructure routes through a context function that can enforce those invariants in one place.
 
 ## Guardrails
 
@@ -481,7 +481,7 @@ This project is set up with a deliberate stack of guardrails — compile-time ch
 
 ## Stack
 
-Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background jobs), Fly Machines API (brain runtime in staging/prod) + Docker (dev), Stripe Checkout (billing), Tailwind CSS.
+Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background jobs), Fly Machines API (harness runtime in staging/prod) + Docker (dev), Stripe Checkout (billing), Tailwind CSS.
 
 ## Key modules
 
@@ -491,9 +491,9 @@ Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background
 | `Customers` | User → Stripe Customer link (created on first payment) |
 | `Orgs` | Orgs, memberships (admin/member), payor pointer |
 | `Plans` | Plan-tier catalog loaded from `priv/plans/<id>/plan.md` |
-| `Brains` | Runtime instances — create, list, provision, destroy, entitlement linkage |
-| `Brains.Brain` / `.Entitlement` / `.Machine` / `.MachineFlyDetail` | Schemas |
-| `Workers.ProvisionBrain` | Oban job that calls `Brains.provision/1` post-checkout |
+| `Harnesses` | Runtime instances — create, list, provision, destroy, entitlement linkage |
+| `Harnesses.Harness` / `.Entitlement` / `.Machine` / `.MachineFlyDetail` | Schemas |
+| `Workers.ProvisionHarness` | Oban job that calls `Harnesses.provision/1` post-checkout |
 | `Infra.MachineAdapter` | Behaviour: create_volume / create_machine / start / stop / destroy / exec |
 | `Infra.Adapters.Docker` | Dev adapter — shells out to `docker` |
 | `Infra.Adapters.Fly` | Staging/prod adapter — Fly Machines API over Req |
@@ -501,15 +501,32 @@ Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background
 
 ## Terminology
 
-- **Org** = the billing + membership unit. Owns brains. Has a `name` and `slug`. One human is the `payor` (the user whose Stripe customer is billed for the org's brain subscriptions).
-- **Org member** = a user who belongs to an org via `org_memberships`. Two roles: `:admin` (CRUD brains, manage members) or `:member` (use any brain — V1 is free-for-all).
+The word "brain" is overloaded across this project's neighborhood. Read this before reading anything else.
+
+| What you'll see | What it means |
+|---|---|
+| `gbrain` (lowercase) | The OSS knowledge layer at [garrytan/gbrain](https://github.com/garrytan/gbrain) — Postgres + pgvector + markdown brain repo + 34 skills + MCP server. The thing we host. |
+| `GBrain` (CamelCase) | Our Elixir namespace + OTP app. The Phoenix mothership that hosts gbrain instances. |
+| `GBrain.Harness` | Our schema for the *hosted unit* — machine + volume + an agent runtime + the gbrain instance running inside. What an org buys. **Was `Brain` before the Phase 1 rename.** |
+| `GBrain.Memory` | Reserved for the gbrain knowledge-layer instance running inside a Harness — the Postgres-backed retrieval layer that makes the hosted thing valuable. **Doesn't exist yet**; lands when we replace OpenClaw with gbrain-as-runtime. |
+| `GBrain.Skillify` | Reserved for the upstream Skillify subsystem if/when we expose it. **Doesn't exist yet**; parked. |
+| "your harness" / "harness" (UI copy) | Customer-facing word for the hosted unit. |
+| `harness.agent` (the runtime field) | Which agent runtime is *inside* a Harness — `:openclaw` today, future `:hermes`. Reads naturally as "this harness's agent." |
+| "agent" (the customer's MCP client) | What the customer brings — Claude Code, Cursor, ChatGPT — and points at our Harness over MCP. We don't host this. |
+
+The framing: **a Harness wraps an Agent + a Memory + integrations**, the way a test harness wraps the code under test. The Agent is replaceable (OpenClaw today, Hermes tomorrow). The Memory is the durable, valuable piece (the org's notes, people, companies, timeline). The Harness is the unit the org pays for.
+
+### Schema/concept dictionary
+
+- **Org** = the billing + membership unit. Owns harnesses. Has a `name` and `slug`. One human is the `payor` (the user whose Stripe customer is billed for the org's harness subscriptions).
+- **Org member** = a user who belongs to an org via `org_memberships`. Two roles: `:admin` (CRUD harnesses, manage members) or `:member` (use any harness — V1 is free-for-all).
 - **Customer** = a row linking a user to their `stripe_customer_id`. Created the first time the user pays. One customer per user; many subscriptions per customer.
-- **Brain** = the runtime instance — what the org creates, names, and uses. Owned by an org. Has at most one `BrainEntitlement` (Stripe subscription pointer) and at most one `Machine` (compute) at any time. Provisioning happens after Stripe confirms payment.
-- **Plan** = a folder under `priv/plans/<id>/plan.md` — the sellable tier. Frontmatter is split into adapter-namespaced blocks: `stripe:` (lookup_key + price_cents), `docker:` (image), `fly:` (size + memory_mb + volume_gb). `Billing.Stripe` find-or-creates against `stripe.lookup_key`; `Brains.provision/1` reads `docker.image` + `fly.*` for the machine config. Adding a tier or rolling an image is a PR.
+- **Harness** = the runtime instance — what the org creates, names, and uses. Owned by an org. Has at most one `Harnesses.Entitlement` (Stripe subscription pointer) and at most one `Machine` (compute) at any time. Provisioning happens after Stripe confirms payment.
+- **Plan** = a folder under `priv/plans/<id>/plan.md` — the sellable tier. Frontmatter is split into adapter-namespaced blocks: `stripe:` (lookup_key + price_cents), `docker:` (image), `fly:` (size + memory_mb + volume_gb). `Billing.Stripe` find-or-creates against `stripe.lookup_key`; `Harnesses.provision/1` reads `docker.image` + `fly.*` for the machine config. Adding a tier or rolling an image is a PR.
 - **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body). Team-research abilities are the current hero set; personal ones are parked.
-- **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). 1:1 with a brain at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`.
-- **Adapter** = an `Infra.MachineAdapter` implementation. The brain's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata; Docker computes everything from `brain.slug`.
+- **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). 1:1 with a Harness at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`.
+- **Adapter** = an `Infra.MachineAdapter` implementation. The Harness's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata.
 - **Target** = a deploy destination for the mothership — `staging` or `production`. Both build with `MIX_ENV=:prod`; they differ in which credentials they unlock and which Fly resources they touch. Selected at runtime via `GBRAIN_TARGET`; assets live under `targets/<name>/`. Distinct from `MIX_ENV` — that's the build env, "target" is where it deploys.
-- **Work log** = the UI surface that shows the org what its brains have been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.
-- **Control plane** = our Phoenix app (manages users, orgs, brains, billing, auth). Sometimes called the *mothership* in the planning docs.
+- **Work log** = the UI surface that shows the org what its harnesses have been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.
+- **Control plane** = our Phoenix app (manages users, orgs, harnesses, billing, auth). Sometimes called the *mothership* in the planning docs.
 - **Mothership** = synonym for control plane in `docs/plans/`.

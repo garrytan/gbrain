@@ -56,11 +56,11 @@ Lands first — the other two milestones read cleanly once tenants are team-owne
 
 **Acceptance:** every tenant has a team; `tenants.user_id` is gone; billing rows are on `teams`.
 
-### 1. Rename catalog: `Brains` → `Plans`
+### 1. Rename catalog: `Harnesses` → `Plans`
 
 Smaller change, does it first.
 
-- `lib/gbrain/brains.ex` → `lib/gbrain/plans.ex` (module `GBrain.Plans`).
+- `lib/gbrain/harnesses.ex` → `lib/gbrain/plans.ex` (module `GBrain.Plans`).
 - `priv/brains/` → `priv/plans/`.
 - `priv/brains/<id>/brain.md` → `priv/plans/<id>/plan.md`. Look at the current frontmatter keys before committing to a schema — some may read naturally under the new name, some may need renaming (e.g., `brain_image` → `image` if it exists).
 - Any test fixtures referencing the catalog.

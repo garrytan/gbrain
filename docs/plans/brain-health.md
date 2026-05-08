@@ -1,12 +1,12 @@
 # Plan: Brain health monitoring — presence + fault tree on failure
 
-**Status:** designed 2026-04-27. Cross-ref: [brain-control-channel.md](brain-control-channel.md) (the operator-role WS the mothership uses to call methods on a brain — distinct from the brain → mothership presence channel scoped here), [tenant-runtime.md](tenant-runtime.md) (machine lifecycle), [security-secrets.md](security-secrets.md) (where the per-brain auth tokens live).
+**Status:** designed 2026-04-27. Cross-ref: [brain-control-channel.md](brain-control-channel.md) (the operator-role WS the mothership uses to call methods on a brain — distinct from the brain → mothership presence channel scoped here), [tenant-runtime.md](tenant-runtime.md) (machine lifecycle), [security-secrets.md](security-secrets.md) (where the per-harness auth tokens live).
 
 ## What we're solving
 
 The UI status pill currently lies. The "Running" pill is derived from `machines.status` (set by Oban after `create_machine` returns) and a prose-matching heuristic on system messages in the chat stream (`gateway_flapping?`). Neither reflects whether the agent is actually doing useful work right now. We've already seen a brain whose container was up, gateway answered SYN-ACK, but the agent had timed out — pill said "Running," user got a timeout error.
 
-The deeper need: brains have **autonomous obligations** (cron, webhooks, scheduled crawls). They have to be alive even when no human is looking, otherwise crons silently miss. A liveness signal that only fires when a LiveView is open isn't enough. And: a derived signal that depends on the mothership reaching into the brain's network is fragile — a network blip looks identical to a dead brain.
+The deeper need: brains have **autonomous obligations** (cron, webhooks, scheduled crawls). They have to be alive even when no human is looking, otherwise crons silently miss. A liveness signal that only fires when a LiveView is open isn't enough. And: a derived signal that depends on the mothership reaching into the harness's network is fragile — a network blip looks identical to a dead brain.
 
 What we want:
 
@@ -18,7 +18,7 @@ What we want:
 
 ## The architecture: presence as the spine
 
-The brain's openclaw process holds a Phoenix.Channel connection to the mothership. While the channel is open, the brain is **present** — tracked cluster-wide via `Phoenix.Presence`. When the channel drops (network gone, container exited, openclaw crashed), Phoenix's built-in channel heartbeat catches the absence and Presence broadcasts a `leave` diff within ~30s. LiveViews subscribed to the topic update immediately, on every node, with no polling.
+The brain's openclaw process holds a Phoenix.Channel connection to the mothership. While the channel is open, the Harness is **present** — tracked cluster-wide via `Phoenix.Presence`. When the channel drops (network gone, container exited, openclaw crashed), Phoenix's built-in channel heartbeat catches the absence and Presence broadcasts a `leave` diff within ~30s. LiveViews subscribed to the topic update immediately, on every node, with no polling.
 
 When presence drops we don't *just* mark the brain unreachable in the UI — we drop into a **fault tree** to diagnose what actually broke and (later) recover it.
 
@@ -46,7 +46,7 @@ Phoenix.Presence is a CRDT-backed, cluster-distributed registry for "who/what is
 
 - **Machine / host presence** (deferred from this slice). A second channel topic, e.g., `brains:<id>:machine`, owned by a runtime supervisor outside the openclaw process. Same Phoenix.Presence machinery, different reporter. The LV combines both at render time. (See "Open questions" for what would own that channel.)
 - **Future agents.** When `:hermes` or another agent lands, it joins a parallel presence topic. The mothership doesn't care which agent reports; the topic naming carries the agent kind.
-- **Org member chat presence.** "Who from your team is also looking at this brain right now" — same machinery, different topic.
+- **Org member chat presence.** "Who from your team is also looking at this harness right now" — same machinery, different topic.
 - **Worker / job runner liveness.** If we ever run our own background worker pool outside Oban (long-running streaming jobs, voice sessions, etc.), they can self-report presence on a `workers:<kind>:<id>` topic and the mothership knows what's currently alive.
 
 The shared rule: anything where the question is **"is X alive right now and how do I find out the moment it isn't"** is a presence problem.
@@ -65,7 +65,7 @@ defmodule GBrain.Brains.AgentPresence do
   @spec topic(integer()) :: String.t()
   def topic(brain_id) when is_integer(brain_id), do: "brains:#{brain_id}:agent"
 
-  @doc "Parse a topic back to its brain_id, or :error."
+  @doc "Parse a topic back to its harness_id, or :error."
   @spec brain_id_from_topic(String.t()) :: {:ok, integer()} | :error
   def brain_id_from_topic("brains:" <> rest) do
     case String.split(rest, ":") do
@@ -96,7 +96,7 @@ machines
                                     derived from presence + agent meta
   last_agent_latency_ms int       most-recent server_received_at - client_sent_at
                                     (network + clock-skew indicator; useful as
-                                     a per-brain trend, not an absolute number)
+                                     a per-harness trend, not an absolute number)
   consecutive_failures  int       resets on successful presence diff
 ```
 
@@ -141,13 +141,13 @@ RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host && bun install --production
 
 Future runtime images (GPU variant, headless variant, microVM image) consume the same package by COPY-ing from the same path. No vendoring, no submodules.
 
-**Env contract.** All from the mothership's `Brains.provision/1` → adapter env. Plugin fails fast if any are missing.
+**Env contract.** All from the mothership's `Harnesses.provision/1` → adapter env. Plugin fails fast if any are missing.
 
 | Var | Set by | Purpose |
 |---|---|---|
 | `BRAIN_ID` | already passed | Identifies the brain in `phx_join` |
-| `GATEWAY_AUTH_TOKEN` | already passed | Per-brain auth (reused from operator-role channel) |
-| `GBRAIN_HOST_URL` | **NEW** — passed by `Brains.provision/1` | `ws://host.docker.internal:4300` (dev) or `wss://gbrain.fly.dev` (prod) |
+| `GATEWAY_AUTH_TOKEN` | already passed | Per-harness auth (reused from operator-role channel) |
+| `GBRAIN_HOST_URL` | **NEW** — passed by `Harnesses.provision/1` | `ws://host.docker.internal:4300` (dev) or `wss://gbrain.fly.dev` (prod) |
 
 **Behavior.**
 
@@ -179,7 +179,7 @@ The Phoenix `Socket` already handles channel-level heartbeats (built-in) and rec
 **Files.**
 
 ```
-lib/gbrain/brains/agent_presence.ex     Phoenix.Presence module + topic/1
+lib/gbrain/harnesses/agent_presence.ex     Phoenix.Presence module + topic/1
 lib/gbrain_web/channels/
   brain_agent_socket.ex                 Phoenix.Socket — auth handshake
   brain_agent_channel.ex                Phoenix.Channel — joins + presence track + meta updates
@@ -192,7 +192,7 @@ socket "/socket/brain-agent", GBrainWeb.BrainAgentSocket,
   websocket: [check_origin: false]   # brains aren't browsers; origin check is meaningless
 ```
 
-**`BrainAgentSocket.connect/3`** validates the per-brain token. Connect params carry `token` and `brain_id`; we look up `openclaw_credentials` by `brain_id`, compare tokens with `Plug.Crypto.secure_compare/2`, and `assign(socket, :brain_id, brain_id)` on success. Mismatch returns `:error` (drops the connection).
+**`BrainAgentSocket.connect/3`** validates the per-harness token. Connect params carry `token` and `harness_id`; we look up `openclaw_credentials` by `harness_id`, compare tokens with `Plug.Crypto.secure_compare/2`, and `assign(socket, :brain_id, brain_id)` on success. Mismatch returns `:error` (drops the connection).
 
 **`BrainAgentChannel.join(topic, _params, socket)`** verifies the brain_id parsed from `topic` matches the brain_id assigned in the socket — defense-in-depth against a brain trying to squat another brain's topic with its own valid token. Then `AgentPresence.track(socket, "brain:#{brain_id}", initial_meta)`. Returns `{:ok, socket}`.
 
@@ -269,7 +269,7 @@ What ships in v1:
 - `GBrain.Brains.AgentPresence` (Phoenix.Presence + `topic/1`, `brain_id_from_topic/1`).
 - `GBrainWeb.BrainAgentSocket` + `BrainAgentChannel`.
 - openclaw plugin in `packages/openclaw-to-gbrain-host/`.
-- `Brains.provision/1` passes `GBRAIN_HOST_URL` via adapter env.
+- `Harnesses.provision/1` passes `GBRAIN_HOST_URL` via adapter env.
 - `BrainSidebar.Components` derives status from presence; drop `gateway_flapping?`.
 - Tests at every layer:
   - `AgentPresence.topic/1` round-trip property test (topic ↔ brain_id).
@@ -277,7 +277,7 @@ What ships in v1:
   - Plugin tests in `bun test`: connect + join → joined event; heartbeat tick → server receives `update_meta`; disconnect → reconnect with backoff.
   - LV render tests for each derived state.
 
-**Acceptance:** From iex on the running mothership, `AgentPresence.list("brain:3")` shows brain 3 with metadata. Stop the brain's container; presence list empties within ~30s; sidebar pill flips to `:unreachable` in every open tab on every node, no refresh.
+**Acceptance:** From iex on the running mothership, `AgentPresence.list("brain:3")` shows brain 3 with metadata. Stop the harness's container; presence list empties within ~30s; sidebar pill flips to `:unreachable` in every open tab on every node, no refresh.
 
 ### v2 — Fault tree (deferred)
 
@@ -285,11 +285,11 @@ When presence says `leave`, drop into level 1; on continued failure, demote thro
 
 ### v3 — Belt-and-braces sweep (deferred)
 
-5min Oban cron polls operator-role `health` for any brain whose presence says alive but `last_agent_at` is stale.
+5min Oban cron polls operator-role `health` for any Harness whose presence says alive but `last_agent_at` is stale.
 
 ### Future — machine/host presence channel (deferred)
 
-Second presence topic, owned by something that runs *outside* the openclaw process — a runtime supervisor in Go on the brain's host, or a Fly-side reporter. Same Phoenix.Presence machinery; LV combines agent + machine presence at render time.
+Second presence topic, owned by something that runs *outside* the openclaw process — a runtime supervisor in Go on the harness's host, or a Fly-side reporter. Same Phoenix.Presence machinery; LV combines agent + machine presence at render time.
 
 ### Future — recovery hooks (deferred, one slice per axis)
 
@@ -299,7 +299,7 @@ Second presence topic, owned by something that runs *outside* the openclaw proce
 
 - **Reconnect storms after a deploy.** Mothership restart → all N brains reconnect. Phoenix scales to 100k+ connections; the cost is in our DB write rate during the reconnect burst. Plugin should add jitter to its reconnect backoff (±20%) to spread the storm over ~30s.
 - **What does the user see during an outage?** If the mothership is down when the brain boots, the plugin reconnects with backoff forever; that's correct. But the *user* sees the cached `last_agent_status` from before the outage in the sidebar. Fine in practice; flag if it surprises operators. (Could add a cluster-wide "any connections at all in the last N minutes" derived signal in the LV to render a banner.)
-- **Clock skew in the latency metric.** Brain and mothership clocks aren't precisely synced inside containers. The latency number is approximately RTT + skew, not pure RTT. Useful as a per-brain trend, not as an absolute. If we ever want true RTT, server echoes the timestamp and the brain computes the round-trip — refinement, not v1.
-- **Auth replay if a token leaks.** The plugin sends the per-brain token on every connect. Token rotation: today we re-use across `recreate_machine`. Worth rotating per recreate at some point — `entrypoint.sh` already rewrites `openclaw.json` on every boot, so the cost is low.
+- **Clock skew in the latency metric.** Brain and mothership clocks aren't precisely synced inside containers. The latency number is approximately RTT + skew, not pure RTT. Useful as a per-harness trend, not as an absolute. If we ever want true RTT, server echoes the timestamp and the brain computes the round-trip — refinement, not v1.
+- **Auth replay if a token leaks.** The plugin sends the per-harness token on every connect. Token rotation: today we re-use across `recreate_machine`. Worth rotating per recreate at some point — `entrypoint.sh` already rewrites `openclaw.json` on every boot, so the cost is low.
 - **Who owns the future machine/host presence channel?** Open: a tiny Go binary in the runtime (likely path), a Fly-side metadata reporter, or supervisord itself with a hand-written client. Decide when v2 of this work lands.
 - **Presence metadata size discipline.** Presence broadcasts metadata cluster-wide. We must not put anything user-private in it. Today the metadata is operational only (versions, timestamps, ok flags); enforce that with a code review rule rather than a runtime check.

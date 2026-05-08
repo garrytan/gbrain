@@ -135,7 +135,7 @@ Fly provides:
 - Machine metrics via Fly's Grafana integration (CPU, memory, network)
 - Machine state changes via Fly's events API
 
-We still want our own dashboards for tenant business state (last_chat, last_crawl, etc.) — that comes from gbrain runtime data, queried via `exec` into the container.
+We still want our own dashboards for tenant business state (last_chat, last_crawl, etc.) — that comes from gharness runtime data, queried via `exec` into the container.
 
 Net: ~60% of the observability story comes from Fly for free.
 

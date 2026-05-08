@@ -439,7 +439,7 @@ Two layers of operator access into tenant VMs:
 
 - [ ] V1 provider choice (likely Hetzner Ashburn at ~$25/mo for 8GB — cheapest US compute with low mothership + Anthropic latency).
 - [ ] S3-compatible backup target (R2 leading because of zero egress; B2 / Tigris / AWS S3 also fine).
-- [ ] Default tenant volume size (1GB starting point; carry on `Brain` plan tier).
+- [ ] Default tenant volume size (1GB starting point; carry on `Harness` plan tier).
 - [ ] Auto-stop policy: only relevant if V1 provider is Fly. For Hetzner-style hourly-billing, always-on is fine.
 - [ ] Tenant-routing policy when multiple adapters exist (Phase 2).
 - [ ] When does backup-password encryption split from app-data Cloak key (defense in depth)? Currently shares; flagged as known risk.
