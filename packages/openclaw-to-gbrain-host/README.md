@@ -74,7 +74,7 @@ through.
 
 | Var | Purpose |
 | --- | --- |
-| `BRAIN_ID` | Positive integer. Identifies this brain to the Host. |
+| `HARNESS_ID` | Positive integer. Identifies this brain to the Host. |
 | `GATEWAY_AUTH_TOKEN` | Per-brain shared secret. Same value OpenClaw already uses to authorize inbound operator-role WS calls from the Host — different direction, same secret. |
 | `GBRAIN_HOST_URL` | Base WS URL of the Host. e.g. `ws://host.docker.internal:4300` in dev, `wss://gbrain.fly.dev` in production. No trailing slash, no path. |
 
@@ -86,10 +86,10 @@ as offline until the env is fixed and the gateway is restarted.
 
 Phoenix.Channel over WebSocket. Endpoint: `<GBRAIN_HOST_URL>/socket/brain-agent`.
 
-Connect params: `{ token, brain_id }` — validated by the Host's
+Connect params: `{ token, harness_id }` — validated by the Host's
 `BrainAgentSocket.connect/3` against `openclaw_credentials`.
 
-Topic: `brains:<id>:agent` — composed via `topic(brainId)` in
+Topic: `harnesses:<id>:agent` — composed via `topic(harnessId)` in
 [`src/topic.ts`](src/topic.ts). The Host has a matching helper at
 `GBrain.Brains.AgentPresence.topic/1`. **Both sides MUST stay in
 sync** — round-trip tests on each side pin the format from their
@@ -97,9 +97,9 @@ perspective; if they ever disagree the wire is broken.
 
 ## Topic, two implementations: why a function on each side
 
-The topic format `brains:<id>:agent` is a contract. We deliberately
+The topic format `harnesses:<id>:agent` is a contract. We deliberately
 *do not* let either side spell it as a string at the call site.
-Each side has a `topic(brainId)` function, with tests that pin the
+Each side has a `topic(harnessId)` function, with tests that pin the
 output. A topic-format change forces both sides' tests to update
 together, which forces the wire change to be deliberate.
 

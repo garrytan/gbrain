@@ -1,28 +1,28 @@
 /**
- * Channel topic helpers for brain agent presence.
+ * Channel topic helpers for harness agent presence.
  *
- * Mirrors the Elixir module `GBrain.Brains.AgentPresence`. Both
+ * Mirrors the Elixir module `GBrain.Harnesses.AgentPresence`. Both
  * sides compose the topic via this helper instead of inlining the
  * literal — the format is a contract between this package (running
- * inside OpenClaw on the brain) and the GBrain Host's Phoenix
+ * inside OpenClaw on the harness) and the GBrain Host's Phoenix
  * Channel router. A change here MUST be paired with a change to
- * `lib/gbrain/brains/agent_presence.ex` and its test fixtures.
+ * `lib/gbrain/harnesses/agent_presence.ex` and its test fixtures.
  *
  * The Elixir round-trip tests pin the format from the server side
- * (see `test/gbrain/brains/agent_presence_test.exs`); this file's
+ * (see `test/gbrain/harnesses/agent_presence_test.exs`); this file's
  * tests pin it from the client side. If they ever disagree the wire
  * is broken — both should fail.
  */
 
-/** Brain ids are positive integers. Reject everything else. */
-export type BrainId = number;
+/** Harness ids are positive integers. Reject everything else. */
+export type HarnessId = number;
 
-/** Compose the canonical agent-presence topic for a brain. */
-export function topic(brainId: BrainId): string {
-  if (!Number.isInteger(brainId) || brainId <= 0) {
-    throw new TypeError(`brain id must be a positive integer, got: ${String(brainId)}`);
+/** Compose the canonical agent-presence topic for a harness. */
+export function topic(harnessId: HarnessId): string {
+  if (!Number.isInteger(harnessId) || harnessId <= 0) {
+    throw new TypeError(`harness id must be a positive integer, got: ${String(harnessId)}`);
   }
-  return `brains:${brainId}:agent`;
+  return `harnesses:${harnessId}:agent`;
 }
 
 /**
@@ -31,11 +31,11 @@ export function topic(brainId: BrainId): string {
  * by tests, not by the live plugin (the plugin only ever emits, never
  * parses).
  */
-export function brainIdFromTopic(topicStr: string): BrainId | null {
+export function harnessIdFromTopic(topicStr: string): HarnessId | null {
   if (typeof topicStr !== "string") {
     return null;
   }
-  const match = /^brains:(\d+):agent$/.exec(topicStr);
+  const match = /^harnesses:(\d+):agent$/.exec(topicStr);
   if (!match) {
     return null;
   }

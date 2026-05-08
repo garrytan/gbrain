@@ -40,18 +40,18 @@ export const ALLOWED_ALGORITHMS: Algorithm[] = ["HS256"];
 export const CLOCK_TOLERANCE_SECONDS = 5;
 
 /** Compose the canonical audience claim for a brain. */
-export function audForBrain(brainId: number): string {
-  if (!Number.isInteger(brainId) || brainId <= 0) {
-    throw new TypeError(`brain id must be a positive integer, got: ${String(brainId)}`);
+export function audForHarness(harnessId: number): string {
+  if (!Number.isInteger(harnessId) || harnessId <= 0) {
+    throw new TypeError(`harness id must be a positive integer, got: ${String(harnessId)}`);
   }
-  return `brain:${brainId}`;
+  return `brain:${harnessId}`;
 }
 
 export interface VerifyOptions {
   /** Shared secret — same one OpenClaw's operator-role WS uses. */
   secret: string;
-  /** Brain id this server runs for; used for the audience claim. */
-  brainId: number;
+  /** Harness id this server runs for; used for the audience claim. */
+  harnessId: number;
   /** HTTP method of the incoming request, e.g. "GET". */
   method: string;
   /** Path of the incoming request, query string already stripped. */
@@ -110,7 +110,7 @@ export function verifyAuthHeader(
     const verified = jwt.verify(token, opts.secret, {
       algorithms: ALLOWED_ALGORITHMS,
       issuer: ISSUER,
-      audience: audForBrain(opts.brainId),
+      audience: audForHarness(opts.harnessId),
       clockTolerance: CLOCK_TOLERANCE_SECONDS,
     });
     if (typeof verified === "string") {

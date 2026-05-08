@@ -156,7 +156,7 @@ function harness(overrides: Partial<LinkConfig> = {}): Harness {
   const probe = mock(async () => ({ ok: true, raw: "OK" }));
   const cfg: LinkConfig = {
     gbrainHostUrl: "ws://host.example:4300",
-    brainId: 7,
+    harnessId: 7,
     authToken: "tok-7",
     heartbeatIntervalMs: 10,
     // Fast schedule so reconnect tests don't take seconds.
@@ -205,10 +205,10 @@ describe("startLink — initial wiring", () => {
     expect(h.current().url).toBe("ws://host.example:4300/socket/brain-agent");
   });
 
-  test("passes brain id + token via socket params", () => {
-    const h = harness({ brainId: 42, authToken: "secret-42" });
+  test("passes harness id + token via socket params", () => {
+    const h = harness({ harnessId: 42, authToken: "secret-42" });
     start(h.cfg);
-    expect(h.current().opts?.params).toEqual({ token: "secret-42", brain_id: 42 });
+    expect(h.current().opts?.params).toEqual({ token: "secret-42", harness_id: 42 });
   });
 
   test("disables Phoenix's built-in reconnect timer", () => {
@@ -239,11 +239,11 @@ describe("startLink — initial wiring", () => {
   });
 
   test("connects the socket and joins the canonical topic", () => {
-    const h = harness({ brainId: 9 });
+    const h = harness({ harnessId: 9 });
     start(h.cfg);
     expect(h.current().connected).toBe(true);
     expect(h.current().channels).toHaveLength(1);
-    expect(h.channel().topic).toBe("brains:9:agent");
+    expect(h.channel().topic).toBe("harnesses:9:agent");
     expect(h.channel().joined).toBe(true);
   });
 
@@ -252,7 +252,7 @@ describe("startLink — initial wiring", () => {
     start(h.cfg);
 
     h.channel().fireOk();
-    expect(h.logger.log).toHaveBeenCalledWith(expect.stringContaining("joined brains:7:agent"));
+    expect(h.logger.log).toHaveBeenCalledWith(expect.stringContaining("joined harnesses:7:agent"));
 
     // After ok, error/timeout still log a warning. Spawn a second
     // connect cycle to test the next join's failure modes.

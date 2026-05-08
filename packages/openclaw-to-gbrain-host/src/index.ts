@@ -19,7 +19,7 @@
  *
  * Required env vars (set by the Host when it provisions a brain):
  *
- *   - BRAIN_ID            integer; identifies this brain to the Host
+ *   - HARNESS_ID            integer; identifies this brain to the Host
  *   - GATEWAY_AUTH_TOKEN  per-brain shared secret; same one OpenClaw
  *                         already uses to authorize the operator-role
  *                         WS the Host calls into this brain over
@@ -66,15 +66,15 @@ export default definePluginEntry({
   register(api) {
     const log = api.runtime?.log ?? console;
 
-    const brainIdRaw = process.env.BRAIN_ID ?? "";
+    const harnessIdRaw = process.env.HARNESS_ID ?? "";
     const authToken = process.env.GATEWAY_AUTH_TOKEN ?? "";
     const hostUrl = process.env.GBRAIN_HOST_URL ?? "";
 
-    const brainId = Number(brainIdRaw);
+    const harnessId = Number(harnessIdRaw);
 
-    if (!Number.isInteger(brainId) || brainId <= 0) {
+    if (!Number.isInteger(harnessId) || harnessId <= 0) {
       log.warn(
-        `${TAG} BRAIN_ID env var missing or invalid (got "${brainIdRaw}"). ` +
+        `${TAG} HARNESS_ID env var missing or invalid (got "${harnessIdRaw}"). ` +
           `Connection to GBrain Host will not start; the Host UI will show this brain as offline.`,
       );
       return;
@@ -96,11 +96,11 @@ export default definePluginEntry({
       return;
     }
 
-    log.log(`${TAG} starting; brain=${brainId} host=${hostUrl}`);
+    log.log(`${TAG} starting; brain=${harnessId} host=${hostUrl}`);
 
     startLink({
       gbrainHostUrl: hostUrl,
-      brainId,
+      harnessId,
       authToken,
     });
 
@@ -114,7 +114,7 @@ export default definePluginEntry({
 
     startNotesServer({
       authToken,
-      brainId,
+      harnessId,
       notesRoot,
       logger: log,
     });

@@ -49,8 +49,8 @@ export interface NotesServerConfig {
   host?: string;
   /** The shared HMAC secret (same as `GATEWAY_AUTH_TOKEN`). */
   authToken: string;
-  /** Brain id this runtime serves. Used for JWT audience check. */
-  brainId: number;
+  /** Harness id this runtime serves. Used for JWT audience check. */
+  harnessId: number;
   /** Filesystem root where the agent writes markdown notes. */
   notesRoot: string;
   /** Logger override (test hook). */
@@ -80,7 +80,7 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
     try {
       await handleRequest(req, res, {
         authToken: cfg.authToken,
-        brainId: cfg.brainId,
+        harnessId: cfg.harnessId,
         notesRoot: cfg.notesRoot,
         listLimit,
         log,
@@ -126,7 +126,7 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
 
 interface HandlerCtx {
   authToken: string;
-  brainId: number;
+  harnessId: number;
   notesRoot: string;
   listLimit: number;
   log: Pick<Console, "log" | "warn" | "error">;
@@ -153,7 +153,7 @@ async function handleRequest(
   // same verifier so the auth surface stays uniform.
   const authResult = verifyAuthHeader(req.headers.authorization, {
     secret: ctx.authToken,
-    brainId: ctx.brainId,
+    harnessId: ctx.harnessId,
     method: "GET",
     pathOnly: safePath,
   });

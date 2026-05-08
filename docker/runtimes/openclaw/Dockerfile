@@ -45,7 +45,7 @@ COPY priv/recipes /opt/gbrain-recipes
 # Phoenix.Channel WebSocket so the Host UI can show this brain as
 # alive and (in the future) receive events. See
 # packages/openclaw-to-gbrain-host/README.md for what + why + the
-# env vars it expects (BRAIN_ID, GATEWAY_AUTH_TOKEN, GBRAIN_HOST_URL).
+# env vars it expects (HARNESS_ID, GATEWAY_AUTH_TOKEN, GBRAIN_HOST_URL).
 COPY packages/openclaw-to-gbrain-host /opt/openclaw-plugins/openclaw-to-gbrain-host
 RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host && bun install --production --frozen-lockfile
 

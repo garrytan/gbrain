@@ -38,8 +38,8 @@ const TAG = "[openclaw-to-gbrain-host]";
 export interface LinkConfig {
   /** WebSocket URL of the GBrain Host (no trailing slash, no path). */
   gbrainHostUrl: string;
-  /** Brain id this runtime belongs to. */
-  brainId: number;
+  /** Harness id this runtime belongs to. */
+  harnessId: number;
   /**
    * Per-brain auth token. Same shared secret as the operator-role
    * WebSocket the Host uses to call methods on this brain — different
@@ -105,7 +105,7 @@ export function startLink(cfg: LinkConfig): Link {
   const probe = cfg.healthProbe ?? runOpenclawGatewayHealth;
   const make = cfg.socketFactory ?? ((url, opts) => new Socket(url, opts));
   const socketUrl = `${stripTrailingSlash(cfg.gbrainHostUrl)}/socket/brain-agent`;
-  const channelTopic = topic(cfg.brainId);
+  const channelTopic = topic(cfg.harnessId);
 
   let currentSocket: Socket | null = null;
   let currentChannel: Channel | null = null;
@@ -170,7 +170,7 @@ export function startLink(cfg: LinkConfig): Link {
     // in staging because the heartbeat plugin couldn't reach the
     // mothership.
     const socket = make(socketUrl, {
-      params: { token: cfg.authToken, brain_id: cfg.brainId },
+      params: { token: cfg.authToken, harness_id: cfg.harnessId },
       reconnectAfterMs: () => PHOENIX_NEVER_RECONNECT_MS,
       transport: WebSocket as unknown as new (endpoint: string) => object,
     });

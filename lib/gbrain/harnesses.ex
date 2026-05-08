@@ -1332,7 +1332,7 @@ defmodule GBrain.Harnesses do
   # home for presence (see docs/plans/brain-health.md).
   defp build_env(%Harness{} = harness, auth_token) when is_binary(auth_token) do
     base = [
-      {"BRAIN_ID", Integer.to_string(harness.id)},
+      {"HARNESS_ID", Integer.to_string(harness.id)},
       {"GATEWAY_AUTH_TOKEN", auth_token},
       {"GBRAIN_HOST_URL", gbrain_host_url()}
     ]

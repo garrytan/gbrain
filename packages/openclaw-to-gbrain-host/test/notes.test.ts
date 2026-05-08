@@ -22,8 +22,8 @@ import jwt from "jsonwebtoken";
 import { startNotesServer, type NotesServer } from "../src/notes.js";
 
 const SECRET = "test-shared-secret";
-const BRAIN_ID = 5;
-const AUD = `brain:${BRAIN_ID}`;
+const HARNESS_ID = 5;
+const AUD = `brain:${HARNESS_ID}`;
 const ISS = "gbrain-mothership";
 
 interface Fixture {
@@ -52,7 +52,7 @@ async function startFixture(): Promise<Fixture> {
     port: 0, // ephemeral
     host: "127.0.0.1",
     authToken: SECRET,
-    brainId: BRAIN_ID,
+    harnessId: HARNESS_ID,
     notesRoot: root,
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });

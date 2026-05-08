@@ -20,17 +20,17 @@ import {
   ALLOWED_ALGORITHMS,
   CLOCK_TOLERANCE_SECONDS,
   ISSUER,
-  audForBrain,
+  audForHarness,
   verifyAuthHeader,
   verifyRequest,
 } from "../src/auth.js";
 
 const SECRET = "test-shared-secret";
-const BRAIN_ID = 5;
+const HARNESS_ID = 5;
 
 const baseOpts = {
   secret: SECRET,
-  brainId: BRAIN_ID,
+  harnessId: HARNESS_ID,
   method: "GET",
   pathOnly: "/notes",
 };
@@ -39,7 +39,7 @@ function mint(overrides: Partial<jwt.JwtPayload> = {}, secret = SECRET, alg: jwt
   const now = Math.floor(Date.now() / 1000);
   const payload = {
     iss: ISSUER,
-    aud: audForBrain(BRAIN_ID),
+    aud: audForHarness(HARNESS_ID),
     sub: "system",
     iat: now,
     exp: now + 60,
@@ -49,16 +49,16 @@ function mint(overrides: Partial<jwt.JwtPayload> = {}, secret = SECRET, alg: jwt
   return jwt.sign(payload, secret, { algorithm: alg });
 }
 
-describe("audForBrain", () => {
+describe("audForHarness", () => {
   test("formats the audience claim as `brain:<id>`", () => {
-    expect(audForBrain(7)).toBe("brain:7");
+    expect(audForHarness(7)).toBe("brain:7");
   });
 
   test("rejects non-positive ids", () => {
-    expect(() => audForBrain(0)).toThrow();
-    expect(() => audForBrain(-1)).toThrow();
-    expect(() => audForBrain(1.5)).toThrow();
-    expect(() => audForBrain(Number.NaN)).toThrow();
+    expect(() => audForHarness(0)).toThrow();
+    expect(() => audForHarness(-1)).toThrow();
+    expect(() => audForHarness(1.5)).toThrow();
+    expect(() => audForHarness(Number.NaN)).toThrow();
   });
 });
 
@@ -176,7 +176,7 @@ describe("verifyAuthHeader — JWT verification", () => {
     const payload = Buffer.from(
       JSON.stringify({
         iss: ISSUER,
-        aud: audForBrain(BRAIN_ID),
+        aud: audForHarness(HARNESS_ID),
         sub: "system",
         iat: now,
         exp: now + 60,
@@ -237,7 +237,7 @@ describe("verifyRequest convenience wrapper", () => {
       method: "GET",
       url: "/notes?limit=10",
     };
-    const result = verifyRequest(fakeReq, { secret: SECRET, brainId: BRAIN_ID });
+    const result = verifyRequest(fakeReq, { secret: SECRET, harnessId: HARNESS_ID });
     expect(result.ok).toBe(true);
   });
 
@@ -248,7 +248,7 @@ describe("verifyRequest convenience wrapper", () => {
       method: "GET",
       url: undefined,
     };
-    const result = verifyRequest(fakeReq, { secret: SECRET, brainId: BRAIN_ID });
+    const result = verifyRequest(fakeReq, { secret: SECRET, harnessId: HARNESS_ID });
     expect(result.ok).toBe(true);
   });
 });
