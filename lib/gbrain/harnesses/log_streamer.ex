@@ -133,7 +133,7 @@ defmodule GBrain.Harnesses.LogStreamer do
         require Logger
 
         Logger.warning(
-          "[log_streamer] #{inspect(kind)} #{inspect(reason)} for brain=#{harness_id}"
+          "[log_streamer] #{inspect(kind)} #{inspect(reason)} for harness=#{harness_id}"
         )
 
         :ok

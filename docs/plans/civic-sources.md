@@ -214,7 +214,7 @@ this week" + "view the briefs."
 
 ### Worker + scheduler
 
-Pattern mirrors `Workers.ProvisionBrain`:
+Pattern mirrors `Workers.ProvisionHarness`:
 
 ```
 GBrain.Workers.RunAbility (Oban)

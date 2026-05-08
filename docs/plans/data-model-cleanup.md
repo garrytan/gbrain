@@ -1,6 +1,6 @@
 # Plan: Data model cleanup — teams layer, catalog→Plan, Machine split
 
-**Status:** scoped, not started. Should land before [git-backed-brain-state.md](git-backed-brain-state.md) so the rest of that work is built on clean modeling. The [Group Think pivot](group-think-pivot.md) adds a team ownership layer that should land in the same coordinated pass — doing tenants once is cheaper than doing it three times.
+**Status:** scoped, not started. Should land before [git-backed-harness-state.md](git-backed-harness-state.md) so the rest of that work is built on clean modeling. The [Group Think pivot](group-think-pivot.md) adds a team ownership layer that should land in the same coordinated pass — doing tenants once is cheaper than doing it three times.
 
 ## Why now
 
@@ -17,7 +17,7 @@ Three cleanup moves while the app is small (<10 tenants in prod), each of which 
 
    Splitting `machines` into its own table with a `current_machine_id` FK on the tenant establishes the right invariant: **the tenant row is the durable identity (user, plan, abilities, connected channels, secrets); a machine row is disposable compute.** Replacing a machine becomes "retire the old row, create a new one, flip the pointer" — not mutating tenant state. That's the shape that lets us recover from machine death without losing who the tenant is or what they had.
 
-   The split alone doesn't give us full recovery — the *data* on the machine's volume (pages, workflows, tools) also has to be reproducible from somewhere off-machine. That's [git-backed-brain-state.md](git-backed-brain-state.md)'s job, not this plan's. But the two compose: Machine split + git-backed state = "spin up a new machine anywhere, clone the repo, re-inject secrets from Postgres, back in business." This plan is the identity half of that contract.
+   The split alone doesn't give us full recovery — the *data* on the machine's volume (pages, workflows, tools) also has to be reproducible from somewhere off-machine. That's [git-backed-harness-state.md](git-backed-harness-state.md)'s job, not this plan's. But the two compose: Machine split + git-backed state = "spin up a new machine anywhere, clone the repo, re-inject secrets from Postgres, back in business." This plan is the identity half of that contract.
 
    Once the split lands, the 1:many extensions — blue/green upgrade (new-image machine healthy alongside old before cutover), canary rollout, region migration, hot replicas — are all natural: add another role to the `machines` row, flip `current_machine_id` when ready.
 
@@ -119,13 +119,13 @@ machines                                (NEW)
 
 ## What this unlocks
 
-The test for this plan: *a machine dies — can we recreate the same brain on another machine without losing the tenant's identity or history?* After this plan, the identity half of that answer is yes. After [git-backed-brain-state.md](git-backed-brain-state.md), the data half is yes too. Together they're the substrate for everything below.
+The test for this plan: *a machine dies — can we recreate the same brain on another machine without losing the tenant's identity or history?* After this plan, the identity half of that answer is yes. After [git-backed-harness-state.md](git-backed-harness-state.md), the data half is yes too. Together they're the substrate for everything below.
 
 - **Machine-death recovery / restore.** Primary motivator. "Retire dead row, create new row on fresh machine, clone git repo onto the fresh volume, re-inject secrets from Postgres, flip `current_machine_id`." Same flow works for user-triggered restore-to-a-previous-point.
 - **Blue/green upgrade** — future plan. Spin up a `:canary` machine on the new image, wait for healthy, flip `current_machine_id`, mark the old one `:retiring`, destroy after a grace window.
 - **Rollback** — future plan. Keep retired machines around for N hours; rollback is "flip `current_machine_id` back."
 - **Image + migration management** — future plan. `images` and `tenant_upgrade_log` tables become natural extensions onto the new `machines` lifecycle.
-- **[git-backed-brain-state.md](git-backed-brain-state.md)** — "source of truth in git" becomes "a machine is created against git + a fresh volume," which is exactly the contract a recovery or blue/green flow needs.
+- **[git-backed-harness-state.md](git-backed-harness-state.md)** — "source of truth in git" becomes "a machine is created against git + a fresh volume," which is exactly the contract a recovery or blue/green flow needs.
 
 ## Open questions
 

@@ -13,7 +13,7 @@ required_channels:
 
 Most notifications are noise. The one that actually matters — the
 customer about to churn, the contract ready to sign, a note from your
-mother — gets buried under the rest. Your brain watches for that one.
+mother — gets buried under the rest. Your harness watches for that one.
 
 ## What it does
 

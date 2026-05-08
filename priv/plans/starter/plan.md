@@ -15,9 +15,9 @@ fly:
   volume_gb: 1
 ---
 
-# A brain that keeps up
+# A harness that keeps up
 
-Good for one person who wants their brain reading email and calendar,
+Good for one person who wants their harness reading email and calendar,
 keeping notes on people, and surfacing what matters before meetings.
 
 Runs on an 8 GB machine — enough for steady daily use without

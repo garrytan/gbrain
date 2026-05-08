@@ -10,7 +10,7 @@ required_channels: []
 # Your week, in your own words
 
 Most of us end the week not really knowing what happened in it. Your
-brain watches quietly all week and writes you a short letter about it on
+harness watches quietly all week and writes you a short letter about it on
 Sunday night.
 
 ## What it does

@@ -1,6 +1,6 @@
 defmodule GBrain.Channels do
   @moduledoc """
-  The catalogue of channels a brain can be connected to, and helpers for
+  The catalogue of channels a harness can be connected to, and helpers for
   reading/writing the `connected_channels` map stored on a tenant.
 
   A channel is a *source of life data* for the brain — Gmail, Calendar,
@@ -31,12 +31,12 @@ defmodule GBrain.Channels do
     %{
       id: :gmail,
       title: "Gmail",
-      tagline: "So your brain can read what you read.",
+      tagline: "So your harness can read what you read.",
       ornament: "✉",
       provider: :google,
       scope_summary: "Read-only access to your inbox (Google scope: gmail.readonly).",
       privacy_note: """
-      Your mail streams into your brain's own machine — not a shared
+      Your mail streams into your harness's own machine — not a shared
       database. We can't send, delete, or modify anything. Disconnect
       any time and access is revoked on both our side and Google's.
       """
@@ -44,12 +44,12 @@ defmodule GBrain.Channels do
     %{
       id: :calendar,
       title: "Google Calendar",
-      tagline: "So your brain knows what you're walking into.",
+      tagline: "So your harness knows what you're walking into.",
       ornament: "◷",
       provider: :google,
       scope_summary: "Read-only access to your calendar (Google scope: calendar.readonly).",
       privacy_note: """
-      Your brain reads the events on your calendar so it can tell you
+      Your harness reads the events on your calendar so it can tell you
       who you're about to meet with. It can't create or change events.
       Events live on your machine's volume, not in a shared database.
       """
@@ -62,7 +62,7 @@ defmodule GBrain.Channels do
       provider: :slack,
       scope_summary: "Read-only access to channels you add the app to.",
       privacy_note: """
-      Your brain only sees channels where you've explicitly added the
+      Your harness only sees channels where you've explicitly added the
       app — private DMs and other channels are invisible to it.
       Messages are summarized onto your machine's volume; we don't
       copy them into a shared database.
@@ -76,20 +76,20 @@ defmodule GBrain.Channels do
       provider: :local,
       scope_summary: "Only the folders you choose to sync — nothing more.",
       privacy_note: """
-      Files you sync live on your brain's own volume. Nothing is
+      Files you sync live on your harness's own volume. Nothing is
       uploaded to a shared database, and we don't index your files for
-      anyone else — they're only visible to your brain.
+      anyone else — they're only visible to your harness.
       """
     },
     %{
       id: :claude_desktop,
       title: "Claude Desktop",
-      tagline: "Talk to your brain from inside Claude, on your laptop.",
+      tagline: "Talk to your harness.from inside Claude, on your laptop.",
       ornament: "◈",
       provider: :anthropic,
-      scope_summary: "Claude Desktop connects to your brain's MCP endpoint.",
+      scope_summary: "Claude Desktop connects to your harness's MCP endpoint.",
       privacy_note: """
-      Claude Desktop talks to your brain's MCP endpoint over a URL
+      Claude Desktop talks to your harness's MCP endpoint over a URL
       unique to you. It never sees your OAuth tokens — those stay on
       your machine.
       """

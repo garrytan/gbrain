@@ -10,7 +10,7 @@ position: 1
 
 The reporting category covers every standing job your team wants
 running in the background: a cron, a watch, a weekly brief. You
-describe what to watch and what matters; the brain reads, extracts,
+describe what to watch and what matters; the harness reads, extracts,
 and writes up what your team needs to see — on the cadence you set,
 in the inbox of the teammates who signed up for it.
 

@@ -126,7 +126,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
   # ── PubSub handlers ─────────────────────────────────────────────
 
   @impl true
-  def handle_info({:brain_event, :status, _status}, socket) do
+  def handle_info({:harness_event, :status, _status}, socket) do
     # We don't care which exact status changed — every status change
     # in a destroying brain ends with the row being deleted, which is
     # what the progress list keys off. Re-query and re-derive.
@@ -135,9 +135,9 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
   end
 
   @impl true
-  def handle_info({:brain_event, :log, _}, socket), do: {:noreply, socket}
-  def handle_info({:brain_event, :pending, _}, socket), do: {:noreply, socket}
-  def handle_info({:brain_event, :message, _}, socket), do: {:noreply, socket}
+  def handle_info({:harness_event, :log, _}, socket), do: {:noreply, socket}
+  def handle_info({:harness_event, :pending, _}, socket), do: {:noreply, socket}
+  def handle_info({:harness_event, :message, _}, socket), do: {:noreply, socket}
 
   @impl true
   def handle_info({:org_event, :status, :deleted}, socket) do

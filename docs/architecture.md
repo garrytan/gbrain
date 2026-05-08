@@ -38,7 +38,7 @@ The system splits into two planes that scale and fail independently:
 
 2. **Harness runtime data plane** — one machine + volume per brain, anywhere the configured `MachineAdapter` can run them. In dev that's Docker on the developer's laptop; in staging/prod it's Fly Machines. Each runtime is independent — no shared state across brains.
 
-Mothership outages don't break running brains. Brain failures are isolated to that brain.
+Mothership outages don't break running harnesses. Harness failures are isolated to that harness.
 
 The two planes also exchange **two streams** at runtime:
 
@@ -107,19 +107,19 @@ orgs(id, name, payor_user_id [→ users])
 org_memberships(id, org_id, user_id, role)
 -- unique(org_id, user_id) — role in :admin | :member
 
-brains(id, org_id, name)
+harnesses(id, org_id, name)
 
-brain_entitlements(id, brain_id [unique], stripe_subscription_id [unique nullable])
+harness_entitlements(id, harness_id [unique], stripe_subscription_id [unique nullable])
 
-machines(id, brain_id [unique], adapter, status, last_healthy_at)
+machines(id, harness_id [unique], adapter, status, last_healthy_at)
 -- adapter in :docker | :fly
 -- status: :pending | :provisioning | :running | :degraded | :stopped | :destroyed
 
 machine_fly_details(id, machine_id [unique], app_name, fly_machine_id, volume_id, fly_region, private_host)
 
-openclaw_credentials(id, brain_id [unique], auth_token [encrypted])
+openclaw_credentials(id, harness_id [unique], auth_token [encrypted])
 
-openclaw_messages(id, brain_id, user_id, role, content, run_id, meta, inserted_at)
+openclaw_messages(id, harness_id, user_id, role, content, run_id, meta, inserted_at)
 -- role in :user | :assistant | :system | :agent_event
 -- run_id groups :agent_event rows from one openclaw run
 -- meta carries the AgentEvent kind + agent-specific payload
@@ -138,22 +138,22 @@ Catalog content (`priv/abilities/<id>/`, `priv/plans/<id>/`) keeps folder-name-a
 ## Brain lifecycle
 
 ```
-(no brain — user is browsing marketing)
+(no harness — user is browsing marketing)
    ↓ user clicks an ability on / or /abilities/:id
    ↓ if not signed in → /auth/google?ability=:id (OAuth round-trip)
 /checkout/start?ability=:id
    ↓ Orgs.ensure_default_for(user)         — auto-create org if none
-   ↓ derive brain attrs (name from ability.title; default plan)
-   ↓ stash :pending_brain in session
+   ↓ derive harness attrs (name from ability.title; default plan)
+   ↓ stash :pending_harness in session
    ↓ Stripe Checkout
    ↓
 /checkout/success?session_id=…
    ↓ create Harness row
    ↓ create BrainEntitlement (links Stripe subscription)
-   ↓ Brains.enqueue_provision(brain) → Oban job
+   ↓ Harnesses.enqueue_provision(harness) → Oban job
    ↓ redirect to /workspace
-   ↓ (background) Workers.ProvisionBrain runs:
-        Brains.provision/1 →
+   ↓ (background) Workers.ProvisionHarness runs:
+        Harnesses.provision/1 →
           adapter.create_volume(name)
           adapter.create_machine(name, env: …)
           machine row: pending → provisioning → running
@@ -163,18 +163,18 @@ State transitions go through changeset functions on `Brains.Machine` (state-mach
 
 ## Two axes: adapter (compute) vs agent (software)
 
-Every brain at any moment is one `(adapter, agent)` combo. These two axes are **orthogonal** and stay decoupled in code, schema, and naming.
+Every harness at any moment is one `(adapter, agent)` combo. These two axes are **orthogonal** and stay decoupled in code, schema, and naming.
 
 | Axis | What it is | Today's values | Determines |
 |---|---|---|---|
 | **Adapter** | Compute substrate — where the workload runs | `:docker` (dev), `:fly` (prod) | How the mothership *addresses* the runtime. Lifecycle primitives: `create_machine`, `destroy_machine`, `exec`. Adapter-specific extras live in `machine_<adapter>_details` tables (only `machine_fly_details` today). |
 | **Agent** | Software running inside that runtime | `:openclaw` (today; future: `:hermes`, …) | What protocol the mothership *speaks* once connected. What auth shape the agent expects. What state lives in the harness's volume. Agent-specific tables on the mothership side (e.g. `openclaw_messages`, `openclaw_credentials`). |
 
-The adapter axis lives on `machines`; the agent axis lives on `brains.agent`. The agent is on the brain (not the machine) because it's persistent across machine recreates: same volume + new container = same agent. Per-agent state never goes into a polymorphic `agent_*` table with a `:type` column — separate tables per agent, per the rule in CLAUDE.md.
+The adapter axis lives on `machines`; the agent axis lives on `harnesses.agent`. The agent is on the harness (not the machine) because it's persistent across machine recreates: same volume + new container = same agent. Per-agent state never goes into a polymorphic `agent_*` table with a `:type` column — separate tables per agent, per the rule in CLAUDE.md.
 
 **Connecting** = use the adapter to get a URL (`machines.endpoint_url`). **Operating** = use the agent's protocol client over that URL. Mothership combines them at the call site through a thin `AgentControl.client_for/1` dispatch — one clause today (`:openclaw → OpenClaw.WSClient`); adding hermes later is a new clause, new tables, new modules — purely additive, no refactor.
 
-See [docs/plans/brain-control-channel.md](plans/brain-control-channel.md) for the full Phase 2 protocol/transport/auth design that lives on top of this split.
+See [docs/plans/harness-control-channel.md](plans/harness-control-channel.md) for the full Phase 2 protocol/transport/auth design that lives on top of this split.
 
 ## Adapter pattern
 
@@ -191,8 +191,8 @@ Per-adapter detail rows hold provider-specific metadata. Today only `machine_fly
 ## Stripe billing
 
 - The **user** is the Stripe Customer (lazy-created on first payment, stored in `customers`).
-- Each **brain** has its own subscription via `brain_entitlements.stripe_subscription_id`.
-- The **org's payor** (`orgs.payor_user_id` → user) is who's billed for the org's brains.
+- Each **harness** has its own subscription via `harness_entitlements.stripe_subscription_id`.
+- The **org's payor** (`orgs.payor_user_id` → user) is who's billed for the org's harnesses.
 
 Catalog → Stripe Price sync is automatic: `GBrain.Plans` loads `priv/plans/*/plan.md`, derives a `stripe_lookup_key` like `plan_starter_16900`, and `Billing.Stripe.ensure_price/1` finds-or-creates the Price + Product on first checkout. Adding a tier is a PR that drops a folder.
 
@@ -207,7 +207,7 @@ GBrainWeb  ──→  GBrain  ──→  GBrain.Infra
  (web)         (contexts)    (adapters)
 ```
 
-Web never reaches into Infra directly. If a controller wants to provision a machine, it goes through `Brains.enqueue_provision/1`, not `Workers.ProvisionBrain.new/1`. See [CLAUDE.md](../CLAUDE.md#architecture-boundaries) for the rules and how to handle a boundary warning.
+Web never reaches into Infra directly. If a controller wants to provision a machine, it goes through `Brains.enqueue_provision/1`, not `Workers.ProvisionHarness.new/1`. See [CLAUDE.md](../CLAUDE.md#architecture-boundaries) for the rules and how to handle a boundary warning.
 
 ## Key modules
 
@@ -220,7 +220,7 @@ Web never reaches into Infra directly. If a controller wants to provision a mach
 | `GBrain.Abilities` | Ability catalog loaded from `priv/abilities/*` |
 | `GBrain.Brains` | Brain CRUD + entitlement + provision/destroy |
 | `GBrain.Brains.{Brain, Entitlement, Machine, MachineFlyDetail}` | Schemas |
-| `GBrain.Workers.ProvisionBrain` | Oban job calling `Harnesses.provision/1` post-checkout |
+| `GBrain.Workers.ProvisionHarness` | Oban job calling `Harnesses.provision/1` post-checkout |
 | `GBrain.Infra.MachineAdapter` | Behaviour: create_volume, create_machine, start/stop/destroy, exec |
 | `GBrain.Infra.Adapters.{Docker, Fly, Stub}` | Adapter implementations |
 | `GBrain.Billing.Stripe` | Checkout session creation, Price find-or-create, session retrieval |

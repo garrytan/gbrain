@@ -1,12 +1,12 @@
 # Plan: Unified chat stream — every event in one ordered, persisted, multi-viewer transcript
 
-**Status:** designing 2026-04-28. Cross-ref: [brain-control-channel.md](brain-control-channel.md) (the WS protocol layer this plan builds on), [brain-health.md](brain-health.md) (per-harness subscriber lifecycle pattern this plan mirrors).
+**Status:** designing 2026-04-28. Cross-ref: [harness-control-channel.md](harness-control-channel.md) (the WS protocol layer this plan builds on), [harness-health.md](harness-health.md) (per-harness subscriber lifecycle pattern this plan mirrors).
 
 ## What we're solving
 
 Today the chat thread is a thin slice of what's actually happening. Person says something, brain says something back. Between those, the brain might fire a dozen tools, read files, query the web, hit skills — and the user sees nothing. A complex turn can take 30s+ with zero feedback. They sit on a blank composer, refresh, lose even the implicit "I sent something" state.
 
-The constraint that drives the design: **anything visible in the chat must be part of one persisted, ordered stream that survives a refresh and looks the same to every viewer of that brain.** Person messages, assistant replies, system events ("brain didn't reply", "machine restarted"), and the agent's reasoning trail (tool calls, intermediate thoughts) all live in the same stream. They render differently, but they're stored the same way.
+The constraint that drives the design: **anything visible in the chat must be part of one persisted, ordered stream that survives a refresh and looks the same to every viewer of that harness.** Person messages, assistant replies, system events ("brain didn't reply", "machine restarted"), and the agent's reasoning trail (tool calls, intermediate thoughts) all live in the same stream. They render differently, but they're stored the same way.
 
 That framing simplifies a bunch of incidental questions ("where do reasoning events live?", "how does a refresh restore them?", "what if two tabs look at the same brain?") into one question: how do we make the chat stream the source of truth for *everything*?
 
@@ -37,7 +37,7 @@ That's it for the schema. No new table, no parallel cascade-delete to manage, no
 
 One GenServer per brain holds a long-lived WS to the gateway, calls `sessions.messages.subscribe { sessionKey: "brain-#{id}" }`, and on each event frame inserts an `openclaw_messages` row with `kind: :agent_event` plus broadcasts it on the harness's existing PubSub topic. The same write path that already exists for `:user`/`:assistant`/`:system` messages — just a new kind feeding it.
 
-Lifecycle: starts when the harness's machine reaches `:running`, stops on `:destroyed`. Reconnects on disconnect. Same shape as the brain-presence subscriber from [brain-health.md](brain-health.md) — this is a known pattern in the codebase.
+Lifecycle: starts when the harness's machine reaches `:running`, stops on `:destroyed`. Reconnects on disconnect. Same shape as the brain-presence subscriber from [harness-health.md](harness-health.md) — this is a known pattern in the codebase.
 
 ### The agent-event contract — what every agent module hands to mothership
 
@@ -125,7 +125,7 @@ A user who refreshes mid-reasoning gets the same thread they had before refresh,
 
 This is the part the user explicitly called out. Two layers of recovery:
 
-1. **Mothership crashes.** Subscriber dies. When mothership comes back, lifecycle wiring restarts subscribers for every harness in `:running` state. Events emitted during the outage are gone from our view — but openclaw still has them on the gateway side. On subscriber start, also call `sessions.preview` (or `chat.history` — depending on which one returns events vs. just transcripts) to backfill any rows we missed since the last `inserted_at` we recorded for that brain. Best-effort; if backfill fails or isn't possible, we log a "missed events during outage" system message into the stream so the gap is visible rather than silently invisible.
+1. **Mothership crashes.** Subscriber dies. When mothership comes back, lifecycle wiring restarts subscribers for every harness in `:running` state. Events emitted during the outage are gone from our view — but openclaw still has them on the gateway side. On subscriber start, also call `sessions.preview` (or `chat.history` — depending on which one returns events vs. just transcripts) to backfill any rows we missed since the last `inserted_at` we recorded for that harness. Best-effort; if backfill fails or isn't possible, we log a "missed events during outage" system message into the stream so the gap is visible rather than silently invisible.
 
 2. **Subscriber crashes alone (gateway / network blip).** Reconnect with backoff. Same backfill-from-gateway pattern on reconnect. The gap is small; backfill closes it.
 

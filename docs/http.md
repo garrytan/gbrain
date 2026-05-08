@@ -16,7 +16,7 @@ GBrain uses two different URL-identifier conventions, deliberately:
   `priv/`. The folder name **is** the id and **is** the URL slug.
   Slugs are kebab-case strings authored by humans
   (`rules-committee-digest`, `starter`).
-- **User-created entities** — orgs and brains are addressed by their
+- **User-created entities** — orgs and harnesses are addressed by their
   integer primary key. No slugs. `/workspace/orgs/42`, not
   `/workspace/orgs/brad-gessler`. The friction of slug derivation,
   validation, and collision-handling wasn't worth the prettier URL on
@@ -203,7 +203,7 @@ HTTP-relevant rules:
 - **No `data-confirm`.** That attribute triggers `window.confirm()`
   and depends on JavaScript. It's banned in this codebase. A grep
   for `data-confirm` should return zero hits.
-- **Confirmation lives under the resource.** A brain's at
+- **Confirmation lives under the resource.** A harness's at
   `/workspace/harnesses/3`; its confirmation is at
   `/workspace/harnesses/3/confirmation`. The `intent` query param
   picks the action (`destroy`, `reprovision`, …).

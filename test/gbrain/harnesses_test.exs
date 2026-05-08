@@ -68,13 +68,13 @@ defmodule GBrain.HarnessesTest do
   end
 
   describe "PubSub events" do
-    test "subscribe + log delivers a :brain_event message to the subscriber" do
+    test "subscribe + log delivers a :harness_event message to the subscriber" do
       harness = harness_fixture(org_fixture())
       :ok = Harnesses.subscribe(harness)
 
       :ok = Harnesses.log(harness, "hello")
 
-      assert_receive {:brain_event, :log, "hello"}, 500
+      assert_receive {:harness_event, :log, "hello"}, 500
     end
 
     test "broadcast_status delivers a :status event" do
@@ -83,7 +83,7 @@ defmodule GBrain.HarnessesTest do
 
       :ok = Harnesses.broadcast_status(harness, :running)
 
-      assert_receive {:brain_event, :status, :running}, 500
+      assert_receive {:harness_event, :status, :running}, 500
     end
 
     test "events are scoped to the brain — other brains' events don't leak" do
@@ -93,13 +93,13 @@ defmodule GBrain.HarnessesTest do
       :ok = Harnesses.subscribe(brain1)
       :ok = Harnesses.log(brain2, "for the other brain")
 
-      refute_receive {:brain_event, :log, _}, 100
+      refute_receive {:harness_event, :log, _}, 100
     end
 
-    test "topic/1 accepts both a brain struct and an integer id" do
+    test "topic/1 accepts both a harness struct and an integer id" do
       harness = harness_fixture(org_fixture())
       assert Harnesses.topic(harness) == Harnesses.topic(harness.id)
-      assert Harnesses.topic(harness) =~ ~r/^brain:\d+$/
+      assert Harnesses.topic(harness) =~ ~r/^harness:\d+$/
     end
   end
 
@@ -304,9 +304,9 @@ defmodule GBrain.HarnessesTest do
         # Recreate emits :upgrading first, then :running. The brain is
         # never actually "stopped" — that label was an accidental
         # consequence of reusing the lifecycle slot for transitions.
-        assert_receive {:brain_event, :status, :upgrading}, 500
-        assert_receive {:brain_event, :status, :running}, 500
-        refute_received {:brain_event, :status, :stopped}
+        assert_receive {:harness_event, :status, :upgrading}, 500
+        assert_receive {:harness_event, :status, :running}, 500
+        refute_received {:harness_event, :status, :stopped}
       end)
     end
 

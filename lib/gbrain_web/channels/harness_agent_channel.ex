@@ -58,7 +58,7 @@ defmodule GBrainWeb.HarnessAgentChannel do
     now_ms = System.system_time(:millisecond)
 
     {:ok, _ref} =
-      AgentPresence.track(socket, "brain:#{harness_id}", %{
+      AgentPresence.track(socket, "harness:#{harness_id}", %{
         joined_at_ms: now_ms,
         last_seen_at_ms: now_ms,
         gateway_ok: nil,
@@ -115,7 +115,7 @@ defmodule GBrainWeb.HarnessAgentChannel do
 
     meta = sanitize_meta(payload, server_received_at_ms)
 
-    AgentPresence.update(socket, "brain:#{harness_id}", fn current ->
+    AgentPresence.update(socket, "harness:#{harness_id}", fn current ->
       Map.merge(current, meta)
     end)
 

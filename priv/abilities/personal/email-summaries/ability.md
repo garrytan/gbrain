@@ -12,7 +12,7 @@ required_channels:
 
 The three-paragraph email that could've been a sentence. The vendor pitch
 buried in pleasantries. The thread with seven replies where nobody's said
-what they actually want. Forward it to your brain and get the point.
+what they actually want. Forward it to your harness and get the point.
 
 ## What it does
 
@@ -25,7 +25,7 @@ what they actually want. Forward it to your brain and get the point.
 
 ## The reveal
 
-*"Show me every open thread where I'm the blocker."* Your brain already
+*"Show me every open thread where I'm the blocker."* Your harness already
 knows; it's just been waiting for you to ask.
 
 ## What it doesn't do

@@ -321,7 +321,7 @@ defmodule GBrain.OpenClaw do
       require Logger
 
       Logger.warning(
-        "[open_claw] chat exception for brain=#{harness.id}: #{Exception.message(e)}"
+        "[open_claw] chat exception for harness=#{harness.id}: #{Exception.message(e)}"
       )
 
       {:error, "Something went wrong reaching this brain. Try again in a moment."}
@@ -435,7 +435,7 @@ defmodule GBrain.OpenClaw do
     Phoenix.PubSub.broadcast(
       @pubsub,
       Harnesses.topic(harness),
-      {:brain_event, :pending, pending?}
+      {:harness_event, :pending, pending?}
     )
 
     :ok
@@ -443,7 +443,7 @@ defmodule GBrain.OpenClaw do
 
   @doc "Broadcast a chat message to the brain's topic."
   def broadcast_message(%Harness{} = harness, %Message{} = msg) do
-    Phoenix.PubSub.broadcast(@pubsub, Harnesses.topic(harness), {:brain_event, :message, msg})
+    Phoenix.PubSub.broadcast(@pubsub, Harnesses.topic(harness), {:harness_event, :message, msg})
     :ok
   end
 

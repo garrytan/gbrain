@@ -1,11 +1,11 @@
 ---
-id: email-to-brain-hosted
-name: Email-to-Brain (Hosted)
+id: email-to-harness-hosted
+name: Email-to-Harness (Hosted)
 version: 0.2.0
-description: Pull Gmail into the brain as person/company pages. One-time backfill followed by a recurring collector run the agent schedules via openclaw cron.
+description: Pull Gmail into the harness as person/company pages. One-time backfill followed by a recurring collector run the agent schedules via openclaw cron.
 category: sense
 triggers:
-  - "install email-to-brain"
+  - "install email-to-harness"
   - "start email ingestion"
   - "pull my emails"
   - "ingest my email"
@@ -17,9 +17,9 @@ setup_time: 1 min (plus ~1-5 min for the backfill to finish)
 cost_estimate: "$0 collection, ~$0.30–1 per 30 days of email for the enrichment pass"
 ---
 
-# Email-to-Brain (Hosted Mode)
+# Email-to-Harness (Hosted Mode)
 
-**Purpose.** Turn the user's Gmail into a living brain. Backfill the last few months, then keep pulling new mail on a schedule. For each real human the user corresponds with, create a person page in the brain with a timeline of their emails (Gmail deep links included).
+**Purpose.** Turn the user's Gmail into a living brain. Backfill the last few months, then keep pulling new mail on a schedule. For each real human the user corresponds with, create a person page in the harness with a timeline of their emails (Gmail deep links included).
 
 **This file is written FOR YOU, the agent inside the tenant container.** Read it top to bottom, then execute the steps. Don't skip steps. Confirm with the user at the checkpoints marked **ASK USER**.
 
@@ -110,7 +110,7 @@ For each **batch of 3 consecutive unprocessed days**, e.g. 2026-02-20 through 20
 
 **Budget guidance.** For a 2-month backfill (~60 days) at 3 days per batch, that's ~20 agent iterations. Roughly 20-30 minutes of total work. If you run out of time mid-backfill, stop cleanly — the day markers make the next run pick up where you left off. Never process a batch without writing its markers.
 
-After a few batches, **tell the user** how many person pages you've created so they can see the brain filling up in real time.
+After a few batches, **tell the user** how many person pages you've created so they can see the harness filling up in real time.
 
 ## Step 5 — schedule ongoing collection
 
@@ -129,11 +129,11 @@ First, write the run script. Body to write at
 
 ```bash
 #!/usr/bin/env bash
-# Written by the email-to-brain-hosted recipe. Invoked by openclaw
+# Written by the email-to-harness-hosted recipe. Invoked by openclaw
 # cron on the user-chosen cadence. Pulls new mail since the last run,
 # digests it, and writes a one-line entry to the run log.
 set -euo pipefail
-LOG="/data/watches/email-to-brain/run.log"
+LOG="/data/watches/email-to-harness/run.log"
 mkdir -p "$(dirname "$LOG")"
 echo "$(date -Iseconds) start" >> "$LOG"
 gbrain-email-collector collect --since 3d >> "$LOG" 2>&1
@@ -183,7 +183,7 @@ before anyone notices:
 ```bash
 openclaw cron run email-ingest
 sleep 5
-tail -20 /data/watches/email-to-brain/run.log
+tail -20 /data/watches/email-to-harness/run.log
 ```
 
 If the test run logs an error, fix the script and re-run before
@@ -204,14 +204,14 @@ For the default path, just tell the user:
 Write a setup-complete marker and tell the user in plain English what you just did:
 
 ```bash
-mkdir -p $HOME/.gbrain/integrations/email-to-brain-hosted
+mkdir -p $HOME/.gbrain/integrations/email-to-harness-hosted
 echo '{"ts":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","event":"setup_complete","version":"0.2.0"}' \
-  >> $HOME/.gbrain/integrations/email-to-brain-hosted/heartbeat.jsonl
+  >> $HOME/.gbrain/integrations/email-to-harness-hosted/heartbeat.jsonl
 ```
 
 Then a chat message in the shape of:
 
-> "Done. I pulled the last <window> of email — <N> days with activity, <M> total messages across <K> Google account(s). From those I wrote <P> person pages including <a couple of names>. New mail will be pulled every <interval>. Say 'process my emails' whenever you want me to update the brain with the latest."
+> "Done. I pulled the last <window> of email — <N> days with activity, <M> total messages across <K> Google account(s). From those I wrote <P> person pages including <a couple of names>. New mail will be pulled every <interval>. Say 'process my emails' whenever you want me to update the harness with the latest."
 
 ## Architecture diagram (for your own debugging)
 
@@ -257,6 +257,6 @@ Then a chat message in the shape of:
 
 ## Why this recipe exists
 
-Upstream `gbrain` `email-to-brain` delegates scheduling to OS cron and asks the installing agent to author a Node collector from scratch. Both fail in a hosted container: no cron daemon, no browser for OAuth, no consistent-install guarantee across tenants. This recipe is the hosted-mode adaptation — agent-driven install (markdown recipe), deterministic collector shipped in the image, openclaw's built-in cron as the scheduler, Phoenix as the OAuth custodian. (Earlier versions used supervisord for scheduling; that path was retired in favor of openclaw cron, which the gateway already runs.)
+Upstream `gbrain` `email-to-harness` delegates scheduling to OS cron and asks the installing agent to author a Node collector from scratch. Both fail in a hosted container: no cron daemon, no browser for OAuth, no consistent-install guarantee across tenants. This recipe is the hosted-mode adaptation — agent-driven install (markdown recipe), deterministic collector shipped in the image, openclaw's built-in cron as the scheduler, Phoenix as the OAuth custodian. (Earlier versions used supervisord for scheduling; that path was retired in favor of openclaw cron, which the gateway already runs.)
 
 Long-term plan: upstream the collector + a generalized recipe-scheduler to `garrytan/gbrain` so solo CLI users can also skip the 20-minute LLM-authored install.

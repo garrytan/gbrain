@@ -30,7 +30,7 @@ marked **ASK USER**. Don't skip steps.
 ## What you have to work with
 
 - **gbrain's `brain-ops` skill** — already loaded as always-on context. It
-  governs how you write to the brain: brain-first lookup, READ → ENRICH →
+  governs how you write to the harness: brain-first lookup, READ → ENRICH →
   WRITE loop, mandatory back-links, source attribution. You do NOT pick file
   paths; brain-ops + RESOLVER do that for you. Use the gbrain MCP tools
   (`search`, `query`, `get_page`, `put_page`, `add_link`, `add_timeline_entry`).
@@ -65,9 +65,9 @@ Make a kebab-case slug from the source name. "SF Rules Committee" →
 - the openclaw cron job name (`watch-<slug>`)
 - the run-log directory (`/data/watches/<slug>/`)
 
-## Step 3 — backfill the most recent N items into the brain
+## Step 3 — backfill the most recent N items into the harness
 
-For each item, follow the brain-ops contract:
+For each item, follow the harness-ops contract:
 
 1. **Brain-first lookup.** Run `gbrain query "<item identifier>"` to see
    if a page already exists. If yes, you'll enrich it; if no, you'll
@@ -156,7 +156,7 @@ mkdir -p "$(dirname "$LOG")"
 echo "$(date -Iseconds) start" >> "$LOG"
 # Re-run the same backfill flow you ran in Step 3, limited to recent items.
 # Calling openclaw agent with a tight prompt is the simplest pattern:
-openclaw agent -m "Run the monitor-a-site-hosted recipe step 3 for slug $SLUG, limit 3 most recent items, write any new ones to the brain via brain-ops" >> "$LOG" 2>&1
+openclaw agent -m "Run the monitor-a-site-hosted recipe step 3 for slug $SLUG, limit 3 most recent items, write any new ones to the harness via brain-ops" >> "$LOG" 2>&1
 echo "$(date -Iseconds) done" >> "$LOG"
 ```
 
@@ -208,7 +208,7 @@ EOF
 
 Then a chat message in this shape:
 
-> "Done. I summarized the last <N> items from <source> into your brain
+> "Done. I summarized the last <N> items from <source> into your harness
 > — you can read them under Notes → Meetings → <source name>. I'll
 > check for new items <human cadence description> and add a page
 > whenever there's something. Say 'show me what's new' anytime."

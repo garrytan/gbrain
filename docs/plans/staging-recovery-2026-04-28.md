@@ -11,7 +11,7 @@ surface clearly.
 All four were stuck in distinct shapes that all *rendered* as
 "Unreachable" in the UI. The diagnostic mix tasks shipped earlier
 this session (`mix gbrain.harness.compute`, `mix gbrain.harness.netcheck`,
-`mix gbrain.harness.info` — see [brain-diagnostics.md](brain-diagnostics.md))
+`mix gbrain.harness.info` — see [harness-diagnostics.md](harness-diagnostics.md))
 gave us per-layer visibility for the first time.
 
 | Brain | Fly machine | Stored `endpoint_url` | Real failure | Recovery |

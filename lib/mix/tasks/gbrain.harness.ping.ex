@@ -49,7 +49,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Ping do
 
     Mix.shell().info(
       IO.ANSI.faint() <>
-        "[ping] brain=#{harness.id} #{host}:#{port} (raw TCP connect, no protocol)" <>
+        "[ping] harness=#{harness.id} #{host}:#{port} (raw TCP connect, no protocol)" <>
         IO.ANSI.reset()
     )
 

@@ -51,7 +51,7 @@ Defense in depth. Any single layer would catch most bugs; all layers together ca
 
 ## Lifecycle
 
-### Provision (called from `Workers.ProvisionBrain`)
+### Provision (called from `Workers.ProvisionHarness`)
 
 ```
 brain → Adapter.provision(brain)

@@ -4,7 +4,7 @@ defmodule GBrain.Repo.Migrations.AddAgentHealthColumnsToMachines do
   @moduledoc """
   Adds the cached agent-health columns the sidebar reads on cold mount,
   before the first Phoenix.Presence diff lands. See
-  `docs/plans/brain-health.md → Data model`.
+  `docs/plans/harness-health.md → Data model`.
 
   These columns are the **observed reality** axis. `machines.status`
   remains the **operator's intent** axis (lifecycle: pending →

@@ -103,7 +103,7 @@ defmodule GBrain.Infra.Adapters.Fly do
       "network" => network
     }
 
-    Logger.info("[fly] ensure_app brain=#{harness_id} app=#{app_name} org=#{org}")
+    Logger.info("[fly] ensure_app harness=#{harness_id} app=#{app_name} org=#{org}")
 
     # IP allocation + audit live on Fly's GraphQL API
     # (`api.fly.io/graphql`), not the Machines REST endpoint, so they
@@ -181,7 +181,7 @@ defmodule GBrain.Infra.Adapters.Fly do
   def destroy_app(harness_id) when is_integer(harness_id) do
     app_name = Safety.tenant_app_name!(harness_id)
 
-    Logger.warning("[fly] destroy_app brain=#{harness_id} app=#{app_name}")
+    Logger.warning("[fly] destroy_app harness=#{harness_id} app=#{app_name}")
 
     # Pre-flight: GET the app, verify it really is this brain's app
     # before issuing the cascading destroy.

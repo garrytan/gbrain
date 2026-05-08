@@ -65,8 +65,8 @@ defmodule GBrain.OpenClawTest do
       # the task is spawned, so this should observe the true state at
       # least briefly. Wait for the pending->false broadcast which fires
       # from the spawned task's `after` block.
-      assert_receive {:brain_event, :pending, true}, 500
-      assert_receive {:brain_event, :pending, false}, 1500
+      assert_receive {:harness_event, :pending, true}, 500
+      assert_receive {:harness_event, :pending, false}, 1500
 
       refute OpenClaw.pending?(harness)
     end
@@ -80,7 +80,7 @@ defmodule GBrain.OpenClawTest do
       assert {:ok, %Message{role: :system, content: "Brain reset by Brad"}} =
                OpenClaw.system_message(harness, "Brain reset by Brad")
 
-      assert_receive {:brain_event, :message, %Message{role: :system}}, 500
+      assert_receive {:harness_event, :message, %Message{role: :system}}, 500
     end
   end
 
@@ -119,7 +119,7 @@ defmodule GBrain.OpenClawTest do
       assert {:ok, %Message{role: :user, content: "Hello"}} =
                OpenClaw.send_message(harness, user, "Hello")
 
-      assert_receive {:brain_event, :message, %Message{role: :user, content: "Hello"}}, 500
+      assert_receive {:harness_event, :message, %Message{role: :user, content: "Hello"}}, 500
     end
   end
 

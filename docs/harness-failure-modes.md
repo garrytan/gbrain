@@ -247,7 +247,7 @@ below.
   min after click; `Brains.last_provision_job(brain)` shows the
   error; `mix gbrain.harness.info` shows the machine row but no
   `external_id`, or one with the machine never reaching running.
-- **Cause:** `Workers.ProvisionBrain` is a procedural recipe
+- **Cause:** `Workers.ProvisionHarness` is a procedural recipe
   (volume → machine → start → wait healthy). A failure at step N
   leaves N-1 resources orphaned. Oban retries the whole job,
   occasionally double-creating.
@@ -471,7 +471,7 @@ job is to fix the root cause, not to bless one more attempt.
 ```text
 brain_quarantines
   id                  uuid
-  brain_id            FK → brains.id
+  brain_id            FK → harnesses.id
   source              enum :auto | :manual
   reason              string   # ":pairing_threshold" / ":image_unrecoverable"
                                # / ":operator_investigation" — soft taxonomy

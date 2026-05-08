@@ -145,5 +145,5 @@ build failures, and post-recovery `:degraded` rows.
   states.
 - `docs/runbooks/harness-runtime-invariants.md` — load-bearing rules
   the runtime container must satisfy.
-- `docs/plans/brain-health.md` — how presence + DB cache + staleness
+- `docs/plans/harness-health.md` — how presence + DB cache + staleness
   threshold compose into the sidebar pill.

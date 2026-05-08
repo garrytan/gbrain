@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict IuOg5dcq7ckisGRJhhfUxS3lrdr431gJU5Ykr2xRq8HDxNQJHt9wiIPNs2dgTea
+\restrict aCIhJUlNOscgiShYSnrVIvhuLqz6Tf1oPt9d55NNuZhX7CdKMG92HbmKOcscdH5
 
 -- Dumped from database version 17.9 (Homebrew)
 -- Dumped by pg_dump version 17.9 (Homebrew)
@@ -54,71 +54,6 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
--- Name: brain_entitlements; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.brain_entitlements (
-    id bigint NOT NULL,
-    brain_id bigint NOT NULL,
-    stripe_subscription_id character varying(255),
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: brain_entitlements_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.brain_entitlements_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: brain_entitlements_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.brain_entitlements_id_seq OWNED BY public.brain_entitlements.id;
-
-
---
--- Name: brains; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.brains (
-    id bigint NOT NULL,
-    org_id bigint NOT NULL,
-    name character varying(255) NOT NULL,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    agent character varying(255) DEFAULT 'openclaw'::character varying NOT NULL
-);
-
-
---
--- Name: brains_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.brains_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: brains_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.brains_id_seq OWNED BY public.brains.id;
-
-
---
 -- Name: customers; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -148,6 +83,71 @@ CREATE SEQUENCE public.customers_id_seq
 --
 
 ALTER SEQUENCE public.customers_id_seq OWNED BY public.customers.id;
+
+
+--
+-- Name: harness_entitlements; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.harness_entitlements (
+    id bigint NOT NULL,
+    harness_id bigint NOT NULL,
+    stripe_subscription_id character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: harness_entitlements_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.harness_entitlements_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: harness_entitlements_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.harness_entitlements_id_seq OWNED BY public.harness_entitlements.id;
+
+
+--
+-- Name: harnesses; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.harnesses (
+    id bigint NOT NULL,
+    org_id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL,
+    agent character varying(255) DEFAULT 'openclaw'::character varying NOT NULL
+);
+
+
+--
+-- Name: harnesses_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.harnesses_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: harnesses_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.harnesses_id_seq OWNED BY public.harnesses.id;
 
 
 --
@@ -227,7 +227,7 @@ ALTER SEQUENCE public.machine_transitions_id_seq OWNED BY public.machine_transit
 
 CREATE TABLE public.machines (
     id bigint NOT NULL,
-    brain_id bigint NOT NULL,
+    harness_id bigint NOT NULL,
     adapter character varying(255) NOT NULL,
     status character varying(255) DEFAULT 'pending'::character varying NOT NULL,
     last_healthy_at timestamp without time zone,
@@ -373,7 +373,7 @@ CREATE UNLOGGED TABLE public.oban_peers (
 
 CREATE TABLE public.openclaw_credentials (
     id bigint NOT NULL,
-    brain_id bigint NOT NULL,
+    harness_id bigint NOT NULL,
     auth_token bytea NOT NULL,
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL
@@ -405,7 +405,7 @@ ALTER SEQUENCE public.openclaw_credentials_id_seq OWNED BY public.openclaw_crede
 
 CREATE TABLE public.openclaw_messages (
     id bigint NOT NULL,
-    brain_id bigint NOT NULL,
+    harness_id bigint NOT NULL,
     user_id bigint,
     role character varying(255) NOT NULL,
     content text NOT NULL,
@@ -687,24 +687,24 @@ ALTER SEQUENCE public.waitlist_entries_id_seq OWNED BY public.waitlist_entries.i
 
 
 --
--- Name: brain_entitlements id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.brain_entitlements ALTER COLUMN id SET DEFAULT nextval('public.brain_entitlements_id_seq'::regclass);
-
-
---
--- Name: brains id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.brains ALTER COLUMN id SET DEFAULT nextval('public.brains_id_seq'::regclass);
-
-
---
 -- Name: customers id; Type: DEFAULT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.customers ALTER COLUMN id SET DEFAULT nextval('public.customers_id_seq'::regclass);
+
+
+--
+-- Name: harness_entitlements id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_entitlements ALTER COLUMN id SET DEFAULT nextval('public.harness_entitlements_id_seq'::regclass);
+
+
+--
+-- Name: harnesses id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harnesses ALTER COLUMN id SET DEFAULT nextval('public.harnesses_id_seq'::regclass);
 
 
 --
@@ -806,27 +806,27 @@ ALTER TABLE ONLY public.waitlist_entries ALTER COLUMN id SET DEFAULT nextval('pu
 
 
 --
--- Name: brain_entitlements brain_entitlements_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.brain_entitlements
-    ADD CONSTRAINT brain_entitlements_pkey PRIMARY KEY (id);
-
-
---
--- Name: brains brains_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.brains
-    ADD CONSTRAINT brains_pkey PRIMARY KEY (id);
-
-
---
 -- Name: customers customers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.customers
     ADD CONSTRAINT customers_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: harness_entitlements harness_entitlements_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_entitlements
+    ADD CONSTRAINT harness_entitlements_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: harnesses harnesses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harnesses
+    ADD CONSTRAINT harnesses_pkey PRIMARY KEY (id);
 
 
 --
@@ -966,20 +966,6 @@ ALTER TABLE ONLY public.waitlist_entries
 
 
 --
--- Name: brain_entitlements_brain_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX brain_entitlements_brain_id_index ON public.brain_entitlements USING btree (brain_id);
-
-
---
--- Name: brain_entitlements_stripe_subscription_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX brain_entitlements_stripe_subscription_id_index ON public.brain_entitlements USING btree (stripe_subscription_id);
-
-
---
 -- Name: customers_stripe_customer_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -991,6 +977,20 @@ CREATE UNIQUE INDEX customers_stripe_customer_id_index ON public.customers USING
 --
 
 CREATE UNIQUE INDEX customers_user_id_index ON public.customers USING btree (user_id);
+
+
+--
+-- Name: harness_entitlements_harness_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX harness_entitlements_harness_id_index ON public.harness_entitlements USING btree (harness_id);
+
+
+--
+-- Name: harness_entitlements_stripe_subscription_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX harness_entitlements_stripe_subscription_id_index ON public.harness_entitlements USING btree (stripe_subscription_id);
 
 
 --
@@ -1015,17 +1015,17 @@ CREATE INDEX machine_transitions_machine_id_occurred_at_index ON public.machine_
 
 
 --
--- Name: machines_brain_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX machines_brain_id_index ON public.machines USING btree (brain_id);
-
-
---
 -- Name: machines_external_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX machines_external_id_index ON public.machines USING btree (external_id);
+
+
+--
+-- Name: machines_harness_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX machines_harness_id_index ON public.machines USING btree (harness_id);
 
 
 --
@@ -1071,17 +1071,17 @@ CREATE INDEX oban_jobs_state_queue_priority_scheduled_at_id_index ON public.oban
 
 
 --
--- Name: openclaw_credentials_brain_id_index; Type: INDEX; Schema: public; Owner: -
+-- Name: openclaw_credentials_harness_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE UNIQUE INDEX openclaw_credentials_brain_id_index ON public.openclaw_credentials USING btree (brain_id);
+CREATE UNIQUE INDEX openclaw_credentials_harness_id_index ON public.openclaw_credentials USING btree (harness_id);
 
 
 --
--- Name: openclaw_messages_brain_id_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+-- Name: openclaw_messages_harness_id_inserted_at_index; Type: INDEX; Schema: public; Owner: -
 --
 
-CREATE INDEX openclaw_messages_brain_id_inserted_at_index ON public.openclaw_messages USING btree (brain_id, inserted_at);
+CREATE INDEX openclaw_messages_harness_id_inserted_at_index ON public.openclaw_messages USING btree (harness_id, inserted_at);
 
 
 --
@@ -1176,27 +1176,27 @@ CREATE UNIQUE INDEX waitlist_entries_user_id_index ON public.waitlist_entries US
 
 
 --
--- Name: brain_entitlements brain_entitlements_brain_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.brain_entitlements
-    ADD CONSTRAINT brain_entitlements_brain_id_fkey FOREIGN KEY (brain_id) REFERENCES public.brains(id) ON DELETE CASCADE;
-
-
---
--- Name: brains brains_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.brains
-    ADD CONSTRAINT brains_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.orgs(id) ON DELETE CASCADE;
-
-
---
 -- Name: customers customers_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.customers
     ADD CONSTRAINT customers_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
+-- Name: harness_entitlements harness_entitlements_harness_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_entitlements
+    ADD CONSTRAINT harness_entitlements_harness_id_fkey FOREIGN KEY (harness_id) REFERENCES public.harnesses(id) ON DELETE CASCADE;
+
+
+--
+-- Name: harnesses harnesses_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harnesses
+    ADD CONSTRAINT harnesses_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.orgs(id) ON DELETE CASCADE;
 
 
 --
@@ -1216,11 +1216,11 @@ ALTER TABLE ONLY public.machine_transitions
 
 
 --
--- Name: machines machines_brain_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: machines machines_harness_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.machines
-    ADD CONSTRAINT machines_brain_id_fkey FOREIGN KEY (brain_id) REFERENCES public.brains(id) ON DELETE CASCADE;
+    ADD CONSTRAINT machines_harness_id_fkey FOREIGN KEY (harness_id) REFERENCES public.harnesses(id) ON DELETE CASCADE;
 
 
 --
@@ -1232,19 +1232,19 @@ ALTER TABLE ONLY public.oauth_identities
 
 
 --
--- Name: openclaw_credentials openclaw_credentials_brain_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: openclaw_credentials openclaw_credentials_harness_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.openclaw_credentials
-    ADD CONSTRAINT openclaw_credentials_brain_id_fkey FOREIGN KEY (brain_id) REFERENCES public.brains(id) ON DELETE CASCADE;
+    ADD CONSTRAINT openclaw_credentials_harness_id_fkey FOREIGN KEY (harness_id) REFERENCES public.harnesses(id) ON DELETE CASCADE;
 
 
 --
--- Name: openclaw_messages openclaw_messages_brain_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+-- Name: openclaw_messages openclaw_messages_harness_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.openclaw_messages
-    ADD CONSTRAINT openclaw_messages_brain_id_fkey FOREIGN KEY (brain_id) REFERENCES public.brains(id) ON DELETE CASCADE;
+    ADD CONSTRAINT openclaw_messages_harness_id_fkey FOREIGN KEY (harness_id) REFERENCES public.harnesses(id) ON DELETE CASCADE;
 
 
 --
@@ -1355,7 +1355,7 @@ ALTER TABLE ONLY public.waitlist_entries
 -- PostgreSQL database dump complete
 --
 
-\unrestrict IuOg5dcq7ckisGRJhhfUxS3lrdr431gJU5Ykr2xRq8HDxNQJHt9wiIPNs2dgTea
+\unrestrict aCIhJUlNOscgiShYSnrVIvhuLqz6Tf1oPt9d55NNuZhX7CdKMG92HbmKOcscdH5
 
 INSERT INTO public."schema_migrations" (version) VALUES (20260416045111);
 INSERT INTO public."schema_migrations" (version) VALUES (20260416045114);
@@ -1389,3 +1389,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20260501172148);
 INSERT INTO public."schema_migrations" (version) VALUES (20260501172149);
 INSERT INTO public."schema_migrations" (version) VALUES (20260503224209);
 INSERT INTO public."schema_migrations" (version) VALUES (20260505224310);
+INSERT INTO public."schema_migrations" (version) VALUES (20260508120000);

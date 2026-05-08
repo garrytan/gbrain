@@ -167,7 +167,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLiveTest do
       # Simulate the broadcast that fires after Harnesses.delete/2 deletes
       # the row. The LV stays mounted and renders a button — we don't
       # auto-redirect (accessibility).
-      send(lv.pid, {:brain_event, :status, :destroyed})
+      send(lv.pid, {:harness_event, :status, :destroyed})
 
       html = render(lv)
       assert html =~ "Watch SF destroyed"

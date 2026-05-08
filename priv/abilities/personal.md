@@ -6,11 +6,11 @@ ornament: "✦"
 position: 3
 ---
 
-# The personal side of a team brain
+# The personal side of a team harness
 
 The reporting and research categories above are the team's shared
 work. This category is the individual side: a teammate's own inbox,
-their own calendar, the notes they've kept to themselves. Same brain,
+their own calendar, the notes they've kept to themselves. Same harness,
 same shared knowledge base — but these abilities run for one person
 at a time, on their data, in their voice.
 
@@ -24,8 +24,8 @@ Personal abilities share a common shape:
 - An **output** — a brief, a digest, a draft reply, a prep doc
   that only that person sees by default.
 
-Connection to the rest of the brain: the team knowledge and the
-watched public sources a teammate's brain has access to both flow
+Connection to the rest of the harness: the team knowledge and the
+watched public sources a teammate's harness has access to both flow
 into these abilities. Asking *"what should I remember about Sam
 before tomorrow's call?"* pulls from the team's shared notes about
 Sam plus the teammate's personal history with Sam — one answer, one

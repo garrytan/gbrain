@@ -264,15 +264,15 @@ defmodule GBrain.Harnesses do
   @doc "Topic string for a brain's event stream."
   @spec topic(Harness.t() | integer()) :: String.t()
   def topic(%Harness{id: id}), do: topic(id)
-  def topic(id) when is_integer(id), do: "brain:#{id}"
+  def topic(id) when is_integer(id), do: "harness:#{id}"
 
   @doc """
   Subscribe the calling process to a brain's event stream. Receives
-  messages of shape `{:brain_event, type, payload}` where:
+  messages of shape `{:harness_event, type, payload}` where:
 
-    * `{:brain_event, :log, message :: String.t()}` — orchestration
+    * `{:harness_event, :log, message :: String.t()}` — orchestration
       step output
-    * `{:brain_event, :status, status :: atom()}` — status transition
+    * `{:harness_event, :status, status :: atom()}` — status transition
   """
   @spec subscribe(Harness.t() | integer()) :: :ok | {:error, term()}
   def subscribe(brain_or_id) do
@@ -281,7 +281,7 @@ defmodule GBrain.Harnesses do
 
   @doc "Broadcast a step-log message to the brain's topic."
   def log(%Harness{} = harness, message) when is_binary(message) do
-    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:brain_event, :log, message})
+    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :log, message})
     :ok
   end
 
@@ -310,7 +310,7 @@ defmodule GBrain.Harnesses do
 
   @doc "Broadcast a status transition to the brain's topic."
   def broadcast_status(%Harness{} = harness, status) when is_atom(status) do
-    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:brain_event, :status, status})
+    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :status, status})
     :ok
   end
 
@@ -794,7 +794,7 @@ defmodule GBrain.Harnesses do
   Derives the user-facing status pill for a brain. Composes the
   operator-intent (`machines.status`) with observed reality
   (`last_agent_status`, freshness) — see
-  `docs/plans/brain-health.md → Data model`.
+  `docs/plans/harness-health.md → Data model`.
 
   Returns one of:
 
@@ -883,7 +883,7 @@ defmodule GBrain.Harnesses do
   Read the compute-layer health of a brain — what the runtime
   platform (Fly / Docker) thinks about its machine, separate from
   whether the agent is checking in. See
-  `docs/plans/brain-diagnostics.md` for why this is its own signal.
+  `docs/plans/harness-diagnostics.md` for why this is its own signal.
 
   One adapter call (a GET on Fly, a `docker inspect` in dev). Pure
   read; never mutates state. Safe to call from a user-visible error
@@ -1060,7 +1060,7 @@ defmodule GBrain.Harnesses do
         require Logger
 
         Logger.warning(
-          "[Harnesses.update_agent_health] dropped heartbeat for brain=#{harness_id}: " <>
+          "[Harnesses.update_agent_health] dropped heartbeat for harness=#{harness_id}: " <>
             Exception.message(e)
         )
 
@@ -1070,7 +1070,7 @@ defmodule GBrain.Harnesses do
         require Logger
 
         Logger.warning(
-          "[Harnesses.update_agent_health] dropped heartbeat for brain=#{harness_id} (#{kind}): " <>
+          "[Harnesses.update_agent_health] dropped heartbeat for harness=#{harness_id} (#{kind}): " <>
             inspect(reason)
         )
 
@@ -1097,7 +1097,7 @@ defmodule GBrain.Harnesses do
             require Logger
 
             Logger.warning(
-              "[Harnesses.update_agent_health] could not write for brain=#{harness_id}: " <>
+              "[Harnesses.update_agent_health] could not write for harness=#{harness_id}: " <>
                 inspect(changeset.errors)
             )
 
@@ -1329,7 +1329,7 @@ defmodule GBrain.Harnesses do
   # gateway auth token (Phase 2 control channel) so the entrypoint can
   # stamp it into openclaw.json before supervisord starts the gateway,
   # plus the Host URL the openclaw-to-gbrain-host plugin uses to phone
-  # home for presence (see docs/plans/brain-health.md).
+  # home for presence (see docs/plans/harness-health.md).
   defp build_env(%Harness{} = harness, auth_token) when is_binary(auth_token) do
     base = [
       {"HARNESS_ID", Integer.to_string(harness.id)},

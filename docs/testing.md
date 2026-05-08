@@ -4,7 +4,7 @@
 
 **Every feature needs tests.** Write failing tests first, then implement. This prevents regressions that waste hours of debugging.
 
-The cost of writing a test is 5 minutes. The cost of debugging a regression in production — with a customer's brain not responding — is measured in refunds and lost trust.
+The cost of writing a test is 5 minutes. The cost of debugging a regression in production — with a customer's harness not responding — is measured in refunds and lost trust.
 
 ## Running tests
 
@@ -46,12 +46,12 @@ Every adapter — Docker, Fly, future — must:
 The `GBrain.Infra.Adapters.Stub` adapter (test support) makes this testable without real Docker/Fly.
 
 ```elixir
-test "ProvisionBrain is idempotent" do
-  brain = brain_fixture(org_fixture())
+test "ProvisionHarness is idempotent" do
+  brain = harness_fixture(org_fixture())
   Stub.with_agent(agent, fn ->
-    :ok = perform_job(ProvisionBrain, %{"brain_id" => brain.id})
+    :ok = perform_job(ProvisionHarness, %{"harness_id" => brain.id})
     first_calls = length(Stub.calls(agent))
-    :ok = perform_job(ProvisionBrain, %{"brain_id" => brain.id})
+    :ok = perform_job(ProvisionHarness, %{"harness_id" => brain.id})
     assert length(Stub.calls(agent)) == first_calls
   end)
 end
@@ -67,9 +67,9 @@ State transitions go through `Harnesses` context functions, never directly on th
 
 ### Stripe webhook idempotency
 
-Every webhook event is idempotent on `event.id`. Replaying the same event must not create duplicate brains, duplicate provisioning jobs, or duplicate charges.
+Every webhook event is idempotent on `event.id`. Replaying the same event must not create duplicate harnesses, duplicate provisioning jobs, or duplicate charges.
 
-The current `CheckoutController.success/2` uses `Brains.get_brain_by_subscription/1` to short-circuit when the brain already exists — that's the idempotency hook.
+The current `CheckoutController.success/2` uses `Harnesses.get_harness_by_subscription/1` to short-circuit when the harness already exists — that's the idempotency hook.
 
 ### Oban job retries don't duplicate side effects
 
@@ -86,7 +86,7 @@ import GBrain.TestHelpers
 
 user = user_fixture(name: "Brad", email: "brad@example.com")
 org  = org_fixture(creator: user, name: "Acme")
-brain = brain_fixture(org, name: "Watch SF")
+brain = harness_fixture(org, name: "Watch SF")
 ```
 
 For LiveView tests:
@@ -106,7 +106,7 @@ For tests that need the MachineAdapter behaviour without hitting Docker/Fly:
 
 GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
   # code here uses the Stub adapter for any MachineAdapter call
-  Brains.provision(brain)
+  Harnesses.provision(brain)
 end)
 
 calls = GBrain.Infra.Adapters.Stub.calls(agent)

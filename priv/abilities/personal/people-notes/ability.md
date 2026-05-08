@@ -9,10 +9,10 @@ required_channels:
   - calendar
 ---
 
-# Your brain, quietly taking notes
+# Your harness, quietly taking notes
 
 Every email you send, every meeting you take, every little exchange —
-pieces of a relationship scattered across a thousand threads. Your brain
+pieces of a relationship scattered across a thousand threads. Your harness
 reads them all and keeps a single, living page on every person you're in
 touch with.
 
@@ -26,7 +26,7 @@ touch with.
 
 ## The reveal
 
-Someone's name lands in tomorrow's calendar. Ask your brain: *"what
+Someone's name lands in tomorrow's calendar. Ask your harness: *"what
 should I remember about them?"* and get the real answer — not what
 LinkedIn says, what **you** said.
 

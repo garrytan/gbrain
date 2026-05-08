@@ -4,7 +4,7 @@
 [agent-reasoning-stream.md](agent-reasoning-stream.md) (the related,
 *persisted* event stream for tool calls and thoughts; the trace described
 here is *ephemeral* live IO and complements it),
-[brain-control-channel.md](brain-control-channel.md) (the WS protocol
+[harness-control-channel.md](harness-control-channel.md) (the WS protocol
 this would extend),
 [openclaw-protocol.md](../openclaw-protocol.md) (the upgrade procedure
 for adding a new openclaw method).

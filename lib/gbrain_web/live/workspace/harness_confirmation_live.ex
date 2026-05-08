@@ -110,7 +110,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
   # ── PubSub (watch mode) ─────────────────────────────────────────
 
   @impl true
-  def handle_info({:brain_event, :status, :destroyed}, socket) do
+  def handle_info({:harness_event, :status, :destroyed}, socket) do
     # Brain row is gone — switch to :done. The user picks when to
     # leave (auto-redirects break screen-reader focus + back-button
     # intent); the component renders a "Back to {org}" button.
@@ -124,10 +124,10 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
      )}
   end
 
-  def handle_info({:brain_event, :status, _other}, socket), do: {:noreply, socket}
-  def handle_info({:brain_event, :log, _}, socket), do: {:noreply, socket}
-  def handle_info({:brain_event, :pending, _}, socket), do: {:noreply, socket}
-  def handle_info({:brain_event, :message, _}, socket), do: {:noreply, socket}
+  def handle_info({:harness_event, :status, _other}, socket), do: {:noreply, socket}
+  def handle_info({:harness_event, :log, _}, socket), do: {:noreply, socket}
+  def handle_info({:harness_event, :pending, _}, socket), do: {:noreply, socket}
+  def handle_info({:harness_event, :message, _}, socket), do: {:noreply, socket}
 
   @impl true
   def render(assigns) do
@@ -175,7 +175,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
     |> assign(:cancel_label, "Keep this brain")
     |> assign(
       :body_text,
-      "You're about to permanently destroy this brain. This cannot be undone — even by support."
+      "You're about to permanently destroy this harness. This cannot be undone — even by support."
     )
     |> assign(:consequences, [
       "Harness ##{harness.id} (#{harness.name}) is permanently destroyed.",
@@ -240,7 +240,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
         require Logger
 
         Logger.warning(
-          "[brain_confirmation] reprovision failed for brain=#{harness.id}: #{inspect(reason)}"
+          "[brain_confirmation] reprovision failed for harness=#{harness.id}: #{inspect(reason)}"
         )
 
         {:noreply,

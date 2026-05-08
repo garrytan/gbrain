@@ -1,13 +1,13 @@
 defmodule GBrain.AgentControl do
   @moduledoc """
-  Dispatcher between a brain's `agent` enum and the agent-specific
+  Dispatcher between a harness's `agent` enum and the agent-specific
   modules that talk to it (protocol client + credential store).
 
-  Every brain at any moment is one `(adapter, agent)` combo on two
+  Every harness at any moment is one `(adapter, agent)` combo on two
   orthogonal axes (see `docs/architecture.md → "Two axes"`).
   Connecting uses the **adapter's** URL string (`machine.endpoint_url`).
   Operating uses the **agent's** protocol client. This module is the
-  only place that maps `brain.agent` → "which client module."
+  only place that maps `harness.agent` → "which client module."
 
   Today there is one agent (`:openclaw`) and one client. When a second
   agent lands (e.g. `:hermes`), it gets a new clause here, a new
@@ -16,7 +16,7 @@ defmodule GBrain.AgentControl do
   Adding the agent is **purely additive** — no refactor of callers.
 
   Callers go through `client_for/1` and `credentials_for/1`; they do
-  not pattern-match on `brain.agent` themselves. That keeps the
+  not pattern-match on `harness.agent` themselves. That keeps the
   agent-axis abstraction one function call wide.
   """
 

@@ -30,7 +30,7 @@ defmodule GBrainWeb.ConfirmationComponent do
       reversible-ish actions (revoke an invitation link, leave an org).
     * `:type_subject_name` — user must type `:subject_name` exactly to
       enable Confirm. Use for irreversible high-consequence actions
-      (destroying a brain, disbanding an org, removing the last admin).
+      (destroying a harness, disbanding an org, removing the last admin).
 
   The friction should match the worst case. A button-only confirm for
   "destroy brain" invites accidental clicks; a type-the-name challenge

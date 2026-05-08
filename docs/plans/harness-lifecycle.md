@@ -40,7 +40,7 @@ Five overlapping signals, four different writers:
 | ------------------------------------------ | ----------------------- | --------------------------------------------- |
 | Fly machine `state`                        | Fly platform            | `pending → started → stopped → destroyed`     |
 | `Machine.status` (our DB column)           | `Adapters.Fly`/`Docker` | Set to `:running` after `create_machine` returns |
-| Provision Oban job state                   | `Workers.ProvisionBrain`| `available → executing → completed/retryable/discarded` |
+| Provision Oban job state                   | `Workers.ProvisionHarness`| `available → executing → completed/retryable/discarded` |
 | `Machine.last_agent_at` (presence freshness) | `BrainAgentChannel`     | When the agent last checked in; >90s = stale  |
 | `Machine.last_agent_status` (health)       | `BrainAgentChannel`     | `:ok` or `:degraded` from the agent itself    |
 
@@ -137,8 +137,8 @@ Each transition belongs to exactly one writer:
 | Transition                              | Writer                      |
 | --------------------------------------- | --------------------------- |
 | `unprovisioned → provisioning`          | `Brains.enqueue_provision/1`|
-| `provisioning → started`                | `Workers.ProvisionBrain`    after adapter `create_machine` succeeds |
-| `provisioning → failed`                 | `Workers.ProvisionBrain`    on an irrecoverable error |
+| `provisioning → started`                | `Workers.ProvisionHarness`    after adapter `create_machine` succeeds |
+| `provisioning → failed`                 | `Workers.ProvisionHarness`    on an irrecoverable error |
 | `started → agent_paired`                | `BrainAgentChannel.join/3`  on first successful join |
 | `agent_paired ↔ agent_degraded`         | `BrainAgentChannel`         from agent meta updates |
 | `agent_paired → agent_dead`             | A reaper checking `last_agent_at` against threshold |

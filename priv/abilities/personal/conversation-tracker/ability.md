@@ -12,7 +12,7 @@ required_channels:
 
 A real conversation doesn't live in one email thread. It's scattered
 across replies, forwards, a calendar invite, a shared doc, a follow-up
-three weeks later. Your brain stitches it back together.
+three weeks later. Your harness stitches it back together.
 
 ## What it does
 
@@ -25,7 +25,7 @@ three weeks later. Your brain stitches it back together.
 ## The reveal
 
 *"Where does the X conversation stand?"* The answer is a paragraph, not
-a search result. Your brain has already read all of it, so you don't
+a search result. Your harness has already read all of it, so you don't
 have to.
 
 ## What it doesn't do

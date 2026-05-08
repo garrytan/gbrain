@@ -28,7 +28,7 @@ defmodule GBrainWeb.Admin.HarnessesLive do
 
     {:ok,
      socket
-     |> assign(:page_title, "admin · brains")
+     |> assign(:page_title, "admin · harnesses")
      |> assign(:harnesses, harnesses)}
   end
 

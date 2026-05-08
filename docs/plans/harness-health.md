@@ -1,6 +1,6 @@
 # Plan: Brain health monitoring — presence + fault tree on failure
 
-**Status:** designed 2026-04-27. Cross-ref: [brain-control-channel.md](brain-control-channel.md) (the operator-role WS the mothership uses to call methods on a brain — distinct from the brain → mothership presence channel scoped here), [tenant-runtime.md](tenant-runtime.md) (machine lifecycle), [security-secrets.md](security-secrets.md) (where the per-harness auth tokens live).
+**Status:** designed 2026-04-27. Cross-ref: [harness-control-channel.md](harness-control-channel.md) (the operator-role WS the mothership uses to call methods on a brain — distinct from the brain → mothership presence channel scoped here), [tenant-runtime.md](tenant-runtime.md) (machine lifecycle), [security-secrets.md](security-secrets.md) (where the per-harness auth tokens live).
 
 ## What we're solving
 
@@ -273,7 +273,7 @@ What ships in v1:
 - `BrainSidebar.Components` derives status from presence; drop `gateway_flapping?`.
 - Tests at every layer:
   - `AgentPresence.topic/1` round-trip property test (topic ↔ brain_id).
-  - Channel test: join with valid token = ok; join with mismatched brain_id = error; bad token = error.
+  - Channel test: join with valid token = ok; join with mismatched harness_id = error; bad token = error.
   - Plugin tests in `bun test`: connect + join → joined event; heartbeat tick → server receives `update_meta`; disconnect → reconnect with backoff.
   - LV render tests for each derived state.
 

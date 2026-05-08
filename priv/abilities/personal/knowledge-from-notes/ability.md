@@ -1,5 +1,5 @@
 ---
-title: Turn your scattered notes into a searchable brain
+title: Turn your scattered notes into a searchable harness
 subtitle: Every .md, every PDF, every half-finished Doc — one memory.
 tagline: The notes you've kept, finally findable by what they're about.
 ornament: "❦"
@@ -11,7 +11,7 @@ required_channels:
 # The thing you almost remember writing
 
 You know that thing you wrote about pricing, six months ago, during a
-flight? Or was it a Doc? Or was it a note in Bear? Your brain doesn't
+flight? Or was it a Doc? Or was it a note in Bear? Your harness doesn't
 care which — it reads them all and finds it.
 
 ## What it does
@@ -30,5 +30,5 @@ you remember writing it.
 
 ## What it doesn't do
 
-No public indexing. Your notes never leave your brain — not searched,
+No public indexing. Your notes never leave your harness — not searched,
 not trained on, not shared.

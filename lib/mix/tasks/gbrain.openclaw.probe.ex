@@ -25,7 +25,7 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
     * `:rpc_error, %{"code" => "PAIRING_REQUIRED", ...}` — first
       connect from this device wasn't auto-approved on a non-loopback
       bind. Pre-pairing at provision time (milestone 3) is the fix;
-      see `docs/plans/brain-control-channel.md`.
+      see `docs/plans/harness-control-channel.md`.
 
       mix gbrain.openclaw.probe HARNESS=3
   """

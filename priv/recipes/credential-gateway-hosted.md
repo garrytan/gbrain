@@ -97,7 +97,7 @@ email collector needs Gmail token
 
 ## What other recipes use this
 
-- `email-to-brain-hosted` — calls `getAccounts()` and `getAccessToken(email)`
+- `email-to-harness-hosted` — calls `getAccounts()` and `getAccessToken(email)`
   via the shipped `gbrain-email-collector` binary
 - Future: `calendar-to-brain-hosted`, `drive-to-brain-hosted` (same pattern)
 

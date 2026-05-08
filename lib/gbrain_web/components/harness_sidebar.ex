@@ -180,7 +180,7 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
     <div class="px-6 pt-8">
       <.link
         navigate={~p"/workspace"}
-        title="Back to all brains"
+        title="Back to all harnesses"
         class="display text-2xl tracking-tight leading-tight break-words block opacity-90 hover:opacity-100 transition-opacity"
       >
         {@harness.name}

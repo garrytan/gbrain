@@ -10,7 +10,7 @@ Openclaw already exposes a versioned WebSocket protocol (v3, type-checked, with 
 
 ## Two axes: adapter vs agent
 
-Every brain at any moment is one `(adapter, agent)` combo. These two axes are **orthogonal** and must stay decoupled in code, schema, and naming. Conflating them — putting an openclaw-shaped column on `machines`, or a Fly-shaped column on `harnesses` — is the bug we're avoiding.
+Every harness at any moment is one `(adapter, agent)` combo. These two axes are **orthogonal** and must stay decoupled in code, schema, and naming. Conflating them — putting an openclaw-shaped column on `machines`, or a Fly-shaped column on `harnesses` — is the bug we're avoiding.
 
 | Axis | What it is | Today's values | Determines |
 |---|---|---|---|
@@ -234,7 +234,7 @@ Build the smallest thing that proves the wire works: an Elixir WS client that co
 
 This milestone is the data-model split, plus the auth machinery layered on top. Doing them together keeps the migration story coherent.
 
-- New column: `brains.agent` (enum, default `:openclaw`). Backfill all existing rows to `:openclaw`. Set `null: false`.
+- New column: `harnesses.agent` (enum, default `:openclaw`). Backfill all existing rows to `:openclaw`. Set `null: false`.
 - New column: `machines.endpoint_url` (string, nullable). Adapter-agnostic format. Populated by `Harnesses.provision/1` from the adapter's `create_machine/2` return value.
 - New table: `openclaw_credentials(brain_id [unique fk], auth_token bytea)`. Cloak-encrypted at the column level via `Cloak.Ecto.Binary`.
 - New module: `GBrain.AgentControl` with `client_for/1` returning the agent's protocol client module. One clause today (`:openclaw → GBrain.OpenClaw.WSClient`).

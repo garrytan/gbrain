@@ -87,7 +87,7 @@ defmodule GBrain.OpenClaw.JWTTest do
 
       claims = %{
         "iss" => "gbrain-mothership",
-        "aud" => "brain:#{harness.id}",
+        "aud" => "harness:#{harness.id}",
         "sub" => "system",
         "iat" => now,
         "exp" => now + 60,
@@ -109,7 +109,7 @@ defmodule GBrain.OpenClaw.JWTTest do
 
       payload =
         %{
-          "aud" => "brain:#{harness.id}",
+          "aud" => "harness:#{harness.id}",
           "exp" => now + 60,
           "iat" => now,
           "iss" => "gbrain-mothership",

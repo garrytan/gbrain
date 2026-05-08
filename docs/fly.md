@@ -1,10 +1,10 @@
 # Fly.io deployment
 
-Where and how we deploy the control plane (mothership) and brain
+Where and how we deploy the control plane (mothership) and harness
 runtime machines on Fly. This is the operational side — accounts,
 regions, sizing, secrets, deploy flow. The architectural overview
 (adapters, lifecycle, two-plane model) lives in
-[architecture.md](architecture.md). The setup runbook for the brain
+[architecture.md](architecture.md). The setup runbook for the harness
 runtime app lives in [runbooks/target-setup.md](runbooks/target-setup.md).
 
 ## Organization & access
@@ -56,7 +56,7 @@ The choice is deliberate:
    other region is varying degrees of constrained, which turns into
    "no capacity, try again" errors at provisioning time.
 3. **DFW is our secondary.** Same capacity story, same Managed
-   Postgres availability. If ORD gets tight we lift brains into DFW
+   Postgres availability. If ORD gets tight we lift harnesses into DFW
    without architecture changes; see [architecture.md](architecture.md)
    for the multi-region destination.
 
@@ -73,12 +73,12 @@ replicas before it was worth doing, which we don't have yet.
 - **Region:** ORD for both.
 - **What it holds:** control-plane data only — users, orgs, harnesses
   metadata, subscriptions, Oban jobs. **Not** the harness runtime
-  content. Each brain's runtime data lives on its Fly Volume,
+  content. Each harness's runtime data lives on its Fly Volume,
   attached to its harness runtime machine.
 
 Backups: Managed Postgres handles snapshots automatically. We still
 keep a plan for logical restores of the control plane; that lives
-alongside the brain-runtime-volume restore playbook (TBD).
+alongside the harness-runtime-volume restore playbook (TBD).
 
 ## Instance sizing
 
@@ -147,7 +147,7 @@ Two flavors:
    - `SECRET_KEY_BASE` — Phoenix session signing
    - `PHX_HOST` — the canonical public hostname for the env
    - `FLY_API_TOKEN` — so the control plane's `MachineAdapter` can
-     call the Machines API to provision tenant apps + brains
+     call the Machines API to provision tenant apps + harnesses
    - `FLY_ORG` — Fly org slug where new tenant apps are created
    - `DNS_CLUSTER_QUERY` — libcluster discovery query (when multi-node)
 
@@ -209,7 +209,7 @@ Add control-plane instances (same size, more of them):
 
 Harness runtime machines scale one-per-harness and are not governed by the
 control plane's `fly scale` command — they're each a single Machine
-provisioned via the API. Capacity planning for brains is "is ORD
+provisioned via the API. Capacity planning for harnesses is "is ORD
 still taking new machines?" and we watch that proactively with the
 Fly infra team.
 
@@ -226,7 +226,7 @@ Rough monthly drivers:
 
 The business model passes harness runtime cost through to the team
 that provisioned it (that's the whole point of the org-pays-for-a-
-brain packaging). Control-plane cost is company overhead.
+harness packaging). Control-plane cost is company overhead.
 
 ## What's not decided yet
 

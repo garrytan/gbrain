@@ -1,6 +1,6 @@
 defmodule GBrainWeb.Workspace.HarnessChatLive do
   @moduledoc """
-  Brain chat — talk to a brain. The page IS the chat: full-height
+  Brain chat — talk to a harness. The page IS the chat: full-height
   layout with a scrollable thread and a pinned composer.
 
   Live signal sources, in order of preference:
@@ -103,7 +103,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff", payload: diff}, socket) do
     %{joins: joins, leaves: leaves} = diff
     harness = socket.assigns.harness
-    presence_key = "brain:#{harness.id}"
+    presence_key = "harness:#{harness.id}"
 
     agent_present? =
       cond do
@@ -123,12 +123,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   end
 
   @impl true
-  def handle_info({:brain_event, :log, message}, socket) do
+  def handle_info({:harness_event, :log, message}, socket) do
     {:noreply, append_log(socket, message)}
   end
 
   @impl true
-  def handle_info({:brain_event, :status, _status}, socket) do
+  def handle_info({:harness_event, :status, _status}, socket) do
     # Lifecycle status changes refresh the brain row and re-derive
     # the user-facing pill from (machine.status, presence). We don't
     # blindly trust the broadcast value because it's only one of two
@@ -143,12 +143,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   end
 
   @impl true
-  def handle_info({:brain_event, :pending, pending?}, socket) do
+  def handle_info({:harness_event, :pending, pending?}, socket) do
     {:noreply, assign(socket, :awaiting_reply?, pending?)}
   end
 
   @impl true
-  def handle_info({:brain_event, :message, msg}, socket) do
+  def handle_info({:harness_event, :message, msg}, socket) do
     msg = ensure_user_loaded(msg)
 
     socket =
@@ -257,7 +257,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # Subscribe the LV to the openclaw-to-gbrain-host plugin's presence
   # topic for this brain. When the brain's gateway joins/leaves the
   # channel, Phoenix.Presence emits a `presence_diff` event we render.
-  # See docs/plans/brain-health.md.
+  # See docs/plans/harness-health.md.
   defp subscribe_agent_presence(%Harness{id: harness_id}) do
     topic = GBrain.Harnesses.AgentPresence.topic(harness_id)
     Phoenix.PubSub.subscribe(GBrain.PubSub, topic)

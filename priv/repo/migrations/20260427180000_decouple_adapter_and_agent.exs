@@ -5,7 +5,7 @@ defmodule GBrain.Repo.Migrations.DecoupleAdapterAndAgent do
   Splits the brain runtime onto two orthogonal axes — adapter (compute
   substrate: docker/fly) and agent (software running inside: openclaw,
   future hermes). See `docs/architecture.md → Two axes` and
-  `docs/plans/brain-control-channel.md`.
+  `docs/plans/harness-control-channel.md`.
 
   Three changes:
 

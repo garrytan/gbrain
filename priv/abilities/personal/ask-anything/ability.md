@@ -1,13 +1,13 @@
 ---
-title: Ask your brain anything
+title: Ask your harness anything
 subtitle: The beginnings of a second memory, in chat form.
-tagline: A chat window into everything your brain knows — about your life.
+tagline: A chat window into everything your harness knows — about your life.
 ornament: "✺"
 time_to_first_value: right now
 required_channels: []
 ---
 
-# The front door to your brain
+# The front door to your harness
 
 A chat window, but the one on the other end of it knows *you* — people
 you talk to, projects you're in, promises you've made, patterns you

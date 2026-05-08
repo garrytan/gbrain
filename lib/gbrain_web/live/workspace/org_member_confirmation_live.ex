@@ -116,7 +116,7 @@ defmodule GBrainWeb.Workspace.OrgMemberConfirmationLive do
       subject_name={display_name(@target)}
       consequences={[
         "#{display_name(@target)} loses access to all brains in #{@org.name}.",
-        "Their chats and history stay in each brain — only their access is revoked.",
+        "Their chats and history stay in each harness — only their access is revoked.",
         "They can be re-invited or rejoin via an invitation link later."
       ]}
       tone={:destructive}

@@ -10,7 +10,7 @@ Customers who need a signed MSA, a DPA, or other contractual language can reach 
 
 ## 1. The service
 
-gbrain.io provides hosted "brains," which are agent runtimes that crawl public sources, summarize them, and surface findings to your team. Each brain runs in an isolated compute environment we provision and operate. The full architecture is described in [Security](/trust/security); the data we process is described in [Privacy](/trust/privacy).
+gbrain.io provides hosted "brains," which are agent runtimes that crawl public sources, summarize them, and surface findings to your team. Each harness runs in an isolated compute environment we provision and operate. The full architecture is described in [Security](/trust/security); the data we process is described in [Privacy](/trust/privacy).
 
 We may add, change, or remove features. We won't degrade core functionality you're paying for without notice; we will iterate on what's around it.
 
@@ -18,7 +18,7 @@ We may add, change, or remove features. We won't degrade core functionality you'
 
 Sign-in is via Google OAuth. Each user account is identified by the email address Google asserts. You're responsible for the security of the Google account you use to sign in.
 
-A **workspace** (also called an "organization") is the billing and membership unit. One user is the **payor** for each workspace; that user's billing relationship covers the workspace's brains. Other users join the workspace as **admins** or **members**. Admins can create and delete brains; members can use them. Removing a member from a workspace doesn't delete brains the workspace owns.
+A **workspace** (also called an "organization") is the billing and membership unit. One user is the **payor** for each workspace; that user's billing relationship covers the workspace's harnesses. Other users join the workspace as **admins** or **members**. Admins can create and delete harnesses; members can use them. Removing a member from a workspace doesn't delete harnesses the workspace owns.
 
 You're responsible for who you invite into your workspace and what they do there. We don't review invites.
 
@@ -37,11 +37,11 @@ We can suspend a workspace that we believe is doing any of the above. We'll tell
 
 ## 4. Customer data
 
-**Customer data** means anything your workspace's brains ingest, generate, or store. This includes the raw content brains pull from connected sources, the notes and summaries they write, and any configuration you provide.
+**Customer data** means anything your workspace's harnesses ingest, generate, or store. This includes the raw content harnesses pull from connected sources, the notes and summaries they write, and any configuration you provide.
 
 **You own your customer data.** We don't claim license to it beyond what we need to actually operate the service for you (host it, transmit it between components, send it to the AI model that processes it on your behalf, return it to you). We don't train models on it. We don't share it with anyone outside the subprocessor list in [Privacy](/trust/privacy#subprocessors).
 
-When you delete a brain, the customer data on it is destroyed on the timeline described in [Privacy](/trust/privacy#data-retention-and-deletion).
+When you delete a harness, the customer data on it is destroyed on the timeline described in [Privacy](/trust/privacy#data-retention-and-deletion).
 
 ## 5. Subscription, billing, and term
 
@@ -52,7 +52,7 @@ Plans, prices, and what each plan includes are listed in the workspace's billing
 - Material price changes for an existing plan get at least 30 days' email notice.
 - Failed payments may result in suspension; we'll email you before suspending and again at the suspension itself.
 
-If your workspace owes us money and you stop paying, we may eventually delete the brains in that workspace after reasonable notice.
+If your workspace owes us money and you stop paying, we may eventually delete the harnesss in that workspace after reasonable notice.
 
 ## 6. Service availability
 
@@ -74,7 +74,7 @@ Material we publish or that anyone can derive from public use of the service isn
 
 We own the platform: the code, the design, the documentation, the trademarks. Using the service doesn't transfer any of that to you.
 
-You own your customer data, as described above. You also own anything you create that's specific to your use of the service (brain configurations, ability customizations, exported reports).
+You own your customer data, as described above. You also own anything you create that's specific to your use of the service (harness configurations, ability customizations, exported reports).
 
 If you give us feedback, we can use it to improve the service. We won't claim it as our invention or attribute it to you publicly without permission.
 
@@ -86,7 +86,7 @@ We don't control those services. If one of them changes their API, raises their 
 
 ## 10. Disclaimers
 
-The service is provided "as is" and "as available." Brains read from public and connected sources and summarize them; their summaries can be incomplete or wrong. You should treat brain output as a starting point for your own judgment, not as authoritative.
+The service is provided "as is" and "as available." Harnesses read from public and connected sources and summarize them; their summaries can be incomplete or wrong. You should treat harness output as a starting point for your own judgment, not as authoritative.
 
 To the extent the law allows, we disclaim implied warranties of merchantability, fitness for a particular purpose, non-infringement, and quiet enjoyment.
 
@@ -108,7 +108,7 @@ We'll defend and indemnify you against third-party claims that the service, used
 
 You can cancel anytime through the workspace's billing area. We can terminate for material breach (including non-payment) after notice and a reasonable opportunity to cure, or immediately if your conduct creates legal or operational risk to us or others.
 
-On termination, your access ends, your brains are destroyed on the timeline in [Privacy](/trust/privacy), and any prepaid unused fees are non-refundable except as required by law.
+On termination, your access ends, your harnesss are destroyed on the timeline in [Privacy](/trust/privacy), and any prepaid unused fees are non-refundable except as required by law.
 
 ## 14. Changes to these terms
 

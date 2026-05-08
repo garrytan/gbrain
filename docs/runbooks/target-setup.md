@@ -278,7 +278,7 @@ In the mothership console (`./gb <target> fly ssh console -C '/app/bin/gbrain re
 ```elixir
 {:ok, org} = GBrain.Orgs.create(%{"name" => "Smoke", "slug" => "smoke"})
 {:ok, brain} = GBrain.Brains.create(org, %{"name" => "Smoke", "slug" => "smoke-1"})
-{:ok, _machine} = GBrain.Brains.provision(brain)
+{:ok, _machine} = GBrain.Harnesses.provision(brain)
 ```
 
 In the Fly dashboard, verify the new app:

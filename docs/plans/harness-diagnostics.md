@@ -3,9 +3,9 @@
 > **Status:** plan, 2026-04-28. Captured after the staging
 > bootable-brain push where five separate boot bugs all rendered as
 > "Unreachable" in the UI and we had no tool to look at the Fly
-> machine itself. Cross-ref: [brain-health.md](brain-health.md) (the
+> machine itself. Cross-ref: [harness-health.md](harness-health.md) (the
 > always-on agent presence channel) and
-> [brain-lifecycle.md](brain-lifecycle.md) (the layered state model
+> [harness-lifecycle.md](harness-lifecycle.md) (the layered state model
 > these signals feed).
 
 ## What we're solving
@@ -48,10 +48,10 @@ Three pieces, smallest first:
 
 Out of scope here (separate plans own them):
 
-  * The lifecycle column refactor — see [brain-lifecycle.md](brain-lifecycle.md).
+  * The lifecycle column refactor — see [harness-lifecycle.md](harness-lifecycle.md).
   * Auto-recovery (reprovision on boot crash) — listed there too.
   * The always-on agent presence channel itself — already shipped in
-    [brain-health.md](brain-health.md) v1.
+    [harness-health.md](harness-health.md) v1.
 
 ## Lessons from the staging push
 

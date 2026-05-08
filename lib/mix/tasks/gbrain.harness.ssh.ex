@@ -41,7 +41,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Ssh do
 
     Mix.shell().info(
       IO.ANSI.faint() <>
-        "[ssh] target=#{target} brain=#{harness_id} app=#{app}#{if command_args != [], do: " cmd=#{inspect(command_args)}", else: ""}" <>
+        "[ssh] target=#{target} harness=#{harness_id} app=#{app}#{if command_args != [], do: " cmd=#{inspect(command_args)}", else: ""}" <>
         IO.ANSI.reset()
     )
 

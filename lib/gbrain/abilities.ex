@@ -1,9 +1,9 @@
 defmodule GBrain.Abilities do
   @moduledoc """
-  Pre-built, outcome-driven capabilities a gbrain can take on.
+  Pre-built, outcome-driven capabilities a harness can take on.
 
   An ability is the *result* a user wants, expressed in their language,
-  paired with the channels it needs and the superhuman thing the brain
+  paired with the channels it needs and the superhuman thing the harness
   will do once unlocked. Abilities — not channel grids — are the
   centerpiece of the product UI.
 
@@ -100,7 +100,7 @@ defmodule GBrain.Abilities do
   # The reporting cluster (first 12) is deliberately interleaved by
   # vertical — if the top row reads as gov/editorial only, prospects
   # pattern-match this as a civics site instead of a general-purpose
-  # team brain.
+  # team harness.
   @team_showcase ~w(
     rules-committee-digest
     competitor-product-watch
@@ -137,7 +137,7 @@ defmodule GBrain.Abilities do
 
   @doc """
   The team-audience abilities featured on the public landing page, in
-  pitch order. Excludes parked personal-brain abilities.
+  pitch order. Excludes parked personal-harness abilities.
   """
   @spec team() :: [t()]
   def team do

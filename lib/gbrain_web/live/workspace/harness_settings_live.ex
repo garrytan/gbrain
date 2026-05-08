@@ -91,7 +91,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
 
         <div class="max-w-2xl mx-auto px-6 sm:px-8 py-12 md:py-16">
           <.page_header title="Settings">
-            <:subtitle>Manage this brain.</:subtitle>
+            <:subtitle>Manage this harness.</:subtitle>
           </.page_header>
 
           <section class="mt-12" aria-labelledby="settings-name">

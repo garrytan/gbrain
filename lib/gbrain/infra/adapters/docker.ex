@@ -29,7 +29,7 @@ defmodule GBrain.Infra.Adapters.Docker do
   # Inside-container port the openclaw gateway listens on. Host-side
   # port-map binds to host loopback (`127.0.0.1:<host_port>`), so other
   # tenants on the same docker host can't reach it.
-  # See docs/plans/brain-control-channel.md → transport table.
+  # See docs/plans/harness-control-channel.md → transport table.
   @gateway_port 18_789
 
   # Inside-container port the openclaw-to-gbrain-host plugin's notes

@@ -7,7 +7,7 @@ defmodule GBrain.Harnesses.AgentPresence do
   Phoenix's built-in heartbeat catches the absence and Presence
   broadcasts a `leave` diff within ~30s.
 
-  See `docs/plans/brain-health.md`.
+  See `docs/plans/harness-health.md`.
 
   ## Topic composition: function, not string munging
 
