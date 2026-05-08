@@ -1,10 +1,10 @@
-defmodule Mix.Tasks.Gbrain.Brain.Ssh do
+defmodule Mix.Tasks.Gbrain.Harness.Ssh do
   @moduledoc """
   Open an SSH console on a tenant brain's Fly Machine.
 
-      BRAIN=5 mix gbrain.brain.ssh staging
-      BRAIN=5 mix gbrain.brain.ssh staging -- runuser -u gbrain -- env HOME=/data openclaw gateway health
-      BRAIN=5 GBRAIN_TARGET=staging mix gbrain.brain.ssh
+      HARNESS=5 mix gbrain.harness.ssh staging
+      HARNESS=5 mix gbrain.harness.ssh staging -- runuser -u gbrain -- env HOME=/data openclaw gateway health
+      HARNESS=5 GBRAIN_TARGET=staging mix gbrain.harness.ssh
 
   Drops you inside the brain's container. From here you can poke
   at `/data/.openclaw/`, look at supervisord state, or run the
@@ -56,9 +56,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Ssh do
   end
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id> in the environment.")
+        Mix.raise("Pass HARNESS=<id> in the environment.")
 
       str ->
         case Integer.parse(str) do

@@ -4,7 +4,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Upgrade do
   image while preserving its volume — chat history, agent memory, and
   everything else on the volume survive.
 
-      mix gbrain.runtime.upgrade BRAIN=3
+      mix gbrain.runtime.upgrade HARNESS=3
 
   Run this after editing files under `docker/runtimes/openclaw/` and
   rebuilding with `mix gbrain.runtime.build`. The brain's machine row
@@ -48,9 +48,9 @@ defmodule Mix.Tasks.Gbrain.Runtime.Upgrade do
   end
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id>")
+        Mix.raise("Pass HARNESS=<id>")
 
       str ->
         case Integer.parse(str) do

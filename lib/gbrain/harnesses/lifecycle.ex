@@ -169,7 +169,7 @@ defmodule GBrain.Harnesses.Lifecycle do
 
   @doc """
   Recent transitions for a brain, newest first. Used by
-  `mix gbrain.brain.info` and the brain detail page. Default limit
+  `mix gbrain.harness.info` and the brain detail page. Default limit
   is 50 — bumping it returns the full history but the typical
   reader cares about the most recent few.
   """

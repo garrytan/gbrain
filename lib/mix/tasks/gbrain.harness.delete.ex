@@ -1,10 +1,10 @@
-defmodule Mix.Tasks.Gbrain.Brain.Delete do
+defmodule Mix.Tasks.Gbrain.Harness.Delete do
   @moduledoc """
   Permanently destroy a brain — cancels its Stripe subscription,
   destroys its machine + volume, deletes the brain row.
 
-      BRAIN=3 mix gbrain.brain.delete
-      BRAIN=3 mix gbrain.brain.delete --skip-stripe
+      HARNESS=3 mix gbrain.harness.delete
+      HARNESS=3 mix gbrain.harness.delete --skip-stripe
 
   Synchronous (does not enqueue an Oban job). Use the UI confirmation
   flow for normal user-driven destruction; this task is the operator
@@ -50,9 +50,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Delete do
   end
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id>")
+        Mix.raise("Pass HARNESS=<id>")
 
       str ->
         case Integer.parse(str) do

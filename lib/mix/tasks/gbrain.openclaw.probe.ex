@@ -20,14 +20,14 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
     * `connection_refused` — container/gateway not running. Check
       `docker ps` and `docker logs gbrain-bN`.
     * `:ws_upgrade_failed, 401` — token mismatch. Re-provision via
-      `mix gbrain.runtime.upgrade BRAIN=N` so the brain's
+      `mix gbrain.runtime.upgrade HARNESS=N` so the brain's
       openclaw.json picks up the same token mothership has stored.
     * `:rpc_error, %{"code" => "PAIRING_REQUIRED", ...}` — first
       connect from this device wasn't auto-approved on a non-loopback
       bind. Pre-pairing at provision time (milestone 3) is the fix;
       see `docs/plans/brain-control-channel.md`.
 
-      mix gbrain.openclaw.probe BRAIN=3
+      mix gbrain.openclaw.probe HARNESS=3
   """
 
   use Mix.Task
@@ -50,14 +50,14 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
       GBrain.AgentControl.credentials_for(harness) ||
         Mix.raise(
           "Brain ##{harness_id} has no #{harness.agent}_credentials row. " <>
-            "Re-provision via `mix gbrain.runtime.upgrade BRAIN=#{harness_id}`."
+            "Re-provision via `mix gbrain.runtime.upgrade HARNESS=#{harness_id}`."
         )
 
     endpoint_url =
       machine.endpoint_url ||
         Mix.raise(
           "Brain ##{harness_id} has no endpoint_url on its machine row. " <>
-            "Re-provision via `mix gbrain.runtime.upgrade BRAIN=#{harness_id}`."
+            "Re-provision via `mix gbrain.runtime.upgrade HARNESS=#{harness_id}`."
         )
 
     Mix.shell().info(
@@ -78,9 +78,9 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
   end
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id>")
+        Mix.raise("Pass HARNESS=<id>")
 
       str ->
         case Integer.parse(str) do

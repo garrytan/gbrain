@@ -603,8 +603,8 @@ defmodule GBrain.Harnesses do
        the protocol.
 
     2. **Operator escape hatch** — the debug surface behind
-       `mix gbrain.brain.exec`, `mix gbrain.brain.info`, and
-       `mix gbrain.brain.ask`, used by humans and AI agents when
+       `mix gbrain.harness.exec`, `mix gbrain.harness.info`, and
+       `mix gbrain.harness.ask`, used by humans and AI agents when
        something is wedged.
 
   ## What this is *not*
@@ -1014,7 +1014,7 @@ defmodule GBrain.Harnesses do
   end
 
   def diagnose_compute_health({:crash_looping, _}) do
-    "Container is restart-looping. Check `mix gbrain.brain.compute BRAIN=<id>` for the recent event stream."
+    "Container is restart-looping. Check `mix gbrain.harness.compute HARNESS=<id>` for the recent event stream."
   end
 
   def diagnose_compute_health({:stopped, _}) do

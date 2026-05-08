@@ -9,9 +9,8 @@ defmodule GBrainCredo.RestrictHarnessesExec do
 
     * **Bootstrap channel** — pairing approval, which can't use the
       protocol because pairing is what authorizes the protocol.
-    * **Operator escape hatch** — the `mix gbrain.brain.{exec,info,
-      ask}` debug surface (rename to `gbrain.harness.*` deferred to
-      Phase 3 of the Brain → Harness rename).
+    * **Operator escape hatch** — the `mix gbrain.harness.{exec,info,
+      ask}` debug surface.
 
   Anything else (write files in `/data`, register crons, drive
   supervisord) should be an OpenClaw RPC, not a shell-in.
@@ -42,9 +41,9 @@ defmodule GBrainCredo.RestrictHarnessesExec do
     param_defaults: [
       allowlist: [
         "GBrain.OpenClaw.Pairing",
-        "Mix.Tasks.Gbrain.Brain.Exec",
-        "Mix.Tasks.Gbrain.Brain.Info",
-        "Mix.Tasks.Gbrain.Brain.Ask",
+        "Mix.Tasks.Gbrain.Harness.Exec",
+        "Mix.Tasks.Gbrain.Harness.Info",
+        "Mix.Tasks.Gbrain.Harness.Ask",
         "Mix.Tasks.Gbrain.EmailRecipe.Migrate"
       ]
     ]

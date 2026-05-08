@@ -1,11 +1,11 @@
-defmodule Mix.Tasks.Gbrain.Brain.Exec do
+defmodule Mix.Tasks.Gbrain.Harness.Exec do
   @moduledoc """
   Run a shell command inside a brain's runtime container.
 
-      BRAIN=3 mix gbrain.brain.exec openclaw gateway health
-      BRAIN=3 mix gbrain.brain.exec openclaw tasks list
-      BRAIN=3 mix gbrain.brain.exec openclaw agent --session-id brain-3 -m "hello"
-      BRAIN=3 mix gbrain.brain.exec ls /data/.openclaw/agents/main/sessions
+      HARNESS=3 mix gbrain.harness.exec openclaw gateway health
+      HARNESS=3 mix gbrain.harness.exec openclaw tasks list
+      HARNESS=3 mix gbrain.harness.exec openclaw agent --session-id brain-3 -m "hello"
+      HARNESS=3 mix gbrain.harness.exec ls /data/.openclaw/agents/main/sessions
 
   The args after the task name are passed verbatim to
   `MachineAdapter.exec/2`. Adapter-agnostic: in dev this becomes
@@ -14,11 +14,11 @@ defmodule Mix.Tasks.Gbrain.Brain.Exec do
 
   This is the operator + AI debug entry point — when a chat is stuck
   or you want to see what the gateway thinks of the world, you don't
-  need to remember the container name or volume layout. `BRAIN=N
-  mix gbrain.brain.exec openclaw …` always lands in the right place.
+  need to remember the container name or volume layout. `HARNESS=N
+  mix gbrain.harness.exec openclaw …` always lands in the right place.
 
-  See also: `mix gbrain.brain.info` for a one-shot summary,
-  `mix gbrain.brain.ask` for sending an agent turn.
+  See also: `mix gbrain.harness.info` for a one-shot summary,
+  `mix gbrain.harness.ask` for sending an agent turn.
   """
 
   use Mix.Task
@@ -30,7 +30,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Exec do
   def run(args) do
     if args == [] do
       Mix.raise(
-        "Pass a command to run, e.g. BRAIN=3 mix gbrain.brain.exec openclaw gateway health"
+        "Pass a command to run, e.g. HARNESS=3 mix gbrain.harness.exec openclaw gateway health"
       )
     end
 
@@ -49,7 +49,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Exec do
 
           {:error, :no_machine} ->
             Mix.raise(
-              "Brain ##{harness_id} has no machine — provision it first (`mix gbrain.brain.info`)."
+              "Brain ##{harness_id} has no machine — provision it first (`mix gbrain.harness.info`)."
             )
 
           {:error, :no_external_id} ->
@@ -64,9 +64,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Exec do
   end
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id> in the environment.")
+        Mix.raise("Pass HARNESS=<id> in the environment.")
 
       str ->
         case Integer.parse(str) do

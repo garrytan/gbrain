@@ -8,7 +8,7 @@ defmodule GBrain.Harnesses.AdminBus do
 
     * `/admin/harnesses/:id/activity` LiveView subscribes and shows a
       live tail of everything happening to a brain.
-    * `mix gbrain.brain.tail BRAIN=<id>` subscribes and prints
+    * `mix gbrain.harness.tail HARNESS=<id>` subscribes and prints
       events to stdout — same data, terminal face.
 
   Adding a broadcast point: any code path that does something

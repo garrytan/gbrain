@@ -1,11 +1,11 @@
-defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
+defmodule Mix.Tasks.Gbrain.Harness.Netcheck do
   @moduledoc """
   Diagnose the network path between this mothership and a brain's
   gateway. Each step reports the wire-level result so when chat
   hangs you can see immediately whether the failure is DNS, TCP, or
   the gateway itself.
 
-      BRAIN=3 mix gbrain.brain.netcheck
+      HARNESS=3 mix gbrain.harness.netcheck
 
   Steps:
 
@@ -21,7 +21,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
       `{"ok":true}` proves the path is healthy end-to-end.
 
   Run from the mothership process — `mix gbrain.console` and call
-  `Mix.Task.run("gbrain.brain.netcheck", [])` after setting `BRAIN`.
+  `Mix.Task.run("gbrain.harness.netcheck", [])` after setting `BRAIN`.
   Running from a laptop won't reach the brain over the platform's
   private network.
 
@@ -51,7 +51,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
       {:error, reason} ->
         section("Endpoint")
         IO.puts("  no endpoint: #{reason}")
-        IO.puts("\n  Run `mix gbrain.brain.compute BRAIN=#{harness_id}` to see why.")
+        IO.puts("\n  Run `mix gbrain.harness.compute HARNESS=#{harness_id}` to see why.")
 
       {:ok, host, port} ->
         section("Endpoint")
@@ -205,9 +205,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
   defp monotonic_ms, do: System.monotonic_time(:millisecond)
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id> in the environment.")
+        Mix.raise("Pass HARNESS=<id> in the environment.")
 
       str ->
         case Integer.parse(str) do

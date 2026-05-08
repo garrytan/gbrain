@@ -371,7 +371,7 @@ defmodule GBrain.Targets.CLI do
     1. `FLY_ACCESS_TOKEN` already in env — use it.
     2. `<UPPER_TARGET>_FLY_ACCESS_TOKEN` in env or in `.env`, where
        `<UPPER_TARGET>` is the target stashed by `resolve_target!/1`.
-       Primary path — `mix gbrain.brain.ssh TARGET=production` reads
+       Primary path — `mix gbrain.harness.ssh TARGET=production` reads
        `PRODUCTION_FLY_ACCESS_TOKEN`.
     3. `FLY_API_TOKEN` in env — backwards compat / CI.
     4. `FLY_ACCESS_TOKEN` / `FLY_API_TOKEN` in `.env` — backwards compat.
@@ -379,7 +379,7 @@ defmodule GBrain.Targets.CLI do
 
   Tasks invoked through `./gb <target> ...` already have
   `FLY_ACCESS_TOKEN` set by the dispatcher (path 1). Tasks invoked
-  directly (`mix gbrain.brain.ssh TARGET=staging ...`) hit path 2
+  directly (`mix gbrain.harness.ssh TARGET=staging ...`) hit path 2
   because `resolve_target!/1` stashed the target.
   """
   @spec ensure_fly_token!() :: :ok

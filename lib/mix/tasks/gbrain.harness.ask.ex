@@ -1,15 +1,15 @@
-defmodule Mix.Tasks.Gbrain.Brain.Ask do
+defmodule Mix.Tasks.Gbrain.Harness.Ask do
   @moduledoc """
   Send a single agent turn into a brain and print the response.
   Bypasses the LiveView chat UI entirely — talks directly to the
   brain's openclaw gateway via `openclaw agent --session-id …`.
 
-      BRAIN=3 mix gbrain.brain.ask "Are you there? One short sentence."
-      BRAIN=3 mix gbrain.brain.ask --thinking off "What's the date?"
+      HARNESS=3 mix gbrain.harness.ask "Are you there? One short sentence."
+      HARNESS=3 mix gbrain.harness.ask --thinking off "What's the date?"
 
   Use this when a chat is hanging in the UI and you need to know
   whether the failure is in the LiveView/WS plumbing or in the brain
-  itself. If `gbrain.brain.ask` returns a reply, the brain is fine
+  itself. If `gbrain.harness.ask` returns a reply, the brain is fine
   and the bug is on the Host side.
 
   Defaults the session id to `brain-<id>` to land in the same
@@ -29,7 +29,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Ask do
 
     message =
       case rest do
-        [] -> Mix.raise(~s|Pass a message, e.g. BRAIN=3 mix gbrain.brain.ask "ping"|)
+        [] -> Mix.raise(~s|Pass a message, e.g. HARNESS=3 mix gbrain.harness.ask "ping"|)
         parts -> Enum.join(parts, " ")
       end
 
@@ -62,9 +62,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Ask do
   end
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id> in the environment.")
+        Mix.raise("Pass HARNESS=<id> in the environment.")
 
       str ->
         case Integer.parse(str) do

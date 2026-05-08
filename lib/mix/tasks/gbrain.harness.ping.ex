@@ -1,13 +1,13 @@
-defmodule Mix.Tasks.Gbrain.Brain.Ping do
+defmodule Mix.Tasks.Gbrain.Harness.Ping do
   @moduledoc """
   Pure-TCP latency probe to a brain's gateway port. No LLM, no
   openclaw protocol, no JSONRPC, no auth — just `:gen_tcp.connect/4`
   to the published endpoint, measuring the time to socket-open.
 
-      BRAIN=7 mix gbrain.brain.ping              # 5 pings, then exit
-      BRAIN=7 mix gbrain.brain.ping --count 20   # 20 pings, then exit
-      BRAIN=7 mix gbrain.brain.ping --loop       # ping every 1s forever
-      BRAIN=7 mix gbrain.brain.ping --loop --interval 5
+      HARNESS=7 mix gbrain.harness.ping              # 5 pings, then exit
+      HARNESS=7 mix gbrain.harness.ping --count 20   # 20 pings, then exit
+      HARNESS=7 mix gbrain.harness.ping --loop       # ping every 1s forever
+      HARNESS=7 mix gbrain.harness.ping --loop --interval 5
                                                  # every 5s forever
 
   Use this when you want to separate "is the network slow?" from
@@ -151,9 +151,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Ping do
   defp format_ms(us), do: :erlang.float_to_binary(us / 1000, decimals: 2)
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id> in the environment.")
+        Mix.raise("Pass HARNESS=<id> in the environment.")
 
       str ->
         case Integer.parse(str) do

@@ -53,7 +53,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
   end
 
   # Pulls together the static diagnostics fields the same way
-  # `mix gbrain.brain.info` does — derived status, compute health,
+  # `mix gbrain.harness.info` does — derived status, compute health,
   # last few lifecycle transitions, owning org. Cheap to recompute,
   # so we re-run it on each render rather than caching across events.
   defp assign_diagnostics(socket, harness) do
@@ -110,7 +110,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
       <main id="main-content" class="flex-1 overflow-y-auto px-6 py-4 space-y-6">
         <%!-- Diagnostics — the static "what is this thing" facts an
               operator wants when a user reports a problem. Mirrors the
-              sections `mix gbrain.brain.info` prints, plus the exact
+              sections `mix gbrain.harness.info` prints, plus the exact
               CLI commands to run for live introspection. --%>
         <details open class="border border-base-content/15 rounded">
           <summary class="cursor-pointer px-3 py-2 text-xs uppercase tracking-wider opacity-70 hover:opacity-100">
@@ -203,19 +203,19 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
                 run these locally against the same brain id:
               </p>
               <ul class="space-y-1">
-                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.info"}>
+                <.cmd command={"HARNESS=#{@harness.id} mix gbrain.harness.info"}>
                   Print host + gateway state, recent timeline, active sessions
                 </.cmd>
-                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.tail"}>
+                <.cmd command={"HARNESS=#{@harness.id} mix gbrain.harness.tail"}>
                   Stream this same activity bus to your terminal
                 </.cmd>
-                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.ssh"}>
+                <.cmd command={"HARNESS=#{@harness.id} mix gbrain.harness.ssh"}>
                   Open a shell inside the runtime container
                 </.cmd>
-                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.exec -- openclaw gateway health"}>
+                <.cmd command={"HARNESS=#{@harness.id} mix gbrain.harness.exec -- openclaw gateway health"}>
                   Ask the gateway whether it's healthy
                 </.cmd>
-                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.netcheck"}>
+                <.cmd command={"HARNESS=#{@harness.id} mix gbrain.harness.netcheck"}>
                   Probe the network path to the gateway
                 </.cmd>
               </ul>

@@ -1,11 +1,11 @@
-defmodule Mix.Tasks.Gbrain.Brain.Tail do
+defmodule Mix.Tasks.Gbrain.Harness.Tail do
   @moduledoc """
   Tail a brain's activity bus to stdout. Same data the
   `/admin/harnesses/:id/activity` LiveView shows, terminal face — for
   use by humans on the CLI and by agents reading transcripts.
 
-      BRAIN=3 mix gbrain.brain.tail
-      BRAIN=3 mix gbrain.brain.tail --kinds chat_error,lifecycle
+      HARNESS=3 mix gbrain.harness.tail
+      HARNESS=3 mix gbrain.harness.tail --kinds chat_error,lifecycle
 
   Opts:
 
@@ -16,7 +16,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Tail do
 
   No persistence: anything emitted before the task starts is gone.
   Run this *before* poking the brain to see what happens. Pairs well
-  with `mix gbrain.brain.ask` in another terminal.
+  with `mix gbrain.harness.ask` in another terminal.
   """
 
   use Mix.Task
@@ -116,9 +116,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Tail do
   defp format_at(_), do: "?"
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id>")
+        Mix.raise("Pass HARNESS=<id>")
 
       str ->
         case Integer.parse(str) do

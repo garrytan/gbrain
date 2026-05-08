@@ -1,9 +1,9 @@
-defmodule Mix.Tasks.Gbrain.Brain.Info do
+defmodule Mix.Tasks.Gbrain.Harness.Info do
   @moduledoc """
   Print a one-shot summary of a brain's runtime state — what the
   Host knows + what the gateway knows.
 
-      BRAIN=3 mix gbrain.brain.info
+      HARNESS=3 mix gbrain.harness.info
 
   Output sections:
 
@@ -176,9 +176,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
     do: text |> String.split("\n") |> Enum.map_join("\n", &(prefix <> &1))
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id> in the environment.")
+        Mix.raise("Pass HARNESS=<id> in the environment.")
 
       str ->
         case Integer.parse(str) do

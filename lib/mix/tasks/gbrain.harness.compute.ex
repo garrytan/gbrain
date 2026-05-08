@@ -1,14 +1,14 @@
-defmodule Mix.Tasks.Gbrain.Brain.Compute do
+defmodule Mix.Tasks.Gbrain.Harness.Compute do
   @moduledoc """
   Print the compute-layer health of a brain — what the runtime
   platform thinks about its machine, separate from agent presence.
 
-      BRAIN=3 mix gbrain.brain.compute
+      HARNESS=3 mix gbrain.harness.compute
 
   This is the first thing to run when a brain looks degraded and you
   don't yet know which layer is broken. The output names the layer in
-  the diagnosis sentence; from there `mix gbrain.brain.netcheck` (path
-  between mothership and brain) or `mix gbrain.brain.info` (gateway
+  the diagnosis sentence; from there `mix gbrain.harness.netcheck` (path
+  between mothership and brain) or `mix gbrain.harness.info` (gateway
   health from inside the container) drill in further.
 
   Output sections:
@@ -132,9 +132,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Compute do
   defp pad(s, n), do: String.pad_trailing(to_string(s), n)
 
   defp parse_harness_id do
-    case System.get_env("BRAIN") do
+    case System.get_env("HARNESS") do
       nil ->
-        Mix.raise("Pass BRAIN=<id> in the environment.")
+        Mix.raise("Pass HARNESS=<id> in the environment.")
 
       str ->
         case Integer.parse(str) do
