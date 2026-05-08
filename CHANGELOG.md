@@ -4,6 +4,19 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.13.0] - 2026-05-07
+
+### Added
+- **Per-outlet AI image-generation styling.** Featured-image prompts are now owned by the outlet — each outlet ships its own `ImageStyle` module backed by three prompt text files at `app/outlets/<outlet>/prompts/image_{generation,concept_system,fast_critical}.txt`. `ImageGenerationService` and `ImageConceptService` accept a `style:` kwarg and delegate to it; `ImageStyles.for_post(post)` resolves the right style at every call site (jobs, post-writer tools). Tweaking how a newsroom's images look is now a text-file edit — no code changes, no migration. GL's prompts were extracted byte-identical from their previous inline location (SHA256-verified). (#1001)
+- **Root Access 8-bit gameplay-screen image style.** RA now generates featured images in the idiom of NES / SNES / Sega Genesis *gameplay screens* (Castlevania levels, Zelda dungeons, FF world maps, boss rooms, aerial shoot-em-up frames) instead of GL's painterly atmospheric surrealism. Hard rules: full edge-to-edge background never blank, 16-color console palette, mandatory dithering, no anti-aliasing, optional HUD elements. Each concept picks one scene type and stages it. Tweak via `app/outlets/root_access/prompts/image_*.txt`. (#1001)
+
+### Changed
+- **X API credentials rotated** across dev, staging, and production. The X sync pipeline continues using the new keys without code changes. (#992)
+
+### Fixed
+- **Newsroom scope leaks** — multi-newsroom isolation tightened across several admin and content surfaces. Digest generation now requires an explicit newsroom argument rather than falling back to `Current.newsroom` magic; cross-outlet posts in the admin can no longer render with the wrong outlet chrome; the "from X account" sources counter no longer reports `0` due to duplicate `ContentSource` rows; permaslug lookups are newsroom-scoped instead of find-then-filter. Cross-outlet 404 coverage strengthened with new tests. (#978)
+- **Image concept eval suite was crashing all 8 cases on setup.** The runner built its test post via `Post.save!(validate: false)`, which skipped the `before_validation` callback that fills `newsroom_id`, then hit the multi-tenant `NOT NULL` constraint added when newsrooms became multi-tenant. Pass `newsroom: Newsroom.default` explicitly. Suite now runs cleanly against the Anthropic API. (#1001)
+
 ## [1.34.12.0] - 2026-05-07
 
 ### Added
