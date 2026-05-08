@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.12.0] - 2026-05-07
+
+### Added
+- **UDC endorsement import** — one-shot rake task `t20260507_230608_voter_guide_endorsements_udc:import` ingests the United Democratic Club's June 2026 Primary picks (16 candidates including Matt Mahan for Governor, Scott Wiener CA-11, Catherine Stefani AD-19, Phil Kim BoE, Sherrill D2, Wong D4 + 4 SF measure positions), scraped from uniteddems.org. Same idempotent markdown-driven pattern as the existing BAJC/Hindu/SPUR import.
+- **UDC logo + endorsements URL** in the partner Organization row, so the row added in v1.34.11.2 has a favicon and outbound link.
+
 ## [1.34.11.2] - 2026-05-07
 
 ### Added

@@ -76,6 +76,13 @@
       "logo_url": "https://www.google.com/s2/favicons?domain=calmatters.org&sz=128",
       "voter_guide_url": "https://calmatters.org/",
       "color": "#0F4C81"
+    },
+    {
+      "slug": "united-democratic-club",
+      "name": "United Democratic Club",
+      "logo_url": "https://static.wixstatic.com/media/20b6cf_31d294361ca047a6bcea699198b65758~mv2.avif/v1/fill/w_256,h_236,al_c,q_85,enc_avif,quality_auto/logo_final_RGB_edited.avif",
+      "voter_guide_url": "https://www.uniteddems.org/endorsements",
+      "color": "#1D4ED8"
     }
   ]
 }
