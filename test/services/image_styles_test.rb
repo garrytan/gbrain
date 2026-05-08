@@ -18,9 +18,23 @@ class ImageStylesTest < ActiveSupport::TestCase
   end
 
   test "RootAccess style does not borrow GL surrealism language" do
-    refute_match(/Atmospheric Surrealism/i, Outlets::RootAccess::ImageStyle.generation_style_prompt)
-    refute_match(/painterly/i, Outlets::RootAccess::ImageStyle.generation_style_prompt)
-    refute_match(/painterly texture/i, Outlets::RootAccess::ImageStyle.concept_system_prompt(count: 3))
+    ra_gen = Outlets::RootAccess::ImageStyle.generation_style_prompt
+    ra_concept = Outlets::RootAccess::ImageStyle.concept_system_prompt(count: 3)
+
+    # GL's defining positive descriptors — must not appear as part of RA's
+    # description. (RA's prompts may *forbid* painterly brushwork in their
+    # NO-list, so a bare /painterly/ check is too loose; check for GL's
+    # specific aesthetic markers instead.)
+    refute_match(/Atmospheric Surrealism/i, ra_gen)
+    refute_match(/Digital Impressionism/i, ra_gen)
+    refute_match(/pastels, chalk, or gouache/i, ra_gen)
+    refute_match(/Painterly Strokes:/, ra_gen)        # GL's section header
+    refute_match(/Sketch-like Elements:/, ra_gen)     # GL's section header
+
+    refute_match(/Atmospheric Surrealism/i, ra_concept)
+    refute_match(/New Yorker/i, ra_concept)
+    refute_match(/Atlantic feature illustrations/i, ra_concept)
+    refute_match(/Economist visual essays/i, ra_concept)
   end
 
   test "for_post returns GarrysList for posts in the GL newsroom" do
