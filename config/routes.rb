@@ -60,6 +60,7 @@ Rails.application.routes.draw do
   scope "/elections" do
     get "/", to: "elections#index", as: :elections
     get "/all", to: "elections#all_races", as: :elections_all_races
+    get "/methodology", to: "elections#methodology", as: :elections_methodology
     post "/lookup_address", to: "elections#lookup_address", as: :elections_lookup_address
     get "/races/:id", to: "elections#show_race", as: :election_race
     get "/ballot", to: redirect("/elections", status: 301)

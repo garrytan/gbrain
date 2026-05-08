@@ -1,0 +1,56 @@
+<% content_for :title, "Voter Guide Methodology — Garry's List" %>
+
+<div class="max-w-4xl mx-auto px-4 sm:px-6 py-8">
+  <%= link_to "← Back to the voter guide", elections_path,
+        class: "text-sm text-bridge hover:underline" %>
+
+  <h1 class="font-display text-3xl sm:text-4xl text-earth-dark mt-4">Voter Guide Methodology</h1>
+
+  <section class="mt-6 space-y-4 text-base sm:text-lg text-earth leading-relaxed">
+    <p>
+      The Garry's List voter guide synthesizes the recommendations of trusted community partners — local groups with deep roots and a track record of supporting accountable leadership, safe communities, opportunity, and educational excellence.
+    </p>
+    <p>
+      <strong class="text-earth-dark">It does not represent the direct endorsements of Garry Tan.</strong> When you see an "Endorsed" chip on a candidate or measure, it links back to the partner organization's own voter guide so you can read their reasoning in their own words.
+    </p>
+    <p>
+      Each section below explains why we include that organization in our synthesis. Expand any row for the specifics.
+    </p>
+  </section>
+
+  <section class="mt-8">
+    <%
+      partners = voter_guide_partners
+      orgs_by_slug = Organization.where(slug: partners.map { |p| p[:slug] }).index_by(&:slug)
+    %>
+    <% partners.each do |partner| %>
+      <% org = orgs_by_slug[partner[:slug]] %>
+      <details class="group border-b border-fog-dark/40">
+        <summary class="flex items-center justify-between gap-3 py-3 cursor-pointer list-none text-base text-earth-dark font-medium hover:text-bridge">
+          <span class="flex items-center gap-2 min-w-0">
+            <% if org&.logo_url.present? %>
+              <%= image_tag org.logo_url, alt: "", class: "w-5 h-5 object-contain flex-shrink-0", loading: "lazy" %>
+            <% end %>
+            <span class="min-w-0">
+              Why Garry's List supports
+              <% if org&.website_url.present? %>
+                <a href="<%= org.website_url %>" target="_blank" rel="noopener noreferrer" class="text-bridge hover:underline" data-controller="stop-propagation" data-action="click->stop-propagation#stop"><%= partner[:label] %><span class="text-xs opacity-70 ml-0.5" aria-hidden="true">↗</span></a>
+              <% else %>
+                <%= partner[:label] %>
+              <% end %>
+            </span>
+          </span>
+          <svg aria-hidden="true" class="w-4 h-4 flex-shrink-0 text-hills transition-transform group-open:rotate-180" fill="none" stroke="currentColor" stroke-width="2" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" d="M19 9l-7 7-7-7"/></svg>
+        </summary>
+        <ul class="pb-4 pl-5 space-y-2 text-sm sm:text-base text-earth list-disc leading-relaxed">
+          <% partner[:bullets].each do |b| %><li><%= b %></li><% end %>
+        </ul>
+      </details>
+    <% end %>
+  </section>
+
+  <div class="mt-10">
+    <%= link_to "← Back to the voter guide", elections_path,
+          class: "text-sm text-bridge hover:underline" %>
+  </div>
+</div>

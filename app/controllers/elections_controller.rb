@@ -13,6 +13,11 @@ class ElectionsController < ApplicationController
     @all_measures_count = @all_measures.count
   end
 
+  def methodology
+    # Static-ish page: voter-guide partner methodology + per-org dropdowns.
+    # @election is still set so the page can link back to the active guide.
+  end
+
   def lookup_address
     return render "elections/no_upcoming" unless @election
 
