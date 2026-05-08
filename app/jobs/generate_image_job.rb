@@ -11,7 +11,8 @@ class GenerateImageJob < HighMemoryJob
 
   def perform(media_id, concept)
     media = ContentMedia.find(media_id)
-    ImageGenerationService.new(media: media, concept: concept).generate!
+    style = ImageStyles.for_newsroom(media.content_source&.newsroom)
+    ImageGenerationService.new(media: media, concept: concept, style: style).generate!
   rescue ActiveRecord::RecordNotFound
     Rails.logger.error("[GenerateImageJob] Media #{media_id} not found (deleted?)")
   rescue ImageGenerationService::ContentPolicyError => e

@@ -321,7 +321,7 @@ module PostWriterTools
         metadata: { "source" => "ai_generated", "concept" => concept.truncate(500) }
       )
 
-      ImageGenerationService.new(media: media, concept: concept).generate!
+      ImageGenerationService.new(media: media, concept: concept, style: ImageStyles.for_post(post)).generate!
       media.reload
       media
     rescue ImageGenerationService::ContentPolicyError => e

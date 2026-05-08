@@ -75,13 +75,17 @@ class GenerateFeaturedImageJob < HighMemoryJob
   end
 
   def generate_concepts
-    service = ImageConceptService.new(@post)
+    service = ImageConceptService.new(@post, style: image_style)
     concepts = service.generate
     Rails.logger.info("[GenerateFeaturedImageJob] Post##{@post.id}: #{concepts.size} concepts generated")
     concepts
   rescue => e
     Rails.logger.error("[GenerateFeaturedImageJob] Concept generation failed: #{e.class} - #{e.message}")
     []
+  end
+
+  def image_style
+    @image_style ||= ImageStyles.for_post(@post)
   end
 
   def rank_concepts(concepts)
@@ -105,7 +109,7 @@ class GenerateFeaturedImageJob < HighMemoryJob
       media = create_ai_media_record(concept)
 
       begin
-        ImageGenerationService.new(media: media, concept: concept).generate!
+        ImageGenerationService.new(media: media, concept: concept, style: image_style).generate!
 
         # Caption (best effort — attach image even if caption fails)
         begin

@@ -226,6 +226,23 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
     assert_includes user_msg, "ARTICLE:"
   end
 
+  # ─── Per-newsroom style ───
+
+  test "default style is GarrysList when none is passed" do
+    captured_kwargs = nil
+    AnthropicAdapter.any_instance.stubs(:chat).with { |**kwargs|
+      captured_kwargs = kwargs
+      true
+    }.returns({
+      content: '{"concepts": ["A valid concept that is long enough to pass"]}',
+      stop_reason: "end_turn",
+      metadata: {}
+    })
+
+    ImageConceptService.new(@post, count: 3).generate
+    assert_equal Outlets::GarrysList::ImageStyle.concept_system_prompt(count: 3), captured_kwargs[:system]
+  end
+
   test "raises ConceptGenerationError on empty response from adapter" do
     AnthropicAdapter.any_instance.stubs(:chat).returns({
       content: "",

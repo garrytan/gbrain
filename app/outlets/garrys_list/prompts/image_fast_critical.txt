@@ -1,0 +1,1 @@
+CRITICAL: Generate ABSTRACT METAPHORICAL concepts — NOT literal photographs of the subject. Think New Yorker cover art: a single powerful visual metaphor with dramatic scale, surreal atmosphere, and painterly texture. NEVER generate realistic/documentary scenes.

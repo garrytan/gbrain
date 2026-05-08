@@ -116,6 +116,13 @@ module Outlets::Hosted
   # Carries all copy + the form's POST endpoint.
   def mailing_list_cta = nil
 
+  # Visual identity for AI-generated featured images. Each outlet ships its
+  # own ImageStyle module under app/outlets/<outlet>/image_style.rb backed by
+  # prompt text files at app/outlets/<outlet>/prompts/image_*.txt. The default
+  # — GL's painterly atmospheric surrealism — applies until an outlet
+  # overrides it (e.g. Outlets::RootAccess returns the 8-bit pixel-art idiom).
+  def image_style = Outlets::GarrysList::ImageStyle
+
   # ── Static pages (Sitepress) ──
   #
   # Each outlet has its own Sitepress site rooted at the outlet's

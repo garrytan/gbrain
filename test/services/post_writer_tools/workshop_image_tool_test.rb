@@ -33,7 +33,7 @@ class PostWriterTools::WorkshopImageToolTest < ActiveSupport::TestCase
   test "generate_concepts with custom count passes count to service" do
     mock_service = mock("image_concept_service")
     mock_service.expects(:generate).returns(["c1", "c2", "c3", "c4"])
-    ImageConceptService.expects(:new).with(@post, section_text: "dark moody", count: 4, fast: true).returns(mock_service)
+    ImageConceptService.expects(:new).with(@post, section_text: "dark moody", count: 4, fast: true, style: Outlets::GarrysList::ImageStyle).returns(mock_service)
 
     result = @tool.call({ "action" => "generate_concepts", "concept_direction" => "dark moody", "count" => 4 })
     assert_includes result, "4."

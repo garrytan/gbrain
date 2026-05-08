@@ -22,26 +22,13 @@ class ImageGenerationService
 
   class ContentPolicyError < StandardError; end
 
-  STYLE_PROMPT = <<~STYLE.freeze
-    This visual style can be described as Atmospheric Surrealism with a strong influence of Digital Impressionism.
-    Here is a breakdown of the specific stylistic elements and the feelings they evoke:
-    1. Technique and Texture
-    Simulated Traditional Media: Although likely digital, the image mimics the texture of dry media like pastels, chalk, or gouache on rough paper. There is a visible "grain" to the image, avoiding the sleek smoothness of typical digital art.
-    Painterly Strokes: The ocean waves are not photorealistic; they are rendered with thick, visible, and rhythmic brushstrokes that suggest movement and churn without defining every droplet.
-    Sketch-like Elements: The city in the clouds is drawn with fine, luminous lines, resembling an architectural blueprint or a ghostly sketch. This contrasts sharply with the heavier, more opaque painting style of the sea and sky.
-    2. Color and Lighting
-    Complementary Palette: The image relies on a classic, high-contrast scheme of deep indigos and slate blues (cool tones) against glowing golds, creams, and ambers (warm tones). This creates a vibration between the "cold" reality of the sea and the "warm" vision in the clouds.
-    Luminosity: The style focuses heavily on internal light. The gold section doesn't just look yellow; it looks like it is emitting light (bioluminescence or magic), acting as the sole light source in a dim, twilight environment.
-    Chiaroscuro: There is a dramatic use of light and shadow. The boat and the figure are silhouetted against the light, emphasizing their smallness.
-    3. Atmosphere and Emotion
-    Ethereal and Dreamlike: The way the "smoke" transitions into solid architectural lines creates a sense of a lucid dream or a fleeting vision. It blurs the line between what is physical (the water) and what is imaginary (the city).
-    Isolation and Awe: The vastness of the dark ocean compared to the small boat evokes feelings of solitude. However, the glowing vision adds a layer of wonder or longing rather than just fear.
-    Melancholic Hope: The cool blues feel somber, while the rising gold feels hopeful, creating a complex emotional mix of sadness and aspiration.
-  STYLE
-
-  def initialize(media:, concept:)
+  # Per-newsroom visual identity lives in app/services/image_styles/. Pass `style:`
+  # to override; default keeps existing GL behavior for callers that haven't been
+  # updated yet (legacy admin paths, tests).
+  def initialize(media:, concept:, style: Outlets::GarrysList::ImageStyle)
     @media = media
     @concept = concept
+    @style = style
   end
 
   # Generates an image and attaches it to @media.
@@ -114,7 +101,7 @@ class ImageGenerationService
     <<~PROMPT
       GENERATE A 16:9 IMAGE, AVOID TEXT UNLESS CONCEPT <concept>...</concept> BELOW DESCRIBES IT
 
-      #{STYLE_PROMPT}
+      #{@style.generation_style_prompt}
 
       GENERATE A NEW IMAGE (16:9 ASPECT RATIO) THAT HAS THE CONTENT AS FOLLOWS THAT CONFORMS TO THE STYLE ABOVE:
       <concept>#{@concept}</concept>
@@ -133,6 +120,7 @@ class ImageGenerationService
     source.update_columns(
       metadata: source.metadata.to_h.merge(
         "prompt" => @prompt,
+        "image_style" => @style.key,
         "api_parameters" => @api_parameters.except(:prompt).stringify_keys,
         "api_response" => response_meta,
         "generated_at" => Time.current.iso8601

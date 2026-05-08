@@ -150,6 +150,14 @@ class ImageGenerationServiceTest < ActiveSupport::TestCase
     assert prompt_captured.include?("16:9")
   end
 
+  test "stores the style key on the content source metadata" do
+    stub_image_api_url_response
+
+    ImageGenerationService.new(media: @media, concept: "test").generate!
+
+    assert_equal "garrys_list", @media.content_source.reload.metadata["image_style"]
+  end
+
   test "sets width and height in metadata after generation" do
     stub_image_api_url_response
 

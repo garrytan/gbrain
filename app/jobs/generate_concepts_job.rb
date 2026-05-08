@@ -10,7 +10,8 @@ class GenerateConceptsJob < ApplicationJob
 
   def perform(post_id, cache_key, section_text: nil)
     post = Post.find(post_id)
-    concepts = ImageConceptService.new(post, section_text: section_text).generate
+    style = ImageStyles.for_post(post)
+    concepts = ImageConceptService.new(post, section_text: section_text, style: style).generate
 
     Rails.cache.write(cache_key, { status: "ready", concepts: concepts }, expires_in: 10.minutes)
   rescue ActiveRecord::RecordNotFound => e

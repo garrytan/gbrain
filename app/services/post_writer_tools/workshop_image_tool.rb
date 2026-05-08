@@ -80,7 +80,8 @@ module PostWriterTools
         post,
         section_text: direction,
         count: count,
-        fast: true
+        fast: true,
+        style: ImageStyles.for_post(post)
       ).generate
 
       return "No concepts could be generated. Try providing a more specific editorial direction." if concepts.empty?
@@ -153,9 +154,10 @@ module PostWriterTools
       # Phase 2: Generate all images in parallel using Concurrent::Future
       # Each future runs ImageGenerationService.generate! in a thread pool thread.
       # This is the recommended concurrency pattern (not raw Thread.new).
+      style = ImageStyles.for_post(post)
       futures = media_records.map do |record|
         Concurrent::Future.execute do
-          ImageGenerationService.new(media: record[:media], concept: record[:concept]).generate!
+          ImageGenerationService.new(media: record[:media], concept: record[:concept], style: style).generate!
           record[:media].reload
           { status: "ready", media: record[:media] }
         rescue ImageGenerationService::ContentPolicyError => e

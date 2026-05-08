@@ -58,4 +58,9 @@ class Newsroom < ApplicationRecord
   def theme
     Newsroom::Theme.new(outlet)
   end
+
+  # The visual style for AI-generated featured images (delegated to the outlet
+  # module so brand/visual decisions stay co-located with the rest of an
+  # outlet's identity). See ImageStyles for the resolver and per-style files.
+  def image_style = outlet.image_style
 end

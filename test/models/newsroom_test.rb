@@ -61,6 +61,10 @@ class NewsroomTest < ActiveSupport::TestCase
     assert_equal Outlets::GarrysList.site_name, gl.theme.site_name
     assert_equal Outlets::GarrysList.accent_color, gl.theme.accent_color
   end
+
+  test "image_style delegates to outlet" do
+    assert_equal Outlets::GarrysList::ImageStyle, newsrooms(:garrys_list).image_style
+  end
 end
 
 class NewsroomThemeTest < ActiveSupport::TestCase
