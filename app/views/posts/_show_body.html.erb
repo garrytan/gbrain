@@ -14,10 +14,10 @@
 
     <%# Members Only badge removed — all content is now public %>
 
-    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark mb-3" style="line-height: 1.05;"><%= smart_quotes(@post.title) %></h1>
+    <h1 class="font-display text-4xl sm:text-5xl text-earth-dark mb-5" style="line-height: 1.05;"><%= smart_quotes(@post.title) %></h1>
 
     <% if @post.subtitle.present? %>
-      <p class="text-xl text-earth mb-3" style="line-height: 1.3;"><%= smart_quotes(@post.subtitle) %></p>
+      <p class="text-xl text-earth mb-5" style="line-height: 1.3;"><%= smart_quotes(@post.subtitle) %></p>
     <% end %>
 
     <div class="flex flex-wrap items-center justify-between gap-4 text-sm">
@@ -168,7 +168,7 @@
 
     <% if @post.has_related_links? %>
       <div class="max-w-3xl mb-12">
-        <h2 class="font-display text-lg text-earth-dark mb-4">Related Links</h2>
+        <h2 class="font-display text-lg text-earth-dark mb-6">Related Links</h2>
         <ul class="space-y-2">
           <% @post.related_links.each do |link| %>
             <li class="flex items-start gap-2">

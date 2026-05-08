@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.13.1] - 2026-05-07
+
+### Changed
+- **More breathing room in the post header.** The title → subtitle gap and the subtitle → byline gap on `/posts/:slug` were both `mb-3` (12px), which read as cramped on RA's monospace subtitle treatment. Bumped both to `mb-5` (20px). Same template renders for GL and RA, so both get the spacing fix.
+- **Related Links heading → bullets gap** bumped from `mb-4` (16px) to `mb-6` (24px) on the post show page, matching the design-system rule of 20-30px between logical groupings.
+
 ## [1.34.13.0] - 2026-05-07
 
 ### Added
