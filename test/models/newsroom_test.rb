@@ -64,6 +64,7 @@ class NewsroomTest < ActiveSupport::TestCase
 
   test "image_style delegates to outlet" do
     assert_equal Outlets::GarrysList::ImageStyle, newsrooms(:garrys_list).image_style
+    assert_equal Outlets::RootAccess::ImageStyle, newsrooms(:root_access).image_style
   end
 end
 

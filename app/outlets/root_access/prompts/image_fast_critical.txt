@@ -1,0 +1,1 @@
+CRITICAL: Generate ABSTRACT METAPHORICAL concepts — NOT literal photographs of the subject. Think NES box art: a single powerful visual metaphor built of chunky pixels, dramatic scale, limited palette, no anti-aliasing. NEVER generate realistic/documentary scenes.

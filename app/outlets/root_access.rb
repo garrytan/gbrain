@@ -55,4 +55,8 @@ module Outlets::RootAccess
   # (in its own layout) hardcodes the YC legal URLs directly.
   def comments         = nil
   def mailing_list_cta = nil
+
+  # 8-bit pixel-art featured images instead of GL's atmospheric surrealism.
+  # Tweak the look at app/outlets/root_access/prompts/image_*.txt.
+  def image_style = Outlets::RootAccess::ImageStyle
 end

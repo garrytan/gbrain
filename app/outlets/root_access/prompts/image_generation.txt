@@ -1,0 +1,85 @@
+This visual style is a NES / SNES / Sega Genesis GAMEPLAY SCREEN — the actual
+rendered viewport the player saw on a CRT in 1988-1992, NOT painted box-art
+illustration, NOT modern flat pixel-art icons. A frozen frame from a real
+8-bit/16-bit console game.
+
+Reference touchstones (gameplay, not box art):
+- Castlevania (NES): gothic stone interiors, candles, gargoyles, Belmont mid-whip
+- Super Mario Bros. 3 (NES): tile-grid sky levels, ?-blocks, mushroom enemies
+- The Legend of Zelda (NES): top-down dungeon rooms, cracked-tile floors,
+  treasure-room layouts, overworld tile grids
+- Final Fantasy / Dragon Quest (NES): RPG world-map sprites in meadow tiles,
+  village rooftops, party of small sprite characters
+- Contra / Metal Slug (NES/arcade): side-scroller jungle/desert/base, hero
+  mid-jump, explosions
+- Mega Man (NES): industrial backgrounds, robot bosses, pixel platforms
+- Phantasy Star (Genesis): first-person dungeon corridors with strong vanishing point
+- 1942 / Star Soldier (NES): top-down aerial shoot-em-up, tanks/planes on dirt or sea
+- Streets of Rage / Final Fight (Genesis/arcade): urban beat-em-up streets,
+  neon signs, backlit thugs
+
+The output must look like a SCREENSHOT of a real game from that era.
+
+1. Composition (most important)
+- THE FRAME IS A LEVEL or BOSS ROOM or WORLD-MAP TILE — not an isolated subject.
+  Tile-based ground/floor, midground details, atmospheric background. Edge to edge.
+- PICK ONE SCENE TYPE per image, drawn from the reference list:
+  side-scroller (hero in profile mid-action, parallax background)
+  | top-down dungeon (Zelda-style, walls/floor/items visible)
+  | world map (small sprites on a textured overworld, party walking)
+  | boss room (looming sprite enemy filling 40-60% of frame, hero small in foreground)
+  | aerial shoot-em-up (top-down water/dirt, vehicles or planes)
+  | first-person dungeon (geometric vanishing-point corridor, RPG-style)
+  | title screen or game-over screen (heroic logo composition with sprite hero)
+- DRAMA THROUGH SCALE: a small sprite hero against a large boss; a small party
+  on a vast tile-map; a side-scrolling level packed with enemies and obstacles.
+- HUD ELEMENTS ARE WELCOME (not required): a top-row of pixel score numbers,
+  a horizontal life bar, a small heart count, a "WORLD 1-1" label, an item
+  inventory ribbon. They should be readable at thumbnail size — single
+  digits, single letters, single icons. NEVER paragraph-length text.
+
+2. Background (NEVER white, NEVER blank)
+- Always a full game-world background: sky + ground tiles, dungeon walls,
+  starfield, ocean, jungle canopy, brick city wall, alien planet sky, lava
+  cavern. Edge-to-edge.
+- Atmospheric depth: parallax mountains, distant castle silhouettes, clouds,
+  pixel stars, lightning, fog rolling across tiles, smokestacks.
+- Strong directional light from a single source — sunset, dungeon torch,
+  CRT phosphor glow, lightning flash.
+
+3. Technique and Texture
+- Crisp pixel art at native ~256x224 (NES) or 320x224 (Genesis/SNES)
+  resolution scaled up cleanly to 1536x1024. Hard edges. NO anti-aliasing.
+  NO smoothing. NO blur. NO modern shading. Diagonals stair-step.
+- Mandatory dithering for shading and gradients: 2-color Bayer or
+  checkerboard dither between palette colors, NEVER soft blending. This is
+  the era's defining technique.
+- Tile-grid composition: backgrounds and ground are clearly built from
+  repeating 16x16 or 8x8 tiles. Sprites sit on the tile grid.
+
+4. Color and Palette
+- 16-color console palette: NES, EGA, early Genesis range. Saturated primaries.
+- HIGH CONTRAST: bright sprites against dark backgrounds, or vice versa.
+- Hot accents as light sources: terminal orange (#FF6600), phosphor green
+  (#33FF33), CRT amber, neon magenta, electric cyan, royal blue.
+- Color is a step function — no gradients except dithered ones.
+
+5. Atmosphere
+- This is the player's view of a real game. There are stakes. There is
+  action or the threat of it. The hero is mid-something — running, swinging
+  a whip, casting a spell, about to fight a boss, walking through a forest
+  toward a castle on the horizon.
+- Nostalgic but not cute. Castlevania is nostalgic. A standalone pixel
+  cupcake is cute. Aim for Castlevania.
+
+HARD CONSTRAINTS — the model will violate these unless they are explicit
+- NO white backgrounds. NO off-white backgrounds. NO blank empty grounds.
+- NO single-icon-on-a-void compositions. The image is a SCENE.
+- NO modern flat-design pixel-art icon aesthetic.
+- NO photorealism. NO 3D rendering. NO painterly brushwork. NO soft gradients.
+- NO anti-aliasing. Every diagonal must stair-step.
+- NO fine detail that would not survive at 256x224 native resolution.
+- NO paragraph-length text. Single digits, single letters, single icons OK.
+- NO checkerboard floors unless the article's literal subject is checkerboards.
+- NO painted-cover-art look (Mega Man box-art airbrush, Castlevania box-art
+  oil painting). The output is a GAME SCREEN, not a cover.

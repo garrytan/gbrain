@@ -158,6 +158,27 @@ class ImageGenerationServiceTest < ActiveSupport::TestCase
     assert_equal "garrys_list", @media.content_source.reload.metadata["image_style"]
   end
 
+  test "passing style: swaps the visual idiom in the generated prompt" do
+    prompt_captured = nil
+    images_mock = stub
+    images_mock.stubs(:generate).with do |params|
+      prompt_captured = params[:parameters][:prompt]
+      true
+    end.returns({ "data" => [{ "url" => "https://oai.example.com/image.png" }] })
+    OpenAI::Client.any_instance.stubs(:images).returns(images_mock)
+    stub_image_download
+
+    ImageGenerationService.new(
+      media: @media,
+      concept: "A treasure chest in a tile-floored room",
+      style: Outlets::RootAccess::ImageStyle
+    ).generate!
+
+    assert_match(/8-bit|pixel art|gameplay screen/i, prompt_captured)
+    assert_match(/NES/, prompt_captured)
+    refute_match(/Atmospheric Surrealism/, prompt_captured)
+  end
+
   test "sets width and height in metadata after generation" do
     stub_image_api_url_response
 

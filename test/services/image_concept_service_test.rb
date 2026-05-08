@@ -228,6 +228,22 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
 
   # ─── Per-newsroom style ───
 
+  test "system prompt comes verbatim from the style's concept_system_prompt" do
+    captured_kwargs = nil
+    AnthropicAdapter.any_instance.stubs(:chat).with { |**kwargs|
+      captured_kwargs = kwargs
+      true
+    }.returns({
+      content: '{"concepts": ["A valid concept that is long enough to pass"]}',
+      stop_reason: "end_turn",
+      metadata: {}
+    })
+
+    ImageConceptService.new(@post, style: Outlets::RootAccess::ImageStyle, count: 3).generate
+    assert_equal Outlets::RootAccess::ImageStyle.concept_system_prompt(count: 3), captured_kwargs[:system]
+    refute_includes captured_kwargs[:system], "New Yorker"
+  end
+
   test "default style is GarrysList when none is passed" do
     captured_kwargs = nil
     AnthropicAdapter.any_instance.stubs(:chat).with { |**kwargs|
