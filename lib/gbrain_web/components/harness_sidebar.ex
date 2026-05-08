@@ -83,7 +83,7 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
       id="brain-menu-overlay"
       role="dialog"
       aria-modal="true"
-      aria-label="Harness navigation"
+      aria-label="Agent navigation"
       hidden
       class="md:hidden fixed inset-0 z-50 bg-base-100 flex flex-col"
     >
@@ -180,7 +180,7 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
     <div class="px-6 pt-8">
       <.link
         navigate={~p"/workspace"}
-        title="Back to all harnesses"
+        title="Back to all agents"
         class="display text-2xl tracking-tight leading-tight break-words block opacity-90 hover:opacity-100 transition-opacity"
       >
         {@harness.name}

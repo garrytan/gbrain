@@ -85,7 +85,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLiveTest do
       assert html =~ "permanently destroyed"
       assert html =~ "chat history"
       assert html =~ "Stripe subscription is canceled"
-      assert html =~ "Other harnesses in this org are unaffected"
+      assert html =~ "Other agents in this org are unaffected"
     end
 
     test "Confirm button is disabled until brain name is typed", %{conn: conn, harness: harness} do

@@ -24,7 +24,7 @@ This ability writes that briefing.
   project since March. What happened, who weighed in, what's still
   open."*
 - Reads across every watched source, every document the team has
-  dropped in, and every standing report the harness has already
+  dropped in, and every standing report the agent has already
   generated in the named time window.
 - Writes a structured catch-up brief — *what happened, in what
   order, who said what, what's unresolved* — in the cadence your
@@ -48,7 +48,7 @@ what's unfinished; the reader brings the judgment.
 
 ## Configuration
 
-- **Time window:** default to "since X" or "the last Y" — the harness
+- **Time window:** default to "since X" or "the last Y" — the agent
   backfills as far as its sources reach.
 - **Scope filters:** people, parcels, topics, or named sources to
   focus on.

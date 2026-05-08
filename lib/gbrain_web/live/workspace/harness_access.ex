@@ -44,7 +44,7 @@ defmodule GBrainWeb.Workspace.HarnessAccess do
          %Harnesses.Harness{} = harness <- Harnesses.get(id) do
       {:ok, harness}
     else
-      _ -> {:redirect, "/workspace", "Harness not found."}
+      _ -> {:redirect, "/workspace", "Agent not found."}
     end
   end
 

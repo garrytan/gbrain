@@ -18,20 +18,20 @@ Two planes:
 
 - **Control plane** ("mothership") — a Phoenix application that handles authentication, workspace management, billing, and brain orchestration. One Fly application per deploy target (`gbrain-staging`, `gbrain-production`), one Postgres cluster per target. The control plane never holds customer-content data; it holds workspace metadata, OAuth tokens (encrypted), and audit records.
 
-- **Tenant compute** — one Fly Machine per brain, named `gbrain-tenant-<target>-<brain-id>`. Each tenant Machine has its own custom 6PN private network (no shared default network), no public IPv4, no public IPv6, and a `private_v6` address only. The mothership reaches each harness over a `flycast` private endpoint. Tenants cannot reach each other.
+- **Tenant compute** — one Fly Machine per brain, named `gbrain-tenant-<target>-<brain-id>`. Each tenant Machine has its own custom 6PN private network (no shared default network), no public IPv4, no public IPv6, and a `private_v6` address only. The mothership reaches each agent over a `flycast` private endpoint. Tenants cannot reach each other.
 
-The two planes are deliberately decoupled. Compromising the mothership does not by itself give an attacker the contents of a tenant harness; compromising a tenant harness does not give them anything outside that harness.
+The two planes are deliberately decoupled. Compromising the mothership does not by itself give an attacker the contents of a tenant agent; compromising a tenant agent does not give them anything outside that agent.
 
 ## 2. Tenant isolation
 
-Each harness runs in a [Firecracker](https://firecracker-microvm.github.io/) microVM (the same isolation technology that backs AWS Lambda). Per harness:
+Each agent runs in a [Firecracker](https://firecracker-microvm.github.io/) microVM (the same isolation technology that backs AWS Lambda). Per agent:
 
 - Its own kernel, memory, and process space. No shared user-space with any other tenant.
 - Its own NVMe volume, encrypted at rest, mounted only inside its microVM.
 - Its own custom Fly 6PN network, not the org-default network. Kernel-level eBPF rules block tenant ↔ tenant traffic at the platform layer.
 - No public IP. No inbound internet traffic. Outbound is allowed for the agent's calls (AI model API, the public sources it crawls).
 
-A safety layer in the control plane (`Adapters.Fly.Safety`) verifies after every tenant app creation that the resulting app has only a `private_v6` IP and aborts if it doesn't. This is the layer that prevents a configuration mistake or a malicious actor with control-plane code execution from accidentally allocating a public IP to a tenant harness.
+A safety layer in the control plane (`Adapters.Fly.Safety`) verifies after every tenant app creation that the resulting app has only a `private_v6` IP and aborts if it doesn't. This is the layer that prevents a configuration mistake or a malicious actor with control-plane code execution from accidentally allocating a public IP to a tenant agent.
 
 ## 3. Encryption
 
@@ -40,9 +40,9 @@ A safety layer in the control plane (`Adapters.Fly.Safety`) verifies after every
 - **At rest (Volumes):** Each tenant Volume is encrypted at rest by Fly.
 - **At rest (Postgres):** Managed Postgres encrypts disks at rest.
 - **At rest (application layer):** OAuth tokens for connected channels and any other field marked sensitive are encrypted at the application layer (AES-GCM with a per-target master key) before being written to Postgres. The master key is provisioned as a Fly secret, not committed to the repo.
-- **Backups:** Fly snapshots Volumes daily for disaster recovery. Snapshots are encrypted and tied to the originating Volume. When a harness is deleted, its snapshots age out on Fly's schedule.
+- **Backups:** Fly snapshots Volumes daily for disaster recovery. Snapshots are encrypted and tied to the originating Volume. When an agent is deleted, its snapshots age out on Fly's schedule.
 
-We do **not** offer end-to-end encryption. The agent inside each harness reads your team's content in cleartext to summarize it; that's intrinsic to the product. Anyone offering "end-to-end encrypted" hosted summarization is misleading you.
+We do **not** offer end-to-end encryption. The agent inside each agent reads your team's content in cleartext to summarize it; that's intrinsic to the product. Anyone offering "end-to-end encrypted" hosted summarization is misleading you.
 
 ## 4. Authentication
 
@@ -55,11 +55,11 @@ We don't have SSO/SAML today. SCIM provisioning isn't in the product yet. Both a
 
 ## 5. Authorization
 
-- A workspace owns its harnesses. A user belongs to one or more workspaces with role `admin` or `member`.
-- Admins can create and delete harnesses, change workspace membership, and manage billing.
-- Members can use any harness in the workspace.
-- A user with no workspace membership cannot reach any harness.
-- Per-harness ACLs (which member can use which harness) are not in V1. They land when a customer asks for them.
+- A workspace owns its agents. A user belongs to one or more workspaces with role `admin` or `member`.
+- Admins can create and delete agents, change workspace membership, and manage billing.
+- Members can use any agent in the workspace.
+- A user with no workspace membership cannot reach any agent.
+- Per-agent ACLs (which member can use which agent) are not in V1. They land when a customer asks for them.
 
 Every authorization check happens server-side. The web UI hides things you can't access; the server also rejects requests for them.
 
@@ -76,9 +76,9 @@ There is no 24/7 on-call rotation today. Production deploys are watched on push,
 ## 7. Logging and monitoring
 
 - **Application logs:** Structured logs from the mothership, retained 30 days. They include request IDs, durations, status codes, and anonymized user IDs. They do not include request bodies or response bodies.
-- **Audit log:** Workspace-scoped log of administrative actions (sign-in, harness provisioned, harness destroyed, member added, member removed, OAuth token refreshed). Retained 1 year.
+- **Audit log:** Workspace-scoped log of administrative actions (sign-in, agent provisioned, agent destroyed, member added, member removed, OAuth token refreshed). Retained 1 year.
 - **Platform logs:** Fly's platform-level logs and metrics, retained per Fly's terms.
-- **Activity bus:** A tenant brain emits an internal activity stream (which crawl ran, what it found, what notifications it sent). This is visible to the workspace's admins via the harness UI; it's not transmitted off the harness except to render in the UI.
+- **Activity bus:** A tenant brain emits an internal activity stream (which crawl ran, what it found, what notifications it sent). This is visible to the workspace's admins via the agent UI; it's not transmitted off the agent except to render in the UI.
 
 ## 8. Vulnerability handling
 
@@ -128,7 +128,7 @@ For customers who require an attestation we don't yet hold, contact [security@ov
 
 ## 11. Bring your own AI key
 
-By default, harnesses call Anthropic's Claude API using our key. Customers can opt to provide their own Anthropic key on a per-workspace basis; in that case, Anthropic bills you directly and the model traffic carries your key, not ours.
+By default, agents call Anthropic's Claude API using our key. Customers can opt to provide their own Anthropic key on a per-workspace basis; in that case, Anthropic bills you directly and the model traffic carries your key, not ours.
 
 Self-hosting the AI model isn't supported today.
 

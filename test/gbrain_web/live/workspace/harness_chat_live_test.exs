@@ -586,7 +586,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
-      assert html =~ "Harness is reporting trouble"
+      assert html =~ "Agent is reporting trouble"
     end
 
     test "Re-check button re-triggers compute-health probe", %{conn: conn} do

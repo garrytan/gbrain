@@ -200,7 +200,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
             {:noreply, socket}
 
           {:error, :no_machine} ->
-            {:noreply, put_flash(socket, :error, "Harness isn't running yet.")}
+            {:noreply, put_flash(socket, :error, "Agent isn't running yet.")}
 
           {:error, _changeset} ->
             {:noreply, put_flash(socket, :error, "Couldn't send.")}
@@ -435,7 +435,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # back to the presence-driven copy keyed off the status atom.
   defp silent_pane_copy(:degraded, _) do
     %{
-      headline: "Harness is reporting trouble.",
+      headline: "Agent is reporting trouble.",
       body:
         "Your brain is reachable but reporting trouble. History is below; new messages may not land cleanly until this clears.",
       show_recheck?: false

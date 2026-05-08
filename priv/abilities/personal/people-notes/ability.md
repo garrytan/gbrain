@@ -9,10 +9,10 @@ required_channels:
   - calendar
 ---
 
-# Your harness, quietly taking notes
+# Your agent, quietly taking notes
 
 Every email you send, every meeting you take, every little exchange —
-pieces of a relationship scattered across a thousand threads. Your harness
+pieces of a relationship scattered across a thousand threads. Your agent
 reads them all and keeps a single, living page on every person you're in
 touch with.
 
@@ -26,7 +26,7 @@ touch with.
 
 ## The reveal
 
-Someone's name lands in tomorrow's calendar. Ask your harness: *"what
+Someone's name lands in tomorrow's calendar. Ask your agent: *"what
 should I remember about them?"* and get the real answer — not what
 LinkedIn says, what **you** said.
 

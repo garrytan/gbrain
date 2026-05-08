@@ -34,7 +34,7 @@ This ability runs exactly those requests.
 
 ## The reveal
 
-10am: a teammate asks the harness for a dossier on a new prospect.
+10am: a teammate asks the agent for a dossier on a new prospect.
 10:38: a five-page document lands in their inbox, structured, cited,
 ready to walk into the 11am call with. The work that would've taken
 three hours of Googling and scanning is done in 38 minutes of
@@ -50,12 +50,12 @@ team makes the call.
 
 - **Request template:** a format your team prefers — bullet-style,
   narrative, tabular. Reusable across asks.
-- **Default sources:** which public sources the harness should always
+- **Default sources:** which public sources the agent should always
   consult, plus any team-specific document libraries.
 - **Turnaround SLA:** the cap on how long a dossier should take
-  before the harness flags that a request is unusual.
+  before the agent flags that a request is unusual.
 
 ## Triggers
 
-On-demand. A teammate opens the harness, describes the task, and the
+On-demand. A teammate opens the agent, describes the task, and the
 research runs in the background. No cron, no schedule.

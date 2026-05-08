@@ -30,4 +30,4 @@ Research abilities share a common shape:
 - A **turnaround** — usually minutes, not days.
 
 Unlike reporting, research doesn't run on a cron. It runs when a
-teammate opens the harness, describes the task, and hits go.
+teammate opens the agent, describes the task, and hits go.

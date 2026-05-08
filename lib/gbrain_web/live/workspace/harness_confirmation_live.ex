@@ -99,7 +99,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
         # non-JS client (or a determined-but-mistaken one) can't bypass.
         {:noreply,
          socket
-         |> put_flash(:error, "Type the harness name exactly to confirm.")
+         |> put_flash(:error, "Type the agent name exactly to confirm.")
          |> assign(:confirm_form, build_form(typed))}
 
       true ->
@@ -178,10 +178,10 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
       "You're about to permanently destroy this harness. This cannot be undone — even by support."
     )
     |> assign(:consequences, [
-      "Harness ##{harness.id} (#{harness.name}) is permanently destroyed.",
+      "Agent ##{harness.id} (#{harness.name}) is permanently destroyed.",
       "All chat history, sessions, and agent memory on its volume are erased.",
       "The Stripe subscription is canceled — billing stops immediately.",
-      "Other harnesses in this org are unaffected."
+      "Other agents in this org are unaffected."
     ])
   end
 

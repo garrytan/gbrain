@@ -91,7 +91,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
 
         <div class="max-w-2xl mx-auto px-6 sm:px-8 py-12 md:py-16">
           <.page_header title="Settings">
-            <:subtitle>Manage this harness.</:subtitle>
+            <:subtitle>Manage this agent.</:subtitle>
           </.page_header>
 
           <section class="mt-12" aria-labelledby="settings-name">
@@ -114,7 +114,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
                   value={Phoenix.HTML.Form.input_value(@name_form, :name)}
                   autocomplete="off"
                   spellcheck="false"
-                  aria-label="Harness name"
+                  aria-label="Agent name"
                   aria-invalid={@name_form[:name].errors != [] && "true"}
                   aria-describedby={@name_form[:name].errors != [] && "name-error"}
                   class="block w-full rounded-md border border-base-content/20 bg-base-100 px-3.5 py-2.5 text-base focus:border-base-content/55 focus:outline-none focus:ring-1 focus:ring-base-content/20 transition-colors"
@@ -145,7 +145,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
           >
             Destroying this brain permanently erases its chat history and
             memory, cancels its Stripe subscription, and removes its
-            compute. Other harnesses in this org are unaffected.
+            compute. Other agents in this org are unaffected.
           </.danger_zone>
         </div>
       </main>

@@ -11,7 +11,7 @@ required_channels:
 
 # Never walk in cold again
 
-Ten minutes before a meeting, your harness quietly puts a one-page brief in
+Ten minutes before a meeting, your agent quietly puts a one-page brief in
 front of you. Who's attending. What you've talked about before. What
 they asked for. What you promised. What's still open.
 
@@ -27,7 +27,7 @@ they asked for. What you promised. What's still open.
 ## The reveal
 
 An invite pops up on your calendar for someone you haven't spoken to in
-six months. Your harness has already re-read the thread and knows exactly
+six months. Your agent has already re-read the thread and knows exactly
 what you left off on. You don't have to dig.
 
 ## What it doesn't do
