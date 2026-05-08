@@ -593,14 +593,41 @@ defmodule GBrain.Brains do
   its captured output. Adapter-agnostic: `docker exec` in dev,
   `fly machine exec` in staging/prod.
 
-  Used by the `mix gbrain.brain.exec` task so operators (and AI
-  agents) can talk to the openclaw gateway from outside the
-  container without remembering the docker name. Wrapping it in the
-  Brains context keeps the adapter call inside the boundary.
+  ## Two legitimate roles only
 
-  Returns `{:error, :no_machine}` if the brain has never been
-  provisioned, or `{:error, :no_external_id}` if the machine row
-  exists but has no provider id stamped yet.
+    1. **Bootstrap channel** — actions that genuinely cannot go
+       through the OpenClaw protocol because the protocol isn't yet
+       usable. Today the only such caller is
+       `GBrain.OpenClaw.Pairing.default_approve/4`: pairing approval
+       can't go over the protocol because pairing is what authorizes
+       the protocol.
+
+    2. **Operator escape hatch** — the debug surface behind
+       `mix gbrain.brain.exec`, `mix gbrain.brain.info`, and
+       `mix gbrain.brain.ask`, used by humans and AI agents when
+       something is wedged.
+
+  ## What this is *not*
+
+  A substitute for missing OpenClaw protocol primitives. If you're
+  reaching for `Brains.exec/2` to write files in `/data`, register
+  cron jobs, or drive supervisord, the fix is to expose the
+  behavior as an OpenClaw RPC, not to shell in. The
+  `mix gbrain.email_recipe.migrate` task is an example of the smell
+  it's a one-shot migration kept on this path because the
+  alternative (building RPCs for code about to be deleted) wasn't
+  worth it. New features don't get that pass.
+
+  The allowlist is enforced by `GBrainCredo.RestrictBrainsExec` at
+  `credo_checks/restrict_brains_exec.ex` — new callers outside the
+  allowlist surface as Credo findings on the PR.
+
+  ## Returns
+
+    * `{:ok, output}` on success.
+    * `{:error, :no_machine}` if the brain has never been provisioned.
+    * `{:error, :no_external_id}` if the machine row exists but has no
+      provider id stamped yet.
   """
   @spec exec(Brain.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
   def exec(%Brain{} = brain, cmd) when is_list(cmd) do

@@ -82,7 +82,11 @@
           {Credo.Check.Warning.UnusedPathOperation, []},
           {Credo.Check.Warning.UnusedRegexOperation, []},
           {Credo.Check.Warning.UnusedStringOperation, []},
-          {Credo.Check.Warning.UnusedTupleOperation, []}
+          {Credo.Check.Warning.UnusedTupleOperation, []},
+
+          # Project-local check — see credo_checks/restrict_brains_exec.ex
+          # and the docstring on GBrain.Brains.exec/2.
+          {GBrainCredo.RestrictBrainsExec, []}
         ],
         disabled: []
       }
