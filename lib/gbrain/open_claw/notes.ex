@@ -42,10 +42,10 @@ defmodule GBrain.OpenClaw.Notes do
   LiveView doesn't change.
   """
   @spec list(Harness.t()) :: {:ok, [map()]} | {:error, term()}
-  def list(%Harness{} = brain) do
-    with {:ok, _machine} <- Harnesses.endpoint(brain),
-         {:ok, jwt} <- JWT.mint(brain, "GET", @list_path),
-         {:ok, url} <- list_url(brain),
+  def list(%Harness{} = harness) do
+    with {:ok, _machine} <- Harnesses.endpoint(harness),
+         {:ok, jwt} <- JWT.mint(harness, "GET", @list_path),
+         {:ok, url} <- list_url(harness),
          {:ok, %{status: 200, body: body}} <-
            http_client().get(url, jwt: jwt) do
       {:ok, parse_list(body)}
@@ -67,20 +67,20 @@ defmodule GBrain.OpenClaw.Notes do
   Returns `{:ok, content_string}` on success.
   """
   @spec read(Harness.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def read(%Harness{} = brain, path) when is_binary(path) do
+  def read(%Harness{} = harness, path) when is_binary(path) do
     if safe_note_path?(path) do
-      do_read(brain, path)
+      do_read(harness, path)
     else
       {:error, :unsafe_path}
     end
   end
 
-  defp do_read(brain, path) do
+  defp do_read(harness, path) do
     request_path = "/notes/" <> path
 
-    with {:ok, _machine} <- Harnesses.endpoint(brain),
-         {:ok, jwt} <- JWT.mint(brain, "GET", request_path),
-         {:ok, base} <- base_url(brain),
+    with {:ok, _machine} <- Harnesses.endpoint(harness),
+         {:ok, jwt} <- JWT.mint(harness, "GET", request_path),
+         {:ok, base} <- base_url(harness),
          url = base <> request_path,
          {:ok, %{status: 200, body: body}} <-
            http_client().get(url, jwt: jwt) do
@@ -101,8 +101,8 @@ defmodule GBrain.OpenClaw.Notes do
       String.match?(path, ~r"^[A-Za-z0-9_./\-]+$")
   end
 
-  defp list_url(brain) do
-    with {:ok, base} <- base_url(brain) do
+  defp list_url(harness) do
+    with {:ok, base} <- base_url(harness) do
       {:ok, base <> @list_path <> "?limit=#{@list_default_limit}"}
     end
   end
@@ -111,15 +111,15 @@ defmodule GBrain.OpenClaw.Notes do
   # the host:port (each adapter knows its own port-mapping
   # convention — Docker host-port-map, Fly direct 6PN port). We just
   # decide http vs https from the gateway endpoint's scheme.
-  defp base_url(%Harness{} = brain) do
-    with {:ok, %{host: host, port: port}} <- Harnesses.notes_endpoint(brain) do
-      scheme = scheme_for(brain)
+  defp base_url(%Harness{} = harness) do
+    with {:ok, %{host: host, port: port}} <- Harnesses.notes_endpoint(harness) do
+      scheme = scheme_for(harness)
       {:ok, "#{scheme}://#{host}:#{port}"}
     end
   end
 
-  defp scheme_for(%Harness{} = brain) do
-    case Harnesses.endpoint(brain) do
+  defp scheme_for(%Harness{} = harness) do
+    case Harnesses.endpoint(harness) do
       {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
       _ -> "http"
     end

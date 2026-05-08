@@ -16,7 +16,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   alias GBrain.{Harnesses, Orgs}
   alias GBrainWeb.Workspace.Layout
 
-  import GBrainWeb.BrainComponents, only: [status_pill: 1]
+  import GBrainWeb.HarnessComponents, only: [status_pill: 1]
   import GBrainWeb.Workspace.UI
 
   @impl true
@@ -52,7 +52,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         # Preload :machine on every brain so the cards render derived
         # status without a per-card query. Tens of brains per org is
         # the expected ceiling; revisit if it grows past a screen.
-        brains =
+        harnesses =
           org
           |> Harnesses.list_for_org()
           |> Enum.map(&Harnesses.with_runtime/1)
@@ -63,7 +63,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> assign(:user, user)
          |> assign(:org, org)
          |> assign(:is_admin, Orgs.admin?(org, user))
-         |> assign(:brains, brains)}
+         |> assign(:harnesses, harnesses)}
     end
   end
 
@@ -83,16 +83,16 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
       <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <.page_header eyebrow="Workspace" title={@org.name} />
 
-        <.empty_state :if={@brains == []} />
+        <.empty_state :if={@harnesses == []} />
 
-        <div :if={@brains != []} class="mt-10">
+        <div :if={@harnesses != []} class="mt-10">
           <h2 class="display text-xl tracking-tight">Brains</h2>
           <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <li :for={b <- @brains}>
-              <.brain_card brain={b} />
+            <li :for={h <- @harnesses}>
+              <.harness_card harness={h} />
             </li>
             <li>
-              <.new_brain_tile />
+              <.new_harness_tile />
             </li>
           </ul>
         </div>
@@ -103,33 +103,33 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
   # ── Function components ─────────────────────────────────────────
 
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
 
-  defp brain_card(assigns) do
+  defp harness_card(assigns) do
     ~H"""
     <.link
-      navigate={~p"/workspace/brains/#{@brain.id}/chat"}
+      navigate={~p"/workspace/harnesses/#{@harness.id}/chat"}
       class="group flex flex-col h-56 p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all"
     >
       <div class="flex-1">
         <div class="w-12 h-12 rounded-full bg-primary/15 text-primary flex items-center justify-center display text-xl">
-          {String.first(@brain.name)}
+          {String.first(@harness.name)}
         </div>
         <p class="display text-2xl mt-4 leading-tight group-hover:text-primary transition-colors break-words">
-          {@brain.name}
+          {@harness.name}
         </p>
       </div>
       <div class="flex items-center justify-between text-xs">
-        <.status_pill status={Harnesses.derive_status(@brain)} />
+        <.status_pill status={Harnesses.derive_status(@harness)} />
       </div>
     </.link>
     """
   end
 
-  defp new_brain_tile(assigns) do
+  defp new_harness_tile(assigns) do
     ~H"""
     <.link
-      href={~p"/checkout/brain"}
+      href={~p"/checkout/harness"}
       class="group flex flex-col items-center justify-center text-center h-56 p-6 rounded-2xl border border-dashed border-base-content/15 hover:border-base-content/40 hover:bg-base-200/30 transition-all"
     >
       <div class="w-12 h-12 rounded-full border border-base-content/20 group-hover:border-primary/60 text-base-content/50 group-hover:text-primary flex items-center justify-center text-2xl leading-none transition-colors">
@@ -153,7 +153,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         A blank one to start; add abilities to it whenever.
       </p>
       <.link
-        href={~p"/checkout/brain"}
+        href={~p"/checkout/harness"}
         class="mt-6 btn btn-primary rounded-full h-12 px-7 inline-flex items-center"
       >
         + New brain

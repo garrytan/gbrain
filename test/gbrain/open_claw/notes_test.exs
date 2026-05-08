@@ -19,13 +19,13 @@ defmodule GBrain.OpenClaw.NotesTest do
   # the lookup in `lib/gbrain/open_claw/notes.ex` to
   # `Application.get_env/3` (no `compile_env`).
 
-  defp running_machine!(brain, attrs \\ []) do
+  defp running_machine!(harness, attrs \\ []) do
     attrs =
       Keyword.merge(
         [
           adapter: :docker,
           status: :running,
-          external_id: "gbrain-b#{brain.id}",
+          external_id: "gbrain-b#{harness.id}",
           endpoint_url: "ws://127.0.0.1:18789",
           last_agent_at: DateTime.utc_now(),
           last_agent_status: :ok
@@ -34,7 +34,7 @@ defmodule GBrain.OpenClaw.NotesTest do
       )
 
     %Machine{
-      harness_id: brain.id,
+      harness_id: harness.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
       external_id: attrs[:external_id],
@@ -45,58 +45,58 @@ defmodule GBrain.OpenClaw.NotesTest do
     |> Repo.insert!()
   end
 
-  defp insert_credential!(brain) do
-    %{harness_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
+  defp insert_credential!(harness) do
+    %{harness_id: harness.id, auth_token: "shared-secret-#{harness.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
   end
 
   describe "list/1 — preconditions" do
     test "errors when the brain has no machine" do
-      brain = brain_fixture(org_fixture())
-      assert {:error, :no_machine} = Notes.list(brain)
+      harness = harness_fixture(org_fixture())
+      assert {:error, :no_machine} = Notes.list(harness)
     end
 
     test "errors when the machine has no endpoint_url" do
-      brain = brain_fixture(org_fixture())
-      _ = running_machine!(brain, endpoint_url: nil)
-      assert {:error, :no_endpoint_url} = Notes.list(brain)
+      harness = harness_fixture(org_fixture())
+      _ = running_machine!(harness, endpoint_url: nil)
+      assert {:error, :no_endpoint_url} = Notes.list(harness)
     end
 
     test "errors when the brain has no openclaw credentials" do
-      brain = brain_fixture(org_fixture())
-      _ = running_machine!(brain)
+      harness = harness_fixture(org_fixture())
+      _ = running_machine!(harness)
       # No credential inserted → JWT mint fails
-      assert {:error, :no_credentials} = Notes.list(brain)
+      assert {:error, :no_credentials} = Notes.list(harness)
     end
   end
 
   describe "read/2 — path safety" do
     setup do
-      brain = brain_fixture(org_fixture())
-      _ = running_machine!(brain)
-      _ = insert_credential!(brain)
-      %{brain: brain}
+      harness = harness_fixture(org_fixture())
+      _ = running_machine!(harness)
+      _ = insert_credential!(harness)
+      %{harness: harness}
     end
 
-    test "rejects path traversal", %{brain: brain} do
-      assert {:error, :unsafe_path} = Notes.read(brain, "../etc/passwd.md")
-      assert {:error, :unsafe_path} = Notes.read(brain, "watches/../../etc/passwd.md")
+    test "rejects path traversal", %{harness: harness} do
+      assert {:error, :unsafe_path} = Notes.read(harness, "../etc/passwd.md")
+      assert {:error, :unsafe_path} = Notes.read(harness, "watches/../../etc/passwd.md")
     end
 
-    test "rejects absolute paths", %{brain: brain} do
-      assert {:error, :unsafe_path} = Notes.read(brain, "/etc/passwd.md")
+    test "rejects absolute paths", %{harness: harness} do
+      assert {:error, :unsafe_path} = Notes.read(harness, "/etc/passwd.md")
     end
 
-    test "rejects non-.md suffixes", %{brain: brain} do
-      assert {:error, :unsafe_path} = Notes.read(brain, "watches/x.txt")
-      assert {:error, :unsafe_path} = Notes.read(brain, "watches/x")
+    test "rejects non-.md suffixes", %{harness: harness} do
+      assert {:error, :unsafe_path} = Notes.read(harness, "watches/x.txt")
+      assert {:error, :unsafe_path} = Notes.read(harness, "watches/x")
     end
 
-    test "rejects shell metacharacters", %{brain: brain} do
-      assert {:error, :unsafe_path} = Notes.read(brain, "watches/x;rm -rf.md")
-      assert {:error, :unsafe_path} = Notes.read(brain, "watches/x`whoami`.md")
-      assert {:error, :unsafe_path} = Notes.read(brain, "watches/x$(id).md")
+    test "rejects shell metacharacters", %{harness: harness} do
+      assert {:error, :unsafe_path} = Notes.read(harness, "watches/x;rm -rf.md")
+      assert {:error, :unsafe_path} = Notes.read(harness, "watches/x`whoami`.md")
+      assert {:error, :unsafe_path} = Notes.read(harness, "watches/x$(id).md")
     end
   end
 end

@@ -65,11 +65,11 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
     {ok, skipped, failed} =
       Harness
       |> Repo.all()
-      |> Enum.reduce({[], [], []}, fn brain, {ok, skipped, failed} ->
-        case migrate_brain(brain, apply?) do
-          {:ok, summary} -> {[{brain, summary} | ok], skipped, failed}
-          {:skip, reason} -> {ok, [{brain, reason} | skipped], failed}
-          {:error, reason} -> {ok, skipped, [{brain, reason} | failed]}
+      |> Enum.reduce({[], [], []}, fn harness, {ok, skipped, failed} ->
+        case migrate_harness(harness, apply?) do
+          {:ok, summary} -> {[{harness, summary} | ok], skipped, failed}
+          {:skip, reason} -> {ok, [{harness, reason} | skipped], failed}
+          {:error, reason} -> {ok, skipped, [{harness, reason} | failed]}
         end
       end)
 
@@ -83,8 +83,8 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
       Mix.shell().info("")
       Mix.shell().info([:red, "Failed brains:", :reset])
 
-      Enum.each(failed, fn {brain, reason} ->
-        Mix.shell().info("  brain ##{brain.id} (#{brain.name}): #{inspect(reason)}")
+      Enum.each(failed, fn {harness, reason} ->
+        Mix.shell().info("  harness ##{harness.id} (#{harness.name}): #{inspect(reason)}")
       end)
 
       exit({:shutdown, 1})
@@ -103,15 +103,15 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
 
   # ── Per-brain migration ────────────────────────────────────────
 
-  defp migrate_brain(%Harness{} = brain, apply?) do
-    Mix.shell().info("brain ##{brain.id} (#{brain.name}):")
+  defp migrate_harness(%Harness{} = harness, apply?) do
+    Mix.shell().info("harness ##{harness.id} (#{harness.name}):")
 
-    with {:ok, _machine} <- ensure_running(brain),
-         {:ok, :present} <- check_old_conf(brain),
-         {:ok, interval_s} <- read_interval(brain),
+    with {:ok, _machine} <- ensure_running(harness),
+         {:ok, :present} <- check_old_conf(harness),
+         {:ok, interval_s} <- read_interval(harness),
          schedule = interval_to_cron(interval_s),
-         :ok <- maybe_check_already_migrated(brain),
-         :ok <- maybe_apply(brain, schedule, apply?) do
+         :ok <- maybe_check_already_migrated(harness),
+         :ok <- maybe_apply(harness, schedule, apply?) do
       Mix.shell().info(
         "  → #{if apply?, do: "MIGRATED", else: "would migrate"} (interval #{interval_s}s → cron #{inspect(schedule)})"
       )
@@ -128,8 +128,8 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
     end
   end
 
-  defp ensure_running(%Harness{} = brain) do
-    case Harnesses.current_machine(brain) do
+  defp ensure_running(%Harness{} = harness) do
+    case Harnesses.current_machine(harness) do
       nil ->
         {:skip, "no machine — never provisioned or already destroyed"}
 
@@ -141,10 +141,14 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
     end
   end
 
-  defp check_old_conf(%Harness{} = brain) do
+  defp check_old_conf(%Harness{} = harness) do
     # `test -f` returns 0 for present, 1 for absent. `Harnesses.exec` only
     # surfaces the stdout/stderr; we rely on `&& echo` to disambiguate.
-    case Harnesses.exec(brain, ["sh", "-c", "test -f #{@old_conf} && echo present || echo absent"]) do
+    case Harnesses.exec(harness, [
+           "sh",
+           "-c",
+           "test -f #{@old_conf} && echo present || echo absent"
+         ]) do
       {:ok, output} ->
         case String.trim(output) do
           "present" -> {:ok, :present}
@@ -157,7 +161,7 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
     end
   end
 
-  defp read_interval(%Harness{} = brain) do
+  defp read_interval(%Harness{} = harness) do
     # Old conf had `environment=INTERVAL_S="1800"` (or similar). Parse
     # the integer out; fall back to 1800 (30 min, the recipe's default)
     # if the line isn't there.
@@ -169,7 +173,7 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
 
     cmd = ["sh", "-c", script]
 
-    case Harnesses.exec(brain, cmd) do
+    case Harnesses.exec(harness, cmd) do
       {:ok, output} ->
         case output |> String.trim() |> Integer.parse() do
           {n, _} when n > 0 -> {:ok, n}
@@ -182,8 +186,8 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
     end
   end
 
-  defp maybe_check_already_migrated(%Harness{} = brain) do
-    case Harnesses.exec(brain, [
+  defp maybe_check_already_migrated(%Harness{} = harness) do
+    case Harnesses.exec(harness, [
            "sh",
            "-c",
            "openclaw cron list 2>/dev/null | grep -c #{@new_cron_job} || true"
@@ -211,7 +215,7 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
 
   defp maybe_apply(_brain, _schedule, false), do: :ok
 
-  defp maybe_apply(%Harness{} = brain, schedule, true) do
+  defp maybe_apply(%Harness{} = harness, schedule, true) do
     # 1. Write the new runner script.
     runner_body = email_ingest_runner_body()
 
@@ -223,10 +227,10 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
         "\nGBRAIN_MIGRATE_EOF\nchmod +x #{@new_runner}"
     ]
 
-    with {:ok, _} <- Harnesses.exec(brain, write_cmd),
+    with {:ok, _} <- Harnesses.exec(harness, write_cmd),
          # 2. Register openclaw cron job.
          {:ok, _} <-
-           Harnesses.exec(brain, [
+           Harnesses.exec(harness, [
              "openclaw",
              "cron",
              "add",
@@ -240,14 +244,14 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
          #    not be running if supervisord already failed to load it
          #    after the [include] block was removed from the image).
          {:ok, _} <-
-           Harnesses.exec(brain, [
+           Harnesses.exec(harness, [
              "sh",
              "-c",
              "supervisorctl stop #{@old_program} 2>/dev/null || true"
            ]),
          # 4. Remove the old conf file so a future container recreate
          #    can't accidentally relaunch the old loop.
-         {:ok, _} <- Harnesses.exec(brain, ["rm", "-f", @old_conf]) do
+         {:ok, _} <- Harnesses.exec(harness, ["rm", "-f", @old_conf]) do
       :ok
     end
   end

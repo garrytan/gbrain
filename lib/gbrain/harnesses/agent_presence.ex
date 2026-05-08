@@ -13,7 +13,7 @@ defmodule GBrain.Harnesses.AgentPresence do
 
   Topic names are part of a contract between the brain plugin, the
   channel join handler, the auth socket, the LV subscriber, and this
-  module. Spelling `"brains:\#{id}:agent"` in five places is a bug
+  module. Spelling `"harnesses:\#{id}:agent"` in five places is a bug
   factory.
 
   Every caller composes via `topic/1`. A peer file in the openclaw
@@ -24,7 +24,7 @@ defmodule GBrain.Harnesses.AgentPresence do
 
   When we add a separate machine/host presence channel (deferred), it
   gets its own module (`MachinePresence`) with its own `topic/1`
-  returning `"brains:\#{id}:machine"`. Each axis has its own topic,
+  returning `"harnesses:\#{id}:machine"`. Each axis has its own topic,
   its own Presence list, its own metadata. The LV combines both at
   render time.
   """
@@ -38,29 +38,29 @@ defmodule GBrain.Harnesses.AgentPresence do
   everywhere — never inline the string.
 
       iex> AgentPresence.topic(3)
-      "brains:3:agent"
+      "harnesses:3:agent"
   """
   @spec topic(integer()) :: String.t()
-  def topic(harness_id) when is_integer(harness_id), do: "brains:#{harness_id}:agent"
+  def topic(harness_id) when is_integer(harness_id), do: "harnesses:#{harness_id}:agent"
 
   @doc """
   Parse a topic back to its harness_id, or `:error` if it doesn't match
-  the canonical shape. Used by `BrainAgentChannel.join/3` to verify
+  the canonical shape. Used by `HarnessAgentChannel.join/3` to verify
   that the harness_id in the topic matches the harness_id in the socket
   assigns (defense-in-depth: a brain with a valid token must not be
   able to squat another brain's topic).
 
-      iex> AgentPresence.harness_id_from_topic("brains:3:agent")
+      iex> AgentPresence.harness_id_from_topic("harnesses:3:agent")
       {:ok, 3}
 
-      iex> AgentPresence.harness_id_from_topic("brains:nope:agent")
+      iex> AgentPresence.harness_id_from_topic("harnesses:nope:agent")
       :error
 
       iex> AgentPresence.harness_id_from_topic("not-our-shape")
       :error
   """
   @spec harness_id_from_topic(String.t()) :: {:ok, integer()} | :error
-  def harness_id_from_topic("brains:" <> rest) do
+  def harness_id_from_topic("harnesses:" <> rest) do
     case String.split(rest, ":") do
       [id_str, "agent"] ->
         case Integer.parse(id_str) do

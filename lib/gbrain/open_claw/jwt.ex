@@ -38,7 +38,7 @@ defmodule GBrain.OpenClaw.JWT do
   Mint a JWT for an HTTP call from the mothership to a brain's
   in-container server.
 
-      iex> GBrain.OpenClaw.JWT.mint(brain, "GET", "/notes/foo.md")
+      iex> GBrain.OpenClaw.JWT.mint(harness, "GET", "/notes/foo.md")
       {:ok, "eyJhbGciOi..."}
 
   Options:
@@ -51,18 +51,18 @@ defmodule GBrain.OpenClaw.JWT do
   """
   @spec mint(Harness.t(), String.t(), String.t(), keyword()) ::
           {:ok, String.t()} | {:error, term()}
-  def mint(%Harness{} = brain, method, path, opts \\ [])
+  def mint(%Harness{} = harness, method, path, opts \\ [])
       when is_binary(method) and is_binary(path) do
     ttl = Keyword.get(opts, :ttl_seconds, @default_ttl_seconds)
     user_id = Keyword.get(opts, :user_id)
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
-    with {:ok, secret} <- Harnesses.auth_token(brain) do
+    with {:ok, secret} <- Harnesses.auth_token(harness) do
       now_unix = DateTime.to_unix(now)
 
       claims = %{
         "iss" => @issuer,
-        "aud" => "brain:#{brain.id}",
+        "aud" => "brain:#{harness.id}",
         "sub" => sub(user_id),
         "iat" => now_unix,
         "exp" => now_unix + ttl,
@@ -94,11 +94,11 @@ defmodule GBrain.OpenClaw.JWT do
   """
   @spec verify(Harness.t(), String.t(), String.t(), String.t()) ::
           {:ok, map()} | {:error, term()}
-  def verify(%Harness{} = brain, token, expected_method, expected_path)
+  def verify(%Harness{} = harness, token, expected_method, expected_path)
       when is_binary(token) and is_binary(expected_method) and is_binary(expected_path) do
-    with {:ok, secret} <- Harnesses.auth_token(brain) do
+    with {:ok, secret} <- Harnesses.auth_token(harness) do
       signer = Joken.Signer.create("HS256", secret)
-      expected_aud = "brain:#{brain.id}"
+      expected_aud = "brain:#{harness.id}"
       expected_req = "#{expected_method} #{expected_path}"
 
       case Joken.verify_and_validate(default_token_config(), token, signer) do

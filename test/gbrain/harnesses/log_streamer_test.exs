@@ -16,10 +16,10 @@ defmodule GBrain.Harnesses.LogStreamerTest do
     # No machine → no streaming source → no Task spawn. The pre-check
     # in `start/1` keeps the Repo lookup in the caller's process so it
     # never races a test sandbox checkin.
-    brain = brain_fixture(org_fixture())
+    harness = harness_fixture(org_fixture())
 
-    assert {:ok, :no_op} = LogStreamer.start(brain)
-    assert Registry.lookup(GBrain.Harnesses.LogStreamerRegistry, brain.id) == []
+    assert {:ok, :no_op} = LogStreamer.start(harness)
+    assert Registry.lookup(GBrain.Harnesses.LogStreamerRegistry, harness.id) == []
   end
 
   test "no-ops when the brain doesn't exist" do

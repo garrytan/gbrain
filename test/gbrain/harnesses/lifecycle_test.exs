@@ -5,26 +5,26 @@ defmodule GBrain.Harnesses.LifecycleTest do
   alias GBrain.Repo
   import GBrain.TestHelpers
 
-  defp setup_brain_with_machine(status) do
-    brain = brain_fixture(org_fixture())
+  defp setup_harness_with_machine(status) do
+    harness = harness_fixture(org_fixture())
 
     {:ok, _} =
-      %{harness_id: brain.id, adapter: :docker, status: status}
+      %{harness_id: harness.id, adapter: :docker, status: status}
       |> Machine.create_changeset()
       |> Repo.insert()
 
-    brain
+    harness
   end
 
   describe "mark_provisioning/2" do
     test "transitions pending → provisioning, returns updated machine" do
-      brain = setup_brain_with_machine(:pending)
-      assert {:ok, %Machine{status: :provisioning}} = Lifecycle.mark_provisioning(brain)
+      harness = setup_harness_with_machine(:pending)
+      assert {:ok, %Machine{status: :provisioning}} = Lifecycle.mark_provisioning(harness)
     end
 
     test "writes a transition row with from/to/source/reason" do
-      brain = setup_brain_with_machine(:pending)
-      {:ok, _} = Lifecycle.mark_provisioning(brain, reason: "test reason")
+      harness = setup_harness_with_machine(:pending)
+      {:ok, _} = Lifecycle.mark_provisioning(harness, reason: "test reason")
 
       [row | _] = Repo.all(MachineTransition)
       assert row.from_status == "pending"
@@ -35,33 +35,33 @@ defmodule GBrain.Harnesses.LifecycleTest do
     end
 
     test "rejects an illegal transition (no machine row)" do
-      brain = brain_fixture(org_fixture())
-      assert {:error, :no_machine} = Lifecycle.mark_provisioning(brain)
+      harness = harness_fixture(org_fixture())
+      assert {:error, :no_machine} = Lifecycle.mark_provisioning(harness)
     end
 
     test "rejects an illegal transition graph and writes no log row" do
       # destroyed → provisioning is not allowed
-      brain = setup_brain_with_machine(:destroyed)
+      harness = setup_harness_with_machine(:destroyed)
 
-      assert {:error, %Ecto.Changeset{}} = Lifecycle.mark_provisioning(brain)
+      assert {:error, %Ecto.Changeset{}} = Lifecycle.mark_provisioning(harness)
       assert Repo.aggregate(MachineTransition, :count) == 0
     end
   end
 
   describe "mark_running/2" do
     test "stamps last_healthy_at automatically" do
-      brain = setup_brain_with_machine(:provisioning)
-      assert {:ok, machine} = Lifecycle.mark_running(brain)
+      harness = setup_harness_with_machine(:provisioning)
+      assert {:ok, machine} = Lifecycle.mark_running(harness)
       assert %DateTime{} = machine.last_healthy_at
     end
   end
 
   describe "mark_degraded/2" do
     test "transitions running → degraded with the agent_channel source" do
-      brain = setup_brain_with_machine(:running)
+      harness = setup_harness_with_machine(:running)
 
       {:ok, _} =
-        Lifecycle.mark_degraded(brain,
+        Lifecycle.mark_degraded(harness,
           source: :agent_channel,
           reason: "gateway_ok=false"
         )
@@ -75,18 +75,18 @@ defmodule GBrain.Harnesses.LifecycleTest do
 
   describe "mark_destroying/2" do
     test "transitions running → destroying" do
-      brain = setup_brain_with_machine(:running)
-      assert {:ok, %Machine{status: :destroying}} = Lifecycle.mark_destroying(brain)
+      harness = setup_harness_with_machine(:running)
+      assert {:ok, %Machine{status: :destroying}} = Lifecycle.mark_destroying(harness)
     end
 
     test "transitions provisioning → destroying (user destroys mid-provision)" do
-      brain = setup_brain_with_machine(:provisioning)
-      assert {:ok, %Machine{status: :destroying}} = Lifecycle.mark_destroying(brain)
+      harness = setup_harness_with_machine(:provisioning)
+      assert {:ok, %Machine{status: :destroying}} = Lifecycle.mark_destroying(harness)
     end
 
     test "writes a transition row with the brains source" do
-      brain = setup_brain_with_machine(:running)
-      {:ok, _} = Lifecycle.mark_destroying(brain, reason: "destroy confirmed")
+      harness = setup_harness_with_machine(:running)
+      {:ok, _} = Lifecycle.mark_destroying(harness, reason: "destroy confirmed")
 
       [row | _] = Repo.all(MachineTransition)
       assert row.from_status == "running"
@@ -96,30 +96,30 @@ defmodule GBrain.Harnesses.LifecycleTest do
     end
 
     test "from :destroying only :destroyed is reachable" do
-      brain = setup_brain_with_machine(:destroying)
-      assert {:error, %Ecto.Changeset{}} = Lifecycle.mark_running(brain)
-      assert {:ok, %Machine{status: :destroyed}} = Lifecycle.mark_destroyed(brain)
+      harness = setup_harness_with_machine(:destroying)
+      assert {:error, %Ecto.Changeset{}} = Lifecycle.mark_running(harness)
+      assert {:ok, %Machine{status: :destroyed}} = Lifecycle.mark_destroyed(harness)
     end
   end
 
   describe "timeline/2" do
     test "returns transitions newest-first, capped at limit" do
-      brain = setup_brain_with_machine(:pending)
-      {:ok, _} = Lifecycle.mark_provisioning(brain, reason: "step 1")
-      {:ok, _} = Lifecycle.mark_running(brain, reason: "step 2")
-      {:ok, _} = Lifecycle.mark_degraded(brain, reason: "step 3")
+      harness = setup_harness_with_machine(:pending)
+      {:ok, _} = Lifecycle.mark_provisioning(harness, reason: "step 1")
+      {:ok, _} = Lifecycle.mark_running(harness, reason: "step 2")
+      {:ok, _} = Lifecycle.mark_degraded(harness, reason: "step 3")
 
-      timeline = Lifecycle.timeline(brain)
+      timeline = Lifecycle.timeline(harness)
 
       assert [%{to_status: "degraded"}, %{to_status: "running"}, %{to_status: "provisioning"}] =
                timeline
 
-      assert Lifecycle.timeline(brain, limit: 1) |> length() == 1
+      assert Lifecycle.timeline(harness, limit: 1) |> length() == 1
     end
 
     test "returns [] for a brain with no machine" do
-      brain = brain_fixture(org_fixture())
-      assert Lifecycle.timeline(brain) == []
+      harness = harness_fixture(org_fixture())
+      assert Lifecycle.timeline(harness) == []
     end
   end
 end

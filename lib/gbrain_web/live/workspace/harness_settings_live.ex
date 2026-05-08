@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainSettingsLive do
+defmodule GBrainWeb.Workspace.HarnessSettingsLive do
   @moduledoc """
   Brain settings page — admin-only — surfaces metadata about the
   brain (name, created), exposes a rename form, and houses the
@@ -9,26 +9,26 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
 
   alias GBrain.Harnesses.Harness
   alias GBrain.{Harnesses, Orgs}
-  alias GBrainWeb.Workspace.BrainAccess
-  import GBrainWeb.Workspace.BrainSidebar.Components
+  alias GBrainWeb.Workspace.HarnessAccess
+  import GBrainWeb.Workspace.HarnessSidebar.Components
   import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(%{"harness_id" => harness_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    with {:ok, brain, org} <- BrainAccess.authorize(user, harness_id),
+    with {:ok, harness, org} <- HarnessAccess.authorize(user, harness_id),
          true <- Orgs.admin?(org, user) || {:not_admin, org} do
-      brain = Harnesses.with_runtime(brain)
+      harness = Harnesses.with_runtime(harness)
 
       {:ok,
        socket
-       |> assign(:page_title, "#{brain.name} — Settings")
+       |> assign(:page_title, "#{harness.name} — Settings")
        |> assign(:user, user)
-       |> assign(:brain, brain)
+       |> assign(:harness, harness)
        |> assign(:org, org)
-       |> assign(:status, Harnesses.derive_status(brain))
-       |> assign(:name_form, name_form(brain))}
+       |> assign(:status, Harnesses.derive_status(harness))
+       |> assign(:name_form, name_form(harness))}
     else
       {:redirect, path, msg} ->
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
@@ -44,7 +44,7 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
   @impl true
   def handle_event("validate_name", %{"harness" => params}, socket) do
     changeset =
-      socket.assigns.brain
+      socket.assigns.harness
       |> Harness.update_changeset(params)
       |> Map.put(:action, :validate)
 
@@ -53,15 +53,15 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
 
   @impl true
   def handle_event("rename", %{"harness" => params}, socket) do
-    case Harnesses.update(socket.assigns.brain, params) do
-      {:ok, brain} ->
-        brain = Harnesses.with_runtime(brain)
+    case Harnesses.update(socket.assigns.harness, params) do
+      {:ok, harness} ->
+        harness = Harnesses.with_runtime(harness)
 
         {:noreply,
          socket
-         |> assign(:brain, brain)
-         |> assign(:page_title, "#{brain.name} — Settings")
-         |> assign(:name_form, name_form(brain))
+         |> assign(:harness, harness)
+         |> assign(:page_title, "#{harness.name} — Settings")
+         |> assign(:name_form, name_form(harness))
          |> put_flash(:info, "Renamed.")}
 
       {:error, changeset} ->
@@ -69,8 +69,8 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
     end
   end
 
-  defp name_form(brain) do
-    brain
+  defp name_form(harness) do
+    harness
     |> Harness.update_changeset(%{})
     |> to_form()
   end
@@ -79,12 +79,12 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} status={@status} section={:settings} />
+      <.sidebar user={@user} harness={@harness} status={@status} section={:settings} />
 
       <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
         <.mobile_brain_topbar
           user={@user}
-          brain={@brain}
+          harness={@harness}
           status={@status}
           section={:settings}
         />
@@ -135,13 +135,13 @@ defmodule GBrainWeb.Workspace.BrainSettingsLive do
             <h2 id="settings-details" class="display text-xl tracking-tight">Details</h2>
             <dl class="mt-4 grid grid-cols-[max-content_1fr] gap-x-8 gap-y-3 text-sm">
               <dt class="text-base-content/55">Created</dt>
-              <dd>{Calendar.strftime(@brain.inserted_at, "%B %-d, %Y")}</dd>
+              <dd>{Calendar.strftime(@harness.inserted_at, "%B %-d, %Y")}</dd>
             </dl>
           </section>
 
           <.danger_zone
             label="Delete brain"
-            navigate={~p"/workspace/brains/#{@brain.id}/confirmation?intent=destroy"}
+            navigate={~p"/workspace/harnesses/#{@harness.id}/confirmation?intent=destroy"}
           >
             Destroying this brain permanently erases its chat history and
             memory, cancels its Stripe subscription, and removes its

@@ -41,8 +41,8 @@ defmodule GBrainWeb.Workspace.HomeLiveTest do
     test "shows a per-org count of brains", %{conn: conn} do
       user = user_fixture()
       org_a = org_fixture(creator: user, name: "Has-brains")
-      _b1 = brain_fixture(org_a)
-      _b2 = brain_fixture(org_a)
+      _b1 = harness_fixture(org_a)
+      _b2 = harness_fixture(org_a)
       _org_b = org_fixture(creator: user, name: "Empty")
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace")

@@ -32,10 +32,10 @@ defmodule Mix.Tasks.Gbrain.Brain.Compute do
     Mix.Task.run("app.start")
 
     harness_id = parse_harness_id()
-    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
-    brain = GBrain.Harnesses.with_runtime(brain)
+    harness = GBrain.Harnesses.get(harness_id) || Mix.raise("No harness with id #{harness_id}")
+    harness = GBrain.Harnesses.with_runtime(harness)
 
-    health = GBrain.Harnesses.compute_health(brain)
+    health = GBrain.Harnesses.compute_health(harness)
 
     print_state(health)
     print_events(health)

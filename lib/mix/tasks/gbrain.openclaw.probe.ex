@@ -40,16 +40,16 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
     Mix.Task.run("app.start")
     harness_id = parse_harness_id()
 
-    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
+    harness = GBrain.Harnesses.get(harness_id) || Mix.raise("No harness with id #{harness_id}")
 
     machine =
-      GBrain.Harnesses.current_machine(brain) ||
+      GBrain.Harnesses.current_machine(harness) ||
         Mix.raise("Brain ##{harness_id} has no machine row")
 
     cred =
-      GBrain.AgentControl.credentials_for(brain) ||
+      GBrain.AgentControl.credentials_for(harness) ||
         Mix.raise(
-          "Brain ##{harness_id} has no #{brain.agent}_credentials row. " <>
+          "Brain ##{harness_id} has no #{harness.agent}_credentials row. " <>
             "Re-provision via `mix gbrain.runtime.upgrade BRAIN=#{harness_id}`."
         )
 
@@ -62,7 +62,7 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
 
     Mix.shell().info(
       IO.ANSI.bright() <>
-        "Probing brain ##{brain.id} (#{brain.name}) at #{endpoint_url}…" <>
+        "Probing brain ##{harness.id} (#{harness.name}) at #{endpoint_url}…" <>
         IO.ANSI.reset()
     )
 

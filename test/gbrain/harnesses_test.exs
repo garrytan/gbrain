@@ -7,9 +7,9 @@ defmodule GBrain.HarnessesTest do
   describe "create/2" do
     test "creates a brain in an org" do
       org = org_fixture()
-      assert {:ok, brain} = Harnesses.create(org, %{"name" => "Watch SF"})
-      assert brain.org_id == org.id
-      assert brain.name == "Watch SF"
+      assert {:ok, harness} = Harnesses.create(org, %{"name" => "Watch SF"})
+      assert harness.org_id == org.id
+      assert harness.name == "Watch SF"
     end
 
     test "rejects missing name" do
@@ -26,31 +26,31 @@ defmodule GBrain.HarnessesTest do
 
   describe "entitlements" do
     test "record_entitlement creates the row first time, updates on subsequent calls" do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
-      assert {:ok, ent1} = Harnesses.record_entitlement(brain, "sub_one")
+      assert {:ok, ent1} = Harnesses.record_entitlement(harness, "sub_one")
       assert ent1.stripe_subscription_id == "sub_one"
 
-      assert {:ok, ent2} = Harnesses.record_entitlement(brain, "sub_two")
+      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_two")
       assert ent2.id == ent1.id
       assert ent2.stripe_subscription_id == "sub_two"
     end
 
     test "get_brain_by_subscription resolves through the entitlement" do
       org = org_fixture()
-      brain = brain_fixture(org)
-      {:ok, _} = Harnesses.record_entitlement(brain, "sub_xyz")
+      harness = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_xyz")
 
       assert %{id: id} = Harnesses.get_brain_by_subscription("sub_xyz")
-      assert id == brain.id
+      assert id == harness.id
     end
   end
 
   describe "list_for_org/1" do
     test "returns brains alphabetical by name" do
       org = org_fixture()
-      _b = brain_fixture(org, name: "Beta")
-      _a = brain_fixture(org, name: "Alpha")
+      _b = harness_fixture(org, name: "Beta")
+      _a = harness_fixture(org, name: "Alpha")
 
       assert ["Alpha", "Beta"] == Harnesses.list_for_org(org) |> Enum.map(& &1.name)
     end
@@ -58,10 +58,10 @@ defmodule GBrain.HarnessesTest do
 
   describe "with_runtime/1" do
     test "preloads entitlement and machine + fly_detail" do
-      brain = brain_fixture(org_fixture())
-      {:ok, _ent} = Harnesses.record_entitlement(brain, "sub_1")
+      harness = harness_fixture(org_fixture())
+      {:ok, _ent} = Harnesses.record_entitlement(harness, "sub_1")
 
-      preloaded = Harnesses.with_runtime(brain)
+      preloaded = Harnesses.with_runtime(harness)
       refute match?(%Ecto.Association.NotLoaded{}, preloaded.entitlement)
       refute match?(%Ecto.Association.NotLoaded{}, preloaded.machine)
     end
@@ -69,26 +69,26 @@ defmodule GBrain.HarnessesTest do
 
   describe "PubSub events" do
     test "subscribe + log delivers a :brain_event message to the subscriber" do
-      brain = brain_fixture(org_fixture())
-      :ok = Harnesses.subscribe(brain)
+      harness = harness_fixture(org_fixture())
+      :ok = Harnesses.subscribe(harness)
 
-      :ok = Harnesses.log(brain, "hello")
+      :ok = Harnesses.log(harness, "hello")
 
       assert_receive {:brain_event, :log, "hello"}, 500
     end
 
     test "broadcast_status delivers a :status event" do
-      brain = brain_fixture(org_fixture())
-      :ok = Harnesses.subscribe(brain)
+      harness = harness_fixture(org_fixture())
+      :ok = Harnesses.subscribe(harness)
 
-      :ok = Harnesses.broadcast_status(brain, :running)
+      :ok = Harnesses.broadcast_status(harness, :running)
 
       assert_receive {:brain_event, :status, :running}, 500
     end
 
     test "events are scoped to the brain — other brains' events don't leak" do
-      brain1 = brain_fixture(org_fixture())
-      brain2 = brain_fixture(org_fixture())
+      brain1 = harness_fixture(org_fixture())
+      brain2 = harness_fixture(org_fixture())
 
       :ok = Harnesses.subscribe(brain1)
       :ok = Harnesses.log(brain2, "for the other brain")
@@ -97,9 +97,9 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "topic/1 accepts both a brain struct and an integer id" do
-      brain = brain_fixture(org_fixture())
-      assert Harnesses.topic(brain) == Harnesses.topic(brain.id)
-      assert Harnesses.topic(brain) =~ ~r/^brain:\d+$/
+      harness = harness_fixture(org_fixture())
+      assert Harnesses.topic(harness) == Harnesses.topic(harness.id)
+      assert Harnesses.topic(harness) =~ ~r/^brain:\d+$/
     end
   end
 
@@ -110,22 +110,22 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "destroys the machine and re-enqueues provisioning", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _machine} = Harnesses.provision(brain)
-        assert Harnesses.current_machine(brain) != nil
+        {:ok, _machine} = Harnesses.provision(harness)
+        assert Harnesses.current_machine(harness) != nil
 
-        assert {:ok, %Oban.Job{}} = Harnesses.reset(brain)
-        assert Harnesses.current_machine(brain) == nil
+        assert {:ok, %Oban.Job{}} = Harnesses.reset(harness)
+        assert Harnesses.current_machine(harness) == nil
       end)
     end
 
     test "succeeds even when there's no current machine to destroy", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert {:ok, %Oban.Job{}} = Harnesses.reset(brain)
+        assert {:ok, %Oban.Job{}} = Harnesses.reset(harness)
       end)
     end
   end
@@ -137,22 +137,22 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "deletes the brain row and tears down the machine", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _machine} = Harnesses.provision(brain)
+        {:ok, _machine} = Harnesses.provision(harness)
 
-        assert :ok = Harnesses.delete(brain)
-        assert Harnesses.get(brain.id) == nil
+        assert :ok = Harnesses.delete(harness)
+        assert Harnesses.get(harness.id) == nil
       end)
     end
 
     test "deletes a brain that never had a machine", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert :ok = Harnesses.delete(brain)
-        assert Harnesses.get(brain.id) == nil
+        assert :ok = Harnesses.delete(harness)
+        assert Harnesses.get(harness.id) == nil
       end)
     end
 
@@ -162,22 +162,22 @@ defmodule GBrain.HarnessesTest do
       # This test asserts the *intent* path: with the opt off, the
       # function must not even attempt the call. Proven by the absence of
       # a stripe_cancel_outcome=:canceled in the operator-event metadata.
-      brain = brain_fixture(org_fixture())
-      {:ok, _} = Harnesses.record_entitlement(brain, "sub_xyz")
+      harness = harness_fixture(org_fixture())
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_xyz")
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert :ok = Harnesses.delete(brain, cancel_subscription: false)
-        assert Harnesses.get(brain.id) == nil
+        assert :ok = Harnesses.delete(harness, cancel_subscription: false)
+        assert Harnesses.get(harness.id) == nil
       end)
     end
 
     test "no-op on Stripe when there's no entitlement", %{agent: agent} do
       # Bare brain — no entitlement row. Must not raise even though the
       # default opt is `cancel_subscription: true`.
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert :ok = Harnesses.delete(brain)
+        assert :ok = Harnesses.delete(harness)
       end)
     end
   end
@@ -192,27 +192,27 @@ defmodule GBrain.HarnessesTest do
       # Without this, the org dashboard's brain card keeps reading
       # `:running` (or whatever the lifecycle status was) until the
       # worker finishes its Stripe + adapter calls.
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, machine} = Harnesses.provision(brain)
+        {:ok, machine} = Harnesses.provision(harness)
         assert machine.status == :running
 
-        {:ok, _job} = Harnesses.enqueue_delete(brain, confirmed_by_user_id: 0)
+        {:ok, _job} = Harnesses.enqueue_delete(harness, confirmed_by_user_id: 0)
 
         # Lifecycle status flips immediately, before the worker runs.
         # derive_status surfaces it because lifecycle != :running.
-        assert :destroying = Harnesses.derive_status(Harnesses.with_runtime(brain))
+        assert :destroying = Harnesses.derive_status(Harnesses.with_runtime(harness))
       end)
     end
 
     test "still enqueues when the brain has no machine yet", %{agent: agent} do
       # Brain row exists but never provisioned — mark_destroying fails
       # silently and we proceed with the worker, which no-ops cleanly.
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert {:ok, _job} = Harnesses.enqueue_delete(brain, confirmed_by_user_id: 0)
+        assert {:ok, _job} = Harnesses.enqueue_delete(harness, confirmed_by_user_id: 0)
       end)
     end
   end
@@ -224,22 +224,22 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "is a no-op when the brain has no machine", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert :ok = Harnesses.destroy_machine(brain)
+        assert :ok = Harnesses.destroy_machine(harness)
       end)
     end
 
     test "tears down the machine + volume and removes the row", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _machine} = Harnesses.provision(brain)
-        assert Harnesses.current_machine(brain) != nil
+        {:ok, _machine} = Harnesses.provision(harness)
+        assert Harnesses.current_machine(harness) != nil
 
-        assert :ok = Harnesses.destroy_machine(brain)
-        assert Harnesses.current_machine(brain) == nil
+        assert :ok = Harnesses.destroy_machine(harness)
+        assert Harnesses.current_machine(harness) == nil
 
         calls = GBrain.Infra.Adapters.Stub.calls(agent)
         assert Enum.any?(calls, &match?({:destroy_machine, _, _}, &1))
@@ -255,13 +255,13 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "destroys + recreates the container WITHOUT touching the volume", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
         calls_before = length(GBrain.Infra.Adapters.Stub.calls(agent))
 
-        assert {:ok, _machine} = Harnesses.recreate_machine(brain)
+        assert {:ok, _machine} = Harnesses.recreate_machine(harness)
 
         new_calls =
           GBrain.Infra.Adapters.Stub.calls(agent)
@@ -279,13 +279,13 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "leaves the brain in :running state with last_healthy_at refreshed", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
-        before = Harnesses.current_machine(brain)
+        {:ok, _} = Harnesses.provision(harness)
+        before = Harnesses.current_machine(harness)
 
-        assert {:ok, machine} = Harnesses.recreate_machine(brain)
+        assert {:ok, machine} = Harnesses.recreate_machine(harness)
         assert machine.status == :running
         assert DateTime.compare(machine.last_healthy_at, before.last_healthy_at) in [:gt, :eq]
       end)
@@ -293,13 +293,13 @@ defmodule GBrain.HarnessesTest do
 
     test "broadcasts :upgrading mid-flight, not :stopped — sidebar shows the right intent",
          %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
 
-        :ok = Harnesses.subscribe(brain)
-        assert {:ok, _} = Harnesses.recreate_machine(brain)
+        :ok = Harnesses.subscribe(harness)
+        assert {:ok, _} = Harnesses.recreate_machine(harness)
 
         # Recreate emits :upgrading first, then :running. The brain is
         # never actually "stopped" — that label was an accidental
@@ -311,26 +311,26 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "refuses a second concurrent recreate while one is in flight", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
 
         # Hand-flip the row to :upgrading so we can simulate the in-flight
         # state without racing the test against a live recreate. This is
         # exactly the row state a concurrent caller would see.
-        machine = Harnesses.current_machine(brain)
+        machine = Harnesses.current_machine(harness)
         Ecto.Changeset.change(machine, status: :upgrading) |> GBrain.Repo.update!()
 
-        assert {:error, :concurrent_upgrade} = Harnesses.recreate_machine(brain)
+        assert {:error, :concurrent_upgrade} = Harnesses.recreate_machine(harness)
       end)
     end
 
     test "returns {:error, :no_machine} when brain has never been provisioned", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert {:error, :no_machine} = Harnesses.recreate_machine(brain)
+        assert {:error, :no_machine} = Harnesses.recreate_machine(harness)
       end)
     end
   end
@@ -342,13 +342,13 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "mints an openclaw_credentials row keyed by harness_id", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
       end)
 
-      cred = GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: brain.id)
+      cred = GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: harness.id)
       assert cred
       assert is_binary(cred.auth_token)
       # Cloak round-trips on read, so what we get back is plaintext-shaped.
@@ -358,20 +358,20 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "auth_token is stored as ciphertext on disk, not plaintext", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
       end)
 
       # Read the raw bytea column, bypassing Cloak's read transform.
       {:ok, %{rows: [[raw]]}} =
         GBrain.Repo.query(
           "SELECT auth_token FROM openclaw_credentials WHERE harness_id = $1",
-          [brain.id]
+          [harness.id]
         )
 
-      cred = GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: brain.id)
+      cred = GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: harness.id)
 
       # The bytes on disk must NOT match the plaintext we get back through
       # the schema. If these match, encryption isn't happening.
@@ -379,10 +379,10 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "GATEWAY_AUTH_TOKEN is forwarded to the adapter via env", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
       end)
 
       calls = GBrain.Infra.Adapters.Stub.calls(agent)
@@ -400,30 +400,30 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "endpoint_url is persisted on the machine row from the adapter return", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
       end)
 
-      machine = Harnesses.current_machine(brain)
+      machine = Harnesses.current_machine(harness)
       # Stub returns endpoint: %{host: "localhost", port: 18_042}.
       assert machine.endpoint_url == "ws://localhost:18042"
     end
 
     test "recreate_machine reuses the existing token (does not mint a new one)", %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
 
         token_before =
-          GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: brain.id).auth_token
+          GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: harness.id).auth_token
 
-        {:ok, _} = Harnesses.recreate_machine(brain)
+        {:ok, _} = Harnesses.recreate_machine(harness)
 
         token_after =
-          GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: brain.id).auth_token
+          GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: harness.id).auth_token
 
         assert token_before == token_after
       end)
@@ -432,8 +432,8 @@ defmodule GBrain.HarnessesTest do
 
   describe "AgentControl dispatcher" do
     test "client_for/1 returns the openclaw client for a default brain" do
-      brain = %GBrain.Harnesses.Harness{agent: :openclaw}
-      assert GBrain.AgentControl.client_for(brain) == OpenclawGateway
+      harness = %GBrain.Harnesses.Harness{agent: :openclaw}
+      assert GBrain.AgentControl.client_for(harness) == OpenclawGateway
     end
 
     test "client_for/1 also accepts a bare atom" do
@@ -442,16 +442,16 @@ defmodule GBrain.HarnessesTest do
 
     test "credentials_for/1 returns the openclaw credentials for the brain" do
       {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _} = Harnesses.provision(brain)
+        {:ok, _} = Harnesses.provision(harness)
       end)
 
-      brain = GBrain.Repo.reload!(brain)
-      cred = GBrain.AgentControl.credentials_for(brain)
+      harness = GBrain.Repo.reload!(harness)
+      cred = GBrain.AgentControl.credentials_for(harness)
       assert %GBrain.OpenClaw.Credential{} = cred
-      assert cred.harness_id == brain.id
+      assert cred.harness_id == harness.id
     end
   end
 
@@ -463,10 +463,10 @@ defmodule GBrain.HarnessesTest do
 
     test "provision/1 tags the volume + machine with app=gbrain and gbrain.harness_id",
          %{agent: agent} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        {:ok, _machine} = Harnesses.provision(brain)
+        {:ok, _machine} = Harnesses.provision(harness)
       end)
 
       calls = GBrain.Infra.Adapters.Stub.calls(agent)
@@ -481,10 +481,10 @@ defmodule GBrain.HarnessesTest do
       mach_labels = Keyword.get(mach_opts, :labels, [])
 
       assert {"app", "gbrain"} in vol_labels
-      assert {"gbrain.harness_id", Integer.to_string(brain.id)} in vol_labels
+      assert {"gbrain.harness_id", Integer.to_string(harness.id)} in vol_labels
 
       assert {"app", "gbrain"} in mach_labels
-      assert {"gbrain.harness_id", Integer.to_string(brain.id)} in mach_labels
+      assert {"gbrain.harness_id", Integer.to_string(harness.id)} in mach_labels
     end
   end
 
@@ -495,36 +495,36 @@ defmodule GBrain.HarnessesTest do
       # touching the network. Safe paths fall through to the URL
       # builder which returns :no_machine here. That's how we tell
       # the two apart.
-      {:ok, brain: brain_fixture(org_fixture())}
+      {:ok, harness: harness_fixture(org_fixture())}
     end
 
-    test "rejects path traversal", %{brain: brain} do
-      assert {:error, :unsafe_path} = Harnesses.read_note(brain, "../etc/passwd")
-      assert {:error, :unsafe_path} = Harnesses.read_note(brain, "watches/../../etc/passwd.md")
+    test "rejects path traversal", %{harness: harness} do
+      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "../etc/passwd")
+      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/../../etc/passwd.md")
     end
 
-    test "rejects absolute paths", %{brain: brain} do
-      assert {:error, :unsafe_path} = Harnesses.read_note(brain, "/etc/passwd.md")
+    test "rejects absolute paths", %{harness: harness} do
+      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "/etc/passwd.md")
     end
 
-    test "rejects non-.md suffixes", %{brain: brain} do
-      assert {:error, :unsafe_path} = Harnesses.read_note(brain, "watches/x.txt")
-      assert {:error, :unsafe_path} = Harnesses.read_note(brain, "watches/x")
+    test "rejects non-.md suffixes", %{harness: harness} do
+      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x.txt")
+      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x")
     end
 
-    test "rejects shell metacharacters", %{brain: brain} do
-      assert {:error, :unsafe_path} = Harnesses.read_note(brain, "watches/x;rm -rf.md")
-      assert {:error, :unsafe_path} = Harnesses.read_note(brain, "watches/x`whoami`.md")
-      assert {:error, :unsafe_path} = Harnesses.read_note(brain, "watches/x$(id).md")
+    test "rejects shell metacharacters", %{harness: harness} do
+      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x;rm -rf.md")
+      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x`whoami`.md")
+      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x$(id).md")
     end
 
-    test "accepts well-formed kebab-case paths (falls through to transport)", %{brain: brain} do
+    test "accepts well-formed kebab-case paths (falls through to transport)", %{harness: harness} do
       # Safe path passes the check and reaches the URL builder —
       # for a brain with no machine, that returns :no_machine.
       # Different error == different code path, which is what
       # we're asserting.
       assert {:error, :no_machine} =
-               Harnesses.read_note(brain, "meetings/sf-rules-committee/2026-04-22--abc.md")
+               Harnesses.read_note(harness, "meetings/sf-rules-committee/2026-04-22--abc.md")
     end
   end
 end

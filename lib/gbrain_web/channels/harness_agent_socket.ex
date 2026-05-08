@@ -1,4 +1,4 @@
-defmodule GBrainWeb.BrainAgentSocket do
+defmodule GBrainWeb.HarnessAgentSocket do
   @moduledoc """
   Phoenix.Socket entry point for brain → mothership agent presence.
   Mounted at `/socket/brain-agent` (see `endpoint.ex`).
@@ -32,7 +32,7 @@ defmodule GBrainWeb.BrainAgentSocket do
   # `join/3` validate the `<id>:agent` shape via
   # `AgentPresence.harness_id_from_topic/1`. This socket is dedicated to
   # brain agent connections — nothing else lands here.
-  channel "brains:*", GBrainWeb.BrainAgentChannel
+  channel "harnesses:*", GBrainWeb.HarnessAgentChannel
 
   @impl true
   def connect(%{"token" => token, "harness_id" => harness_id_param}, socket, _connect_info)

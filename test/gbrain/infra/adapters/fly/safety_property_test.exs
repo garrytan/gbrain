@@ -105,7 +105,7 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyPropertyTest do
     end
   end
 
-  property "assert_belongs_to_brain!/2 raises unless app_name matches tenant_app_name!(harness_id)" do
+  property "assert_belongs_to_harness!/2 raises unless app_name matches tenant_app_name!(harness_id)" do
     check all(
             target <- member_of(@valid_targets),
             harness_id <- positive_integer(),
@@ -116,10 +116,10 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyPropertyTest do
       mine = Safety.tenant_app_name!(harness_id)
       not_mine = Safety.tenant_app_name!(other_id)
 
-      assert Safety.assert_belongs_to_brain!(%{"app_name" => mine}, harness_id) == :ok
+      assert Safety.assert_belongs_to_harness!(%{"app_name" => mine}, harness_id) == :ok
 
       assert_raise RuntimeError, fn ->
-        Safety.assert_belongs_to_brain!(%{"app_name" => not_mine}, harness_id)
+        Safety.assert_belongs_to_harness!(%{"app_name" => not_mine}, harness_id)
       end
     end
   end

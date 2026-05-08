@@ -31,33 +31,33 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
     Mix.Task.run("app.start")
 
     harness_id = parse_harness_id()
-    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
-    brain = GBrain.Harnesses.with_runtime(brain)
+    harness = GBrain.Harnesses.get(harness_id) || Mix.raise("No harness with id #{harness_id}")
+    harness = GBrain.Harnesses.with_runtime(harness)
 
     print_section("Brain", [
-      {"id", brain.id},
-      {"name", brain.name},
-      {"org_id", brain.org_id},
-      {"agent", brain.agent}
+      {"id", harness.id},
+      {"name", harness.name},
+      {"org_id", harness.org_id},
+      {"agent", harness.agent}
     ])
 
-    machine = brain.machine
+    machine = harness.machine
 
     print_section("Machine", machine_lines(machine))
 
-    health = GBrain.Harnesses.compute_health(brain)
+    health = GBrain.Harnesses.compute_health(harness)
     print_section("Compute", compute_lines(health))
 
-    print_section("Timeline", timeline_lines(brain))
+    print_section("Timeline", timeline_lines(harness))
 
     print_section("Derived status", [
-      {"status", inspect(GBrain.Harnesses.derive_status(brain))}
+      {"status", inspect(GBrain.Harnesses.derive_status(harness))}
     ])
 
     if machine && machine.external_id do
-      run_remote(brain, "Gateway health", ["openclaw", "gateway", "health"])
-      run_remote(brain, "Tasks", ["openclaw", "tasks", "list"], lines: 8)
-      run_remote(brain, "Active sessions (30 min)", ["openclaw", "sessions", "--active", "30"])
+      run_remote(harness, "Gateway health", ["openclaw", "gateway", "health"])
+      run_remote(harness, "Tasks", ["openclaw", "tasks", "list"], lines: 8)
+      run_remote(harness, "Active sessions (30 min)", ["openclaw", "sessions", "--active", "30"])
     else
       IO.puts(
         IO.ANSI.yellow() <> "\n(no container — skipping gateway introspection)" <> IO.ANSI.reset()
@@ -87,8 +87,8 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
   defp extra_compute_lines(:missing, %{reason: reason}), do: [{"reason", inspect(reason)}]
   defp extra_compute_lines(_, _), do: []
 
-  defp timeline_lines(brain) do
-    case GBrain.Harnesses.Lifecycle.timeline(brain, limit: 8) do
+  defp timeline_lines(harness) do
+    case GBrain.Harnesses.Lifecycle.timeline(harness, limit: 8) do
       [] ->
         [{"(none)", "—"}]
 
@@ -140,14 +140,14 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
     end)
   end
 
-  defp run_remote(brain, title, cmd, opts \\ []) do
+  defp run_remote(harness, title, cmd, opts \\ []) do
     IO.puts(
       "\n" <>
         IO.ANSI.bright() <>
         "── #{title} " <> String.duplicate("─", max(0, 60 - byte_size(title))) <> IO.ANSI.reset()
     )
 
-    case GBrain.Harnesses.exec(brain, cmd) do
+    case GBrain.Harnesses.exec(harness, cmd) do
       {:ok, output} ->
         output
         |> String.trim()

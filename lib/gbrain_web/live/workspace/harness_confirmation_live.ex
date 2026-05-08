@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainConfirmationLive do
+defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
   @moduledoc """
   The brain's confirmation resource — `…/confirmation?intent=…`.
 
@@ -25,7 +25,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
   use GBrainWeb, :live_view
 
   alias GBrain.{Harnesses, Orgs}
-  alias GBrainWeb.Workspace.BrainAccess
+  alias GBrainWeb.Workspace.HarnessAccess
   import GBrainWeb.ConfirmationComponent
 
   @impl true
@@ -33,15 +33,15 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
     user = socket.assigns[:current_user]
     intent = params["intent"] || "destroy"
 
-    with {:ok, brain, org} <- BrainAccess.authorize(user, harness_id),
+    with {:ok, harness, org} <- HarnessAccess.authorize(user, harness_id),
          true <- Orgs.admin?(org, user) || {:not_admin, org},
          :ok <- valid_intent?(intent) do
-      brain = Harnesses.with_runtime(brain)
+      harness = Harnesses.with_runtime(harness)
 
       {:ok,
        socket
        |> assign(:user, user)
-       |> assign(:brain, brain)
+       |> assign(:harness, harness)
        |> assign(:org, org)
        |> assign(:intent, intent)
        |> assign(:confirm_ready?, false)
@@ -70,11 +70,11 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
   @impl true
   def handle_event("validate", %{"confirmation" => params}, socket) do
     typed = params["confirmation_text"] || ""
-    %{brain: brain, challenge: challenge} = socket.assigns
+    %{harness: harness, challenge: challenge} = socket.assigns
 
     ready? =
       case challenge do
-        :type_subject_name -> typed == brain.name
+        :type_subject_name -> typed == harness.name
         :click -> true
       end
 
@@ -88,13 +88,13 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
   def handle_event("confirm", %{"confirmation" => params}, socket) do
     typed = params["confirmation_text"] || ""
     answer = params["answer"]
-    %{brain: brain, intent: intent, challenge: challenge} = socket.assigns
+    %{harness: harness, intent: intent, challenge: challenge} = socket.assigns
 
     cond do
       answer != "yes" ->
-        {:noreply, redirect(socket, to: ~p"/workspace/brains/#{brain.id}/settings")}
+        {:noreply, redirect(socket, to: ~p"/workspace/harnesses/#{harness.id}/settings")}
 
-      challenge == :type_subject_name and typed != brain.name ->
+      challenge == :type_subject_name and typed != harness.name ->
         # Server-side guard. Mirrors the live `confirm_ready?` check so a
         # non-JS client (or a determined-but-mistaken one) can't bypass.
         {:noreply,
@@ -117,7 +117,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
     {:noreply,
      socket
      |> assign(:state, :done)
-     |> assign(:heading, "#{socket.assigns.brain.name} destroyed.")
+     |> assign(:heading, "#{socket.assigns.harness.name} destroyed.")
      |> assign(
        :progress_items,
        Enum.map(socket.assigns.progress_items, &Map.put(&1, :status, :done))
@@ -135,7 +135,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
     <.confirmation
       heading={@heading}
       subject_label="brain"
-      subject_name={@brain.name}
+      subject_name={@harness.name}
       consequences={@consequences}
       tone={:destructive}
       challenge={@challenge}
@@ -143,11 +143,11 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
       confirm_ready?={@confirm_ready?}
       confirm_label={@confirm_label}
       cancel_label={@cancel_label}
-      cancel_path={~p"/workspace/brains/#{@brain.id}/settings"}
+      cancel_path={~p"/workspace/harnesses/#{@harness.id}/settings"}
       state={@state}
       progress_items={@progress_items}
       progress_heading="Tearing down"
-      done_label={"#{@brain.name} has been destroyed."}
+      done_label={"#{@harness.name} has been destroyed."}
       done_path={~p"/workspace/orgs/#{@org.id}"}
       done_button_label={"Back to #{@org.name}"}
     >
@@ -165,20 +165,20 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
   defp valid_intent?(_), do: {:error, :unknown_intent}
 
   defp assign_intent(socket, "destroy") do
-    brain = socket.assigns.brain
+    harness = socket.assigns.harness
 
     socket
-    |> assign(:page_title, "Destroy #{brain.name}?")
-    |> assign(:heading, "Destroy #{brain.name}?")
+    |> assign(:page_title, "Destroy #{harness.name}?")
+    |> assign(:heading, "Destroy #{harness.name}?")
     |> assign(:challenge, :type_subject_name)
-    |> assign(:confirm_label, "Destroy #{brain.name}")
+    |> assign(:confirm_label, "Destroy #{harness.name}")
     |> assign(:cancel_label, "Keep this brain")
     |> assign(
       :body_text,
       "You're about to permanently destroy this brain. This cannot be undone — even by support."
     )
     |> assign(:consequences, [
-      "Brain ##{brain.id} (#{brain.name}) is permanently destroyed.",
+      "Brain ##{harness.id} (#{harness.name}) is permanently destroyed.",
       "All chat history, sessions, and agent memory on its volume are erased.",
       "The Stripe subscription is canceled — billing stops immediately.",
       "Other brains in this org are unaffected."
@@ -186,11 +186,11 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
   end
 
   defp assign_intent(socket, "reprovision") do
-    brain = socket.assigns.brain
+    harness = socket.assigns.harness
 
     socket
-    |> assign(:page_title, "Reprovision #{brain.name}?")
-    |> assign(:heading, "Reprovision #{brain.name}?")
+    |> assign(:page_title, "Reprovision #{harness.name}?")
+    |> assign(:heading, "Reprovision #{harness.name}?")
     |> assign(:challenge, :click)
     |> assign(:confirm_label, "Reprovision")
     |> assign(:cancel_label, "Keep current state")
@@ -207,46 +207,46 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLive do
   end
 
   defp dispatch("destroy", socket) do
-    %{brain: brain, user: user} = socket.assigns
+    %{harness: harness, user: user} = socket.assigns
 
     # Subscribe BEFORE enqueueing so we don't miss the final
     # `:destroyed` broadcast that fires after the worker deletes the
     # brain row. The watcher stays mounted; the LV redirects back to
     # the org dashboard once the brain row is gone.
-    :ok = Harnesses.subscribe(brain.id)
+    :ok = Harnesses.subscribe(harness.id)
 
-    {:ok, _job} = Harnesses.enqueue_delete(brain, confirmed_by_user_id: user.id)
+    {:ok, _job} = Harnesses.enqueue_delete(harness, confirmed_by_user_id: user.id)
 
     {:noreply,
      socket
      |> assign(:state, :watching)
-     |> assign(:heading, "Destroying #{brain.name}…")
+     |> assign(:heading, "Destroying #{harness.name}…")
      |> assign(:progress_items, [
-       %{id: {:brain, brain.id}, label: ~s|Brain "#{brain.name}"|, status: :in_progress}
+       %{id: {:harness, harness.id}, label: ~s|Brain "#{harness.name}"|, status: :in_progress}
      ])}
   end
 
   defp dispatch("reprovision", socket) do
-    %{brain: brain} = socket.assigns
+    %{harness: harness} = socket.assigns
 
-    case Harnesses.reset(brain) do
+    case Harnesses.reset(harness) do
       {:ok, _job} ->
         {:noreply,
          socket
-         |> put_flash(:info, "Reprovisioning #{brain.name}. Watch the details panel.")
-         |> redirect(to: ~p"/workspace/brains/#{brain.id}/chat")}
+         |> put_flash(:info, "Reprovisioning #{harness.name}. Watch the details panel.")
+         |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chat")}
 
       {:error, reason} ->
         require Logger
 
         Logger.warning(
-          "[brain_confirmation] reprovision failed for brain=#{brain.id}: #{inspect(reason)}"
+          "[brain_confirmation] reprovision failed for brain=#{harness.id}: #{inspect(reason)}"
         )
 
         {:noreply,
          socket
          |> put_flash(:error, "Couldn't reprovision right now. Try again in a moment.")
-         |> redirect(to: ~p"/workspace/brains/#{brain.id}/chat")}
+         |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chat")}
     end
   end
 

@@ -6,10 +6,10 @@ defmodule GBrain.Harnesses.MachineFlyDetailTest do
   import GBrain.TestHelpers
 
   setup do
-    brain = brain_fixture(org_fixture())
+    harness = harness_fixture(org_fixture())
 
     {:ok, machine} =
-      %{harness_id: brain.id, adapter: :fly, status: :pending}
+      %{harness_id: harness.id, adapter: :fly, status: :pending}
       |> Machine.create_changeset()
       |> Repo.insert()
 
@@ -48,7 +48,7 @@ defmodule GBrain.Harnesses.MachineFlyDetailTest do
   test "enforces unique fly_machine_id when present", %{machine: machine} do
     {:ok, second} =
       %{
-        harness_id: brain_fixture(org_fixture()).id,
+        harness_id: harness_fixture(org_fixture()).id,
         adapter: :fly,
         status: :pending
       }

@@ -94,7 +94,7 @@ defmodule GBrainWeb.Router do
   scope "/", GBrainWeb.Billing do
     pipe_through :browser
 
-    get "/checkout/brain", CheckoutController, :brain
+    get "/checkout/harness", CheckoutController, :harness
     get "/checkout/abilities/:ability_id", CheckoutController, :ability
     get "/checkout/success", CheckoutController, :success
   end
@@ -132,12 +132,12 @@ defmodule GBrainWeb.Router do
            AccountIdentityConfirmationLive,
            :show
 
-      live "/brains/:harness_id/chat", BrainChatLive, :show
-      live "/brains/:harness_id/notes", BrainNotesLive, :show
-      live "/brains/:harness_id/notes/*path", BrainNotesLive, :show
-      live "/brains/:harness_id/schedule", BrainScheduleLive, :show
-      live "/brains/:harness_id/settings", BrainSettingsLive, :show
-      live "/brains/:harness_id/confirmation", BrainConfirmationLive, :show
+      live "/harnesses/:harness_id/chat", HarnessChatLive, :show
+      live "/harnesses/:harness_id/notes", HarnessNotesLive, :show
+      live "/harnesses/:harness_id/notes/*path", HarnessNotesLive, :show
+      live "/harnesses/:harness_id/schedule", HarnessScheduleLive, :show
+      live "/harnesses/:harness_id/settings", HarnessSettingsLive, :show
+      live "/harnesses/:harness_id/confirmation", HarnessConfirmationLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
       live "/orgs/:org_id/settings", OrgSettingsLive, :show
       live "/orgs/:org_id/confirmation", OrgConfirmationLive, :show
@@ -162,10 +162,10 @@ defmodule GBrainWeb.Router do
 
     live_session :admin,
       on_mount: [{GBrainWeb.Admin.Auth, :require_admin}] do
-      live "/", BrainsLive, :index
-      live "/brains", BrainsLive, :index
-      live "/brains/:harness_id/activity", BrainActivityLive, :show
-      live "/brains/:harness_id/skills", BrainSkillsLive, :show
+      live "/", HarnessesLive, :index
+      live "/harnesses", HarnessesLive, :index
+      live "/harnesses/:harness_id/activity", HarnessActivityLive, :show
+      live "/harnesses/:harness_id/skills", HarnessSkillsLive, :show
       live "/waitlist", WaitlistLive, :index
     end
   end

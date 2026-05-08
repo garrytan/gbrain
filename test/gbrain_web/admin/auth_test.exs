@@ -84,22 +84,22 @@ defmodule GBrainWeb.Admin.AuthTest do
       expect_404(signed_in(conn, stranger.id), ~p"/admin")
     end
 
-    test "GET /admin/brains/123/activity returns 404 for an anonymous visitor", %{conn: conn} do
-      expect_404(conn, ~p"/admin/brains/123/activity")
+    test "GET /admin/harnesses/123/activity returns 404 for an anonymous visitor", %{conn: conn} do
+      expect_404(conn, ~p"/admin/harnesses/123/activity")
     end
 
-    test "GET /admin/brains/:id/activity returns 404 for a signed-in non-admin", %{conn: conn} do
+    test "GET /admin/harnesses/:id/activity returns 404 for a signed-in non-admin", %{conn: conn} do
       stranger = user_fixture(email: "someoneelse@example.com")
       org = org_fixture()
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
-      expect_404(signed_in(conn, stranger.id), ~p"/admin/brains/#{brain.id}/activity")
+      expect_404(signed_in(conn, stranger.id), ~p"/admin/harnesses/#{harness.id}/activity")
     end
 
     test "an allow-listed admin sees the page", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
 
-      conn = get(signed_in(conn, admin.id), ~p"/admin/brains")
+      conn = get(signed_in(conn, admin.id), ~p"/admin/harnesses")
       assert html_response(conn, 200) =~ "admin / brains"
     end
 
@@ -132,7 +132,7 @@ defmodule GBrainWeb.Admin.AuthTest do
     test "admin LV mount succeeds", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
 
-      assert {:ok, _lv, html} = live(signed_in(conn, admin.id), ~p"/admin/brains")
+      assert {:ok, _lv, html} = live(signed_in(conn, admin.id), ~p"/admin/harnesses")
       assert html =~ "admin / brains"
     end
   end

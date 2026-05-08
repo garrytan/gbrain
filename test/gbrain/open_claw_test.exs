@@ -9,20 +9,20 @@ defmodule GBrain.OpenClawTest do
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
 
-  defp running_machine!(brain, attrs \\ []) do
+  defp running_machine!(harness, attrs \\ []) do
     attrs =
       Keyword.merge(
         [
           adapter: :docker,
           status: :running,
-          external_id: "gbrain-b#{brain.id}",
+          external_id: "gbrain-b#{harness.id}",
           endpoint_url: "ws://127.0.0.1:18789"
         ],
         attrs
       )
 
     %Machine{
-      harness_id: brain.id,
+      harness_id: harness.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
       external_id: attrs[:external_id],
@@ -31,8 +31,8 @@ defmodule GBrain.OpenClawTest do
     |> Repo.insert!()
   end
 
-  defp insert_credential!(brain) do
-    %{harness_id: brain.id, auth_token: "tok-test-#{brain.id}"}
+  defp insert_credential!(harness) do
+    %{harness_id: harness.id, auth_token: "tok-test-#{harness.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
   end
@@ -45,21 +45,21 @@ defmodule GBrain.OpenClawTest do
 
   describe "pending?/1 (refresh-resilient thinking indicator)" do
     test "is false before anything is sent" do
-      brain = brain_fixture(org_fixture())
-      refute OpenClaw.pending?(brain)
+      harness = harness_fixture(org_fixture())
+      refute OpenClaw.pending?(harness)
     end
 
     test "flips to true while the assistant task is in flight, then back to false" do
       user = user_fixture()
-      brain = brain_fixture(org_fixture(creator: user))
-      _ = running_machine!(brain)
+      harness = harness_fixture(org_fixture(creator: user))
+      _ = running_machine!(harness)
 
-      :ok = GBrain.Harnesses.subscribe(brain)
+      :ok = GBrain.Harnesses.subscribe(harness)
 
       # Trigger the async assistant call. The Stub adapter has no agent
       # bound in this process, so the task will quickly fail and clear
       # the pending flag in its `after` block.
-      assert {:ok, _msg} = OpenClaw.send_message(brain, user, "ping")
+      assert {:ok, _msg} = OpenClaw.send_message(harness, user, "ping")
 
       # The mark_pending happens synchronously inside send_message before
       # the task is spawned, so this should observe the true state at
@@ -68,17 +68,17 @@ defmodule GBrain.OpenClawTest do
       assert_receive {:brain_event, :pending, true}, 500
       assert_receive {:brain_event, :pending, false}, 1500
 
-      refute OpenClaw.pending?(brain)
+      refute OpenClaw.pending?(harness)
     end
   end
 
   describe "system_message/2" do
     test "inserts a :system message and broadcasts it on the brain topic" do
-      brain = brain_fixture(org_fixture())
-      :ok = GBrain.Harnesses.subscribe(brain)
+      harness = harness_fixture(org_fixture())
+      :ok = GBrain.Harnesses.subscribe(harness)
 
       assert {:ok, %Message{role: :system, content: "Brain reset by Brad"}} =
-               OpenClaw.system_message(brain, "Brain reset by Brad")
+               OpenClaw.system_message(harness, "Brain reset by Brad")
 
       assert_receive {:brain_event, :message, %Message{role: :system}}, 500
     end
@@ -87,37 +87,37 @@ defmodule GBrain.OpenClawTest do
   describe "send_message/3" do
     test "rejects empty content" do
       user = user_fixture()
-      brain = brain_fixture(org_fixture(creator: user))
-      _ = running_machine!(brain)
+      harness = harness_fixture(org_fixture(creator: user))
+      _ = running_machine!(harness)
 
-      assert {:error, :empty} = OpenClaw.send_message(brain, user, "   ")
+      assert {:error, :empty} = OpenClaw.send_message(harness, user, "   ")
       assert Repo.aggregate(Message, :count, :id) == 0
     end
 
     test "rejects when the brain has no machine" do
       user = user_fixture()
-      brain = brain_fixture(org_fixture(creator: user))
+      harness = harness_fixture(org_fixture(creator: user))
 
-      assert {:error, :no_machine} = OpenClaw.send_message(brain, user, "hi")
+      assert {:error, :no_machine} = OpenClaw.send_message(harness, user, "hi")
     end
 
     test "rejects when the machine has no external_id (pre-backfill)" do
       user = user_fixture()
-      brain = brain_fixture(org_fixture(creator: user))
-      _ = running_machine!(brain, external_id: nil)
+      harness = harness_fixture(org_fixture(creator: user))
+      _ = running_machine!(harness, external_id: nil)
 
-      assert {:error, :no_machine} = OpenClaw.send_message(brain, user, "hi")
+      assert {:error, :no_machine} = OpenClaw.send_message(harness, user, "hi")
     end
 
     test "persists the user message and broadcasts it on the brain topic" do
       user = user_fixture(name: "Brad")
-      brain = brain_fixture(org_fixture(creator: user))
-      _ = running_machine!(brain)
+      harness = harness_fixture(org_fixture(creator: user))
+      _ = running_machine!(harness)
 
-      :ok = GBrain.Harnesses.subscribe(brain)
+      :ok = GBrain.Harnesses.subscribe(harness)
 
       assert {:ok, %Message{role: :user, content: "Hello"}} =
-               OpenClaw.send_message(brain, user, "Hello")
+               OpenClaw.send_message(harness, user, "Hello")
 
       assert_receive {:brain_event, :message, %Message{role: :user, content: "Hello"}}, 500
     end
@@ -125,9 +125,9 @@ defmodule GBrain.OpenClawTest do
 
   describe "chat/3" do
     test "calls the agent method over WS and returns the assistant text" do
-      brain = brain_fixture(org_fixture())
-      _ = running_machine!(brain)
-      _ = insert_credential!(brain)
+      harness = harness_fixture(org_fixture())
+      _ = running_machine!(harness)
+      _ = insert_credential!(harness)
 
       defmodule FakeWS.Echo do
         def call(url, token, method, params, opts) do
@@ -149,20 +149,20 @@ defmodule GBrain.OpenClawTest do
       Process.register(self(), :test_collector)
       with_fake_ws(FakeWS.Echo)
 
-      assert {:ok, "hello back"} = OpenClaw.chat(brain, "what's up?")
+      assert {:ok, "hello back"} = OpenClaw.chat(harness, "what's up?")
 
       assert_received {:ws_call, _url, "tok-test-" <> _, "agent", params, opts}
       assert params["message"] == "what's up?"
-      assert params["sessionId"] == OpenClaw.session_id(brain)
+      assert params["sessionId"] == OpenClaw.session_id(harness)
       assert params["agentId"] == "main"
       assert is_binary(params["idempotencyKey"]) and byte_size(params["idempotencyKey"]) > 0
       assert opts[:expect_final] == true
     end
 
     test "surfaces gateway-side agent errors as {:error, {:agent_error, summary}}" do
-      brain = brain_fixture(org_fixture())
-      _ = running_machine!(brain)
-      _ = insert_credential!(brain)
+      harness = harness_fixture(org_fixture())
+      _ = running_machine!(harness)
+      _ = insert_credential!(harness)
 
       defmodule FakeWS.AgentErr do
         def call(_url, _token, _method, _params, _opts) do
@@ -172,13 +172,13 @@ defmodule GBrain.OpenClawTest do
 
       with_fake_ws(FakeWS.AgentErr)
 
-      assert {:error, {:agent_error, "model exploded"}} = OpenClaw.chat(brain, "msg")
+      assert {:error, {:agent_error, "model exploded"}} = OpenClaw.chat(harness, "msg")
     end
 
     test "passes through transport-level errors verbatim" do
-      brain = brain_fixture(org_fixture())
-      _ = running_machine!(brain)
-      _ = insert_credential!(brain)
+      harness = harness_fixture(org_fixture())
+      _ = running_machine!(harness)
+      _ = insert_credential!(harness)
 
       defmodule FakeWS.Down do
         def call(_url, _token, _method, _params, _opts), do: {:error, :final_response_timeout}
@@ -186,7 +186,7 @@ defmodule GBrain.OpenClawTest do
 
       with_fake_ws(FakeWS.Down)
 
-      assert {:error, :final_response_timeout} = OpenClaw.chat(brain, "msg")
+      assert {:error, :final_response_timeout} = OpenClaw.chat(harness, "msg")
     end
   end
 
@@ -197,9 +197,9 @@ defmodule GBrain.OpenClawTest do
     # when the user opens /skills expecting to see the inventory.
 
     test "ensures pairing before issuing skills.status" do
-      brain = brain_fixture(org_fixture())
-      _ = running_machine!(brain)
-      _ = insert_credential!(brain)
+      harness = harness_fixture(org_fixture())
+      _ = running_machine!(harness)
+      _ = insert_credential!(harness)
 
       defmodule FakeWS.SkillsOK do
         def call(url, token, method, params), do: call(url, token, method, params, [])
@@ -215,19 +215,19 @@ defmodule GBrain.OpenClawTest do
 
       {result, calls} =
         GBrain.OpenClaw.Pairing.Stub.with_recording(fn ->
-          GBrain.Harnesses.list_skills(brain)
+          GBrain.Harnesses.list_skills(harness)
         end)
 
       assert {:ok, %{"skills" => []}} = result
       assert [{:ensure_paired, harness_id, _opts}] = calls
-      assert harness_id == brain.id
+      assert harness_id == harness.id
       assert_received :skills_called
     end
 
     test "surfaces a pairing failure without issuing skills.status" do
-      brain = brain_fixture(org_fixture())
-      _ = running_machine!(brain)
-      _ = insert_credential!(brain)
+      harness = harness_fixture(org_fixture())
+      _ = running_machine!(harness)
+      _ = insert_credential!(harness)
 
       defmodule FakeWS.SkillsForbidden do
         def call(url, token, method, params), do: call(url, token, method, params, [])
@@ -249,7 +249,7 @@ defmodule GBrain.OpenClawTest do
       Application.put_env(:gbrain, :openclaw_pairing_module, PairingErr)
       on_exit(fn -> Application.put_env(:gbrain, :openclaw_pairing_module, prior) end)
 
-      assert {:error, :pairing_timeout} = GBrain.Harnesses.list_skills(brain)
+      assert {:error, :pairing_timeout} = GBrain.Harnesses.list_skills(harness)
       refute_received :skills_called
     end
   end

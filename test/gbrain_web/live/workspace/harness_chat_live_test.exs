@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainChatLiveTest do
+defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   use GBrainWeb.ConnCase, async: true
 
   import Ecto.Query
@@ -19,7 +19,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
   # Also seeds `last_agent_*` columns to a healthy reading so the new
   # `Harnesses.derive_status/1` returns `:running`. Tests that want
   # `:unreachable` or `:degraded` override the relevant attrs.
-  defp running_machine!(brain, attrs \\ []) do
+  defp running_machine!(harness, attrs \\ []) do
     now = DateTime.utc_now()
 
     attrs =
@@ -27,7 +27,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
         [
           adapter: :docker,
           status: :running,
-          external_id: "gbrain-b#{brain.id}",
+          external_id: "gbrain-b#{harness.id}",
           last_agent_at: now,
           last_agent_status: :ok,
           last_agent_latency_ms: 12,
@@ -37,7 +37,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       )
 
     %Machine{
-      harness_id: brain.id,
+      harness_id: harness.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
       external_id: attrs[:external_id],
@@ -52,53 +52,54 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
   test "renders the brain name in the sidebar for a member", %{conn: conn} do
     user = user_fixture()
     org = org_fixture(creator: user, name: "Acme Inc")
-    brain = brain_fixture(org, name: "Brad's brain")
+    harness = harness_fixture(org, name: "Brad's brain")
 
-    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
     assert html =~ "Brad&#39;s brain"
   end
 
   test "shows 'Not yet provisioned' when no machine exists", %{conn: conn} do
     user = user_fixture()
     org = org_fixture(creator: user)
-    brain = brain_fixture(org)
+    harness = harness_fixture(org)
 
-    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
     assert html =~ "Not yet provisioned"
   end
 
   test "non-member is redirected", %{conn: conn} do
     other = user_fixture()
     org = org_fixture()
-    brain = brain_fixture(org)
+    harness = harness_fixture(org)
 
     assert {:error, {:redirect, %{to: "/workspace"}}} =
-             live(session_as(conn, other), ~p"/workspace/brains/#{brain.id}/chat")
+             live(session_as(conn, other), ~p"/workspace/harnesses/#{harness.id}/chat")
   end
 
-  test "missing brain redirects to workspace", %{conn: conn} do
+  test "missing harness redirects to workspace", %{conn: conn} do
     user = user_fixture()
 
     assert {:error, {:redirect, %{to: "/workspace"}}} =
-             live(session_as(conn, user), ~p"/workspace/brains/9999999/chat")
+             live(session_as(conn, user), ~p"/workspace/harnesses/9999999/chat")
   end
 
   test "anonymous visit redirects home", %{conn: conn} do
     org = org_fixture()
-    brain = brain_fixture(org)
+    harness = harness_fixture(org)
 
     assert {:error, {:redirect, %{to: "/"}}} =
-             live(conn, ~p"/workspace/brains/#{brain.id}/chat")
+             live(conn, ~p"/workspace/harnesses/#{harness.id}/chat")
   end
 
   describe "chat (running brain)" do
     test "shows the chat form when the brain is running", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ "No messages yet"
       assert html =~ ~s(name="chat[content]")
@@ -108,10 +109,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     test "submitting the form persists the user message and shows it inline", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
-      {:ok, view, _html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, view, _html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       html =
         view
@@ -126,7 +128,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       assert html =~ "animate-bounce"
 
       assert %Message{user_id: uid} =
-               Repo.get_by(Message, harness_id: brain.id, role: :user, content: "Hello brain")
+               Repo.get_by(Message, harness_id: harness.id, role: :user, content: "Hello brain")
 
       assert uid == user.id
     end
@@ -136,10 +138,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       # bucket — the limiter is process-global.
       user = user_fixture(name: "Spammy")
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
-      {:ok, view, _html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, view, _html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       # Burn through the budget (20 per minute).
       for i <- 1..20 do
@@ -159,27 +162,28 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       count =
         Repo.one(
           from(m in Message,
-            where: m.harness_id == ^brain.id and m.role == :user,
+            where: m.harness_id == ^harness.id and m.role == :user,
             select: count(m.id)
           )
         )
 
       assert count == 20
-      refute Repo.get_by(Message, harness_id: brain.id, content: "one too many")
+      refute Repo.get_by(Message, harness_id: harness.id, content: "one too many")
     end
 
     test "renders existing messages on mount", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: brain.id, user_id: user.id, content: "earlier note"}
+        %{harness_id: harness.id, user_id: user.id, content: "earlier note"}
         |> Message.user_changeset()
         |> Repo.insert()
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ "earlier note"
       assert html =~ "Brad"
@@ -188,15 +192,16 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     test "renders assistant replies as markdown (bold/list/code)", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: brain.id, content: "Some **bold** and `code` and:\n\n- one\n- two"}
+        %{harness_id: harness.id, content: "Some **bold** and `code` and:\n\n- one\n- two"}
         |> Message.assistant_changeset()
         |> Repo.insert()
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ "<strong>bold</strong>"
       # Earmark renders inline code with class="inline"; match permissively
@@ -208,15 +213,16 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     test "user messages are NOT markdown-rendered (plain text only)", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: brain.id, user_id: user.id, content: "I love **markdown**"}
+        %{harness_id: harness.id, user_id: user.id, content: "I love **markdown**"}
         |> Message.user_changeset()
         |> Repo.insert()
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       # Asterisks should appear literally, NOT rendered as <strong>
       assert html =~ "I love **markdown**"
@@ -227,31 +233,32 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
       # Simulate "the agent is currently thinking" — registry is the
       # source of truth that survives refresh.
-      :ok = GBrain.OpenClaw.PendingRegistry.mark_pending(brain.id)
+      :ok = GBrain.OpenClaw.PendingRegistry.mark_pending(harness.id)
 
       try do
         {:ok, _view, html} =
-          live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+          live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
         assert html =~ "thinking…"
         assert html =~ "animate-bounce"
       after
-        GBrain.OpenClaw.PendingRegistry.mark_done(brain.id)
+        GBrain.OpenClaw.PendingRegistry.mark_done(harness.id)
       end
     end
 
     test "no thinking bubble on mount when nothing is in flight", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       refute html =~ "thinking…"
     end
@@ -260,10 +267,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ ~s(phx-hook="ChatScroll")
       assert html =~ ~s(id="chat-thread")
@@ -273,10 +281,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       refute html =~ "Your brains"
       refute html =~ "Delete brain"
@@ -285,10 +294,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     test "sidebar shows brain name, status, and the user's name in a footer", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user, name: "Acme Inc")
-      brain = brain_fixture(org, name: "Brad's brain")
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org, name: "Brad's brain")
+      _machine = running_machine!(harness)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ "<aside"
       assert html =~ "Brad&#39;s brain"
@@ -303,7 +313,7 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       # org is named after the user, so "Brad Gessler · #3" looked
       # like the user's own name appeared next to a useless integer.
       refute html =~ "Acme Inc"
-      refute html =~ "##{brain.id}"
+      refute html =~ "##{harness.id}"
       refute html =~ "Sign out"
     end
 
@@ -311,17 +321,19 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       # Seed the machine with a stale last_agent_at — older than the
       # 90s freshness window — so derive_status/1 returns :unreachable
       # despite the lifecycle status being :running.
       _machine =
-        running_machine!(brain,
+        running_machine!(harness,
           last_agent_at: DateTime.add(DateTime.utc_now(), -300, :second)
         )
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+
       assert html =~ "Unreachable"
       refute html =~ ">Running<"
     end
@@ -330,14 +342,16 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       # Agent is connected and reporting, but its gateway_ok flag is
       # false — the openclaw event loop is hung. The plugin keeps
       # heartbeating; we just see a different last_agent_status.
-      _machine = running_machine!(brain, last_agent_status: :degraded)
+      _machine = running_machine!(harness, last_agent_status: :degraded)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+
       assert html =~ "Degraded"
       refute html =~ ">Running<"
     end
@@ -345,10 +359,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     test "sidebar's brain name links to /workspace so the user can get out", %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user)
-      brain = brain_fixture(org, name: "Brad's brain")
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org, name: "Brad's brain")
+      _machine = running_machine!(harness)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       # Brain name is the "exit" affordance: clicking it lands you back
       # on /workspace (the brain list). The user footer at the bottom
@@ -359,10 +374,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     test "no rename input on the chat page", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       refute html =~ ~s(name="brain[name]")
       refute html =~ ~s(phx-submit="rename")
@@ -371,10 +387,11 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     test "composer is a textarea wired to the ChatComposer hook", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ ~s(<textarea)
       assert html =~ ~s(name="chat[content]")
@@ -385,15 +402,16 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: brain.id, content: "Gateway closed unexpectedly"}
+        %{harness_id: harness.id, content: "Gateway closed unexpectedly"}
         |> Message.system_changeset()
         |> Repo.insert()
 
-      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       # Text shows up.
       assert html =~ "Gateway closed unexpectedly"
@@ -416,25 +434,25 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
         |> GBrain.Orgs.Membership.changeset()
         |> Repo.insert()
 
-      brain = brain_fixture(org)
-      _machine = running_machine!(brain)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: brain.id, user_id: me.id, content: "from me"}
+        %{harness_id: harness.id, user_id: me.id, content: "from me"}
         |> Message.user_changeset()
         |> Repo.insert()
 
       {:ok, _} =
-        %{harness_id: brain.id, user_id: teammate.id, content: "from teammate"}
+        %{harness_id: harness.id, user_id: teammate.id, content: "from teammate"}
         |> Message.user_changeset()
         |> Repo.insert()
 
       {:ok, _} =
-        %{harness_id: brain.id, content: "from the brain"}
+        %{harness_id: harness.id, content: "from the brain"}
         |> Message.assistant_changeset()
         |> Repo.insert()
 
-      {:ok, _view, html} = live(session_as(conn, me), ~p"/workspace/brains/#{brain.id}/chat")
+      {:ok, _view, html} = live(session_as(conn, me), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       # All three messages render with their author name + content.
       assert html =~ "from me"
@@ -450,13 +468,13 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
   end
 
   describe "URL routing" do
-    test "the legacy /workspace/brains/:id (without /chat) returns 404",
+    test "the legacy /workspace/harnesses/:id (without /chat) returns 404",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
-      conn = get(session_as(conn, user), "/workspace/brains/#{brain.id}")
+      conn = get(session_as(conn, user), "/workspace/harnesses/#{harness.id}")
       assert conn.status == 404
     end
   end
@@ -466,8 +484,8 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     # workspace; if provisioning failed, we show them what went wrong
     # plus a "Try again" link to the reprovision confirmation. The
     # render path was previously uncovered.
-    defp insert_failed_provision_job!(brain, errors) do
-      Job.new(%{harness_id: brain.id}, worker: "GBrain.Workers.ProvisionHarness")
+    defp insert_failed_provision_job!(harness, errors) do
+      Job.new(%{harness_id: harness.id}, worker: "GBrain.Workers.ProvisionHarness")
       |> Ecto.Changeset.change(%{state: "discarded", errors: errors})
       |> Repo.insert!()
     end
@@ -476,28 +494,28 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
-      _ = insert_failed_provision_job!(brain, [%{"error" => "image pull failed"}])
+      _ = insert_failed_provision_job!(harness, [%{"error" => "image pull failed"}])
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ "Provisioning failed"
       assert html =~ "Try again"
-      assert html =~ "/workspace/brains/#{brain.id}/confirmation?intent=reprovision"
+      assert html =~ "/workspace/harnesses/#{harness.id}/confirmation?intent=reprovision"
     end
 
     test "renders the generic copy when no diagnose hint matches the error",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
-      _ = insert_failed_provision_job!(brain, [%{"error" => "an entirely unfamiliar error"}])
+      _ = insert_failed_provision_job!(harness, [%{"error" => "an entirely unfamiliar error"}])
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       # Falls through to the catch-all copy when no `diagnose/1` clause
       # matches the worker error. Covers the `<%= else %>` branch in
@@ -509,14 +527,14 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
-      Job.new(%{harness_id: brain.id}, worker: "GBrain.Workers.ProvisionHarness")
+      Job.new(%{harness_id: harness.id}, worker: "GBrain.Workers.ProvisionHarness")
       |> Ecto.Changeset.change(%{state: "executing"})
       |> Repo.insert!()
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       # Worker still in flight — show the generic "isn't ready yet"
       # pane, NOT the failure copy.
@@ -535,19 +553,19 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       # Machine is :running on the host, but last_agent_at is stale —
       # agent presence freshness window expired. derive_status/1 →
       # :unreachable.
       _machine =
-        running_machine!(brain,
+        running_machine!(harness,
           last_agent_at: DateTime.add(DateTime.utc_now(), -3600, :second),
           last_agent_status: :ok
         )
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ "Brain isn&#39;t responding right now"
       refute html =~ "Re-check"
@@ -557,16 +575,16 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       _machine =
-        running_machine!(brain,
+        running_machine!(harness,
           last_agent_at: DateTime.utc_now(),
           last_agent_status: :degraded
         )
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ "Brain is reporting trouble"
     end
@@ -574,20 +592,20 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
     test "Re-check button re-triggers compute-health probe", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       # Stale presence + the stub adapter's default healthy snapshot
       # → status_kind == :silent, compute_health is :ok-style. The
       # Re-check button isn't shown for the :ok compute health path
       # (show_recheck? = false), so we exercise the handler directly.
       _machine =
-        running_machine!(brain,
+        running_machine!(harness,
           last_agent_at: DateTime.add(DateTime.utc_now(), -3600, :second),
           last_agent_status: :ok
         )
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       # Send the event directly — covers the recheck_compute handler.
       assert render_hook(view, "recheck_compute") =~ "isn&#39;t responding"
@@ -604,28 +622,28 @@ defmodule GBrainWeb.Workspace.BrainChatLiveTest do
       # timeline, and the LV reads the timeline back on mount.
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       # Mid-provision shape: the brain isn't ready yet (`:silent` /
       # not-ready pane), so the setup details panel actually renders.
       # Setting last_agent_at to nil lands in `:unreachable`.
       _machine =
-        running_machine!(brain,
+        running_machine!(harness,
           status: :degraded,
           last_agent_at: nil,
           last_agent_status: nil
         )
 
-      :ok = GBrain.Harnesses.log_persistent(brain, "Creating volume…")
-      :ok = GBrain.Harnesses.log_persistent(brain, "Volume ready (vol_xyz)")
+      :ok = GBrain.Harnesses.log_persistent(harness, "Creating volume…")
+      :ok = GBrain.Harnesses.log_persistent(harness, "Volume ready (vol_xyz)")
 
       # Sanity: the helper actually wrote to the transitions timeline.
-      timeline = GBrain.Harnesses.Lifecycle.timeline(brain)
+      timeline = GBrain.Harnesses.Lifecycle.timeline(harness)
       assert Enum.any?(timeline, &(&1.reason == "Creating volume…"))
       assert Enum.any?(timeline, &(&1.reason == "Volume ready (vol_xyz)"))
 
       {:ok, _lv, html} =
-        live(session_as(conn, user), "/workspace/brains/#{brain.id}/chat")
+        live(session_as(conn, user), "/workspace/harnesses/#{harness.id}/chat")
 
       assert html =~ "Setup details"
       assert html =~ "Creating volume"

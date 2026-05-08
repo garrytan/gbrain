@@ -40,10 +40,10 @@ defmodule Mix.Tasks.Gbrain.Brain.Exec do
 
     case GBrain.Harnesses.get(harness_id) do
       nil ->
-        Mix.raise("No brain with id #{harness_id}")
+        Mix.raise("No harness with id #{harness_id}")
 
-      brain ->
-        case GBrain.Harnesses.exec(brain, args) do
+      harness ->
+        case GBrain.Harnesses.exec(harness, args) do
           {:ok, output} ->
             IO.write(output)
 

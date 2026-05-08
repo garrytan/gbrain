@@ -42,14 +42,14 @@ defmodule Mix.Tasks.Gbrain.Brain.Ping do
     Mix.Task.run("app.start")
 
     harness_id = parse_harness_id()
-    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
-    brain = GBrain.Harnesses.with_runtime(brain)
+    harness = GBrain.Harnesses.get(harness_id) || Mix.raise("No harness with id #{harness_id}")
+    harness = GBrain.Harnesses.with_runtime(harness)
 
-    {host, port} = resolve_endpoint!(brain)
+    {host, port} = resolve_endpoint!(harness)
 
     Mix.shell().info(
       IO.ANSI.faint() <>
-        "[ping] brain=#{brain.id} #{host}:#{port} (raw TCP connect, no protocol)" <>
+        "[ping] brain=#{harness.id} #{host}:#{port} (raw TCP connect, no protocol)" <>
         IO.ANSI.reset()
     )
 
@@ -132,8 +132,8 @@ defmodule Mix.Tasks.Gbrain.Brain.Ping do
     end
   end
 
-  defp resolve_endpoint!(brain) do
-    case GBrain.Harnesses.endpoint(brain) do
+  defp resolve_endpoint!(harness) do
+    case GBrain.Harnesses.endpoint(harness) do
       {:ok, %{endpoint_url: url}} when is_binary(url) ->
         case URI.parse(url) do
           %URI{host: host, port: port} when is_binary(host) and is_integer(port) ->

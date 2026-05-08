@@ -1,10 +1,10 @@
-defmodule GBrainWeb.BrainAgentChannel do
+defmodule GBrainWeb.HarnessAgentChannel do
   @moduledoc """
   Phoenix.Channel for a single brain's agent presence.
 
   ## Wire shape
 
-    * `join("brains:<id>:agent", _params, socket)` — the brain is now
+    * `join("harnesses:<id>:agent", _params, socket)` — the brain is now
       present. We `Presence.track/3` with initial metadata, write the
       cached `:ok` health state to `machines.last_agent_*`, and reset
       `consecutive_failures`.
@@ -90,11 +90,11 @@ defmodule GBrainWeb.BrainAgentChannel do
       nil ->
         :ok
 
-      brain ->
-        case Harnesses.current_machine(brain) do
+      harness ->
+        case Harnesses.current_machine(harness) do
           %{status: :degraded} ->
             _ =
-              Lifecycle.mark_running(brain,
+              Lifecycle.mark_running(harness,
                 source: :agent_channel,
                 reason: "agent presence rejoined"
               )

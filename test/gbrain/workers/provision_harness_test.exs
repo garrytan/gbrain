@@ -13,13 +13,13 @@ defmodule GBrain.Workers.ProvisionHarnessTest do
   end
 
   test "provisions a brain via the configured adapter", %{agent: agent} do
-    brain = brain_fixture(org_fixture())
+    harness = harness_fixture(org_fixture())
 
     Stub.with_agent(agent, fn ->
-      assert :ok = perform_job(ProvisionHarness, %{"harness_id" => brain.id})
+      assert :ok = perform_job(ProvisionHarness, %{"harness_id" => harness.id})
     end)
 
-    machine = Harnesses.current_machine(brain)
+    machine = Harnesses.current_machine(harness)
     assert machine != nil
     assert machine.status == :running
 
@@ -29,13 +29,13 @@ defmodule GBrain.Workers.ProvisionHarnessTest do
   end
 
   test "is idempotent — second run is a no-op when machine already running", %{agent: agent} do
-    brain = brain_fixture(org_fixture())
+    harness = harness_fixture(org_fixture())
 
     Stub.with_agent(agent, fn ->
-      :ok = perform_job(ProvisionHarness, %{"harness_id" => brain.id})
+      :ok = perform_job(ProvisionHarness, %{"harness_id" => harness.id})
       first_calls = length(Stub.calls(agent))
 
-      :ok = perform_job(ProvisionHarness, %{"harness_id" => brain.id})
+      :ok = perform_job(ProvisionHarness, %{"harness_id" => harness.id})
       assert length(Stub.calls(agent)) == first_calls
     end)
   end

@@ -1,4 +1,4 @@
-defmodule GBrainWeb.BrainComponents do
+defmodule GBrainWeb.HarnessComponents do
   @moduledoc """
   Single source of truth for any UI that renders a brain.
 
@@ -79,7 +79,7 @@ defmodule GBrainWeb.BrainComponents do
   Pages that render an alert MUST get the colors from here, not inline.
   Otherwise: sidebar pill says one thing in error red, alert pane says
   the same thing in warning yellow, and the user has to guess which
-  axis to trust. That's the bug class `BrainComponents` exists to
+  axis to trust. That's the bug class `HarnessComponents` exists to
   prevent — same module, same answer.
   """
   @spec status_alert_class(atom()) :: String.t()

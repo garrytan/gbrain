@@ -30,7 +30,7 @@ defmodule GBrainWeb.Endpoint do
   # openclaw-to-gbrain-host plugin opens one of these per brain).
   # Auth happens in the Socket's connect/3, not here. Origin check
   # off because the peer is openclaw, not a browser.
-  socket "/socket/brain-agent", GBrainWeb.BrainAgentSocket, websocket: [check_origin: false]
+  socket "/socket/brain-agent", GBrainWeb.HarnessAgentSocket, websocket: [check_origin: false]
 
   # Serve at "/" the static files from "priv/static" directory.
   #

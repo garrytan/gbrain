@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
+defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
   use GBrainWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
@@ -25,13 +25,13 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
     Plug.Test.init_test_session(conn, %{"user_id" => user_id})
   end
 
-  defp running_machine!(brain, attrs \\ []) do
+  defp running_machine!(harness, attrs \\ []) do
     attrs =
       Keyword.merge(
         [
           adapter: :docker,
           status: :running,
-          external_id: "gbrain-b#{brain.id}",
+          external_id: "gbrain-b#{harness.id}",
           endpoint_url: "ws://127.0.0.1:18789",
           last_agent_at: DateTime.utc_now(),
           last_agent_status: :ok
@@ -40,7 +40,7 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
       )
 
     %Machine{
-      harness_id: brain.id,
+      harness_id: harness.id,
       adapter: attrs[:adapter],
       status: attrs[:status],
       external_id: attrs[:external_id],
@@ -51,8 +51,8 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
     |> Repo.insert!()
   end
 
-  defp insert_credential!(brain) do
-    %{harness_id: brain.id, auth_token: "tok-test-#{brain.id}"}
+  defp insert_credential!(harness) do
+    %{harness_id: harness.id, auth_token: "tok-test-#{harness.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
   end
@@ -68,28 +68,28 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
   describe "auth" do
     test "anonymous gets 404 (admin section is invisible)", %{conn: conn} do
       org = org_fixture()
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
-      conn = get(conn, ~p"/admin/brains/#{brain.id}/skills")
+      conn = get(conn, ~p"/admin/harnesses/#{harness.id}/skills")
       assert conn.status == 404
     end
 
     test "non-admin signed-in user gets 404", %{conn: conn} do
       user = user_fixture(email: "stranger@example.com")
       org = org_fixture()
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
-      conn = get(signed_in(conn, user.id), ~p"/admin/brains/#{brain.id}/skills")
+      conn = get(signed_in(conn, user.id), ~p"/admin/harnesses/#{harness.id}/skills")
       assert conn.status == 404
     end
 
-    test "missing brain redirects to admin index", %{conn: conn} do
+    test "missing harness redirects to admin index", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
 
       assert {:error, {:redirect, %{to: path}}} =
-               live(signed_in(conn, admin.id), ~p"/admin/brains/9999999/skills")
+               live(signed_in(conn, admin.id), ~p"/admin/harnesses/9999999/skills")
 
-      assert path == ~p"/admin/brains"
+      assert path == ~p"/admin/harnesses"
     end
   end
 
@@ -97,9 +97,10 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
     test "shows a friendly error when the brain has no machine", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
       org = org_fixture()
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
-      {:ok, _view, html} = live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/skills")
+      {:ok, _view, html} =
+        live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/skills")
 
       assert html =~ "skills"
       assert html =~ "hasn&#39;t been set up"
@@ -108,10 +109,11 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
     test "shows a friendly error when machine has no endpoint_url", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
       org = org_fixture()
-      brain = brain_fixture(org)
-      _ = running_machine!(brain, endpoint_url: nil)
+      harness = harness_fixture(org)
+      _ = running_machine!(harness, endpoint_url: nil)
 
-      {:ok, _view, html} = live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/skills")
+      {:ok, _view, html} =
+        live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/skills")
 
       assert html =~ "skills"
       assert html =~ "isn&#39;t reachable"
@@ -120,9 +122,9 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
     test "renders the skill inventory for a running brain (eligible + ineligible)", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
       org = org_fixture()
-      brain = brain_fixture(org)
-      _ = running_machine!(brain)
-      _ = insert_credential!(brain)
+      harness = harness_fixture(org)
+      _ = running_machine!(harness)
+      _ = insert_credential!(harness)
 
       defmodule FakeClient.Inventory do
         def call(_url, _token, "skills.status", _params) do
@@ -160,7 +162,8 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
 
       with_fake_client(FakeClient.Inventory)
 
-      {:ok, _view, html} = live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/skills")
+      {:ok, _view, html} =
+        live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/skills")
 
       assert html =~ "1password"
       assert html =~ "Use the 1Password CLI"
@@ -173,9 +176,9 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
     test "surfaces RPC errors in the error panel", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
       org = org_fixture()
-      brain = brain_fixture(org)
-      _ = running_machine!(brain)
-      _ = insert_credential!(brain)
+      harness = harness_fixture(org)
+      _ = running_machine!(harness)
+      _ = insert_credential!(harness)
 
       defmodule FakeClient.RpcErr do
         def call(_url, _token, _method, _params) do
@@ -185,7 +188,8 @@ defmodule GBrainWeb.Admin.BrainSkillsLiveTest do
 
       with_fake_client(FakeClient.RpcErr)
 
-      {:ok, _view, html} = live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/skills")
+      {:ok, _view, html} =
+        live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/skills")
 
       assert html =~ "Couldn&#39;t load skills"
       assert html =~ "bad token"

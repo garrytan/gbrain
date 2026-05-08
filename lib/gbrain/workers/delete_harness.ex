@@ -3,7 +3,7 @@ defmodule GBrain.Workers.DeleteHarness do
   Tear down a brain end-to-end after the user has confirmed via the
   brain confirmation page.
 
-  Triggered by `BrainConfirmationLive` on `answer=yes`. The async hop
+  Triggered by `HarnessConfirmationLive` on `answer=yes`. The async hop
   keeps the confirmation POST snappy — Stripe + adapter calls can each
   take a few seconds and would otherwise block the user's redirect.
 
@@ -27,8 +27,8 @@ defmodule GBrain.Workers.DeleteHarness do
         # Already gone — treat as success so the job doesn't retry.
         :ok
 
-      %Harness{} = brain ->
-        case Harnesses.delete(brain, confirmed_by_user_id: confirmed_by) do
+      %Harness{} = harness ->
+        case Harnesses.delete(harness, confirmed_by_user_id: confirmed_by) do
           :ok -> :ok
           {:error, reason} -> {:error, inspect(reason)}
         end

@@ -10,27 +10,27 @@ defmodule GBrain.OpenClaw.PairingTest do
 
   setup do
     {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
-    brain = brain_fixture(org_fixture())
+    harness = harness_fixture(org_fixture())
 
     GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-      {:ok, _} = Harnesses.provision(brain)
+      {:ok, _} = Harnesses.provision(harness)
     end)
 
-    machine = Harnesses.current_machine(brain)
-    cred = GBrain.Repo.get_by(Credential, harness_id: brain.id)
-    {:ok, brain: brain, machine: machine, cred: cred, agent: agent}
+    machine = Harnesses.current_machine(harness)
+    cred = GBrain.Repo.get_by(Credential, harness_id: harness.id)
+    {:ok, harness: harness, machine: machine, cred: cred, agent: agent}
   end
 
   describe "ensure_paired/2" do
     test "returns :ok immediately when ws_caller succeeds first try (already paired)",
-         %{brain: brain} do
+         %{harness: harness} do
       ws_caller =
         record_calls(fn _url, _token ->
           {:ok, %{"ok" => true}}
         end)
 
       assert :ok =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: ws_caller,
                  approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
@@ -40,7 +40,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       assert length(recorded_calls(ws_caller)) == 1
     end
 
-    test "approves the pending pairing then retries on NOT_PAIRED", %{brain: brain} do
+    test "approves the pending pairing then retries on NOT_PAIRED", %{harness: harness} do
       ws_results =
         :counters.new(1, [:atomics])
 
@@ -66,7 +66,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       approver = record_calls(fn _brain, _machine, _token, _req_id -> :ok end)
 
       assert :ok =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: ws_caller,
                  approver: approver,
                  sleep: fn _ -> :ok end,
@@ -77,14 +77,14 @@ defmodule GBrain.OpenClaw.PairingTest do
     end
 
     test "returns {:error, :pairing_timeout} when deadline passes without success",
-         %{brain: brain} do
+         %{harness: harness} do
       ws_caller = fn _url, _token -> {:error, :econnrefused} end
 
       # `readiness :ok` clears the gate so we hit the actual loop;
       # `timeout_ms: 5` makes the loop's deadline expire after the
       # first ws_caller call. With sleep stubbed out the test is fast.
       assert {:error, :pairing_timeout} =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: ws_caller,
                  approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
@@ -94,9 +94,9 @@ defmodule GBrain.OpenClaw.PairingTest do
     end
 
     test "returns {:error, :gateway_readiness_timeout} if gateway never reports ready",
-         %{brain: brain} do
+         %{harness: harness} do
       assert {:error, :gateway_readiness_timeout} =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: fn _, _ -> raise "should not call ws" end,
                  approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
@@ -106,7 +106,7 @@ defmodule GBrain.OpenClaw.PairingTest do
     end
 
     test "surfaces approve failure as {:error, {:approve_failed, _}}",
-         %{brain: brain} do
+         %{harness: harness} do
       ws_caller = fn _url, _token ->
         {:error,
          {:rpc_error,
@@ -116,7 +116,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       approver = fn _brain, _machine, _token, _req_id -> {:error, :exec_failed} end
 
       assert {:error, {:approve_failed, :exec_failed}} =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: ws_caller,
                  approver: approver,
                  sleep: fn _ -> :ok end,
@@ -125,12 +125,12 @@ defmodule GBrain.OpenClaw.PairingTest do
     end
 
     test "stops retrying on a non-NOT_PAIRED rpc_error (won't resolve by sleeping)",
-         %{brain: brain} do
+         %{harness: harness} do
       err = {:rpc_error, %{"code" => "AUTH_TOKEN_MISMATCH", "message" => "bad token"}}
       ws_caller = fn _url, _token -> {:error, err} end
 
       assert {:error, ^err} =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: ws_caller,
                  approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
@@ -139,27 +139,27 @@ defmodule GBrain.OpenClaw.PairingTest do
     end
 
     test "returns {:error, :no_machine} when brain has no machine row" do
-      brain = brain_fixture(org_fixture())
-      assert {:error, :no_machine} = Pairing.ensure_paired(brain)
+      harness = harness_fixture(org_fixture())
+      assert {:error, :no_machine} = Pairing.ensure_paired(harness)
     end
 
     test "returns {:error, :no_endpoint_url} when machine wasn't given an endpoint",
-         %{brain: brain, machine: machine} do
+         %{harness: harness, machine: machine} do
       {:ok, _} =
         machine
         |> Machine.endpoint_url_changeset(nil)
         |> GBrain.Repo.update()
 
-      assert {:error, :no_endpoint_url} = Pairing.ensure_paired(brain)
+      assert {:error, :no_endpoint_url} = Pairing.ensure_paired(harness)
     end
 
     test "skips the readiness exec probe when agent presence is fresh",
-         %{brain: brain, machine: machine} do
+         %{harness: harness, machine: machine} do
       # Heartbeat just landed; status :ok. The brain is provably alive
       # — we don't need to spend ~3.5s on a Fly Machines exec to
       # double-check.
       :ok =
-        Harnesses.update_agent_health(brain.id, %{
+        Harnesses.update_agent_health(harness.id, %{
           last_agent_at: DateTime.utc_now(),
           last_agent_status: :ok,
           last_agent_latency_ms: 12,
@@ -170,7 +170,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       readiness = fn _, _ -> raise "readiness probe must not run when presence is fresh" end
 
       assert :ok =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: fn _url, _token -> {:ok, %{"ok" => true}} end,
                  approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
@@ -179,11 +179,11 @@ defmodule GBrain.OpenClaw.PairingTest do
     end
 
     test "still runs the readiness probe when presence is stale (no recent heartbeat)",
-         %{brain: brain} do
+         %{harness: harness} do
       # Brand-new or long-silent brain: last_agent_at is nil. The fast
       # path must NOT trigger here; we fall back to the exec probe.
       :ok =
-        Harnesses.update_agent_health(brain.id, %{
+        Harnesses.update_agent_health(harness.id, %{
           last_agent_at: nil,
           last_agent_status: nil,
           last_agent_latency_ms: nil,
@@ -198,7 +198,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       end
 
       assert :ok =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: fn _url, _token -> {:ok, %{"ok" => true}} end,
                  approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
@@ -209,11 +209,11 @@ defmodule GBrain.OpenClaw.PairingTest do
     end
 
     test "presence with last_agent_status=:degraded does NOT trigger the fast path",
-         %{brain: brain} do
+         %{harness: harness} do
       # gateway_ok=false from the brain side is exactly when we want
       # the readiness probe to re-verify, not skip.
       :ok =
-        Harnesses.update_agent_health(brain.id, %{
+        Harnesses.update_agent_health(harness.id, %{
           last_agent_at: DateTime.utc_now(),
           last_agent_status: :degraded,
           last_agent_latency_ms: 12,
@@ -228,7 +228,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       end
 
       assert :ok =
-               Pairing.ensure_paired(brain,
+               Pairing.ensure_paired(harness,
                  ws_caller: fn _url, _token -> {:ok, %{"ok" => true}} end,
                  approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,

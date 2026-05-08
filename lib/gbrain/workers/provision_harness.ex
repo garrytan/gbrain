@@ -24,13 +24,13 @@ defmodule GBrain.Workers.ProvisionHarness do
       nil ->
         {:error, "brain #{harness_id} not found"}
 
-      %Harness{} = brain ->
-        case Harnesses.current_machine(brain) do
+      %Harness{} = harness ->
+        case Harnesses.current_machine(harness) do
           %Machine{status: :running} ->
             :ok
 
           _ ->
-            case Harnesses.provision(brain) do
+            case Harnesses.provision(harness) do
               {:ok, %Machine{}} -> :ok
               {:error, reason} -> {:error, inspect(reason)}
             end

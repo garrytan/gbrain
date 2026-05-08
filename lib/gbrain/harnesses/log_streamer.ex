@@ -53,27 +53,28 @@ defmodule GBrain.Harnesses.LogStreamer do
   """
   @spec start(Harness.t() | integer()) ::
           DynamicSupervisor.on_start_child() | {:ok, :no_op}
-  def start(%Harness{} = brain), do: start_with_machine(brain, Harnesses.current_machine(brain))
+  def start(%Harness{} = harness),
+    do: start_with_machine(harness, Harnesses.current_machine(harness))
 
   def start(harness_id) when is_integer(harness_id) do
     case Harnesses.get(harness_id) do
       nil -> {:ok, :no_op}
-      %Harness{} = brain -> start(brain)
+      %Harness{} = harness -> start(harness)
     end
   end
 
-  defp start_with_machine(_brain, nil), do: {:ok, :no_op}
+  defp start_with_machine(_harness, nil), do: {:ok, :no_op}
 
-  defp start_with_machine(%Harness{} = brain, %Machine{adapter: :docker}) do
-    spawn_streamer(brain.id, {:docker, brain})
+  defp start_with_machine(%Harness{} = harness, %Machine{adapter: :docker}) do
+    spawn_streamer(harness.id, {:docker, harness})
   end
 
-  defp start_with_machine(%Harness{} = brain, %Machine{adapter: :fly} = machine) do
+  defp start_with_machine(%Harness{} = harness, %Machine{adapter: :fly} = machine) do
     machine = GBrain.Repo.preload(machine, :fly_detail)
-    spawn_streamer(brain.id, {:fly, brain, machine})
+    spawn_streamer(harness.id, {:fly, harness, machine})
   end
 
-  defp start_with_machine(_brain, %Machine{}), do: {:ok, :no_op}
+  defp start_with_machine(_harness, %Machine{}), do: {:ok, :no_op}
 
   defp spawn_streamer(harness_id, payload) do
     # `Registry.lookup` raises ArgumentError if the named registry isn't
@@ -118,8 +119,8 @@ defmodule GBrain.Harnesses.LogStreamer do
       end
 
       case payload do
-        {:docker, %Harness{} = brain} -> stream_docker(brain)
-        {:fly, %Harness{} = brain, %Machine{} = machine} -> poll_fly(brain, machine, nil, 0)
+        {:docker, %Harness{} = harness} -> stream_docker(harness)
+        {:fly, %Harness{} = harness, %Machine{} = machine} -> poll_fly(harness, machine, nil, 0)
       end
     catch
       :throw, :already_running ->
@@ -141,12 +142,12 @@ defmodule GBrain.Harnesses.LogStreamer do
 
   # ── Docker: docker logs -f via Port ─────────────────────────────
 
-  defp stream_docker(%Harness{id: harness_id} = brain) do
+  defp stream_docker(%Harness{id: harness_id} = harness) do
     container = "gbrain-b#{harness_id}"
 
     case System.find_executable("docker") do
       nil ->
-        Harnesses.log(brain, "[streamer] docker binary not on PATH; no log stream available")
+        Harnesses.log(harness, "[streamer] docker binary not on PATH; no log stream available")
         :ok
 
       docker ->
@@ -159,19 +160,19 @@ defmodule GBrain.Harnesses.LogStreamer do
             args: ["logs", "-f", "--tail", "200", container]
           ])
 
-        Harnesses.log(brain, "[streamer] following docker logs for #{container}")
-        docker_loop(brain, port)
+        Harnesses.log(harness, "[streamer] following docker logs for #{container}")
+        docker_loop(harness, port)
     end
   end
 
-  defp docker_loop(brain, port) do
+  defp docker_loop(harness, port) do
     receive do
       {^port, {:data, {_kind, line}}} ->
-        Harnesses.log(brain, sanitize(line))
-        docker_loop(brain, port)
+        Harnesses.log(harness, sanitize(line))
+        docker_loop(harness, port)
 
       {^port, {:exit_status, status}} ->
-        Harnesses.log(brain, "[streamer] docker logs exited (status #{status})")
+        Harnesses.log(harness, "[streamer] docker logs exited (status #{status})")
         :ok
     end
   end
@@ -182,31 +183,31 @@ defmodule GBrain.Harnesses.LogStreamer do
     :ok
   end
 
-  defp poll_fly(%Harness{} = brain, %Machine{} = machine, last_state, idle_polls) do
+  defp poll_fly(%Harness{} = harness, %Machine{} = machine, last_state, idle_polls) do
     fly_machine_id = fly_machine_id(machine)
 
-    case fly_machine_id && fetch_fly_status(brain, fly_machine_id) do
+    case fly_machine_id && fetch_fly_status(harness, fly_machine_id) do
       nil ->
         :ok
 
       {:ok, :missing} ->
-        Harnesses.log(brain, "[streamer] machine no longer exists on Fly")
+        Harnesses.log(harness, "[streamer] machine no longer exists on Fly")
         :ok
 
       {:ok, state} when state == last_state ->
         Process.sleep(@poll_ms)
-        poll_fly(brain, machine, state, idle_polls + 1)
+        poll_fly(harness, machine, state, idle_polls + 1)
 
       {:ok, state} ->
-        Harnesses.log(brain, "[streamer] fly state: #{state}")
-        Harnesses.broadcast_status(brain, map_fly_state(state))
+        Harnesses.log(harness, "[streamer] fly state: #{state}")
+        Harnesses.broadcast_status(harness, map_fly_state(state))
         Process.sleep(@poll_ms)
-        poll_fly(brain, machine, state, 0)
+        poll_fly(harness, machine, state, 0)
 
       {:error, reason} ->
-        Harnesses.log(brain, "[streamer] fly poll error: #{inspect(reason)}")
+        Harnesses.log(harness, "[streamer] fly poll error: #{inspect(reason)}")
         Process.sleep(@poll_ms)
-        poll_fly(brain, machine, last_state, idle_polls + 1)
+        poll_fly(harness, machine, last_state, idle_polls + 1)
     end
   end
 

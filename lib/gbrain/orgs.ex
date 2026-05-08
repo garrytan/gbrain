@@ -125,8 +125,8 @@ defmodule GBrain.Orgs do
     # Enqueue brain deletes. Harnesses.enqueue_delete already flips each
     # machine to :destroying + broadcasts; we don't need to mirror that
     # state machine here.
-    for brain <- GBrain.Harnesses.list_for_org(org) do
-      _ = GBrain.Harnesses.enqueue_delete(brain, confirmed_by_user_id: confirmed_by)
+    for harness <- GBrain.Harnesses.list_for_org(org) do
+      _ = GBrain.Harnesses.enqueue_delete(harness, confirmed_by_user_id: confirmed_by)
     end
 
     args = %{

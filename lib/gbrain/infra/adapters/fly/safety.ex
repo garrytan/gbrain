@@ -8,7 +8,7 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
   targets' tenants:
 
     1. **Construction is structural.** App names are computed from
-       `(target, brain.id)` — never from a raw string a caller hands in.
+       `(target, harness.id)` — never from a raw string a caller hands in.
        The adapter only takes integer brain ids.
     2. **Allowlist regex.** Every constructed name is matched against
        `~r/^gbrain-tenant-(staging|production)-\\d+$/`. Anything that
@@ -25,7 +25,7 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
     5. **Pre-flight verification.** Before any destructive operation
        (`apps destroy`, `machines delete`, `volumes delete`), the caller
        passes the live response from a `GET` against the resource
-       through `assert_belongs_to_brain!/2` to confirm the resource
+       through `assert_belongs_to_harness!/2` to confirm the resource
        Fly thinks it's about to delete really is one of ours.
 
   A bug that wants to delete the mothership — or a peer target's
@@ -148,8 +148,8 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
   `resource` is the JSON-decoded Fly API response, expected to carry
   an `"app_name"` (or `"name"` for app-level GET) field.
   """
-  @spec assert_belongs_to_brain!(map(), integer()) :: :ok
-  def assert_belongs_to_brain!(resource, harness_id) when is_integer(harness_id) do
+  @spec assert_belongs_to_harness!(map(), integer()) :: :ok
+  def assert_belongs_to_harness!(resource, harness_id) when is_integer(harness_id) do
     expected = tenant_app_name!(harness_id)
     actual = resource["app_name"] || resource["name"]
 

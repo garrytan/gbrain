@@ -44,10 +44,10 @@ defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
     Mix.Task.run("app.start")
 
     harness_id = parse_harness_id()
-    brain = GBrain.Harnesses.get(harness_id) || Mix.raise("No brain with id #{harness_id}")
-    brain = GBrain.Harnesses.with_runtime(brain)
+    harness = GBrain.Harnesses.get(harness_id) || Mix.raise("No harness with id #{harness_id}")
+    harness = GBrain.Harnesses.with_runtime(harness)
 
-    case extract_endpoint(brain) do
+    case extract_endpoint(harness) do
       {:error, reason} ->
         section("Endpoint")
         IO.puts("  no endpoint: #{reason}")
@@ -63,8 +63,8 @@ defmodule Mix.Tasks.Gbrain.Brain.Netcheck do
     end
   end
 
-  defp extract_endpoint(brain) do
-    case GBrain.Harnesses.endpoint(brain) do
+  defp extract_endpoint(harness) do
+    case GBrain.Harnesses.endpoint(harness) do
       {:ok, %{endpoint_url: url}} when is_binary(url) ->
         case URI.parse(url) do
           %URI{host: host, port: port} when is_binary(host) and is_integer(port) ->

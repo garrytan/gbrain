@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainScheduleLive do
+defmodule GBrainWeb.Workspace.HarnessScheduleLive do
   @moduledoc """
   Read-only view of the cron triggers a brain has scheduled. Shows
   each trigger in plain English (via `GBrain.Cron.Humanize`), what
@@ -17,27 +17,27 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
 
   alias GBrain.Harnesses
   alias GBrain.Cron.Humanize
-  alias GBrainWeb.Workspace.BrainAccess
-  import GBrainWeb.Workspace.BrainSidebar.Components
+  alias GBrainWeb.Workspace.HarnessAccess
+  import GBrainWeb.Workspace.HarnessSidebar.Components
 
   @impl true
   def mount(%{"harness_id" => harness_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    case BrainAccess.authorize(user, harness_id) do
+    case HarnessAccess.authorize(user, harness_id) do
       {:redirect, path, msg} ->
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
-      {:ok, brain, org} ->
-        brain = Harnesses.with_runtime(brain)
+      {:ok, harness, org} ->
+        harness = Harnesses.with_runtime(harness)
 
         {:ok,
          socket
-         |> assign(:page_title, "#{brain.name} — Schedule")
+         |> assign(:page_title, "#{harness.name} — Schedule")
          |> assign(:user, user)
-         |> assign(:brain, brain)
+         |> assign(:harness, harness)
          |> assign(:org, org)
-         |> assign(:status, Harnesses.derive_status(brain))
+         |> assign(:status, Harnesses.derive_status(harness))
          |> load_schedules()}
     end
   end
@@ -48,7 +48,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
   end
 
   defp load_schedules(socket) do
-    case Harnesses.list_schedules(socket.assigns.brain) do
+    case Harnesses.list_schedules(socket.assigns.harness) do
       {:ok, %{"jobs" => jobs}} when is_list(jobs) ->
         socket
         |> assign(:schedules, jobs)
@@ -72,12 +72,12 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} status={@status} section={:schedule} />
+      <.sidebar user={@user} harness={@harness} status={@status} section={:schedule} />
 
       <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
         <.mobile_brain_topbar
           user={@user}
-          brain={@brain}
+          harness={@harness}
           status={@status}
           section={:schedule}
         />
@@ -208,7 +208,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLive do
 
   defp next_run_label(_), do: "—"
 
-  # Same error-mapping pattern as BrainSkillsLive — keep them parallel
+  # Same error-mapping pattern as HarnessSkillsLive — keep them parallel
   # so a future protocol change updates both at once.
   defp error_message(:no_machine, _),
     do: "This brain hasn't been set up yet."

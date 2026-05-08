@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
+defmodule GBrainWeb.Workspace.HarnessScheduleLiveTest do
   use GBrainWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
@@ -13,27 +13,27 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
 
-  defp running_brain!(opts \\ []) do
+  defp running_harness!(opts \\ []) do
     user = opts[:user] || user_fixture()
     org = opts[:org] || org_fixture(creator: user)
-    brain = brain_fixture(org)
+    harness = harness_fixture(org)
 
     %Machine{
-      harness_id: brain.id,
+      harness_id: harness.id,
       adapter: :docker,
       status: :running,
-      external_id: "gbrain-b#{brain.id}",
-      endpoint_url: "ws://127.0.0.1:#{28_000 + brain.id}",
+      external_id: "gbrain-b#{harness.id}",
+      endpoint_url: "ws://127.0.0.1:#{28_000 + harness.id}",
       last_agent_at: DateTime.utc_now(),
       last_agent_status: :ok
     }
     |> Repo.insert!()
 
-    %{harness_id: brain.id, auth_token: "tok-test-#{brain.id}"}
+    %{harness_id: harness.id, auth_token: "tok-test-#{harness.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
 
-    %{user: user, brain: brain}
+    %{user: user, harness: harness}
   end
 
   defp put_cron_response(harness_id, body) do
@@ -43,45 +43,45 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
   describe "auth + access" do
     test "anonymous visit redirects home", %{conn: conn} do
       org = org_fixture()
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       assert {:error, {:redirect, %{to: "/"}}} =
-               live(conn, ~p"/workspace/brains/#{brain.id}/schedule")
+               live(conn, ~p"/workspace/harnesses/#{harness.id}/schedule")
     end
 
     test "non-member is redirected", %{conn: conn} do
       other = user_fixture()
       org = org_fixture()
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, other), ~p"/workspace/brains/#{brain.id}/schedule")
+               live(session_as(conn, other), ~p"/workspace/harnesses/#{harness.id}/schedule")
     end
 
-    test "missing brain redirects", %{conn: conn} do
+    test "missing harness redirects", %{conn: conn} do
       user = user_fixture()
 
       assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, user), ~p"/workspace/brains/9999999/schedule")
+               live(session_as(conn, user), ~p"/workspace/harnesses/9999999/schedule")
     end
   end
 
   describe "render" do
     test "shows the empty state when the brain has no schedules", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
-      put_cron_response(brain.id, %{"jobs" => [], "total" => 0, "hasMore" => false})
+      %{user: user, harness: harness} = running_harness!()
+      put_cron_response(harness.id, %{"jobs" => [], "total" => 0, "hasMore" => false})
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/schedule")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/schedule")
 
       assert html =~ "Schedule"
       assert html =~ "No schedule yet"
     end
 
     test "renders scheduled triggers in plain English", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      put_cron_response(brain.id, %{
+      put_cron_response(harness.id, %{
         "jobs" => [
           %{
             "id" => "uuid-1",
@@ -108,7 +108,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
       })
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/schedule")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/schedule")
 
       assert html =~ "Weekly roundup"
       assert html =~ "Morning briefing"
@@ -121,9 +121,9 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
     end
 
     test "falls back to raw cron for unrecognised expressions", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      put_cron_response(brain.id, %{
+      put_cron_response(harness.id, %{
         "jobs" => [
           %{
             "id" => "uuid-weird",
@@ -138,7 +138,7 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
       })
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/schedule")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/schedule")
 
       assert html =~ "5,20,35 7 * 1-3 *"
     end
@@ -146,21 +146,21 @@ defmodule GBrainWeb.Workspace.BrainScheduleLiveTest do
     test "shows a friendly error when the brain has no machine", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/schedule")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/schedule")
 
       assert html =~ "Couldn&#39;t load the schedule"
       assert html =~ "hasn&#39;t been set up"
     end
 
     test "surfaces a 503 from the brain's cron service as a wait-and-retry hint", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
-      StubClient.put_status(brain.id, :cron, 503)
+      %{user: user, harness: harness} = running_harness!()
+      StubClient.put_status(harness.id, :cron, 503)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/schedule")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/schedule")
 
       assert html =~ "Couldn&#39;t load the schedule"
     end

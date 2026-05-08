@@ -13,8 +13,8 @@ defmodule GBrain.OpenClaw.Pairing.Stub do
 
   @recording_key {__MODULE__, :calls}
 
-  def ensure_paired(brain, opts \\ []) do
-    record({:ensure_paired, brain.id, opts})
+  def ensure_paired(harness, opts \\ []) do
+    record({:ensure_paired, harness.id, opts})
     :ok
   end
 

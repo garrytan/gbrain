@@ -68,8 +68,8 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
     test "consequences mention brain count + permanent destruction", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
-      _b1 = brain_fixture(org)
-      _b2 = brain_fixture(org)
+      _b1 = harness_fixture(org)
+      _b2 = harness_fixture(org)
 
       {:ok, _lv, html} =
         live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/confirmation")
@@ -83,14 +83,14 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
     setup %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin, name: "Acme Corp")
-      brain = brain_fixture(org, name: "Watch SF")
-      {:ok, conn: session_as(conn, admin), admin: admin, org: org, brain: brain}
+      harness = harness_fixture(org, name: "Watch SF")
+      {:ok, conn: session_as(conn, admin), admin: admin, org: org, harness: harness}
     end
 
     test "answer=yes with matching name marks org deleting and switches to watch mode", %{
       conn: conn,
       org: org,
-      brain: _brain
+      harness: _harness
     } do
       {:ok, lv, _} = live(conn, ~p"/workspace/orgs/#{org.id}/confirmation")
 

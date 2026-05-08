@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.BrainSkillsLive do
+defmodule GBrainWeb.Admin.HarnessSkillsLive do
   @moduledoc """
   Skills inventory for a brain — operator view of every skill the
   brain knows about (bundled or installed), with eligibility/disabled
@@ -28,16 +28,16 @@ defmodule GBrainWeb.Admin.BrainSkillsLive do
             {:ok,
              socket
              |> put_flash(:error, "Brain not found.")
-             |> redirect(to: ~p"/admin/brains")}
+             |> redirect(to: ~p"/admin/harnesses")}
 
-          brain ->
-            brain = Harnesses.with_runtime(brain)
+          harness ->
+            harness = Harnesses.with_runtime(harness)
 
             {:ok,
              socket
-             |> assign(:page_title, "admin · #{brain.name} · skills")
-             |> assign(:brain, brain)
-             |> assign(:status, Harnesses.derive_status(brain))
+             |> assign(:page_title, "admin · #{harness.name} · skills")
+             |> assign(:harness, harness)
+             |> assign(:status, Harnesses.derive_status(harness))
              |> load_skills()}
         end
 
@@ -45,7 +45,7 @@ defmodule GBrainWeb.Admin.BrainSkillsLive do
         {:ok,
          socket
          |> put_flash(:error, "Brain not found.")
-         |> redirect(to: ~p"/admin/brains")}
+         |> redirect(to: ~p"/admin/harnesses")}
     end
   end
 
@@ -55,7 +55,7 @@ defmodule GBrainWeb.Admin.BrainSkillsLive do
   end
 
   defp load_skills(socket) do
-    case Harnesses.list_skills(socket.assigns.brain) do
+    case Harnesses.list_skills(socket.assigns.harness) do
       {:ok, %{"skills" => skills}} when is_list(skills) ->
         socket
         |> assign(:skills, skills)
@@ -89,21 +89,21 @@ defmodule GBrainWeb.Admin.BrainSkillsLive do
       <header class="border-b border-base-content/15 px-6 py-4 flex items-baseline justify-between">
         <div>
           <h1 class="text-lg">
-            <.link navigate={~p"/admin/brains"} class="opacity-60 hover:opacity-100">
+            <.link navigate={~p"/admin/harnesses"} class="opacity-60 hover:opacity-100">
               admin
             </.link>
             <span class="opacity-30">/</span>
             <.link
-              navigate={~p"/admin/brains/#{@brain.id}/activity"}
+              navigate={~p"/admin/harnesses/#{@harness.id}/activity"}
               class="opacity-60 hover:opacity-100"
             >
-              brain #{@brain.id}
+              brain #{@harness.id}
             </.link>
             <span class="opacity-30">/</span>
-            skills <span class="opacity-50">— {@brain.name}</span>
+            skills <span class="opacity-50">— {@harness.name}</span>
           </h1>
           <p class="text-xs opacity-55 mt-1">
-            org_id={@brain.org_id} · derived_status={@status}
+            org_id={@harness.org_id} · derived_status={@status}
             <%= if @skills != [] do %>
               <span class="opacity-50">·</span> {length(@skills)} total · {Enum.count(
                 @skills,

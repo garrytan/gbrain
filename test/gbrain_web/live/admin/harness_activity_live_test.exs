@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.BrainActivityLiveTest do
+defmodule GBrainWeb.Admin.HarnessActivityLiveTest do
   use GBrainWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
@@ -26,10 +26,10 @@ defmodule GBrainWeb.Admin.BrainActivityLiveTest do
   test "renders the brain header for an admin", %{conn: conn} do
     admin = user_fixture(email: "brad@overton.xyz")
     org = org_fixture()
-    brain = brain_fixture(org, name: "Watch SF")
+    harness = harness_fixture(org, name: "Watch SF")
 
     {:ok, _lv, html} =
-      live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/activity")
+      live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/activity")
 
     assert html =~ "Watch SF"
     assert html =~ "Waiting for events"
@@ -38,13 +38,13 @@ defmodule GBrainWeb.Admin.BrainActivityLiveTest do
   test "appends events from the AdminBus as they're broadcast", %{conn: conn} do
     admin = user_fixture(email: "brad@overton.xyz")
     org = org_fixture()
-    brain = brain_fixture(org)
+    harness = harness_fixture(org)
 
     {:ok, lv, _html} =
-      live(signed_in(conn, admin.id), ~p"/admin/brains/#{brain.id}/activity")
+      live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/activity")
 
     :ok =
-      AdminBus.broadcast(brain.id, %{
+      AdminBus.broadcast(harness.id, %{
         kind: :chat_error,
         source: :test_runner,
         summary: "ping failed"
@@ -59,12 +59,12 @@ defmodule GBrainWeb.Admin.BrainActivityLiveTest do
     assert html =~ "test_runner"
   end
 
-  test "missing brain redirects to admin index", %{conn: conn} do
+  test "missing harness redirects to admin index", %{conn: conn} do
     admin = user_fixture(email: "brad@overton.xyz")
 
     assert {:error, {:redirect, %{to: path}}} =
-             live(signed_in(conn, admin.id), ~p"/admin/brains/9999999/activity")
+             live(signed_in(conn, admin.id), ~p"/admin/harnesses/9999999/activity")
 
-    assert path == ~p"/admin/brains"
+    assert path == ~p"/admin/harnesses"
   end
 end

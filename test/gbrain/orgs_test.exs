@@ -166,8 +166,8 @@ defmodule GBrain.OrgsTest do
     test "enqueue_delete/2 marks the org, enqueues per-brain deletes + the org worker" do
       user = user_fixture()
       org = org_fixture(creator: user)
-      _b1 = brain_fixture(org)
-      _b2 = brain_fixture(org)
+      _b1 = harness_fixture(org)
+      _b2 = harness_fixture(org)
 
       assert {:ok, %GBrain.Orgs.Org{deleting_at: %DateTime{}}, %Oban.Job{}} =
                Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
@@ -202,7 +202,7 @@ defmodule GBrain.OrgsTest do
     test "delete/1 refuses while brains still belong to the org" do
       user = user_fixture()
       org = org_fixture(creator: user)
-      _b = brain_fixture(org)
+      _b = harness_fixture(org)
 
       assert {:error, :brains_remaining} = Orgs.delete(org)
       # Org row still there.

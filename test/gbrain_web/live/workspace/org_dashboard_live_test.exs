@@ -69,18 +69,18 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
       assert html =~ "Spin up your first brain"
-      assert html =~ ~s|href="/checkout/brain"|
+      assert html =~ ~s|href="/checkout/harness"|
     end
 
     test "lists brains and links each to its chat page", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
-      brain = brain_fixture(org, name: "Brad's brain")
+      harness = harness_fixture(org, name: "Brad's brain")
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
 
       assert html =~ "Brad&#39;s brain"
-      assert html =~ ~s|href="/workspace/brains/#{brain.id}/chat"|
+      assert html =~ ~s|href="/workspace/harnesses/#{harness.id}/chat"|
       # Grid still exposes the "+ New brain" tile.
       assert html =~ "New brain"
     end

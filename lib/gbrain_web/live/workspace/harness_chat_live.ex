@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainChatLive do
+defmodule GBrainWeb.Workspace.HarnessChatLive do
   @moduledoc """
   Brain chat — talk to a brain. The page IS the chat: full-height
   layout with a scrollable thread and a pinned composer.
@@ -23,9 +23,9 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   alias GBrain.{Harnesses, RateLimit}
   alias GBrain.Harnesses.{Harness, Lifecycle}
   alias GBrain.OpenClaw.Message, as: OpenClawMessage
-  alias GBrainWeb.Workspace.BrainAccess
-  import GBrainWeb.Workspace.BrainSidebar.Components
-  import GBrainWeb.BrainComponents, only: [status_kind: 1, status_alert_class: 1]
+  alias GBrainWeb.Workspace.HarnessAccess
+  import GBrainWeb.Workspace.HarnessSidebar.Components
+  import GBrainWeb.HarnessComponents, only: [status_kind: 1, status_alert_class: 1]
 
   # Per-user chat send budget. The agent run behind every "send" calls
   # Anthropic; an unbounded user can rack up arbitrary spend. The limit
@@ -41,33 +41,33 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   def mount(%{"harness_id" => harness_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    case BrainAccess.authorize(user, harness_id) do
+    case HarnessAccess.authorize(user, harness_id) do
       {:redirect, path, msg} ->
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
-      {:ok, brain, org} ->
+      {:ok, harness, org} ->
         if connected?(socket) do
-          :ok = Harnesses.subscribe(brain)
-          :ok = subscribe_agent_presence(brain)
+          :ok = Harnesses.subscribe(harness)
+          :ok = subscribe_agent_presence(harness)
           schedule_poll()
         end
 
-        brain = Harnesses.with_runtime(brain)
-        messages = Harnesses.list_messages(brain)
+        harness = Harnesses.with_runtime(harness)
+        messages = Harnesses.list_messages(harness)
 
         {:ok,
          socket
-         |> assign(:page_title, brain.name)
+         |> assign(:page_title, harness.name)
          |> assign(:user, user)
-         |> assign(:brain, brain)
+         |> assign(:harness, harness)
          |> assign(:org, org)
-         |> assign(:status, Harnesses.derive_status(brain))
-         |> assign(:agent_present?, agent_present?(brain))
-         |> assign(:provision_job, Harnesses.last_provision_job(brain))
+         |> assign(:status, Harnesses.derive_status(harness))
+         |> assign(:agent_present?, agent_present?(harness))
+         |> assign(:provision_job, Harnesses.last_provision_job(harness))
          |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
          |> assign(:messages, messages)
-         |> assign(:awaiting_reply?, Harnesses.thinking?(brain))
-         |> assign(:log, persisted_log(brain))
+         |> assign(:awaiting_reply?, Harnesses.thinking?(harness))
+         |> assign(:log, persisted_log(harness))
          |> assign(:compute_health, nil)
          |> assign(:compute_health_at, nil)
          |> maybe_refresh_compute_health()}
@@ -80,21 +80,21 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   def handle_info(:poll, socket) do
     schedule_poll()
 
-    case Harnesses.get(socket.assigns.brain.id) do
+    case Harnesses.get(socket.assigns.harness.id) do
       nil ->
         {:noreply,
          socket
          |> put_flash(:error, "Brain was deleted.")
          |> redirect(to: ~p"/workspace")}
 
-      brain ->
-        brain = Harnesses.with_runtime(brain)
+      harness ->
+        harness = Harnesses.with_runtime(harness)
 
         {:noreply,
          socket
-         |> assign(:brain, brain)
-         |> assign(:status, Harnesses.derive_status(brain))
-         |> assign(:provision_job, Harnesses.last_provision_job(brain))
+         |> assign(:harness, harness)
+         |> assign(:status, Harnesses.derive_status(harness))
+         |> assign(:provision_job, Harnesses.last_provision_job(harness))
          |> maybe_refresh_compute_health()}
     end
   end
@@ -102,8 +102,8 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   @impl true
   def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff", payload: diff}, socket) do
     %{joins: joins, leaves: leaves} = diff
-    brain = socket.assigns.brain
-    presence_key = "brain:#{brain.id}"
+    harness = socket.assigns.harness
+    presence_key = "brain:#{harness.id}"
 
     agent_present? =
       cond do
@@ -112,13 +112,13 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
         true -> socket.assigns.agent_present?
       end
 
-    brain = Harnesses.with_runtime(brain)
+    harness = Harnesses.with_runtime(harness)
 
     {:noreply,
      socket
      |> assign(:agent_present?, agent_present?)
-     |> assign(:brain, brain)
-     |> assign(:status, Harnesses.derive_status(brain))
+     |> assign(:harness, harness)
+     |> assign(:status, Harnesses.derive_status(harness))
      |> maybe_refresh_compute_health()}
   end
 
@@ -133,12 +133,12 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     # the user-facing pill from (machine.status, presence). We don't
     # blindly trust the broadcast value because it's only one of two
     # axes that go into derive_status/1.
-    brain = Harnesses.with_runtime(socket.assigns.brain)
+    harness = Harnesses.with_runtime(socket.assigns.harness)
 
     {:noreply,
      socket
-     |> assign(:brain, brain)
-     |> assign(:status, Harnesses.derive_status(brain))
+     |> assign(:harness, harness)
+     |> assign(:status, Harnesses.derive_status(harness))
      |> maybe_refresh_compute_health()}
   end
 
@@ -188,7 +188,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
          )}
 
       :ok ->
-        case Harnesses.send_message(socket.assigns.brain, user, content) do
+        case Harnesses.send_message(socket.assigns.harness, user, content) do
           {:ok, msg} ->
             {:noreply,
              socket
@@ -229,8 +229,8 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   # project those rows back into the same `{at, msg}` shape the
   # in-memory log uses, so refreshes come up populated and live events
   # continue to prepend over the seed.
-  defp persisted_log(brain) do
-    brain
+  defp persisted_log(harness) do
+    harness
     |> Lifecycle.timeline(limit: @max_log_lines)
     |> Enum.flat_map(fn t ->
       case t.reason do
@@ -273,13 +273,13 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     end
   end
 
-  defp message_author(%OpenClawMessage{role: :assistant}, brain), do: brain.name
+  defp message_author(%OpenClawMessage{role: :assistant}, harness), do: harness.name
 
-  defp message_author(%OpenClawMessage{user: %{name: name}}, _brain) when is_binary(name),
+  defp message_author(%OpenClawMessage{user: %{name: name}}, _harness) when is_binary(name),
     do: name
 
-  defp message_author(%OpenClawMessage{user: %{email: email}}, _brain), do: email
-  defp message_author(_, _brain), do: "Someone"
+  defp message_author(%OpenClawMessage{user: %{email: email}}, _harness), do: email
+  defp message_author(_, _harness), do: "Someone"
 
   defp format_time(%DateTime{} = dt),
     do: dt |> DateTime.to_time() |> Time.truncate(:second) |> Time.to_iso8601()
@@ -359,7 +359,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
         last_at = socket.assigns[:compute_health_at]
 
         if compute_health_stale?(last_at, now) do
-          health = Harnesses.compute_health(socket.assigns.brain, now)
+          health = Harnesses.compute_health(socket.assigns.harness, now)
 
           socket
           |> assign(:compute_health, health)
@@ -457,12 +457,12 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} status={@status} section={:chat} />
+      <.sidebar user={@user} harness={@harness} status={@status} section={:chat} />
 
       <main id="main-content" class="flex-1 min-w-0 relative flex flex-col">
         <.mobile_brain_topbar
           user={@user}
-          brain={@brain}
+          harness={@harness}
           status={@status}
           section={:chat}
         />
@@ -470,7 +470,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
           <%= case status_kind(@status) do %>
             <% :ready -> %>
               <.chat_pane
-                brain={@brain}
+                harness={@harness}
                 messages={@messages}
                 awaiting_reply?={@awaiting_reply?}
                 chat_form={@chat_form}
@@ -483,7 +483,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
                 compute_health={@compute_health}
               />
             <% kind when kind in [:building, :terminal] -> %>
-              <.not_ready_pane brain={@brain} provision_job={@provision_job} log={@log} />
+              <.not_ready_pane harness={@harness} provision_job={@provision_job} log={@log} />
           <% end %>
         </div>
       </main>
@@ -493,10 +493,10 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
 
   # ── Function components ─────────────────────────────────────────
   # Page-private. The sidebar lives in
-  # `GBrainWeb.Workspace.BrainSidebar.Components` because it's shared
+  # `GBrainWeb.Workspace.HarnessSidebar.Components` because it's shared
   # with the skills page.
 
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
   attr :messages, :list, required: true
   attr :awaiting_reply?, :boolean, required: true
   attr :chat_form, :map, required: true
@@ -510,14 +510,14 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     >
       <div class="max-w-3xl mx-auto">
         <ul :if={@messages != []} class="space-y-10">
-          <.message :for={msg <- @messages} msg={msg} brain={@brain} />
+          <.message :for={msg <- @messages} msg={msg} harness={@harness} />
         </ul>
 
         <div :if={@messages == []} class="text-center text-base-content/50 py-20">
           No messages yet. Say something to your brain.
         </div>
 
-        <.thinking_bubble :if={@awaiting_reply?} brain={@brain} />
+        <.thinking_bubble :if={@awaiting_reply?} harness={@harness} />
 
         <%!-- Spacer so the last message clears the floating composer when tailing. --%>
         <div class="h-32"></div>
@@ -529,17 +529,17 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   attr :msg, :map, required: true
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
 
   defp message(%{msg: %{role: :system}} = assigns), do: system_message(assigns)
 
   defp message(assigns) do
     ~H"""
     <li class="flex gap-3">
-      <.avatar role={@msg.role} initial={String.first(message_author(@msg, @brain))} />
+      <.avatar role={@msg.role} initial={String.first(message_author(@msg, @harness))} />
       <div class="flex-1 min-w-0">
         <p class="text-xs text-base-content/60">
-          <span class="font-medium">{message_author(@msg, @brain)}</span>
+          <span class="font-medium">{message_author(@msg, @harness)}</span>
           <span class="ml-2 opacity-50">{format_time(@msg.inserted_at)}</span>
         </p>
         <%= if @msg.role == :assistant do %>
@@ -556,7 +556,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   # bracketing the text. Never an avatar — system messages aren't from
   # anyone in particular, they're metadata about the chat itself.
   attr :msg, :map, required: true
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
 
   defp system_message(assigns) do
     ~H"""
@@ -586,15 +586,15 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
     """
   end
 
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
 
   defp thinking_bubble(assigns) do
     ~H"""
     <div class="mt-10 flex gap-3" aria-live="polite">
-      <.avatar role={:assistant} initial={String.first(@brain.name)} />
+      <.avatar role={:assistant} initial={String.first(@harness.name)} />
       <div class="flex-1 min-w-0">
         <p class="text-xs text-base-content/60">
-          <span class="font-medium">{@brain.name}</span>
+          <span class="font-medium">{@harness.name}</span>
           <span class="ml-2 opacity-50">thinking…</span>
         </p>
         <div class="mt-1 inline-flex items-center gap-1.5 px-4 py-3 rounded-2xl bg-primary/10">
@@ -653,7 +653,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   attr :provision_job, :map, default: nil
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
   attr :log, :list, required: true
 
   defp not_ready_pane(assigns) do
@@ -662,7 +662,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       <div class="max-w-3xl mx-auto">
         <.provision_failed
           :if={worker_failed?(@provision_job)}
-          brain={@brain}
+          harness={@harness}
           job={@provision_job}
         />
 
@@ -733,7 +733,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
   end
 
   attr :job, :map, required: true
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
 
   defp provision_failed(assigns) do
     assigns = assign(assigns, :hint, diagnose(last_worker_error(assigns.job)))
@@ -751,7 +751,7 @@ defmodule GBrainWeb.Workspace.BrainChatLive do
       </p>
 
       <.link
-        navigate={~p"/workspace/brains/#{@brain.id}/confirmation?intent=reprovision"}
+        navigate={~p"/workspace/harnesses/#{@harness.id}/confirmation?intent=reprovision"}
         class="mt-4 inline-block px-4 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
       >
         Try again

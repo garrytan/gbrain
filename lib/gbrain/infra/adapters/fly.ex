@@ -187,7 +187,7 @@ defmodule GBrain.Infra.Adapters.Fly do
     # before issuing the cascading destroy.
     case get("/apps/#{app_name}") do
       {:ok, app} ->
-        :ok = Safety.assert_belongs_to_brain!(app, harness_id)
+        :ok = Safety.assert_belongs_to_harness!(app, harness_id)
 
         case delete("/apps/#{app_name}") do
           {:ok, _} -> :ok
@@ -696,7 +696,7 @@ defmodule GBrain.Infra.Adapters.Fly do
       :error ->
         raise """
         Fly adapter call missing :app_name opt.
-        Callers must pass `app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain)`.
+        Callers must pass `app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(harness)`.
         """
     end
   end

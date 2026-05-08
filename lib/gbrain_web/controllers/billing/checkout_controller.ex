@@ -26,10 +26,10 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   # ── Entry points ─────────────────────────────────────────────────
 
-  def brain(conn, _params) do
+  def harness(conn, _params) do
     case conn.assigns[:current_user] do
       nil ->
-        conn |> redirect(to: ~p"/auth/google?return_to=#{~p"/checkout/brain"}")
+        conn |> redirect(to: ~p"/auth/google?return_to=#{~p"/checkout/harness"}")
 
       user ->
         begin(conn, user, _ability = nil)
@@ -63,18 +63,18 @@ defmodule GBrainWeb.Billing.CheckoutController do
     with {:ok, session} <- Stripe.retrieve_checkout_session(session_id),
          "paid" <- session["payment_status"],
          :ok <- authorize_session_for(current_user, session),
-         {:ok, brain, _entitlement, _org} <- finalize(session, pending) do
-      {:ok, _job} = Harnesses.enqueue_provision(brain)
+         {:ok, harness, _entitlement, _org} <- finalize(session, pending) do
+      {:ok, _job} = Harnesses.enqueue_provision(harness)
 
       conn
       |> delete_session(:pending_brain)
       |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/workspace/brains/#{brain.id}/chat")
+      |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chat")
     else
-      {:already_provisioned, brain, _org} ->
+      {:already_provisioned, harness, _org} ->
         conn
         |> delete_session(:pending_brain)
-        |> redirect(to: ~p"/workspace/brains/#{brain.id}/chat")
+        |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chat")
 
       {:error, :unauthorized} ->
         conn
@@ -207,9 +207,9 @@ defmodule GBrainWeb.Billing.CheckoutController do
              %{} = pending <- pending,
              org_id <- Map.get(pending, "org_id"),
              org when not is_nil(org) <- org_id && GBrain.Repo.get(GBrain.Orgs.Org, org_id),
-             {:ok, brain} <- create_brain(org, pending, acting_user: user),
-             {:ok, entitlement} <- Harnesses.record_entitlement(brain, subscription_id) do
-          {:ok, brain, entitlement, org}
+             {:ok, harness} <- create_brain(org, pending, acting_user: user),
+             {:ok, entitlement} <- Harnesses.record_entitlement(harness, subscription_id) do
+          {:ok, harness, entitlement, org}
         end
     end
   end

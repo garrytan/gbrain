@@ -93,9 +93,9 @@ defmodule GBrain.OpenClaw do
   openclaw moves the method, change it here in one place.
   """
   @spec chat(Harness.t(), String.t(), keyword()) :: {:ok, String.t()} | {:error, term()}
-  def chat(%Harness{} = brain, message, opts \\ []) when is_binary(message) do
+  def chat(%Harness{} = harness, message, opts \\ []) when is_binary(message) do
     harness_id = Keyword.get(opts, :agent, @default_agent)
-    session_id = Keyword.get(opts, :session_id, "brain-#{brain.id}")
+    session_id = Keyword.get(opts, :session_id, "brain-#{harness.id}")
     thinking = Keyword.get(opts, :thinking, @default_thinking)
     timeout_seconds = Keyword.get(opts, :timeout_seconds, @default_timeout_seconds)
 
@@ -110,10 +110,10 @@ defmodule GBrain.OpenClaw do
 
     final_timeout_ms = timeout_seconds * 1_000 + 30_000
 
-    with {:ok, %{endpoint_url: url}} <- Harnesses.endpoint(brain),
-         {:ok, token} <- Harnesses.auth_token(brain),
-         :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000),
-         client = GBrain.AgentControl.client_for(brain),
+    with {:ok, %{endpoint_url: url}} <- Harnesses.endpoint(harness),
+         {:ok, token} <- Harnesses.auth_token(harness),
+         :ok <- GBrain.AgentControl.ensure_paired(harness, timeout_ms: 30_000),
+         client = GBrain.AgentControl.client_for(harness),
          {:ok, payload} <-
            client.call(url, token, "agent", params,
              scopes: ["operator.read", "operator.write"],
@@ -178,29 +178,29 @@ defmodule GBrain.OpenClaw do
   """
   @spec send_message(Harness.t(), User.t(), String.t()) ::
           {:ok, Message.t()} | {:error, term()}
-  def send_message(%Harness{} = brain, %User{} = user, content) when is_binary(content) do
+  def send_message(%Harness{} = harness, %User{} = user, content) when is_binary(content) do
     content = String.trim(content)
 
     cond do
       content == "" ->
         {:error, :empty}
 
-      is_nil(external_machine_id(brain)) ->
+      is_nil(external_machine_id(harness)) ->
         {:error, :no_machine}
 
       true ->
-        case create_user_message(brain, user, content) do
+        case create_user_message(harness, user, content) do
           {:ok, msg} ->
-            broadcast_message(brain, msg)
+            broadcast_message(harness, msg)
 
-            GBrain.Harnesses.AdminBus.broadcast(brain.id, %{
+            GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
               kind: :chat_user_message,
               source: :open_claw,
               summary: "#{user.name || user.email}: #{preview(content)}",
               detail: %{user_id: user.id, content: content}
             })
 
-            ask_assistant_async(brain, content)
+            ask_assistant_async(harness, content)
             {:ok, msg}
 
           {:error, _} = err ->
@@ -230,8 +230,8 @@ defmodule GBrain.OpenClaw do
     |> Repo.all()
   end
 
-  defp create_user_message(brain, user, content) do
-    case %{harness_id: brain.id, user_id: user.id, content: content}
+  defp create_user_message(harness, user, content) do
+    case %{harness_id: harness.id, user_id: user.id, content: content}
          |> Message.user_changeset()
          |> Repo.insert() do
       {:ok, msg} -> {:ok, Repo.preload(msg, :user)}
@@ -239,8 +239,8 @@ defmodule GBrain.OpenClaw do
     end
   end
 
-  defp create_assistant_message(brain, content) do
-    %{harness_id: brain.id, content: content}
+  defp create_assistant_message(harness, content) do
+    %{harness_id: harness.id, content: content}
     |> Message.assistant_changeset()
     |> Repo.insert()
   end
@@ -252,12 +252,12 @@ defmodule GBrain.OpenClaw do
   but belongs visually inline with the conversation.
   """
   @spec system_message(Harness.t(), String.t()) :: {:ok, Message.t()} | {:error, term()}
-  def system_message(%Harness{} = brain, content) when is_binary(content) do
-    case %{harness_id: brain.id, content: content}
+  def system_message(%Harness{} = harness, content) when is_binary(content) do
+    case %{harness_id: harness.id, content: content}
          |> Message.system_changeset()
          |> Repo.insert() do
       {:ok, msg} ->
-        broadcast_message(brain, msg)
+        broadcast_message(harness, msg)
         {:ok, msg}
 
       err ->
@@ -265,20 +265,20 @@ defmodule GBrain.OpenClaw do
     end
   end
 
-  defp ask_assistant_async(%Harness{} = brain, prompt) do
-    PendingRegistry.mark_pending(brain.id)
-    broadcast_pending(brain, true)
+  defp ask_assistant_async(%Harness{} = harness, prompt) do
+    PendingRegistry.mark_pending(harness.id)
+    broadcast_pending(harness, true)
 
     Task.Supervisor.start_child(GBrain.ChatTaskSupervisor, fn ->
       try do
-        case safe_chat(brain, prompt) do
+        case safe_chat(harness, prompt) do
           {:ok, reply} ->
-            case create_assistant_message(brain, reply) do
-              {:ok, msg} -> broadcast_message(brain, msg)
+            case create_assistant_message(harness, reply) do
+              {:ok, msg} -> broadcast_message(harness, msg)
               _ -> :ok
             end
 
-            GBrain.Harnesses.AdminBus.broadcast(brain.id, %{
+            GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
               kind: :chat_assistant_reply,
               source: :open_claw,
               summary: "brain replied (#{String.length(reply)} chars)",
@@ -289,9 +289,9 @@ defmodule GBrain.OpenClaw do
             # The agent failed — render this as a system message so it's
             # never confused for the brain talking. The UI shows it as
             # subtle inline metadata, like Slack's "X left the channel."
-            _ = system_message(brain, summary)
+            _ = system_message(harness, summary)
 
-            GBrain.Harnesses.AdminBus.broadcast(brain.id, %{
+            GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
               kind: :chat_error,
               source: :open_claw,
               summary: summary,
@@ -299,28 +299,30 @@ defmodule GBrain.OpenClaw do
             })
         end
       after
-        PendingRegistry.mark_done(brain.id)
-        broadcast_pending(brain, false)
+        PendingRegistry.mark_done(harness.id)
+        broadcast_pending(harness, false)
       end
     end)
   end
 
   # Wraps chat/3 so the spawned task gets a single tagged result and
   # never has to think about exceptions in the adapter layer.
-  defp safe_chat(brain, prompt) do
-    case chat(brain, prompt) do
+  defp safe_chat(harness, prompt) do
+    case chat(harness, prompt) do
       {:ok, output} ->
         {:ok, output}
 
       {:error, reason} ->
-        _ = maybe_mark_degraded(brain, reason)
+        _ = maybe_mark_degraded(harness, reason)
         {:error, humanize_chat_error(reason)}
     end
   rescue
     e ->
       require Logger
 
-      Logger.warning("[open_claw] chat exception for brain=#{brain.id}: #{Exception.message(e)}")
+      Logger.warning(
+        "[open_claw] chat exception for brain=#{harness.id}: #{Exception.message(e)}"
+      )
 
       {:error, "Something went wrong reaching this brain. Try again in a moment."}
   end
@@ -341,11 +343,11 @@ defmodule GBrain.OpenClaw do
   #   * Only if currently `:running`. If the machine is already
   #     `:provisioning` / `:pending` / `:degraded` / `:upgrading`, the
   #     existing status reflects reality — don't trample.
-  defp maybe_mark_degraded(brain, reason)
+  defp maybe_mark_degraded(harness, reason)
        when reason in [:gateway_readiness_timeout, :pairing_timeout] do
-    case GBrain.Harnesses.current_machine(brain) do
+    case GBrain.Harnesses.current_machine(harness) do
       %GBrain.Harnesses.Machine{status: :running} ->
-        GBrain.Harnesses.Lifecycle.mark_degraded(brain, reason: "chat: #{inspect(reason)}")
+        GBrain.Harnesses.Lifecycle.mark_degraded(harness, reason: "chat: #{inspect(reason)}")
 
       _ ->
         :ok
@@ -429,14 +431,19 @@ defmodule GBrain.OpenClaw do
   def pending?(harness_id) when is_integer(harness_id), do: PendingRegistry.pending?(harness_id)
 
   @doc "Broadcast a pending-state transition to the brain's topic."
-  def broadcast_pending(%Harness{} = brain, pending?) when is_boolean(pending?) do
-    Phoenix.PubSub.broadcast(@pubsub, Harnesses.topic(brain), {:brain_event, :pending, pending?})
+  def broadcast_pending(%Harness{} = harness, pending?) when is_boolean(pending?) do
+    Phoenix.PubSub.broadcast(
+      @pubsub,
+      Harnesses.topic(harness),
+      {:brain_event, :pending, pending?}
+    )
+
     :ok
   end
 
   @doc "Broadcast a chat message to the brain's topic."
-  def broadcast_message(%Harness{} = brain, %Message{} = msg) do
-    Phoenix.PubSub.broadcast(@pubsub, Harnesses.topic(brain), {:brain_event, :message, msg})
+  def broadcast_message(%Harness{} = harness, %Message{} = msg) do
+    Phoenix.PubSub.broadcast(@pubsub, Harnesses.topic(harness), {:brain_event, :message, msg})
     :ok
   end
 
@@ -451,8 +458,8 @@ defmodule GBrain.OpenClaw do
 
   # ── Internals ───────────────────────────────────────────────────
 
-  defp external_machine_id(%Harness{} = brain) do
-    case Harnesses.current_machine(brain) do
+  defp external_machine_id(%Harness{} = harness) do
+    case Harnesses.current_machine(harness) do
       %{external_id: id} when is_binary(id) -> id
       _ -> nil
     end

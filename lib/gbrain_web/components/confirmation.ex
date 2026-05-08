@@ -9,7 +9,7 @@ defmodule GBrainWeb.ConfirmationComponent do
       focus-trapped overlay.
     * It works without JavaScript — the form is a real form.
 
-  The pattern: a resource (brain, org member, invitation link, …) gets a
+  The pattern: a resource (harness, org member, invitation link, …) gets a
   `…/confirmation` sub-route. `GET` renders this component; `POST`
   with `answer=yes` performs the action, `answer=no` redirects back.
 
@@ -38,7 +38,7 @@ defmodule GBrainWeb.ConfirmationComponent do
 
   ## Where to mount
 
-  See `BrainConfirmationLive` for the canonical wiring. To add a new
+  See `HarnessConfirmationLive` for the canonical wiring. To add a new
   confirmable action:
 
     1. Add a `…/confirmation` route on the resource.

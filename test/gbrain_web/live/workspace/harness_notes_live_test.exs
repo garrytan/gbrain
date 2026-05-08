@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
+defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
   use GBrainWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
@@ -15,36 +15,36 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
 
   # Insert a running Machine + openclaw credential so Harnesses.list_notes
   # gets past its preconditions and hits the stubbed HTTP client.
-  defp running_brain!(opts \\ []) do
+  defp running_harness!(opts \\ []) do
     user = opts[:user] || user_fixture()
     org = opts[:org] || org_fixture(creator: user)
-    brain = brain_fixture(org, name: opts[:name] || "test brain")
+    harness = harness_fixture(org, name: opts[:name] || "test brain")
 
     %Machine{
-      harness_id: brain.id,
+      harness_id: harness.id,
       adapter: :docker,
       status: :running,
-      external_id: "gbrain-b#{brain.id}",
+      external_id: "gbrain-b#{harness.id}",
       endpoint_url: "ws://127.0.0.1:18789",
       last_agent_at: DateTime.utc_now(),
       last_agent_status: :ok
     }
     |> Repo.insert!()
 
-    %{harness_id: brain.id, auth_token: "shared-secret-#{brain.id}"}
+    %{harness_id: harness.id, auth_token: "shared-secret-#{harness.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
 
-    %{user: user, org: org, brain: brain}
+    %{user: user, org: org, harness: harness}
   end
 
   test "renders the brain name in the sidebar for a member", %{conn: conn} do
     user = user_fixture()
     org = org_fixture(creator: user, name: "Acme Inc")
-    brain = brain_fixture(org, name: "Brad's brain")
+    harness = harness_fixture(org, name: "Brad's brain")
 
     {:ok, _view, html} =
-      live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+      live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
     assert html =~ "Brad&#39;s brain"
     assert html =~ "Notes"
@@ -53,10 +53,10 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
   test "renders error panel when brain has no machine", %{conn: conn} do
     user = user_fixture()
     org = org_fixture(creator: user)
-    brain = brain_fixture(org)
+    harness = harness_fixture(org)
 
     {:ok, _view, html} =
-      live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+      live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
     assert html =~ "This brain hasn&#39;t been provisioned yet."
   end
@@ -64,16 +64,16 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
   test "redirects when user isn't a member of the brain's org", %{conn: conn} do
     user = user_fixture()
     stranger_org = org_fixture(creator: user_fixture())
-    brain = brain_fixture(stranger_org)
+    harness = harness_fixture(stranger_org)
 
     assert {:error, {:redirect, %{to: "/workspace"}}} =
-             live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+             live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
   end
 
   test "unsafe ?path= doesn't crash and doesn't surface the path's contents", %{conn: conn} do
     user = user_fixture()
     org = org_fixture(creator: user)
-    brain = brain_fixture(org)
+    harness = harness_fixture(org)
 
     # Path traversal attempt — the LiveView's load_note pipeline
     # rejects it via Harnesses.read_note's :unsafe_path return before any
@@ -85,7 +85,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     {:ok, _view, html} =
       live(
         session_as(conn, user),
-        ~p"/workspace/brains/#{brain.id}/notes?path=../etc/passwd"
+        ~p"/workspace/harnesses/#{harness.id}/notes?path=../etc/passwd"
       )
 
     refute html =~ "/etc/passwd"
@@ -93,12 +93,12 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
   end
 
   describe "build_tree/1" do
-    alias GBrainWeb.Workspace.BrainNotesLive
+    alias GBrainWeb.Workspace.HarnessNotesLive
 
     defp note(path), do: %{path: path, bytes: 100, mtime: ~U[2026-04-30 12:00:00Z]}
 
     test "builds a flat list when every note is at the root" do
-      tree = BrainNotesLive.build_tree([note("welcome.md"), note("DREAMS.md")])
+      tree = HarnessNotesLive.build_tree([note("welcome.md"), note("DREAMS.md")])
 
       assert [
                %{type: :file, name: "DREAMS", path: "DREAMS.md"},
@@ -108,7 +108,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
 
     test "groups files under their parent directory" do
       tree =
-        BrainNotesLive.build_tree([
+        HarnessNotesLive.build_tree([
           note("people/garry-tan.md"),
           note("people/shamann-walton.md"),
           note("welcome.md")
@@ -125,7 +125,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
 
     test "nests deeper directories arbitrarily" do
       tree =
-        BrainNotesLive.build_tree([
+        HarnessNotesLive.build_tree([
           note("meetings/sf-rules-committee/2026-04-20.md"),
           note("meetings/sf-rules-committee/2026-04-13.md"),
           note("meetings/planning/2026-04-22.md")
@@ -145,7 +145,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
 
     test "directories sort before files at every level (alphabetical within type)" do
       tree =
-        BrainNotesLive.build_tree([
+        HarnessNotesLive.build_tree([
           note("zoo.md"),
           note("meetings/2026-04-20.md"),
           note("apple.md"),
@@ -161,11 +161,11 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "empty input → empty tree" do
-      assert BrainNotesLive.build_tree([]) == []
+      assert HarnessNotesLive.build_tree([]) == []
     end
 
     test "files keep their full original path so the link target stays correct" do
-      [file] = BrainNotesLive.build_tree([note("a/b/c.md")]) |> deep_files()
+      [file] = HarnessNotesLive.build_tree([note("a/b/c.md")]) |> deep_files()
       assert file.path == "a/b/c.md"
     end
 
@@ -178,12 +178,12 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
   end
 
   describe "subtree_contains?/2" do
-    alias GBrainWeb.Workspace.BrainNotesLive
+    alias GBrainWeb.Workspace.HarnessNotesLive
 
     test "true when the file's path matches" do
       file = %{type: :file, path: "people/garry.md"}
-      assert BrainNotesLive.subtree_contains?(file, "people/garry.md")
-      refute BrainNotesLive.subtree_contains?(file, "people/other.md")
+      assert HarnessNotesLive.subtree_contains?(file, "people/garry.md")
+      refute HarnessNotesLive.subtree_contains?(file, "people/other.md")
     end
 
     test "true when any descendant of a directory matches" do
@@ -200,41 +200,41 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
         ]
       }
 
-      assert BrainNotesLive.subtree_contains?(tree, "meetings/sf/a.md")
-      assert BrainNotesLive.subtree_contains?(tree, "meetings/b.md")
-      refute BrainNotesLive.subtree_contains?(tree, "meetings/missing.md")
+      assert HarnessNotesLive.subtree_contains?(tree, "meetings/sf/a.md")
+      assert HarnessNotesLive.subtree_contains?(tree, "meetings/b.md")
+      refute HarnessNotesLive.subtree_contains?(tree, "meetings/missing.md")
     end
 
     test "false when selected path is nil" do
       file = %{type: :file, path: "x.md"}
-      refute BrainNotesLive.subtree_contains?(file, nil)
+      refute HarnessNotesLive.subtree_contains?(file, nil)
     end
   end
 
   describe "filter_match?/2" do
-    alias GBrainWeb.Workspace.BrainNotesLive
+    alias GBrainWeb.Workspace.HarnessNotesLive
 
     test "empty filter matches everything" do
-      assert BrainNotesLive.filter_match?("", %{path: "anything.md"}) == true
+      assert HarnessNotesLive.filter_match?("", %{path: "anything.md"}) == true
     end
 
     test "filters by case-insensitive substring against the relative path" do
-      assert BrainNotesLive.filter_match?(
+      assert HarnessNotesLive.filter_match?(
                "walton",
                %{path: "people/shamann-walton.md"}
              ) == true
 
-      assert BrainNotesLive.filter_match?(
+      assert HarnessNotesLive.filter_match?(
                "WALTON",
                %{path: "people/shamann-walton.md"}
              ) == true
 
-      assert BrainNotesLive.filter_match?(
+      assert HarnessNotesLive.filter_match?(
                "rules",
                %{path: "meetings/sf-rules-committee/2026-04-20.md"}
              ) == true
 
-      refute BrainNotesLive.filter_match?(
+      refute HarnessNotesLive.filter_match?(
                "garry",
                %{path: "people/shamann-walton.md"}
              )
@@ -243,23 +243,23 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
 
   describe "render with populated notes (via stub HTTP client)" do
     # No StubClient.reset() — async tests across modules would race
-    # on the shared ETS table. Each test uses a unique brain.id, so
+    # on the shared ETS table. Each test uses a unique harness.id, so
     # keys never collide.
 
     test "renders the file tree with directories before files", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, [
+      StubClient.put_list(harness.id, [
         "welcome.md",
         "people/garry-tan.md",
         "people/shamann-walton.md",
         "meetings/2026-04-20.md"
       ])
 
-      StubClient.put_read(brain.id, "welcome.md", "# Welcome\n\nbody")
+      StubClient.put_read(harness.id, "welcome.md", "# Welcome\n\nbody")
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       # Directories render as <details><summary>
       assert html =~ ~s|<summary|
@@ -279,14 +279,14 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "auto-selects the first (most recent) note on default load", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["latest.md", "older.md"])
-      StubClient.put_read(brain.id, "latest.md", "# Latest\n\nThis is the latest note.")
-      StubClient.put_read(brain.id, "older.md", "# Older\n\nOld content.")
+      StubClient.put_list(harness.id, ["latest.md", "older.md"])
+      StubClient.put_read(harness.id, "latest.md", "# Latest\n\nThis is the latest note.")
+      StubClient.put_read(harness.id, "older.md", "# Older\n\nOld content.")
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       # Right pane shows the auto-loaded note's content
       assert html =~ "Latest"
@@ -300,15 +300,15 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "navigates to a specific note via path segments in the URL", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["welcome.md", "people/garry-tan.md"])
-      StubClient.put_read(brain.id, "people/garry-tan.md", "# Garry Tan\n\nNotes about Garry.")
+      StubClient.put_list(harness.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(harness.id, "people/garry-tan.md", "# Garry Tan\n\nNotes about Garry.")
 
       {:ok, _view, html} =
         live(
           session_as(conn, user),
-          "/workspace/brains/#{brain.id}/notes/people/garry-tan.md"
+          "/workspace/harnesses/#{harness.id}/notes/people/garry-tan.md"
         )
 
       assert html =~ "Garry Tan"
@@ -317,46 +317,46 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "still accepts ?path= query param for legacy/shared links", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["welcome.md", "people/garry-tan.md"])
-      StubClient.put_read(brain.id, "people/garry-tan.md", "# Garry Tan\n\nbody.")
+      StubClient.put_list(harness.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(harness.id, "people/garry-tan.md", "# Garry Tan\n\nbody.")
 
       {:ok, _view, html} =
         live(
           session_as(conn, user),
-          ~p"/workspace/brains/#{brain.id}/notes?path=people/garry-tan.md"
+          ~p"/workspace/harnesses/#{harness.id}/notes?path=people/garry-tan.md"
         )
 
       assert html =~ "Garry Tan"
     end
 
     test "tree links generate clean URL-segment paths (no ?path=)", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["welcome.md", "people/garry-tan.md"])
-      StubClient.put_read(brain.id, "welcome.md", "welcome")
+      StubClient.put_list(harness.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(harness.id, "welcome.md", "welcome")
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       # The tree's file links must use the new shape
-      # `/workspace/brains/N/notes/people/garry-tan.md` rather than
+      # `/workspace/harnesses/N/notes/people/garry-tan.md` rather than
       # `/notes?path=people/garry-tan.md`. Pin both halves.
-      assert html =~ "/workspace/brains/#{brain.id}/notes/people/garry-tan.md"
+      assert html =~ "/workspace/harnesses/#{harness.id}/notes/people/garry-tan.md"
       refute html =~ "?path=people"
     end
 
     test "selected file gets aria-current='page' for screen-reader nav", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["welcome.md", "other.md"])
-      StubClient.put_read(brain.id, "welcome.md", "welcome body")
+      StubClient.put_list(harness.id, ["welcome.md", "other.md"])
+      StubClient.put_read(harness.id, "welcome.md", "welcome body")
 
       {:ok, _view, html} =
         live(
           session_as(conn, user),
-          ~p"/workspace/brains/#{brain.id}/notes?path=welcome.md"
+          ~p"/workspace/harnesses/#{harness.id}/notes?path=welcome.md"
         )
 
       # Exactly ONE element has aria-current=page — the selected file
@@ -371,19 +371,19 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "search filter narrows the tree and updates the URL", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, [
+      StubClient.put_list(harness.id, [
         "welcome.md",
         "people/garry-tan.md",
         "people/shamann-walton.md",
         "meetings/sf-rules-committee/2026-04-20.md"
       ])
 
-      StubClient.put_read(brain.id, "welcome.md", "welcome")
+      StubClient.put_read(harness.id, "welcome.md", "welcome")
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       # Filter by "walton" — only the matching file should remain.
       filtered_html =
@@ -397,13 +397,13 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "search filter for a missing term shows the empty match line", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["welcome.md"])
-      StubClient.put_read(brain.id, "welcome.md", "welcome")
+      StubClient.put_list(harness.id, ["welcome.md"])
+      StubClient.put_read(harness.id, "welcome.md", "welcome")
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       filtered_html =
         view
@@ -414,15 +414,15 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "directory containing the selected file is open by default", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["people/garry-tan.md"])
-      StubClient.put_read(brain.id, "people/garry-tan.md", "garry")
+      StubClient.put_list(harness.id, ["people/garry-tan.md"])
+      StubClient.put_read(harness.id, "people/garry-tan.md", "garry")
 
       {:ok, _view, html} =
         live(
           session_as(conn, user),
-          ~p"/workspace/brains/#{brain.id}/notes?path=people/garry-tan.md"
+          ~p"/workspace/harnesses/#{harness.id}/notes?path=people/garry-tan.md"
         )
 
       # The `people` directory's <details> must be expanded so the
@@ -432,25 +432,25 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "footer shows total count", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["a.md", "b.md", "c.md"])
-      StubClient.put_read(brain.id, "a.md", "")
+      StubClient.put_list(harness.id, ["a.md", "b.md", "c.md"])
+      StubClient.put_read(harness.id, "a.md", "")
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       assert html =~ "3 notes"
     end
 
     test "footer pluralizes correctly for one note", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["only.md"])
-      StubClient.put_read(brain.id, "only.md", "")
+      StubClient.put_list(harness.id, ["only.md"])
+      StubClient.put_read(harness.id, "only.md", "")
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       assert html =~ "1 note"
       refute html =~ "1 notes"
@@ -463,13 +463,13 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
       # the .prose class applies — we use .chat-prose instead so the
       # note's own headings stay sans-serif and don't dwarf the page
       # title. Verify the chat-prose container is the parent.
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["welcome.md"])
-      StubClient.put_read(brain.id, "welcome.md", "# Welcome\n\nbody.")
+      StubClient.put_list(harness.id, ["welcome.md"])
+      StubClient.put_read(harness.id, "welcome.md", "# Welcome\n\nbody.")
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       # The rendered note lives inside a .chat-prose container.
       assert html =~ ~r|class="chat-prose[^"]*"[^>]*>\s*<h1>\s*Welcome|
@@ -480,21 +480,21 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "refresh button re-runs list_notes (idempotent)", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, ["welcome.md"])
-      StubClient.put_read(brain.id, "welcome.md", "first content")
+      StubClient.put_list(harness.id, ["welcome.md"])
+      StubClient.put_read(harness.id, "welcome.md", "first content")
 
       {:ok, view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       assert html =~ "first content"
 
       # Stage a new state — adding a note to the list, and updating
       # welcome's body — then click Refresh and verify both surface.
-      StubClient.put_list(brain.id, ["welcome.md", "fresh.md"])
-      StubClient.put_read(brain.id, "welcome.md", "updated content")
-      StubClient.put_read(brain.id, "fresh.md", "brand new")
+      StubClient.put_list(harness.id, ["welcome.md", "fresh.md"])
+      StubClient.put_read(harness.id, "welcome.md", "updated content")
+      StubClient.put_read(harness.id, "fresh.md", "brand new")
 
       refreshed = view |> element("button[phx-click=refresh]") |> render_click()
 
@@ -507,17 +507,17 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "deeply nested paths render their full directory chain", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, [
+      StubClient.put_list(harness.id, [
         "deep/nested/very/much/so/file.md",
         "deep/nested/sibling.md"
       ])
 
-      StubClient.put_read(brain.id, "deep/nested/sibling.md", "sibling")
+      StubClient.put_read(harness.id, "deep/nested/sibling.md", "sibling")
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       # Every directory in the chain renders as a summary
       for d <- ["deep", "nested", "very", "much", "so"] do
@@ -526,12 +526,12 @@ defmodule GBrainWeb.Workspace.BrainNotesLiveTest do
     end
 
     test "an empty list still renders the empty-state panel", %{conn: conn} do
-      %{user: user, brain: brain} = running_brain!()
+      %{user: user, harness: harness} = running_harness!()
 
-      StubClient.put_list(brain.id, [])
+      StubClient.put_list(harness.id, [])
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{brain.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
 
       assert html =~ "Nothing here yet"
     end

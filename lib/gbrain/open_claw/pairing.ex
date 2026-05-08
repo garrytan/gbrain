@@ -50,7 +50,7 @@ defmodule GBrain.OpenClaw.Pairing do
   call into `OpenclawGateway`, `MachineAdapter`, and `Process.sleep/1`.
   """
   @spec ensure_paired(Harness.t(), keyword()) :: :ok | {:error, term()}
-  def ensure_paired(%Harness{} = brain, opts \\ []) do
+  def ensure_paired(%Harness{} = harness, opts \\ []) do
     timeout_ms = Keyword.get(opts, :timeout_ms, @default_timeout_ms)
     deadline = monotonic_ms() + timeout_ms
 
@@ -59,11 +59,11 @@ defmodule GBrain.OpenClaw.Pairing do
     readiness = Keyword.get(opts, :readiness, &default_readiness/2)
     sleep = Keyword.get(opts, :sleep, &Process.sleep/1)
 
-    with {:ok, %Machine{} = machine} <- fetch_machine(brain),
+    with {:ok, %Machine{} = machine} <- fetch_machine(harness),
          {:ok, endpoint_url} <- fetch_endpoint_url(machine),
-         {:ok, %Credential{auth_token: token}} <- fetch_credential(brain),
-         :ok <- wait_for_gateway_ready(brain, machine, deadline, readiness, sleep) do
-      loop(brain, machine, endpoint_url, token, deadline,
+         {:ok, %Credential{auth_token: token}} <- fetch_credential(harness),
+         :ok <- wait_for_gateway_ready(harness, machine, deadline, readiness, sleep) do
+      loop(harness, machine, endpoint_url, token, deadline,
         ws_caller: ws_caller,
         approver: approver,
         sleep: sleep
@@ -87,7 +87,7 @@ defmodule GBrain.OpenClaw.Pairing do
   # health` returns OK, the WS surface is ready too. Polls cost
   # ~100-300ms each — way less than a failed WS handshake.
 
-  defp wait_for_gateway_ready(brain, machine, deadline, readiness, sleep) do
+  defp wait_for_gateway_ready(harness, machine, deadline, readiness, sleep) do
     cond do
       # Fast path: a fresh presence heartbeat (last_agent_at within
       # 2x the 30s heartbeat interval AND status :ok) is strictly
@@ -103,13 +103,13 @@ defmodule GBrain.OpenClaw.Pairing do
       monotonic_ms() > deadline ->
         {:error, :gateway_readiness_timeout}
 
-      readiness.(brain, machine) == :ok ->
-        Harnesses.log(brain, "[pair] gateway ready")
+      readiness.(harness, machine) == :ok ->
+        Harnesses.log(harness, "[pair] gateway ready")
         :ok
 
       true ->
         sleep.(@readiness_poll_interval_ms)
-        wait_for_gateway_ready(brain, machine, deadline, readiness, sleep)
+        wait_for_gateway_ready(harness, machine, deadline, readiness, sleep)
     end
   end
 
@@ -131,9 +131,9 @@ defmodule GBrain.OpenClaw.Pairing do
   # has no business knowing whether the underlying compute is Fly,
   # Docker, or a stub. The compute adapter is hidden behind the
   # `Brains` context — see the boundary rule on `GBrain.OpenClaw`.
-  defp default_readiness(%Harness{} = brain, %Machine{external_id: external_id})
+  defp default_readiness(%Harness{} = harness, %Machine{external_id: external_id})
        when is_binary(external_id) do
-    case Harnesses.exec(brain, ["openclaw", "gateway", "health"]) do
+    case Harnesses.exec(harness, ["openclaw", "gateway", "health"]) do
       {:ok, output} ->
         if String.contains?(String.downcase(output), "ok"), do: :ok, else: :not_ready
 
@@ -146,7 +146,7 @@ defmodule GBrain.OpenClaw.Pairing do
 
   # ── loop ──────────────────────────────────────────────────────────
 
-  defp loop(%Harness{} = brain, %Machine{} = machine, url, token, deadline, deps) do
+  defp loop(%Harness{} = harness, %Machine{} = machine, url, token, deadline, deps) do
     cond do
       monotonic_ms() > deadline ->
         {:error, :pairing_timeout}
@@ -154,37 +154,37 @@ defmodule GBrain.OpenClaw.Pairing do
       true ->
         case deps[:ws_caller].(url, token) do
           {:ok, _payload} ->
-            Harnesses.log(brain, "[pair] mothership paired with brain")
+            Harnesses.log(harness, "[pair] mothership paired with brain")
             :ok
 
           {:error,
            {:rpc_error, %{"code" => "NOT_PAIRED", "details" => %{"requestId" => request_id}}}}
           when is_binary(request_id) ->
-            Harnesses.log(brain, "[pair] approving pairing request #{request_id}")
+            Harnesses.log(harness, "[pair] approving pairing request #{request_id}")
 
-            case deps[:approver].(brain, machine, token, request_id) do
+            case deps[:approver].(harness, machine, token, request_id) do
               :ok ->
                 # Small settle so the gateway commits the approval before
                 # we reconnect. Without this we sometimes still see
                 # NOT_PAIRED on the immediate next connect.
                 deps[:sleep].(@approve_settle_ms)
-                loop(brain, machine, url, token, deadline, deps)
+                loop(harness, machine, url, token, deadline, deps)
 
               {:error, reason} ->
-                Harnesses.log(brain, "[pair] approve failed: #{inspect(reason)}")
+                Harnesses.log(harness, "[pair] approve failed: #{inspect(reason)}")
                 {:error, {:approve_failed, reason}}
             end
 
           {:error, {:rpc_error, _} = err} ->
             # A schema/scope error that won't resolve by retrying.
-            Harnesses.log(brain, "[pair] RPC error: #{inspect(err)}")
+            Harnesses.log(harness, "[pair] RPC error: #{inspect(err)}")
             {:error, err}
 
           {:error, _transient} ->
             # Connection refused / timeout / gun errors during gateway
             # warmup. Sleep + retry until deadline.
             deps[:sleep].(@poll_interval_ms)
-            loop(brain, machine, url, token, deadline, deps)
+            loop(harness, machine, url, token, deadline, deps)
         end
     end
   end
@@ -202,7 +202,12 @@ defmodule GBrain.OpenClaw.Pairing do
   defp default_ws_call(url, token),
     do: OpenclawGateway.call(url, token, "health", %{}, scopes: @paired_scopes)
 
-  defp default_approve(%Harness{} = brain, %Machine{external_id: external_id}, token, request_id)
+  defp default_approve(
+         %Harness{} = harness,
+         %Machine{external_id: external_id},
+         token,
+         request_id
+       )
        when is_binary(external_id) and is_binary(token) do
     cmd = [
       "openclaw",
@@ -216,7 +221,7 @@ defmodule GBrain.OpenClaw.Pairing do
       "device.pair.approve"
     ]
 
-    case Harnesses.exec(brain, cmd) do
+    case Harnesses.exec(harness, cmd) do
       {:ok, _output} -> :ok
       {:error, _} = err -> err
     end
@@ -224,8 +229,8 @@ defmodule GBrain.OpenClaw.Pairing do
 
   # ── lookups ──────────────────────────────────────────────────────
 
-  defp fetch_machine(%Harness{} = brain) do
-    case Harnesses.current_machine(brain) do
+  defp fetch_machine(%Harness{} = harness) do
+    case Harnesses.current_machine(harness) do
       %Machine{} = machine -> {:ok, machine}
       nil -> {:error, :no_machine}
     end

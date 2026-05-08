@@ -30,10 +30,10 @@ defmodule GBrain.OpenClaw.Cron do
   the schedule UI already pattern-matches on (`%{"jobs" => [...]}`).
   """
   @spec list(Harness.t()) :: {:ok, map()} | {:error, term()}
-  def list(%Harness{} = brain) do
-    with {:ok, _machine} <- Harnesses.endpoint(brain),
-         {:ok, jwt} <- JWT.mint(brain, "GET", @path),
-         {:ok, url} <- url_for(brain),
+  def list(%Harness{} = harness) do
+    with {:ok, _machine} <- Harnesses.endpoint(harness),
+         {:ok, jwt} <- JWT.mint(harness, "GET", @path),
+         {:ok, url} <- url_for(harness),
          {:ok, %{status: 200, body: body}} when is_map(body) <-
            http_client().get(url, jwt: jwt) do
       {:ok, body}
@@ -46,9 +46,9 @@ defmodule GBrain.OpenClaw.Cron do
     end
   end
 
-  defp url_for(%Harness{} = brain) do
-    with {:ok, %{host: host, port: port}} <- Harnesses.notes_endpoint(brain) do
-      scheme = scheme_for(brain)
+  defp url_for(%Harness{} = harness) do
+    with {:ok, %{host: host, port: port}} <- Harnesses.notes_endpoint(harness) do
+      scheme = scheme_for(harness)
       {:ok, "#{scheme}://#{host}:#{port}#{@path}"}
     end
   end
@@ -56,8 +56,8 @@ defmodule GBrain.OpenClaw.Cron do
   # /cron and /notes share one HTTP server inside the brain — we own
   # it (the openclaw-to-gbrain-host plugin spins up the listener) so
   # we control keepAliveTimeout. Notes endpoint = the right port.
-  defp scheme_for(%Harness{} = brain) do
-    case Harnesses.endpoint(brain) do
+  defp scheme_for(%Harness{} = harness) do
+    case Harnesses.endpoint(harness) do
       {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
       _ -> "http"
     end

@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.BrainsLive do
+defmodule GBrainWeb.Admin.HarnessesLive do
   @moduledoc """
   Admin index across all orgs — every brain in the system, with
   status pill and a link into the activity tail.
@@ -19,7 +19,7 @@ defmodule GBrainWeb.Admin.BrainsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    brains =
+    harnesses =
       from(b in Harness,
         order_by: [asc: b.org_id, asc: b.id],
         preload: [machine: :fly_detail]
@@ -29,7 +29,7 @@ defmodule GBrainWeb.Admin.BrainsLive do
     {:ok,
      socket
      |> assign(:page_title, "admin · brains")
-     |> assign(:brains, brains)}
+     |> assign(:harnesses, harnesses)}
   end
 
   @impl true
@@ -38,13 +38,13 @@ defmodule GBrainWeb.Admin.BrainsLive do
     <div class="min-h-dvh bg-base-100 text-base-content font-mono">
       <header class="border-b border-base-content/15 px-6 py-4">
         <h1 class="text-lg">admin / brains</h1>
-        <p class="text-xs opacity-55 mt-1">{length(@brains)} brains across all orgs</p>
+        <p class="text-xs opacity-55 mt-1">{length(@harnesses)} brains across all orgs</p>
       </header>
 
       <main id="main-content" class="p-6">
-        <p :if={@brains == []} class="text-sm opacity-55">No brains in the system.</p>
+        <p :if={@harnesses == []} class="text-sm opacity-55">No brains in the system.</p>
 
-        <table :if={@brains != []} class="text-xs w-full border-separate border-spacing-y-1">
+        <table :if={@harnesses != []} class="text-xs w-full border-separate border-spacing-y-1">
           <thead class="text-[10px] uppercase tracking-wider opacity-55">
             <tr>
               <th class="text-left">id</th>
@@ -55,14 +55,14 @@ defmodule GBrainWeb.Admin.BrainsLive do
             </tr>
           </thead>
           <tbody>
-            <tr :for={brain <- @brains} class="hover:bg-base-content/5">
-              <td>{brain.id}</td>
-              <td>{brain.name}</td>
-              <td>{brain.org_id}</td>
-              <td>{Harnesses.derive_status(brain)}</td>
+            <tr :for={harness <- @harnesses} class="hover:bg-base-content/5">
+              <td>{harness.id}</td>
+              <td>{harness.name}</td>
+              <td>{harness.org_id}</td>
+              <td>{Harnesses.derive_status(harness)}</td>
               <td>
                 <.link
-                  navigate={~p"/admin/brains/#{brain.id}/activity"}
+                  navigate={~p"/admin/harnesses/#{harness.id}/activity"}
                   class="underline opacity-70 hover:opacity-100"
                 >
                   activity →

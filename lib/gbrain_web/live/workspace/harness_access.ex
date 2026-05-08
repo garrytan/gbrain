@@ -1,6 +1,6 @@
-defmodule GBrainWeb.Workspace.BrainAccess do
+defmodule GBrainWeb.Workspace.HarnessAccess do
   @moduledoc """
-  Auth gate every brain-scoped LiveView (`/workspace/brains/:id/*`)
+  Auth gate every brain-scoped LiveView (`/workspace/harnesses/:id/*`)
   runs on mount. One place that decides "can this user see this
   brain?" so the chat page, skills page, and any future brain pages
   can't drift on what counts as access.
@@ -21,7 +21,7 @@ defmodule GBrainWeb.Workspace.BrainAccess do
   Resolve a brain by its URL-string id and confirm `user` may view it.
 
   Returns:
-    * `{:ok, brain, org}` — happy path. Brain has not yet been runtime-
+    * `{:ok, harness, org}` — happy path. Brain has not yet been runtime-
       preloaded; caller usually follows up with `Harnesses.with_runtime/1`.
     * `{:redirect, path, message}` — caller should `put_flash` + redirect.
 
@@ -33,18 +33,18 @@ defmodule GBrainWeb.Workspace.BrainAccess do
   def authorize(nil, _harness_id), do: {:redirect, "/", "Sign in to view this brain."}
 
   def authorize(user, harness_id) when is_binary(harness_id) do
-    with {:ok, brain} <- fetch_brain(harness_id),
-         {:ok, org} <- fetch_member_org(brain, user) do
-      {:ok, brain, org}
+    with {:ok, harness} <- fetch_harness(harness_id),
+         {:ok, org} <- fetch_member_org(harness, user) do
+      {:ok, harness, org}
     end
   end
 
-  defp fetch_brain(harness_id) do
+  defp fetch_harness(harness_id) do
     with {id, ""} <- Integer.parse(harness_id),
-         %Harnesses.Harness{} = brain <- Harnesses.get(id) do
-      {:ok, brain}
+         %Harnesses.Harness{} = harness <- Harnesses.get(id) do
+      {:ok, harness}
     else
-      _ -> {:redirect, "/workspace", "Brain not found."}
+      _ -> {:redirect, "/workspace", "Harness not found."}
     end
   end
 

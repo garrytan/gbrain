@@ -25,9 +25,9 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
 
   Usage:
 
-      StubClient.put_list(brain.id, ["welcome.md", "people/garry.md"])
-      StubClient.put_read(brain.id, "welcome.md", "# Hello")
-      StubClient.put_status(brain.id, :cron, 503)
+      StubClient.put_list(harness.id, ["welcome.md", "people/garry.md"])
+      StubClient.put_read(harness.id, "welcome.md", "# Hello")
+      StubClient.put_status(harness.id, :cron, 503)
       # No setup needed — first put_* call claims ownership.
   """
 

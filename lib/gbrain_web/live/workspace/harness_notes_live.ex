@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainNotesLive do
+defmodule GBrainWeb.Workspace.HarnessNotesLive do
   @moduledoc """
   Markdown pages the in-container agent has written to the brain's
   volume under `/data/brain/`. Read-only viewer over gbrain's
@@ -19,28 +19,28 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   use GBrainWeb, :live_view
 
   alias GBrain.Harnesses
-  alias GBrainWeb.Workspace.BrainAccess
-  import GBrainWeb.Workspace.BrainSidebar.Components
+  alias GBrainWeb.Workspace.HarnessAccess
+  import GBrainWeb.Workspace.HarnessSidebar.Components
   import GBrainWeb.Workspace.UI
 
   @impl true
   def mount(%{"harness_id" => harness_id}, _session, socket) do
     user = socket.assigns[:current_user]
 
-    case BrainAccess.authorize(user, harness_id) do
+    case HarnessAccess.authorize(user, harness_id) do
       {:redirect, path, msg} ->
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
-      {:ok, brain, org} ->
-        brain = Harnesses.with_runtime(brain)
+      {:ok, harness, org} ->
+        harness = Harnesses.with_runtime(harness)
 
         {:ok,
          socket
-         |> assign(:page_title, "#{brain.name} — Notes")
+         |> assign(:page_title, "#{harness.name} — Notes")
          |> assign(:user, user)
-         |> assign(:brain, brain)
+         |> assign(:harness, harness)
          |> assign(:org, org)
-         |> assign(:status, Harnesses.derive_status(brain))
+         |> assign(:status, Harnesses.derive_status(harness))
          |> assign(:selected, nil)
          |> assign(:rendered, nil)
          |> assign(:filter, "")
@@ -84,17 +84,17 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
 
   @impl true
   def handle_event("filter", %{"q" => q}, socket) do
-    %{brain: brain, selected: selected} = socket.assigns
+    %{harness: harness, selected: selected} = socket.assigns
     selected_path = selected && selected.path
 
     {:noreply,
      socket
      |> assign(:filter, q)
-     |> push_patch(to: note_path(brain, selected_path, q), replace: true)}
+     |> push_patch(to: note_path(harness, selected_path, q), replace: true)}
   end
 
   defp load_notes(socket) do
-    case Harnesses.list_notes(socket.assigns.brain) do
+    case Harnesses.list_notes(socket.assigns.harness) do
       {:ok, notes} ->
         socket
         |> assign(:notes, notes)
@@ -108,7 +108,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   end
 
   defp load_note(socket, path) do
-    case Harnesses.read_note(socket.assigns.brain, path) do
+    case Harnesses.read_note(socket.assigns.harness, path) do
       {:ok, body} ->
         rendered = render_markdown(body)
         assign(socket, selected: %{path: path, body: body}, rendered: rendered)
@@ -214,16 +214,16 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   end
 
   # Build the canonical URL for a note view. `path` lives in URL
-  # segments so links look like `/workspace/brains/5/notes/people/x.md`
+  # segments so links look like `/workspace/harnesses/5/notes/people/x.md`
   # instead of `…/notes?path=people%2Fx.md`. Filter is a query param
   # since it doesn't change the resource being viewed.
   @doc false
-  def note_path(brain, path, filter \\ "") do
+  def note_path(harness, path, filter \\ "") do
     base =
       case path do
-        nil -> ~p"/workspace/brains/#{brain.id}/notes"
-        "" -> ~p"/workspace/brains/#{brain.id}/notes"
-        p when is_binary(p) -> path_with_segments(brain, p)
+        nil -> ~p"/workspace/harnesses/#{harness.id}/notes"
+        "" -> ~p"/workspace/harnesses/#{harness.id}/notes"
+        p when is_binary(p) -> path_with_segments(harness, p)
       end
 
     case filter do
@@ -236,13 +236,13 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   # Encode each path segment so any disallowed-but-present character
   # round-trips correctly. URI.encode leaves safe chars (alphanum,
   # `-`, `.`, `_`) alone.
-  defp path_with_segments(brain, path) do
+  defp path_with_segments(harness, path) do
     encoded =
       path
       |> String.split("/")
       |> Enum.map_join("/", &URI.encode/1)
 
-    "/workspace/brains/#{brain.id}/notes/" <> encoded
+    "/workspace/harnesses/#{harness.id}/notes/" <> encoded
   end
 
   # ── Render ──────────────────────────────────────────────────────
@@ -272,7 +272,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
 
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} brain={@brain} status={@status} section={:notes} />
+      <.sidebar user={@user} harness={@harness} status={@status} section={:notes} />
 
       <%= cond do %>
         <% @load_error -> %>
@@ -280,7 +280,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
             id="main-content"
             class="flex-1 min-w-0 overflow-y-auto px-8 py-10"
           >
-            <.page_header eyebrow={@brain.name} title="Notes">
+            <.page_header eyebrow={@harness.name} title="Notes">
               <:subtitle>
                 Pages your brain has written, filed under gbrain's
                 canonical layout.
@@ -295,7 +295,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
             id="main-content"
             class="flex-1 min-w-0 overflow-y-auto px-8 py-10"
           >
-            <.page_header eyebrow={@brain.name} title="Notes">
+            <.page_header eyebrow={@harness.name} title="Notes">
               <:subtitle>
                 Pages your brain has written, filed under gbrain's
                 canonical layout.
@@ -324,7 +324,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
               filtered_count={@filtered_count}
               filter={@filter}
               selected_path={@selected_path}
-              brain={@brain}
+              harness={@harness}
             />
           </aside>
       <% end %>
@@ -339,7 +339,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   attr :filtered_count, :integer, required: true
   attr :filter, :string, required: true
   attr :selected_path, :any, required: true
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
 
   defp file_tree(assigns) do
     ~H"""
@@ -384,7 +384,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
                   node={node}
                   selected_path={@selected_path}
                   filter={@filter}
-                  brain={@brain}
+                  harness={@harness}
                   depth={0}
                 />
               </li>
@@ -422,7 +422,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
   attr :node, :map, required: true
   attr :selected_path, :any, required: true
   attr :filter, :string, required: true
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
   attr :depth, :integer, required: true
 
   defp tree_node(%{node: %{type: :dir}} = assigns) do
@@ -462,7 +462,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
             node={child}
             selected_path={@selected_path}
             filter={@filter}
-            brain={@brain}
+            harness={@harness}
             depth={@depth + 1}
           />
         </li>
@@ -477,7 +477,7 @@ defmodule GBrainWeb.Workspace.BrainNotesLive do
 
     ~H"""
     <.link
-      patch={note_path(@brain, @node.path, @filter)}
+      patch={note_path(@harness, @node.path, @filter)}
       aria-current={@selected && "page"}
       class={[
         "flex items-center gap-1.5 px-2 py-1 rounded text-sm truncate transition-colors",

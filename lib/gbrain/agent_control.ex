@@ -60,8 +60,8 @@ defmodule GBrain.AgentControl do
   listening). Production-like envs use the real `OpenClaw.Pairing`.
   """
   @spec ensure_paired(Harness.t(), keyword()) :: :ok | {:error, term()}
-  def ensure_paired(%Harness{agent: :openclaw} = brain, opts \\ []) do
-    pairing_module(:openclaw).ensure_paired(brain, opts)
+  def ensure_paired(%Harness{agent: :openclaw} = harness, opts \\ []) do
+    pairing_module(:openclaw).ensure_paired(harness, opts)
   end
 
   defp pairing_module(:openclaw),

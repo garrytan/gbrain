@@ -5,8 +5,8 @@ defmodule GBrain.Harnesses.AgentPresenceTest do
 
   describe "topic/1" do
     test "composes the canonical brain agent presence topic" do
-      assert AgentPresence.topic(3) == "brains:3:agent"
-      assert AgentPresence.topic(42) == "brains:42:agent"
+      assert AgentPresence.topic(3) == "harnesses:3:agent"
+      assert AgentPresence.topic(42) == "harnesses:42:agent"
     end
 
     test "topic format is locked — fixture for the openclaw plugin to match" do
@@ -14,7 +14,7 @@ defmodule GBrain.Harnesses.AgentPresenceTest do
       # packages/openclaw-mothership-link/src/topic.ts and re-run that
       # package's tests. Each side embeds the format independently;
       # this test pins the contract from the Elixir side.
-      assert AgentPresence.topic(1) == "brains:1:agent"
+      assert AgentPresence.topic(1) == "harnesses:1:agent"
     end
   end
 
@@ -26,24 +26,24 @@ defmodule GBrain.Harnesses.AgentPresenceTest do
     end
 
     test "rejects topics with the wrong shape" do
-      assert :error = AgentPresence.harness_id_from_topic("brains:3")
-      assert :error = AgentPresence.harness_id_from_topic("brains:3:machine")
-      assert :error = AgentPresence.harness_id_from_topic("brains:3:agent:extra")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses:3")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses:3:machine")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses:3:agent:extra")
       assert :error = AgentPresence.harness_id_from_topic("not-our-shape")
       assert :error = AgentPresence.harness_id_from_topic("")
     end
 
     test "rejects non-integer brain ids" do
-      assert :error = AgentPresence.harness_id_from_topic("brains:abc:agent")
-      assert :error = AgentPresence.harness_id_from_topic("brains::agent")
-      assert :error = AgentPresence.harness_id_from_topic("brains:3.14:agent")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses:abc:agent")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses::agent")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses:3.14:agent")
       # Trailing junk after the integer — must not parse as a valid id.
-      assert :error = AgentPresence.harness_id_from_topic("brains:3abc:agent")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses:3abc:agent")
     end
 
     test "rejects zero and negative ids — brain ids are positive integers" do
-      assert :error = AgentPresence.harness_id_from_topic("brains:0:agent")
-      assert :error = AgentPresence.harness_id_from_topic("brains:-1:agent")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses:0:agent")
+      assert :error = AgentPresence.harness_id_from_topic("harnesses:-1:agent")
     end
 
     test "rejects non-binary input" do

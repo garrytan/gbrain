@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
+defmodule GBrainWeb.Workspace.HarnessConfirmationLiveTest do
   use GBrainWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
@@ -26,19 +26,19 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
 
   describe "auth + access" do
     test "anonymous visit redirects home", %{conn: conn} do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       assert {:error, {:redirect, %{to: "/"}}} =
-               live(conn, ~p"/workspace/brains/#{brain.id}/confirmation")
+               live(conn, ~p"/workspace/harnesses/#{harness.id}/confirmation")
     end
 
     test "non-admin member is redirected to org dashboard with flash", %{conn: conn} do
       org = org_fixture()
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
       member = member_user!(org)
 
       assert {:error, {:redirect, %{to: path, flash: flash}}} =
-               live(session_as(conn, member), ~p"/workspace/brains/#{brain.id}/confirmation")
+               live(session_as(conn, member), ~p"/workspace/harnesses/#{harness.id}/confirmation")
 
       assert path == ~p"/workspace/orgs/#{org.id}"
       assert flash["error"] =~ "admins"
@@ -46,21 +46,21 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
 
     test "non-member is redirected", %{conn: conn} do
       other = user_fixture()
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, other), ~p"/workspace/brains/#{brain.id}/confirmation")
+               live(session_as(conn, other), ~p"/workspace/harnesses/#{harness.id}/confirmation")
     end
 
     test "unknown intent param is rejected", %{conn: conn} do
       org = org_fixture()
-      brain = brain_fixture(org)
+      harness = harness_fixture(org)
       admin = admin_user(org)
 
       assert {:error, {:redirect, %{to: "/workspace"}}} =
                live(
                  session_as(conn, admin),
-                 ~p"/workspace/brains/#{brain.id}/confirmation?intent=eat"
+                 ~p"/workspace/harnesses/#{harness.id}/confirmation?intent=eat"
                )
     end
   end
@@ -68,17 +68,17 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
   describe "render" do
     setup %{conn: conn} do
       org = org_fixture()
-      brain = brain_fixture(org, %{name: "Watch SF"})
+      harness = harness_fixture(org, %{name: "Watch SF"})
 
       conn = session_as(conn, admin_user(org))
-      {:ok, conn: conn, org: org, brain: brain}
+      {:ok, conn: conn, org: org, harness: harness}
     end
 
     test "shows the consequences list and the brain name as the subject", %{
       conn: conn,
-      brain: brain
+      harness: harness
     } do
-      {:ok, _lv, html} = live(conn, ~p"/workspace/brains/#{brain.id}/confirmation")
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/confirmation")
 
       assert html =~ "Destroy Watch SF?"
       # Consequences must be enumerated, not summarized.
@@ -88,8 +88,8 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
       assert html =~ "Other brains in this org are unaffected"
     end
 
-    test "Confirm button is disabled until brain name is typed", %{conn: conn, brain: brain} do
-      {:ok, lv, html} = live(conn, ~p"/workspace/brains/#{brain.id}/confirmation")
+    test "Confirm button is disabled until brain name is typed", %{conn: conn, harness: harness} do
+      {:ok, lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/confirmation")
 
       # The button has Tailwind `disabled:` classes regardless of state,
       # so we can't grep for the bare substring "disabled". Match the
@@ -120,16 +120,16 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
   describe "submit" do
     setup %{conn: conn} do
       org = org_fixture()
-      brain = brain_fixture(org, %{name: "Watch SF"})
+      harness = harness_fixture(org, %{name: "Watch SF"})
       conn = session_as(conn, admin_user(org))
-      {:ok, conn: conn, org: org, brain: brain}
+      {:ok, conn: conn, org: org, harness: harness}
     end
 
     test "answer=yes with matching name enqueues DeleteHarness and switches to watch mode", %{
       conn: conn,
-      brain: brain
+      harness: harness
     } do
-      {:ok, lv, _} = live(conn, ~p"/workspace/brains/#{brain.id}/confirmation")
+      {:ok, lv, _} = live(conn, ~p"/workspace/harnesses/#{harness.id}/confirmation")
 
       # Submitting no longer redirects — the LV stays mounted, switches
       # into watch mode, and waits for the brain row to disappear via
@@ -149,16 +149,16 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
       assert [%Oban.Job{worker: "GBrain.Workers.DeleteHarness", args: args}] =
                GBrain.Repo.all(Oban.Job)
 
-      assert args["harness_id"] == brain.id
+      assert args["harness_id"] == harness.id
       assert is_integer(args["confirmed_by_user_id"])
     end
 
     test "watcher renders the done state with a 'Back to {org}' button", %{
       conn: conn,
       org: org,
-      brain: brain
+      harness: harness
     } do
-      {:ok, lv, _} = live(conn, ~p"/workspace/brains/#{brain.id}/confirmation")
+      {:ok, lv, _} = live(conn, ~p"/workspace/harnesses/#{harness.id}/confirmation")
 
       lv
       |> form("form", confirmation: %{confirmation_text: "Watch SF", answer: "yes"})
@@ -177,9 +177,9 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
 
     test "answer=yes with mismatched name does NOT enqueue and brain stays put", %{
       conn: conn,
-      brain: brain
+      harness: harness
     } do
-      {:ok, lv, _} = live(conn, ~p"/workspace/brains/#{brain.id}/confirmation")
+      {:ok, lv, _} = live(conn, ~p"/workspace/harnesses/#{harness.id}/confirmation")
 
       _ =
         lv
@@ -187,7 +187,7 @@ defmodule GBrainWeb.Workspace.BrainConfirmationLiveTest do
         |> render_submit()
 
       assert GBrain.Repo.all(Oban.Job) == []
-      assert GBrain.Harnesses.get(brain.id)
+      assert GBrain.Harnesses.get(harness.id)
     end
   end
 end

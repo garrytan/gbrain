@@ -68,8 +68,8 @@ defmodule GBrain.Harnesses do
 
   @doc "Brain plus its entitlement, machine, and machine_fly_detail (if any)."
   @spec with_runtime(Harness.t()) :: Harness.t()
-  def with_runtime(%Harness{} = brain) do
-    Repo.preload(brain, [:entitlement, machine: :fly_detail])
+  def with_runtime(%Harness{} = harness) do
+    Repo.preload(harness, [:entitlement, machine: :fly_detail])
   end
 
   # ── Entitlements ────────────────────────────────────────────────
@@ -138,8 +138,8 @@ defmodule GBrain.Harnesses do
   Update mutable fields on a brain (currently just `name`).
   """
   @spec update(Harness.t(), map()) :: {:ok, Harness.t()} | {:error, Ecto.Changeset.t()}
-  def update(%Harness{} = brain, attrs) do
-    brain
+  def update(%Harness{} = harness, attrs) do
+    harness
     |> Harness.update_changeset(attrs)
     |> Repo.update()
   end
@@ -149,9 +149,9 @@ defmodule GBrain.Harnesses do
   # per-agent rule holds. Brains exposes thin delegates so the LiveView
   # has one context to import.
 
-  defdelegate send_message(brain, user, content), to: GBrain.OpenClaw
-  def list_messages(brain, opts \\ []), do: GBrain.OpenClaw.list_messages(brain, opts)
-  defdelegate thinking?(brain), to: GBrain.OpenClaw, as: :pending?
+  defdelegate send_message(harness, user, content), to: GBrain.OpenClaw
+  def list_messages(harness, opts \\ []), do: GBrain.OpenClaw.list_messages(harness, opts)
+  defdelegate thinking?(harness), to: GBrain.OpenClaw, as: :pending?
 
   @doc """
   Provision a brain by creating a Machine via the configured adapter,
@@ -164,60 +164,60 @@ defmodule GBrain.Harnesses do
   Returns {:ok, machine} or {:error, reason}.
   """
   @spec provision(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
-  def provision(%Harness{} = brain) do
+  def provision(%Harness{} = harness) do
     adapter = MachineAdapter.adapter()
     adapter_kind = adapter_kind(adapter)
-    name = adapter_name(brain)
-    tenant_opts = adapter.per_call_opts(brain.id)
-    plan = plan_for(brain)
+    name = adapter_name(harness)
+    tenant_opts = adapter.per_call_opts(harness.id)
+    plan = plan_for(harness)
     plan_opts = plan_opts(plan)
 
-    log(brain, "Resolving adapter: #{adapter_kind}")
-    log(brain, "Resolved plan: #{plan.id} (#{plan.docker.image})")
+    log(harness, "Resolving adapter: #{adapter_kind}")
+    log(harness, "Resolved plan: #{plan.id} (#{plan.docker.image})")
 
-    labels = build_labels(brain)
+    labels = build_labels(harness)
 
-    with {:ok, _machine} <- ensure_machine_record(brain, adapter_kind),
+    with {:ok, _machine} <- ensure_machine_record(harness, adapter_kind),
          {:ok, machine} <-
-           GBrain.Harnesses.Lifecycle.mark_provisioning(brain,
+           GBrain.Harnesses.Lifecycle.mark_provisioning(harness,
              source: :provision_worker,
              reason: "provision worker started"
            ),
-         {:ok, auth_token} <- ensure_agent_credentials(brain),
-         _ <- log_persistent(brain, "Ensuring tenant app…"),
-         :ok <- adapter.ensure_app(brain.id),
-         _ <- log_persistent(brain, "Creating volume…"),
+         {:ok, auth_token} <- ensure_agent_credentials(harness),
+         _ <- log_persistent(harness, "Ensuring tenant app…"),
+         :ok <- adapter.ensure_app(harness.id),
+         _ <- log_persistent(harness, "Creating volume…"),
          {:ok, %{id: volume_id}} <-
            adapter.create_volume(
              name,
              [labels: labels] ++ tenant_opts ++ plan_opts.volume
            ),
-         _ <- log_persistent(brain, "Volume ready (#{volume_id})"),
-         _ <- log_persistent(brain, "Starting machine…"),
+         _ <- log_persistent(harness, "Volume ready (#{volume_id})"),
+         _ <- log_persistent(harness, "Starting machine…"),
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              name,
-             [env: build_env(brain, auth_token), labels: labels, volume_id: volume_id] ++
+             [env: build_env(harness, auth_token), labels: labels, volume_id: volume_id] ++
                tenant_opts ++
                plan_opts.machine
            ),
-         _ <- log_persistent(brain, "Machine started (#{machine_external_id})"),
+         _ <- log_persistent(harness, "Machine started (#{machine_external_id})"),
          {:ok, machine} <-
-           persist_running_machine(brain, machine, adapter_kind, machine_external_id,
+           persist_running_machine(harness, machine, adapter_kind, machine_external_id,
              endpoint: endpoint,
              volume_id: volume_id
            ),
-         _ <- log_persistent(brain, "Pairing mothership with agent…"),
-         :ok <- GBrain.AgentControl.ensure_paired(brain) do
-      log_persistent(brain, "Brain is running")
-      _ = GBrain.Harnesses.LogStreamer.start(brain)
+         _ <- log_persistent(harness, "Pairing mothership with agent…"),
+         :ok <- GBrain.AgentControl.ensure_paired(harness) do
+      log_persistent(harness, "Brain is running")
+      _ = GBrain.Harnesses.LogStreamer.start(harness)
       {:ok, machine}
     else
       {:error, reason} = err ->
-        log_persistent(brain, "Provisioning failed: #{format_reason(reason)}")
+        log_persistent(harness, "Provisioning failed: #{format_reason(reason)}")
 
         _ =
-          GBrain.Harnesses.Lifecycle.mark_degraded(brain,
+          GBrain.Harnesses.Lifecycle.mark_degraded(harness,
             source: :provision_worker,
             reason: "provisioning failed: #{format_reason(reason)}"
           )
@@ -235,19 +235,19 @@ defmodule GBrain.Harnesses do
   # specific detail row. The caller is responsible for the surrounding
   # status transitions (`:provisioning` → here, or `:upgrading` → here)
   # and the final pairing step (which has different logging context).
-  defp persist_running_machine(brain, machine, adapter_kind, external_id, opts) do
+  defp persist_running_machine(harness, machine, adapter_kind, external_id, opts) do
     endpoint = Keyword.fetch!(opts, :endpoint)
     volume_id = Keyword.fetch!(opts, :volume_id)
 
     with {:ok, machine} <- store_external_id(machine, external_id),
          {:ok, _machine} <- store_endpoint_url(machine, endpoint),
          {:ok, machine} <-
-           GBrain.Harnesses.Lifecycle.mark_running(brain,
+           GBrain.Harnesses.Lifecycle.mark_running(harness,
              source: :provision_worker,
              reason: "machine started + endpoint stamped"
            ),
          :ok <-
-           upsert_adapter_details(machine, adapter_kind, brain, %{
+           upsert_adapter_details(machine, adapter_kind, harness, %{
              machine_external_id: external_id,
              volume_id: volume_id,
              endpoint: endpoint
@@ -280,8 +280,8 @@ defmodule GBrain.Harnesses do
   end
 
   @doc "Broadcast a step-log message to the brain's topic."
-  def log(%Harness{} = brain, message) when is_binary(message) do
-    Phoenix.PubSub.broadcast(@pubsub, topic(brain), {:brain_event, :log, message})
+  def log(%Harness{} = harness, message) when is_binary(message) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:brain_event, :log, message})
     :ok
   end
 
@@ -299,18 +299,18 @@ defmodule GBrain.Harnesses do
   branch — early provision steps still get broadcast, just not stored
   until the row lands.
   """
-  def log_persistent(%Harness{} = brain, message) when is_binary(message) do
-    log(brain, message)
+  def log_persistent(%Harness{} = harness, message) when is_binary(message) do
+    log(harness, message)
 
     _ =
-      GBrain.Harnesses.Lifecycle.log_event(brain, :provision_worker, reason: message)
+      GBrain.Harnesses.Lifecycle.log_event(harness, :provision_worker, reason: message)
 
     :ok
   end
 
   @doc "Broadcast a status transition to the brain's topic."
-  def broadcast_status(%Harness{} = brain, status) when is_atom(status) do
-    Phoenix.PubSub.broadcast(@pubsub, topic(brain), {:brain_event, :status, status})
+  def broadcast_status(%Harness{} = harness, status) when is_atom(status) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:brain_event, :status, status})
     :ok
   end
 
@@ -340,11 +340,11 @@ defmodule GBrain.Harnesses do
   `confirmed_by_user_id` is recorded on the Lifecycle event for audit.
   """
   @spec enqueue_delete(Harness.t(), keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue_delete(%Harness{id: harness_id} = brain, opts \\ []) do
+  def enqueue_delete(%Harness{id: harness_id} = harness, opts \\ []) do
     confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
 
     _ =
-      GBrain.Harnesses.Lifecycle.mark_destroying(brain,
+      GBrain.Harnesses.Lifecycle.mark_destroying(harness,
         reason: "destroy confirmed by user",
         metadata: %{"confirmed_by_user_id" => confirmed_by}
       )
@@ -364,11 +364,11 @@ defmodule GBrain.Harnesses do
   a missing-container in dev doesn't block the retry.
   """
   @spec reset(Harness.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def reset(%Harness{} = brain) do
-    log(brain, "[reset] destroying current machine…")
-    _ = destroy_machine(brain)
-    log(brain, "[reset] re-enqueuing provisioning")
-    enqueue_provision(brain)
+  def reset(%Harness{} = harness) do
+    log(harness, "[reset] destroying current machine…")
+    _ = destroy_machine(harness)
+    log(harness, "[reset] re-enqueuing provisioning")
+    enqueue_provision(harness)
   end
 
   @doc """
@@ -385,8 +385,8 @@ defmodule GBrain.Harnesses do
   mid-provisioning or already destroyed.
   """
   @spec recreate_machine(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
-  def recreate_machine(%Harness{} = brain) do
-    case current_machine(brain) do
+  def recreate_machine(%Harness{} = harness) do
+    case current_machine(harness) do
       nil ->
         {:error, :no_machine}
 
@@ -402,7 +402,7 @@ defmodule GBrain.Harnesses do
       %Machine{} = machine ->
         case claim_upgrade(machine) do
           {:ok, machine} ->
-            do_recreate(brain, Repo.preload(machine, :fly_detail))
+            do_recreate(harness, Repo.preload(machine, :fly_detail))
 
           {:error, :concurrent_upgrade} = err ->
             err
@@ -448,12 +448,12 @@ defmodule GBrain.Harnesses do
     end
   end
 
-  defp do_recreate(%Harness{} = brain, %Machine{} = machine) do
+  defp do_recreate(%Harness{} = harness, %Machine{} = machine) do
     adapter = MachineAdapter.adapter()
-    name = adapter_name(brain)
-    labels = build_labels(brain)
-    tenant_opts = adapter.per_call_opts(brain.id)
-    plan = plan_for(brain)
+    name = adapter_name(harness)
+    labels = build_labels(harness)
+    tenant_opts = adapter.per_call_opts(harness.id)
+    plan = plan_for(harness)
     plan_opts = plan_opts(plan)
     {existing_external_id, volume_id} = machine_external_ids(machine, name)
 
@@ -461,9 +461,9 @@ defmodule GBrain.Harnesses do
     # already has it written into openclaw.json from the original
     # provision. Minting a new one would also need a fresh
     # entrypoint write into the existing config; not worth the complexity.
-    {:ok, auth_token} = ensure_agent_credentials(brain)
+    {:ok, auth_token} = ensure_agent_credentials(harness)
 
-    log(brain, "[upgrade] removing existing container #{existing_external_id || "—"}…")
+    log(harness, "[upgrade] removing existing container #{existing_external_id || "—"}…")
 
     _ =
       if existing_external_id,
@@ -471,7 +471,7 @@ defmodule GBrain.Harnesses do
         else: :ok
 
     log(
-      brain,
+      harness,
       "[upgrade] starting container on current image (volume #{volume_id || "—"} preserved)…"
     )
 
@@ -484,29 +484,29 @@ defmodule GBrain.Harnesses do
     # the case where a tenant app's IP was destroyed out-of-band
     # (we hit this on staging 2026-04-28 with brain 2). Cheap on
     # Docker (no-op).
-    with :ok <- adapter.ensure_app(brain.id),
+    with :ok <- adapter.ensure_app(harness.id),
          {:ok, %{id: new_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              name,
-             [env: build_env(brain, auth_token), labels: labels, volume_id: volume_id] ++
+             [env: build_env(harness, auth_token), labels: labels, volume_id: volume_id] ++
                tenant_opts ++ plan_opts.machine
            ),
          {:ok, machine} <-
-           persist_running_machine(brain, machine, machine.adapter, new_external_id,
+           persist_running_machine(harness, machine, machine.adapter, new_external_id,
              endpoint: endpoint,
              volume_id: volume_id
            ),
-         _ <- log(brain, "[upgrade] re-establishing mothership pairing…"),
-         :ok <- GBrain.AgentControl.ensure_paired(brain) do
-      log(brain, "[upgrade] running on current image")
-      _ = GBrain.Harnesses.LogStreamer.start(brain)
+         _ <- log(harness, "[upgrade] re-establishing mothership pairing…"),
+         :ok <- GBrain.AgentControl.ensure_paired(harness) do
+      log(harness, "[upgrade] running on current image")
+      _ = GBrain.Harnesses.LogStreamer.start(harness)
       {:ok, machine}
     else
       {:error, reason} = err ->
-        log(brain, "[upgrade] failed: #{format_reason(reason)}")
+        log(harness, "[upgrade] failed: #{format_reason(reason)}")
 
         _ =
-          GBrain.Harnesses.Lifecycle.mark_degraded(brain,
+          GBrain.Harnesses.Lifecycle.mark_degraded(harness,
             source: :brains,
             reason: "upgrade failed: #{format_reason(reason)}"
           )
@@ -536,15 +536,15 @@ defmodule GBrain.Harnesses do
       audit. Required when called from the UI; optional for ops.
   """
   @spec delete(Harness.t(), keyword()) :: :ok | {:error, term()}
-  def delete(%Harness{} = brain, opts \\ []) do
+  def delete(%Harness{} = harness, opts \\ []) do
     cancel_sub? = Keyword.get(opts, :cancel_subscription, true)
     confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
 
     stripe_outcome =
-      if cancel_sub?, do: maybe_cancel_subscription(brain), else: :skipped
+      if cancel_sub?, do: maybe_cancel_subscription(harness), else: :skipped
 
     _ =
-      GBrain.Harnesses.Lifecycle.log_event(brain, :operator,
+      GBrain.Harnesses.Lifecycle.log_event(harness, :operator,
         reason: "brain destroy initiated",
         metadata: %{
           "confirmed_by_user_id" => confirmed_by,
@@ -552,16 +552,16 @@ defmodule GBrain.Harnesses do
         }
       )
 
-    log(brain, "[delete] destroying machine…")
-    _ = destroy_machine(brain)
+    log(harness, "[delete] destroying machine…")
+    _ = destroy_machine(harness)
 
-    case Repo.delete(brain) do
+    case Repo.delete(harness) do
       {:ok, _} ->
         # Final signal for watchers (org-deletion confirmation page,
         # any LV subscribed to this brain). The brain row is gone, so
         # we can't transition the lifecycle status to :destroyed via
         # Lifecycle (it'd fail) — broadcast directly.
-        broadcast_status(brain, :destroyed)
+        broadcast_status(harness, :destroyed)
         :ok
 
       {:error, _} = err ->
@@ -569,8 +569,8 @@ defmodule GBrain.Harnesses do
     end
   end
 
-  defp maybe_cancel_subscription(%Harness{} = brain) do
-    brain = Repo.preload(brain, :entitlement)
+  defp maybe_cancel_subscription(%Harness{} = harness) do
+    brain = Repo.preload(harness, :entitlement)
 
     case brain.entitlement do
       %Entitlement{stripe_subscription_id: sub_id} when is_binary(sub_id) ->
@@ -579,7 +579,7 @@ defmodule GBrain.Harnesses do
             :canceled
 
           {:error, reason} ->
-            log(brain, "[delete] stripe cancel failed: #{inspect(reason)}")
+            log(harness, "[delete] stripe cancel failed: #{inspect(reason)}")
             {:error, reason}
         end
 
@@ -630,8 +630,8 @@ defmodule GBrain.Harnesses do
       provider id stamped yet.
   """
   @spec exec(Harness.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
-  def exec(%Harness{} = brain, cmd) when is_list(cmd) do
-    case current_machine(brain) do
+  def exec(%Harness{} = harness, cmd) when is_list(cmd) do
+    case current_machine(harness) do
       nil ->
         {:error, :no_machine}
 
@@ -640,7 +640,7 @@ defmodule GBrain.Harnesses do
 
       %Machine{external_id: external_id} ->
         adapter = MachineAdapter.adapter()
-        adapter.exec(external_id, cmd, adapter.per_call_opts(brain.id))
+        adapter.exec(external_id, cmd, adapter.per_call_opts(harness.id))
     end
   end
 
@@ -656,13 +656,13 @@ defmodule GBrain.Harnesses do
   the runtime itself needs a current image.
   """
   @spec recover_runtime(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
-  def recover_runtime(%Harness{} = brain) do
+  def recover_runtime(%Harness{} = harness) do
     _ =
-      GBrain.Harnesses.Lifecycle.log_event(brain, :recovery_worker,
+      GBrain.Harnesses.Lifecycle.log_event(harness, :recovery_worker,
         reason: "runtime recovery initiated (recreate_machine on current image)"
       )
 
-    recreate_machine(brain)
+    recreate_machine(harness)
   end
 
   @doc """
@@ -681,20 +681,20 @@ defmodule GBrain.Harnesses do
   so the recovery is visible alongside lifecycle transitions.
   """
   @spec repair_endpoint(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
-  def repair_endpoint(%Harness{} = brain) do
+  def repair_endpoint(%Harness{} = harness) do
     adapter = MachineAdapter.adapter()
-    name = adapter_name(brain)
+    name = adapter_name(harness)
 
-    case current_machine(brain) do
+    case current_machine(harness) do
       nil ->
         {:error, :no_machine}
 
       %Machine{} = machine ->
         with {:ok, %{host: _, port: _} = endpoint} <-
-               adapter.endpoint_for(name, adapter.per_call_opts(brain.id)),
+               adapter.endpoint_for(name, adapter.per_call_opts(harness.id)),
              {:ok, updated} <- store_endpoint_url(machine, endpoint),
              {:ok, _row} <-
-               GBrain.Harnesses.Lifecycle.log_event(brain, :repair_worker,
+               GBrain.Harnesses.Lifecycle.log_event(harness, :repair_worker,
                  reason:
                    "endpoint repaired: was #{machine.endpoint_url || "(nil)"}, now ws://#{endpoint.host}:#{endpoint.port}",
                  metadata: %{
@@ -702,7 +702,7 @@ defmodule GBrain.Harnesses do
                    "to_endpoint" => "ws://#{endpoint.host}:#{endpoint.port}"
                  }
                ),
-             :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000) do
+             :ok <- GBrain.AgentControl.ensure_paired(harness, timeout_ms: 30_000) do
           {:ok, updated}
         end
     end
@@ -731,8 +731,8 @@ defmodule GBrain.Harnesses do
   Returns `{:error, :no_machine}` if the brain isn't provisioned.
   """
   @spec list_notes(Harness.t()) :: {:ok, [map()]} | {:error, term()}
-  def list_notes(%Harness{} = brain) do
-    GBrain.OpenClaw.Notes.list(brain)
+  def list_notes(%Harness{} = harness) do
+    GBrain.OpenClaw.Notes.list(harness)
   end
 
   @doc """
@@ -746,8 +746,8 @@ defmodule GBrain.Harnesses do
   round trip on obviously-bad input.
   """
   @spec read_note(Harness.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def read_note(%Harness{} = brain, path) when is_binary(path) do
-    GBrain.OpenClaw.Notes.read(brain, path)
+  def read_note(%Harness{} = harness, path) when is_binary(path) do
+    GBrain.OpenClaw.Notes.read(harness, path)
   end
 
   @doc """
@@ -756,12 +756,12 @@ defmodule GBrain.Harnesses do
   separate org-side decision.
   """
   @spec destroy_machine(Harness.t()) :: :ok | {:error, term()}
-  def destroy_machine(%Harness{} = brain) do
+  def destroy_machine(%Harness{} = harness) do
     adapter = MachineAdapter.adapter()
-    name = adapter_name(brain)
-    tenant_opts = adapter.per_call_opts(brain.id)
+    name = adapter_name(harness)
+    tenant_opts = adapter.per_call_opts(harness.id)
 
-    case current_machine(brain) do
+    case current_machine(harness) do
       nil ->
         :ok
 
@@ -774,7 +774,7 @@ defmodule GBrain.Harnesses do
         with {external_id, volume_id} <- machine_external_ids(machine, name),
              :ok <- maybe_destroy_machine(adapter, external_id, tenant_opts),
              :ok <- maybe_destroy_volume(adapter, volume_id, tenant_opts),
-             :ok <- adapter.destroy_app(brain.id),
+             :ok <- adapter.destroy_app(harness.id),
              {:ok, _} <- Repo.delete(machine) do
           :ok
         end
@@ -813,8 +813,8 @@ defmodule GBrain.Harnesses do
   this derivation. This is the cold-mount fallback.
   """
   @spec derive_status(Harness.t(), DateTime.t()) :: atom()
-  def derive_status(%Harness{} = brain, now \\ DateTime.utc_now()) do
-    case current_machine(brain) do
+  def derive_status(%Harness{} = harness, now \\ DateTime.utc_now()) do
+    case current_machine(harness) do
       nil -> :no_machine
       %Machine{status: lifecycle} when lifecycle != :running -> lifecycle
       %Machine{} = machine -> derive_running_machine_status(machine, now)
@@ -897,16 +897,16 @@ defmodule GBrain.Harnesses do
 
   This function takes a `Brain` struct, not an id. Web callers MUST
   authorize the user against the brain *before* loading the struct
-  (see `GBrainWeb.Workspace.BrainAccess.authorize/2`); we trust the
+  (see `GBrainWeb.Workspace.HarnessAccess.authorize/2`); we trust the
   struct as already-vouched-for here. The adapter's `per_call_opts/1`
   callback computes the per-tenant scope (Fly returns
-  `[app_name: tenant_app_name!(brain.id)]`), so the HTTP call can
+  `[app_name: tenant_app_name!(harness.id)]`), so the HTTP call can
   only ever ask about *this* brain's app — there's no way to widen
   scope by passing a different brain id mid-flight.
   """
   @spec compute_health(Harness.t(), DateTime.t()) :: compute_health()
-  def compute_health(%Harness{} = brain, now \\ DateTime.utc_now()) do
-    case current_machine(brain) do
+  def compute_health(%Harness{} = harness, now \\ DateTime.utc_now()) do
+    case current_machine(harness) do
       nil ->
         {:missing, %{reason: :no_machine_row}}
 
@@ -922,7 +922,7 @@ defmodule GBrain.Harnesses do
         # brain's host, try again." Diagnostic mix tasks see the
         # same tagged tuple.
         try do
-          case adapter.inspect_machine(external_id, adapter.per_call_opts(brain.id)) do
+          case adapter.inspect_machine(external_id, adapter.per_call_opts(harness.id)) do
             {:ok, snapshot} -> classify_compute_health(snapshot, now)
             {:error, reason} -> {:error, reason}
           end
@@ -1039,7 +1039,7 @@ defmodule GBrain.Harnesses do
 
   @doc """
   Writes the cached agent-health columns for a brain. Called by
-  `BrainAgentChannel` on join, on meta updates, and on leave so the
+  `HarnessAgentChannel` on join, on meta updates, and on leave so the
   sidebar can render a believable status before the first
   Phoenix.Presence diff lands on a cold mount.
 
@@ -1119,11 +1119,11 @@ defmodule GBrain.Harnesses do
   for display.
   """
   @spec list_skills(Harness.t()) :: {:ok, map()} | {:error, term()}
-  def list_skills(%Harness{} = brain) do
-    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- endpoint(brain),
-         {:ok, token} <- auth_token(brain),
-         :ok <- GBrain.AgentControl.ensure_paired(brain, timeout_ms: 30_000),
-         client = GBrain.AgentControl.client_for(brain),
+  def list_skills(%Harness{} = harness) do
+    with {:ok, %Machine{endpoint_url: url}} when is_binary(url) <- endpoint(harness),
+         {:ok, token} <- auth_token(harness),
+         :ok <- GBrain.AgentControl.ensure_paired(harness, timeout_ms: 30_000),
+         client = GBrain.AgentControl.client_for(harness),
          {:ok, payload} <- client.call(url, token, "skills.status", %{}) do
       {:ok, payload}
     end
@@ -1158,12 +1158,12 @@ defmodule GBrain.Harnesses do
   via `GBrain.Cron.Humanize`.
   """
   @spec list_schedules(Harness.t()) :: {:ok, map()} | {:error, term()}
-  def list_schedules(%Harness{} = brain) do
+  def list_schedules(%Harness{} = harness) do
     # HTTP+JWT path — no ensure_paired handshake, hackney connection
     # pooled. Warm calls land at ~10-15ms; the WS-RPC version paid
     # ~200-400ms per call for the gateway protocol's Ed25519 device
     # challenge + scope auth, on every page load.
-    GBrain.OpenClaw.Cron.list(brain)
+    GBrain.OpenClaw.Cron.list(harness)
   end
 
   @doc """
@@ -1175,8 +1175,8 @@ defmodule GBrain.Harnesses do
   brain's endpoint without re-implementing the lookup.
   """
   @spec endpoint(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
-  def endpoint(%Harness{} = brain) do
-    case current_machine(brain) do
+  def endpoint(%Harness{} = harness) do
+    case current_machine(harness) do
       nil -> {:error, :no_machine}
       %Machine{endpoint_url: nil} -> {:error, :no_endpoint_url}
       %Machine{} = machine -> {:ok, machine}
@@ -1193,11 +1193,11 @@ defmodule GBrain.Harnesses do
   """
   @spec notes_endpoint(Harness.t()) ::
           {:ok, %{host: String.t(), port: integer()}} | {:error, term()}
-  def notes_endpoint(%Harness{} = brain) do
-    with {:ok, %Machine{}} <- endpoint(brain) do
+  def notes_endpoint(%Harness{} = harness) do
+    with {:ok, %Machine{}} <- endpoint(harness) do
       adapter = MachineAdapter.adapter()
-      name = adapter_name(brain)
-      tenant_opts = adapter.per_call_opts(brain.id)
+      name = adapter_name(harness)
+      tenant_opts = adapter.per_call_opts(harness.id)
       adapter.notes_endpoint_for(name, tenant_opts)
     end
   end
@@ -1210,8 +1210,8 @@ defmodule GBrain.Harnesses do
   Public so per-agent modules can authenticate WS calls.
   """
   @spec auth_token(Harness.t()) :: {:ok, String.t()} | {:error, :no_credentials}
-  def auth_token(%Harness{} = brain) do
-    case GBrain.AgentControl.credentials_for(brain) do
+  def auth_token(%Harness{} = harness) do
+    case GBrain.AgentControl.credentials_for(harness) do
       nil -> {:error, :no_credentials}
       %{auth_token: token} -> {:ok, token}
     end
@@ -1282,12 +1282,12 @@ defmodule GBrain.Harnesses do
 
   defp store_external_id(machine, _), do: {:ok, machine}
 
-  defp upsert_adapter_details(%Machine{id: machine_id}, :fly, %Harness{} = brain, %{
+  defp upsert_adapter_details(%Machine{id: machine_id}, :fly, %Harness{} = harness, %{
          machine_external_id: external_id,
          volume_id: volume_id,
          endpoint: endpoint
        }) do
-    app_name = GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(brain.id)
+    app_name = GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(harness.id)
     private_host = endpoint && Map.get(endpoint, :host)
 
     attrs = %{
@@ -1330,9 +1330,9 @@ defmodule GBrain.Harnesses do
   # stamp it into openclaw.json before supervisord starts the gateway,
   # plus the Host URL the openclaw-to-gbrain-host plugin uses to phone
   # home for presence (see docs/plans/brain-health.md).
-  defp build_env(%Harness{} = brain, auth_token) when is_binary(auth_token) do
+  defp build_env(%Harness{} = harness, auth_token) when is_binary(auth_token) do
     base = [
-      {"BRAIN_ID", Integer.to_string(brain.id)},
+      {"BRAIN_ID", Integer.to_string(harness.id)},
       {"GATEWAY_AUTH_TOKEN", auth_token},
       {"GBRAIN_HOST_URL", gbrain_host_url()}
     ]
@@ -1469,7 +1469,7 @@ defmodule GBrain.Harnesses do
   # default plan because we don't persist the plan a customer
   # purchased; the checkout flow tracks `plan_id` through Stripe
   # metadata only. When `Brain.plan_id` is added, swap this for
-  # `Plans.get(brain.plan_id) || Plans.default()`.
+  # `Plans.get(harness.plan_id) || Plans.default()`.
   defp plan_for(%Harness{}), do: GBrain.Plans.default()
 
   # Translate the plan's `docker:` and `fly:` blocks into adapter opts

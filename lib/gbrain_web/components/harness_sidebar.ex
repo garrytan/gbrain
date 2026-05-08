@@ -1,11 +1,11 @@
-defmodule GBrainWeb.Workspace.BrainSidebar.Components do
+defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   @moduledoc """
   The brain-scoped left rail shared by every page under
-  `/workspace/brains/:id/*` (chat, notes, …). One component so the
+  `/workspace/harnesses/:id/*` (chat, notes, …). One component so the
   shell stays identical across pages — only the active nav link
   changes.
 
-  The status pill is rendered via `GBrainWeb.BrainComponents` —
+  The status pill is rendered via `GBrainWeb.HarnessComponents` —
   every page that shows a brain status routes through that module so
   pages can't drift on what "Running" or "Unreachable" looks like.
   """
@@ -13,10 +13,10 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   use Phoenix.Component
   use GBrainWeb, :verified_routes
 
-  import GBrainWeb.BrainComponents, only: [status_pill: 1]
+  import GBrainWeb.HarnessComponents, only: [status_pill: 1]
 
   attr :user, :map, required: true
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
   attr :status, :atom, required: true
 
   attr :section, :atom,
@@ -35,7 +35,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     <aside class="hidden md:flex w-60 shrink-0 border-r border-base-content/10 flex-col">
       <.brain_sidebar_inner
         user={@user}
-        brain={@brain}
+        harness={@harness}
         status={@status}
         section={@section}
         show_settings?={@show_settings?}
@@ -54,7 +54,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   page and doesn't conflict with the workspace header overlay.
   """
   attr :user, :map, required: true
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true
 
@@ -64,7 +64,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
     ~H"""
     <div class="md:hidden border-b border-base-content/10 px-5 py-3 flex items-center justify-between gap-3">
       <div class="min-w-0">
-        <p class="display text-base leading-tight truncate">{@brain.name}</p>
+        <p class="display text-base leading-tight truncate">{@harness.name}</p>
       </div>
       <button
         id="brain-menu-toggle"
@@ -100,7 +100,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
       <div class="flex-1 flex flex-col overflow-y-auto">
         <.brain_sidebar_inner
           user={@user}
-          brain={@brain}
+          harness={@harness}
           status={@status}
           section={@section}
           show_settings?={@show_settings?}
@@ -164,7 +164,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   end
 
   attr :user, :map, required: true
-  attr :brain, :map, required: true
+  attr :harness, :map, required: true
   attr :status, :atom, required: true
   attr :section, :atom, required: true
   attr :show_settings?, :boolean, default: false
@@ -183,33 +183,33 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
         title="Back to all brains"
         class="display text-2xl tracking-tight leading-tight break-words block opacity-90 hover:opacity-100 transition-opacity"
       >
-        {@brain.name}
+        {@harness.name}
       </.link>
       <.status_pill status={@status} class="mt-2 text-[11px]" />
     </div>
 
     <nav class="px-3 mt-6 flex-1 min-h-0 flex flex-col gap-0.5 text-sm">
       <.nav_link
-        navigate={~p"/workspace/brains/#{@brain.id}/chat"}
+        navigate={~p"/workspace/harnesses/#{@harness.id}/chat"}
         active?={@section == :chat}
       >
         Chat
       </.nav_link>
       <.nav_link
-        navigate={~p"/workspace/brains/#{@brain.id}/notes"}
+        navigate={~p"/workspace/harnesses/#{@harness.id}/notes"}
         active?={@section == :notes}
       >
         Notes
       </.nav_link>
       <.nav_link
-        navigate={~p"/workspace/brains/#{@brain.id}/schedule"}
+        navigate={~p"/workspace/harnesses/#{@harness.id}/schedule"}
         active?={@section == :schedule}
       >
         Schedule
       </.nav_link>
       <.nav_link
         :if={@show_settings?}
-        navigate={~p"/workspace/brains/#{@brain.id}/settings"}
+        navigate={~p"/workspace/harnesses/#{@harness.id}/settings"}
         active?={@section == :settings}
       >
         Settings
@@ -256,7 +256,7 @@ defmodule GBrainWeb.Workspace.BrainSidebar.Components do
   # is the destruction Danger Zone. When member-safe settings land
   # (notification prefs, display options), this gate moves into the
   # Settings page itself and the link shows for everyone.
-  defp show_settings?(%{user: user, brain: %{org_id: org_id}}) when not is_nil(user) do
+  defp show_settings?(%{user: user, harness: %{org_id: org_id}}) when not is_nil(user) do
     case GBrain.Orgs.get(org_id) do
       %GBrain.Orgs.Org{} = org -> GBrain.Orgs.admin?(org, user)
       _ -> false

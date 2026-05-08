@@ -49,7 +49,7 @@ defmodule GBrain.TestHelpers do
   end
 
   @doc "Create a Brain in the given org."
-  def brain_fixture(org, attrs \\ %{}) do
+  def harness_fixture(org, attrs \\ %{}) do
     attrs = Map.new(attrs)
 
     base = %{
@@ -57,11 +57,11 @@ defmodule GBrain.TestHelpers do
       "name" => Map.get(attrs, :name, "Test Brain")
     }
 
-    {:ok, brain} =
+    {:ok, harness} =
       base
       |> Harness.create_changeset()
       |> Repo.insert()
 
-    brain
+    harness
   end
 end

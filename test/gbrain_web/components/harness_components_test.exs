@@ -1,8 +1,8 @@
-defmodule GBrainWeb.BrainComponentsTest do
+defmodule GBrainWeb.HarnessComponentsTest do
   use ExUnit.Case, async: true
 
   alias GBrain.Harnesses.Machine
-  alias GBrainWeb.BrainComponents
+  alias GBrainWeb.HarnessComponents
 
   describe "status_kind/1 totality" do
     @derived_only [:no_machine, :unreachable]
@@ -13,7 +13,7 @@ defmodule GBrainWeb.BrainComponentsTest do
       uncovered =
         Enum.reject(universe, fn status ->
           try do
-            BrainComponents.status_kind(status) in [:ready, :building, :silent, :terminal]
+            HarnessComponents.status_kind(status) in [:ready, :building, :silent, :terminal]
           rescue
             FunctionClauseError -> false
           end
@@ -31,10 +31,10 @@ defmodule GBrainWeb.BrainComponentsTest do
       universe = Enum.uniq(Machine.statuses() ++ @derived_only)
 
       for status <- universe do
-        assert is_binary(BrainComponents.status_label(status)),
+        assert is_binary(HarnessComponents.status_label(status)),
                "missing status_label/1 clause for #{inspect(status)}"
 
-        assert is_binary(BrainComponents.status_dot_class(status)),
+        assert is_binary(HarnessComponents.status_dot_class(status)),
                "missing status_dot_class/1 clause for #{inspect(status)}"
       end
     end

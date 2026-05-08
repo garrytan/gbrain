@@ -60,10 +60,10 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
 
     # Unique brain id per run so we don't collide with anyone else's
     # gbrain-bN container.
-    brain =
-      brain_fixture(org_fixture(), name: "integration-#{System.unique_integer([:positive])}")
+    harness =
+      harness_fixture(org_fixture(), name: "integration-#{System.unique_integer([:positive])}")
 
-    name = "b#{brain.id}"
+    name = "b#{harness.id}"
     container = Docker.machine_name(name)
     volume = Docker.volume_name(name)
 
@@ -72,16 +72,16 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
       System.cmd("docker", ["volume", "rm", "-f", volume], stderr_to_stdout: true)
     end)
 
-    {:ok, brain: brain, name: name, container: container, volume: volume}
+    {:ok, harness: harness, name: name, container: container, volume: volume}
   end
 
   @tag timeout: 180_000
   test "fresh brain pairs with mothership over WS and round-trips skills.status",
-       %{brain: brain, name: name} do
+       %{harness: harness, name: name} do
     auth_token = Credential.generate_token()
 
     {:ok, %Credential{}} =
-      %{harness_id: brain.id, auth_token: auth_token}
+      %{harness_id: harness.id, auth_token: auth_token}
       |> Credential.create_changeset()
       |> GBrain.Repo.insert()
 
@@ -90,7 +90,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
     {:ok, %{id: external_id, endpoint: %{host: host, port: port}}} =
       Docker.create_machine(name,
         env: [
-          {"BRAIN_ID", Integer.to_string(brain.id)},
+          {"BRAIN_ID", Integer.to_string(harness.id)},
           {"GATEWAY_AUTH_TOKEN", auth_token}
         ]
       )
@@ -98,7 +98,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
     endpoint_url = "ws://#{host}:#{port}"
 
     {:ok, %Machine{} = _machine} =
-      %{harness_id: brain.id, adapter: :docker, status: :running, external_id: external_id}
+      %{harness_id: harness.id, adapter: :docker, status: :running, external_id: external_id}
       |> Machine.create_changeset()
       |> GBrain.Repo.insert()
       |> elem(1)
@@ -107,7 +107,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
 
     # The real pairing flow: wait for gateway readiness, dial ws, get
     # PAIRING_REQUIRED, approve via in-container exec, retry, succeed.
-    assert :ok = Pairing.ensure_paired(brain, timeout_ms: 120_000)
+    assert :ok = Pairing.ensure_paired(harness, timeout_ms: 120_000)
 
     # Now we're paired — a real method call should round-trip cleanly.
     # `skills.status` is `operator.read`, returns the brain's skill

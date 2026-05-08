@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.BrainActivityLive do
+defmodule GBrainWeb.Admin.HarnessActivityLive do
   @moduledoc """
   Live tail of all brain↔mothership activity for an admin.
 
@@ -30,17 +30,17 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
             {:ok,
              socket
              |> put_flash(:error, "Brain not found.")
-             |> redirect(to: ~p"/admin/brains")}
+             |> redirect(to: ~p"/admin/harnesses")}
 
-          brain ->
-            brain = Harnesses.with_runtime(brain)
-            if connected?(socket), do: AdminBus.subscribe(brain.id)
+          harness ->
+            harness = Harnesses.with_runtime(harness)
+            if connected?(socket), do: AdminBus.subscribe(harness.id)
 
             {:ok,
              socket
-             |> assign(:page_title, "admin · #{brain.name}")
-             |> assign(:brain, brain)
-             |> assign_diagnostics(brain)
+             |> assign(:page_title, "admin · #{harness.name}")
+             |> assign(:harness, harness)
+             |> assign_diagnostics(harness)
              |> assign(:events, [])}
         end
 
@@ -48,7 +48,7 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
         {:ok,
          socket
          |> put_flash(:error, "Brain not found.")
-         |> redirect(to: ~p"/admin/brains")}
+         |> redirect(to: ~p"/admin/harnesses")}
     end
   end
 
@@ -56,17 +56,17 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
   # `mix gbrain.brain.info` does — derived status, compute health,
   # last few lifecycle transitions, owning org. Cheap to recompute,
   # so we re-run it on each render rather than caching across events.
-  defp assign_diagnostics(socket, brain) do
-    org = brain.org_id && Orgs.get(brain.org_id)
-    {tag, details} = Harnesses.compute_health(brain)
+  defp assign_diagnostics(socket, harness) do
+    org = harness.org_id && Orgs.get(harness.org_id)
+    {tag, details} = Harnesses.compute_health(harness)
 
     socket
     |> assign(:org, org)
-    |> assign(:derived_status, Harnesses.derive_status(brain))
+    |> assign(:derived_status, Harnesses.derive_status(harness))
     |> assign(:compute_tag, tag)
     |> assign(:compute_details, details)
     |> assign(:compute_diagnosis, Harnesses.diagnose_compute_health({tag, details}))
-    |> assign(:timeline, Lifecycle.timeline(brain, limit: 6))
+    |> assign(:timeline, Lifecycle.timeline(harness, limit: 6))
   end
 
   @impl true
@@ -94,12 +94,12 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
       <header class="border-b border-base-content/15 px-6 py-4 flex items-baseline justify-between">
         <div>
           <h1 class="text-lg">
-            <.link navigate={~p"/admin/brains"} class="opacity-60 hover:opacity-100">admin</.link>
-            <span class="opacity-30">/</span> brain #{@brain.id}
-            <span class="opacity-50">— {@brain.name}</span>
+            <.link navigate={~p"/admin/harnesses"} class="opacity-60 hover:opacity-100">admin</.link>
+            <span class="opacity-30">/</span> brain #{@harness.id}
+            <span class="opacity-50">— {@harness.name}</span>
           </h1>
           <p class="text-xs opacity-55 mt-1">
-            org_id={@brain.org_id} · activity is live (not persisted)
+            org_id={@harness.org_id} · activity is live (not persisted)
           </p>
         </div>
         <p class="text-xs opacity-55">
@@ -120,14 +120,14 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
           <div class="grid md:grid-cols-2 gap-x-8 gap-y-6 px-4 py-4 text-xs">
             <section>
               <p class="uppercase tracking-wider opacity-55 mb-2">Brain</p>
-              <.kv label="id" value={@brain.id} />
-              <.kv label="name" value={@brain.name} />
-              <.kv label="agent" value={@brain.agent} />
+              <.kv label="id" value={@harness.id} />
+              <.kv label="name" value={@harness.name} />
+              <.kv label="agent" value={@harness.agent} />
               <.kv
                 label="org"
-                value={if @org, do: "#{@org.name} (##{@org.id})", else: "#{@brain.org_id}"}
+                value={if @org, do: "#{@org.name} (##{@org.id})", else: "#{@harness.org_id}"}
               />
-              <.kv label="created" value={format_at_full(@brain.inserted_at)} />
+              <.kv label="created" value={format_at_full(@harness.inserted_at)} />
             </section>
 
             <section>
@@ -139,20 +139,20 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
 
             <section>
               <p class="uppercase tracking-wider opacity-55 mb-2">Machine</p>
-              <%= if @brain.machine do %>
-                <.kv label="adapter" value={@brain.machine.adapter} />
-                <.kv label="status" value={@brain.machine.status} />
-                <.kv label="external_id" value={@brain.machine.external_id || "(unset)"} />
-                <.kv label="endpoint" value={@brain.machine.endpoint_url || "(unset)"} />
-                <.kv label="last_agent" value={format_at_full(@brain.machine.last_agent_at)} />
-                <.kv label="agent_status" value={@brain.machine.last_agent_status || "never"} />
+              <%= if @harness.machine do %>
+                <.kv label="adapter" value={@harness.machine.adapter} />
+                <.kv label="status" value={@harness.machine.status} />
+                <.kv label="external_id" value={@harness.machine.external_id || "(unset)"} />
+                <.kv label="endpoint" value={@harness.machine.endpoint_url || "(unset)"} />
+                <.kv label="last_agent" value={format_at_full(@harness.machine.last_agent_at)} />
+                <.kv label="agent_status" value={@harness.machine.last_agent_status || "never"} />
                 <.kv
                   label="latency_ms"
-                  value={@brain.machine.last_agent_latency_ms || "—"}
+                  value={@harness.machine.last_agent_latency_ms || "—"}
                 />
                 <.kv
                   label="failures"
-                  value={@brain.machine.consecutive_failures}
+                  value={@harness.machine.consecutive_failures}
                 />
               <% else %>
                 <p class="opacity-55">No machine row — brain hasn't been provisioned.</p>
@@ -161,8 +161,8 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
 
             <section>
               <p class="uppercase tracking-wider opacity-55 mb-2">Fly</p>
-              <%= if @brain.machine && @brain.machine.fly_detail do %>
-                <% fd = @brain.machine.fly_detail %>
+              <%= if @harness.machine && @harness.machine.fly_detail do %>
+                <% fd = @harness.machine.fly_detail %>
                 <.kv label="app" value={fd.app_name} />
                 <.kv label="machine" value={fd.fly_machine_id || "(unset)"} />
                 <.kv label="region" value={fd.fly_region || "(unset)"} />
@@ -203,19 +203,19 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
                 run these locally against the same brain id:
               </p>
               <ul class="space-y-1">
-                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.info"}>
+                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.info"}>
                   Print host + gateway state, recent timeline, active sessions
                 </.cmd>
-                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.tail"}>
+                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.tail"}>
                   Stream this same activity bus to your terminal
                 </.cmd>
-                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.ssh"}>
+                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.ssh"}>
                   Open a shell inside the runtime container
                 </.cmd>
-                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.exec -- openclaw gateway health"}>
+                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.exec -- openclaw gateway health"}>
                   Ask the gateway whether it's healthy
                 </.cmd>
-                <.cmd command={"BRAIN=#{@brain.id} mix gbrain.brain.netcheck"}>
+                <.cmd command={"BRAIN=#{@harness.id} mix gbrain.brain.netcheck"}>
                   Probe the network path to the gateway
                 </.cmd>
               </ul>
@@ -225,7 +225,7 @@ defmodule GBrainWeb.Admin.BrainActivityLive do
 
         <div>
           <p :if={@events == []} class="text-sm opacity-55">
-            Waiting for events. Anything that happens to brain #{@brain.id} appears here in real time.
+            Waiting for events. Anything that happens to brain #{@harness.id} appears here in real time.
           </p>
 
           <ul class="text-xs leading-relaxed">

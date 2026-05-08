@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Gbrain.Brain.Tail do
   @moduledoc """
   Tail a brain's activity bus to stdout. Same data the
-  `/admin/brains/:id/activity` LiveView shows, terminal face — for
+  `/admin/harnesses/:id/activity` LiveView shows, terminal face — for
   use by humans on the CLI and by agents reading transcripts.
 
       BRAIN=3 mix gbrain.brain.tail
@@ -47,14 +47,14 @@ defmodule Mix.Tasks.Gbrain.Brain.Tail do
 
     case GBrain.Harnesses.get(harness_id) do
       nil ->
-        Mix.raise("No brain with id #{harness_id}")
+        Mix.raise("No harness with id #{harness_id}")
 
-      brain ->
-        :ok = GBrain.Harnesses.AdminBus.subscribe(brain.id)
+      harness ->
+        :ok = GBrain.Harnesses.AdminBus.subscribe(harness.id)
 
         Mix.shell().info(
           IO.ANSI.bright() <>
-            "Tailing brain ##{brain.id} (#{brain.name}) — Ctrl-C to stop." <>
+            "Tailing brain ##{harness.id} (#{harness.name}) — Ctrl-C to stop." <>
             IO.ANSI.reset()
         )
 

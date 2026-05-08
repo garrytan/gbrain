@@ -59,8 +59,8 @@ defmodule GBrain.Harnesses.Lifecycle do
   retries — `:provisioning → :provisioning` is a no-op.
   """
   @spec mark_provisioning(Harness.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
-  def mark_provisioning(%Harness{} = brain, opts \\ []) do
-    transition(brain, :provisioning, source(opts, :provision_worker), opts)
+  def mark_provisioning(%Harness{} = harness, opts \\ []) do
+    transition(harness, :provisioning, source(opts, :provision_worker), opts)
   end
 
   @doc """
@@ -68,12 +68,12 @@ defmodule GBrain.Harnesses.Lifecycle do
   *and* the agent has paired. Sets `last_healthy_at: now()`.
   """
   @spec mark_running(Harness.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
-  def mark_running(%Harness{} = brain, opts \\ []) do
+  def mark_running(%Harness{} = harness, opts \\ []) do
     attrs = Keyword.get(opts, :attrs, %{})
     attrs = Map.put_new(attrs, :last_healthy_at, now())
     opts = Keyword.put(opts, :attrs, attrs)
 
-    transition(brain, :running, source(opts, :provision_worker), opts)
+    transition(harness, :running, source(opts, :provision_worker), opts)
   end
 
   @doc """
@@ -82,8 +82,8 @@ defmodule GBrain.Harnesses.Lifecycle do
   Reason should name what we observed, e.g. `"gateway_ok=false"`.
   """
   @spec mark_degraded(Harness.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
-  def mark_degraded(%Harness{} = brain, opts \\ []) do
-    transition(brain, :degraded, source(opts, :agent_channel), opts)
+  def mark_degraded(%Harness{} = harness, opts \\ []) do
+    transition(harness, :degraded, source(opts, :agent_channel), opts)
   end
 
   @doc """
@@ -91,8 +91,8 @@ defmodule GBrain.Harnesses.Lifecycle do
   swapping the runtime image without destroying the volume.
   """
   @spec mark_upgrading(Harness.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
-  def mark_upgrading(%Harness{} = brain, opts \\ []) do
-    transition(brain, :upgrading, source(opts, :brains), opts)
+  def mark_upgrading(%Harness{} = harness, opts \\ []) do
+    transition(harness, :upgrading, source(opts, :brains), opts)
   end
 
   @doc """
@@ -100,8 +100,8 @@ defmodule GBrain.Harnesses.Lifecycle do
   the machine without destroying it (Fly auto-stop, manual halt).
   """
   @spec mark_stopped(Harness.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
-  def mark_stopped(%Harness{} = brain, opts \\ []) do
-    transition(brain, :stopped, source(opts, :operator), opts)
+  def mark_stopped(%Harness{} = harness, opts \\ []) do
+    transition(harness, :stopped, source(opts, :operator), opts)
   end
 
   @doc """
@@ -111,8 +111,8 @@ defmodule GBrain.Harnesses.Lifecycle do
   is reachable from here.
   """
   @spec mark_destroying(Harness.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
-  def mark_destroying(%Harness{} = brain, opts \\ []) do
-    transition(brain, :destroying, source(opts, :brains), opts)
+  def mark_destroying(%Harness{} = harness, opts \\ []) do
+    transition(harness, :destroying, source(opts, :brains), opts)
   end
 
   @doc """
@@ -120,8 +120,8 @@ defmodule GBrain.Harnesses.Lifecycle do
   the adapter has destroyed the machine + volume + (Fly) app.
   """
   @spec mark_destroyed(Harness.t(), keyword()) :: {:ok, Machine.t()} | {:error, term()}
-  def mark_destroyed(%Harness{} = brain, opts \\ []) do
-    transition(brain, :destroyed, source(opts, :brains), opts)
+  def mark_destroyed(%Harness{} = harness, opts \\ []) do
+    transition(harness, :destroyed, source(opts, :brains), opts)
   end
 
   @doc """
@@ -138,8 +138,8 @@ defmodule GBrain.Harnesses.Lifecycle do
   """
   @spec log_event(Harness.t(), source(), keyword()) ::
           {:ok, MachineTransition.t()} | {:error, term()}
-  def log_event(%Harness{} = brain, source, opts \\ []) do
-    case Harnesses.current_machine(brain) do
+  def log_event(%Harness{} = harness, source, opts \\ []) do
+    case Harnesses.current_machine(harness) do
       nil ->
         {:error, :no_machine}
 
@@ -154,7 +154,7 @@ defmodule GBrain.Harnesses.Lifecycle do
             Keyword.get(opts, :metadata)
           )
 
-        GBrain.Harnesses.AdminBus.broadcast(brain.id, %{
+        GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
           kind: :lifecycle,
           source: source,
           summary: Keyword.get(opts, :reason) || "event from #{source}",
@@ -194,8 +194,9 @@ defmodule GBrain.Harnesses.Lifecycle do
   # broadcast. Returns `{:error, :no_machine}` rather than raising
   # so callers stay simple — every public fn here surfaces the same
   # tagged tuple.
-  defp transition(%Harness{} = brain, target_status, source, opts) when is_atom(target_status) do
-    case Harnesses.current_machine(brain) do
+  defp transition(%Harness{} = harness, target_status, source, opts)
+       when is_atom(target_status) do
+    case Harnesses.current_machine(harness) do
       nil ->
         {:error, :no_machine}
 
@@ -210,9 +211,9 @@ defmodule GBrain.Harnesses.Lifecycle do
                |> Repo.update(),
              {:ok, _row} <-
                log_transition_row(updated.id, current, target_status, source, reason, metadata) do
-          Harnesses.broadcast_status(brain, target_status)
+          Harnesses.broadcast_status(harness, target_status)
 
-          GBrain.Harnesses.AdminBus.broadcast(brain.id, %{
+          GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
             kind: :lifecycle,
             source: source,
             summary:

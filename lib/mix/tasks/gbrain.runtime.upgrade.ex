@@ -24,16 +24,16 @@ defmodule Mix.Tasks.Gbrain.Runtime.Upgrade do
 
     case GBrain.Harnesses.get(harness_id) do
       nil ->
-        Mix.raise("No brain with id #{harness_id}")
+        Mix.raise("No harness with id #{harness_id}")
 
-      brain ->
+      harness ->
         Mix.shell().info(
           IO.ANSI.bright() <>
-            "Upgrading brain ##{brain.id} (#{brain.name})…" <>
+            "Upgrading brain ##{harness.id} (#{harness.name})…" <>
             IO.ANSI.reset()
         )
 
-        case GBrain.Harnesses.recreate_machine(brain) do
+        case GBrain.Harnesses.recreate_machine(harness) do
           {:ok, machine} ->
             Mix.shell().info(
               IO.ANSI.green() <>

@@ -9,13 +9,13 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
 
   describe "GET /checkout/brain — blank brain" do
     test "anonymous visit bounces to /auth/google", %{conn: conn} do
-      conn = get(conn, ~p"/checkout/brain")
+      conn = get(conn, ~p"/checkout/harness")
       assert redirected_to(conn) =~ "/auth/google"
     end
 
     test "signed-in user proceeds toward checkout (no error)", %{conn: conn} do
       user = user_fixture()
-      conn = conn |> session_as(user) |> get(~p"/checkout/brain")
+      conn = conn |> session_as(user) |> get(~p"/checkout/harness")
       assert conn.status in [302, 303]
       flash_error = Phoenix.Flash.get(conn.assigns.flash, :error) || ""
       refute flash_error =~ "ability"

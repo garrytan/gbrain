@@ -85,8 +85,8 @@ defmodule Mix.Tasks.Gbrain.Runtime.Cleanup do
       nil ->
         true
 
-      brain ->
-        case GBrain.Harnesses.current_machine(brain) do
+      harness ->
+        case GBrain.Harnesses.current_machine(harness) do
           nil -> true
           %{status: status} when status in [:destroyed] -> true
           _ -> false

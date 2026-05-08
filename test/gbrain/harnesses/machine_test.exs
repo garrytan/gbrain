@@ -6,11 +6,11 @@ defmodule GBrain.Harnesses.MachineTest do
 
   describe "create_changeset/1" do
     test "valid attrs produce a valid changeset" do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
       cs =
         Machine.create_changeset(%{
-          harness_id: brain.id,
+          harness_id: harness.id,
           adapter: :docker,
           status: :pending
         })
@@ -19,9 +19,9 @@ defmodule GBrain.Harnesses.MachineTest do
     end
 
     test "rejects unknown adapter" do
-      brain = brain_fixture(org_fixture())
+      harness = harness_fixture(org_fixture())
 
-      cs = Machine.create_changeset(%{harness_id: brain.id, adapter: :nope})
+      cs = Machine.create_changeset(%{harness_id: harness.id, adapter: :nope})
       refute cs.valid?
       assert "is invalid" in errors_on(cs).adapter
     end
@@ -34,10 +34,10 @@ defmodule GBrain.Harnesses.MachineTest do
     end
 
     test "enforces unique harness_id" do
-      brain = brain_fixture(org_fixture())
-      assert {:ok, _} = insert_machine(brain, :docker)
+      harness = harness_fixture(org_fixture())
+      assert {:ok, _} = insert_machine(harness, :docker)
 
-      assert {:error, cs} = insert_machine(brain, :docker)
+      assert {:error, cs} = insert_machine(harness, :docker)
       assert "has already been taken" in errors_on(cs).harness_id
     end
   end
@@ -133,15 +133,15 @@ defmodule GBrain.Harnesses.MachineTest do
     end
   end
 
-  defp insert_machine(brain, adapter) do
-    %{harness_id: brain.id, adapter: adapter, status: :pending}
+  defp insert_machine(harness, adapter) do
+    %{harness_id: harness.id, adapter: adapter, status: :pending}
     |> Machine.create_changeset()
     |> GBrain.Repo.insert()
   end
 
   defp machine_fixture(status) do
-    brain = brain_fixture(org_fixture())
-    {:ok, machine} = insert_machine(brain, :docker)
+    harness = harness_fixture(org_fixture())
+    {:ok, machine} = insert_machine(harness, :docker)
 
     if status == :pending do
       machine

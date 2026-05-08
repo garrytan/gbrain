@@ -106,58 +106,58 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyTest do
     end
   end
 
-  describe "assert_belongs_to_brain!/2 — pre-flight verification" do
+  describe "assert_belongs_to_harness!/2 — pre-flight verification" do
     setup do
       Application.put_env(:gbrain, :target, "staging")
       :ok
     end
 
     test "passes when the resource's app_name matches the brain's expected app" do
-      brain = 42
+      harness_id = 42
       resource = %{"app_name" => "gbrain-tenant-staging-42"}
-      assert Safety.assert_belongs_to_brain!(resource, brain) == :ok
+      assert Safety.assert_belongs_to_harness!(resource, harness_id) == :ok
     end
 
     test "passes when the resource's name (app-level GET) matches" do
-      brain = 42
+      harness_id = 42
       resource = %{"name" => "gbrain-tenant-staging-42"}
-      assert Safety.assert_belongs_to_brain!(resource, brain) == :ok
+      assert Safety.assert_belongs_to_harness!(resource, harness_id) == :ok
     end
 
     test "FAILS CLOSED when the GET response carries no string app_name/name" do
-      brain = 42
+      harness_id = 42
 
       for resource <- [%{}, %{"app_name" => nil}, %{"app_name" => 42}, %{"name" => :atom}] do
         assert_raise RuntimeError, ~r/string `app_name` or `name`/, fn ->
-          Safety.assert_belongs_to_brain!(resource, brain)
+          Safety.assert_belongs_to_harness!(resource, harness_id)
         end
       end
     end
 
     test "raises when the resource is in a DIFFERENT brain's app" do
-      brain = 42
+      harness_id = 42
       resource = %{"app_name" => "gbrain-tenant-staging-99"}
 
       assert_raise RuntimeError, ~r/expected.*staging-42/, fn ->
-        Safety.assert_belongs_to_brain!(resource, brain)
+        Safety.assert_belongs_to_harness!(resource, harness_id)
       end
     end
 
     test "raises when the resource is in the control plane (paranoia)" do
-      brain = 42
+      harness_id = 42
       resource = %{"app_name" => "gbrain-staging"}
 
       assert_raise RuntimeError, ~r/expected.*staging-42/, fn ->
-        Safety.assert_belongs_to_brain!(resource, brain)
+        Safety.assert_belongs_to_harness!(resource, harness_id)
       end
     end
 
     test "raises across targets — staging brain can't act on production app" do
-      brain = 42
+      harness_id = 42
       resource = %{"app_name" => "gbrain-tenant-production-42"}
 
       assert_raise RuntimeError, ~r/expected.*staging-42/, fn ->
-        Safety.assert_belongs_to_brain!(resource, brain)
+        Safety.assert_belongs_to_harness!(resource, harness_id)
       end
     end
   end

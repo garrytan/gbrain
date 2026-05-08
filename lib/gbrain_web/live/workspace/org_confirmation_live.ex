@@ -66,14 +66,14 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
          |> redirect(to: ~p"/workspace/orgs/#{org.id}/settings")}
 
       true ->
-        brains = Harnesses.list_for_org(org)
+        harnesses = Harnesses.list_for_org(org)
 
         {:ok,
          socket
          |> assign(:page_title, "Delete #{org.name}?")
          |> assign(:user, user)
          |> assign(:org, org)
-         |> assign(:brains, brains)
+         |> assign(:harnesses, harnesses)
          |> assign(:state, :awaiting)
          |> assign(:progress_items, [])
          |> assign(:confirm_ready?, false)
@@ -96,7 +96,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
   def handle_event("confirm", %{"confirmation" => params}, socket) do
     typed = params["confirmation_text"] || ""
     answer = params["answer"]
-    %{org: org, user: user, brains: brains} = socket.assigns
+    %{org: org, user: user, harnesses: harnesses} = socket.assigns
 
     cond do
       answer != "yes" ->
@@ -111,7 +111,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
       true ->
         # Subscribe BEFORE enqueueing so we don't miss the first event.
         :ok = Orgs.subscribe(org)
-        Enum.each(brains, &Harnesses.subscribe(&1.id))
+        Enum.each(harnesses, &Harnesses.subscribe(&1.id))
 
         {:ok, org, _job} = Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
 
@@ -119,7 +119,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
          socket
          |> assign(:org, org)
          |> assign(:state, :watching)
-         |> assign(:progress_items, build_progress(brains, org))}
+         |> assign(:progress_items, build_progress(harnesses, org))}
     end
   end
 
@@ -130,8 +130,8 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
     # We don't care which exact status changed — every status change
     # in a destroying brain ends with the row being deleted, which is
     # what the progress list keys off. Re-query and re-derive.
-    %{org: org, brains: brains} = socket.assigns
-    {:noreply, refresh_progress(socket, brains, Orgs.get(org.id) || org)}
+    %{org: org, harnesses: harnesses} = socket.assigns
+    {:noreply, refresh_progress(socket, harnesses, Orgs.get(org.id) || org)}
   end
 
   @impl true
@@ -151,8 +151,8 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
   end
 
   def handle_info({:org_event, :status, _other}, socket) do
-    %{org: org, brains: brains} = socket.assigns
-    {:noreply, refresh_progress(socket, brains, Orgs.get(org.id) || org)}
+    %{org: org, harnesses: harnesses} = socket.assigns
+    {:noreply, refresh_progress(socket, harnesses, Orgs.get(org.id) || org)}
   end
 
   # ── Render ──────────────────────────────────────────────────────
@@ -164,7 +164,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
       heading={heading(@state, @org.name)}
       subject_label="workspace"
       subject_name={@org.name}
-      consequences={consequences(@org, @brains)}
+      consequences={consequences(@org, @harnesses)}
       tone={:destructive}
       challenge={:type_subject_name}
       confirm_form={@confirm_form}
@@ -200,8 +200,8 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
   defp heading(:watching, name), do: "Deleting #{name}…"
   defp heading(:done, name), do: "#{name} deleted."
 
-  defp consequences(_org, brains) do
-    brain_count = length(brains)
+  defp consequences(_org, harnesses) do
+    brain_count = length(harnesses)
     brains_phrase = if brain_count == 1, do: "1 brain", else: "#{brain_count} brains"
 
     [
@@ -212,12 +212,12 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
     ]
   end
 
-  defp build_progress(brains, org) do
-    brain_items =
-      Enum.map(brains, fn brain ->
+  defp build_progress(harnesses, org) do
+    harness_items =
+      Enum.map(harnesses, fn harness ->
         %{
-          id: {:brain, brain.id},
-          label: ~s|Brain "#{brain.name}"|,
+          id: {:harness, harness.id},
+          label: ~s|Brain "#{harness.name}"|,
           status: :in_progress
         }
       end)
@@ -228,12 +228,12 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
       status: :pending
     }
 
-    brain_items ++ [org_item]
+    harness_items ++ [org_item]
   end
 
-  defp refresh_progress(socket, brains, org) do
+  defp refresh_progress(socket, harnesses, org) do
     remaining_harness_ids =
-      brains
+      harnesses
       |> Enum.map(& &1.id)
       |> Enum.filter(&Harnesses.get/1)
       |> MapSet.new()
@@ -241,7 +241,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
     items =
       Enum.map(socket.assigns.progress_items, fn item ->
         case item.id do
-          {:brain, id} ->
+          {:harness, id} ->
             if MapSet.member?(remaining_harness_ids, id) do
               %{item | status: :in_progress}
             else
