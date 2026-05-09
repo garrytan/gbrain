@@ -103,6 +103,36 @@ defmodule GBrain.Memories do
   def current_machine(%Memory{id: memory_id}), do: Repo.get_by(Machine, memory_id: memory_id)
 
   @doc """
+  Run a shell command inside a memory's container. Operator escape
+  hatch — restricted to a small allowlist of mix tasks via
+  `GBrainCredo.RestrictMemoriesExec`. Don't reach for this from web
+  code or workers; expose new behavior as MCP tools or context
+  functions instead.
+
+  Returns the combined stdout/stderr from the adapter.
+  """
+  @spec exec(Memory.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
+  def exec(%Memory{} = memory, cmd) when is_list(cmd) do
+    case current_machine(memory) do
+      %Machine{external_id: id} when is_binary(id) ->
+        adapter = MachineAdapter.adapter()
+        adapter.exec(id, cmd, adapter.per_call_opts(memory.id))
+
+      _ ->
+        {:error, :no_machine}
+    end
+  end
+
+  @doc """
+  Resolve the canonical HTTP base URL for a memory's machine. Used by
+  operator tools (`mix gbrain.brain.info`) and by callers that need
+  to talk to the container outside the standard `mcp_call` path.
+  Returns `{:ok, "http://host:port"}` or an adapter error.
+  """
+  @spec base_url(Memory.t()) :: {:ok, String.t()} | {:error, term()}
+  def base_url(%Memory{} = memory), do: machine_base_url(memory)
+
+  @doc """
   Provision a Memory's compute via the configured `MachineAdapter`.
   Creates the volume + machine, stamps the upstream-config env,
   records the external_id, transitions to `:running`, then runs the

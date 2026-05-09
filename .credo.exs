@@ -86,7 +86,11 @@
 
           # Project-local check — see credo_checks/restrict_harnesses_exec.ex
           # and the docstring on GBrain.Harnesses.exec/2.
-          {GBrainCredo.RestrictHarnessesExec, []}
+          {GBrainCredo.RestrictHarnessesExec, []},
+
+          # Project-local check — see credo_checks/restrict_memories_exec.ex
+          # and the docstring on GBrain.Memories.exec/2.
+          {GBrainCredo.RestrictMemoriesExec, []}
         ],
         disabled: []
       }

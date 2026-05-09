@@ -508,13 +508,14 @@ The word "brain" is overloaded across this project's neighborhood. Read this bef
 | `gbrain` (lowercase) | The OSS knowledge layer at [garrytan/gbrain](https://github.com/garrytan/gbrain) — Postgres + pgvector + markdown brain repo + 34 skills + MCP server. The thing we host. |
 | `GBrain` (CamelCase) | Our Elixir namespace + OTP app. The Phoenix mothership that hosts gbrain instances. |
 | `GBrain.Harness` | Our schema for the *hosted unit* — machine + volume + an agent runtime + the gbrain instance running inside. What an org buys. **Was `Brain` before the Phase 1 rename.** |
-| `GBrain.Memory` | Reserved for the gbrain knowledge-layer instance running inside a Harness — the Postgres-backed retrieval layer that makes the hosted thing valuable. **Doesn't exist yet**; lands when we replace OpenClaw with gbrain-as-runtime. |
+| `GBrain.Memory` | A hosted gbrain instance — its own machine + volume, running upstream `gbrain serve --http`. Customer label is **"Brain"**. Used internally by our Harnesses *and* exposed externally so third-party agents (Claude Desktop, ChatGPT, someone's own claw) can plug in over MCP at `https://<host>/brains/<id>/mcp`. Independent product unit — many-to-many with Harnesses at runtime. |
 | `GBrain.Skillify` | Reserved for the upstream Skillify subsystem if/when we expose it. **Doesn't exist yet**; parked. |
-| "your harness" / "harness" (UI copy) | Customer-facing word for the hosted unit. |
+| "your harness" / "harness" (UI copy) | Customer-facing word for the agent runtime hosted unit. |
+| "your brain" / "brain" (UI copy) | Customer-facing word for a `GBrain.Memory` — the markdown + search + MCP product. |
 | `harness.agent` (the runtime field) | Which agent runtime is *inside* a Harness — `:openclaw` today, future `:hermes`. Reads naturally as "this harness's agent." |
-| "agent" (the customer's MCP client) | What the customer brings — Claude Code, Cursor, ChatGPT — and points at our Harness over MCP. We don't host this. |
+| "agent" (the customer's MCP client) | What the customer brings — Claude Code, Cursor, ChatGPT — and points at a Harness or a Brain over MCP. We don't host this. |
 
-The framing: **a Harness wraps an Agent + a Memory + integrations**, the way a test harness wraps the code under test. The Agent is replaceable (OpenClaw today, Hermes tomorrow). The Memory is the durable, valuable piece (the org's notes, people, companies, timeline). The Harness is the unit the org pays for.
+The framing: **a Harness wraps an Agent + integrations and a Brain holds the durable knowledge** (notes, people, companies, timeline). Either can be sold standalone; together they form the full hosted experience.
 
 ### Schema/concept dictionary
 
@@ -524,7 +525,8 @@ The framing: **a Harness wraps an Agent + a Memory + integrations**, the way a t
 - **Harness** = the runtime instance — what the org creates, names, and uses. Owned by an org. Has at most one `Harnesses.Entitlement` (Stripe subscription pointer) and at most one `Machine` (compute) at any time. Provisioning happens after Stripe confirms payment.
 - **Plan** = a folder under `priv/plans/<id>/plan.md` — the sellable tier. Frontmatter is split into adapter-namespaced blocks: `stripe:` (lookup_key + price_cents), `docker:` (image), `fly:` (size + memory_mb + volume_gb). `Billing.Stripe` find-or-creates against `stripe.lookup_key`; `Harnesses.provision/1` reads `docker.image` + `fly.*` for the machine config. Adding a tier or rolling an image is a PR.
 - **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body). Team-research abilities are the current hero set; personal ones are parked.
-- **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). 1:1 with a Harness at any moment. Status: `pending → provisioning → running → degraded → stopped → destroyed`.
+- **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). 1:1 with a Harness *or* a Memory at any moment — each has its own `*_machines` table. Status: `pending → provisioning → running → degraded → stopped → destroyed`.
+- **Brain (UI) / Memory (code)** = a hosted gbrain instance. Owned by an org. Has at most one `Memories.Entitlement` (Stripe subscription pointer) and at most one `Memories.Machine`. Pairing on first boot mints OAuth `client_credentials` against the upstream gbrain's admin surface; the secret is encrypted at rest via `GBrain.Encrypted.Binary`. External traffic comes in at `/brains/:id/mcp` via `GBrainWeb.Plugs.MemoryProxy` — token gated by `memory_external_clients` (one per third-party agent).
 - **Adapter** = an `Infra.MachineAdapter` implementation. The Harness's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata.
 - **Target** = a deploy destination for the mothership — `staging` or `production`. Both build with `MIX_ENV=:prod`; they differ in which credentials they unlock and which Fly resources they touch. Selected at runtime via `GBRAIN_TARGET`; assets live under `targets/<name>/`. Distinct from `MIX_ENV` — that's the build env, "target" is where it deploys.
 - **Work log** = the UI surface that shows the org what its harnesses have been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.

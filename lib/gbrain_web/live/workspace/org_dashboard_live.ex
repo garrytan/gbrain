@@ -13,7 +13,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Harnesses, Orgs}
+  alias GBrain.{Harnesses, Memories, Orgs}
   alias GBrainWeb.Workspace.Layout
 
   import GBrainWeb.HarnessComponents, only: [status_pill: 1]
@@ -57,13 +57,16 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
           |> Harnesses.list_for_org()
           |> Enum.map(&Harnesses.with_runtime/1)
 
+        memories = Memories.list_for_org(org)
+
         {:ok,
          socket
          |> assign(:page_title, org.name)
          |> assign(:user, user)
          |> assign(:org, org)
          |> assign(:is_admin, Orgs.admin?(org, user))
-         |> assign(:harnesses, harnesses)}
+         |> assign(:harnesses, harnesses)
+         |> assign(:memories, memories)}
     end
   end
 
@@ -96,6 +99,15 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
             </li>
           </ul>
         </div>
+
+        <div :if={@memories != []} class="mt-10">
+          <h2 class="display text-xl tracking-tight">Brains</h2>
+          <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <li :for={m <- @memories}>
+              <.memory_card memory={m} />
+            </li>
+          </ul>
+        </div>
       </main>
     </div>
     """
@@ -122,6 +134,27 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
       <div class="flex items-center justify-between text-xs">
         <.status_pill status={Harnesses.derive_status(@harness)} />
       </div>
+    </.link>
+    """
+  end
+
+  attr :memory, :map, required: true
+
+  defp memory_card(assigns) do
+    ~H"""
+    <.link
+      navigate={~p"/workspace/brains/#{@memory.id}/notes"}
+      class="group flex flex-col h-56 p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all"
+    >
+      <div class="flex-1">
+        <div class="w-12 h-12 rounded-full bg-secondary/15 text-secondary flex items-center justify-center display text-xl">
+          {String.first(@memory.name)}
+        </div>
+        <p class="display text-2xl mt-4 leading-tight group-hover:text-secondary transition-colors break-words">
+          {@memory.name}
+        </p>
+      </div>
+      <div class="text-xs text-base-content/55">Brain · markdown + MCP</div>
     </.link>
     """
   end
