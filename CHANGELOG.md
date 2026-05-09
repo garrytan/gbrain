@@ -4,6 +4,20 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.14.1] - 2026-05-09
+
+### Added
+- **CA-14 House race added to the voter guide.** Eric Swalwell vacated CA-14 to run for Governor in the same June 2 primary; the seat was missing from our election 136 data. Idempotent rake `t20260509_161939_voter_guide_add_ca14_house_race:run` upserts the race + 9 candidates (Wahab, Hernandez, Aguilar Jr., Ortega, Elam, Singh, Huang, Maldonado, Chenault). Sources: Ballotpedia, KQED voter guide.
+
+## [1.34.14.0] - 2026-05-09
+
+### Added
+- **NorCal Forward Iranian Diaspora** — new voter-guide partner. Logo renders in the `/elections` grid; methodology dropdown intentionally omitted until partner-supplied copy is ready (`methodology_hidden: true` flag on the helper entry). Idempotent rake `t20260508_220737_norcal_forward_iranian_diaspora_org:run` upserts the Organization on prod.
+- **BAJC June 2026 endorsement deltas.** Surgical row-locked rake `t20260509_155758_voter_guide_bajc_june_delta:run` updates only named BAJC entries (preserves every other BAJC endorsement). Maps "Yes/No" → existing `endorsed`/`opposed` candidate positions. ADD: rob-bonta, malia-m-cohen, charles-hoelter (endorsed); tom-steyer (opposed); alex-lee (opposed, idempotent re-confirm). 9 county candidates SKIP loudly until ingested into election 136.
+
+### Changed
+- **GrowSF removed** from the `/elections` logo grid and `/elections/methodology` dropdowns.
+
 ## [1.34.13.1] - 2026-05-07
 
 ### Changed

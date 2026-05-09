@@ -37,14 +37,6 @@ module ElectionsHelper
         "Publishes the WhatMatters newsletter, the same kind of civic-information infrastructure Garry's List is building, but at the statewide level.",
         "Rated \"Least Biased\" by Media Bias/Fact Check with \"High\" factual reporting."
       ] },
-      { slug: "growsf", label: "GrowSF", bullets: [
-        "Founded in 2020 as San Francisco's most trusted political organization, with a proven track record of flipping the Board of Supervisors from 9-2 against growth to 6-5 in favor through smart, data-driven campaigns.",
-        "Successfully defeated incumbents Gordon Mar (2022) and Dean Preston (2024), helped recall an ineffective District Attorney, flipped the Board of Education to a student-focused majority, and helped elect a new Mayor — the exact kind of accountability Garry's List demands.",
-        "Operates the #1 voter guide in San Francisco, trusted by 45% of voters (more than The Chronicle or SF Democratic Party), providing the clear, honest information that informed democracies require.",
-        "Focus areas perfectly align with Garry's List priorities: building enough housing, effective government, clean and safe streets, helping downtown recover, tackling the drug crisis, and schools that put students first.",
-        "2026 priorities include protecting the pro-growth majority and overhauling the city charter to remove barriers to governance — the structural reforms Garry's List supports to make San Francisco work for all residents.",
-        "Demonstrates that pragmatic, results-focused organizing can win elections and flip institutions when backed by engaged citizens who demand better outcomes."
-      ] },
       { slug: "bajc", label: "BAJC (Bay Area Jewish Coalition)", bullets: [
         "Grassroots organization formed in response to the October 7, 2023 terrorist attacks in Israel, addressing the alarming rise in local antisemitism with community-driven solutions that protect civil rights and safety for all Bay Area residents.",
         "Successfully advocated for Assembly Bill 715, landmark California legislation signed by Governor Newsom in 2025 to combat antisemitism in K-12 schools.",
@@ -85,7 +77,10 @@ module ElectionsHelper
         "Pragmatic, progressive Democratic organization that \"prioritizes long-term sustainability and progress towards the greater good of all San Franciscans\" rather than short-term partisan gains or ideological purity.",
         "Mission to \"empower Democrats across San Francisco to foster civic and philanthropic engagement\" while \"building a bench of democratic leaders by cultivating and nurturing grassroots activists.\"",
         "Historical endorsement pattern demonstrates consistent support for effective leaders and local candidates focused on governance rather than ideology."
-      ] }
+      ] },
+      # NorCal: shown in the /elections logo grid only — methodology dropdown
+      # is hidden until partner-supplied copy is available.
+      { slug: "norcal-forward-iranian-diaspora", label: "NorCal Forward Iranian Diaspora", methodology_hidden: true, bullets: [] }
     ]
   end
 end

@@ -83,6 +83,13 @@
       "logo_url": "https://static.wixstatic.com/media/20b6cf_31d294361ca047a6bcea699198b65758~mv2.avif/v1/fill/w_256,h_236,al_c,q_85,enc_avif,quality_auto/logo_final_RGB_edited.avif",
       "voter_guide_url": "https://www.uniteddems.org/endorsements",
       "color": "#1D4ED8"
+    },
+    {
+      "slug": "norcal-forward-iranian-diaspora",
+      "name": "NorCal Forward Iranian Diaspora",
+      "logo_url": "/partners/norcal-forward-iranian-diaspora.jpg",
+      "voter_guide_url": "https://norcalforward.org/",
+      "color": "#1E3A8A"
     }
   ]
 }

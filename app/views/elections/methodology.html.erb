@@ -20,7 +20,7 @@
 
   <section class="mt-8">
     <%
-      partners = voter_guide_partners
+      partners = voter_guide_partners.reject { |p| p[:methodology_hidden] }
       orgs_by_slug = Organization.where(slug: partners.map { |p| p[:slug] }).index_by(&:slug)
     %>
     <% partners.each do |partner| %>
