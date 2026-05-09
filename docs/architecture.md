@@ -46,6 +46,34 @@ The two planes also exchange **two streams** at runtime:
 
 - **Channel-down: mothership → brain.** For each `:running` brain mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the harness's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
 
+## Health observability
+
+Every running Harness and Brain (Memory) is health-probed by a single
+`HealthMonitor` GenServer in the mothership. The monitor combines two
+signals per machine on each tick:
+
+- **L1 — machine alive.** Platform-owned. Docker's `HEALTHCHECK` daemon
+  / Fly's `services.checks` engine runs the actual probe; mothership
+  reads the result via the existing `MachineAdapter.machine_health/2`
+  callback. Free at scale because the platform is already polling.
+- **L2 — workload responding.** Mothership-owned. An auth'd call on
+  the runtime's existing data plane — OAuth `client_credentials` for
+  Memory's `/mcp`; channel-stamped token for OpenClaw's gateway. No
+  new auth surface; no new persistent connection.
+
+A pure function (`HealthDerivation.derive/1`) combines the two probes
+plus per-machine history (consecutive failures, prior status) into a
+single derived status: `:healthy / :degraded / :starting /
+:unreachable / :unknown`. The derived status is what the UI pill
+displays; the four-way distinction between L1, L2, lifecycle (operator
+intent), and derived (current observation) is documented in
+[`docs/healthcheck.md`](healthcheck.md).
+
+State lives in Postgres (`memory_health`, `harness_health` —
+transition-driven writes only); LiveView subscribes to a per-machine
+PubSub topic for push updates. **Phoenix.Presence is not used** for
+health — replaced by this system in Phase 7.
+
 ## Targets
 
 A **target** answers "which prod is this?" — `staging` or `production`. Both targets build the same way (`MIX_ENV=:prod`); they differ in their credentials, the Fly app they run as, and the Fly resources they manage. `MIX_ENV` is a *build-time* concept (Elixir's `:dev` / `:test` / `:prod`); a target is a *runtime* concept (where the prod build is actually deployed).

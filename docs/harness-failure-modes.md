@@ -381,6 +381,118 @@ below.
 
 ---
 
+## Health monitoring (Phase 7+)
+
+These are the failure shapes the `HealthMonitor` GenServer surfaces.
+Read [`docs/healthcheck.md`](healthcheck.md) for the full system; this
+section catalogues the *failures* the monitor catches and what the
+evidence looks like.
+
+### Image without a HEALTHCHECK directive
+
+- **Symptom:** Machine boots, status pill stays "Status unknown" forever.
+  `mix gbrain.brain.info` shows L1=`:unknown`, monitor logs warn line
+  per probe.
+- **Layer:** image
+- **Evidence:** `docker inspect <container>` returns
+  `.State.Health = null`. CI's `HEALTHCHECK` grep would have caught
+  this if the runtime was added properly.
+- **Cause:** The runtime image's Dockerfile is missing the
+  `HEALTHCHECK` directive. Or it has one but uses a binary
+  (`curl`/`wget`) that isn't in the image.
+- **Fix:** Add `HEALTHCHECK CMD curl -fsS …` to the Dockerfile,
+  rebuild via `mix gbrain.runtime.build <id>`, recreate via
+  `mix gbrain.brain.recreate BRAIN=<id>`. Then add a CI check that
+  greps `docker/runtimes/*/Dockerfile` for `HEALTHCHECK` and fails
+  on missing.
+- **Legibility:** ⚠️ — monitor reports `:unknown` clearly but doesn't
+  auto-distinguish "missing directive" from "platform API down."
+
+### App probe degraded for ≥3 ticks
+
+- **Symptom:** Pill flips "Has problems"; `mix gbrain.brain.info` shows
+  `health.status = :degraded, layer = :app`. L1 is still `:healthy`
+  (machine is up).
+- **Layer:** agent-protocol or runtime-internal (depends on workload)
+- **Evidence:** Logs show 3+ consecutive
+  `memory.health_probe status=:degraded` lines for the same machine.
+  `mcp_call(tools/list)` returns non-200 or the response body's
+  `result` field is missing.
+- **Cause:** The workload is up at the network level but its data
+  path is broken — Postgres connection lost, OAuth provider down,
+  MCP tool registry got corrupted, supervisord-managed sub-process
+  crashed.
+- **Fix:** Operator runs `mix gbrain.brain.exec BRAIN=<id> -- gbrain
+  doctor` (Memory) or `openclaw gateway health` (OpenClaw) to
+  diagnose. If a sub-process is wedged: restart via
+  `supervisorctl restart <program>`. If state is corrupted:
+  `mix gbrain.brain.recreate` preserves the volume but replaces the
+  container.
+- **Legibility:** ✅ — `:layer = :app` distinguishes from machine-down.
+  Logs make the recent probe history queryable.
+
+### App reachable, machine reports unhealthy
+
+- **Symptom:** Operator sees status flip to `:degraded` with
+  `layer = :machine` even though the LiveView feels responsive.
+- **Layer:** image / runtime config
+- **Evidence:** `docker inspect` shows `.State.Health.Status =
+  unhealthy`; check log shows `HEALTHCHECK CMD` failing repeatedly
+  even though the workload is serving traffic.
+- **Cause:** The HEALTHCHECK CMD is checking the wrong port or path,
+  or the workload ignores connections not from a specific host. (Seen
+  in dev when port-forward maps differ between the
+  `HEALTHCHECK CMD curl localhost:18789/health` and what gbrain
+  actually binds.)
+- **Fix:** Verify the HEALTHCHECK CMD against `gbrain serve`'s actual
+  bind. Update the Dockerfile to match; rebuild + recreate.
+- **Legibility:** ⚠️ — the apparent contradiction (app works, machine
+  red) is a strong signal something is configured wrong, but operators
+  may discount the platform's verdict.
+
+### Reaper not ticking
+
+- **Symptom:** All machines' `last_probed_at` stale by minutes/hours.
+  `mix gbrain.healthcheck.status` reports
+  `last_tick_age > 90s` and prints a warning.
+- **Layer:** mothership
+- **Evidence:** Application logs show no `:gbrain.health.tick`
+  telemetry events for >90s. `HealthMonitor` process dead in
+  `:observer` (or supervisor restart loop).
+- **Cause:** Monitor crashed and supervisor failed to restart (rare —
+  more often it's a deploy-in-progress transient). Or a probe's HTTP
+  call is blocking the GenServer despite the timeout (would only
+  happen if `Task.async_stream` was misconfigured).
+- **Fix:** Restart mothership; supervisor should bring monitor back.
+  If restarts loop, attach to console and inspect — likely a code
+  bug in the monitor itself (regression).
+- **Legibility:** ✅ — `mix gbrain.healthcheck.status` is built
+  specifically to surface this; logs are the dig-deeper.
+
+### Token cache poisoned (mass `:unreachable`)
+
+- **Symptom:** All Memories simultaneously flip to
+  `:unreachable` after a stretch of healthy. Applies only to Memory,
+  not Harness.
+- **Layer:** agent-protocol (OAuth)
+- **Evidence:** Probe log shows `mcp_call ... 401 unauthorized` for
+  every memory in the same tick window. Re-mint attempts also 401.
+- **Cause:** Upstream gbrain's `oauth_clients` table got rotated /
+  deleted. Cached `client_id`/secret are no longer valid. Or our
+  encryption key for `internal_client_secret_enc` rotated and we
+  can't decrypt. Or upstream's bootstrap-token lifecycle changed
+  between versions and our pairing code is stale.
+- **Fix:** `mix gbrain.brain.recreate` — re-runs `Memories.Pairing`
+  which re-mints a fresh client. If many memories affected at once,
+  it's a software-side bug, not data drift; investigate before
+  recreating en masse.
+- **Legibility:** ⚠️ — fan-out makes the *pattern* obvious in logs but
+  the per-machine `:unreachable` status alone doesn't say "auth
+  problem." Worth adding a more specific status atom in a follow-up
+  if this happens twice.
+
+---
+
 ## Quarantine policy
 
 The strategy across this catalog: handle obvious-and-recoverable

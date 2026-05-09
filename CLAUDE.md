@@ -112,6 +112,7 @@ docker/
 - **[docs/brain-debug.md](docs/brain-debug.md)** — Mix tasks for jacking into a running brain by id (`gbrain.brain.info` / `.ask` / `.exec` / `.tail`). **Start here when a chat hangs, sidebar lies, or you need to see what the gateway thinks.** `mix gbrain.brain.tail BRAIN=<id>` is the agent/CLI face of the same activity feed the `/admin/brains/:id/activity` page shows.
 - **[docs/harness-failure-modes.md](docs/harness-failure-modes.md)** — Living catalog of every failure shape across mothership ↔ machine ↔ claw ↔ pairing ↔ image. Each entry has symptom, layer, evidence, cause, fix, and a legibility mark (✅/⚠️/❌). **Add an entry whenever you hit a new failure shape, before closing the work.** ❌ entries are the design backlog — places where the abstraction is eating the diagnostic instead of surfacing it.
 - **[docs/openclaw-protocol.md](docs/openclaw-protocol.md)** — Which OpenClaw protocol version we speak, every JSONRPC method we call (with the wrapper that owns it), and the upgrade procedure. **Read before bumping the OpenClaw runtime image.**
+- **[docs/healthcheck.md](docs/healthcheck.md)** — How we know whether a Harness or Brain is working. Two-layer probes (platform-owned L1 via Docker `HEALTHCHECK` / Fly `services.checks` + mothership-owned L2 via auth'd MCP), pure derivation logic, hysteresis rules, status-atom vocabulary across the four distinct status fields, where state lives, operator surface. **Read before touching anything in `GBrain.HealthMonitor`, `HealthDerivation`, or `HealthRecovery`. Read also when the status pill in the UI doesn't match what `mix gbrain.brain.info` says.**
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, harness lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target (staging/production) end-to-end: `mix targets.generate` → fly app → secrets → deploy. **Start here when you've forgotten which `mix targets.*` task to run when.**
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning` or you need to roll a runtime.**
@@ -217,6 +218,22 @@ Every commit is one logical change, cleanly revertable. Subject line a human can
 ### URL slugs use kebab-case
 
 Everything that lands in a URL — folder names that become slugs, route segments, resource ids — uses `-`, not `_`. Folder name = id = URL slug: one string ties filesystem, primary key, and URL together. Elixir internals stay snake_case as usual. See [docs/http.md](docs/http.md).
+
+### Every runtime image declares a HEALTHCHECK
+
+Every Dockerfile under `docker/runtimes/<id>/` must include a
+`HEALTHCHECK` directive that probes the workload's `/health` (or
+equivalent) endpoint. Without it, `Adapters.Docker.machine_health/2`
+returns `:unknown` and the monitor logs warnings on every probe.
+
+The Fly side gets the same treatment via the `services.checks` block
+in `Adapters.Fly.create_machine/2` — every machine config must include
+an HTTP check on the same endpoint, with the same `grace_period` (30s
+default). Same logical contract, different syntax.
+
+Test added in CI to grep `docker/runtimes/*/Dockerfile` for `HEALTHCHECK`
+and fail if a runtime is missing one. See [docs/healthcheck.md](docs/healthcheck.md)
+for the full contract.
 
 ### Migrations must be reversible — or explicitly marked irreversible
 
@@ -498,6 +515,12 @@ Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background
 | `Infra.Adapters.Docker` | Dev adapter — shells out to `docker` |
 | `Infra.Adapters.Fly` | Staging/prod adapter — Fly Machines API over Req |
 | `Billing.Stripe` | Checkout session creation, Price find-or-create from plan catalog |
+| `Memories` | Hosted gbrain instances — create, list, provision, MCP routing. Customer label "Brain." |
+| `Memories.Memory` / `.Entitlement` / `.Machine` / `.MachineFlyDetail` / `.ExternalClient` / `.Pairing` | Schemas + the OAuth pairing dance |
+| `Workers.ProvisionMemory` | Oban job that calls `Memories.provision/1` post-checkout |
+| `HealthMonitor` | GenServer that ticks every 30s, probes every running machine (L1 + L2), persists transitions, broadcasts on PubSub. Single source of truth for derived health status. |
+| `HealthDerivation` | Pure: combine L1 (machine probe) + L2 (app probe) + history → derived `:healthy / :degraded / :starting / :unreachable / :unknown`. The only place hysteresis rules live. |
+| `HealthRecovery` | Pure: derived state + attempt counts → recommended action (`:none`, `:restart_app`, `:restart_machine`, `:recreate_machine`, `:alert_operator`). V1 logs only — operators execute. |
 
 ## Terminology
 
@@ -527,6 +550,7 @@ The framing: **a Harness wraps an Agent + integrations and a Brain holds the dur
 - **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body). Team-research abilities are the current hero set; personal ones are parked.
 - **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). 1:1 with a Harness *or* a Memory at any moment — each has its own `*_machines` table. Status: `pending → provisioning → running → degraded → stopped → destroyed`.
 - **Brain (UI) / Memory (code)** = a hosted gbrain instance. Owned by an org. Has at most one `Memories.Entitlement` (Stripe subscription pointer) and at most one `Memories.Machine`. Pairing on first boot mints OAuth `client_credentials` against the upstream gbrain's admin surface; the secret is encrypted at rest via `GBrain.Encrypted.Binary`. External traffic comes in at `/brains/:id/mcp` via `GBrainWeb.Plugs.MemoryProxy` — token gated by `memory_external_clients` (one per third-party agent).
+- **Health status (observation) ≠ Machine status (intent).** `machine.status` is what the lifecycle wants the machine to be doing (`:pending → :provisioning → :running → :degraded → :upgrading → :stopped → :destroying → :destroyed`). `health.status` is what the monitor *currently observes* (`:healthy / :degraded / :starting / :unreachable / :unknown`). They overlap on `:degraded` — same word, different field, different meaning. Read both, not just one. Full breakdown in [`docs/healthcheck.md`](docs/healthcheck.md).
 - **Adapter** = an `Infra.MachineAdapter` implementation. The Harness's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata.
 - **Target** = a deploy destination for the mothership — `staging` or `production`. Both build with `MIX_ENV=:prod`; they differ in which credentials they unlock and which Fly resources they touch. Selected at runtime via `GBRAIN_TARGET`; assets live under `targets/<name>/`. Distinct from `MIX_ENV` — that's the build env, "target" is where it deploys.
 - **Work log** = the UI surface that shows the org what its harnesses have been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.
