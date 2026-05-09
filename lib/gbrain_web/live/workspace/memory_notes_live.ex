@@ -20,6 +20,10 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
       {:ok, memory, org} ->
+        if connected?(socket) do
+          Phoenix.PubSub.subscribe(GBrain.PubSub, "memory_health:#{memory.id}")
+        end
+
         {:ok,
          socket
          |> assign(:page_title, "#{memory.name} — Notes")
@@ -31,8 +35,29 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
          |> assign(:new_client_name, "")
          |> assign(:minted_token, nil)
          |> assign(:external_clients, Memories.list_external_clients(memory))
+         |> assign_health()
          |> load_pages()}
     end
+  end
+
+  @impl true
+  def handle_info({:health_change, derived}, socket) do
+    {:noreply,
+     assign(socket,
+       health_status: derived.status,
+       health_reason: derived.reason,
+       health_layer: derived.layer
+     )}
+  end
+
+  defp assign_health(socket) do
+    machine = Memories.current_machine(socket.assigns.memory)
+    health = machine && Memories.get_health(machine)
+
+    socket
+    |> assign(:health_status, (health && health.status) || :unknown)
+    |> assign(:health_reason, health && health.reason)
+    |> assign(:health_layer, health && health.layer)
   end
 
   @impl true
@@ -158,10 +183,11 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
     <main class="max-w-6xl mx-auto px-6 py-8">
       <.page_header eyebrow="Brain" title={@memory.name}>
         <:subtitle>
-          {length(@pages || [])} pages.
-          <%= if @load_error do %>
-            <span class="text-error/80">{@load_error}</span>
-          <% end %>
+          <span class="inline-flex items-center gap-3">
+            <.health_pill status={@health_status} reason={@health_reason} show_reason={true} />
+            <span>{length(@pages || [])} pages.</span>
+            <span :if={@load_error} class="text-error/80">{@load_error}</span>
+          </span>
         </:subtitle>
       </.page_header>
 

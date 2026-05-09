@@ -59,6 +59,19 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
         memories = Memories.list_for_org(org)
 
+        memory_health =
+          Map.new(memories, fn m ->
+            machine = Memories.current_machine(m)
+            health = machine && Memories.get_health(machine)
+            {m.id, (health && health.status) || :unknown}
+          end)
+
+        if connected?(socket) do
+          Enum.each(memories, fn m ->
+            Phoenix.PubSub.subscribe(GBrain.PubSub, "memory_health:#{m.id}")
+          end)
+        end
+
         {:ok,
          socket
          |> assign(:page_title, org.name)
@@ -66,8 +79,24 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> assign(:org, org)
          |> assign(:is_admin, Orgs.admin?(org, user))
          |> assign(:harnesses, harnesses)
-         |> assign(:memories, memories)}
+         |> assign(:memories, memories)
+         |> assign(:memory_health, memory_health)}
     end
+  end
+
+  @impl true
+  def handle_info({:health_change, _derived}, socket) do
+    # Re-fetch all memory statuses on any change. Tens of brains is
+    # the expected ceiling and we don't have memory_id in the
+    # broadcast payload — refresh-everything is correct + simple.
+    memory_health =
+      Map.new(socket.assigns.memories, fn m ->
+        machine = Memories.current_machine(m)
+        health = machine && Memories.get_health(machine)
+        {m.id, (health && health.status) || :unknown}
+      end)
+
+    {:noreply, assign(socket, :memory_health, memory_health)}
   end
 
   # ── Render ──────────────────────────────────────────────────────
@@ -104,7 +133,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
           <h2 class="display text-xl tracking-tight">Brains</h2>
           <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <li :for={m <- @memories}>
-              <.memory_card memory={m} />
+              <.memory_card memory={m} health_status={@memory_health[m.id] || :unknown} />
             </li>
           </ul>
         </div>
@@ -139,6 +168,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   end
 
   attr :memory, :map, required: true
+  attr :health_status, :atom, default: :unknown
 
   defp memory_card(assigns) do
     ~H"""
@@ -154,7 +184,10 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
           {@memory.name}
         </p>
       </div>
-      <div class="text-xs text-base-content/55">Brain · markdown + MCP</div>
+      <div class="flex items-center justify-between text-xs">
+        <span class="text-base-content/55">Brain · markdown + MCP</span>
+        <.health_pill status={@health_status} />
+      </div>
     </.link>
     """
   end

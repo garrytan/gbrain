@@ -287,4 +287,57 @@ defmodule GBrainWeb.Workspace.UI do
     </section>
     """
   end
+
+  @doc """
+  Render a health status pill for a Memory or Harness. Single
+  translation point between the internal `health.status` atom and
+  user-facing label + color. See `docs/healthcheck.md` for the
+  contract.
+
+      <.health_pill status={:healthy} />
+      <.health_pill status={@health.status} reason={@health.reason} />
+
+  When `:reason` is set we show it in a small dimmer line below the
+  pill — useful in operator views; opt-out by omitting the attr.
+  """
+  attr :status, :atom, required: true
+  attr :reason, :string, default: nil
+  attr :show_reason, :boolean, default: false
+  attr :class, :any, default: nil
+
+  def health_pill(assigns) do
+    ~H"""
+    <div class={["inline-flex flex-col items-start", @class]}>
+      <span class={[
+        "inline-flex items-center gap-2 px-2 h-7 rounded-full text-xs",
+        pill_class(@status)
+      ]}>
+        <span class={["w-2 h-2 rounded-full", dot_class(@status)]} aria-hidden="true"></span>
+        {pill_label(@status)}
+      </span>
+      <p :if={@show_reason && @reason} class="mt-1 text-xs opacity-60">{@reason}</p>
+    </div>
+    """
+  end
+
+  # User-facing labels (don't leak internal atom names to customers).
+  defp pill_label(:healthy), do: "Running"
+  defp pill_label(:starting), do: "Starting up"
+  defp pill_label(:degraded), do: "Has problems"
+  defp pill_label(:unreachable), do: "Offline"
+  defp pill_label(:unknown), do: "Status unknown"
+  defp pill_label(_), do: "Status unknown"
+
+  defp pill_class(:healthy), do: "bg-success/15 text-success"
+  defp pill_class(:starting), do: "bg-warning/15 text-warning"
+  defp pill_class(:degraded), do: "bg-warning/20 text-warning"
+  defp pill_class(:unreachable), do: "bg-error/15 text-error"
+  defp pill_class(:unknown), do: "bg-base-content/10 text-base-content/60"
+  defp pill_class(_), do: "bg-base-content/10 text-base-content/60"
+
+  defp dot_class(:healthy), do: "bg-success"
+  defp dot_class(:starting), do: "bg-warning animate-pulse"
+  defp dot_class(:degraded), do: "bg-warning"
+  defp dot_class(:unreachable), do: "bg-error"
+  defp dot_class(_), do: "bg-base-content/40"
 end
