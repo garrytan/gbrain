@@ -124,6 +124,47 @@ defmodule GBrain.Infra.Adapters.FlyTest do
     end
   end
 
+  describe "build_create_machine_body/2 — health checks" do
+    @opts [
+      image: "registry.fly.io/gbrain-runtime-gbrain:latest",
+      size: "shared-cpu-1x",
+      memory_mb: 1024
+    ]
+
+    test "no :health_check_path → no checks block on the gateway service" do
+      %{"config" => %{"services" => [gateway, _notes]}} =
+        Fly.build_create_machine_body("brain-1", @opts)
+
+      refute Map.has_key?(gateway, "checks")
+    end
+
+    test ":health_check_path adds an HTTP check on the gateway service" do
+      %{"config" => %{"services" => [gateway, _notes]}} =
+        Fly.build_create_machine_body(
+          "brain-1",
+          @opts ++ [health_check_path: "/health"]
+        )
+
+      assert [
+               %{
+                 "type" => "http",
+                 "method" => "GET",
+                 "path" => "/health",
+                 "interval" => "15s",
+                 "timeout" => "3s",
+                 "grace_period" => "30s"
+               }
+             ] = gateway["checks"]
+    end
+
+    test "empty :health_check_path is treated as nil" do
+      %{"config" => %{"services" => [gateway, _]}} =
+        Fly.build_create_machine_body("brain-1", @opts ++ [health_check_path: ""])
+
+      refute Map.has_key?(gateway, "checks")
+    end
+  end
+
   describe "snapshot_from_machine/1" do
     # The shapes below mirror the actual responses from
     # `GET /v1/apps/<app>/machines/<id>` on Fly, captured during the

@@ -64,6 +64,14 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 # port; external traffic goes through the proxy plug.
 EXPOSE 18789
 
+# L1 healthcheck (per docs/healthcheck.md). Probes the workload's
+# /health endpoint every 15s after a 30s boot grace. Three consecutive
+# failures flip Docker's `.State.Health.Status` to "unhealthy" — the
+# mothership reads that via `Adapters.Docker.machine_health/2`. curl
+# is installed above; if you remove it, this check stops working.
+HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
+  CMD curl -fsS http://localhost:18789/health || exit 1
+
 # tini reaps zombies and forwards signals. supervisord-as-root opens
 # /dev/stdout for child-program log dispatchers without permission
 # gymnastics; per-program `user=gbrain` setuids each workload.

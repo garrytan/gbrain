@@ -274,15 +274,26 @@ defmodule GBrain.Infra.Adapters.Fly do
     # mothership's default 6PN within the same org. Custom-6PN
     # peers (other tenants) cannot resolve `<app>.flycast` and
     # cannot route to it.
+    # Fly L1 health checks (per docs/healthcheck.md). Opt-in via
+    # `:health_check_path` — if set, Fly polls that path and the
+    # mothership reads the verdict via `Adapters.Fly.machine_health/2`.
+    # Memory provisioning sets it; Harness provisioning leaves it off
+    # until OpenClaw exposes /health (Phase 7.8). With no checks
+    # configured, machine_health returns :unknown — handled gracefully
+    # by HealthDerivation.
+    gateway_service =
+      %{
+        "ports" => [%{"port" => @gateway_port}],
+        "protocol" => "tcp",
+        "internal_port" => @gateway_port
+      }
+      |> maybe_add_checks(opts[:health_check_path])
+
     config_block = %{
       "image" => image,
       "env" => env_to_map(env),
       "services" => [
-        %{
-          "ports" => [%{"port" => @gateway_port}],
-          "protocol" => "tcp",
-          "internal_port" => @gateway_port
-        },
+        gateway_service,
         %{
           "ports" => [%{"port" => @notes_port}],
           "protocol" => "tcp",
@@ -810,6 +821,26 @@ defmodule GBrain.Infra.Adapters.Fly do
   defp parse_state("destroyed"), do: :missing
   defp parse_state("destroying"), do: :missing
   defp parse_state(_), do: :failed
+
+  # Append Fly's HTTP healthcheck to a service block when
+  # :health_check_path is set in opts. Defaults match
+  # docker/runtimes/<id>/Dockerfile's HEALTHCHECK directive so
+  # Docker dev and Fly prod treat the workload's /health the same way.
+  defp maybe_add_checks(service, nil), do: service
+  defp maybe_add_checks(service, ""), do: service
+
+  defp maybe_add_checks(service, path) when is_binary(path) do
+    Map.put(service, "checks", [
+      %{
+        "type" => "http",
+        "method" => "GET",
+        "path" => path,
+        "interval" => "15s",
+        "timeout" => "3s",
+        "grace_period" => "30s"
+      }
+    ])
+  end
 
   defp env_to_map(env) when is_list(env) do
     Enum.into(env, %{}, fn

@@ -168,7 +168,11 @@ defmodule GBrain.Memories do
              [
                env: build_env(memory, endpoint_url(adapter_kind, memory)),
                labels: labels,
-               volume_id: volume_id
+               volume_id: volume_id,
+               # Fly L1 healthcheck path; Docker ignores this opt
+               # (HEALTHCHECK lives in the Dockerfile). See
+               # docs/healthcheck.md.
+               health_check_path: "/health"
              ] ++
                tenant_opts ++
                plan_opts.machine
