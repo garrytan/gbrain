@@ -99,10 +99,10 @@ afterEach(async () => {
   await f.cleanup();
 });
 
-describe("GET /notes — list", () => {
+describe("GET /gbrain/notes — list", () => {
   test("returns the markdown tree with kebab paths, newest first", async () => {
-    const token = mint("GET", "/notes");
-    const res = await fetch(`${f.baseUrl}/notes`, {
+    const token = mint("GET", "/gbrain/notes");
+    const res = await fetch(`${f.baseUrl}/gbrain/notes`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(200);
@@ -119,8 +119,8 @@ describe("GET /notes — list", () => {
   test("returns empty list when notes root is missing", async () => {
     // Wipe the directory mid-flight.
     await rm(f.notesRoot, { recursive: true });
-    const token = mint("GET", "/notes");
-    const res = await fetch(`${f.baseUrl}/notes`, {
+    const token = mint("GET", "/gbrain/notes");
+    const res = await fetch(`${f.baseUrl}/gbrain/notes`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(200);
@@ -129,11 +129,11 @@ describe("GET /notes — list", () => {
   });
 });
 
-describe("GET /notes/<path> — read", () => {
+describe("GET /gbrain/notes/<path> — read", () => {
   test("returns the markdown bytes with text/markdown content-type", async () => {
     const target = "watches/sf-rules-committee/2026-04-22--abc.md";
-    const token = mint("GET", `/notes/${target}`);
-    const res = await fetch(`${f.baseUrl}/notes/${target}`, {
+    const token = mint("GET", `/gbrain/notes/${target}`);
+    const res = await fetch(`${f.baseUrl}/gbrain/notes/${target}`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(200);
@@ -144,8 +144,8 @@ describe("GET /notes/<path> — read", () => {
 
   test("404 for a file that doesn't exist", async () => {
     const target = "watches/missing.md";
-    const token = mint("GET", `/notes/${target}`);
-    const res = await fetch(`${f.baseUrl}/notes/${target}`, {
+    const token = mint("GET", `/gbrain/notes/${target}`);
+    const res = await fetch(`${f.baseUrl}/gbrain/notes/${target}`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(404);
@@ -159,7 +159,7 @@ describe("auth — wiring smoke test", () => {
   // a refactor. If we ever skip auth, *every* test in this file
   // would still pass (they all mint valid tokens) — except this one.
   test("401 when no Authorization header is present", async () => {
-    const res = await fetch(`${f.baseUrl}/notes`);
+    const res = await fetch(`${f.baseUrl}/gbrain/notes`);
     expect(res.status).toBe(401);
   });
 });
@@ -167,8 +167,8 @@ describe("auth — wiring smoke test", () => {
 describe("path traversal + safety", () => {
   test("403 for paths containing '..' (traversal)", async () => {
     const target = "watches/../../etc/passwd.md";
-    const token = mint("GET", `/notes/${target}`);
-    const res = await fetch(`${f.baseUrl}/notes/${target}`, {
+    const token = mint("GET", `/gbrain/notes/${target}`);
+    const res = await fetch(`${f.baseUrl}/gbrain/notes/${target}`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(403);
@@ -176,8 +176,8 @@ describe("path traversal + safety", () => {
 
   test("403 for non-.md suffixes", async () => {
     const target = "ignore-me.txt";
-    const token = mint("GET", `/notes/${target}`);
-    const res = await fetch(`${f.baseUrl}/notes/${target}`, {
+    const token = mint("GET", `/gbrain/notes/${target}`);
+    const res = await fetch(`${f.baseUrl}/gbrain/notes/${target}`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(403);
@@ -189,8 +189,8 @@ describe("path traversal + safety", () => {
     const linkPath = path.join(f.notesRoot, "evil.md");
     await symlink("/etc/passwd", linkPath);
 
-    const token = mint("GET", "/notes/evil.md");
-    const res = await fetch(`${f.baseUrl}/notes/evil.md`, {
+    const token = mint("GET", "/gbrain/notes/evil.md");
+    const res = await fetch(`${f.baseUrl}/gbrain/notes/evil.md`, {
       headers: { authorization: `Bearer ${token}` },
     });
     // Either 403 (caught by realpath escape) or 404 (if /etc/passwd
@@ -202,8 +202,8 @@ describe("path traversal + safety", () => {
 
 describe("non-GET methods", () => {
   test("405 for POST", async () => {
-    const token = mint("POST", "/notes");
-    const res = await fetch(`${f.baseUrl}/notes`, {
+    const token = mint("POST", "/gbrain/notes");
+    const res = await fetch(`${f.baseUrl}/gbrain/notes`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}` },
     });
@@ -211,7 +211,7 @@ describe("non-GET methods", () => {
   });
 });
 
-describe("GET /cron — backed by gateway-services capture", () => {
+describe("GET /gbrain/cron — backed by gateway-services capture", () => {
   // The cron route uses the same auth layer (already covered above)
   // and the same server instance (so it inherits the keep-alive
   // tuning). Tests here cover the route-specific wiring: it consults
@@ -222,8 +222,8 @@ describe("GET /cron — backed by gateway-services capture", () => {
     const { resetServices } = await import("../src/gateway-services.js");
     resetServices();
 
-    const token = mint("GET", "/cron");
-    const res = await fetch(`${f.baseUrl}/cron`, {
+    const token = mint("GET", "/gbrain/cron");
+    const res = await fetch(`${f.baseUrl}/gbrain/cron`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(503);
@@ -243,8 +243,8 @@ describe("GET /cron — backed by gateway-services capture", () => {
 
     captureFromStartupEvent({ context: { cron: { list: async () => jobs } } });
 
-    const token = mint("GET", "/cron");
-    const res = await fetch(`${f.baseUrl}/cron`, {
+    const token = mint("GET", "/gbrain/cron");
+    const res = await fetch(`${f.baseUrl}/gbrain/cron`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(200);
@@ -271,8 +271,8 @@ describe("GET /cron — backed by gateway-services capture", () => {
       },
     });
 
-    const token = mint("GET", "/cron");
-    await fetch(`${f.baseUrl}/cron`, {
+    const token = mint("GET", "/gbrain/cron");
+    await fetch(`${f.baseUrl}/gbrain/cron`, {
       headers: { authorization: `Bearer ${token}` },
     });
 
@@ -296,8 +296,8 @@ describe("GET /cron — backed by gateway-services capture", () => {
       },
     });
 
-    const token = mint("GET", "/cron");
-    const res = await fetch(`${f.baseUrl}/cron`, {
+    const token = mint("GET", "/gbrain/cron");
+    const res = await fetch(`${f.baseUrl}/gbrain/cron`, {
       headers: { authorization: `Bearer ${token}` },
     });
     expect(res.status).toBe(500);
@@ -306,7 +306,7 @@ describe("GET /cron — backed by gateway-services capture", () => {
   });
 
   test("401 when the request isn't authenticated (auth still runs for /cron)", async () => {
-    const res = await fetch(`${f.baseUrl}/cron`);
+    const res = await fetch(`${f.baseUrl}/gbrain/cron`);
     expect(res.status).toBe(401);
   });
 });

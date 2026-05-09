@@ -23,7 +23,7 @@ defmodule GBrain.OpenClaw.Notes do
   alias GBrain.Harnesses.Harness
   alias GBrain.OpenClaw.JWT
 
-  @list_path "/notes"
+  @list_path "/gbrain/notes"
   @list_default_limit 500
 
   # Resolved at call time (not compile time) so tests can swap in a
@@ -76,7 +76,7 @@ defmodule GBrain.OpenClaw.Notes do
   end
 
   defp do_read(harness, path) do
-    request_path = "/notes/" <> path
+    request_path = "/gbrain/notes/" <> path
 
     with {:ok, _machine} <- Harnesses.endpoint(harness),
          {:ok, jwt} <- JWT.mint(harness, "GET", request_path),

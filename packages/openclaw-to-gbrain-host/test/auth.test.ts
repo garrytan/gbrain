@@ -32,7 +32,7 @@ const baseOpts = {
   secret: SECRET,
   harnessId: HARNESS_ID,
   method: "GET",
-  pathOnly: "/notes",
+  pathOnly: "/gbrain/notes",
 };
 
 function mint(overrides: Partial<jwt.JwtPayload> = {}, secret = SECRET, alg: jwt.Algorithm = "HS256"): string {
@@ -43,7 +43,7 @@ function mint(overrides: Partial<jwt.JwtPayload> = {}, secret = SECRET, alg: jwt
     sub: "system",
     iat: now,
     exp: now + 60,
-    req: "GET /notes",
+    req: "GET /gbrain/notes",
     ...overrides,
   };
   return jwt.sign(payload, secret, { algorithm: alg });
@@ -85,7 +85,7 @@ describe("verifyAuthHeader — happy path", () => {
     const result = verifyAuthHeader(`Bearer ${token}`, baseOpts);
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.payload.req).toBe("GET /notes");
+      expect(result.payload.req).toBe("GET /gbrain/notes");
       expect(result.payload.aud).toBe("brain:5");
     }
   });
@@ -180,7 +180,7 @@ describe("verifyAuthHeader — JWT verification", () => {
         sub: "system",
         iat: now,
         exp: now + 60,
-        req: "GET /notes",
+        req: "GET /gbrain/notes",
       }),
     ).toString("base64url");
     const noneToken = `${header}.${payload}.`;
@@ -208,16 +208,16 @@ describe("verifyAuthHeader — JWT verification", () => {
 
 describe("verifyAuthHeader — request binding", () => {
   test("403 request_mismatch when token's req claim is for a different path", () => {
-    const token = mint({ req: "GET /notes/safe.md" });
+    const token = mint({ req: "GET /gbrain/notes/safe.md" });
     const result = verifyAuthHeader(`Bearer ${token}`, {
       ...baseOpts,
-      pathOnly: "/notes/secrets.md",
+      pathOnly: "/gbrain/notes/secrets.md",
     });
     expect(result).toMatchObject({ ok: false, status: 403, reason: "request_mismatch" });
   });
 
   test("403 request_mismatch when token's req claim is for a different method", () => {
-    const token = mint({ req: "POST /notes" });
+    const token = mint({ req: "POST /gbrain/notes" });
     const result = verifyAuthHeader(`Bearer ${token}`, baseOpts);
     expect(result).toMatchObject({ ok: false, status: 403, reason: "request_mismatch" });
   });
@@ -231,11 +231,11 @@ describe("verifyAuthHeader — request binding", () => {
 
 describe("verifyRequest convenience wrapper", () => {
   test("strips query string from URL before computing the bound path", () => {
-    const token = mint({ req: "GET /notes" });
+    const token = mint({ req: "GET /gbrain/notes" });
     const fakeReq = {
       headers: { authorization: `Bearer ${token}` },
       method: "GET",
-      url: "/notes?limit=10",
+      url: "/gbrain/notes?limit=10",
     };
     const result = verifyRequest(fakeReq, { secret: SECRET, harnessId: HARNESS_ID });
     expect(result.ok).toBe(true);

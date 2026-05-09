@@ -16,8 +16,12 @@
  * boundaries, and the JWT is the per-request auth.
  *
  * Two routes:
- *   GET /notes              → JSON {notes: [{path, bytes, mtime}, …]}
- *   GET /notes/<path>       → file bytes with Content-Type
+ *   GET /gbrain/notes        → JSON {notes: [{path, bytes, mtime}, …]}
+ *   GET /gbrain/notes/<path> → file bytes with Content-Type
+ *   GET /gbrain/cron         → JSON {jobs: [...]}
+ *
+ * Everything we own under `/gbrain/*`; openclaw's framework-served
+ * `/healthz` stays where openclaw puts it.
  *
  * Path traversal guard: paths must end in `.md`, must not contain
  * `..`, must not start with `/`, and must match the kebab-only
@@ -143,8 +147,8 @@ async function handleRequest(
 
   const url = req.url ?? "/";
   // Strip query string for path matching + JWT req-binding. The JWT's
-  // `req` claim is "GET /notes" or "GET /notes/<path>" — the query
-  // string is not part of the bound request.
+  // `req` claim is "GET /gbrain/notes" or "GET /gbrain/notes/<path>"
+  // — the query string is not part of the bound request.
   const [pathOnly, queryString] = url.split("?", 2);
   const safePath = pathOnly ?? "/";
 
@@ -161,19 +165,19 @@ async function handleRequest(
     return respondJson(res, authResult.status, { error: authResult.reason });
   }
 
-  if (safePath === "/notes" || safePath === "/notes/") {
+  if (safePath === "/gbrain/notes" || safePath === "/gbrain/notes/") {
     const params = new URLSearchParams(queryString ?? "");
     const limitParam = params.get("limit");
     const limit = clampLimit(limitParam, ctx.listLimit);
     return await respondList(res, ctx, limit);
   }
 
-  if (safePath.startsWith("/notes/")) {
-    const relative = safePath.slice("/notes/".length);
+  if (safePath.startsWith("/gbrain/notes/")) {
+    const relative = safePath.slice("/gbrain/notes/".length);
     return await respondShow(res, ctx, relative);
   }
 
-  if (safePath === "/cron" || safePath === "/cron/") {
+  if (safePath === "/gbrain/cron" || safePath === "/gbrain/cron/") {
     return await respondCron(res, ctx);
   }
 

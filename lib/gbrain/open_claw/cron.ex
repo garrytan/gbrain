@@ -17,7 +17,7 @@ defmodule GBrain.OpenClaw.Cron do
   alias GBrain.Harnesses.Harness
   alias GBrain.OpenClaw.JWT
 
-  @path "/cron"
+  @path "/gbrain/cron"
 
   defp http_client do
     # Same pool/transport layer as the notes client — runtime-resolved

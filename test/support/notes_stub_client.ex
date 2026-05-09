@@ -89,19 +89,19 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
     state = read_state()
 
     cond do
-      path == "/notes" or path == "/notes/" ->
+      path == "/gbrain/notes" or path == "/gbrain/notes/" ->
         body = get_in(state, [:lists, harness_id]) || %{"notes" => []}
         {:ok, %{status: 200, body: body}}
 
-      String.starts_with?(path || "", "/notes/") ->
-        relative = String.slice(path, byte_size("/notes/")..-1//1)
+      String.starts_with?(path || "", "/gbrain/notes/") ->
+        relative = String.slice(path, byte_size("/gbrain/notes/")..-1//1)
 
         case get_in(state, [:reads, harness_id, relative]) do
           nil -> {:ok, %{status: 404, body: %{"error" => "not_found"}}}
           body -> {:ok, %{status: 200, body: body}}
         end
 
-      path == "/cron" or path == "/cron/" ->
+      path == "/gbrain/cron" or path == "/gbrain/cron/" ->
         case get_in(state, [:statuses, harness_id, :cron]) do
           nil ->
             body = get_in(state, [:crons, harness_id]) || %{"jobs" => []}

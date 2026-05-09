@@ -21,11 +21,11 @@ defmodule GBrain.OpenClaw.JWTTest do
 
   describe "mint/4" do
     test "produces a token that round-trips via verify/4", %{harness: harness} do
-      assert {:ok, token} = JWT.mint(harness, "GET", "/notes/foo.md")
-      assert {:ok, claims} = JWT.verify(harness, token, "GET", "/notes/foo.md")
+      assert {:ok, token} = JWT.mint(harness, "GET", "/gbrain/notes/foo.md")
+      assert {:ok, claims} = JWT.verify(harness, token, "GET", "/gbrain/notes/foo.md")
 
       assert claims["aud"] == "brain:#{harness.id}"
-      assert claims["req"] == "GET /notes/foo.md"
+      assert claims["req"] == "GET /gbrain/notes/foo.md"
       assert claims["iss"] == "gbrain-mothership"
       assert claims["sub"] == "system"
       assert is_integer(claims["iat"])
@@ -34,14 +34,14 @@ defmodule GBrain.OpenClaw.JWTTest do
     end
 
     test "respects :ttl_seconds option", %{harness: harness} do
-      assert {:ok, token} = JWT.mint(harness, "GET", "/notes", ttl_seconds: 5)
-      assert {:ok, claims} = JWT.verify(harness, token, "GET", "/notes")
+      assert {:ok, token} = JWT.mint(harness, "GET", "/gbrain/notes", ttl_seconds: 5)
+      assert {:ok, claims} = JWT.verify(harness, token, "GET", "/gbrain/notes")
       assert claims["exp"] - claims["iat"] == 5
     end
 
     test "embeds the user_id in the sub claim when given", %{harness: harness} do
-      assert {:ok, token} = JWT.mint(harness, "GET", "/notes", user_id: 42)
-      assert {:ok, claims} = JWT.verify(harness, token, "GET", "/notes")
+      assert {:ok, token} = JWT.mint(harness, "GET", "/gbrain/notes", user_id: 42)
+      assert {:ok, claims} = JWT.verify(harness, token, "GET", "/gbrain/notes")
       assert claims["sub"] == "user:42"
     end
 
@@ -49,7 +49,7 @@ defmodule GBrain.OpenClaw.JWTTest do
       org = org_fixture()
       orphan = harness_fixture(org)
 
-      assert {:error, :no_credentials} = JWT.mint(orphan, "GET", "/notes")
+      assert {:error, :no_credentials} = JWT.mint(orphan, "GET", "/gbrain/notes")
     end
   end
 
@@ -57,8 +57,8 @@ defmodule GBrain.OpenClaw.JWTTest do
     test "rejects an expired token", %{harness: harness} do
       past = DateTime.add(DateTime.utc_now(), -120, :second)
 
-      assert {:ok, token} = JWT.mint(harness, "GET", "/notes/foo.md", now: past)
-      assert {:error, :expired} = JWT.verify(harness, token, "GET", "/notes/foo.md")
+      assert {:ok, token} = JWT.mint(harness, "GET", "/gbrain/notes/foo.md", now: past)
+      assert {:error, :expired} = JWT.verify(harness, token, "GET", "/gbrain/notes/foo.md")
     end
 
     test "rejects a token minted for a different brain", %{harness: harness} do
@@ -70,15 +70,15 @@ defmodule GBrain.OpenClaw.JWTTest do
         |> Credential.create_changeset()
         |> Repo.insert()
 
-      {:ok, other_token} = JWT.mint(other_harness, "GET", "/notes/foo.md")
+      {:ok, other_token} = JWT.mint(other_harness, "GET", "/gbrain/notes/foo.md")
 
       assert {:error, _reason} =
-               JWT.verify(harness, other_token, "GET", "/notes/foo.md")
+               JWT.verify(harness, other_token, "GET", "/gbrain/notes/foo.md")
     end
 
     test "rejects a token whose req claim doesn't match the actual request", %{harness: harness} do
-      assert {:ok, token} = JWT.mint(harness, "GET", "/notes/safe.md")
-      assert {:error, :bad_request} = JWT.verify(harness, token, "GET", "/notes/secrets.md")
+      assert {:ok, token} = JWT.mint(harness, "GET", "/gbrain/notes/safe.md")
+      assert {:error, :bad_request} = JWT.verify(harness, token, "GET", "/gbrain/notes/secrets.md")
     end
 
     test "rejects a token signed with the wrong secret", %{harness: harness} do
@@ -91,12 +91,12 @@ defmodule GBrain.OpenClaw.JWTTest do
         "sub" => "system",
         "iat" => now,
         "exp" => now + 60,
-        "req" => "GET /notes/foo.md"
+        "req" => "GET /gbrain/notes/foo.md"
       }
 
       {:ok, forged, _} = Joken.encode_and_sign(claims, attacker_signer)
 
-      assert {:error, _} = JWT.verify(harness, forged, "GET", "/notes/foo.md")
+      assert {:error, _} = JWT.verify(harness, forged, "GET", "/gbrain/notes/foo.md")
     end
 
     test "rejects a token with alg=none (algorithm-confusion attack)", %{harness: harness} do
@@ -113,7 +113,7 @@ defmodule GBrain.OpenClaw.JWTTest do
           "exp" => now + 60,
           "iat" => now,
           "iss" => "gbrain-mothership",
-          "req" => "GET /notes/foo.md",
+          "req" => "GET /gbrain/notes/foo.md",
           "sub" => "system"
         }
         |> Jason.encode!()
@@ -121,7 +121,7 @@ defmodule GBrain.OpenClaw.JWTTest do
 
       forged = "#{header}.#{payload}."
 
-      assert {:error, _} = JWT.verify(harness, forged, "GET", "/notes/foo.md")
+      assert {:error, _} = JWT.verify(harness, forged, "GET", "/gbrain/notes/foo.md")
     end
   end
 end
