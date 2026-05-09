@@ -27,7 +27,7 @@ defmodule GBrain.HealthMonitor do
   use GenServer
   require Logger
 
-  alias GBrain.{HealthDerivation, Memories}
+  alias GBrain.{Harnesses, HealthDerivation, Memories}
   alias GBrain.Infra.MachineAdapter
 
   @tick_interval :timer.seconds(30)
@@ -54,6 +54,10 @@ defmodule GBrain.HealthMonitor do
   """
   def probe_now({:memory, memory_id}) when is_integer(memory_id) do
     GenServer.cast(__MODULE__, {:probe_now, {:memory, memory_id}})
+  end
+
+  def probe_now({:harness, harness_id}) when is_integer(harness_id) do
+    GenServer.cast(__MODULE__, {:probe_now, {:harness, harness_id}})
   end
 
   @impl true
@@ -97,7 +101,22 @@ defmodule GBrain.HealthMonitor do
       memory ->
         case Memories.current_machine(memory) do
           nil -> :ok
-          machine -> safe_tick_one({memory, machine})
+          machine -> safe_tick_one({:memory, memory, machine})
+        end
+    end
+
+    {:noreply, state}
+  end
+
+  def handle_cast({:probe_now, {:harness, harness_id}}, state) do
+    case Harnesses.get(harness_id) do
+      nil ->
+        :ok
+
+      harness ->
+        case Harnesses.current_machine(harness) do
+          nil -> :ok
+          machine -> safe_tick_one({:harness, harness, machine})
         end
     end
 
@@ -108,7 +127,9 @@ defmodule GBrain.HealthMonitor do
   def handle_info(:tick, state) do
     started = System.monotonic_time(:millisecond)
 
-    machines = Memories.list_runnable()
+    memory_jobs = Enum.map(Memories.list_runnable(), fn {m, mach} -> {:memory, m, mach} end)
+    harness_jobs = Enum.map(Harnesses.list_runnable(), fn {h, mach} -> {:harness, h, mach} end)
+    machines = memory_jobs ++ harness_jobs
 
     machines
     |> Task.async_stream(&safe_tick_one/1,
@@ -138,36 +159,37 @@ defmodule GBrain.HealthMonitor do
   end
 
   # Wrap tick_one so a single bad probe can't crash the monitor.
-  defp safe_tick_one({memory, machine}) do
+  defp safe_tick_one({kind, owner, machine}) do
     try do
-      tick_one({memory, machine})
+      tick_one({kind, owner, machine})
     rescue
       err ->
         Logger.error(
-          "[health] tick_one crashed for memory ##{memory.id}: " <>
+          "[health] tick_one crashed for #{kind} ##{owner.id}: " <>
             Exception.format(:error, err, __STACKTRACE__)
         )
     end
   end
 
-  defp tick_one({memory, machine}) do
+  defp tick_one({kind, owner, machine}) do
     started = System.monotonic_time(:millisecond)
     adapter = MachineAdapter.adapter()
+    tenant_opts = tenant_opts(kind, owner)
 
     l1_task =
       Task.async(fn ->
-        case adapter.machine_health(machine.external_id, adapter.per_call_opts(memory.id)) do
+        case adapter.machine_health(machine.external_id, tenant_opts) do
           {:ok, status} -> status
           {:error, _} -> :unknown
         end
       end)
 
-    l2_task = Task.async(fn -> Memories.app_health(memory) end)
+    l2_task = Task.async(fn -> probe_app_health(kind, owner) end)
 
     l1 = Task.await(l1_task, @per_probe_timeout_ms)
     l2 = Task.await(l2_task, @per_probe_timeout_ms)
 
-    prev = Memories.get_health(machine)
+    prev = get_health(kind, machine)
     prev_status = (prev && prev.status) || :unknown
     prev_failures = (prev && prev.consecutive_failures) || 0
 
@@ -183,7 +205,7 @@ defmodule GBrain.HealthMonitor do
       if derived.status == :healthy, do: 0, else: prev_failures + 1
 
     {:ok, _health} =
-      Memories.upsert_health(machine, %{
+      upsert_health(kind, machine, %{
         status: derived.status,
         reason: derived.reason,
         layer: derived.layer,
@@ -199,7 +221,8 @@ defmodule GBrain.HealthMonitor do
       [:gbrain, :health, :probe],
       %{duration_ms: duration},
       %{
-        memory_id: memory.id,
+        kind: kind,
+        owner_id: owner.id,
         machine_id: machine.id,
         l1: l1,
         l2: l2,
@@ -208,15 +231,38 @@ defmodule GBrain.HealthMonitor do
     )
 
     if derived.status != prev_status do
-      record_transition(memory, machine, prev_status, derived, l1, l2, consecutive_failures)
+      record_transition(kind, owner, machine, prev_status, derived, l1, l2, consecutive_failures)
     end
 
     :ok
   end
 
-  defp record_transition(memory, machine, prev_status, derived, l1, l2, consecutive_failures) do
+  # ── Per-runtime dispatch ──────────────────────────────────────────
+
+  defp tenant_opts(:memory, owner), do: MachineAdapter.adapter().per_call_opts(owner.id)
+  defp tenant_opts(:harness, owner), do: MachineAdapter.adapter().per_call_opts(owner.id)
+
+  defp probe_app_health(:memory, memory), do: Memories.app_health(memory)
+  defp probe_app_health(:harness, harness), do: Harnesses.app_health(harness)
+
+  defp get_health(:memory, machine), do: Memories.get_health(machine)
+  defp get_health(:harness, machine), do: Harnesses.get_health(machine)
+
+  defp upsert_health(:memory, machine, attrs), do: Memories.upsert_health(machine, attrs)
+  defp upsert_health(:harness, machine, attrs), do: Harnesses.upsert_health(machine, attrs)
+
+  defp record_health_transition(:memory, machine, attrs),
+    do: Memories.record_health_transition(machine, attrs)
+
+  defp record_health_transition(:harness, machine, attrs),
+    do: Harnesses.record_health_transition(machine, attrs)
+
+  defp pubsub_topic(:memory, owner), do: "memory_health:#{owner.id}"
+  defp pubsub_topic(:harness, owner), do: "harness_health:#{owner.id}"
+
+  defp record_transition(kind, owner, machine, prev_status, derived, l1, l2, consecutive_failures) do
     {:ok, _} =
-      Memories.record_health_transition(machine, %{
+      record_health_transition(kind, machine, %{
         from_status: to_string(prev_status),
         to_status: to_string(derived.status),
         reason: derived.reason,
@@ -231,12 +277,12 @@ defmodule GBrain.HealthMonitor do
 
     Phoenix.PubSub.broadcast(
       GBrain.PubSub,
-      "memory_health:#{memory.id}",
+      pubsub_topic(kind, owner),
       {:health_change, derived}
     )
 
     Logger.info(
-      "[health] memory ##{memory.id} #{prev_status} → #{derived.status}" <>
+      "[health] #{kind} ##{owner.id} #{prev_status} → #{derived.status}" <>
         if(derived.reason, do: " (#{derived.reason})", else: "")
     )
 

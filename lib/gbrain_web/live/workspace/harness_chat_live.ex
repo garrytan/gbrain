@@ -100,23 +100,15 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   end
 
   @impl true
-  def handle_info(%Phoenix.Socket.Broadcast{event: "presence_diff", payload: diff}, socket) do
-    %{joins: joins, leaves: leaves} = diff
-    harness = socket.assigns.harness
-    presence_key = "harness:#{harness.id}"
-
-    agent_present? =
-      cond do
-        Map.has_key?(joins, presence_key) -> true
-        Map.has_key?(leaves, presence_key) -> false
-        true -> socket.assigns.agent_present?
-      end
-
-    harness = Harnesses.with_runtime(harness)
+  def handle_info({:health_change, derived}, socket) do
+    # Phase 7.8: HealthMonitor broadcasts on harness_health:<id> when
+    # the derived status flips. Composer is enabled iff status is
+    # :healthy (the brain's gateway probed cleanly).
+    harness = Harnesses.with_runtime(socket.assigns.harness)
 
     {:noreply,
      socket
-     |> assign(:agent_present?, agent_present?)
+     |> assign(:agent_present?, derived.status == :healthy)
      |> assign(:harness, harness)
      |> assign(:status, Harnesses.derive_status(harness))
      |> maybe_refresh_compute_health()}
@@ -254,22 +246,37 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     if Enum.any?(msgs, &(&1.id == id)), do: msgs, else: msgs ++ [msg]
   end
 
-  # Subscribe the LV to the openclaw-to-gbrain-host plugin's presence
-  # topic for this brain. When the brain's gateway joins/leaves the
-  # channel, Phoenix.Presence emits a `presence_diff` event we render.
-  # See docs/plans/harness-health.md.
+  # Phase 7.8: subscribe to the new `harness_health:<id>` PubSub topic
+  # written by `HealthMonitor`. Replaces the old Phoenix.Presence-based
+  # `harnesses:<id>:agent` subscription. The topic carries
+  # `{:health_change, derived}` messages on transitions; on cold mount
+  # we read the current row from `harness_health` directly so the
+  # composer state is correct from the first render.
   defp subscribe_agent_presence(%Harness{id: harness_id}) do
-    topic = GBrain.Harnesses.AgentPresence.topic(harness_id)
-    Phoenix.PubSub.subscribe(GBrain.PubSub, topic)
+    Phoenix.PubSub.subscribe(GBrain.PubSub, "harness_health:#{harness_id}")
   end
 
-  # Is the agent currently tracked in Phoenix.Presence? Cold-mount
-  # check; subsequent updates flow through `presence_diff` broadcasts
-  # so we don't need to re-list each render.
-  defp agent_present?(%Harness{id: harness_id}) do
-    case GBrain.Harnesses.AgentPresence.list(GBrain.Harnesses.AgentPresence.topic(harness_id)) do
-      map when map_size(map) > 0 -> true
-      _ -> false
+  # Is the brain considered alive for chat purposes? Reads from
+  # `harness_health.status` (the new system). Healthy = composer
+  # enabled. Cold mount falls back to true when no health row exists
+  # yet — the brain has just been provisioned and the first probe
+  # hasn't landed; gating on no-row-yet would block fresh-provision
+  # chats unnecessarily.
+  defp agent_present?(%Harness{} = harness) do
+    case Harnesses.current_machine(harness) do
+      %{external_id: ext} = machine when is_binary(ext) ->
+        case Harnesses.get_health(machine) do
+          %{status: :healthy} -> true
+          %{status: :starting} -> false
+          %{status: _} -> false
+          # No health row yet (first probe pending) — don't block
+          # the composer; the monitor will write a row within ~30s
+          # and we'll get the broadcast.
+          nil -> true
+        end
+
+      _ ->
+        false
     end
   end
 

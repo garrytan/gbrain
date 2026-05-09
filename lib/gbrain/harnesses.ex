@@ -106,6 +106,112 @@ defmodule GBrain.Harnesses do
   @spec current_machine(Harness.t()) :: Machine.t() | nil
   def current_machine(%Harness{id: harness_id}), do: Repo.get_by(Machine, harness_id: harness_id)
 
+  # ── Health (Phase 7.8) ──────────────────────────────────────────
+  # The new healthcheck system (`docs/healthcheck.md`) replaces the
+  # Phoenix.Presence-based approach for liveness signaling. The
+  # presence channel + AgentPresence module are still wired but no
+  # longer the source of truth — `harness_health` is.
+
+  @doc """
+  List harnesses whose machines should be probed by `HealthMonitor`.
+  Same lifecycle filter as `Memories.list_runnable/0`: probe
+  `:running`, `:degraded`, and `:upgrading` machines; skip everything
+  else.
+  """
+  @spec list_runnable() :: [{Harness.t(), Machine.t()}]
+  def list_runnable do
+    runnable_statuses = [:running, :degraded, :upgrading]
+
+    from(b in Harness,
+      join: m in Machine,
+      on: m.harness_id == b.id,
+      where: m.status in ^runnable_statuses and not is_nil(m.external_id),
+      select: {b, m}
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  Mothership-side L2 health probe — calls the openclaw gateway's
+  `/health` endpoint over the host-mapped port. Returns one of:
+
+    * `:ok` — gateway returned 200 with `{"ok": true}`
+    * `:degraded` — gateway responded but body is unexpected
+    * `:unreachable` — transport error / 5xx
+    * `:unknown` — no machine row / no external_id (can't probe)
+
+  Note: openclaw's `/health` is currently anonymous (any caller on the
+  network can probe). For dev (Docker loopback) and prod (Fly 6PN
+  private) the network itself is the auth — that's the same posture
+  Memory's `/health` had before we layered MCP-OAuth on top of it.
+  Tightening to an auth'd probe (e.g., a cheap RPC over the gateway's
+  token-protected surface) is a future hardening, not a V1 blocker.
+  See `docs/healthcheck.md` for the broader auth discussion.
+  """
+  @spec app_health(Harness.t()) :: :ok | :degraded | :unreachable | :unknown
+  def app_health(%Harness{} = harness) do
+    case current_machine(harness) do
+      nil ->
+        :unknown
+
+      %Machine{external_id: nil} ->
+        :unknown
+
+      %Machine{} ->
+        adapter = MachineAdapter.adapter()
+        name = adapter_name(harness)
+        opts = adapter.per_call_opts(harness.id)
+
+        case adapter.endpoint_for(name, opts) do
+          {:ok, %{host: host, port: port}} ->
+            url = "http://#{host}:#{port}/health"
+
+            case Req.get(url: url, retry: false, receive_timeout: 5_000) do
+              {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
+              {:ok, %Req.Response{status: 200, body: _}} -> :degraded
+              {:ok, %Req.Response{status: status}} when status >= 500 -> :unreachable
+              {:ok, %Req.Response{}} -> :degraded
+              {:error, _reason} -> :unreachable
+            end
+
+          {:error, _} ->
+            :unreachable
+        end
+    end
+  end
+
+  @doc "Get the harness_health row for a machine, or nil."
+  @spec get_health(Machine.t()) :: GBrain.Harnesses.Health.t() | nil
+  def get_health(%Machine{id: id}), do: Repo.get_by(GBrain.Harnesses.Health, machine_id: id)
+
+  @doc "Upsert the harness_health row for a machine. Called every monitor tick."
+  @spec upsert_health(Machine.t(), map()) ::
+          {:ok, GBrain.Harnesses.Health.t()} | {:error, Ecto.Changeset.t()}
+  def upsert_health(%Machine{id: machine_id}, attrs) do
+    case Repo.get_by(GBrain.Harnesses.Health, machine_id: machine_id) do
+      nil ->
+        attrs
+        |> Map.put(:machine_id, machine_id)
+        |> GBrain.Harnesses.Health.upsert_changeset()
+        |> Repo.insert()
+
+      %GBrain.Harnesses.Health{} = existing ->
+        existing
+        |> GBrain.Harnesses.Health.update_changeset(attrs)
+        |> Repo.update()
+    end
+  end
+
+  @doc "Append a row to harness_health_transitions. Status changes only."
+  @spec record_health_transition(Machine.t(), map()) ::
+          {:ok, GBrain.Harnesses.HealthTransition.t()} | {:error, Ecto.Changeset.t()}
+  def record_health_transition(%Machine{id: machine_id}, attrs) do
+    attrs
+    |> Map.put(:machine_id, machine_id)
+    |> GBrain.Harnesses.HealthTransition.changeset()
+    |> Repo.insert()
+  end
+
   @doc """
   Most recent ProvisionHarness Oban job for a brain, with its state +
   errors. Used by the brain detail page to surface why provisioning
@@ -197,7 +303,16 @@ defmodule GBrain.Harnesses do
          {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              name,
-             [env: build_env(harness, auth_token), labels: labels, volume_id: volume_id] ++
+             [
+               env: build_env(harness, auth_token),
+               labels: labels,
+               volume_id: volume_id,
+               # Fly L1 healthcheck path — Docker ignores this opt
+               # (HEALTHCHECK lives in the Dockerfile). Fly polls
+               # /health on the gateway port; openclaw exposes it
+               # natively. See docs/healthcheck.md.
+               health_check_path: "/health"
+             ] ++
                tenant_opts ++
                plan_opts.machine
            ),
@@ -488,7 +603,12 @@ defmodule GBrain.Harnesses do
          {:ok, %{id: new_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              name,
-             [env: build_env(harness, auth_token), labels: labels, volume_id: volume_id] ++
+             [
+               env: build_env(harness, auth_token),
+               labels: labels,
+               volume_id: volume_id,
+               health_check_path: "/health"
+             ] ++
                tenant_opts ++ plan_opts.machine
            ),
          {:ok, machine} <-

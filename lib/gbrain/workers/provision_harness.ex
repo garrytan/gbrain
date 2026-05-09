@@ -31,8 +31,15 @@ defmodule GBrain.Workers.ProvisionHarness do
 
           _ ->
             case Harnesses.provision(harness) do
-              {:ok, %Machine{}} -> :ok
-              {:error, reason} -> {:error, inspect(reason)}
+              {:ok, %Machine{}} ->
+                # Out-of-band one-shot probe so the chat composer
+                # un-bouncers within seconds of provision rather than
+                # at the next monitor tick (up to 30s later).
+                _ = GBrain.HealthMonitor.probe_now({:harness, harness.id})
+                :ok
+
+              {:error, reason} ->
+                {:error, inspect(reason)}
             end
         end
     end
