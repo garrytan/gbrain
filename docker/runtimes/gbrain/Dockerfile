@@ -58,7 +58,11 @@ COPY docker/runtimes/gbrain/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/runtimes/gbrain/supervisord.conf /etc/supervisor/conf.d/services.conf
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-EXPOSE 8080
+# Same in-container port the openclaw runtime uses, so the Docker
+# adapter's hardcoded gateway-port mapping just works without
+# adapter-side branching. Mothership reaches us at the host-mapped
+# port; external traffic goes through the proxy plug.
+EXPOSE 18789
 
 # tini reaps zombies and forwards signals. supervisord-as-root opens
 # /dev/stdout for child-program log dispatchers without permission

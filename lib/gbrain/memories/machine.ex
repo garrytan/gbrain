@@ -29,7 +29,7 @@ defmodule GBrain.Memories.Machine do
     field :last_healthy_at, :utc_datetime_usec
 
     field :internal_client_id, :string
-    field :internal_client_secret_enc, :binary
+    field :internal_client_secret_enc, GBrain.Encrypted.Binary
 
     belongs_to :memory, GBrain.Memories.Memory
     has_one :fly_detail, GBrain.Memories.MachineFlyDetail

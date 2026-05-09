@@ -26,7 +26,7 @@ defmodule GBrain.Memories.ExternalClient do
     field :name, :string
     field :our_token_hash, :binary
     field :upstream_client_id, :string
-    field :upstream_client_secret_enc, :binary
+    field :upstream_client_secret_enc, GBrain.Encrypted.Binary
     field :revoked_at, :utc_datetime_usec
     field :last_used_at, :utc_datetime_usec
 

@@ -32,6 +32,7 @@ defmodule GBrain do
       Memories.Machine,
       Memories.MachineFlyDetail,
       Memories.ExternalClient,
+      Memories.Pairing,
       Channels,
       Content,
       Credentials,

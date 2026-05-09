@@ -98,13 +98,25 @@ defmodule GBrain.Infra.Adapters.Docker do
   @impl true
   def create_machine(name, opts \\ []) do
     container = machine_name(name)
-    # Plans declare a Fly registry image (e.g. `registry.fly.io/...`) for
-    # production; locally we don't have creds for that registry, so fall
-    # back to the built-on-this-machine `gbrain-runtime:dev` image.
+    # Plans declare a Fly registry image (e.g.
+    # `registry.fly.io/gbrain-runtime-<id>:<tag>`) for production;
+    # locally we don't have creds for that registry, so swap to the
+    # built-on-this-machine `gbrain-runtime-<id>:dev` tag. With multiple
+    # runtimes (`openclaw`, `gbrain`, …) we MUST keep the runtime id in
+    # the local tag — the legacy single `gbrain-runtime:dev` tag is
+    # last-build-wins and would silently boot the wrong image when more
+    # than one runtime exists.
     image =
       case Keyword.get(opts, :image, @image) do
-        "registry.fly.io/" <> _ -> @image
-        other -> other
+        "registry.fly.io/gbrain-runtime-" <> rest ->
+          [runtime_id | _] = String.split(rest, ":", parts: 2)
+          "gbrain-runtime-#{runtime_id}:dev"
+
+        "registry.fly.io/" <> _ ->
+          @image
+
+        other ->
+          other
       end
 
     host_port = host_port_for(name)

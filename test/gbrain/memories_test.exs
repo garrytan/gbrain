@@ -90,4 +90,30 @@ defmodule GBrain.MemoriesTest do
       assert Memories.adapter_name(memory) == "gbrain-m#{memory.id}"
     end
   end
+
+  describe "Pairing.extract_bootstrap_token (private)" do
+    # Lifted-out fixture: the box-drawn banner gbrain serve --http
+    # prints to stderr on first start. Pinned here so a regex regression
+    # surfaces as a unit-test failure, not a silent provisioning hang.
+    @serve_log """
+    ╠══════════════════════════════════════════════════════╣
+    ║  Admin Token (paste into /admin login):              ║
+    ║  f52053534f05d502771a56c2d834dfd6d835520fe82bfaac76  ║
+    ║  d455c53fdc11c8                                      ║
+    ╚══════════════════════════════════════════════════════╝
+    """
+
+    test "concatenates the 50+14 hex split into a 64-char token" do
+      assert {:ok, token} = GBrain.Memories.Pairing.extract_bootstrap_token(@serve_log)
+      assert String.length(token) == 64
+
+      assert token ==
+               "f52053534f05d502771a56c2d834dfd6d835520fe82bfaac76d455c53fdc11c8"
+    end
+
+    test "returns :bootstrap_token_not_found when the banner is absent" do
+      assert {:error, :bootstrap_token_not_found} =
+               GBrain.Memories.Pairing.extract_bootstrap_token("nothing here")
+    end
+  end
 end

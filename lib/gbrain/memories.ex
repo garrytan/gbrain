@@ -20,10 +20,12 @@ defmodule GBrain.Memories do
   """
 
   import Ecto.Query
+  require Logger
 
-  alias GBrain.Memories.{Memory, Entitlement, Machine, ExternalClient}
+  alias GBrain.Memories.{Memory, Entitlement, Machine, MachineFlyDetail, ExternalClient}
   alias GBrain.Orgs.Org
   alias GBrain.Repo
+  alias GBrain.Infra.MachineAdapter
 
   # ── Memories ─────────────────────────────────────────────────────
 
@@ -99,6 +101,191 @@ defmodule GBrain.Memories do
   @doc "The current Machine row for a memory (1:1) or nil."
   @spec current_machine(Memory.t()) :: Machine.t() | nil
   def current_machine(%Memory{id: memory_id}), do: Repo.get_by(Machine, memory_id: memory_id)
+
+  @doc """
+  Provision a Memory's compute via the configured `MachineAdapter`.
+  Creates the volume + machine, stamps the upstream-config env,
+  records the external_id, transitions to `:running`, then runs the
+  pairing step that mints OAuth client_credentials on the upstream
+  gbrain instance.
+
+  Idempotent for already-provisioned memories — returns the running
+  machine without re-running the adapter.
+  """
+  @spec provision(Memory.t()) :: {:ok, Machine.t()} | {:error, term()}
+  def provision(%Memory{} = memory) do
+    adapter = MachineAdapter.adapter()
+    adapter_kind = adapter_kind(adapter)
+    name = adapter_name(memory)
+    tenant_opts = adapter.per_call_opts(memory.id)
+    plan = plan_for(memory)
+    plan_opts = plan_opts(plan)
+    labels = build_labels(memory)
+
+    Logger.info("[memories] provisioning ##{memory.id} via #{adapter_kind}")
+
+    with {:ok, machine} <- ensure_machine_record(memory, adapter_kind),
+         {:ok, machine} <- transition_machine(machine, :provisioning),
+         :ok <- adapter.ensure_app(memory.id),
+         {:ok, %{id: volume_id}} <-
+           adapter.create_volume(
+             name,
+             [labels: labels] ++ tenant_opts ++ plan_opts.volume
+           ),
+         {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
+           adapter.create_machine(
+             name,
+             [
+               env: build_env(memory, endpoint_url(adapter_kind, memory)),
+               labels: labels,
+               volume_id: volume_id
+             ] ++
+               tenant_opts ++
+               plan_opts.machine
+           ),
+         {:ok, machine} <- store_external_id(machine, machine_external_id),
+         {:ok, machine} <- transition_machine(machine, :running),
+         :ok <-
+           upsert_adapter_details(machine, adapter_kind, memory, %{
+             machine_external_id: machine_external_id,
+             volume_id: volume_id,
+             endpoint: endpoint
+           }),
+         :ok <- GBrain.Memories.Pairing.ensure_paired(memory) do
+      Logger.info("[memories] memory ##{memory.id} running")
+      {:ok, machine}
+    else
+      {:error, reason} = err ->
+        Logger.error("[memories] provisioning ##{memory.id} failed: #{inspect(reason)}")
+
+        case current_machine(memory) do
+          %Machine{} = machine -> _ = transition_machine(machine, :degraded)
+          _ -> :ok
+        end
+
+        err
+
+      other ->
+        other
+    end
+  end
+
+  @doc """
+  Enqueue an Oban job to provision this memory. Used by the checkout
+  success handler — keeps web layers from importing the worker module
+  directly.
+  """
+  @spec enqueue_provision(Memory.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue_provision(%Memory{id: id}) do
+    %{memory_id: id}
+    |> GBrain.Workers.ProvisionMemory.new()
+    |> Oban.insert()
+  end
+
+  defp ensure_machine_record(%Memory{id: memory_id}, adapter_kind) do
+    case Repo.get_by(Machine, memory_id: memory_id) do
+      %Machine{} = existing ->
+        {:ok, existing}
+
+      nil ->
+        %{memory_id: memory_id, adapter: adapter_kind, status: :pending}
+        |> Machine.create_changeset()
+        |> Repo.insert()
+    end
+  end
+
+  defp transition_machine(%Machine{} = machine, target) do
+    machine
+    |> Machine.transition_changeset(target)
+    |> Repo.update()
+  end
+
+  defp store_external_id(%Machine{} = machine, external_id) when is_binary(external_id) do
+    machine
+    |> Machine.external_id_changeset(external_id)
+    |> Repo.update()
+  end
+
+  defp store_external_id(machine, _), do: {:ok, machine}
+
+  defp upsert_adapter_details(%Machine{id: machine_id}, :fly, %Memory{id: memory_id}, %{
+         machine_external_id: external_id,
+         volume_id: volume_id,
+         endpoint: endpoint
+       }) do
+    private_host = endpoint && Map.get(endpoint, :host)
+
+    attrs = %{
+      machine_id: machine_id,
+      app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(memory_id),
+      fly_machine_id: external_id,
+      volume_id: volume_id,
+      private_host: private_host
+    }
+
+    case Repo.get_by(MachineFlyDetail, machine_id: machine_id) do
+      nil ->
+        case attrs |> MachineFlyDetail.changeset() |> Repo.insert() do
+          {:ok, _} -> :ok
+          {:error, changeset} -> {:error, changeset}
+        end
+
+      %MachineFlyDetail{} = existing ->
+        case existing |> MachineFlyDetail.update_changeset(attrs) |> Repo.update() do
+          {:ok, _} -> :ok
+          {:error, changeset} -> {:error, changeset}
+        end
+    end
+  end
+
+  defp upsert_adapter_details(%Machine{}, :docker, %Memory{}, _), do: :ok
+
+  defp build_labels(%Memory{id: id}) do
+    [
+      {"app", "gbrain"},
+      {"gbrain.memory_id", Integer.to_string(id)}
+    ]
+  end
+
+  # The PUBLIC_URL the upstream gbrain serves at — must match what
+  # external clients hit so OAuth issuer validation passes. In dev
+  # we route through the mothership; in prod the mothership is
+  # https://gbrain.io and Memory machines are reachable at
+  # https://<host>/brains/<id>/mcp via the proxy plug.
+  defp endpoint_url(:docker, %Memory{id: id}), do: "http://localhost:#{4300 + id}"
+
+  defp endpoint_url(:fly, %Memory{id: id}) do
+    base = System.get_env("GBRAIN_PUBLIC_URL", "https://gbrain.io")
+    "#{base}/brains/#{id}/mcp"
+  end
+
+  defp build_env(%Memory{}, public_url) do
+    [
+      {"PUBLIC_URL", public_url}
+    ]
+  end
+
+  defp adapter_kind(GBrain.Infra.Adapters.Docker), do: :docker
+  defp adapter_kind(GBrain.Infra.Adapters.Fly), do: :fly
+  defp adapter_kind(_), do: :docker
+
+  defp plan_for(%Memory{}) do
+    case GBrain.Plans.get("brain-starter") do
+      nil -> raise "brain-starter plan missing — add priv/plans/brain-starter/plan.md"
+      plan -> plan
+    end
+  end
+
+  defp plan_opts(plan) do
+    %{
+      machine: [
+        image: plan.docker.image,
+        size: plan.fly.size,
+        memory_mb: plan.fly.memory_mb
+      ],
+      volume: [size_gb: plan.fly.volume_gb]
+    }
+  end
 
   # ── External clients ─────────────────────────────────────────────
 
