@@ -126,6 +126,23 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def machine_health(id, opts \\ []) do
+    record({:machine_health, id, opts})
+
+    case Process.get(:stub_agent) do
+      nil ->
+        # Default: healthy in tests that don't drive the agent.
+        {:ok, :healthy}
+
+      _agent ->
+        case Agent.get(agent(), &get_in(&1, [:machines, id, :health])) do
+          nil -> {:ok, :unknown}
+          status when is_atom(status) -> {:ok, status}
+        end
+    end
+  end
+
+  @impl true
   def endpoint_for(name, opts \\ []) do
     record({:endpoint_for, name, opts})
     {:ok, %{host: "localhost", port: 18_042}}

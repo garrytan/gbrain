@@ -33,6 +33,7 @@ defmodule GBrain.Memories.Machine do
 
     belongs_to :memory, GBrain.Memories.Memory
     has_one :fly_detail, GBrain.Memories.MachineFlyDetail
+    has_one :health, GBrain.Memories.Health
 
     timestamps(type: :utc_datetime_usec)
   end

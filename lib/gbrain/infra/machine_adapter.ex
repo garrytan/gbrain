@@ -156,6 +156,41 @@ defmodule GBrain.Infra.MachineAdapter do
   @callback exec(machine_id(), cmd :: [String.t()], opts :: keyword()) ::
               {:ok, String.t()} | {:error, term()}
 
+  @typedoc """
+  Result of the platform's own healthcheck for a machine — what
+  Docker's HEALTHCHECK daemon or Fly's check engine reports.
+
+    * `:healthy` — the platform's check passed within its retry budget.
+    * `:unhealthy` — the platform's check has failed past its retry
+      budget. Recovery actions are warranted.
+    * `:starting` — within the platform's `--start-period` /
+      `grace_period` for a freshly-booted machine. Don't treat as
+      degraded; boot grace is invisible to hysteresis logic.
+    * `:unknown` — no signal. Either the machine has no HEALTHCHECK
+      directive (image-side bug — runtime images must declare one;
+      see `docs/healthcheck.md`), the platform's API is unavailable,
+      or this is a brand-new machine that hasn't been probed yet.
+  """
+  @type machine_health_status :: :healthy | :unhealthy | :starting | :unknown
+
+  @doc """
+  Read the platform's own healthcheck verdict for a machine. The
+  platform (Docker daemon, Fly check engine) runs the actual probe
+  on its own cadence; this callback just *reads* the most recent
+  result.
+
+  Each adapter implements it natively:
+
+    * `Adapters.Docker` — parses `docker inspect`'s
+      `.State.Health.Status` field.
+    * `Adapters.Fly` — reads the `checks` array from the Machines API
+      response.
+
+  See `docs/healthcheck.md` for the full L1/L2 model.
+  """
+  @callback machine_health(machine_id(), opts :: keyword()) ::
+              {:ok, machine_health_status()} | {:error, term()}
+
   @doc """
   List every app this adapter manages within its configured scope.
   Used by the drift janitor to reconcile control-plane DB state with

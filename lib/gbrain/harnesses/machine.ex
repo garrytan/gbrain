@@ -36,6 +36,7 @@ defmodule GBrain.Harnesses.Machine do
 
     belongs_to :harness, GBrain.Harnesses.Harness
     has_one :fly_detail, GBrain.Harnesses.MachineFlyDetail
+    has_one :health, GBrain.Harnesses.Health
 
     timestamps(type: :utc_datetime_usec)
   end

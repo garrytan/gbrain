@@ -399,6 +399,51 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
+  def machine_health(machine_id, opts \\ []) do
+    app = require_app!(opts)
+
+    case get("/apps/#{app}/machines/#{machine_id}") do
+      {:ok, body} when is_map(body) ->
+        {:ok, parse_machine_health(body)}
+
+      {:error, %{status: 404}} ->
+        {:ok, :unknown}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc """
+  Map a Fly Machines API response to an L1 health verdict. Public so
+  tests can drive it with captured payloads without stubbing HTTP.
+
+  Fly's `checks` array has entries like:
+    %{"name" => "http", "status" => "passing", "output" => "...", ...}
+
+  Status values: "passing" | "warning" | "critical" | "starting".
+  We aggregate to the worst-case across checks.
+
+  No `checks` array OR empty array means the machine config didn't
+  include a `services.checks` block — surface as `:unknown` so the
+  monitor can flag the missing config.
+  """
+  @spec parse_machine_health(map()) :: GBrain.Infra.MachineAdapter.machine_health_status()
+  def parse_machine_health(%{"checks" => checks}) when is_list(checks) and checks != [] do
+    statuses = Enum.map(checks, &Map.get(&1, "status", "unknown"))
+
+    cond do
+      Enum.any?(statuses, &(&1 == "critical")) -> :unhealthy
+      Enum.any?(statuses, &(&1 == "warning")) -> :unhealthy
+      Enum.any?(statuses, &(&1 == "starting")) -> :starting
+      Enum.all?(statuses, &(&1 == "passing")) -> :healthy
+      true -> :unknown
+    end
+  end
+
+  def parse_machine_health(_), do: :unknown
+
+  @impl true
   def inspect_machine(machine_id, opts \\ []) do
     app = require_app!(opts)
 

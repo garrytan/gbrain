@@ -287,6 +287,39 @@ defmodule GBrain.Infra.Adapters.Docker do
   defp zero_time?(_), do: false
 
   @impl true
+  def machine_health(machine_id, _opts \\ []) do
+    case cmd(["inspect", "--format", "{{json .State.Health}}", machine_id]) do
+      {:ok, "null\n"} ->
+        # Container exists but has no HEALTHCHECK directive in its
+        # image. Surface as :unknown so `mix gbrain.brain.info` can
+        # flag the missing directive rather than silently treating
+        # the container as healthy.
+        {:ok, :unknown}
+
+      {:ok, output} ->
+        case Jason.decode(String.trim(output)) do
+          {:ok, %{"Status" => status}} -> {:ok, parse_health_status(status)}
+          {:ok, nil} -> {:ok, :unknown}
+          {:ok, _} -> {:ok, :unknown}
+          {:error, _} -> {:error, "docker inspect health parse failed: #{inspect(output)}"}
+        end
+
+      {:error, msg} ->
+        if missing?(msg), do: {:ok, :unknown}, else: {:error, msg}
+    end
+  end
+
+  # Docker's `.State.Health.Status` is one of:
+  #   "starting" — within --start-period (boot grace)
+  #   "healthy"  — HEALTHCHECK CMD passed within --retries
+  #   "unhealthy" — HEALTHCHECK CMD failed past --retries
+  # Anything else is treated as :unknown.
+  defp parse_health_status("healthy"), do: :healthy
+  defp parse_health_status("unhealthy"), do: :unhealthy
+  defp parse_health_status("starting"), do: :starting
+  defp parse_health_status(_), do: :unknown
+
+  @impl true
   def exec(machine_id, exec_cmd, _opts \\ []) when is_list(exec_cmd) do
     # `--user gbrain` so anything invoked from the mothership runs
     # under the same uid as the supervised workload. Without this,

@@ -230,4 +230,57 @@ defmodule GBrain.Infra.Adapters.FlyTest do
                Fly.snapshot_from_machine(%{"state" => "destroyed", "events" => []})
     end
   end
+
+  describe "parse_machine_health/1" do
+    test "all checks passing → :healthy" do
+      body = %{
+        "checks" => [
+          %{"name" => "http", "status" => "passing"},
+          %{"name" => "tcp", "status" => "passing"}
+        ]
+      }
+
+      assert :healthy = Fly.parse_machine_health(body)
+    end
+
+    test "any critical check → :unhealthy" do
+      body = %{
+        "checks" => [
+          %{"name" => "http", "status" => "passing"},
+          %{"name" => "tcp", "status" => "critical"}
+        ]
+      }
+
+      assert :unhealthy = Fly.parse_machine_health(body)
+    end
+
+    test "warning is treated as unhealthy (be conservative)" do
+      body = %{"checks" => [%{"name" => "http", "status" => "warning"}]}
+      assert :unhealthy = Fly.parse_machine_health(body)
+    end
+
+    test "starting takes precedence over passing in mixed states" do
+      body = %{
+        "checks" => [
+          %{"name" => "http", "status" => "passing"},
+          %{"name" => "tcp", "status" => "starting"}
+        ]
+      }
+
+      assert :starting = Fly.parse_machine_health(body)
+    end
+
+    test "no checks array → :unknown (image misconfig)" do
+      assert :unknown = Fly.parse_machine_health(%{"state" => "started"})
+    end
+
+    test "empty checks array → :unknown" do
+      assert :unknown = Fly.parse_machine_health(%{"checks" => []})
+    end
+
+    test "unknown status string → :unknown" do
+      body = %{"checks" => [%{"name" => "http", "status" => "weird-new-state"}]}
+      assert :unknown = Fly.parse_machine_health(body)
+    end
+  end
 end
