@@ -135,6 +135,10 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/chat", HarnessChatLive, :show
       live "/harnesses/:harness_id/notes", HarnessNotesLive, :show
       live "/harnesses/:harness_id/notes/*path", HarnessNotesLive, :show
+
+      live "/brains", MemoryLive, :index
+      live "/brains/:memory_id/notes", MemoryNotesLive, :show
+      live "/brains/:memory_id/notes/:slug", MemoryNotesLive, :show
       live "/harnesses/:harness_id/schedule", HarnessScheduleLive, :show
       live "/harnesses/:harness_id/settings", HarnessSettingsLive, :show
       live "/harnesses/:harness_id/confirmation", HarnessConfirmationLive, :show

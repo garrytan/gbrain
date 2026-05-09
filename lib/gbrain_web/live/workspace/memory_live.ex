@@ -1,0 +1,66 @@
+defmodule GBrainWeb.Workspace.MemoryLive do
+  @moduledoc """
+  Index page listing every Brain (Memory) the current user can access
+  across their orgs. V1 is read-only — \"+ New Brain\" lands once the
+  Stripe checkout flow is wired through `Memories.enqueue_provision`.
+  """
+
+  use GBrainWeb, :live_view
+
+  alias GBrain.{Memories, Orgs}
+  import GBrainWeb.Workspace.UI
+
+  @impl true
+  def mount(_params, _session, socket) do
+    user = socket.assigns[:current_user]
+
+    if is_nil(user) do
+      {:ok, socket |> put_flash(:error, "Sign in to view your brains.") |> redirect(to: "/")}
+    else
+      orgs = Orgs.list_for_user(user)
+      memories = Enum.flat_map(orgs, &Memories.list_for_org/1)
+
+      {:ok,
+       socket
+       |> assign(:page_title, "Brains")
+       |> assign(:memories, memories)
+       |> assign(:orgs_by_id, Map.new(orgs, &{&1.id, &1}))}
+    end
+  end
+
+  @impl true
+  def render(assigns) do
+    ~H"""
+    <main class="max-w-5xl mx-auto px-6 py-8">
+      <.page_header eyebrow="Workspace" title="Brains">
+        <:subtitle>
+          A brain is a hosted gbrain you can plug agents into over MCP.
+          Each one comes with markdown notes, hybrid search, and your
+          own MCP endpoint.
+        </:subtitle>
+      </.page_header>
+
+      <ul
+        :if={@memories != []}
+        class="mt-8 divide-y divide-base-content/10 border border-base-content/10 rounded"
+      >
+        <li :for={memory <- @memories} class="">
+          <.link
+            navigate={~p"/workspace/brains/#{memory.id}/notes"}
+            class="block px-5 py-4 hover:bg-base-content/5"
+          >
+            <div class="text-sm font-medium">{memory.name}</div>
+            <div class="text-xs opacity-60 mt-1">
+              {@orgs_by_id[memory.org_id].name}
+            </div>
+          </.link>
+        </li>
+      </ul>
+
+      <div :if={@memories == []} class="mt-8 text-base-content/65">
+        You don't have any brains yet.
+      </div>
+    </main>
+    """
+  end
+end

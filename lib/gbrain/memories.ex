@@ -287,6 +287,151 @@ defmodule GBrain.Memories do
     }
   end
 
+  # ── MCP — internal calls from the mothership ─────────────────────
+
+  @doc """
+  Call an MCP tool on a memory's upstream gbrain instance using the
+  mothership-owned client_credentials. Mints a fresh access token per
+  call (3600s TTL — token caching is a follow-up). Returns the
+  `result` field from the JSON-RPC response, or `{:error, reason}` on
+  protocol/transport/auth failures.
+  """
+  @spec mcp_call(Memory.t(), String.t(), map()) :: {:ok, term()} | {:error, term()}
+  def mcp_call(%Memory{} = memory, tool_name, arguments \\ %{}) do
+    with {:ok, %Machine{} = machine} <- fetch_machine(memory),
+         {:ok, base_url} <- machine_base_url(memory),
+         {:ok, access_token} <- mint_access_token(base_url, machine) do
+      body = %{
+        jsonrpc: "2.0",
+        id: System.unique_integer([:positive]),
+        method: "tools/call",
+        params: %{name: tool_name, arguments: arguments}
+      }
+
+      case Req.post(
+             url: "#{base_url}/mcp",
+             headers: [
+               {"authorization", "Bearer #{access_token}"},
+               # Server enforces both — refuses requests that advertise
+               # only one. We always parse the SSE body shape.
+               {"accept", "application/json, text/event-stream"}
+             ],
+             json: body,
+             receive_timeout: 15_000
+           ) do
+        {:ok, %Req.Response{status: 200, body: body}} ->
+          decode_mcp_response(body)
+
+        {:ok, %Req.Response{status: status, body: body}} ->
+          {:error, {:mcp_http_error, status, body}}
+
+        {:error, reason} ->
+          {:error, {:mcp_request_failed, reason}}
+      end
+    end
+  end
+
+  @doc "List pages in a memory. Returns a list of page metadata maps."
+  @spec list_pages(Memory.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_pages(%Memory{} = memory, opts \\ []) do
+    args = Map.new(opts)
+
+    case mcp_call(memory, "list_pages", args) do
+      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
+      {:ok, list} when is_list(list) -> {:ok, list}
+      err -> err
+    end
+  end
+
+  @doc "Fetch a single page by slug."
+  @spec get_page(Memory.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_page(%Memory{} = memory, slug) when is_binary(slug) do
+    case mcp_call(memory, "get_page", %{slug: slug}) do
+      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
+      {:ok, page} when is_map(page) -> {:ok, page}
+      err -> err
+    end
+  end
+
+  # The upstream MCP server returns its JSON-RPC body wrapped in SSE
+  # frames (`event: message\ndata: {...}\n\n`). Pull the data line out
+  # and decode. Bare-JSON bodies (Req decoded) fall through unchanged.
+  defp decode_mcp_response(body) when is_map(body) do
+    extract_jsonrpc(body)
+  end
+
+  defp decode_mcp_response(body) when is_binary(body) do
+    body
+    |> String.split("\n", trim: true)
+    |> Enum.find_value(fn
+      "data: " <> json -> {:ok, json}
+      _ -> nil
+    end)
+    |> case do
+      {:ok, json} ->
+        case Jason.decode(json) do
+          {:ok, decoded} -> extract_jsonrpc(decoded)
+          err -> err
+        end
+
+      _ ->
+        {:error, {:mcp_unparseable_body, body}}
+    end
+  end
+
+  defp extract_jsonrpc(%{"result" => result}), do: {:ok, result}
+  defp extract_jsonrpc(%{"error" => err}), do: {:error, {:mcp_error, err}}
+  defp extract_jsonrpc(other), do: {:error, {:mcp_unexpected_shape, other}}
+
+  defp fetch_machine(%Memory{} = memory) do
+    case current_machine(memory) do
+      %Machine{internal_client_id: id} = m when is_binary(id) and id != "" ->
+        {:ok, m}
+
+      %Machine{} ->
+        {:error, :not_paired}
+
+      nil ->
+        {:error, :no_machine}
+    end
+  end
+
+  defp machine_base_url(%Memory{} = memory) do
+    adapter = MachineAdapter.adapter()
+    name = adapter_name(memory)
+    tenant_opts = adapter.per_call_opts(memory.id)
+
+    case adapter.endpoint_for(name, tenant_opts) do
+      {:ok, %{host: host, port: port}} -> {:ok, "http://#{host}:#{port}"}
+      err -> err
+    end
+  end
+
+  defp mint_access_token(base_url, %Machine{
+         internal_client_id: client_id,
+         internal_client_secret_enc: client_secret
+       }) do
+    case Req.post(
+           url: "#{base_url}/token",
+           form: [
+             grant_type: "client_credentials",
+             client_id: client_id,
+             client_secret: client_secret,
+             scope: "read write"
+           ],
+           receive_timeout: 5_000
+         ) do
+      {:ok, %Req.Response{status: 200, body: %{"access_token" => token}}} ->
+        {:ok, token}
+
+      {:ok, %Req.Response{status: status, body: body}} ->
+        {:error, {:token_exchange_failed, status, body}}
+
+      {:error, reason} ->
+        {:error, {:token_exchange_request, reason}}
+    end
+  end
+
   # ── External clients ─────────────────────────────────────────────
 
   @spec list_external_clients(Memory.t()) :: [ExternalClient.t()]
