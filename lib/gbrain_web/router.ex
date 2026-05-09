@@ -155,6 +155,17 @@ defmodule GBrainWeb.Router do
     end
   end
 
+  # ── External MCP proxy ─────────────────────────────────────────
+  # Public surface — third-party agents (Claude Desktop, ChatGPT, a
+  # customer's own claw) hit /brains/:id/mcp with a bearer token *we*
+  # issued. The plug handles auth, exchange, and forwarding to the
+  # tenant's hosted gbrain. JSON-only; no session/CSRF/Live machinery.
+  scope "/brains", GBrainWeb do
+    pipe_through :api
+
+    post "/:memory_id/mcp", MemoryProxyController, :call
+  end
+
   # ── Admin (operator tools) ─────────────────────────────────────
   # Allow-list-gated operator surface. The pipeline 404s any user not
   # in :gbrain, :admin_emails — the section's existence isn't part

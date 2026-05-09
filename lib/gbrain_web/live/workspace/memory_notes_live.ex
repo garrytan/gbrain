@@ -27,7 +27,60 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
          |> assign(:org, org)
          |> assign(:selected, nil)
          |> assign(:rendered, nil)
+         |> assign(:show_connect_form, false)
+         |> assign(:new_client_name, "")
+         |> assign(:minted_token, nil)
+         |> assign(:external_clients, Memories.list_external_clients(memory))
          |> load_pages()}
+    end
+  end
+
+  @impl true
+  def handle_event("show_connect_form", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:show_connect_form, true)
+     |> assign(:minted_token, nil)}
+  end
+
+  def handle_event("hide_connect_form", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:show_connect_form, false)
+     |> assign(:new_client_name, "")
+     |> assign(:minted_token, nil)}
+  end
+
+  def handle_event("update_name", %{"name" => name}, socket) do
+    {:noreply, assign(socket, :new_client_name, name)}
+  end
+
+  def handle_event("mint_client", %{"name" => name}, socket) do
+    case Memories.create_external_client(socket.assigns.memory, String.trim(name)) do
+      {:ok, raw_token, client} ->
+        {:noreply,
+         socket
+         |> assign(:minted_token, %{name: client.name, token: raw_token})
+         |> assign(:new_client_name, "")
+         |> assign(:external_clients, Memories.list_external_clients(socket.assigns.memory))}
+
+      {:error, reason} ->
+        {:noreply, socket |> put_flash(:error, "Couldn't mint a token: #{inspect(reason)}")}
+    end
+  end
+
+  def handle_event("revoke_client", %{"id" => id}, socket) do
+    client = Enum.find(socket.assigns.external_clients, &(to_string(&1.id) == id))
+
+    if client do
+      _ = Memories.revoke_external_client(client)
+
+      {:noreply,
+       socket
+       |> assign(:external_clients, Memories.list_external_clients(socket.assigns.memory))
+       |> put_flash(:info, "Revoked.")}
+    else
+      {:noreply, socket}
     end
   end
 
@@ -112,7 +165,99 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         </:subtitle>
       </.page_header>
 
-      <div class="mt-8 grid grid-cols-1 md:grid-cols-[18rem_minmax(0,1fr)] gap-6">
+      <section class="mt-6 border border-base-content/10 rounded p-5">
+        <header class="flex items-center justify-between">
+          <div>
+            <h2 class="text-sm font-medium">Connect an external agent</h2>
+            <p class="text-xs opacity-60 mt-1">
+              Mint a token your agent can use to read and write through MCP.
+            </p>
+          </div>
+          <button
+            :if={!@show_connect_form && !@minted_token}
+            type="button"
+            phx-click="show_connect_form"
+            class="text-sm underline underline-offset-4 opacity-80 hover:opacity-100"
+          >
+            + New token
+          </button>
+        </header>
+
+        <div :if={@show_connect_form && !@minted_token} class="mt-4">
+          <form phx-submit="mint_client" phx-change="update_name" class="flex gap-3">
+            <input
+              type="text"
+              name="name"
+              value={@new_client_name}
+              placeholder="Claude Desktop"
+              class="flex-1 min-h-[44px] px-3 rounded border border-base-content/20 bg-base-100 text-sm"
+              required
+            />
+            <button
+              type="submit"
+              class="min-h-[44px] px-4 rounded bg-base-content text-base-100 text-sm font-medium hover:bg-base-content/90"
+            >
+              Mint
+            </button>
+            <button
+              type="button"
+              phx-click="hide_connect_form"
+              class="min-h-[44px] px-4 text-sm opacity-70 hover:opacity-100"
+            >
+              Cancel
+            </button>
+          </form>
+        </div>
+
+        <div
+          :if={@minted_token}
+          class="mt-4 rounded border border-warning/40 bg-warning/5 p-4"
+        >
+          <p class="text-sm font-medium">{@minted_token.name} — copy this token now</p>
+          <p class="text-xs opacity-70 mt-1">
+            We won't show it again. If you lose it, revoke this entry and mint a new one.
+          </p>
+          <pre class="mt-3 p-3 rounded bg-base-content/10 text-xs overflow-x-auto"><%= @minted_token.token %></pre>
+          <p class="mt-3 text-xs opacity-70">
+            Endpoint: <code>{"/brains/#{@memory.id}/mcp"}</code>
+            · Auth: <code>Authorization: Bearer …</code>
+          </p>
+          <button
+            type="button"
+            phx-click="hide_connect_form"
+            class="mt-4 text-sm underline underline-offset-4"
+          >
+            Done
+          </button>
+        </div>
+
+        <ul
+          :if={@external_clients != []}
+          class="mt-4 divide-y divide-base-content/10 border-t border-base-content/10"
+        >
+          <li
+            :for={client <- @external_clients}
+            class="flex items-center justify-between py-3"
+          >
+            <div>
+              <div class="text-sm">{client.name}</div>
+              <div class="text-xs opacity-60">
+                Created {Calendar.strftime(client.inserted_at, "%Y-%m-%d")}
+              </div>
+            </div>
+            <button
+              type="button"
+              phx-click="revoke_client"
+              phx-value-id={client.id}
+              class="text-sm text-error/80 underline underline-offset-4 hover:text-error"
+            >
+              Revoke
+            </button>
+          </li>
+        </ul>
+      </section>
+
+      <div class="mt-6 grid grid-cols-1 md:grid-cols-[18rem_minmax(0,1fr)] gap-6">
         <aside class="md:sticky md:top-8 md:max-h-[calc(100vh-4rem)] md:overflow-y-auto">
           <ul class="divide-y divide-base-content/10 border border-base-content/10 rounded">
             <li :for={page <- @pages} class="">
