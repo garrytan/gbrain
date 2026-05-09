@@ -373,6 +373,52 @@ defmodule GBrain.Memories do
     end
   end
 
+  @doc """
+  Mothership-side L2 health probe — calls a cheap MCP tool over the
+  auth'd OAuth channel. Returns one of:
+
+    * `:ok` — `tools/list` returned 200 with a parseable result.
+    * `:degraded` — server responded but the response shape wasn't
+      what we expected (auth issue, broken tool registry, gbrain
+      bug).
+    * `:unreachable` — transport error / timeout.
+    * `:not_paired` — `internal_client_id` is nil; pairing hasn't
+      finished yet (boot/recreate window).
+    * `:unknown` — no machine row; can't probe.
+
+  See `docs/healthcheck.md` for how this combines with L1 (the
+  platform's own healthcheck) into a derived status.
+  """
+  @spec app_health(Memory.t()) ::
+          :ok | :degraded | :unreachable | :not_paired | :unknown
+  def app_health(%Memory{} = memory) do
+    case current_machine(memory) do
+      nil ->
+        :unknown
+
+      %Machine{internal_client_id: id} when not is_binary(id) or id == "" ->
+        :not_paired
+
+      %Machine{} ->
+        # Probe via a real, cheap tool — `list_pages` with limit: 1
+        # exercises OAuth, MCP dispatch, and the engine's DB layer
+        # without doing meaningful work. Anonymous /health would be
+        # cheaper but doesn't satisfy "only mothership can probe."
+        case mcp_call(memory, "list_pages", %{limit: 1}) do
+          {:ok, %{"content" => _}} -> :ok
+          {:ok, list} when is_list(list) -> :ok
+          {:ok, _other} -> :degraded
+          {:error, {:mcp_request_failed, _}} -> :unreachable
+          {:error, {:mcp_http_error, status, _}} when status >= 500 -> :unreachable
+          {:error, {:token_exchange_request, _}} -> :unreachable
+          {:error, {:mcp_error, _}} -> :degraded
+          {:error, {:mcp_http_error, _, _}} -> :degraded
+          {:error, {:token_exchange_failed, _, _}} -> :degraded
+          {:error, _} -> :degraded
+        end
+    end
+  end
+
   @doc "Fetch a single page by slug."
   @spec get_page(Memory.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_page(%Memory{} = memory, slug) when is_binary(slug) do

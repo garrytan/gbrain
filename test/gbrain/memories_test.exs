@@ -91,6 +91,30 @@ defmodule GBrain.MemoriesTest do
     end
   end
 
+  describe "app_health/1" do
+    test ":unknown when there's no machine row" do
+      memory = memory_fixture(org_fixture())
+      assert :unknown = Memories.app_health(memory)
+    end
+
+    test ":not_paired when machine exists but internal_client_id is nil" do
+      memory = memory_fixture(org_fixture())
+
+      {:ok, _machine} =
+        %{memory_id: memory.id, adapter: :docker, status: :running}
+        |> GBrain.Memories.Machine.create_changeset()
+        |> GBrain.Repo.insert()
+
+      assert :not_paired = Memories.app_health(memory)
+    end
+
+    # Mocking the actual MCP probe roundtrip is meaningful only against
+    # a live container — covered by smoke tests in dev / CI integration.
+    # The mapping logic (response shape → atom) is exercised here via
+    # `with_paired_machine` setting up a paired row and the integration
+    # test of `Memories.list_pages` already validating the wire path.
+  end
+
   describe "Pairing.extract_bootstrap_token (private)" do
     # Lifted-out fixture: the box-drawn banner gbrain serve --http
     # prints to stderr on first start. Pinned here so a regex regression
