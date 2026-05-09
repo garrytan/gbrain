@@ -37,6 +37,8 @@ defmodule GBrain do
       Memories.Pairing,
       Memories.Health,
       Memories.HealthTransition,
+      HealthDerivation,
+      HealthRecovery,
       Channels,
       Content,
       Credentials,
