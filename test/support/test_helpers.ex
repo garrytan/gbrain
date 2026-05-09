@@ -5,6 +5,7 @@ defmodule GBrain.TestHelpers do
   alias GBrain.Accounts.User
   alias GBrain.Orgs.{Org, Membership}
   alias GBrain.Harnesses.Harness
+  alias GBrain.Memories.Memory
 
   @doc "Create a User with a unique email."
   def user_fixture(attrs \\ %{}) do
@@ -63,5 +64,22 @@ defmodule GBrain.TestHelpers do
       |> Repo.insert()
 
     harness
+  end
+
+  @doc "Create a Memory in the given org."
+  def memory_fixture(org, attrs \\ %{}) do
+    attrs = Map.new(attrs)
+
+    base = %{
+      "org_id" => org.id,
+      "name" => Map.get(attrs, :name, "Test Brain")
+    }
+
+    {:ok, memory} =
+      base
+      |> Memory.create_changeset()
+      |> Repo.insert()
+
+    memory
   end
 end
