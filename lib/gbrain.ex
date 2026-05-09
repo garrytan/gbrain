@@ -39,6 +39,7 @@ defmodule GBrain do
       Memories.HealthTransition,
       HealthDerivation,
       HealthRecovery,
+      HealthMonitor,
       Channels,
       Content,
       Credentials,

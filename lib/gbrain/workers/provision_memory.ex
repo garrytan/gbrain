@@ -33,8 +33,15 @@ defmodule GBrain.Workers.ProvisionMemory do
 
           _ ->
             case Memories.provision(memory) do
-              {:ok, %Machine{}} -> :ok
-              {:error, reason} -> {:error, inspect(reason)}
+              {:ok, %Machine{}} ->
+                # Out-of-band one-shot probe so the UI status pill
+                # flips off `:provisioning` within seconds rather than
+                # waiting up to a full HealthMonitor tick (30s).
+                _ = GBrain.HealthMonitor.probe_now({:memory, memory.id})
+                :ok
+
+              {:error, reason} ->
+                {:error, inspect(reason)}
             end
         end
     end

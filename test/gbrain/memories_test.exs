@@ -115,6 +115,92 @@ defmodule GBrain.MemoriesTest do
     # test of `Memories.list_pages` already validating the wire path.
   end
 
+  describe "health persistence" do
+    setup do
+      memory = memory_fixture(org_fixture())
+
+      {:ok, machine} =
+        %{memory_id: memory.id, adapter: :docker, status: :running}
+        |> GBrain.Memories.Machine.create_changeset()
+        |> GBrain.Repo.insert()
+
+      %{memory: memory, machine: machine}
+    end
+
+    test "upsert_health/2 inserts on first call, updates on second", %{machine: machine} do
+      assert nil == Memories.get_health(machine)
+
+      attrs = %{
+        status: :healthy,
+        consecutive_failures: 0,
+        last_probed_at: DateTime.utc_now(),
+        last_l1: "healthy",
+        last_l2: "ok"
+      }
+
+      {:ok, h1} = Memories.upsert_health(machine, attrs)
+      assert h1.status == :healthy
+      assert h1.last_l1 == "healthy"
+
+      {:ok, h2} =
+        Memories.upsert_health(machine, %{
+          status: :degraded,
+          consecutive_failures: 3,
+          last_l2: "unreachable",
+          layer: :app,
+          reason: "app unreachable"
+        })
+
+      assert h2.id == h1.id
+      assert h2.status == :degraded
+      assert h2.consecutive_failures == 3
+      assert h2.last_l2 == "unreachable"
+    end
+
+    test "record_health_transition/2 inserts a transitions row", %{machine: machine} do
+      now = DateTime.utc_now()
+
+      {:ok, txn} =
+        Memories.record_health_transition(machine, %{
+          from_status: "unknown",
+          to_status: "healthy",
+          reason: nil,
+          layer: nil,
+          payload: %{l1: "healthy", l2: "ok"},
+          at: now
+        })
+
+      assert txn.from_status == "unknown"
+      assert txn.to_status == "healthy"
+      # Atom keys are kept in-process (Ecto's :map type doesn't roundtrip
+      # through Postgres in this test because the row is read back from
+      # the changeset cache, not the DB).
+      assert txn.payload == %{l1: "healthy", l2: "ok"}
+    end
+
+    test "list_runnable/0 returns only running/degraded/upgrading machines",
+         %{memory: m1, machine: machine1} do
+      # m1 is :running already
+      m2 = memory_fixture(org_fixture(), name: "stopped")
+
+      {:ok, _} =
+        %{memory_id: m2.id, adapter: :docker, status: :stopped}
+        |> GBrain.Memories.Machine.create_changeset()
+        |> GBrain.Repo.insert()
+
+      # External_id is required by list_runnable; set it on m1
+      {:ok, _} =
+        machine1
+        |> GBrain.Memories.Machine.external_id_changeset("gbrain-m#{m1.id}")
+        |> GBrain.Repo.update()
+
+      result = Memories.list_runnable()
+      ids = Enum.map(result, fn {m, _} -> m.id end)
+      assert m1.id in ids
+      refute m2.id in ids
+    end
+  end
+
   describe "Pairing.extract_bootstrap_token (private)" do
     # Lifted-out fixture: the box-drawn banner gbrain serve --http
     # prints to stderr on first start. Pinned here so a regex regression

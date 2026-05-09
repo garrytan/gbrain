@@ -57,6 +57,11 @@ defmodule GBrain.Application do
       # start before the Endpoint so any early connect attempts have a
       # tracker to register against.
       GBrain.Harnesses.AgentPresence,
+      # Health monitor — single GenServer that ticks every 30s,
+      # probes each runnable machine (Memory in V1; Harness in 7.8),
+      # writes transitions to *_health tables, broadcasts on PubSub.
+      # See docs/healthcheck.md for the full system.
+      GBrain.HealthMonitor,
       GBrainWeb.Endpoint
     ]
 

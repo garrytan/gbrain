@@ -378,6 +378,68 @@ defmodule GBrain.Memories do
   end
 
   @doc """
+  List the memories whose machines should be probed by `HealthMonitor`.
+  Memories are runnable when their machine's `status` is `:running`,
+  `:degraded`, or `:upgrading` — see `docs/healthcheck.md` ("Lifecycle
+  integration").
+  """
+  @spec list_runnable() :: [{Memory.t(), Machine.t()}]
+  def list_runnable do
+    runnable_statuses = [:running, :degraded, :upgrading]
+
+    from(m in Memory,
+      join: mach in Machine,
+      on: mach.memory_id == m.id,
+      where: mach.status in ^runnable_statuses and not is_nil(mach.external_id),
+      select: {m, mach}
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  Get the health row for a Memory's machine, or nil. Used by
+  HealthMonitor to read prior state before deriving the new one.
+  """
+  @spec get_health(Machine.t()) :: GBrain.Memories.Health.t() | nil
+  def get_health(%Machine{id: id}), do: Repo.get_by(GBrain.Memories.Health, machine_id: id)
+
+  @doc """
+  Upsert the health row for a machine. Called every tick by the
+  monitor — on most ticks this is a small UPDATE (status doesn't
+  change, only counters + timestamps). Transitions are written
+  separately via `record_health_transition/2`.
+  """
+  @spec upsert_health(Machine.t(), map()) ::
+          {:ok, GBrain.Memories.Health.t()} | {:error, Ecto.Changeset.t()}
+  def upsert_health(%Machine{id: machine_id}, attrs) do
+    case Repo.get_by(GBrain.Memories.Health, machine_id: machine_id) do
+      nil ->
+        attrs
+        |> Map.put(:machine_id, machine_id)
+        |> GBrain.Memories.Health.upsert_changeset()
+        |> Repo.insert()
+
+      %GBrain.Memories.Health{} = existing ->
+        existing
+        |> GBrain.Memories.Health.update_changeset(attrs)
+        |> Repo.update()
+    end
+  end
+
+  @doc """
+  Append a row to `memory_health_transitions`. Called only on actual
+  status changes — never per-probe.
+  """
+  @spec record_health_transition(Machine.t(), map()) ::
+          {:ok, GBrain.Memories.HealthTransition.t()} | {:error, Ecto.Changeset.t()}
+  def record_health_transition(%Machine{id: machine_id}, attrs) do
+    attrs
+    |> Map.put(:machine_id, machine_id)
+    |> GBrain.Memories.HealthTransition.changeset()
+    |> Repo.insert()
+  end
+
+  @doc """
   Mothership-side L2 health probe — calls a cheap MCP tool over the
   auth'd OAuth channel. Returns one of:
 
