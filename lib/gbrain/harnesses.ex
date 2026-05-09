@@ -106,11 +106,9 @@ defmodule GBrain.Harnesses do
   @spec current_machine(Harness.t()) :: Machine.t() | nil
   def current_machine(%Harness{id: harness_id}), do: Repo.get_by(Machine, harness_id: harness_id)
 
-  # ── Health (Phase 7.8) ──────────────────────────────────────────
-  # The new healthcheck system (`docs/healthcheck.md`) replaces the
-  # Phoenix.Presence-based approach for liveness signaling. The
-  # presence channel + AgentPresence module are still wired but no
-  # longer the source of truth — `harness_health` is.
+  # ── Health ──────────────────────────────────────────────────────
+  # See `docs/healthcheck.md`. `HealthMonitor` writes the rows;
+  # callers in this module just read them.
 
   @doc """
   List harnesses whose machines should be probed by `HealthMonitor`.
@@ -901,69 +899,47 @@ defmodule GBrain.Harnesses do
     end
   end
 
-  # ── Agent presence ──────────────────────────────────────────────
-
-  # Once a brain has been silent for this long without a presence diff
-  # or meta update, we treat it as unreachable on a cold mount even if
-  # `last_agent_status == :ok`. The plugin pings every 30s; a 90s
-  # window covers 3 missed beats — enough slack for transient network
-  # blips, tight enough to not lie.
-  @agent_staleness_threshold_ms 90_000
+  # ── Derived status ──────────────────────────────────────────────
 
   @doc """
-  Derives the user-facing status pill for a brain. Composes the
-  operator-intent (`machines.status`) with observed reality
-  (`last_agent_status`, freshness) — see
-  `docs/plans/harness-health.md → Data model`.
+  User-facing status pill for a brain. Composes operator-intent
+  (`machines.status`) with observed reality from `harness_health`
+  (written by `HealthMonitor`).
 
   Returns one of:
 
     * `:no_machine` — brain has never been provisioned
     * `:pending` / `:provisioning` / `:upgrading` / `:stopped` / `:destroyed` —
-      lifecycle states; render directly, agent presence is irrelevant
-    * `:running` — machine is running AND the agent is reporting
-      healthy presence within the freshness window
-    * `:degraded` — machine is running, agent is connected, but its
-      gateway_ok flag says otherwise (event loop hung)
-    * `:unreachable` — machine is running but the agent isn't
-      reporting (presence dropped or never arrived)
+      lifecycle states; render directly, observation is irrelevant
+    * `:running` — machine is running AND the latest probe is healthy
+    * `:degraded` — machine is running, app probe failing under
+      hysteresis (see `GBrain.HealthDerivation`)
+    * `:unreachable` — machine is running but the probe can't reach
+      it (network / gateway down)
 
-  Pure function over the brain's preloaded machine row. The LiveView
-  may also have live presence diffs in its assigns; those override
-  this derivation. This is the cold-mount fallback.
+  Pre-probe (no `harness_health` row yet) defaults to `:running` so
+  fresh provisions render as expected; the monitor populates the row
+  within one tick.
   """
   @spec derive_status(Harness.t(), DateTime.t()) :: atom()
-  def derive_status(%Harness{} = harness, now \\ DateTime.utc_now()) do
+  def derive_status(%Harness{} = harness, _now \\ DateTime.utc_now()) do
     case current_machine(harness) do
-      nil -> :no_machine
-      %Machine{status: lifecycle} when lifecycle != :running -> lifecycle
-      %Machine{} = machine -> derive_running_machine_status(machine, now)
+      nil ->
+        :no_machine
+
+      %Machine{status: lifecycle} when lifecycle != :running ->
+        lifecycle
+
+      %Machine{} = machine ->
+        case get_health(machine) do
+          %{status: :healthy} -> :running
+          %{status: :degraded} -> :degraded
+          %{status: :unreachable} -> :unreachable
+          %{status: :starting} -> :running
+          %{status: :unknown} -> :unreachable
+          nil -> :running
+        end
     end
-  end
-
-  defp derive_running_machine_status(%Machine{} = machine, now) do
-    cond do
-      stale?(machine.last_agent_at, now) ->
-        :unreachable
-
-      machine.last_agent_status == :degraded ->
-        :degraded
-
-      machine.last_agent_status == :ok ->
-        :running
-
-      # No presence ever recorded; the machine is "running" per the
-      # adapter but we have no proof from the agent itself yet. Tell
-      # the user we don't know rather than asserting "Running."
-      true ->
-        :unreachable
-    end
-  end
-
-  defp stale?(nil, _now), do: true
-
-  defp stale?(%DateTime{} = at, %DateTime{} = now) do
-    DateTime.diff(now, at, :millisecond) > @agent_staleness_threshold_ms
   end
 
   # Crash-loop threshold: at least this many `exit` events from the
@@ -1155,75 +1131,6 @@ defmodule GBrain.Harnesses do
 
   def diagnose_compute_health({:error, _}) do
     "Couldn't read machine state from the host platform. Try again in a moment."
-  end
-
-  @doc """
-  Writes the cached agent-health columns for a brain. Called by
-  `HarnessAgentChannel` on join, on meta updates, and on leave so the
-  sidebar can render a believable status before the first
-  Phoenix.Presence diff lands on a cold mount.
-
-  Silently no-ops if the brain has no machine row (e.g. the brain
-  was destroyed mid-disconnect). Logs but does not crash on
-  changeset errors — channel callbacks should not bring down a
-  brain's connection over a write hiccup.
-  """
-  @spec update_agent_health(integer(), map()) :: :ok
-  def update_agent_health(harness_id, attrs) when is_integer(harness_id) and is_map(attrs) do
-    # Heartbeats arrive every ~30s. Any failure (bad changeset, missing
-    # machine, transient DB error) drops the beat instead of crashing
-    # the channel callback — the next beat will overwrite in 30s.
-    try do
-      do_update_agent_health(harness_id, attrs)
-    rescue
-      e ->
-        require Logger
-
-        Logger.warning(
-          "[Harnesses.update_agent_health] dropped heartbeat for harness=#{harness_id}: " <>
-            Exception.message(e)
-        )
-
-        :ok
-    catch
-      kind, reason ->
-        require Logger
-
-        Logger.warning(
-          "[Harnesses.update_agent_health] dropped heartbeat for harness=#{harness_id} (#{kind}): " <>
-            inspect(reason)
-        )
-
-        :ok
-    end
-  end
-
-  defp do_update_agent_health(harness_id, attrs) do
-    case Repo.get_by(Machine, harness_id: harness_id) do
-      nil ->
-        :ok
-
-      %Machine{} = machine ->
-        attrs = Map.reject(attrs, fn {_k, v} -> is_nil(v) end)
-
-        machine
-        |> Machine.agent_health_changeset(attrs)
-        |> Repo.update()
-        |> case do
-          {:ok, _} ->
-            :ok
-
-          {:error, changeset} ->
-            require Logger
-
-            Logger.warning(
-              "[Harnesses.update_agent_health] could not write for harness=#{harness_id}: " <>
-                inspect(changeset.errors)
-            )
-
-            :ok
-        end
-    end
   end
 
   # ── Agent calls ─────────────────────────────────────────────────

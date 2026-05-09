@@ -89,15 +89,13 @@ defmodule GBrain.OpenClaw.Pairing do
 
   defp wait_for_gateway_ready(harness, machine, deadline, readiness, sleep) do
     cond do
-      # Fast path: a fresh presence heartbeat (last_agent_at within
-      # 2x the 30s heartbeat interval AND status :ok) is strictly
-      # stronger evidence than the exec-based health probe. Presence
-      # requires the WS handshake AND the channel join AND a healthy
-      # gateway_ok flag — exactly what the readiness probe was checking
-      # for, but already in our DB. Skipping the probe shaves ~3.5s
-      # off every chat call (Fly Machines exec opens a fresh SSH
-      # session per call, which itself costs that much).
-      agent_presence_fresh?(machine) ->
+      # Fast path: a fresh `harness_health` row (HealthMonitor writes
+      # one every ~30s) is strictly stronger evidence than the
+      # exec-based readiness probe — the L2 probe already calls
+      # /health on the gateway. Skipping the probe shaves ~3.5s off
+      # every chat call (Fly Machines exec opens a fresh SSH session
+      # per call, which itself costs that much).
+      health_fresh?(machine) ->
         :ok
 
       monotonic_ms() > deadline ->
@@ -113,18 +111,18 @@ defmodule GBrain.OpenClaw.Pairing do
     end
   end
 
-  # 60s window = 2x the heartbeat interval, so we accept one missed
-  # tick before falling back to the exec probe. last_agent_status
-  # must be :ok — :degraded means the brain reported gateway_ok=false,
-  # which is exactly the case where we DO want to re-probe.
-  defp agent_presence_fresh?(%Machine{
-         last_agent_at: %DateTime{} = at,
-         last_agent_status: :ok
-       }) do
-    DateTime.diff(DateTime.utc_now(), at, :millisecond) < 60_000
-  end
+  # 60s window = 2x the 30s HealthMonitor tick; one missed probe
+  # still accepts. Status must be :healthy — :degraded / :unreachable
+  # mean we DO want to re-probe via exec.
+  defp health_fresh?(%Machine{} = machine) do
+    case Harnesses.get_health(machine) do
+      %{status: :healthy, last_probed_at: %DateTime{} = at} ->
+        DateTime.diff(DateTime.utc_now(), at, :millisecond) < 60_000
 
-  defp agent_presence_fresh?(_), do: false
+      _ ->
+        false
+    end
+  end
 
   # `Harnesses.exec/2` is the single entry point this layer uses to talk
   # to a brain's container. Pairing is a gateway-protocol concern; it

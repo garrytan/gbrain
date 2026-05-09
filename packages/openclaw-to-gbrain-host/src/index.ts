@@ -1,39 +1,26 @@
 /**
- * OpenClaw plugin entry: connects this brain runtime to the GBrain
- * Host (the central control-plane app).
+ * OpenClaw plugin entry: serves this brain's notes + cron over HTTP
+ * to the GBrain Host (the central control-plane app).
  *
- * What this plugin does, and why someone reading this in a runtime
- * container should NOT delete it:
- *
- *   - Holds a long-lived WebSocket from this OpenClaw process to the
- *     GBrain Host. While that connection is open, the Host's UI shows
- *     this brain as "alive." The connection's existence is the
- *     liveness signal — there's no separate health probe to break.
- *   - Pushes a small heartbeat message every 30s carrying timestamps
- *     and a `gateway_ok` flag (queried from `openclaw gateway
- *     health`). The Host uses these to track per-brain latency and
- *     to detect "agent hung but transport still up" cases.
- *   - In the future, the same connection carries other events the
- *     agent emits — cron firings, findings, skill installs — into
- *     the Host UI in real time. For now it's presence-only.
+ * Liveness is no longer a plugin concern: the Host probes the
+ * openclaw gateway's /health endpoint directly (see
+ * docs/healthcheck.md). This plugin's only job now is to host the
+ * /notes and /cron HTTP routes the Host calls during normal
+ * operation.
  *
  * Required env vars (set by the Host when it provisions a brain):
  *
  *   - HARNESS_ID            integer; identifies this brain to the Host
- *   - GATEWAY_AUTH_TOKEN  per-brain shared secret; same one OpenClaw
- *                         already uses to authorize the operator-role
- *                         WS the Host calls into this brain over
- *   - GBRAIN_HOST_URL     base WS URL of the Host, e.g.
- *                         "ws://host.docker.internal:4300" in dev or
- *                         "wss://gbrain.fly.dev" in prod
+ *   - GATEWAY_AUTH_TOKEN  per-brain shared secret; the Host mints a
+ *                         per-request HS256 JWT with it and we verify
+ *                         it on every /notes and /cron request
  *
- * If any are missing the plugin logs a fatal-shaped warning and
- * gives up — OpenClaw keeps running fine, but the Host UI will show
- * this brain as offline.
+ * If either is missing we still register the gateway-services hook
+ * (cheap, no network) but skip the HTTP server — the Host's calls
+ * will get connection-refused, which is the right failure mode.
  */
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { startLink } from "./link.js";
 import { startNotesServer } from "./notes.js";
 import { captureFromStartupEvent, resetServices } from "./gateway-services.js";
 
@@ -62,47 +49,32 @@ export default definePluginEntry({
   id: "openclaw-to-gbrain-host",
   name: "Connection to GBrain Host",
   description:
-    "Holds a WebSocket from this OpenClaw runtime to the GBrain Host (https://github.com/overtonxyz/gbrain). The Host uses this connection to know the brain is alive and (in the future) to receive events the agent emits.",
+    "Serves this brain's notes + cron over HTTP to the GBrain Host (https://github.com/overtonxyz/gbrain). The Host probes the openclaw gateway's /health endpoint directly for liveness; this plugin's only job is the HTTP routes the Host calls during normal operation.",
   register(api) {
     const log = api.runtime?.log ?? console;
 
     const harnessIdRaw = process.env.HARNESS_ID ?? "";
     const authToken = process.env.GATEWAY_AUTH_TOKEN ?? "";
-    const hostUrl = process.env.GBRAIN_HOST_URL ?? "";
 
     const harnessId = Number(harnessIdRaw);
 
     if (!Number.isInteger(harnessId) || harnessId <= 0) {
       log.warn(
         `${TAG} HARNESS_ID env var missing or invalid (got "${harnessIdRaw}"). ` +
-          `Connection to GBrain Host will not start; the Host UI will show this brain as offline.`,
+          `Notes + cron HTTP server will not start; Host calls will fail with connection-refused.`,
       );
       return;
     }
 
     if (!authToken) {
       log.warn(
-        `${TAG} GATEWAY_AUTH_TOKEN env var missing. Connection to GBrain Host will not start; ` +
-          `the Host UI will show this brain as offline.`,
+        `${TAG} GATEWAY_AUTH_TOKEN env var missing. Notes + cron HTTP server will not start; ` +
+          `Host calls will fail with connection-refused.`,
       );
       return;
     }
 
-    if (!hostUrl) {
-      log.warn(
-        `${TAG} GBRAIN_HOST_URL env var missing. Connection to GBrain Host will not start; ` +
-          `the Host UI will show this brain as offline. Self-hosted? Set GBRAIN_HOST_URL on the runtime container.`,
-      );
-      return;
-    }
-
-    log.log(`${TAG} starting; brain=${harnessId} host=${hostUrl}`);
-
-    startLink({
-      gbrainHostUrl: hostUrl,
-      harnessId,
-      authToken,
-    });
+    log.log(`${TAG} starting; brain=${harnessId}`);
 
     // In-container HTTP server that serves the brain's markdown
     // notes to the Host. The Host mints a per-request HS256 JWT

@@ -5,6 +5,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
+  alias GBrain.Harnesses
   alias GBrain.Harnesses.Machine
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
@@ -14,39 +15,44 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
 
-  # Insert a running machine for the brain. status :running + external_id set
-  # mirrors what `Harnesses.provision/1` produces after a successful adapter call.
-  # Also seeds `last_agent_*` columns to a healthy reading so the new
-  # `Harnesses.derive_status/1` returns `:running`. Tests that want
-  # `:unreachable` or `:degraded` override the relevant attrs.
+  # Insert a running machine for the brain. status :running + external_id
+  # set mirrors what `Harnesses.provision/1` produces after a successful
+  # adapter call. Also seeds a `harness_health` row matching the
+  # `health:` option so `Harnesses.derive_status/1` returns the
+  # corresponding pill. Pass `health: nil` for the pre-probe state.
   defp running_machine!(harness, attrs \\ []) do
-    now = DateTime.utc_now()
+    {health, attrs} = Keyword.pop(attrs, :health, :healthy)
+    {health_at, attrs} = Keyword.pop(attrs, :health_at, DateTime.utc_now())
 
     attrs =
       Keyword.merge(
         [
           adapter: :docker,
           status: :running,
-          external_id: "gbrain-b#{harness.id}",
-          last_agent_at: now,
-          last_agent_status: :ok,
-          last_agent_latency_ms: 12,
-          consecutive_failures: 0
+          external_id: "gbrain-b#{harness.id}"
         ],
         attrs
       )
 
-    %Machine{
-      harness_id: harness.id,
-      adapter: attrs[:adapter],
-      status: attrs[:status],
-      external_id: attrs[:external_id],
-      last_agent_at: attrs[:last_agent_at],
-      last_agent_status: attrs[:last_agent_status],
-      last_agent_latency_ms: attrs[:last_agent_latency_ms],
-      consecutive_failures: attrs[:consecutive_failures]
-    }
-    |> Repo.insert!()
+    machine =
+      %Machine{
+        harness_id: harness.id,
+        adapter: attrs[:adapter],
+        status: attrs[:status],
+        external_id: attrs[:external_id]
+      }
+      |> Repo.insert!()
+
+    if health do
+      {:ok, _} =
+        Harnesses.upsert_health(machine, %{
+          status: health,
+          last_probed_at: health_at,
+          layer: :app
+        })
+    end
+
+    machine
   end
 
   test "renders the brain name in the sidebar for a member", %{conn: conn} do
@@ -317,19 +323,15 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       refute html =~ "Sign out"
     end
 
-    test "sidebar flips to 'Unreachable' when last_agent_at goes stale",
+    test "sidebar flips to 'Unreachable' when health row says so",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
 
-      # Seed the machine with a stale last_agent_at — older than the
-      # 90s freshness window — so derive_status/1 returns :unreachable
-      # despite the lifecycle status being :running.
-      _machine =
-        running_machine!(harness,
-          last_agent_at: DateTime.add(DateTime.utc_now(), -300, :second)
-        )
+      # Lifecycle :running but harness_health says :unreachable —
+      # derive_status/1 should surface the observed reality.
+      _machine = running_machine!(harness, health: :unreachable)
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
@@ -338,16 +340,13 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       refute html =~ ">Running<"
     end
 
-    test "sidebar shows 'Degraded' when last_agent_status is :degraded",
+    test "sidebar shows 'Degraded' when health row is :degraded",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
 
-      # Agent is connected and reporting, but its gateway_ok flag is
-      # false — the openclaw event loop is hung. The plugin keeps
-      # heartbeating; we just see a different last_agent_status.
-      _machine = running_machine!(harness, last_agent_status: :degraded)
+      _machine = running_machine!(harness, health: :degraded)
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
@@ -555,14 +554,9 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
 
-      # Machine is :running on the host, but last_agent_at is stale —
-      # agent presence freshness window expired. derive_status/1 →
-      # :unreachable.
-      _machine =
-        running_machine!(harness,
-          last_agent_at: DateTime.add(DateTime.utc_now(), -3600, :second),
-          last_agent_status: :ok
-        )
+      # Machine is :running on the host, but harness_health says
+      # :unreachable — derive_status/1 surfaces the observed state.
+      _machine = running_machine!(harness, health: :unreachable)
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
@@ -571,17 +565,13 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       refute html =~ "Re-check"
     end
 
-    test "renders the degraded copy when the brain reports gateway_ok=false",
+    test "renders the degraded copy when health is :degraded",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
 
-      _machine =
-        running_machine!(harness,
-          last_agent_at: DateTime.utc_now(),
-          last_agent_status: :degraded
-        )
+      _machine = running_machine!(harness, health: :degraded)
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
@@ -594,15 +584,11 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
 
-      # Stale presence + the stub adapter's default healthy snapshot
+      # Unreachable health + the stub adapter's default healthy snapshot
       # → status_kind == :silent, compute_health is :ok-style. The
       # Re-check button isn't shown for the :ok compute health path
       # (show_recheck? = false), so we exercise the handler directly.
-      _machine =
-        running_machine!(harness,
-          last_agent_at: DateTime.add(DateTime.utc_now(), -3600, :second),
-          last_agent_status: :ok
-        )
+      _machine = running_machine!(harness, health: :unreachable)
 
       {:ok, view, _html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
@@ -626,13 +612,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
 
       # Mid-provision shape: the brain isn't ready yet (`:silent` /
       # not-ready pane), so the setup details panel actually renders.
-      # Setting last_agent_at to nil lands in `:unreachable`.
-      _machine =
-        running_machine!(harness,
-          status: :degraded,
-          last_agent_at: nil,
-          last_agent_status: nil
-        )
+      _machine = running_machine!(harness, status: :degraded, health: :unreachable)
 
       :ok = GBrain.Harnesses.log_persistent(harness, "Creating volume…")
       :ok = GBrain.Harnesses.log_persistent(harness, "Volume ready (vol_xyz)")

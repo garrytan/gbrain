@@ -153,21 +153,19 @@ defmodule GBrain.OpenClaw.PairingTest do
       assert {:error, :no_endpoint_url} = Pairing.ensure_paired(harness)
     end
 
-    test "skips the readiness exec probe when agent presence is fresh",
+    test "skips the readiness exec probe when harness_health is fresh + :healthy",
          %{harness: harness, machine: machine} do
-      # Heartbeat just landed; status :ok. The brain is provably alive
-      # — we don't need to spend ~3.5s on a Fly Machines exec to
+      # Latest probe :healthy within 60s — the brain is provably alive,
+      # we don't need to spend ~3.5s on a Fly Machines exec to
       # double-check.
-      :ok =
-        Harnesses.update_agent_health(harness.id, %{
-          last_agent_at: DateTime.utc_now(),
-          last_agent_status: :ok,
-          last_agent_latency_ms: 12,
-          consecutive_failures: 0
+      {:ok, _} =
+        Harnesses.upsert_health(machine, %{
+          status: :healthy,
+          last_probed_at: DateTime.utc_now(),
+          layer: :app
         })
 
-      _ = machine
-      readiness = fn _, _ -> raise "readiness probe must not run when presence is fresh" end
+      readiness = fn _, _ -> raise "readiness probe must not run when health is fresh" end
 
       assert :ok =
                Pairing.ensure_paired(harness,
@@ -178,18 +176,10 @@ defmodule GBrain.OpenClaw.PairingTest do
                )
     end
 
-    test "still runs the readiness probe when presence is stale (no recent heartbeat)",
+    test "still runs the readiness probe when no health row exists yet",
          %{harness: harness} do
-      # Brand-new or long-silent brain: last_agent_at is nil. The fast
-      # path must NOT trigger here; we fall back to the exec probe.
-      :ok =
-        Harnesses.update_agent_health(harness.id, %{
-          last_agent_at: nil,
-          last_agent_status: nil,
-          last_agent_latency_ms: nil,
-          consecutive_failures: 0
-        })
-
+      # Brand-new or long-silent brain: no harness_health row. The
+      # fast path must NOT trigger; we fall back to the exec probe.
       probe_ran = :counters.new(1, [:atomics])
 
       readiness = fn _, _ ->
@@ -208,15 +198,16 @@ defmodule GBrain.OpenClaw.PairingTest do
       assert :counters.get(probe_ran, 1) == 1
     end
 
-    test "presence with last_agent_status=:degraded does NOT trigger the fast path",
-         %{harness: harness} do
-      # gateway_ok=false from the brain side is exactly when we want
-      # the readiness probe to re-verify, not skip.
-      :ok =
-        Harnesses.update_agent_health(harness.id, %{
-          last_agent_at: DateTime.utc_now(),
-          last_agent_status: :degraded,
-          last_agent_latency_ms: 12,
+    test "fresh :degraded health does NOT trigger the fast path",
+         %{harness: harness, machine: machine} do
+      # Degraded means the L2 probe is failing under hysteresis —
+      # exactly when we want the readiness probe to re-verify, not
+      # skip.
+      {:ok, _} =
+        Harnesses.upsert_health(machine, %{
+          status: :degraded,
+          last_probed_at: DateTime.utc_now(),
+          layer: :app,
           consecutive_failures: 1
         })
 

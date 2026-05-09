@@ -7,10 +7,21 @@ defmodule GBrain.HarnessesDeriveStatusTest do
   alias GBrain.Harnesses.Machine
 
   defp harness_with_machine!(attrs) do
+    {health, attrs} = Keyword.pop(attrs, :health, :__none__)
     harness = harness_fixture(org_fixture())
     attrs = Keyword.merge([harness_id: harness.id, adapter: :docker, status: :pending], attrs)
 
     machine = struct(Machine, attrs) |> Repo.insert!()
+
+    if health != :__none__ do
+      {:ok, _} =
+        Harnesses.upsert_health(machine, %{
+          status: health,
+          last_probed_at: DateTime.utc_now(),
+          layer: :app
+        })
+    end
+
     {harness, machine}
   end
 
@@ -56,81 +67,38 @@ defmodule GBrain.HarnessesDeriveStatusTest do
     end
   end
 
-  describe "derive_status/2 — :running splits on observed reality" do
-    test ":running when machine is :running AND agent presence fresh AND :ok" do
-      now = DateTime.utc_now()
-
-      {harness, _m} =
-        harness_with_machine!(
-          status: :running,
-          last_agent_at: now,
-          last_agent_status: :ok
-        )
-
-      assert Harnesses.derive_status(harness, now) == :running
+  describe "derive_status/2 — :running splits on harness_health" do
+    test ":running when health row is :healthy" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :healthy)
+      assert Harnesses.derive_status(harness) == :running
     end
 
-    test ":degraded when agent meta says gateway_ok=false (last_agent_status is :degraded)" do
-      now = DateTime.utc_now()
-
-      {harness, _m} =
-        harness_with_machine!(
-          status: :running,
-          last_agent_at: now,
-          last_agent_status: :degraded
-        )
-
-      assert Harnesses.derive_status(harness, now) == :degraded
+    test ":degraded when health row is :degraded" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :degraded)
+      assert Harnesses.derive_status(harness) == :degraded
     end
 
-    test ":unreachable when last_agent_at is nil — agent has never reported" do
-      now = DateTime.utc_now()
-      {harness, _m} = harness_with_machine!(status: :running, last_agent_at: nil)
-
-      assert Harnesses.derive_status(harness, now) == :unreachable
+    test ":unreachable when health row is :unreachable" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :unreachable)
+      assert Harnesses.derive_status(harness) == :unreachable
     end
 
-    test ":unreachable when last_agent_at is older than 90s — presence has gone stale" do
-      now = DateTime.utc_now()
-      stale_at = DateTime.add(now, -100, :second)
-
-      {harness, _m} =
-        harness_with_machine!(
-          status: :running,
-          last_agent_at: stale_at,
-          last_agent_status: :ok
-        )
-
-      assert Harnesses.derive_status(harness, now) == :unreachable
+    test ":running when health row is :starting (don't scare the user during boot)" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :starting)
+      assert Harnesses.derive_status(harness) == :running
     end
 
-    test "stale beats degraded — if the brain is stale we don't pretend we know its agent state" do
-      now = DateTime.utc_now()
-      stale_at = DateTime.add(now, -100, :second)
-
-      {harness, _m} =
-        harness_with_machine!(
-          status: :running,
-          last_agent_at: stale_at,
-          last_agent_status: :degraded
-        )
-
-      assert Harnesses.derive_status(harness, now) == :unreachable
+    test ":unreachable when health row is :unknown (we don't have a signal)" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :unknown)
+      assert Harnesses.derive_status(harness) == :unreachable
     end
 
-    test "fresh boundary: 89s ago is still :running, 91s is :unreachable" do
-      now = DateTime.utc_now()
-      just_in = DateTime.add(now, -89, :second)
-      just_out = DateTime.add(now, -91, :second)
-
-      {brain_a, _} =
-        harness_with_machine!(status: :running, last_agent_at: just_in, last_agent_status: :ok)
-
-      {brain_b, _} =
-        harness_with_machine!(status: :running, last_agent_at: just_out, last_agent_status: :ok)
-
-      assert Harnesses.derive_status(brain_a, now) == :running
-      assert Harnesses.derive_status(brain_b, now) == :unreachable
+    test ":running when no health row exists — pre-probe fresh provision" do
+      # HealthMonitor will populate the row within ~30s. Defaulting to
+      # :running keeps fresh-provision UI from blinking through a fake
+      # :unreachable.
+      {harness, _m} = harness_with_machine!(status: :running)
+      assert Harnesses.derive_status(harness) == :running
     end
   end
 end

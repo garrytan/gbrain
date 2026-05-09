@@ -9,7 +9,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Info do
 
     * **Brain** — id, name, org, agent type
     * **Machine** — adapter, lifecycle status, external id, endpoint,
-      last_agent_at + last_agent_status (the cached presence row)
+      last_healthy_at
     * **Derived status** — what `Harnesses.derive_status/1` returns,
       i.e. the truthful pill the UI should be showing
     * **Gateway** — `openclaw gateway health` from inside the container
@@ -17,8 +17,8 @@ defmodule Mix.Tasks.Gbrain.Harness.Info do
     * **Active sessions** — `openclaw sessions --active 30`
 
   Useful when a chat hangs and you want one command that tells you
-  whether the failure is on the Host side (LiveView, WS, presence)
-  or the brain side (gateway, agent, model provider).
+  whether the failure is on the Host side (LiveView, WS) or the
+  brain side (gateway, agent, model provider).
   """
 
   use Mix.Task
@@ -112,10 +112,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Info do
       {"status", m.status},
       {"external_id", m.external_id || "(unset)"},
       {"endpoint_url", m.endpoint_url || "(unset)"},
-      {"last_agent_at", format_datetime(m.last_agent_at)},
-      {"last_agent_status", m.last_agent_status || "(never)"},
-      {"last_agent_latency_ms", m.last_agent_latency_ms || "—"},
-      {"consecutive_failures", m.consecutive_failures}
+      {"last_healthy_at", format_datetime(m.last_healthy_at)}
     ]
   end
 

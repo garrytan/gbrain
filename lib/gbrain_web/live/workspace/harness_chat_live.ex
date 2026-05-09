@@ -48,7 +48,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
       {:ok, harness, org} ->
         if connected?(socket) do
           :ok = Harnesses.subscribe(harness)
-          :ok = subscribe_agent_presence(harness)
+          :ok = subscribe_health(harness)
           schedule_poll()
         end
 
@@ -246,22 +246,18 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     if Enum.any?(msgs, &(&1.id == id)), do: msgs, else: msgs ++ [msg]
   end
 
-  # Phase 7.8: subscribe to the new `harness_health:<id>` PubSub topic
-  # written by `HealthMonitor`. Replaces the old Phoenix.Presence-based
-  # `harnesses:<id>:agent` subscription. The topic carries
-  # `{:health_change, derived}` messages on transitions; on cold mount
-  # we read the current row from `harness_health` directly so the
-  # composer state is correct from the first render.
-  defp subscribe_agent_presence(%Harness{id: harness_id}) do
+  # `HealthMonitor` broadcasts `{:health_change, derived}` on the
+  # `harness_health:<id>` topic whenever the derived status flips.
+  # Cold mount reads the row directly so the composer is correct on
+  # the first render.
+  defp subscribe_health(%Harness{id: harness_id}) do
     Phoenix.PubSub.subscribe(GBrain.PubSub, "harness_health:#{harness_id}")
   end
 
-  # Is the brain considered alive for chat purposes? Reads from
-  # `harness_health.status` (the new system). Healthy = composer
-  # enabled. Cold mount falls back to true when no health row exists
-  # yet — the brain has just been provisioned and the first probe
-  # hasn't landed; gating on no-row-yet would block fresh-provision
-  # chats unnecessarily.
+  # Healthy ⇒ composer enabled. With no row yet (first probe still
+  # pending after a fresh provision), default to enabled — gating on
+  # absence would block legitimate chats; the monitor writes a row
+  # within ~30s and we'll get the broadcast.
   defp agent_present?(%Harness{} = harness) do
     case Harnesses.current_machine(harness) do
       %{external_id: ext} = machine when is_binary(ext) ->

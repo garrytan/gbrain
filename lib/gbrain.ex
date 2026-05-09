@@ -19,7 +19,6 @@ defmodule GBrain do
       AgentControl,
       Harnesses,
       Harnesses.AdminBus,
-      Harnesses.AgentPresence,
       Harnesses.Harness,
       Harnesses.Entitlement,
       Harnesses.Lifecycle,

@@ -59,6 +59,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
   defp assign_diagnostics(socket, harness) do
     org = harness.org_id && Orgs.get(harness.org_id)
     {tag, details} = Harnesses.compute_health(harness)
+    harness_health = harness.machine && Harnesses.get_health(harness.machine)
 
     socket
     |> assign(:org, org)
@@ -66,6 +67,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
     |> assign(:compute_tag, tag)
     |> assign(:compute_details, details)
     |> assign(:compute_diagnosis, Harnesses.diagnose_compute_health({tag, details}))
+    |> assign(:harness_health, harness_health)
     |> assign(:timeline, Lifecycle.timeline(harness, limit: 6))
   end
 
@@ -144,16 +146,19 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
                 <.kv label="status" value={@harness.machine.status} />
                 <.kv label="external_id" value={@harness.machine.external_id || "(unset)"} />
                 <.kv label="endpoint" value={@harness.machine.endpoint_url || "(unset)"} />
-                <.kv label="last_agent" value={format_at_full(@harness.machine.last_agent_at)} />
-                <.kv label="agent_status" value={@harness.machine.last_agent_status || "never"} />
-                <.kv
-                  label="latency_ms"
-                  value={@harness.machine.last_agent_latency_ms || "—"}
-                />
-                <.kv
-                  label="failures"
-                  value={@harness.machine.consecutive_failures}
-                />
+                <%= if @harness_health do %>
+                  <.kv label="health_status" value={@harness_health.status} />
+                  <.kv
+                    label="last_probed"
+                    value={format_at_full(@harness_health.last_probed_at)}
+                  />
+                  <.kv
+                    label="failures"
+                    value={@harness_health.consecutive_failures}
+                  />
+                <% else %>
+                  <.kv label="health" value="(no probe yet)" />
+                <% end %>
               <% else %>
                 <p class="opacity-55">No machine row — brain hasn't been provisioned.</p>
               <% end %>

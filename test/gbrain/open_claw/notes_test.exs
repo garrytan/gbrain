@@ -26,9 +26,7 @@ defmodule GBrain.OpenClaw.NotesTest do
           adapter: :docker,
           status: :running,
           external_id: "gbrain-b#{harness.id}",
-          endpoint_url: "ws://127.0.0.1:18789",
-          last_agent_at: DateTime.utc_now(),
-          last_agent_status: :ok
+          endpoint_url: "ws://127.0.0.1:18789"
         ],
         attrs
       )
@@ -38,9 +36,7 @@ defmodule GBrain.OpenClaw.NotesTest do
       adapter: attrs[:adapter],
       status: attrs[:status],
       external_id: attrs[:external_id],
-      endpoint_url: attrs[:endpoint_url],
-      last_agent_at: attrs[:last_agent_at],
-      last_agent_status: attrs[:last_agent_status]
+      endpoint_url: attrs[:endpoint_url]
     }
     |> Repo.insert!()
   end

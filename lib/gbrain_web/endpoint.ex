@@ -26,12 +26,6 @@ defmodule GBrainWeb.Endpoint do
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
 
-  # Inbound presence channel for brain → mothership liveness (the
-  # openclaw-to-gbrain-host plugin opens one of these per brain).
-  # Auth happens in the Socket's connect/3, not here. Origin check
-  # off because the peer is openclaw, not a browser.
-  socket "/socket/brain-agent", GBrainWeb.HarnessAgentSocket, websocket: [check_origin: false]
-
   # Serve at "/" the static files from "priv/static" directory.
   #
   # When code reloading is disabled (e.g., in production),
