@@ -200,9 +200,16 @@ provision one-shot probe avoids the worst case where you wait a full
 Required for L1 probe to function:
 
 ```dockerfile
+# Memory (gbrain runtime) → /health
+# Harness (openclaw runtime) → /healthz
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
-  CMD curl -fsS http://localhost:18789/health || exit 1
+  CMD curl -fsS http://localhost:18789/healthz || exit 1
 ```
+
+The path differs by upstream: gbrain (Memory) exposes `/health`,
+openclaw (Harness) exposes `/healthz`. Use whichever the runtime
+actually serves; the L2 probe in `Memories.app_health/1` /
+`Harnesses.app_health/1` matches.
 
 If a runtime image lacks `HEALTHCHECK`, `Adapters.Docker.machine_health/2`
 returns `:unknown` and the monitor logs a `WARN` line per probe.
@@ -219,7 +226,7 @@ services: [
       %{
         type: "http",
         method: "GET",
-        path: "/health",
+        path: "/healthz",  # or "/health" for the gbrain runtime
         interval: "15s",
         timeout: "3s",
         grace_period: "30s"

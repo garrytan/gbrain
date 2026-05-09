@@ -131,20 +131,21 @@ defmodule GBrain.Harnesses do
 
   @doc """
   Mothership-side L2 health probe — calls the openclaw gateway's
-  `/health` endpoint over the host-mapped port. Returns one of:
+  `/healthz` endpoint over the host-mapped port. Returns one of:
 
     * `:ok` — gateway returned 200 with `{"ok": true}`
     * `:degraded` — gateway responded but body is unexpected
     * `:unreachable` — transport error / 5xx
     * `:unknown` — no machine row / no external_id (can't probe)
 
-  Note: openclaw's `/health` is currently anonymous (any caller on the
-  network can probe). For dev (Docker loopback) and prod (Fly 6PN
+  Note: openclaw's `/healthz` is currently anonymous (any caller on
+  the network can probe). For dev (Docker loopback) and prod (Fly 6PN
   private) the network itself is the auth — that's the same posture
   Memory's `/health` had before we layered MCP-OAuth on top of it.
   Tightening to an auth'd probe (e.g., a cheap RPC over the gateway's
   token-protected surface) is a future hardening, not a V1 blocker.
-  See `docs/healthcheck.md` for the broader auth discussion.
+  See `docs/healthcheck.md` for the broader auth discussion. (Memory
+  uses `/health`; openclaw uses `/healthz` — different upstreams.)
   """
   @spec app_health(Harness.t()) :: :ok | :degraded | :unreachable | :unknown
   def app_health(%Harness{} = harness) do
@@ -162,7 +163,7 @@ defmodule GBrain.Harnesses do
 
         case adapter.endpoint_for(name, opts) do
           {:ok, %{host: host, port: port}} ->
-            url = "http://#{host}:#{port}/health"
+            url = "http://#{host}:#{port}/healthz"
 
             case Req.get(url: url, retry: false, receive_timeout: 5_000) do
               {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
@@ -307,9 +308,9 @@ defmodule GBrain.Harnesses do
                volume_id: volume_id,
                # Fly L1 healthcheck path — Docker ignores this opt
                # (HEALTHCHECK lives in the Dockerfile). Fly polls
-               # /health on the gateway port; openclaw exposes it
+               # /healthz on the gateway port; openclaw exposes it
                # natively. See docs/healthcheck.md.
-               health_check_path: "/health"
+               health_check_path: "/healthz"
              ] ++
                tenant_opts ++
                plan_opts.machine
@@ -605,7 +606,7 @@ defmodule GBrain.Harnesses do
                env: build_env(harness, auth_token),
                labels: labels,
                volume_id: volume_id,
-               health_check_path: "/health"
+               health_check_path: "/healthz"
              ] ++
                tenant_opts ++ plan_opts.machine
            ),
@@ -1493,11 +1494,19 @@ defmodule GBrain.Harnesses do
   defp adapter_kind(_), do: :docker
 
   # Resolve which plan a brain runs on. Today every brain uses the
-  # default plan because we don't persist the plan a customer
+  # `starter` plan because we don't persist the plan a customer
   # purchased; the checkout flow tracks `plan_id` through Stripe
-  # metadata only. When `Brain.plan_id` is added, swap this for
-  # `Plans.get(harness.plan_id) || Plans.default()`.
-  defp plan_for(%Harness{}), do: GBrain.Plans.default()
+  # metadata only. Pinned by id (not `Plans.default()`) so the
+  # cheapest-plan-wins fallback can't quietly return a Memory plan
+  # — Memories.plan_for/1 does the same dance for its own runtime.
+  # When `Brain.plan_id` is added, swap this for
+  # `Plans.get(harness.plan_id) || Plans.get("starter")`.
+  defp plan_for(%Harness{}) do
+    case GBrain.Plans.get("starter") do
+      nil -> raise "starter plan missing — priv/plans/starter/plan.md should be present"
+      plan -> plan
+    end
+  end
 
   # Translate the plan's `docker:` and `fly:` blocks into adapter opts
   # for `create_machine` and `create_volume`. The Fly adapter consumes

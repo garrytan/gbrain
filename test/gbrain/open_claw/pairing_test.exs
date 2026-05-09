@@ -80,16 +80,21 @@ defmodule GBrain.OpenClaw.PairingTest do
          %{harness: harness} do
       ws_caller = fn _url, _token -> {:error, :econnrefused} end
 
-      # `readiness :ok` clears the gate so we hit the actual loop;
-      # `timeout_ms: 5` makes the loop's deadline expire after the
-      # first ws_caller call. With sleep stubbed out the test is fast.
+      # `readiness :ok` clears the gateway-readiness gate so we land
+      # in the pairing loop; `timeout_ms: 100` is the loop's overall
+      # deadline. The first `ws_caller` returns immediately and sleep
+      # is stubbed, so the loop blows through its budget on the first
+      # iteration. 100ms (vs. 5ms previously) leaves room for the
+      # `Harnesses.get_health/1` SELECT inside `health_fresh?` —
+      # that's why this matches `:pairing_timeout` and not the
+      # gateway-readiness check.
       assert {:error, :pairing_timeout} =
                Pairing.ensure_paired(harness,
                  ws_caller: ws_caller,
                  approver: fn _, _, _, _ -> raise "should not approve" end,
                  sleep: fn _ -> :ok end,
                  readiness: fn _, _ -> :ok end,
-                 timeout_ms: 5
+                 timeout_ms: 100
                )
     end
 

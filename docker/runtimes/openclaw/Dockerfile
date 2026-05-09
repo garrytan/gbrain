@@ -65,11 +65,12 @@ ENV HOME=/data
 WORKDIR /data
 
 # L1 healthcheck (per docs/healthcheck.md). Probes the openclaw
-# gateway's /health endpoint every 15s after a 30s boot grace. Three
+# gateway's /healthz endpoint every 15s after a 30s boot grace. Three
 # consecutive failures flip Docker's `.State.Health.Status` to
 # "unhealthy" — mothership reads that via
-# `Adapters.Docker.machine_health/2`.
+# `Adapters.Docker.machine_health/2`. (Memory's gbrain runtime uses
+# /health; openclaw uses /healthz — different upstreams.)
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
-  CMD curl -fsS http://localhost:18789/health || exit 1
+  CMD curl -fsS http://localhost:18789/healthz || exit 1
 
 ENTRYPOINT ["/usr/local/bin/entrypoint.sh"]
