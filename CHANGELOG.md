@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.16.1] - 2026-05-10
+
+### Fixed
+- `/elections` partner grid: 21st Century Alliance was rendering Google's 128px favicon, which arrives pre-cropped ("21st CENTU… ALLIANC…"). Self-hosts the full wide-wordmark logo at `public/partners/21st-century-alliance.jpg` and points the DB row at it via `bin/rails t20260510_220037_fix_21st_century_alliance_logo:run` (idempotent).
+
 ## [1.34.16.0] - 2026-05-10
 
 ### Added
