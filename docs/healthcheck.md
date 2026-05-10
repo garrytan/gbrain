@@ -131,14 +131,17 @@ Asymmetric — slow to enter `:degraded`, faster to leave:
   Single transient probe failures don't transition the pill.
 - **Recover `:degraded → :healthy`**: 2 consecutive `:healthy`
   derivations.
-- **Counter behavior**: `consecutive_failures` resets to 0 on any
-  `:healthy` derivation; otherwise increments by 1 per tick.
-- **`:starting` is not a failure**: doesn't increment the counter,
-  doesn't count toward recovery either. Boot grace is invisible to
-  the threshold logic.
-- **The counter operates on derived status**, not raw probe results.
-  L2 timing out during L1=`:starting` doesn't increment, because
-  derivation already returned `:starting`.
+- **Counter behavior**: `consecutive_failures` increments per
+  non-healthy tick, resets to 0 on a healthy tick.
+  `consecutive_successes` is the mirror — increments per healthy
+  tick, resets to 0 on non-healthy. Both columns live on
+  `machine_health`.
+- **The monitor passes the counters that already include this tick**
+  to `derive/1` (so the function can compare against the threshold
+  directly).
+- **`:starting` doesn't recover hysteresis** — boot grace bypasses
+  the streak check; the next healthy tick after `:starting`
+  recovers immediately.
 
 Why asymmetric: customers want to see "back up" fast (1 minute
 recovery, not 1.5). Operators want to be *slow* to flag false

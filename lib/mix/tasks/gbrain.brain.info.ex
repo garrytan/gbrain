@@ -67,6 +67,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
           {"reason", h.reason || "(none)"},
           {"layer", h.layer || "(none)"},
           {"consecutive_failures", h.consecutive_failures},
+          {"consecutive_successes", h.consecutive_successes},
           {"last_probed_at", h.last_probed_at && fmt_age(h.last_probed_at)},
           {"L1 (machine_health)", h.last_l1 || "(unknown)"},
           {"L2 (app_health)", h.last_l2 || "(unknown)"}

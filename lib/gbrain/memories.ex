@@ -363,30 +363,35 @@ defmodule GBrain.Memories do
   @doc """
   Mothership-side L2 health probe — calls a cheap MCP tool over the
   auth'd OAuth channel.
+
+  The two-arg form takes a pre-loaded machine struct so the caller
+  (HealthMonitor, on every tick) can avoid a redundant
+  `current_machine` lookup. The single-arg form re-queries.
   """
   @spec app_health(Memory.t()) ::
           :ok | :degraded | :unreachable | :not_paired | :unknown
-  def app_health(%Memory{} = memory) do
-    cond do
-      is_nil(memory.machine_id) ->
-        :unknown
+  def app_health(%Memory{} = memory), do: app_health(memory, current_machine(memory))
 
-      not is_binary(memory.internal_client_id) or memory.internal_client_id == "" ->
-        :not_paired
+  @spec app_health(Memory.t(), Machine.t() | nil) ::
+          :ok | :degraded | :unreachable | :not_paired | :unknown
+  def app_health(%Memory{}, nil), do: :unknown
 
-      true ->
-        case mcp_call(memory, "list_pages", %{limit: 1}) do
-          {:ok, %{"content" => _}} -> :ok
-          {:ok, list} when is_list(list) -> :ok
-          {:ok, _other} -> :degraded
-          {:error, {:mcp_request_failed, _}} -> :unreachable
-          {:error, {:mcp_http_error, status, _}} when status >= 500 -> :unreachable
-          {:error, {:token_exchange_request, _}} -> :unreachable
-          {:error, {:mcp_error, _}} -> :degraded
-          {:error, {:mcp_http_error, _, _}} -> :degraded
-          {:error, {:token_exchange_failed, _, _}} -> :degraded
-          {:error, _} -> :degraded
-        end
+  def app_health(%Memory{internal_client_id: id}, %Machine{})
+      when not is_binary(id) or id == "",
+      do: :not_paired
+
+  def app_health(%Memory{} = memory, %Machine{}) do
+    case mcp_call(memory, "list_pages", %{limit: 1}) do
+      {:ok, %{"content" => _}} -> :ok
+      {:ok, list} when is_list(list) -> :ok
+      {:ok, _other} -> :degraded
+      {:error, {:mcp_request_failed, _}} -> :unreachable
+      {:error, {:mcp_http_error, status, _}} when status >= 500 -> :unreachable
+      {:error, {:token_exchange_request, _}} -> :unreachable
+      {:error, {:mcp_error, _}} -> :degraded
+      {:error, {:mcp_http_error, _, _}} -> :degraded
+      {:error, {:token_exchange_failed, _, _}} -> :degraded
+      {:error, _} -> :degraded
     end
   end
 

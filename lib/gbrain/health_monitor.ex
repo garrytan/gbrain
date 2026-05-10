@@ -128,13 +128,37 @@ defmodule GBrain.HealthMonitor do
 
     machines = Machines.list_runnable()
 
-    machines
-    |> Task.async_stream(&safe_tick_one/1,
-      max_concurrency: @max_concurrency,
-      timeout: @per_probe_timeout_ms,
-      on_timeout: :kill_task
-    )
-    |> Stream.run()
+    # Capture results so a per-machine timeout (`on_timeout: :kill_task`
+    # → `{:exit, :timeout}`) doesn't disappear silently. Pairing each
+    # input with its result lets us log + emit telemetry naming the
+    # machine whose probe wedged.
+    results =
+      machines
+      |> Task.async_stream(&safe_tick_one/1,
+        max_concurrency: @max_concurrency,
+        timeout: @per_probe_timeout_ms,
+        on_timeout: :kill_task,
+        ordered: true
+      )
+      |> Enum.to_list()
+
+    Enum.zip(machines, results)
+    |> Enum.each(fn
+      {_, {:ok, _}} ->
+        :ok
+
+      {{kind, owner, machine}, {:exit, reason}} ->
+        Logger.warning(
+          "[health] probe wedged for #{kind} ##{owner.id} machine ##{machine.id}: " <>
+            inspect(reason)
+        )
+
+        :telemetry.execute(
+          [:gbrain, :health, :probe_timeout],
+          %{count: 1},
+          %{kind: kind, owner_id: owner.id, machine_id: machine.id, reason: reason}
+        )
+    end)
 
     duration = System.monotonic_time(:millisecond) - started
 
@@ -156,15 +180,28 @@ defmodule GBrain.HealthMonitor do
   end
 
   # Wrap tick_one so a single bad probe can't crash the monitor.
+  # Catches both raised errors AND non-normal exits (Task.yield
+  # timeouts, DB-connection ownership errors, etc.) — `try/rescue`
+  # alone misses exits.
   defp safe_tick_one({kind, owner, machine}) do
     try do
       tick_one({kind, owner, machine})
     rescue
       err ->
         Logger.error(
-          "[health] tick_one crashed for #{kind} ##{owner.id}: " <>
+          "[health] tick_one crashed for #{kind} ##{owner.id} machine ##{machine.id}: " <>
             Exception.format(:error, err, __STACKTRACE__)
         )
+
+        :ok
+    catch
+      :exit, reason ->
+        Logger.error(
+          "[health] tick_one exited for #{kind} ##{owner.id} machine ##{machine.id}: " <>
+            inspect(reason)
+        )
+
+        :ok
     end
   end
 
@@ -173,6 +210,10 @@ defmodule GBrain.HealthMonitor do
     adapter = MachineAdapter.adapter()
     tenant_opts = adapter.per_call_opts()
 
+    # `Task.async` + `Task.yield` instead of `Task.await` so a slow
+    # probe returns `nil` (we treat as `:unknown`) instead of exiting
+    # the calling process. `Task.shutdown(:brutal_kill)` cleans up the
+    # task synchronously without leaking it.
     l1_task =
       Task.async(fn ->
         case adapter.machine_health(machine.external_id, tenant_opts) do
@@ -181,36 +222,49 @@ defmodule GBrain.HealthMonitor do
         end
       end)
 
-    l2_task = Task.async(fn -> probe_app_health(kind, owner) end)
+    l2_task = Task.async(fn -> probe_app_health(kind, owner, machine) end)
 
-    l1 = Task.await(l1_task, @per_probe_timeout_ms)
-    l2 = Task.await(l2_task, @per_probe_timeout_ms)
+    l1 = await_with_timeout(l1_task)
+    l2 = await_with_timeout(l2_task)
 
     prev = Machines.get_health(machine)
     prev_status = (prev && prev.status) || :unknown
     prev_failures = (prev && prev.consecutive_failures) || 0
+    prev_successes = (prev && prev.consecutive_successes) || 0
+
+    healthy_tick? = l1 == :healthy and l2 == :ok
+
+    new_failures = if healthy_tick?, do: 0, else: prev_failures + 1
+    new_successes = if healthy_tick?, do: prev_successes + 1, else: 0
 
     derived =
       HealthDerivation.derive(%{
         l1: l1,
         l2: l2,
         prev_status: prev_status,
-        consecutive_failures: prev_failures
+        consecutive_failures: new_failures,
+        consecutive_successes: new_successes
       })
 
-    consecutive_failures =
-      if derived.status == :healthy, do: 0, else: prev_failures + 1
+    case Machines.upsert_health(machine, %{
+           status: derived.status,
+           reason: derived.reason,
+           layer: derived.layer,
+           consecutive_failures: new_failures,
+           consecutive_successes: new_successes,
+           last_probed_at: DateTime.utc_now(),
+           last_l1: to_string(l1),
+           last_l2: to_string(l2)
+         }) do
+      {:ok, _} ->
+        :ok
 
-    {:ok, _health} =
-      Machines.upsert_health(machine, %{
-        status: derived.status,
-        reason: derived.reason,
-        layer: derived.layer,
-        consecutive_failures: consecutive_failures,
-        last_probed_at: DateTime.utc_now(),
-        last_l1: to_string(l1),
-        last_l2: to_string(l2)
-      })
+      {:error, changeset} ->
+        Logger.error(
+          "[health] upsert_health failed for machine ##{machine.id}: " <>
+            inspect(changeset.errors)
+        )
+    end
 
     duration = System.monotonic_time(:millisecond) - started
 
@@ -228,29 +282,45 @@ defmodule GBrain.HealthMonitor do
     )
 
     if derived.status != prev_status do
-      record_transition(kind, owner, machine, prev_status, derived, l1, l2, consecutive_failures)
+      record_transition(kind, owner, machine, prev_status, derived, l1, l2, new_failures)
     end
 
     :ok
   end
 
-  defp probe_app_health(:memory, memory), do: Memories.app_health(memory)
-  defp probe_app_health(:harness, harness), do: Harnesses.app_health(harness)
+  defp await_with_timeout(task) do
+    case Task.yield(task, @per_probe_timeout_ms) || Task.shutdown(task, :brutal_kill) do
+      {:ok, result} -> result
+      {:exit, _reason} -> :unknown
+      nil -> :unknown
+    end
+  end
+
+  defp probe_app_health(:memory, memory, machine), do: Memories.app_health(memory, machine)
+  defp probe_app_health(:harness, harness, machine), do: Harnesses.app_health(harness, machine)
 
   defp record_transition(kind, owner, machine, prev_status, derived, l1, l2, consecutive_failures) do
-    {:ok, _} =
-      Machines.record_health_transition(machine, %{
-        from_status: to_string(prev_status),
-        to_status: to_string(derived.status),
-        reason: derived.reason,
-        layer: derived.layer && to_string(derived.layer),
-        payload: %{
-          l1: to_string(l1),
-          l2: to_string(l2),
-          consecutive_failures: consecutive_failures
-        },
-        at: DateTime.utc_now()
-      })
+    case Machines.record_health_transition(machine, %{
+           from_status: to_string(prev_status),
+           to_status: to_string(derived.status),
+           reason: derived.reason,
+           layer: derived.layer && to_string(derived.layer),
+           payload: %{
+             l1: to_string(l1),
+             l2: to_string(l2),
+             consecutive_failures: consecutive_failures
+           },
+           at: DateTime.utc_now()
+         }) do
+      {:ok, _} ->
+        :ok
+
+      {:error, changeset} ->
+        Logger.error(
+          "[health] transition write failed for machine ##{machine.id}: " <>
+            inspect(changeset.errors)
+        )
+    end
 
     Phoenix.PubSub.broadcast(
       GBrain.PubSub,

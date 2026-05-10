@@ -120,36 +120,38 @@ defmodule GBrain.Harnesses do
     * `:degraded` — gateway responded but body is unexpected
     * `:unreachable` — transport error / 5xx
     * `:unknown` — no machine row / no external_id (can't probe)
+
+  Pass the machine struct when the caller already has it (the
+  `HealthMonitor` does, on every tick) to skip the redundant
+  `current_machine` lookup. The single-arg form re-queries.
   """
   @spec app_health(Harness.t()) :: :ok | :degraded | :unreachable | :unknown
-  def app_health(%Harness{} = harness) do
-    case current_machine(harness) do
-      nil ->
-        :unknown
+  def app_health(%Harness{} = harness), do: app_health(harness, current_machine(harness))
 
-      %Machine{external_id: nil} ->
-        :unknown
+  @spec app_health(Harness.t(), Machine.t() | nil) ::
+          :ok | :degraded | :unreachable | :unknown
+  def app_health(%Harness{}, nil), do: :unknown
+  def app_health(%Harness{}, %Machine{external_id: nil}), do: :unknown
 
-      %Machine{} ->
-        adapter = MachineAdapter.adapter()
-        name = adapter_name(harness)
-        opts = adapter.per_call_opts()
+  def app_health(%Harness{} = harness, %Machine{}) do
+    adapter = MachineAdapter.adapter()
+    name = adapter_name(harness)
+    opts = adapter.per_call_opts()
 
-        case adapter.endpoint_for(name, opts) do
-          {:ok, %{host: host, port: port}} ->
-            url = "http://#{host}:#{port}/healthz"
+    case adapter.endpoint_for(name, opts) do
+      {:ok, %{host: host, port: port}} ->
+        url = "http://#{host}:#{port}/healthz"
 
-            case Req.get(url: url, retry: false, receive_timeout: 5_000) do
-              {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
-              {:ok, %Req.Response{status: 200, body: _}} -> :degraded
-              {:ok, %Req.Response{status: status}} when status >= 500 -> :unreachable
-              {:ok, %Req.Response{}} -> :degraded
-              {:error, _reason} -> :unreachable
-            end
-
-          {:error, _} ->
-            :unreachable
+        case Req.get(url: url, retry: false, receive_timeout: 5_000) do
+          {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
+          {:ok, %Req.Response{status: 200, body: _}} -> :degraded
+          {:ok, %Req.Response{status: status}} when status >= 500 -> :unreachable
+          {:ok, %Req.Response{}} -> :degraded
+          {:error, _reason} -> :unreachable
         end
+
+      {:error, _} ->
+        :unreachable
     end
   end
 
