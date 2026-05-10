@@ -49,7 +49,12 @@ defmodule GBrain.Harnesses.Lifecycle do
   alias GBrain.Repo
 
   @typedoc "Identifies the writer module so we can filter the timeline by source."
-  @type source :: :provision_worker | :brains | :agent_channel | :compute_reaper | :operator
+  @type source ::
+          :provision_worker
+          | :operator
+          | :recovery_worker
+          | :repair_worker
+          | :agent_channel
 
   @typedoc "Optional context payload — Lifecycle stores it on the transition row only."
   @type meta :: %{optional(atom() | String.t()) => any()}

@@ -524,20 +524,15 @@ defmodule GBrain.Harnesses do
 
   @doc """
   Run a shell command inside the brain's runtime container and return
-  its captured output.
+  its captured output. Thin facade over `Machines.exec/2` — the actual
+  adapter call lives on `Machines` so cycle-bound submodules can use
+  it without bouncing through this context.
   """
   @spec exec(Harness.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
   def exec(%Harness{} = harness, cmd) when is_list(cmd) do
     case current_machine(harness) do
-      nil ->
-        {:error, :no_machine}
-
-      %Machine{external_id: nil} ->
-        {:error, :no_external_id}
-
-      %Machine{external_id: external_id} ->
-        adapter = MachineAdapter.adapter()
-        adapter.exec(external_id, cmd, adapter.per_call_opts())
+      nil -> {:error, :no_machine}
+      %Machine{} = machine -> Machines.exec(machine, cmd)
     end
   end
 
@@ -815,33 +810,19 @@ defmodule GBrain.Harnesses do
     GBrain.OpenClaw.Cron.list(harness)
   end
 
+  # Thin facades over `Machines` / `AgentControl` for external callers
+  # (mix tasks, controllers). The actual implementations live on those
+  # modules so cycle-bound submodules can reach them without forming a
+  # back-edge into this context.
   @spec endpoint(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
-  def endpoint(%Harness{} = harness) do
-    case current_machine(harness) do
-      nil -> {:error, :no_machine}
-      %Machine{endpoint_url: nil} -> {:error, :no_endpoint_url}
-      %Machine{} = machine -> {:ok, machine}
-    end
-  end
+  defdelegate endpoint(harness), to: Machines
 
   @spec notes_endpoint(Harness.t()) ::
           {:ok, %{host: String.t(), port: integer()}} | {:error, term()}
-  def notes_endpoint(%Harness{} = harness) do
-    with {:ok, %Machine{} = machine} <- endpoint(harness) do
-      adapter = MachineAdapter.adapter()
-      name = Machines.adapter_name(machine)
-      tenant_opts = adapter.per_call_opts()
-      adapter.notes_endpoint_for(name, tenant_opts)
-    end
-  end
+  defdelegate notes_endpoint(harness), to: Machines
 
   @spec auth_token(Harness.t()) :: {:ok, String.t()} | {:error, :no_credentials}
-  def auth_token(%Harness{} = harness) do
-    case GBrain.AgentControl.credentials_for(harness) do
-      nil -> {:error, :no_credentials}
-      %{auth_token: token} -> {:ok, token}
-    end
-  end
+  defdelegate auth_token(harness), to: GBrain.AgentControl
 
   @doc """
   Compare live Fly state against the machines DB and return a list of

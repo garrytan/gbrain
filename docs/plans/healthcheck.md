@@ -1,5 +1,17 @@
 # Phase 7 — Healthcheck system
 
+> **Note (post-ship):** This is the original scoping doc, frozen as
+> historical record. The shipped system differs in a few places —
+> read [`docs/healthcheck.md`](../healthcheck.md) for the current
+> state. Specifically: `HealthRecovery` (the pure recovery
+> recommendation module) and the `mix gbrain.healthcheck.status` /
+> `HealthMonitor.status/0` reaper-liveness surface were both cut as
+> over-engineered after the audit. Recovery hysteresis was dropped
+> too — recovery is single-tick at the 30s cadence. OAuth-token
+> caching was removed from the L2 probe (which is now a plain
+> `GET /health` / `GET /healthz` — no auth, no caching). The
+> shipped doc explains the threat model that makes "no auth" safe.
+
 ## Context
 
 Today we have one healthcheck path: the OpenClaw plugin pushes presence

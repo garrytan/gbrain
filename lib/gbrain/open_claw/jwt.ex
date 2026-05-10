@@ -46,7 +46,7 @@ defmodule GBrain.OpenClaw.JWT do
     * `:user_id` — sets the `sub` claim (audit trail). Default `nil`.
     * `:now` — override the clock for tests (DateTime). Default `DateTime.utc_now()`.
 
-  Errors mirror `GBrain.Harnesses.auth_token/1`:
+  Errors mirror `GBrain.AgentControl.auth_token/1`:
   `{:error, :no_credentials}` when the brain hasn't been paired.
   """
   @spec mint(Harness.t(), String.t(), String.t(), keyword()) ::
