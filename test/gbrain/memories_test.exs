@@ -150,17 +150,45 @@ defmodule GBrain.MemoriesTest do
       assert :ok = Memories.classify_health_response(response)
     end
 
-    test ":degraded on 200 with an unexpected body shape" do
-      # 200 means "responded" — but the wrong shape means something is
-      # wrong with how the runtime reports itself, not necessarily that
-      # the workload is dead.
+    test ":ok on 200 with an unexpected body shape (lenient)" do
+      # 200 means the runtime is responding. We don't know what the
+      # body shape is for every gbrain release, and a transient body
+      # mismatch shouldn't flap the brain into :degraded. We log a
+      # warning and treat it as healthy. Reserve :degraded for an
+      # explicit non-ok status field.
+      import ExUnit.CaptureLog
+
+      log =
+        capture_log(fn ->
+          assert :ok =
+                   Memories.classify_health_response(
+                     {:ok, %Req.Response{status: 200, body: %{"ok" => true}}}
+                   )
+        end)
+
+      assert log =~ "memory health: 200"
+
+      log =
+        capture_log(fn ->
+          assert :ok =
+                   Memories.classify_health_response(
+                     {:ok, %Req.Response{status: 200, body: "fine"}}
+                   )
+        end)
+
+      assert log =~ "memory health: 200"
+    end
+
+    test ":degraded when the runtime explicitly reports a non-ok status" do
       assert :degraded =
                Memories.classify_health_response(
-                 {:ok, %Req.Response{status: 200, body: %{"ok" => true}}}
+                 {:ok, %Req.Response{status: 200, body: %{"status" => "error"}}}
                )
 
       assert :degraded =
-               Memories.classify_health_response({:ok, %Req.Response{status: 200, body: "fine"}})
+               Memories.classify_health_response(
+                 {:ok, %Req.Response{status: 200, body: %{"status" => "starting"}}}
+               )
     end
 
     test ":unreachable on 5xx" do

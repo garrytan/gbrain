@@ -511,22 +511,42 @@ defmodule GBrain.Memories do
   endpoint into our health vocabulary.
 
   Upstream returns `{"status":"ok","version":...,"engine":...}` when
-  healthy. Anything else 200-shaped is "responded but not in the
-  expected state" — `:degraded`. 5xx is `:unreachable`. Public so the
-  body-shape contract has a unit test (HTTP-stubbing infrastructure
-  isn't worth setting up just for this one classifier).
+  healthy. A 200 means the runtime is responding — we treat that as
+  `:ok` regardless of body shape, but log a warning when the body
+  doesn't match the canonical shape so we can see what's coming back.
+  Reserve `:degraded` for explicit non-ok signals (e.g.,
+  `{"status":"error"}`); use `:unreachable` for 5xx and transport
+  errors. Public so the body-shape contract has a unit test
+  (HTTP-stubbing infrastructure isn't worth setting up just for this
+  one classifier).
   """
   @spec classify_health_response({:ok, Req.Response.t()} | {:error, term()}) ::
           :ok | :degraded | :unreachable
   def classify_health_response({:ok, %Req.Response{status: 200, body: %{"status" => "ok"}}}),
     do: :ok
 
-  def classify_health_response({:ok, %Req.Response{status: 200}}), do: :degraded
+  def classify_health_response({:ok, %Req.Response{status: 200, body: %{"status" => other}}})
+      when other != "ok" do
+    Logger.warning("memory health: 200 with status=#{inspect(other)} — treating as degraded")
+    :degraded
+  end
+
+  def classify_health_response({:ok, %Req.Response{status: 200, body: body}}) do
+    Logger.warning(
+      "memory health: 200 but body shape unexpected — treating as ok. body=#{inspect(body)}"
+    )
+
+    :ok
+  end
 
   def classify_health_response({:ok, %Req.Response{status: status}}) when status >= 500,
     do: :unreachable
 
-  def classify_health_response({:ok, %Req.Response{}}), do: :degraded
+  def classify_health_response({:ok, %Req.Response{status: status, body: body}}) do
+    Logger.warning("memory health: status=#{status} body=#{inspect(body)} — treating as degraded")
+    :degraded
+  end
+
   def classify_health_response({:error, _}), do: :unreachable
 
   @doc "Fetch a single page by slug."
