@@ -656,6 +656,20 @@ defmodule GBrain.Memories do
   end
 
   @doc """
+  Like `list_external_clients/1`, but returns active and revoked rows
+  together. Used by the Connections page to render the audit-log
+  section of revoked connections alongside the active list.
+  """
+  @spec list_all_external_clients(Memory.t()) :: [ExternalClient.t()]
+  def list_all_external_clients(%Memory{id: memory_id}) do
+    from(c in ExternalClient,
+      where: c.memory_id == ^memory_id,
+      order_by: [asc: c.name]
+    )
+    |> Repo.all()
+  end
+
+  @doc """
   Mint a new external-access token for `memory`, plus a matching OAuth
   client on the upstream gbrain instance.
   """
