@@ -24,6 +24,17 @@ the UI, and what each operator-facing status word actually means.
   transitions; current state queryable from anywhere.
 - **PubSub for change notifications** (not state). LiveView reads from
   DB on mount, gets pushes on transitions.
+- **One writer, many subscribers.** Health is a system-level model,
+  not a per-render concern. Recovery, alerts, billing, ops dashboards,
+  and the LiveView pill all subscribe to the same persisted row +
+  PubSub event stream. There is exactly one writer at a time per
+  database (current guard: `Phoenix.Endpoint.server?/2` gates the
+  monitor's child spec; future guard: Postgres advisory-lock leader
+  election — see "Scaling roadmap").
+- **Provider-neutral end to end.** L1 goes through `MachineAdapter`
+  (Docker today, Fly today, bare metal or anything else tomorrow);
+  L2 is plain HTTP. The mothership owns the prober — we never
+  subscribe to a hosting provider's events as our primary signal.
 - **No auto-recovery.** Monitor surfaces state; operators read it via
   `mix gbrain.brain.info` and run remediation by hand.
 
@@ -54,6 +65,78 @@ A machine can be `machine.status: :running, health.status: :degraded`
 `machine.status: :degraded, health.status: :healthy` (provision had a
 hiccup but the machine eventually came up fine). Read both columns,
 not just one.
+
+## Architectural principles
+
+These are the load-bearing rules. Bend any of them and the bug
+classes they prevent come back.
+
+### 1. Health is a model, not a render artifact
+
+The persisted `machine_health` row is *the* source of truth for
+"what's the system's view of this machine right now." The LiveView
+pill is one of many subscribers; recovery workers, alert emails,
+billing-pause logic, and ops dashboards all read the same row + the
+same `{:health_change, derived}` PubSub events. **Don't probe
+on-demand from a render path.** A pull-on-mount design starves every
+non-rendering subscriber and re-introduces "what does N think
+right now" inconsistency between actors.
+
+### 2. Exactly one writer per database, ever
+
+Multiple writers into the same model produces flap, lost transitions,
+and contradictory broadcasts — the failure shape captured in
+[`docs/harness-failure-modes.md`](harness-failure-modes.md) under
+"Multiple HealthMonitors racing on the same DB."
+
+Today's guard: `lib/gbrain/application.ex` only adds
+`GBrain.HealthMonitor` to the supervisor children when
+`Phoenix.Endpoint.server?/2` is true. `mix run -e ...`, mix tasks,
+and the test env (`server: false`) don't start a duplicate.
+
+That guard handles "accidentally booted the OTP app for a oneliner"
+but not "two `phx.server` processes against the same DB" (which
+will happen when we run multiple BEAMs for HA). The future guard
+(advisory-lock leader election) is in the scaling roadmap below.
+
+### 3. Provider-neutral end to end
+
+Dev runs Docker. Today's prod runs Fly. Tomorrow may run bare metal,
+Kubernetes, Hetzner, anything. The probe abstraction must hold:
+
+- **L1** goes through `MachineAdapter.machine_health/2` — adapter
+  decides how to ask the platform. New providers add a new adapter.
+- **L2** is plain HTTP `GET /health` (or `/healthz`) over the
+  private network — every platform has private networking; no
+  provider-specific calls.
+- **We never subscribe to a hosting provider's event stream as our
+  primary health signal.** Tempting at scale (Fly emits machine
+  state changes; could just listen) — and explicitly rejected,
+  because it locks us to one provider for the most-touched piece
+  of operational machinery. If a future optimization wants to feed
+  *into* our writer from a Fly event stream, that's fine —
+  same writer, same row, same broadcast — but the probe path must
+  still work without it.
+
+### 4. PubSub carries notifications; Postgres carries state
+
+`Phoenix.PubSub` events (`{:health_change, derived}`) tell
+subscribers "something changed, go re-read." They don't carry state
+themselves and they're not durable. A subscriber that missed an
+event because it was starting up just reads the current row on
+mount. **Don't optimize this by stuffing state into the event** —
+the state churn between two events with two PubSub-stale subscribers
+is unbounded; the row is bounded.
+
+### 5. Status atoms are typed; don't pass strings or guess
+
+Four distinct vocabularies (table at top of this doc). The crash
+that produced the "joke" UI failure earlier was a `status_pill`
+called with the *raw* `:healthy` atom instead of the *derived*
+`:running`. Internal atoms and customer-facing labels live behind
+explicit translation functions; if you find yourself doing
+`to_string/1` on a status atom outside the translation layer,
+something's wrong.
 
 ## Data flow
 
@@ -241,6 +324,14 @@ Set in `Adapters.Fly.create_machine/2`. Same grace window as Docker
   before any work that can raise. A transient crash on tick N still
   gets tick N+1 queued at the right interval (the supervisor restarts
   the GenServer and `init/1` schedules a fresh first tick).
+- **Single-writer guard**: `lib/gbrain/application.ex` adds
+  `GBrain.HealthMonitor` to the supervisor children only when
+  `Phoenix.Endpoint.server?/2` returns true (set by `mix phx.server`
+  / `PHX_SERVER=true`). Mix tasks, `mix run -e ...`, and the test
+  env (`server: false`) don't start a duplicate. This handles
+  "accidentally booted the OTP app" but not "two `phx.server`
+  processes against the same DB" — the advisory-lock milestone in
+  the scaling roadmap closes that gap.
 
 These live as module attributes on `HealthMonitor`, not config-file
 secrets. Change them in code if reality demands it.
@@ -362,6 +453,111 @@ does *every other private call between mothership and machine*, and
 the L2 probe is the least of the problems. The fix lives at the
 platform layer, not in the probe.
 
+## Scaling roadmap
+
+The current shape — single `HealthMonitor` GenServer ticking every
+30s, probing every runnable machine via `Task.async_stream(max_concurrency: 16)`
+— works for tens of brains. It does not work for thousands. The
+math: at 10k brains × ~100ms per probe ÷ 16 concurrent = ~62s per
+tick, already overrunning the 30s cadence before any flake.
+
+The model (one writer, persisted row, PubSub broadcast, many
+subscribers) does not change as we scale; the writer's *internals*
+do. Each milestone preserves the contract every subscriber depends
+on. Implement in order; each one is independently shippable.
+
+### Milestone 1 — Leader election via Postgres advisory lock
+
+**Goal**: make "two writers" structurally impossible across any
+number of BEAMs sharing a database.
+
+`HealthMonitor.init/1` opens a dedicated long-lived connection
+(separate from Ecto's pool — `Postgrex.start_link/1`) and calls
+`pg_try_advisory_lock(<stable_int_key>)`. If it gets the lock, it's
+the leader and ticks. If not, it stays alive (so the supervisor
+doesn't restart-loop), retries the lock periodically, and skips the
+tick body. Lock releases automatically when the connection drops, so
+crashing or shutting down the leader hands off cleanly.
+
+**What this fixes**: dueling-monitor flap during deploys, accidental
+dual-boot, multi-region replicas, future HA configurations. Works
+identically on Docker, Fly, bare metal — Postgres is the
+synchronization point, not the platform.
+
+**What it doesn't fix**: throughput.
+
+### Milestone 2 — Sharded probe pool
+
+**Goal**: keep cycle time bounded as we grow past a few hundred
+machines.
+
+The leader replaces its inline `Task.async_stream` with N supervised
+worker GenServers (`HealthMonitor.Worker.{1..N}`). Each worker owns
+the slice `machine_id mod N` and ticks its slice on its own schedule.
+N defaults to a fraction of `System.schedulers_online()`; tune by
+measured cycle time, not guess. Workers write the same
+`machine_health` row format and broadcast the same PubSub events —
+no subscriber notices.
+
+**What this fixes**: linear scaling. 10k brains across 32 workers
+fits in a 30s window comfortably.
+
+### Milestone 3 — Adaptive cadence
+
+**Goal**: stop wasting probes on brains that have been steady-state
+healthy for hours.
+
+Tier rules (illustrative, tune from data):
+
+- **Hot**: `:degraded`, `:starting`, `:upgrading`, or has had a
+  transition in the last 5 min — probe every 30s.
+- **Warm**: `:healthy` for <1h — probe every 2 min.
+- **Cold**: `:healthy` for >1h — probe every 10 min.
+- **Currently-viewed override**: any brain a LiveView is currently
+  subscribed to (PubSub presence) gets bumped to "hot" regardless of
+  its tier, so a user staring at a brain sees fresh data. Drops back
+  to its computed tier when no one's watching.
+
+10× less work without worse UX where it matters.
+
+### Milestone 4 — Dedicated Finch pool + batched writes
+
+**Goal**: don't share the app's HTTP pool with probes; don't write N
+rows per tick when one bulk update will do.
+
+- **Finch**: a dedicated probe pool sized for our actual rate
+  (peak ~200 req/s in a sharded 10k-brain setup). Default Req pool
+  exhausts well below that and starts hitting "no_connection_available"
+  failures the L2 classifier maps to `:unreachable`.
+- **Batched writes**: per-tick, the leader collects all
+  `(machine_id, last_probed_at, consecutive_failures)` updates and
+  issues a single `UPDATE … FROM (VALUES …)` against
+  `machine_health`. The status-changing UPDATE + transition INSERT
+  + PubSub broadcast still happen per-machine on actual transitions
+  (rare), so no subscriber semantics change.
+
+### Explicitly rejected approaches (and why)
+
+These came up; they're wrong for this system. Recorded so the next
+discussion doesn't re-litigate.
+
+- **Pull on LiveView mount.** "Just probe when someone looks at it"
+  starves recovery, alert, and billing subscribers. Fails the
+  "one model, many subscribers" principle. Also fans out badly:
+  workspace dashboard at scale renders ~100 brains → 100 probes per
+  page load, with no benefit to non-render code paths.
+- **Subscribe to Fly's machine event stream as our health signal.**
+  Tempting at scale (we're paying for Fly's checks already) and
+  rejected hard: dev is Docker, future deploys may be bare metal /
+  K8s / something else. Fails the provider-neutrality principle.
+  Acceptable variant: feed Fly events *into* our writer as a
+  faster-than-polling signal source — but the probe path must still
+  work without it.
+- **Multiple HealthMonitor instances racing on the same DB.**
+  Already happened today. Tracked in
+  [`harness-failure-modes.md`](harness-failure-modes.md). The
+  Phoenix.Endpoint.server? guard + advisory lock are the answers.
+
 ## What this system does NOT do (deferred or explicitly out of scope)
 
 - **Auto-recovery execution** — V1 is alert-only. Recommendations
@@ -369,10 +565,9 @@ platform layer, not in the probe.
 - **Customer-visible notifications** — UI pill flip only. No email,
   no in-app banner. Notifications land in a separate phase with
   per-tenant prefs.
-- **Multi-node monitor sharding** — Single monitor instance. If we
-  ever run multiple BEAM nodes, shard by `hash(machine_id) % N` then.
 - **Per-runtime probe cadence tuning** — Single 30s tick for all
-  runtimes. Revisit if a runtime needs different.
+  runtimes. Revisit if a runtime needs different. (See "Adaptive
+  cadence" in the scaling roadmap for the cross-runtime version.)
 - **Long-term metric retention** — Logs cover the 24h-post-incident
   window. Prometheus integration when/if we want longer.
 - **Sub-second drop detection** — Polling is at 30s tick + 60s

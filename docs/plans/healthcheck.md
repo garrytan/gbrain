@@ -710,11 +710,6 @@ forget)
   after recommendations have been trustworthy for weeks in production.
 - **Customer notifications.** UI pill only; email/in-app/digest comes
   later as its own surface with quiet-hours + per-customer prefs.
-- **Multi-node monitor sharding.** Single instance via supervisor;
-  shard by hash(machine_id) when we run >1 node.
-- **Per-runtime cadence tuning.** Single 30s tick for everyone; revisit
-  if a runtime's probe is too expensive at that rate or if a runtime
-  needs faster.
 - **Long-term metrics retention.** Logs handle 24h post-incident
   window; Prometheus/equivalent integration when we want trend graphs.
 - **Probe payload size limits.** Cap `last_health_payload` to ~8 KB; if
@@ -725,3 +720,175 @@ forget)
   strategist would have triggered last 7 days"), add a
   `health_recovery_recommendations` append-only table — defer until
   asked.
+
+## Scaling roadmap (1k → 10k brains)
+
+The current shape (single `HealthMonitor`, 30s tick,
+`max_concurrency: 16`) overruns its own cycle around a few hundred
+brains: 10k × ~100ms ÷ 16 ≈ 62s per tick, before any flake. The
+*model* — one writer, persisted row, PubSub broadcast, many
+subscribers — does not change. The *internals of the writer* do.
+Each milestone is independently shippable; subscriber semantics are
+preserved at every step.
+
+This is the long-form companion to the same roadmap in
+[`docs/healthcheck.md`](../healthcheck.md#scaling-roadmap). That
+section is the contract operators read; this section is the
+implementation thinking and the trade-offs.
+
+### Milestone 1 — Postgres advisory-lock leader election
+
+`HealthMonitor.init/1` opens a dedicated long-lived Postgrex
+connection (separate from Ecto's pool — Ecto checks connections in/
+out per query, advisory locks would release immediately). Calls
+`pg_try_advisory_lock(<stable_int_key>)`:
+
+- **Lock acquired** → leader; schedule first tick; tick body runs.
+- **Lock NOT acquired** → standby; stay alive (don't crash the
+  supervisor); periodically retry (e.g., every 5s); skip tick body.
+
+The lock auto-releases when the connection drops, so a crashing or
+shutting-down leader hands off cleanly within seconds. No coordination
+service required. Works on any Postgres-backed deploy (dev, Fly,
+self-hosted) and is the same answer whether we're running 1 BEAM or
+50.
+
+**What this milestone fixes**:
+
+- Today's `Phoenix.Endpoint.server?/2` guard handles "boot-time
+  duplication" (mix tasks, oneliners). It does **not** handle "two
+  `phx.server` BEAMs in HA" — advisory lock does.
+- Multi-region replicas, blue/green deploys, rolling restarts —
+  all become safe by construction.
+
+**What this milestone doesn't fix**: throughput. Still one ticker.
+
+**Estimated cost**: a couple hundred lines, mostly the standby state
+machine + lock-retry timer. Test with two BEAMs against a shared
+test DB.
+
+### Milestone 2 — Sharded probe pool
+
+The leader stops doing probes inline and instead supervises N
+`HealthMonitor.Worker` GenServers. Each worker:
+
+- Owns the slice `machine_id mod N`. Each worker reads only its slice
+  from `Machines.list_runnable/0` (filter by hash mod).
+- Has its own tick schedule (jittered to avoid synchronized DB load).
+- Writes the same `machine_health` rows + same PubSub events.
+
+`N` defaults to ~`min(System.schedulers_online() * 2, 32)` — tune
+from real cycle-time data. The leader's only remaining job: run
+elections, supervise workers, optionally rebalance shard assignments
+(though hash-based sharding doesn't usually need rebalancing).
+
+**Why hash-mod and not work-stealing**: hash-mod is stable
+(machine X always probes on the same worker; logs and metrics group
+naturally) and stateless (workers can crash and restart without
+coordination). Work-stealing would let an active worker drain
+slower neighbors but adds a queue + coordination surface that
+isn't worth it at this scale.
+
+**Why supervised GenServers and not a `Task.Supervisor` pool**:
+GenServers carry per-worker state (last cycle time, in-progress
+probes, tick schedule) that's awkward to thread through ad-hoc
+tasks. A worker is the unit of "I own this slice."
+
+### Milestone 3 — Adaptive cadence
+
+Cycle time scales linearly in N machines. Probe count scales linearly
+too — but most of those probes are wasted on brains that have been
+healthy for hours. Tier the cadence:
+
+- **Hot** (probe every 30s): currently `:degraded`, `:starting`,
+  `:upgrading`, or had any transition in the last 5 min.
+- **Warm** (probe every 2 min): `:healthy` for <1h.
+- **Cold** (probe every 10 min): `:healthy` for >1h.
+- **Active-viewer override**: if a LiveView is currently subscribed
+  to `machine_health:<id>`, treat as Hot regardless of tier. Use
+  `Phoenix.PubSub.Local.subscribers/3` or a dedicated presence
+  registry to count.
+
+**Why this works**: the user-perceived cost of "the monitor took 90s
+to notice my brain went down" only matters for brains the user is
+*currently looking at*, which the override handles. For everything
+else, 10-minute resolution on steady-state failures is fine and
+reduces probe traffic ~10×. A brain that flips degraded for a few
+seconds and recovers shouldn't even surface to the UI; that's
+already handled by the 3-tick degrade hysteresis.
+
+**Operational concern**: the "warm/cold" status needs a
+`:healthy_since` timestamp on the row. Cheap addition, makes the
+classification a one-column read.
+
+### Milestone 4 — Dedicated Finch pool + batched writes
+
+Two operational tweaks that don't change semantics but matter at
+sustained 200+ req/s:
+
+**Dedicated Finch pool for probes.** Today probes share Req's
+default Finch pool with everything else (token exchange, MCP
+proxying, anything Req-flavored). At sustained ~200 req/s of L2
+probing, the pool exhausts and L2 starts returning
+`{:error, :no_connection_available}` — which the classifier maps to
+`:unreachable`. That's a false positive caused by *us*, not the
+brain. Configure a named pool (`:health_probe`) sized for measured
+peak throughput; route the L2 probe through it explicitly.
+
+**Batched per-tick writes.** Each tick currently issues N per-row
+`UPDATE machine_health` queries plus the per-row dance for
+transitions. Replace the "no status change" updates with a single
+`UPDATE machine_health SET last_probed_at = data.t,
+consecutive_failures = data.cf FROM (VALUES …) AS data(machine_id,
+t, cf) WHERE machine_health.machine_id = data.machine_id`. One
+round-trip per shard worker per tick instead of N. The
+status-changing path (the rare case) stays per-row so transitions +
+PubSub broadcasts don't get tangled with the bulk path.
+
+### Explicitly rejected designs
+
+Recorded so the next round-trip discussion can short-circuit.
+
+#### Pull-on-LiveView-mount
+
+Probe inline when a LiveView mounts; no persisted row, no GenServer.
+Rejected because:
+
+- Health is a system-level concern (recovery, alerts, billing,
+  ops dashboards) — pull-on-render starves every non-rendering
+  subscriber.
+- Workspace dashboard fans out to ~100 brains per page render = 100
+  probes per dashboard load.
+- Cache wouldn't help: the cache is just the row we already have,
+  but with worse semantics (no transition history, no broadcast).
+
+This was tempting at small scale and gets demonstrably worse as we
+grow. Don't revisit unless the model itself changes.
+
+#### Subscribe to Fly's machine event stream
+
+"Fly is already running L1+L2 every 30s; subscribe to their event
+stream and skip our own probing." Rejected because:
+
+- Dev is Docker. Bare metal and other clouds may follow. Fail one
+  provider's API contract → the entire health system breaks. Fails
+  the provider-neutrality principle (see CLAUDE.md, the project's
+  feedback memory `feedback_provider_neutral.md`, and
+  [`docs/architecture.md`](../architecture.md)).
+- We'd need an equivalent path for every other adapter we add.
+  That's not "stop probing" — it's "implement health two more
+  times."
+
+**Acceptable variant** (orthogonal to this rejection): if at some
+future point we want a *faster-than-polling* signal source for the
+Fly-hosted slice, we can feed Fly events *into* our writer as
+additional probe data. The writer stays canonical, the row format
+doesn't change, the Docker/bare-metal path still works without it.
+
+#### Multiple HealthMonitor instances writing concurrently
+
+Already happened in dev. Failure shape captured in
+[`harness-failure-modes.md`](../harness-failure-modes.md) under
+"Multiple HealthMonitors racing on the same DB." The
+`Phoenix.Endpoint.server?/2` boot-time guard plus advisory-lock
+leader election (Milestone 1) make this structurally impossible.
