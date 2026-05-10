@@ -1,12 +1,16 @@
 defmodule GBrainWeb.Workspace.MemoryNotesLive do
   @moduledoc """
-  Notes view for a brain. Two-column layout: page list on the left,
-  selected page's markdown on the right. Wraps in the brain sidebar
-  shell (Notes / Connections / Settings nav + status pill) so users
-  can move between brain surfaces without losing context.
+  Browse a brain. Two-column layout: directory-grouped sidebar of pages
+  on the left, the selected page's markdown body + its outgoing links on
+  the right.
 
-  External-token mint UI lives on `MemoryConnectionsLive` — keeps
-  this page focused on reading content.
+  Pages live under typed directories upstream — `people/`, `companies/`,
+  `concepts/`, `meetings/`, `ideas/`, etc. The slug is `directory/page-name`
+  (or `directory/sub/page-name` for two-level dirs like `media/articles/`).
+  We group by the slug's `Path.dirname/1`; bare top-level pages land in a
+  "Top-level" group.
+
+  External-token mint UI lives on `MemoryConnectionsLive`.
   """
 
   use GBrainWeb, :live_view
@@ -34,6 +38,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
          |> assign(:org, org)
          |> assign(:selected, nil)
          |> assign(:rendered, nil)
+         |> assign(:outgoing_links, [])
          |> assign(:status, Memories.derive_status(memory))
          |> load_pages()}
     end
@@ -53,13 +58,13 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       _ ->
         case socket.assigns[:pages] do
           [first | _] -> {:noreply, load_page(socket, first.slug)}
-          _ -> {:noreply, assign(socket, selected: nil, rendered: nil)}
+          _ -> {:noreply, assign(socket, selected: nil, rendered: nil, outgoing_links: [])}
         end
     end
   end
 
   defp load_pages(socket) do
-    case Memories.list_pages(socket.assigns.memory, limit: 100) do
+    case Memories.list_pages(socket.assigns.memory, limit: 200) do
       {:ok, pages} ->
         normalized =
           pages
@@ -71,16 +76,71 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
               updated_at: Map.get(p, "updated_at")
             }
           end)
-          |> Enum.sort_by(& &1.updated_at, :desc)
+          # Skip null/missing slugs (defensive — upstream should never return these).
+          |> Enum.reject(&(&1.slug in [nil, ""]))
 
         socket
         |> assign(:pages, normalized)
+        |> assign(:groups, group_by_directory(normalized))
         |> assign(:load_error, nil)
 
       {:error, reason} ->
         socket
         |> assign(:pages, [])
+        |> assign(:groups, [])
         |> assign(:load_error, inspect(reason))
+    end
+  end
+
+  @doc """
+  Group a flat list of pages by their slug's directory (everything before
+  the last `/`). Bare top-level pages get the "(root)" key, sorted last.
+  Public so the grouping is unit-testable; not part of any external API.
+  """
+  def group_by_directory(pages) do
+    pages
+    |> Enum.group_by(fn page ->
+      case Path.dirname(page.slug) do
+        "." -> "(root)"
+        dir -> dir
+      end
+    end)
+    |> Enum.map(fn {dir, items} ->
+      %{
+        dir: dir,
+        label: directory_label(dir),
+        count: length(items),
+        pages: Enum.sort_by(items, & &1.title)
+      }
+    end)
+    |> Enum.sort_by(fn group ->
+      # Regular dirs alphabetically; root group always last.
+      if group.dir == "(root)", do: {1, ""}, else: {0, group.dir}
+    end)
+  end
+
+  defp directory_label("(root)"), do: "Top-level"
+
+  defp directory_label(dir) do
+    dir
+    |> String.split("/")
+    |> Enum.map(&humanize/1)
+    |> Enum.join(" › ")
+  end
+
+  defp humanize(segment) do
+    segment
+    |> String.replace("-", " ")
+    |> String.replace("_", " ")
+    |> String.split(" ")
+    |> Enum.map_join(" ", &String.capitalize/1)
+  end
+
+  # The "leaf" of a slug — `people/jane-doe` → `jane-doe`.
+  defp slug_leaf(slug) do
+    case Path.basename(slug) do
+      "" -> slug
+      leaf -> leaf
     end
   end
 
@@ -90,17 +150,43 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         body = Map.get(page, "compiled_truth") || Map.get(page, "content") || ""
         rendered = render_markdown(body)
 
+        # Outgoing links: prefer whatever `get_page` returns under common
+        # field names, fall back to parsing wiki-style [[links]] from the body.
+        # Backlinks (incoming links) aren't surfaced yet — pending a check
+        # of which upstream MCP tools are HTTP-accessible.
+        outgoing =
+          (Map.get(page, "outgoing_links") ||
+             Map.get(page, "links") ||
+             extract_wiki_links(body))
+          |> Enum.uniq()
+
         assign(socket,
           selected: %{slug: slug, title: Map.get(page, "title", slug), body: body},
-          rendered: rendered
+          rendered: rendered,
+          outgoing_links: outgoing
         )
 
       {:error, _reason} ->
         socket
         |> put_flash(:error, "Couldn't read that page.")
-        |> assign(selected: nil, rendered: nil)
+        |> assign(selected: nil, rendered: nil, outgoing_links: [])
     end
   end
+
+  @doc """
+  Pull `[[wiki-style/links]]` targets out of a markdown body. Returns
+  `[]` for non-binary input or no matches. Public for unit testing.
+  """
+  def extract_wiki_links(body) when is_binary(body) do
+    Regex.scan(~r/\[\[([^\]]+)\]\]/, body, capture: :all_but_first)
+    |> Enum.map(fn [target] ->
+      # `[[slug|display text]]` → keep slug only.
+      target |> String.split("|", parts: 2) |> List.first() |> String.trim()
+    end)
+    |> Enum.reject(&(&1 == ""))
+  end
+
+  def extract_wiki_links(_), do: []
 
   defp render_markdown(body) when is_binary(body) do
     case Earmark.as_html(body, compact_output: true) do
@@ -144,30 +230,27 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         <%= if @pages == [] do %>
           <.empty_state memory={@memory} load_error={@load_error} />
         <% else %>
-          <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[18rem_minmax(0,1fr)] divide-x divide-base-content/10">
-            <aside class="overflow-y-auto">
-              <ul class="divide-y divide-base-content/10">
-                <li :for={page <- @pages}>
-                  <.link
-                    patch={~p"/workspace/brains/#{@memory.id}/notes/#{page.slug}"}
-                    class={[
-                      "block px-5 py-3 hover:bg-base-content/5 transition-colors",
-                      @selected && @selected.slug == page.slug && "bg-base-content/10"
-                    ]}
-                  >
-                    <div class="text-sm font-medium truncate">{page.title}</div>
-                    <div class="text-xs text-base-content/55 truncate mt-0.5">{page.slug}</div>
-                  </.link>
-                </li>
-              </ul>
-            </aside>
+          <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[20rem_minmax(0,1fr)] divide-x divide-base-content/10">
+            <.directory_sidebar
+              groups={@groups}
+              memory={@memory}
+              selected={@selected}
+              total={length(@pages)}
+            />
 
             <article class="overflow-y-auto px-6 sm:px-10 py-10">
               <%= if @selected do %>
-                <header class="mb-6">
-                  <h1 class="display text-3xl tracking-tight">{@selected.title}</h1>
+                <header class="mb-2">
+                  <p class="text-xs text-base-content/55 truncate">{@selected.slug}</p>
+                  <h1 class="display text-3xl tracking-tight mt-1">{@selected.title}</h1>
                 </header>
                 <div class="chat-prose prose max-w-none">{@rendered}</div>
+
+                <.outgoing_links_panel
+                  :if={@outgoing_links != []}
+                  memory={@memory}
+                  links={@outgoing_links}
+                />
               <% else %>
                 <p class="text-base-content/55">Select a page from the sidebar.</p>
               <% end %>
@@ -179,17 +262,86 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
     """
   end
 
+  attr :groups, :list, required: true
+  attr :memory, :map, required: true
+  attr :selected, :map, default: nil
+  attr :total, :integer, required: true
+
+  defp directory_sidebar(assigns) do
+    ~H"""
+    <aside class="overflow-y-auto">
+      <div class="px-5 py-4 border-b border-base-content/10">
+        <h2 class="text-sm font-medium tracking-tight">Pages</h2>
+        <p class="text-xs text-base-content/55 mt-0.5">{@total} total</p>
+      </div>
+      <nav class="py-2">
+        <section :for={group <- @groups} class="px-3 py-2">
+          <h3 class="text-[11px] uppercase tracking-wider text-base-content/55 font-medium px-2 mb-1">
+            {group.label}
+            <span class="text-base-content/40">{group.count}</span>
+          </h3>
+          <ul>
+            <li :for={page <- group.pages}>
+              <.link
+                patch={~p"/workspace/brains/#{@memory.id}/notes/#{page.slug}"}
+                class={[
+                  "block px-2 py-1.5 rounded transition-colors hover:bg-base-content/5",
+                  @selected && @selected.slug == page.slug && "bg-base-content/10"
+                ]}
+              >
+                <div class="text-sm truncate">{page.title}</div>
+                <div class="text-xs text-base-content/50 truncate">{slug_leaf(page.slug)}</div>
+              </.link>
+            </li>
+          </ul>
+        </section>
+      </nav>
+    </aside>
+    """
+  end
+
+  attr :memory, :map, required: true
+  attr :links, :list, required: true
+
+  defp outgoing_links_panel(assigns) do
+    ~H"""
+    <section class="mt-12 pt-6 border-t border-base-content/10" aria-labelledby="outgoing-links">
+      <h2
+        id="outgoing-links"
+        class="text-xs uppercase tracking-wider text-base-content/55 font-medium"
+      >
+        Links
+      </h2>
+      <ul class="mt-3 flex flex-wrap gap-2">
+        <li :for={target <- @links}>
+          <.link
+            patch={~p"/workspace/brains/#{@memory.id}/notes/#{target}"}
+            class="inline-flex items-center px-2.5 py-1 rounded-full bg-base-content/5 hover:bg-base-content/10 text-xs transition-colors"
+          >
+            {target}
+          </.link>
+        </li>
+      </ul>
+    </section>
+    """
+  end
+
   attr :memory, :map, required: true
   attr :load_error, :string, default: nil
 
   defp empty_state(assigns) do
     ~H"""
     <div class="flex-1 flex items-center justify-center p-8">
-      <div class="max-w-lg text-center">
-        <p class="display text-2xl tracking-tight">Your brain is ready.</p>
+      <div class="max-w-xl text-center">
+        <p class="display text-2xl tracking-tight">Nothing here yet.</p>
         <p class="mt-3 text-base-content/65 text-sm">
-          Notes appear here once an agent writes them via MCP.
-          Connect Claude Desktop, ChatGPT, or your own agent to start writing.
+          A brain holds what you and your agents know — people, companies,
+          concepts, meetings, ideas — as cross-linked markdown pages. They'll
+          show up here, organized by type, as content gets added.
+        </p>
+        <p class="mt-3 text-base-content/65 text-sm">
+          To start, connect an agent (Claude Desktop, ChatGPT, your own claw)
+          and let it write here.
         </p>
 
         <p :if={@load_error} class="mt-3 text-error text-xs">

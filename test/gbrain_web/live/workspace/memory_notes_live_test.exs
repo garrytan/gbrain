@@ -1,0 +1,140 @@
+defmodule GBrainWeb.Workspace.MemoryNotesLiveTest do
+  use GBrainWeb.ConnCase, async: true
+
+  import Phoenix.LiveViewTest
+  import GBrain.TestHelpers
+
+  alias GBrainWeb.Workspace.MemoryNotesLive
+
+  defp session_as(conn, user) do
+    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+  end
+
+  defp page(slug, opts \\ []) do
+    %{slug: slug, title: opts[:title] || slug, type: opts[:type] || "note", updated_at: nil}
+  end
+
+  describe "group_by_directory/1" do
+    test "groups by the slug's directory prefix" do
+      groups =
+        MemoryNotesLive.group_by_directory([
+          page("people/jane-doe", title: "Jane Doe"),
+          page("people/john-smith", title: "John Smith"),
+          page("companies/acme", title: "Acme")
+        ])
+
+      assert [%{dir: "companies"}, %{dir: "people"}] = groups
+      assert hd(groups).pages |> Enum.map(& &1.title) == ["Acme"]
+      assert Enum.at(groups, 1).pages |> Enum.map(& &1.title) == ["Jane Doe", "John Smith"]
+    end
+
+    test "puts top-level pages in a (root) group, sorted last" do
+      groups =
+        MemoryNotesLive.group_by_directory([
+          page("RESOLVER", title: "RESOLVER"),
+          page("people/jane-doe", title: "Jane")
+        ])
+
+      assert Enum.map(groups, & &1.dir) == ["people", "(root)"]
+      assert List.last(groups).label == "Top-level"
+    end
+
+    test "preserves multi-level directories like media/articles" do
+      groups =
+        MemoryNotesLive.group_by_directory([
+          page("media/articles/why-startups-die", title: "Why startups die"),
+          page("media/x/some-tweet", title: "tweet"),
+          page("people/jane", title: "Jane")
+        ])
+
+      dirs = Enum.map(groups, & &1.dir)
+      assert "media/articles" in dirs
+      assert "media/x" in dirs
+      assert "people" in dirs
+    end
+
+    test "human-readable label uses › between segments" do
+      [%{label: label}] =
+        MemoryNotesLive.group_by_directory([page("media/articles/some-thing")])
+
+      assert label == "Media › Articles"
+    end
+
+    test "humanizes hyphenated directory names" do
+      [%{label: label}] =
+        MemoryNotesLive.group_by_directory([page("voice-notes/2026-05-10")])
+
+      assert label == "Voice Notes"
+    end
+
+    test "empty input → empty list" do
+      assert MemoryNotesLive.group_by_directory([]) == []
+    end
+
+    test "counts pages per group" do
+      groups =
+        MemoryNotesLive.group_by_directory([
+          page("a/1"),
+          page("a/2"),
+          page("b/1")
+        ])
+
+      assert Enum.find(groups, &(&1.dir == "a")).count == 2
+      assert Enum.find(groups, &(&1.dir == "b")).count == 1
+    end
+  end
+
+  describe "extract_wiki_links/1" do
+    test "pulls slugs out of [[link]] syntax" do
+      body = "Met with [[people/jane-doe]] yesterday about [[companies/acme]]."
+      assert MemoryNotesLive.extract_wiki_links(body) == ["people/jane-doe", "companies/acme"]
+    end
+
+    test "handles [[slug|display text]]" do
+      body = "See also [[concepts/founder-mode|founder mode]]."
+      assert MemoryNotesLive.extract_wiki_links(body) == ["concepts/founder-mode"]
+    end
+
+    test "returns [] for plain prose" do
+      assert MemoryNotesLive.extract_wiki_links("just some text") == []
+    end
+
+    test "handles non-binary input defensively" do
+      assert MemoryNotesLive.extract_wiki_links(nil) == []
+      assert MemoryNotesLive.extract_wiki_links(%{}) == []
+    end
+
+    test "trims whitespace inside the brackets" do
+      assert MemoryNotesLive.extract_wiki_links("[[ people/jane ]]") == ["people/jane"]
+    end
+  end
+
+  describe "empty-state render" do
+    test "shows the empty-state copy when the brain has no machine", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      memory = memory_fixture(org, %{name: "Empty Brain"})
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/notes")
+
+      # Either the empty-state copy renders, or the status banner does
+      # for an unprovisioned brain — both are acceptable end states. We
+      # care that the page renders cleanly without crashing.
+      assert html =~ "Empty Brain"
+    end
+
+    test "redirects when the user isn't a member of the brain's org", %{conn: conn} do
+      user = user_fixture()
+      stranger_org = org_fixture(creator: user_fixture())
+      memory = memory_fixture(stranger_org)
+
+      assert {:error, {:redirect, %{to: to}}} =
+               live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/notes")
+
+      # Either / (no orgs) or /workspace (orgs but not this one) — both
+      # are valid bounce destinations.
+      assert to in ["/", "/workspace"]
+    end
+  end
+end
