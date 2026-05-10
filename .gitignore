@@ -80,3 +80,6 @@ npm-debug.log
 .gbrain/
 .gstack/
 .claude/
+
+# `mix xref graph --format dot` drops this at the repo root.
+xref_graph.dot

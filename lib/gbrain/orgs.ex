@@ -93,52 +93,28 @@ defmodule GBrain.Orgs do
   # ── Deletion ────────────────────────────────────────────────────
 
   @doc """
-  Initiate an org delete: mark the org as deleting, mark each brain
-  `:destroying`, enqueue per-brain delete jobs, then enqueue a
-  `Workers.DeleteOrg` job that snoozes until every brain row is gone
-  before deleting the org row itself.
-
-  Idempotent — calling on an already-deleting org returns
-  `{:ok, org}` without re-enqueuing. The Oban worker has a unique
-  constraint so duplicate enqueues are deduped at the queue level.
-
-  Returns the updated org with `deleting_at` set, plus the org-level
-  Oban job. Per-brain jobs are fire-and-forget (their ids aren't
-  surfaced — the LV watches PubSub, not Oban).
+  Mark an org as deleting (sets `deleting_at`) and broadcast the
+  status flip. Idempotent — already-marked orgs return `{:ok, org}`
+  unchanged. The orchestration that drives the cascade (per-brain
+  delete fan-out, org-worker enqueue) lives on
+  `Workers.DeleteOrg.enqueue/2` so this context doesn't reference the
+  worker module — that back-edge would put `Orgs` and
+  `Workers.DeleteOrg` in a compile-time cycle (same pattern we
+  already broke on the harness side).
   """
-  @spec enqueue_delete(Org.t(), keyword()) ::
-          {:ok, Org.t(), Oban.Job.t()} | {:error, term()}
-  def enqueue_delete(%Org{} = org, opts \\ []) do
-    confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
+  @spec mark_deleting(Org.t()) :: {:ok, Org.t()} | {:error, Ecto.Changeset.t()}
+  def mark_deleting(%Org{deleting_at: nil} = org) do
+    case org |> Org.deleting_changeset() |> Repo.update() do
+      {:ok, marked} ->
+        broadcast_status(marked, :deleting)
+        {:ok, marked}
 
-    org =
-      case org do
-        %Org{deleting_at: nil} = active ->
-          {:ok, marked} = active |> Org.deleting_changeset() |> Repo.update()
-          broadcast_status(marked, :deleting)
-          marked
-
-        already ->
-          already
-      end
-
-    # Enqueue brain deletes. GBrain.Workers.DeleteHarness.enqueue already flips each
-    # machine to :destroying + broadcasts; we don't need to mirror that
-    # state machine here.
-    for harness <- GBrain.Harnesses.list_for_org(org) do
-      _ = GBrain.Workers.DeleteHarness.enqueue(harness, confirmed_by_user_id: confirmed_by)
-    end
-
-    args = %{
-      "org_id" => org.id,
-      "confirmed_by_user_id" => confirmed_by
-    }
-
-    case args |> GBrain.Workers.DeleteOrg.new() |> Oban.insert() do
-      {:ok, job} -> {:ok, org, job}
-      {:error, _} = err -> err
+      err ->
+        err
     end
   end
+
+  def mark_deleting(%Org{} = already_marked), do: {:ok, already_marked}
 
   @doc """
   Delete an org row + everything that hangs off it (memberships,

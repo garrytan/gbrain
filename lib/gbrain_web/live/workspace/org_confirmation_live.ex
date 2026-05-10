@@ -113,7 +113,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLive do
         :ok = Orgs.subscribe(org)
         Enum.each(harnesses, &Harnesses.subscribe(&1.id))
 
-        {:ok, org, _job} = Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
+        {:ok, org, _job} = GBrain.Workers.DeleteOrg.enqueue(org, confirmed_by_user_id: user.id)
 
         {:noreply,
          socket

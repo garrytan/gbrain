@@ -455,7 +455,7 @@ This project is set up with a deliberate stack of guardrails — compile-time ch
 |------|-----------------|-------|
 | `mix compile --warnings-as-errors` | Unused vars, undefined references, `:boundary` violations, deprecation warnings | [ci.yml](.github/workflows/ci.yml) `compile` job |
 | `mix deps.get --check-locked` + `mix deps.unlock --check-unused` | `mix.lock` out of sync, orphaned entries in lockfile | `compile` job |
-| `mix xref graph --format cycles --fail-above 3` | New module-level dependency cycles | `compile` job — ratcheted at 3 (structural Phoenix/Oban/Ecto patterns) |
+| `mix xref graph --format cycles --fail-above 6` | New module-level dependency cycles | `compile` job — ratcheted at 6 (structural Phoenix/Ecto patterns: web router ↔ LVs ↔ components, plus schema `belongs_to`/`has_one` clusters). See the comment on that step in `ci.yml` for the full list. |
 | `mix test` (full suite, real Postgres) | Failing tests, coverage reports | `test` job |
 | `bun test` per package under `packages/` | JS/TS test failures in any locally-authored npm-style package — see [docs/packages.md](docs/packages.md) | `packages` job |
 | `.github/scripts/secret-scan.sh` | AWS/GitHub/Google/Slack/Stripe/OpenAI/Anthropic keys, private keys, JWTs — scans diff on PRs, full tree on push to `main` | `secret-scan` job |

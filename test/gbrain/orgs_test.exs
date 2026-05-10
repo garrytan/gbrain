@@ -170,7 +170,7 @@ defmodule GBrain.OrgsTest do
       _b2 = harness_fixture(org)
 
       assert {:ok, %GBrain.Orgs.Org{deleting_at: %DateTime{}}, %Oban.Job{}} =
-               Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
+               GBrain.Workers.DeleteOrg.enqueue(org, confirmed_by_user_id: user.id)
 
       jobs = GBrain.Repo.all(Oban.Job)
       workers = Enum.frequencies_by(jobs, & &1.worker)
@@ -183,7 +183,7 @@ defmodule GBrain.OrgsTest do
       org = org_fixture(creator: user)
       :ok = Orgs.subscribe(org)
 
-      {:ok, _, _} = Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
+      {:ok, _, _} = GBrain.Workers.DeleteOrg.enqueue(org, confirmed_by_user_id: user.id)
 
       assert_receive {:org_event, :status, :deleting}, 500
     end
@@ -192,10 +192,10 @@ defmodule GBrain.OrgsTest do
       user = user_fixture()
       org = org_fixture(creator: user)
 
-      {:ok, marked, _} = Orgs.enqueue_delete(org, confirmed_by_user_id: user.id)
+      {:ok, marked, _} = GBrain.Workers.DeleteOrg.enqueue(org, confirmed_by_user_id: user.id)
       first_at = marked.deleting_at
 
-      {:ok, second, _} = Orgs.enqueue_delete(marked, confirmed_by_user_id: user.id)
+      {:ok, second, _} = GBrain.Workers.DeleteOrg.enqueue(marked, confirmed_by_user_id: user.id)
       assert second.deleting_at == first_at
     end
 
