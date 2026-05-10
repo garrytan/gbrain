@@ -19,8 +19,8 @@ defmodule GBrain.OpenClaw.Notes do
   token can't be used for GET /notes/secrets.md.
   """
 
-  alias GBrain.Harnesses
   alias GBrain.Harnesses.Harness
+  alias GBrain.Machines
   alias GBrain.OpenClaw.JWT
 
   @list_path "/gbrain/notes"
@@ -43,7 +43,7 @@ defmodule GBrain.OpenClaw.Notes do
   """
   @spec list(Harness.t()) :: {:ok, [map()]} | {:error, term()}
   def list(%Harness{} = harness) do
-    with {:ok, _machine} <- Harnesses.endpoint(harness),
+    with {:ok, _machine} <- Machines.endpoint(harness),
          {:ok, jwt} <- JWT.mint(harness, "GET", @list_path),
          {:ok, url} <- list_url(harness),
          {:ok, %{status: 200, body: body}} <-
@@ -78,7 +78,7 @@ defmodule GBrain.OpenClaw.Notes do
   defp do_read(harness, path) do
     request_path = "/gbrain/notes/" <> path
 
-    with {:ok, _machine} <- Harnesses.endpoint(harness),
+    with {:ok, _machine} <- Machines.endpoint(harness),
          {:ok, jwt} <- JWT.mint(harness, "GET", request_path),
          {:ok, base} <- base_url(harness),
          url = base <> request_path,
@@ -112,14 +112,14 @@ defmodule GBrain.OpenClaw.Notes do
   # convention — Docker host-port-map, Fly direct 6PN port). We just
   # decide http vs https from the gateway endpoint's scheme.
   defp base_url(%Harness{} = harness) do
-    with {:ok, %{host: host, port: port}} <- Harnesses.notes_endpoint(harness) do
+    with {:ok, %{host: host, port: port}} <- Machines.notes_endpoint(harness) do
       scheme = scheme_for(harness)
       {:ok, "#{scheme}://#{host}:#{port}"}
     end
   end
 
   defp scheme_for(%Harness{} = harness) do
-    case Harnesses.endpoint(harness) do
+    case Machines.endpoint(harness) do
       {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
       _ -> "http"
     end

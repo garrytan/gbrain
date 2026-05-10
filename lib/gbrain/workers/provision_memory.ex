@@ -22,6 +22,18 @@ defmodule GBrain.Workers.ProvisionMemory do
   alias GBrain.Memories.Memory
   alias GBrain.Machines.Machine
 
+  @doc """
+  Enqueue a provisioning job for `memory`. Same reason as on
+  `Workers.ProvisionHarness.enqueue/1`: lives on the worker so the
+  `Memories` context doesn't reference the worker module.
+  """
+  @spec enqueue(Memory.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue(%Memory{id: memory_id}) do
+    %{"memory_id" => memory_id}
+    |> __MODULE__.new()
+    |> Oban.insert()
+  end
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"memory_id" => memory_id}}) do
     case Memories.get(memory_id) do

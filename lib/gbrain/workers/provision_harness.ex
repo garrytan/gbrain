@@ -19,6 +19,31 @@ defmodule GBrain.Workers.ProvisionHarness do
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines.Machine
 
+  @doc """
+  Enqueue a provisioning job for `harness`. Lives on the worker (not
+  on the `Harnesses` context) so the context doesn't reference the
+  worker module — that back-edge is what would otherwise put
+  `Harnesses` and `Workers.ProvisionHarness` in a compile-time cycle.
+  """
+  @spec enqueue(Harness.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue(%Harness{id: harness_id}) do
+    %{"harness_id" => harness_id}
+    |> __MODULE__.new()
+    |> Oban.insert()
+  end
+
+  @doc """
+  Wipe the machine + adapter resources and re-enqueue. Lives here for
+  the same cycle-avoidance reason as `enqueue/1`.
+  """
+  @spec reset(Harness.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def reset(%Harness{} = harness) do
+    GBrain.Harnesses.Events.log(harness, "[reset] destroying current machine…")
+    _ = Harnesses.destroy_machine(harness)
+    GBrain.Harnesses.Events.log(harness, "[reset] re-enqueuing provisioning")
+    enqueue(harness)
+  end
+
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"harness_id" => harness_id}}) do
     case Harnesses.get(harness_id) do

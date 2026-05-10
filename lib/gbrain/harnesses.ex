@@ -15,14 +15,12 @@ defmodule GBrain.Harnesses do
 
   import Ecto.Query
   alias GBrain.Repo
-  alias GBrain.Harnesses.{Harness, Entitlement}
+  alias GBrain.Harnesses.{Harness, Entitlement, Events}
   alias GBrain.Machines
   alias GBrain.Machines.{Machine, FlyDetail}
   alias GBrain.OpenClaw.Credential, as: OpenClawCredential
   alias GBrain.Orgs.Org
   alias GBrain.Infra.MachineAdapter
-
-  @pubsub GBrain.PubSub
 
   # ── Harnesses ───────────────────────────────────────────────────
 
@@ -312,11 +310,15 @@ defmodule GBrain.Harnesses do
   defp format_reason(reason), do: inspect(reason)
 
   # ── PubSub: per-brain event stream ──────────────────────────────
+  #
+  # The actual broadcast/subscribe lives in `GBrain.Harnesses.Events`
+  # so submodules can use it without forming a back-edge into this
+  # context. The functions below are thin delegates kept for the
+  # external API surface (LiveViews, tests, controllers).
 
   @doc "Topic string for a brain's event stream."
   @spec topic(Harness.t() | integer()) :: String.t()
-  def topic(%Harness{id: id}), do: topic(id)
-  def topic(id) when is_integer(id), do: "harness:#{id}"
+  defdelegate topic(harness_or_id), to: Events
 
   @doc """
   Subscribe the calling process to a brain's event stream. Receives
@@ -327,22 +329,18 @@ defmodule GBrain.Harnesses do
     * `{:harness_event, :status, status :: atom()}` — status transition
   """
   @spec subscribe(Harness.t() | integer()) :: :ok | {:error, term()}
-  def subscribe(brain_or_id) do
-    Phoenix.PubSub.subscribe(@pubsub, topic(brain_or_id))
-  end
+  defdelegate subscribe(harness_or_id), to: Events
 
   @doc "Broadcast a step-log message to the brain's topic."
-  def log(%Harness{} = harness, message) when is_binary(message) do
-    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :log, message})
-    :ok
-  end
+  @spec log(Harness.t(), String.t()) :: :ok
+  defdelegate log(harness, message), to: Events
 
   @doc """
   Broadcast a step-log message **and** persist it onto the machine's
   timeline so it survives a page refresh.
   """
   def log_persistent(%Harness{} = harness, message) when is_binary(message) do
-    log(harness, message)
+    Events.log(harness, message)
 
     _ =
       GBrain.Harnesses.Lifecycle.log_event(harness, :provision_worker, reason: message)
@@ -351,52 +349,8 @@ defmodule GBrain.Harnesses do
   end
 
   @doc "Broadcast a status transition to the brain's topic."
-  def broadcast_status(%Harness{} = harness, status) when is_atom(status) do
-    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :status, status})
-    :ok
-  end
-
-  @doc """
-  Enqueue an Oban job to provision this brain.
-  """
-  @spec enqueue_provision(Harness.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue_provision(%Harness{id: harness_id}) do
-    %{"harness_id" => harness_id}
-    |> GBrain.Workers.ProvisionHarness.new()
-    |> Oban.insert()
-  end
-
-  @doc """
-  Enqueue an Oban job to permanently destroy this brain.
-  """
-  @spec enqueue_delete(Harness.t(), keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue_delete(%Harness{id: harness_id} = harness, opts \\ []) do
-    confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
-
-    _ =
-      GBrain.Harnesses.Lifecycle.mark_destroying(harness,
-        reason: "destroy confirmed by user",
-        metadata: %{"confirmed_by_user_id" => confirmed_by}
-      )
-
-    %{
-      "harness_id" => harness_id,
-      "confirmed_by_user_id" => confirmed_by
-    }
-    |> GBrain.Workers.DeleteHarness.new()
-    |> Oban.insert()
-  end
-
-  @doc """
-  Wipe the machine row + adapter resources and re-enqueue provisioning.
-  """
-  @spec reset(Harness.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def reset(%Harness{} = harness) do
-    log(harness, "[reset] destroying current machine…")
-    _ = destroy_machine(harness)
-    log(harness, "[reset] re-enqueuing provisioning")
-    enqueue_provision(harness)
-  end
+  @spec broadcast_status(Harness.t(), atom()) :: :ok
+  defdelegate broadcast_status(harness, status), to: Events
 
   @doc """
   Recreate the brain's container against the current runtime image

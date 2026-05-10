@@ -26,7 +26,7 @@ defmodule GBrain.Memories.Pairing do
 
   require Logger
 
-  alias GBrain.Memories
+  alias GBrain.Machines
   alias GBrain.Memories.Memory
   alias GBrain.Machines.Machine
   alias GBrain.Repo
@@ -43,7 +43,7 @@ defmodule GBrain.Memories.Pairing do
   def ensure_paired(%Memory{internal_client_id: id}) when is_binary(id) and id != "", do: :ok
 
   def ensure_paired(%Memory{} = memory) do
-    case Memories.current_machine(memory) do
+    case Machines.current_machine_for(memory) do
       nil ->
         {:error, :no_machine}
 

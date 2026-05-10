@@ -18,6 +18,7 @@ defmodule GBrain.Machines do
   alias GBrain.Machines.{Machine, Health, HealthTransition, FlyDetail}
   alias GBrain.Harnesses.Harness
   alias GBrain.Memories.Memory
+  alias GBrain.Infra.MachineAdapter
 
   # ── Machine rows ────────────────────────────────────────────────
 
@@ -47,13 +48,45 @@ defmodule GBrain.Machines do
 
   @doc """
   The machine an application currently points at, or nil. Accepts a
-  Harness or a Memory; both carry a `machine_id`.
+  Harness or a Memory; both carry a `machine_id`. If the passed
+  struct has `machine_id: nil` we refetch from the DB before giving
+  up — callers often hold the pre-provision struct and we don't want
+  every lookup to silently return nil for stale references.
   """
   @spec current_machine_for(Harness.t() | Memory.t()) :: Machine.t() | nil
-  def current_machine_for(%Harness{machine_id: nil}), do: nil
-  def current_machine_for(%Harness{machine_id: id}), do: Repo.get(Machine, id)
-  def current_machine_for(%Memory{machine_id: nil}), do: nil
-  def current_machine_for(%Memory{machine_id: id}), do: Repo.get(Machine, id)
+  def current_machine_for(%Harness{machine_id: id}) when is_integer(id), do: Repo.get(Machine, id)
+
+  def current_machine_for(%Harness{id: id}) do
+    case Repo.get(Harness, id) do
+      %Harness{machine_id: m_id} when is_integer(m_id) -> Repo.get(Machine, m_id)
+      _ -> nil
+    end
+  end
+
+  def current_machine_for(%Memory{machine_id: id}) when is_integer(id), do: Repo.get(Machine, id)
+
+  def current_machine_for(%Memory{id: id}) do
+    case Repo.get(Memory, id) do
+      %Memory{machine_id: m_id} when is_integer(m_id) -> Repo.get(Machine, m_id)
+      _ -> nil
+    end
+  end
+
+  @doc """
+  Run a shell command inside a machine's container. Operator escape
+  hatch and the single entry point cycle-bound submodules (pairing,
+  log streamer, lifecycle) use to talk to a brain's container. Lives
+  here, not on `Harnesses` / `Memories`, so callers can reach it
+  without forming a back-edge into those contexts.
+  """
+  @spec exec(Machine.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
+  def exec(%Machine{external_id: nil}, _cmd), do: {:error, :no_external_id}
+
+  def exec(%Machine{external_id: external_id}, cmd)
+      when is_binary(external_id) and is_list(cmd) do
+    adapter = MachineAdapter.adapter()
+    adapter.exec(external_id, cmd, adapter.per_call_opts())
+  end
 
   @doc """
   Update the machine's `external_id` column. Idempotent for a
@@ -77,6 +110,38 @@ defmodule GBrain.Machines do
     machine
     |> Machine.endpoint_url_changeset(url)
     |> Repo.update()
+  end
+
+  @doc """
+  Resolve a Harness/Memory to its Machine if-and-only-if the machine
+  has an `endpoint_url` set (i.e., the runtime is reachable). Used by
+  the gateway-protocol layer (OpenClaw) so it doesn't have to go
+  through the Harnesses/Memories context just to look up a machine.
+  """
+  @spec endpoint(Harness.t() | Memory.t()) ::
+          {:ok, Machine.t()} | {:error, :no_machine | :no_endpoint_url}
+  def endpoint(owner) do
+    case current_machine_for(owner) do
+      nil -> {:error, :no_machine}
+      %Machine{endpoint_url: nil} -> {:error, :no_endpoint_url}
+      %Machine{} = machine -> {:ok, machine}
+    end
+  end
+
+  @doc """
+  Resolve a Harness/Memory to its OpenClaw notes-plugin endpoint
+  (host + port). The plugin listens on a different port than the
+  agent gateway; the adapter's `notes_endpoint_for/2` gives us the
+  right one.
+  """
+  @spec notes_endpoint(Harness.t() | Memory.t()) ::
+          {:ok, %{host: String.t(), port: integer()}} | {:error, term()}
+  def notes_endpoint(owner) do
+    with {:ok, %Machine{} = machine} <- endpoint(owner) do
+      adapter = MachineAdapter.adapter()
+      tenant_opts = adapter.per_call_opts()
+      adapter.notes_endpoint_for(adapter_name(machine), tenant_opts)
+    end
   end
 
   @doc """

@@ -64,7 +64,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
          "paid" <- session["payment_status"],
          :ok <- authorize_session_for(current_user, session),
          {:ok, harness, _entitlement, _org} <- finalize(session, pending) do
-      {:ok, _job} = Harnesses.enqueue_provision(harness)
+      {:ok, _job} = GBrain.Workers.ProvisionHarness.enqueue(harness)
 
       conn
       |> delete_session(:pending_brain)

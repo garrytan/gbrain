@@ -42,8 +42,8 @@ defmodule GBrain.Harnesses.Lifecycle do
 
   import Ecto.Query, only: [from: 2]
 
-  alias GBrain.Harnesses
-  alias GBrain.Harnesses.Harness
+  alias GBrain.Harnesses.{Events, Harness}
+  alias GBrain.Machines
   alias GBrain.Machines.Machine
   alias GBrain.Machines.Transition, as: MachineTransition
   alias GBrain.Repo
@@ -141,7 +141,7 @@ defmodule GBrain.Harnesses.Lifecycle do
   @spec log_event(Harness.t(), source(), keyword()) ::
           {:ok, MachineTransition.t()} | {:error, term()}
   def log_event(%Harness{} = harness, source, opts \\ []) do
-    case Harnesses.current_machine(harness) do
+    case Machines.current_machine_for(harness) do
       nil ->
         {:error, :no_machine}
 
@@ -208,7 +208,7 @@ defmodule GBrain.Harnesses.Lifecycle do
   # tagged tuple.
   defp transition(%Harness{} = harness, target_status, source, opts)
        when is_atom(target_status) do
-    case Harnesses.current_machine(harness) do
+    case Machines.current_machine_for(harness) do
       nil ->
         {:error, :no_machine}
 
@@ -223,7 +223,7 @@ defmodule GBrain.Harnesses.Lifecycle do
                |> Repo.update(),
              {:ok, _row} <-
                log_transition_row(updated.id, current, target_status, source, reason, metadata) do
-          Harnesses.broadcast_status(harness, target_status)
+          Events.broadcast_status(harness, target_status)
 
           GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
             kind: :lifecycle,

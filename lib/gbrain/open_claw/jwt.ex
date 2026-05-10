@@ -28,7 +28,7 @@ defmodule GBrain.OpenClaw.JWT do
   `docs/plans/openclaw-workspace-surfaces.md`.
   """
 
-  alias GBrain.Harnesses
+  alias GBrain.AgentControl
   alias GBrain.Harnesses.Harness
 
   @default_ttl_seconds 60
@@ -57,7 +57,7 @@ defmodule GBrain.OpenClaw.JWT do
     user_id = Keyword.get(opts, :user_id)
     now = Keyword.get(opts, :now, DateTime.utc_now())
 
-    with {:ok, secret} <- Harnesses.auth_token(harness) do
+    with {:ok, secret} <- AgentControl.auth_token(harness) do
       now_unix = DateTime.to_unix(now)
 
       claims = %{
@@ -96,7 +96,7 @@ defmodule GBrain.OpenClaw.JWT do
           {:ok, map()} | {:error, term()}
   def verify(%Harness{} = harness, token, expected_method, expected_path)
       when is_binary(token) and is_binary(expected_method) and is_binary(expected_path) do
-    with {:ok, secret} <- Harnesses.auth_token(harness) do
+    with {:ok, secret} <- AgentControl.auth_token(harness) do
       signer = Joken.Signer.create("HS256", secret)
       expected_aud = "brain:#{harness.id}"
       expected_req = "#{expected_method} #{expected_path}"

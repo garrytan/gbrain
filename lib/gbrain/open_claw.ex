@@ -53,8 +53,9 @@ defmodule GBrain.OpenClaw do
 
   alias GBrain.Repo
   alias GBrain.Accounts.User
-  alias GBrain.Harnesses
-  alias GBrain.Harnesses.Harness
+  alias GBrain.AgentControl
+  alias GBrain.Harnesses.{Events, Harness}
+  alias GBrain.Machines
   alias GBrain.OpenClaw.Message
   alias GBrain.OpenClaw.PendingRegistry
 
@@ -110,10 +111,10 @@ defmodule GBrain.OpenClaw do
 
     final_timeout_ms = timeout_seconds * 1_000 + 30_000
 
-    with {:ok, %{endpoint_url: url}} <- Harnesses.endpoint(harness),
-         {:ok, token} <- Harnesses.auth_token(harness),
-         :ok <- GBrain.AgentControl.ensure_paired(harness, timeout_ms: 30_000),
-         client = GBrain.AgentControl.client_for(harness),
+    with {:ok, %{endpoint_url: url}} <- Machines.endpoint(harness),
+         {:ok, token} <- AgentControl.auth_token(harness),
+         :ok <- AgentControl.ensure_paired(harness, timeout_ms: 30_000),
+         client = AgentControl.client_for(harness),
          {:ok, payload} <-
            client.call(url, token, "agent", params,
              scopes: ["operator.read", "operator.write"],
@@ -345,7 +346,7 @@ defmodule GBrain.OpenClaw do
   #     existing status reflects reality — don't trample.
   defp maybe_mark_degraded(harness, reason)
        when reason in [:gateway_readiness_timeout, :pairing_timeout] do
-    case GBrain.Harnesses.current_machine(harness) do
+    case Machines.current_machine_for(harness) do
       %GBrain.Machines.Machine{status: :running} ->
         GBrain.Harnesses.Lifecycle.mark_degraded(harness, reason: "chat: #{inspect(reason)}")
 
@@ -434,7 +435,7 @@ defmodule GBrain.OpenClaw do
   def broadcast_pending(%Harness{} = harness, pending?) when is_boolean(pending?) do
     Phoenix.PubSub.broadcast(
       @pubsub,
-      Harnesses.topic(harness),
+      Events.topic(harness),
       {:harness_event, :pending, pending?}
     )
 
@@ -443,7 +444,7 @@ defmodule GBrain.OpenClaw do
 
   @doc "Broadcast a chat message to the brain's topic."
   def broadcast_message(%Harness{} = harness, %Message{} = msg) do
-    Phoenix.PubSub.broadcast(@pubsub, Harnesses.topic(harness), {:harness_event, :message, msg})
+    Phoenix.PubSub.broadcast(@pubsub, Events.topic(harness), {:harness_event, :message, msg})
     :ok
   end
 
@@ -459,7 +460,7 @@ defmodule GBrain.OpenClaw do
   # ── Internals ───────────────────────────────────────────────────
 
   defp external_machine_id(%Harness{} = harness) do
-    case Harnesses.current_machine(harness) do
+    case Machines.current_machine_for(harness) do
       %{external_id: id} when is_binary(id) -> id
       _ -> nil
     end

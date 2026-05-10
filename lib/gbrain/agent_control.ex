@@ -45,6 +45,21 @@ defmodule GBrain.AgentControl do
   end
 
   @doc """
+  Convenience: the brain's per-agent shared-secret (for HMAC-signing
+  plugin calls, JWT minting, etc). Wraps `credentials_for/1` with the
+  common error tuple. Lives here, not on `Harnesses`, so the OpenClaw
+  subsystem can mint JWTs without forming a back-edge into the
+  context.
+  """
+  @spec auth_token(Harness.t()) :: {:ok, String.t()} | {:error, :no_credentials}
+  def auth_token(%Harness{} = harness) do
+    case credentials_for(harness) do
+      nil -> {:error, :no_credentials}
+      %{auth_token: token} -> {:ok, token}
+    end
+  end
+
+  @doc """
   Drive the brain's first-connect pairing in-band so that by the time
   this returns, mothership-side code can talk to the agent without any
   manual approval step. Idempotent — already-paired brains take a

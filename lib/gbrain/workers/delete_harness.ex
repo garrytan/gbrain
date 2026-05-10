@@ -15,7 +15,33 @@ defmodule GBrain.Workers.DeleteHarness do
   use Oban.Worker, queue: :provisioning, max_attempts: 5
 
   alias GBrain.Harnesses
-  alias GBrain.Harnesses.Harness
+  alias GBrain.Harnesses.{Harness, Lifecycle}
+
+  @doc """
+  Enqueue a delete job for `harness`. Marks the harness `:destroying`
+  in the same transaction-ish window so the UI flips immediately and
+  the operator-confirmation timeline gets a row.
+
+  Lives on the worker, not on `Harnesses`, so the context doesn't
+  reference the worker module — that back-edge is the cycle source.
+  """
+  @spec enqueue(Harness.t(), keyword()) :: {:ok, Oban.Job.t()} | {:error, term()}
+  def enqueue(%Harness{id: harness_id} = harness, opts \\ []) do
+    confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
+
+    _ =
+      Lifecycle.mark_destroying(harness,
+        reason: "destroy confirmed by user",
+        metadata: %{"confirmed_by_user_id" => confirmed_by}
+      )
+
+    %{
+      "harness_id" => harness_id,
+      "confirmed_by_user_id" => confirmed_by
+    }
+    |> __MODULE__.new()
+    |> Oban.insert()
+  end
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: args}) do

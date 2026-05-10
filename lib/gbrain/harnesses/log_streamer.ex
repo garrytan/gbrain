@@ -27,9 +27,10 @@ defmodule GBrain.Harnesses.LogStreamer do
 
   use Task, restart: :transient
 
-  alias GBrain.Harnesses
-  alias GBrain.Harnesses.Harness
+  alias GBrain.Harnesses.{Events, Harness}
+  alias GBrain.Machines
   alias GBrain.Machines.Machine
+  alias GBrain.Repo
 
   @poll_ms 2_000
   @max_idle_polls 1_800
@@ -55,10 +56,10 @@ defmodule GBrain.Harnesses.LogStreamer do
   @spec start(Harness.t() | integer()) ::
           DynamicSupervisor.on_start_child() | {:ok, :no_op}
   def start(%Harness{} = harness),
-    do: start_with_machine(harness, Harnesses.current_machine(harness))
+    do: start_with_machine(harness, Machines.current_machine_for(harness))
 
   def start(harness_id) when is_integer(harness_id) do
-    case Harnesses.get(harness_id) do
+    case Repo.get(Harness, harness_id) do
       nil -> {:ok, :no_op}
       %Harness{} = harness -> start(harness)
     end
@@ -148,7 +149,7 @@ defmodule GBrain.Harnesses.LogStreamer do
 
     case System.find_executable("docker") do
       nil ->
-        Harnesses.log(harness, "[streamer] docker binary not on PATH; no log stream available")
+        Events.log(harness, "[streamer] docker binary not on PATH; no log stream available")
         :ok
 
       docker ->
@@ -161,7 +162,7 @@ defmodule GBrain.Harnesses.LogStreamer do
             args: ["logs", "-f", "--tail", "200", container]
           ])
 
-        Harnesses.log(harness, "[streamer] following docker logs for #{container}")
+        Events.log(harness, "[streamer] following docker logs for #{container}")
         docker_loop(harness, port)
     end
   end
@@ -169,11 +170,11 @@ defmodule GBrain.Harnesses.LogStreamer do
   defp docker_loop(harness, port) do
     receive do
       {^port, {:data, {_kind, line}}} ->
-        Harnesses.log(harness, sanitize(line))
+        Events.log(harness, sanitize(line))
         docker_loop(harness, port)
 
       {^port, {:exit_status, status}} ->
-        Harnesses.log(harness, "[streamer] docker logs exited (status #{status})")
+        Events.log(harness, "[streamer] docker logs exited (status #{status})")
         :ok
     end
   end
@@ -192,7 +193,7 @@ defmodule GBrain.Harnesses.LogStreamer do
         :ok
 
       {:ok, :missing} ->
-        Harnesses.log(harness, "[streamer] machine no longer exists on Fly")
+        Events.log(harness, "[streamer] machine no longer exists on Fly")
         :ok
 
       {:ok, state} when state == last_state ->
@@ -200,13 +201,13 @@ defmodule GBrain.Harnesses.LogStreamer do
         poll_fly(harness, machine, state, idle_polls + 1)
 
       {:ok, state} ->
-        Harnesses.log(harness, "[streamer] fly state: #{state}")
-        Harnesses.broadcast_status(harness, map_fly_state(state))
+        Events.log(harness, "[streamer] fly state: #{state}")
+        Events.broadcast_status(harness, map_fly_state(state))
         Process.sleep(@poll_ms)
         poll_fly(harness, machine, state, 0)
 
       {:error, reason} ->
-        Harnesses.log(harness, "[streamer] fly poll error: #{inspect(reason)}")
+        Events.log(harness, "[streamer] fly poll error: #{inspect(reason)}")
         Process.sleep(@poll_ms)
         poll_fly(harness, machine, last_state, idle_polls + 1)
     end

@@ -215,7 +215,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
     # the org dashboard once the brain row is gone.
     :ok = Harnesses.subscribe(harness.id)
 
-    {:ok, _job} = Harnesses.enqueue_delete(harness, confirmed_by_user_id: user.id)
+    {:ok, _job} = GBrain.Workers.DeleteHarness.enqueue(harness, confirmed_by_user_id: user.id)
 
     {:noreply,
      socket
@@ -229,7 +229,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
   defp dispatch("reprovision", socket) do
     %{harness: harness} = socket.assigns
 
-    case Harnesses.reset(harness) do
+    case GBrain.Workers.ProvisionHarness.reset(harness) do
       {:ok, _job} ->
         {:noreply,
          socket

@@ -47,19 +47,24 @@ jobs:
       - run: mix deps.unlock --check-unused
       - run: mix compile --warnings-as-errors
       # Ratchet on module cycles: gate against regression from the current
-      # count. The four cycles we currently tolerate are all structural
+      # count. The seven cycles we currently tolerate are all structural
       # Phoenix/Ecto patterns, not real complexity problems:
-      #   1. 42-long gbrain_web web sea (router ↔ controllers ↔ LVs ↔
-      #      components ↔ workers — verified routes + shared imports
-      #      cross-reference everything)
+      #   1. ~46-long gbrain_web web sea (router ↔ controllers ↔ LVs ↔
+      #      components — verified routes + shared imports cross-reference
+      #      everything)
       #   2. orgs schema 4-cycle (Org ↔ Membership ↔ InviteLink ↔
       #      JoinRequest — mutual has_many/belongs_to)
-      #   3. brains schema 4-cycle (Brain ↔ Entitlement ↔ Machine ↔
-      #      MachineFlyDetail — same)
-      #   4. accounts 2-cycle (User ↔ OAuthIdentity — same)
+      #   3. machines schema 4-cycle (Machine ↔ Health ↔ FlyDetail ↔
+      #      Transition — same)
+      #   4. orgs ↔ workers/delete_org 2-cycle (context calls worker.new,
+      #      worker calls context — same shape we extracted on the harness
+      #      side, follow-up to repeat for orgs)
+      #   5. memories Memory ↔ Entitlement 2-cycle (belongs_to / has_one)
+      #   6. harnesses Harness ↔ Entitlement 2-cycle (same)
+      #   7. accounts User ↔ OAuthIdentity 2-cycle (same)
       # Raise the threshold only after intentionally adding a cycle;
       # lower it when one is removed.
-      - run: mix xref graph --format cycles --fail-above 4
+      - run: mix xref graph --format cycles --fail-above 7
 
   test:
     name: test

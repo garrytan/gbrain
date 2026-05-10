@@ -13,8 +13,8 @@ defmodule GBrain.OpenClaw.Cron do
   plan in docs/plans for the broader migration.
   """
 
-  alias GBrain.Harnesses
   alias GBrain.Harnesses.Harness
+  alias GBrain.Machines
   alias GBrain.OpenClaw.JWT
 
   @path "/gbrain/cron"
@@ -31,7 +31,7 @@ defmodule GBrain.OpenClaw.Cron do
   """
   @spec list(Harness.t()) :: {:ok, map()} | {:error, term()}
   def list(%Harness{} = harness) do
-    with {:ok, _machine} <- Harnesses.endpoint(harness),
+    with {:ok, _machine} <- Machines.endpoint(harness),
          {:ok, jwt} <- JWT.mint(harness, "GET", @path),
          {:ok, url} <- url_for(harness),
          {:ok, %{status: 200, body: body}} when is_map(body) <-
@@ -47,7 +47,7 @@ defmodule GBrain.OpenClaw.Cron do
   end
 
   defp url_for(%Harness{} = harness) do
-    with {:ok, %{host: host, port: port}} <- Harnesses.notes_endpoint(harness) do
+    with {:ok, %{host: host, port: port}} <- Machines.notes_endpoint(harness) do
       scheme = scheme_for(harness)
       {:ok, "#{scheme}://#{host}:#{port}#{@path}"}
     end
@@ -57,7 +57,7 @@ defmodule GBrain.OpenClaw.Cron do
   # it (the openclaw-to-gbrain-host plugin spins up the listener) so
   # we control keepAliveTimeout. Notes endpoint = the right port.
   defp scheme_for(%Harness{} = harness) do
-    case Harnesses.endpoint(harness) do
+    case Machines.endpoint(harness) do
       {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
       _ -> "http"
     end

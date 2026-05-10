@@ -19,6 +19,7 @@ defmodule GBrain do
       AgentControl,
       Harnesses,
       Harnesses.AdminBus,
+      Harnesses.Events,
       Harnesses.Harness,
       Harnesses.Entitlement,
       Harnesses.Lifecycle,
@@ -59,6 +60,9 @@ defmodule GBrain do
       Vault,
       Waitlist,
       Waitlist.Entry,
+      Workers.DeleteHarness,
+      Workers.ProvisionHarness,
+      Workers.ProvisionMemory,
       Billing.Stripe,
       OAuth.Google
     ]

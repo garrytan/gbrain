@@ -116,7 +116,7 @@ defmodule GBrain.HarnessesTest do
         {:ok, _machine} = Harnesses.provision(harness)
         assert Harnesses.current_machine(harness) != nil
 
-        assert {:ok, %Oban.Job{}} = Harnesses.reset(harness)
+        assert {:ok, %Oban.Job{}} = GBrain.Workers.ProvisionHarness.reset(harness)
         assert Harnesses.current_machine(harness) == nil
       end)
     end
@@ -125,7 +125,7 @@ defmodule GBrain.HarnessesTest do
       harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert {:ok, %Oban.Job{}} = Harnesses.reset(harness)
+        assert {:ok, %Oban.Job{}} = GBrain.Workers.ProvisionHarness.reset(harness)
       end)
     end
   end
@@ -198,7 +198,7 @@ defmodule GBrain.HarnessesTest do
         {:ok, machine} = Harnesses.provision(harness)
         assert machine.status == :running
 
-        {:ok, _job} = Harnesses.enqueue_delete(harness, confirmed_by_user_id: 0)
+        {:ok, _job} = GBrain.Workers.DeleteHarness.enqueue(harness, confirmed_by_user_id: 0)
 
         # Lifecycle status flips immediately, before the worker runs.
         # derive_status surfaces it because lifecycle != :running.
@@ -212,7 +212,7 @@ defmodule GBrain.HarnessesTest do
       harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert {:ok, _job} = Harnesses.enqueue_delete(harness, confirmed_by_user_id: 0)
+        assert {:ok, _job} = GBrain.Workers.DeleteHarness.enqueue(harness, confirmed_by_user_id: 0)
       end)
     end
   end

@@ -23,8 +23,8 @@ defmodule GBrain.OpenClaw.Pairing do
 
   require Logger
 
-  alias GBrain.Harnesses
-  alias GBrain.Harnesses.Harness
+  alias GBrain.Harnesses.{Events, Harness}
+  alias GBrain.Machines
   alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Credential
 
@@ -103,7 +103,7 @@ defmodule GBrain.OpenClaw.Pairing do
         {:error, :gateway_readiness_timeout}
 
       readiness.(harness, machine) == :ok ->
-        Harnesses.log(harness, "[pair] gateway ready")
+        Events.log(harness, "[pair] gateway ready")
         :ok
 
       true ->
@@ -116,7 +116,7 @@ defmodule GBrain.OpenClaw.Pairing do
   # still accepts. Status must be :healthy — :degraded / :unreachable
   # mean we DO want to re-probe via exec.
   defp health_fresh?(%Machine{} = machine) do
-    case Harnesses.get_health(machine) do
+    case Machines.get_health(machine) do
       %{status: :healthy, last_probed_at: %DateTime{} = at} ->
         DateTime.diff(DateTime.utc_now(), at, :millisecond) < 60_000
 
@@ -130,9 +130,9 @@ defmodule GBrain.OpenClaw.Pairing do
   # has no business knowing whether the underlying compute is Fly,
   # Docker, or a stub. The compute adapter is hidden behind the
   # `Brains` context — see the boundary rule on `GBrain.OpenClaw`.
-  defp default_readiness(%Harness{} = harness, %Machine{external_id: external_id})
+  defp default_readiness(%Harness{}, %Machine{external_id: external_id} = machine)
        when is_binary(external_id) do
-    case Harnesses.exec(harness, ["openclaw", "gateway", "health"]) do
+    case Machines.exec(machine, ["openclaw", "gateway", "health"]) do
       {:ok, output} ->
         if String.contains?(String.downcase(output), "ok"), do: :ok, else: :not_ready
 
@@ -153,13 +153,13 @@ defmodule GBrain.OpenClaw.Pairing do
       true ->
         case deps[:ws_caller].(url, token) do
           {:ok, _payload} ->
-            Harnesses.log(harness, "[pair] mothership paired with brain")
+            Events.log(harness, "[pair] mothership paired with brain")
             :ok
 
           {:error,
            {:rpc_error, %{"code" => "NOT_PAIRED", "details" => %{"requestId" => request_id}}}}
           when is_binary(request_id) ->
-            Harnesses.log(harness, "[pair] approving pairing request #{request_id}")
+            Events.log(harness, "[pair] approving pairing request #{request_id}")
 
             case deps[:approver].(harness, machine, token, request_id) do
               :ok ->
@@ -170,13 +170,13 @@ defmodule GBrain.OpenClaw.Pairing do
                 loop(harness, machine, url, token, deadline, deps)
 
               {:error, reason} ->
-                Harnesses.log(harness, "[pair] approve failed: #{inspect(reason)}")
+                Events.log(harness, "[pair] approve failed: #{inspect(reason)}")
                 {:error, {:approve_failed, reason}}
             end
 
           {:error, {:rpc_error, _} = err} ->
             # A schema/scope error that won't resolve by retrying.
-            Harnesses.log(harness, "[pair] RPC error: #{inspect(err)}")
+            Events.log(harness, "[pair] RPC error: #{inspect(err)}")
             {:error, err}
 
           {:error, _transient} ->
@@ -202,8 +202,8 @@ defmodule GBrain.OpenClaw.Pairing do
     do: OpenclawGateway.call(url, token, "health", %{}, scopes: @paired_scopes)
 
   defp default_approve(
-         %Harness{} = harness,
-         %Machine{external_id: external_id},
+         %Harness{},
+         %Machine{external_id: external_id} = machine,
          token,
          request_id
        )
@@ -220,7 +220,7 @@ defmodule GBrain.OpenClaw.Pairing do
       "device.pair.approve"
     ]
 
-    case Harnesses.exec(harness, cmd) do
+    case Machines.exec(machine, cmd) do
       {:ok, _output} -> :ok
       {:error, _} = err -> err
     end
@@ -229,7 +229,7 @@ defmodule GBrain.OpenClaw.Pairing do
   # ── lookups ──────────────────────────────────────────────────────
 
   defp fetch_machine(%Harness{} = harness) do
-    case Harnesses.current_machine(harness) do
+    case Machines.current_machine_for(harness) do
       %Machine{} = machine -> {:ok, machine}
       nil -> {:error, :no_machine}
     end

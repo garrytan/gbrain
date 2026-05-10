@@ -197,16 +197,6 @@ defmodule GBrain.Memories do
     end
   end
 
-  @doc """
-  Enqueue an Oban job to provision this memory.
-  """
-  @spec enqueue_provision(Memory.t()) :: {:ok, Oban.Job.t()} | {:error, term()}
-  def enqueue_provision(%Memory{id: id}) do
-    %{memory_id: id}
-    |> GBrain.Workers.ProvisionMemory.new()
-    |> Oban.insert()
-  end
-
   defp ensure_machine_record(%Memory{machine_id: machine_id} = memory, _adapter_kind)
        when is_integer(machine_id) do
     {:ok, memory}
