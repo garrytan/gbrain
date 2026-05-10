@@ -726,6 +726,14 @@ bin/rails workspace:selftest           # Verify setup/teardown scripts work
 
 **Claude Code worktrees:** Created by `EnterWorktree` at `.claude/worktrees/<name>`. Run `bin/setup-workspace` after creating a worktree — it auto-detects the worktree context.
 
+**One-off data sync after fresh DB / new environment:** Some `/elections` partner-org data is not covered by `db:schema:load` (it lives in seed scripts / one-off rake tasks, not migrations — migrations don't survive `db:schema:load`). After provisioning a fresh staging or prod DB, run once:
+
+```bash
+bin/rails elections:backfill_voter_guide_partners   # CalMatters + 21st Century Alliance logos
+```
+
+Idempotent — safe to re-run.
+
 ### X (Twitter) Sync
 
 **Two main tasks:**

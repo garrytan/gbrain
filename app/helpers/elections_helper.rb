@@ -4,13 +4,13 @@ module ElectionsHelper
   # methodology page (full bullets + outbound links).
   def voter_guide_partners
     [
-      { slug: "sf-realtors", label: "SF Realtors (San Francisco Association of Realtors)", bullets: [
+      { slug: "realtors-sf", label: "SF Realtors (San Francisco Association of Realtors)", bullets: [
         "Represents the people who actually transact housing in the city, with a built-in pragmatic check on policies that block supply.",
         "Endorsed Mayor Daniel Lurie in 2024 alongside the broader pro-housing coalition.",
         "Consistent advocate for streamlined permitting, density bonuses, and zoning reform, lowering prices for actual San Franciscans.",
         "Brings real-world transaction data to the housing debate."
       ] },
-      { slug: "sf-dem-cc", label: "SF Dem CC (San Francisco Democratic County Central Committee)", bullets: [
+      { slug: "sf-dccc", label: "SF Dem CC (San Francisco Democratic County Central Committee)", bullets: [
         "After the 2024 SF Democrats for Change slate win, the DCCC now has a pro-housing, pro-accountability moderate majority.",
         "Endorsement and slate cards drive turnout in low-information races.",
         "The Change slate explicitly campaigned on common-sense outcomes, public safety, school accountability, and housing supply — the same axes Garry's List operates on.",

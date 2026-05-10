@@ -4,6 +4,17 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.15.0] - 2026-05-09
+
+### Fixed
+- `/elections` partner-logo grid: SF Realtors, SF Dem CC, CalMatters, and 21st Century Alliance no longer render as blank tiles. Two distinct issues — `ElectionsHelper#voter_guide_partners` used non-canonical slugs (`sf-realtors`, `sf-dem-cc`) that didn't match the canonical org rows in prod/staging (`realtors-sf`, `sf-dccc`); and CalMatters / 21st Century Alliance lacked `logo_url` in the DB.
+
+### Added
+- `bin/rails elections:backfill_voter_guide_partners` — one-off, idempotent rake task that creates the CalMatters Organization and backfills `logo_url` + `website_url` for 21st Century Alliance. Run once per long-lived environment after upgrading. (See MAINTENANCE.md.)
+
+### Changed
+- `db/seeds/organizations.rb` — fresh DBs now seed CalMatters and the populated 21st Century Alliance row correctly.
+
 ## [1.34.14.1] - 2026-05-09
 
 ### Added
