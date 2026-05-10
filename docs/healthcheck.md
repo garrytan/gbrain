@@ -235,11 +235,12 @@ Set in `Adapters.Fly.create_machine/2`. Same grace window as Docker
   source).
 - Per-probe timeout: **10s** (hard limit via `Task.async_stream`).
 - Max concurrency per tick: **16** simultaneous probes.
-- OAuth token cache TTL: **55 minutes** (5-min margin against upstream
-  60-min default).
-- Hysteresis thresholds: **3** to degrade, **2** to recover.
-- Stagger first tick: random `:rand.uniform(30_000)` ms to avoid
-  cold-start storm on mothership restart.
+- Hysteresis: **3 ticks** to degrade. Recovery is single-tick (any
+  `:healthy` derivation flips the pill back).
+- Tick reschedule happens at the **start** of `handle_info(:tick, ...)`,
+  before any work that can raise. A transient crash on tick N still
+  gets tick N+1 queued at the right interval (the supervisor restarts
+  the GenServer and `init/1` schedules a fresh first tick).
 
 These live as module attributes on `HealthMonitor`, not config-file
 secrets. Change them in code if reality demands it.
@@ -304,7 +305,6 @@ Health
   last_probed_at         2s ago
   L1 (machine_health)    healthy
   L2 (app_health)        ok
-  Reaper                 alive, last tick 4s ago
 ```
 
 Same for `mix gbrain.harness.info`.
@@ -322,6 +322,45 @@ Same for `mix gbrain.harness.info`.
 For deeper debugging: `mix gbrain.brain.exec BRAIN=<id> -- <cmd>` to
 inspect the container; logs via Fly/Docker for the per-probe details
 that aren't in the DB.
+
+## Threat model — what L2 protects (and what it doesn't)
+
+The L2 probe is **unauthenticated**: a plain `GET /health` (Memory) or
+`GET /healthz` (Harness) over the private network. It returns
+`{"status":"ok"}` and nothing else — no tenant data, no secrets, no
+state-modifying operations. Trading auth for liveness is deliberate.
+
+**What this means in practice:**
+
+- **Cross-tenant probing is uninteresting.** A compromised tenant
+  hitting another tenant's `/health` learns one bit ("is it up") and
+  changes nothing. Not a confidentiality breach, not a privilege
+  escalation. The data plane (MCP for Memories, openclaw RPC for
+  Harnesses) is where auth matters and is gated separately —
+  bearer-token via `MemoryProxy` for Memories, OpenClaw's protocol
+  auth for Harnesses.
+- **The mothership is the only intended caller.** L1 is enforced by
+  the platform (Docker daemon / Fly proxy). L2 is enforced by network
+  topology — the probe runs on a private 6PN address (Fly) or the
+  Docker bridge (dev). External traffic doesn't reach `/health`
+  because the route isn't exposed in any public service definition.
+- **Don't add tenant data to `/health` later.** If a future change
+  needs to surface tenant-scoped info ("how many notes does this
+  brain have"), put it on an authenticated route, not on the liveness
+  endpoint. The contract here — unauthenticated, content-free — is
+  what makes "no auth" safe.
+- **DoS isn't a meaningful concern at this layer.** The mothership
+  ticks every 30s and probes 16 in parallel; the per-machine load is
+  one HTTP request twice a minute. A tenant that wanted to DoS its
+  *own* `/health` is already paying for the cycles. A tenant that
+  wanted to DoS a sibling's `/health` would cross the platform's
+  per-machine network rate limits before doing damage.
+
+If the platform's tenant isolation breaks (one tenant can route to
+another's private IP), this assumption falls apart — but then so
+does *every other private call between mothership and machine*, and
+the L2 probe is the least of the problems. The fix lives at the
+platform layer, not in the probe.
 
 ## What this system does NOT do (deferred or explicitly out of scope)
 

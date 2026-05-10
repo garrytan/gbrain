@@ -440,33 +440,38 @@ evidence looks like.
   red) is a strong signal something is configured wrong, but operators
   may discount the platform's verdict.
 
-### Reaper not ticking
+### HealthMonitor not ticking
 
 - **Symptom:** All machines' `last_probed_at` stale by minutes/hours.
-  `mix gbrain.healthcheck.status` reports
-  `last_tick_age > 90s` and prints a warning.
+  No new transition rows; UI status pills frozen on a stale value.
 - **Layer:** mothership
-- **Evidence:** Application logs show no `:gbrain.health.tick`
-  telemetry events for >90s. `HealthMonitor` process dead in
+- **Evidence:** Application logs show no `[:gbrain, :health, :tick]`
+  telemetry events for >90s. `HealthMonitor` process missing in
   `:observer` (or supervisor restart loop).
 - **Cause:** Monitor crashed and supervisor failed to restart (rare —
   more often it's a deploy-in-progress transient). Or a probe's HTTP
   call is blocking the GenServer despite the timeout (would only
-  happen if `Task.async_stream` was misconfigured).
+  happen if `Task.async_stream` was misconfigured). Note: a single
+  crashed `handle_info(:tick, ...)` does *not* break the cadence —
+  the next tick is scheduled at the start of the handler before any
+  work runs, so a transient body crash still gets tick N+1 queued.
 - **Fix:** Restart mothership; supervisor should bring monitor back.
   If restarts loop, attach to console and inspect — likely a code
   bug in the monitor itself (regression).
-- **Legibility:** ✅ — `mix gbrain.healthcheck.status` is built
-  specifically to surface this; logs are the dig-deeper.
+- **Legibility:** ⚠️ — only visible by reading telemetry / process
+  list. A dedicated operator surface for "is the monitor alive" is
+  open design space (was prototyped, removed as speculative; revisit
+  if this ever bites in practice).
 
-### Token cache poisoned (mass `:unreachable`)
+### OAuth client invalid (data-plane, not liveness)
 
-- **Symptom:** All Memories simultaneously flip to
-  `:unreachable` after a stretch of healthy. Applies only to Memory,
-  not Harness.
+- **Symptom:** Notes UI fails to load pages for a Memory; chat plugin
+  RPCs return 401. The L2 probe (plain `GET /health`) stays green —
+  liveness doesn't depend on OAuth.
 - **Layer:** agent-protocol (OAuth)
-- **Evidence:** Probe log shows `mcp_call ... 401 unauthorized` for
-  every memory in the same tick window. Re-mint attempts also 401.
+- **Evidence:** `mcp_call ... 401 unauthorized` for actual data
+  operations (`list_pages`, `get_page`, etc.). Re-mint attempts
+  also 401.
 - **Cause:** Upstream gbrain's `oauth_clients` table got rotated /
   deleted. Cached `client_id`/secret are no longer valid. Or our
   encryption key for `internal_client_secret_enc` rotated and we
@@ -476,10 +481,10 @@ evidence looks like.
   which re-mints a fresh client. If many memories affected at once,
   it's a software-side bug, not data drift; investigate before
   recreating en masse.
-- **Legibility:** ⚠️ — fan-out makes the *pattern* obvious in logs but
-  the per-machine `:unreachable` status alone doesn't say "auth
-  problem." Worth adding a more specific status atom in a follow-up
-  if this happens twice.
+- **Legibility:** ⚠️ — disconnect between "Running" pill and broken
+  Notes UI is jarring. The split is intentional (liveness ≠ data
+  plane), but operators should add a separate "data-plane health"
+  surface if this becomes a recurring confusion.
 
 ---
 
