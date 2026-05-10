@@ -43,7 +43,9 @@ defmodule GBrain.Harnesses.Lifecycle do
   import Ecto.Query, only: [from: 2]
 
   alias GBrain.Harnesses
-  alias GBrain.Harnesses.{Harness, Machine, MachineTransition}
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
+  alias GBrain.Machines.Transition, as: MachineTransition
   alias GBrain.Repo
 
   @typedoc "Identifies the writer module so we can filter the timeline by source."
@@ -174,13 +176,23 @@ defmodule GBrain.Harnesses.Lifecycle do
   reader cares about the most recent few.
   """
   @spec timeline(Harness.t(), keyword()) :: [MachineTransition.t()]
-  def timeline(%Harness{id: harness_id}, opts \\ []) do
+  def timeline(harness, opts \\ [])
+
+  def timeline(%Harness{machine_id: nil, id: id} = harness, opts) do
+    case Repo.get(Harness, id) do
+      %Harness{machine_id: m_id} when is_integer(m_id) ->
+        timeline(%{harness | machine_id: m_id}, opts)
+
+      _ ->
+        []
+    end
+  end
+
+  def timeline(%Harness{machine_id: machine_id}, opts) when is_integer(machine_id) do
     limit = Keyword.get(opts, :limit, 50)
 
     from(t in MachineTransition,
-      join: m in Machine,
-      on: m.id == t.machine_id,
-      where: m.harness_id == ^harness_id,
+      where: t.machine_id == ^machine_id,
       order_by: [desc: t.occurred_at, desc: t.id],
       limit: ^limit
     )

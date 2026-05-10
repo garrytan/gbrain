@@ -5,8 +5,9 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Machines
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
   alias Oban.Job
@@ -24,28 +25,29 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
     {health, attrs} = Keyword.pop(attrs, :health, :healthy)
     {health_at, attrs} = Keyword.pop(attrs, :health_at, DateTime.utc_now())
 
-    attrs =
-      Keyword.merge(
-        [
-          adapter: :docker,
-          status: :running,
-          external_id: "gbrain-b#{harness.id}"
-        ],
-        attrs
-      )
-
-    machine =
-      %Machine{
-        harness_id: harness.id,
-        adapter: attrs[:adapter],
-        status: attrs[:status],
-        external_id: attrs[:external_id]
+    {:ok, machine} =
+      %{
+        adapter: Keyword.get(attrs, :adapter, :docker),
+        status: Keyword.get(attrs, :status, :running)
       }
-      |> Repo.insert!()
+      |> Machine.create_changeset()
+      |> Repo.insert()
+
+    {:ok, machine} =
+      machine
+      |> Machine.external_id_changeset(
+        Keyword.get(attrs, :external_id, "gbrain-machine-#{machine.id}")
+      )
+      |> Repo.update()
+
+    {:ok, _} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
 
     if health do
       {:ok, _} =
-        Harnesses.upsert_health(machine, %{
+        Machines.upsert_health(machine, %{
           status: health,
           last_probed_at: health_at,
           layer: :app

@@ -16,7 +16,8 @@ defmodule GBrain.Workers.ProvisionHarness do
   use Oban.Worker, queue: :provisioning, max_attempts: 5
 
   alias GBrain.Harnesses
-  alias GBrain.Harnesses.{Harness, Machine}
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"harness_id" => harness_id}}) do

@@ -4,9 +4,6 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyPropertyTest do
   tests in `safety_test.exs` cover specific known cases; these
   generate random inputs to flush out regex-edge-case bugs the
   static tests can't anticipate.
-
-  Each property runs against thousands of inputs per CI run.
-  Failure prints the minimal counter-example StreamData found.
   """
   use ExUnit.Case, async: false
   use ExUnitProperties
@@ -22,27 +19,29 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyPropertyTest do
     :ok
   end
 
-  property "tenant_app_name!/1 always produces a name that passes assert_safe!" do
-    check all(
-            target <- member_of(@valid_targets),
-            harness_id <- positive_integer()
-          ) do
+  property "app_name!/0 always produces a name that passes assert_safe!" do
+    check all(target <- member_of(@valid_targets)) do
       Application.put_env(:gbrain, :target, target)
-      name = Safety.tenant_app_name!(harness_id)
+      name = Safety.app_name!()
       assert Safety.assert_safe!(name) == name
-      assert name == "gbrain-tenant-#{target}-#{harness_id}"
+      assert name == "gbrain-machines-#{target}"
     end
   end
 
-  property "assert_safe! REJECTS every peer-target tenant" do
-    check all(
-            running_target <- member_of(@valid_targets),
-            harness_id <- positive_integer()
-          ) do
+  property "machine_name!/1 always produces a name that passes assert_safe_machine_name!" do
+    check all(machine_id <- positive_integer()) do
+      name = Safety.machine_name!(machine_id)
+      assert Safety.assert_safe_machine_name!(name) == name
+      assert name == "gbrain-machine-#{machine_id}"
+    end
+  end
+
+  property "assert_safe! REJECTS the peer-target shared app" do
+    check all(running_target <- member_of(@valid_targets)) do
       Application.put_env(:gbrain, :target, running_target)
 
       peer = if running_target == "staging", do: "production", else: "staging"
-      peer_name = "gbrain-tenant-#{peer}-#{harness_id}"
+      peer_name = "gbrain-machines-#{peer}"
 
       assert_raise RuntimeError, fn -> Safety.assert_safe!(peer_name) end
     end
@@ -59,31 +58,20 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyPropertyTest do
   end
 
   property "assert_safe! REJECTS arbitrary garbage strings" do
-    # `string(:printable)` covers UTF-8 weirdness, control chars,
-    # angle brackets, anything we wouldn't ever construct ourselves.
     check all(
             garbage <- string(:printable),
-            # Avoid the (rare) case where StreamData generates a
-            # validly-shaped tenant name by chance.
-            not Regex.match?(~r/^gbrain-tenant-(staging|production)-\d+$/, garbage)
+            not Regex.match?(~r/^gbrain-machines-(staging|production)$/, garbage)
           ) do
       Application.put_env(:gbrain, :target, "staging")
       assert_raise RuntimeError, fn -> Safety.assert_safe!(garbage) end
     end
   end
 
-  property "is_tenant_app?/1 agrees with assert_safe!: true iff assert_safe! does not raise" do
-    # Mix of well-formed names, peer-target names, control-plane
-    # names, and garbage. is_tenant_app? must never disagree with
-    # assert_safe! about whether a string is a usable tenant app
-    # for the current process.
+  property "is_shared_app?/1 agrees with assert_safe!: true iff assert_safe! does not raise" do
     inputs =
       one_of([
-        # Well-formed for either target.
-        gen_well_formed_tenant_name(),
-        # Garbage.
+        gen_well_formed_app_name(),
         string(:printable),
-        # Control-plane names.
         member_of(@control_plane_apps)
       ])
 
@@ -101,37 +89,32 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyPropertyTest do
           _ -> false
         end
 
-      assert Safety.is_tenant_app?(name) == assert_safe_ok?
+      assert Safety.is_shared_app?(name) == assert_safe_ok?
     end
   end
 
-  property "assert_belongs_to_harness!/2 raises unless app_name matches tenant_app_name!(harness_id)" do
+  property "assert_belongs_to_machine!/2 raises unless name matches machine_name!(machine_id)" do
     check all(
             target <- member_of(@valid_targets),
-            harness_id <- positive_integer(),
+            machine_id <- positive_integer(),
             offset <- positive_integer()
           ) do
       Application.put_env(:gbrain, :target, target)
-      other_id = harness_id + offset
-      mine = Safety.tenant_app_name!(harness_id)
-      not_mine = Safety.tenant_app_name!(other_id)
+      other_id = machine_id + offset
+      mine = Safety.machine_name!(machine_id)
+      not_mine = Safety.machine_name!(other_id)
 
-      assert Safety.assert_belongs_to_harness!(%{"app_name" => mine}, harness_id) == :ok
+      assert Safety.assert_belongs_to_machine!(%{"name" => mine}, machine_id) == :ok
 
       assert_raise RuntimeError, fn ->
-        Safety.assert_belongs_to_harness!(%{"app_name" => not_mine}, harness_id)
+        Safety.assert_belongs_to_machine!(%{"name" => not_mine}, machine_id)
       end
     end
   end
 
-  # ── generators ───────────────────────────────────────────────────
-
-  defp gen_well_formed_tenant_name do
-    gen all(
-          target <- member_of(@valid_targets),
-          harness_id <- positive_integer()
-        ) do
-      "gbrain-tenant-#{target}-#{harness_id}"
+  defp gen_well_formed_app_name do
+    gen all(target <- member_of(@valid_targets)) do
+      "gbrain-machines-#{target}"
     end
   end
 end

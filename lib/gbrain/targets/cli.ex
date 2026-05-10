@@ -334,20 +334,32 @@ defmodule GBrain.Targets.CLI do
   end
 
   @doc """
-  Tenant brain Fly app name for `(target, harness_id)`. Mirrors the
-  format `Adapters.Fly.Safety` enforces, but built without booting
-  the app — these task wrappers don't need a live config.
+  Shared tenant Fly app name for a target. Mirrors the format
+  `Adapters.Fly.Safety.app_name!/0` enforces, but built without
+  booting the app — these task wrappers don't need a live config.
   """
-  @spec tenant_app_name!(String.t(), pos_integer()) :: String.t()
-  def tenant_app_name!(target, harness_id)
-      when target in ~w(staging production) and is_integer(harness_id) and harness_id > 0 do
-    "gbrain-tenant-#{target}-#{harness_id}"
+  @spec shared_app_name!(String.t()) :: String.t()
+  def shared_app_name!(target) when target in ~w(staging production) do
+    "gbrain-machines-#{target}"
   end
 
-  def tenant_app_name!(target, _harness_id) do
+  def shared_app_name!(target) do
     Mix.raise(
-      "tenant_app_name!: target must be \"staging\" or \"production\" (got #{inspect(target)})"
+      "shared_app_name!: target must be \"staging\" or \"production\" (got #{inspect(target)})"
     )
+  end
+
+  @doc """
+  Fly machine name for a unified `machines.id`. Same shape as
+  `Adapters.Fly.Safety.machine_name!/1` enforces.
+  """
+  @spec machine_name!(pos_integer()) :: String.t()
+  def machine_name!(machine_id) when is_integer(machine_id) and machine_id > 0 do
+    "gbrain-machine-#{machine_id}"
+  end
+
+  def machine_name!(other) do
+    Mix.raise("machine_name!: machine_id must be a positive integer (got #{inspect(other)})")
   end
 
   @doc """

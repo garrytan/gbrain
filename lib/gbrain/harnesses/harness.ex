@@ -17,7 +17,7 @@ defmodule GBrain.Harnesses.Harness do
 
     belongs_to :org, GBrain.Orgs.Org
     has_one :entitlement, GBrain.Harnesses.Entitlement
-    has_one :machine, GBrain.Harnesses.Machine
+    belongs_to :machine, GBrain.Machines.Machine
 
     timestamps(type: :utc_datetime_usec)
   end
@@ -36,5 +36,15 @@ defmodule GBrain.Harnesses.Harness do
     harness
     |> cast(attrs, [:name])
     |> validate_required([:name])
+  end
+
+  @doc """
+  Stamp the harness's `machine_id` after a `machines` row is created
+  for it. Idempotent.
+  """
+  def attach_machine_changeset(%__MODULE__{} = harness, machine_id) when is_integer(machine_id) do
+    harness
+    |> cast(%{machine_id: machine_id}, [:machine_id])
+    |> foreign_key_constraint(:machine_id)
   end
 end

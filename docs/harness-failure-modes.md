@@ -102,7 +102,7 @@ layers, write two entries and cross-link them. Don't merge them.
 - **Layer:** pairing / agent-protocol
 - **Evidence:** `[pair] gateway readiness timeout` in `Harnesses.log`.
   Machine is running per Fly/Docker but the readiness probe (or the
-  fresh-`harness_health` fast-path) never cleared.
+  fresh-`machine_health` fast-path) never cleared.
 - **Cause:** OpenClaw gateway warmup took longer than the readiness
   deadline. Common right after image bumps that grow the boot
   sequence.
@@ -134,7 +134,7 @@ layers, write two entries and cross-link them. Don't merge them.
 - **Layer:** pairing
 - **Evidence:** `Pairing.default_readiness/2` falls through to
   `Harnesses.exec(brain, ["openclaw", "gateway", "health"])`.
-- **Cause:** `harness_health` row is older than 60s (2× the
+- **Cause:** `machine_health` row is older than 60s (2× the
   HealthMonitor tick), or its `status` is `:degraded` /
   `:unreachable`. The fast-path in `Pairing.health_fresh?/1` only
   accepts `:healthy` within 60s — anything else falls back to the
@@ -219,7 +219,7 @@ mothership-side aspect worth catching there.
 The class of failure where the system has *started* a transition
 but not finished it — and no axis on the harness row names the
 in-between state. These are emergent today: a half-paired brain
-looks like "machine running + no `harness_health` row +
+looks like "machine running + no `machine_health` row +
 pairing_started_at not nil," which the reconciler has no rule for.
 Promoting each to a first-class state (`:awaiting_pairing`,
 `:destroying`, `:upgrade_pending`, …) is what lets the reconciler
@@ -252,7 +252,7 @@ below.
 
 - **Layer:** pairing / mothership
 - **Evidence:** machine row exists, `external_id` set, machine
-  running per the adapter, but no `harness_health` row exists
+  running per the adapter, but no `machine_health` row exists
   (HealthMonitor probes only fire after pairing logs the brain in)
   or the row's `status` stays `:unknown` past the start-up grace.
 - **Cause:** mothership (or Oban worker) crashed between
@@ -276,9 +276,9 @@ below.
   successful pair, so subsequent L2 probes against the new gateway
   fail.
 - **Fix:** rerun `Pairing.run` against the current machine. The
-  next HealthMonitor tick will then refresh `harness_health` to
+  next HealthMonitor tick will then refresh `machine_health` to
   `:healthy`.
-- **Legibility:** ❌ — the unhealthy `harness_health` row alone
+- **Legibility:** ❌ — the unhealthy `machine_health` row alone
   doesn't tell you the recreate is the cause; you have to correlate
   it with the recovery timeline. Distinct from half-paired because
   there *was* a previous successful pair — but the new machine has

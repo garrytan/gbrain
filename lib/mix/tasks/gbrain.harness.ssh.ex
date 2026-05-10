@@ -29,7 +29,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Ssh do
     {target_args, command_args} = split_at_dashdash(args)
     target = GBrain.Targets.CLI.resolve_target!(target_args)
     harness_id = parse_harness_id()
-    app = GBrain.Targets.CLI.tenant_app_name!(target, harness_id)
+    app = GBrain.Targets.CLI.shared_app_name!(target)
 
     flyctl_args =
       ["ssh", "console", "-a", app] ++
@@ -63,7 +63,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Ssh do
       str ->
         case Integer.parse(str) do
           {n, ""} when n > 0 -> n
-          _ -> Mix.raise("BRAIN must be a positive integer (got #{inspect(str)})")
+          _ -> Mix.raise("HARNESS must be a positive integer (got #{inspect(str)})")
         end
     end
   end

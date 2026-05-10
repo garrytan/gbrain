@@ -247,11 +247,17 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   end
 
   # `HealthMonitor` broadcasts `{:health_change, derived}` on the
-  # `harness_health:<id>` topic whenever the derived status flips.
-  # Cold mount reads the row directly so the composer is correct on
-  # the first render.
-  defp subscribe_health(%Harness{id: harness_id}) do
-    Phoenix.PubSub.subscribe(GBrain.PubSub, "harness_health:#{harness_id}")
+  # unified `machine_health:<machine_id>` topic whenever the derived
+  # status flips. Cold mount reads the row directly so the composer is
+  # correct on the first render.
+  defp subscribe_health(%Harness{} = harness) do
+    case Harnesses.current_machine(harness) do
+      %{id: machine_id} ->
+        Phoenix.PubSub.subscribe(GBrain.PubSub, GBrain.Machines.health_topic(machine_id))
+
+      nil ->
+        :ok
+    end
   end
 
   # Healthy ⇒ composer enabled. With no row yet (first probe still

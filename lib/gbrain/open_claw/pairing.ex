@@ -24,7 +24,8 @@ defmodule GBrain.OpenClaw.Pairing do
   require Logger
 
   alias GBrain.Harnesses
-  alias GBrain.Harnesses.{Harness, Machine}
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Credential
 
   @default_timeout_ms 90_000

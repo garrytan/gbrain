@@ -4,7 +4,8 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Notes.StubClient
   alias GBrain.Repo
@@ -20,20 +21,31 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     org = opts[:org] || org_fixture(creator: user)
     harness = harness_fixture(org, name: opts[:name] || "test brain")
 
-    %Machine{
-      harness_id: harness.id,
-      adapter: :docker,
-      status: :running,
-      external_id: "gbrain-b#{harness.id}",
-      endpoint_url: "ws://127.0.0.1:18789"
-    }
-    |> Repo.insert!()
+    {:ok, machine} =
+      %{adapter: :docker, status: :running}
+      |> Machine.create_changeset()
+      |> Repo.insert()
+
+    {:ok, machine} =
+      machine
+      |> Machine.external_id_changeset("gbrain-machine-#{machine.id}")
+      |> Repo.update()
+
+    {:ok, _machine} =
+      machine
+      |> Machine.endpoint_url_changeset("ws://127.0.0.1:18789")
+      |> Repo.update()
+
+    {:ok, harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
 
     %{harness_id: harness.id, auth_token: "shared-secret-#{harness.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
 
-    %{user: user, org: org, harness: harness}
+    %{user: user, org: org, harness: harness, machine: machine}
   end
 
   test "renders the brain name in the sidebar for a member", %{conn: conn} do
@@ -245,16 +257,16 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     # keys never collide.
 
     test "renders the file tree with directories before files", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, [
+      StubClient.put_list(machine.id, [
         "welcome.md",
         "people/garry-tan.md",
         "people/shamann-walton.md",
         "meetings/2026-04-20.md"
       ])
 
-      StubClient.put_read(harness.id, "welcome.md", "# Welcome\n\nbody")
+      StubClient.put_read(machine.id, "welcome.md", "# Welcome\n\nbody")
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -277,11 +289,11 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "auto-selects the first (most recent) note on default load", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["latest.md", "older.md"])
-      StubClient.put_read(harness.id, "latest.md", "# Latest\n\nThis is the latest note.")
-      StubClient.put_read(harness.id, "older.md", "# Older\n\nOld content.")
+      StubClient.put_list(machine.id, ["latest.md", "older.md"])
+      StubClient.put_read(machine.id, "latest.md", "# Latest\n\nThis is the latest note.")
+      StubClient.put_read(machine.id, "older.md", "# Older\n\nOld content.")
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -298,10 +310,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "navigates to a specific note via path segments in the URL", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["welcome.md", "people/garry-tan.md"])
-      StubClient.put_read(harness.id, "people/garry-tan.md", "# Garry Tan\n\nNotes about Garry.")
+      StubClient.put_list(machine.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(machine.id, "people/garry-tan.md", "# Garry Tan\n\nNotes about Garry.")
 
       {:ok, _view, html} =
         live(
@@ -315,10 +327,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "still accepts ?path= query param for legacy/shared links", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["welcome.md", "people/garry-tan.md"])
-      StubClient.put_read(harness.id, "people/garry-tan.md", "# Garry Tan\n\nbody.")
+      StubClient.put_list(machine.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(machine.id, "people/garry-tan.md", "# Garry Tan\n\nbody.")
 
       {:ok, _view, html} =
         live(
@@ -330,10 +342,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "tree links generate clean URL-segment paths (no ?path=)", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["welcome.md", "people/garry-tan.md"])
-      StubClient.put_read(harness.id, "welcome.md", "welcome")
+      StubClient.put_list(machine.id, ["welcome.md", "people/garry-tan.md"])
+      StubClient.put_read(machine.id, "welcome.md", "welcome")
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -346,10 +358,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "selected file gets aria-current='page' for screen-reader nav", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["welcome.md", "other.md"])
-      StubClient.put_read(harness.id, "welcome.md", "welcome body")
+      StubClient.put_list(machine.id, ["welcome.md", "other.md"])
+      StubClient.put_read(machine.id, "welcome.md", "welcome body")
 
       {:ok, _view, html} =
         live(
@@ -369,16 +381,16 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "search filter narrows the tree and updates the URL", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, [
+      StubClient.put_list(machine.id, [
         "welcome.md",
         "people/garry-tan.md",
         "people/shamann-walton.md",
         "meetings/sf-rules-committee/2026-04-20.md"
       ])
 
-      StubClient.put_read(harness.id, "welcome.md", "welcome")
+      StubClient.put_read(machine.id, "welcome.md", "welcome")
 
       {:ok, view, _html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -395,10 +407,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "search filter for a missing term shows the empty match line", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["welcome.md"])
-      StubClient.put_read(harness.id, "welcome.md", "welcome")
+      StubClient.put_list(machine.id, ["welcome.md"])
+      StubClient.put_read(machine.id, "welcome.md", "welcome")
 
       {:ok, view, _html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -412,10 +424,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "directory containing the selected file is open by default", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["people/garry-tan.md"])
-      StubClient.put_read(harness.id, "people/garry-tan.md", "garry")
+      StubClient.put_list(machine.id, ["people/garry-tan.md"])
+      StubClient.put_read(machine.id, "people/garry-tan.md", "garry")
 
       {:ok, _view, html} =
         live(
@@ -430,10 +442,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "footer shows total count", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["a.md", "b.md", "c.md"])
-      StubClient.put_read(harness.id, "a.md", "")
+      StubClient.put_list(machine.id, ["a.md", "b.md", "c.md"])
+      StubClient.put_read(machine.id, "a.md", "")
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -442,10 +454,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "footer pluralizes correctly for one note", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["only.md"])
-      StubClient.put_read(harness.id, "only.md", "")
+      StubClient.put_list(machine.id, ["only.md"])
+      StubClient.put_read(machine.id, "only.md", "")
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -461,10 +473,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
       # the .prose class applies — we use .chat-prose instead so the
       # note's own headings stay sans-serif and don't dwarf the page
       # title. Verify the chat-prose container is the parent.
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["welcome.md"])
-      StubClient.put_read(harness.id, "welcome.md", "# Welcome\n\nbody.")
+      StubClient.put_list(machine.id, ["welcome.md"])
+      StubClient.put_read(machine.id, "welcome.md", "# Welcome\n\nbody.")
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -478,10 +490,10 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "refresh button re-runs list_notes (idempotent)", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, ["welcome.md"])
-      StubClient.put_read(harness.id, "welcome.md", "first content")
+      StubClient.put_list(machine.id, ["welcome.md"])
+      StubClient.put_read(machine.id, "welcome.md", "first content")
 
       {:ok, view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -490,9 +502,9 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
 
       # Stage a new state — adding a note to the list, and updating
       # welcome's body — then click Refresh and verify both surface.
-      StubClient.put_list(harness.id, ["welcome.md", "fresh.md"])
-      StubClient.put_read(harness.id, "welcome.md", "updated content")
-      StubClient.put_read(harness.id, "fresh.md", "brand new")
+      StubClient.put_list(machine.id, ["welcome.md", "fresh.md"])
+      StubClient.put_read(machine.id, "welcome.md", "updated content")
+      StubClient.put_read(machine.id, "fresh.md", "brand new")
 
       refreshed = view |> element("button[phx-click=refresh]") |> render_click()
 
@@ -505,14 +517,14 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "deeply nested paths render their full directory chain", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, [
+      StubClient.put_list(machine.id, [
         "deep/nested/very/much/so/file.md",
         "deep/nested/sibling.md"
       ])
 
-      StubClient.put_read(harness.id, "deep/nested/sibling.md", "sibling")
+      StubClient.put_read(machine.id, "deep/nested/sibling.md", "sibling")
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")
@@ -524,9 +536,9 @@ defmodule GBrainWeb.Workspace.HarnessNotesLiveTest do
     end
 
     test "an empty list still renders the empty-state panel", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      StubClient.put_list(harness.id, [])
+      StubClient.put_list(machine.id, [])
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/notes")

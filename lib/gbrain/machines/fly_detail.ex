@@ -1,8 +1,8 @@
-defmodule GBrain.Memories.MachineFlyDetail do
+defmodule GBrain.Machines.FlyDetail do
   @moduledoc """
-  Fly-specific metadata for a Memory's machine. Only present when the
-  machine's `adapter` is `:fly`. Docker dev volumes are derived from
-  `memory.id` and need no companion row.
+  Fly-specific metadata for a machine. Only present when the
+  machine's `adapter` is `:fly`. Docker dev volumes are derived
+  from the machine's adapter name and need no companion row.
   """
 
   use Ecto.Schema
@@ -10,14 +10,14 @@ defmodule GBrain.Memories.MachineFlyDetail do
 
   @type t :: %__MODULE__{}
 
-  schema "memory_machine_fly_details" do
+  schema "machine_fly_details" do
     field :app_name, :string
     field :fly_machine_id, :string
     field :volume_id, :string
     field :fly_region, :string
     field :private_host, :string
 
-    belongs_to :machine, GBrain.Memories.Machine
+    belongs_to :machine, GBrain.Machines.Machine
 
     timestamps(type: :utc_datetime_usec)
   end

@@ -3,19 +3,29 @@ defmodule GBrain.HarnessesDeriveStatusTest do
 
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses
-  alias GBrain.Harnesses.Machine
+  alias GBrain.{Harnesses, Machines}
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
 
   defp harness_with_machine!(attrs) do
     {health, attrs} = Keyword.pop(attrs, :health, :__none__)
     harness = harness_fixture(org_fixture())
-    attrs = Keyword.merge([harness_id: harness.id, adapter: :docker, status: :pending], attrs)
 
-    machine = struct(Machine, attrs) |> Repo.insert!()
+    machine_attrs =
+      [adapter: :docker, status: :pending]
+      |> Keyword.merge(attrs)
+      |> Map.new()
+
+    machine = struct(Machine, machine_attrs) |> Repo.insert!()
+
+    {:ok, harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
 
     if health != :__none__ do
       {:ok, _} =
-        Harnesses.upsert_health(machine, %{
+        Machines.upsert_health(machine, %{
           status: health,
           last_probed_at: DateTime.utc_now(),
           layer: :app
@@ -67,7 +77,7 @@ defmodule GBrain.HarnessesDeriveStatusTest do
     end
   end
 
-  describe "derive_status/2 — :running splits on harness_health" do
+  describe "derive_status/2 — :running splits on machine_health" do
     test ":running when health row is :healthy" do
       {harness, _m} = harness_with_machine!(status: :running, health: :healthy)
       assert Harnesses.derive_status(harness) == :running
@@ -94,9 +104,6 @@ defmodule GBrain.HarnessesDeriveStatusTest do
     end
 
     test ":running when no health row exists — pre-probe fresh provision" do
-      # HealthMonitor will populate the row within ~30s. Defaulting to
-      # :running keeps fresh-provision UI from blinking through a fake
-      # :unreachable.
       {harness, _m} = harness_with_machine!(status: :running)
       assert Harnesses.derive_status(harness) == :running
     end

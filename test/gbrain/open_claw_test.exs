@@ -3,32 +3,56 @@ defmodule GBrain.OpenClawTest do
 
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
 
   defp running_machine!(harness, attrs \\ []) do
-    attrs =
-      Keyword.merge(
-        [
-          adapter: :docker,
-          status: :running,
-          external_id: "gbrain-b#{harness.id}",
-          endpoint_url: "ws://127.0.0.1:18789"
-        ],
-        attrs
-      )
+    {:ok, machine} =
+      %{
+        adapter: Keyword.get(attrs, :adapter, :docker),
+        status: Keyword.get(attrs, :status, :running)
+      }
+      |> Machine.create_changeset()
+      |> Repo.insert()
 
-    %Machine{
-      harness_id: harness.id,
-      adapter: attrs[:adapter],
-      status: attrs[:status],
-      external_id: attrs[:external_id],
-      endpoint_url: attrs[:endpoint_url]
-    }
-    |> Repo.insert!()
+    machine =
+      case Keyword.fetch(attrs, :external_id) do
+        {:ok, nil} ->
+          machine
+
+        {:ok, ext} when is_binary(ext) ->
+          {:ok, m} = machine |> Machine.external_id_changeset(ext) |> Repo.update()
+          m
+
+        :error ->
+          {:ok, m} =
+            machine
+            |> Machine.external_id_changeset("gbrain-machine-#{machine.id}")
+            |> Repo.update()
+
+          m
+      end
+
+    machine =
+      case Keyword.get(attrs, :endpoint_url, "ws://127.0.0.1:18789") do
+        nil ->
+          machine
+
+        url ->
+          {:ok, m} = machine |> Machine.endpoint_url_changeset(url) |> Repo.update()
+          m
+      end
+
+    {:ok, harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
+
+    {harness, machine}
   end
 
   defp insert_credential!(harness) do
@@ -52,7 +76,7 @@ defmodule GBrain.OpenClawTest do
     test "flips to true while the assistant task is in flight, then back to false" do
       user = user_fixture()
       harness = harness_fixture(org_fixture(creator: user))
-      _ = running_machine!(harness)
+      {harness, _machine} = running_machine!(harness)
 
       :ok = GBrain.Harnesses.subscribe(harness)
 
@@ -88,7 +112,7 @@ defmodule GBrain.OpenClawTest do
     test "rejects empty content" do
       user = user_fixture()
       harness = harness_fixture(org_fixture(creator: user))
-      _ = running_machine!(harness)
+      {harness, _machine} = running_machine!(harness)
 
       assert {:error, :empty} = OpenClaw.send_message(harness, user, "   ")
       assert Repo.aggregate(Message, :count, :id) == 0
@@ -104,7 +128,7 @@ defmodule GBrain.OpenClawTest do
     test "rejects when the machine has no external_id (pre-backfill)" do
       user = user_fixture()
       harness = harness_fixture(org_fixture(creator: user))
-      _ = running_machine!(harness, external_id: nil)
+      {harness, _machine} = running_machine!(harness, external_id: nil)
 
       assert {:error, :no_machine} = OpenClaw.send_message(harness, user, "hi")
     end
@@ -112,7 +136,7 @@ defmodule GBrain.OpenClawTest do
     test "persists the user message and broadcasts it on the brain topic" do
       user = user_fixture(name: "Brad")
       harness = harness_fixture(org_fixture(creator: user))
-      _ = running_machine!(harness)
+      {harness, _machine} = running_machine!(harness)
 
       :ok = GBrain.Harnesses.subscribe(harness)
 
@@ -126,7 +150,7 @@ defmodule GBrain.OpenClawTest do
   describe "chat/3" do
     test "calls the agent method over WS and returns the assistant text" do
       harness = harness_fixture(org_fixture())
-      _ = running_machine!(harness)
+      {harness, _machine} = running_machine!(harness)
       _ = insert_credential!(harness)
 
       defmodule FakeWS.Echo do
@@ -161,7 +185,7 @@ defmodule GBrain.OpenClawTest do
 
     test "surfaces gateway-side agent errors as {:error, {:agent_error, summary}}" do
       harness = harness_fixture(org_fixture())
-      _ = running_machine!(harness)
+      {harness, _machine} = running_machine!(harness)
       _ = insert_credential!(harness)
 
       defmodule FakeWS.AgentErr do
@@ -177,7 +201,7 @@ defmodule GBrain.OpenClawTest do
 
     test "passes through transport-level errors verbatim" do
       harness = harness_fixture(org_fixture())
-      _ = running_machine!(harness)
+      {harness, _machine} = running_machine!(harness)
       _ = insert_credential!(harness)
 
       defmodule FakeWS.Down do
@@ -198,7 +222,7 @@ defmodule GBrain.OpenClawTest do
 
     test "ensures pairing before issuing skills.status" do
       harness = harness_fixture(org_fixture())
-      _ = running_machine!(harness)
+      {harness, _machine} = running_machine!(harness)
       _ = insert_credential!(harness)
 
       defmodule FakeWS.SkillsOK do
@@ -226,7 +250,7 @@ defmodule GBrain.OpenClawTest do
 
     test "surfaces a pairing failure without issuing skills.status" do
       harness = harness_fixture(org_fixture())
-      _ = running_machine!(harness)
+      {harness, _machine} = running_machine!(harness)
       _ = insert_credential!(harness)
 
       defmodule FakeWS.SkillsForbidden do

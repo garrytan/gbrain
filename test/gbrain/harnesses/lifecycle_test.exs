@@ -1,17 +1,24 @@
 defmodule GBrain.Harnesses.LifecycleTest do
   use GBrain.DataCase, async: true
 
-  alias GBrain.Harnesses.{Lifecycle, Machine, MachineTransition}
+  alias GBrain.Harnesses.{Harness, Lifecycle}
+  alias GBrain.Machines.Machine
+  alias GBrain.Machines.Transition, as: MachineTransition
   alias GBrain.Repo
   import GBrain.TestHelpers
 
   defp setup_harness_with_machine(status) do
     harness = harness_fixture(org_fixture())
 
-    {:ok, _} =
-      %{harness_id: harness.id, adapter: :docker, status: status}
+    {:ok, machine} =
+      %{adapter: :docker, status: status}
       |> Machine.create_changeset()
       |> Repo.insert()
+
+    {:ok, harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
 
     harness
   end

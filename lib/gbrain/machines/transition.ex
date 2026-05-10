@@ -1,9 +1,9 @@
-defmodule GBrain.Harnesses.MachineTransition do
+defmodule GBrain.Machines.Transition do
   @moduledoc """
   One row per Machine.status transition. Append-only history,
   written by `GBrain.Harnesses.Lifecycle` and never updated.
 
-  Use this row when you need to answer "how did this Agent get into
+  Use this row when you need to answer "how did this machine get into
   its current state?" — the Machine row only carries the current
   status. The transition log carries the timeline.
   """
@@ -14,7 +14,7 @@ defmodule GBrain.Harnesses.MachineTransition do
   @type t :: %__MODULE__{}
 
   schema "machine_transitions" do
-    belongs_to :machine, GBrain.Harnesses.Machine
+    belongs_to :machine, GBrain.Machines.Machine
 
     field :from_status, :string
     field :to_status, :string

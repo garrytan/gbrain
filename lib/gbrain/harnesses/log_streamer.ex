@@ -28,7 +28,8 @@ defmodule GBrain.Harnesses.LogStreamer do
   use Task, restart: :transient
 
   alias GBrain.Harnesses
-  alias GBrain.Harnesses.{Harness, Machine}
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
 
   @poll_ms 2_000
   @max_idle_polls 1_800
@@ -142,8 +143,8 @@ defmodule GBrain.Harnesses.LogStreamer do
 
   # ── Docker: docker logs -f via Port ─────────────────────────────
 
-  defp stream_docker(%Harness{id: harness_id} = harness) do
-    container = "gbrain-b#{harness_id}"
+  defp stream_docker(%Harness{} = harness) do
+    container = "gbrain-" <> Harnesses.adapter_name(harness)
 
     case System.find_executable("docker") do
       nil ->
@@ -218,17 +219,9 @@ defmodule GBrain.Harnesses.LogStreamer do
   defp fly_machine_id(%Machine{fly_detail: %{fly_machine_id: id}}), do: id
   defp fly_machine_id(%Machine{}), do: nil
 
-  defp fetch_fly_status(%Harness{id: harness_id}, fly_machine_id) do
+  defp fetch_fly_status(%Harness{}, fly_machine_id) do
     adapter = GBrain.Infra.MachineAdapter.adapter()
-
-    opts =
-      if adapter == GBrain.Infra.Adapters.Fly do
-        [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(harness_id)]
-      else
-        []
-      end
-
-    adapter.get_status(fly_machine_id, opts)
+    adapter.get_status(fly_machine_id, adapter.per_call_opts())
   end
 
   defp map_fly_state(:started), do: :running

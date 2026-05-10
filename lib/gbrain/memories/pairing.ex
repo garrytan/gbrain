@@ -1,8 +1,7 @@
 defmodule GBrain.Memories.Pairing do
   @moduledoc """
   Bootstrap-token dance that mints a long-lived OAuth client on the
-  upstream gbrain instance and stores its credentials on
-  `memory_machines`.
+  upstream gbrain instance and stores its credentials on `memories`.
 
   Upstream gbrain prints a fresh bootstrap token to stderr on every
   `gbrain serve --http` start. We tee that stderr into
@@ -17,9 +16,9 @@ defmodule GBrain.Memories.Pairing do
     5. POSTs to `/admin/api/register-client` with the cookie to mint
        OAuth `client_credentials` named "mothership".
     6. Persists `client_id` + encrypted `client_secret` on
-       `memory_machines.internal_client_*`.
+       `memories.internal_client_*`.
 
-  Idempotent: if the machine row already has `internal_client_id`,
+  Idempotent: if the memory row already has `internal_client_id`,
   this is a no-op. Bootstrap tokens regenerate on every container
   restart but the OAuth client persists in upstream's
   `oauth_clients` table, so we only ever do this dance once.
@@ -28,7 +27,8 @@ defmodule GBrain.Memories.Pairing do
   require Logger
 
   alias GBrain.Memories
-  alias GBrain.Memories.{Memory, Machine}
+  alias GBrain.Memories.Memory
+  alias GBrain.Machines.Machine
   alias GBrain.Repo
   alias GBrain.Infra.MachineAdapter
 
@@ -36,17 +36,16 @@ defmodule GBrain.Memories.Pairing do
   @poll_delay_ms 1_000
 
   @doc """
-  Idempotent: noop if the machine already has `internal_client_id`.
+  Idempotent: noop if the memory already has `internal_client_id`.
   Otherwise runs the full pairing dance.
   """
   @spec ensure_paired(Memory.t()) :: :ok | {:error, term()}
+  def ensure_paired(%Memory{internal_client_id: id}) when is_binary(id) and id != "", do: :ok
+
   def ensure_paired(%Memory{} = memory) do
     case Memories.current_machine(memory) do
       nil ->
         {:error, :no_machine}
-
-      %Machine{internal_client_id: id} when is_binary(id) and id != "" ->
-        :ok
 
       %Machine{} = machine ->
         run(memory, machine)
@@ -58,23 +57,17 @@ defmodule GBrain.Memories.Pairing do
 
     with {:ok, base_url} <- machine_base_url(adapter, memory),
          :ok <- wait_for_health(base_url),
-         {:ok, bootstrap_token} <- read_bootstrap_token(adapter, machine, memory),
+         {:ok, bootstrap_token} <- read_bootstrap_token(adapter, machine),
          {:ok, magic_url} <- issue_magic_link(base_url, bootstrap_token),
          {:ok, nonce} <- extract_magic_link_nonce(magic_url),
          {:ok, cookie} <- consume_magic_link(base_url, nonce),
          {:ok, %{client_id: cid, client_secret: csec}} <- register_client(base_url, cookie),
-         {:ok, _machine} <- persist_credentials(machine, cid, csec) do
+         {:ok, _memory} <- persist_credentials(memory, cid, csec) do
       Logger.info("[memories.pairing] memory ##{memory.id} paired (client_id=#{cid})")
       :ok
     end
   end
 
-  # The URL upstream returns is `${publicUrl}/admin/auth/<nonce>`.
-  # `publicUrl` is what we stamped via PUBLIC_URL — in production it
-  # matches what callers reach us at, but in dev the in-container view
-  # of "where am I" differs from "where the mothership reaches me on
-  # the host" (loopback port mapping). Extract the nonce so we can
-  # redeem against the URL the mothership actually has open.
   defp extract_magic_link_nonce(url) do
     case Regex.run(~r{/admin/auth/([0-9a-f]+)}, url) do
       [_, nonce] -> {:ok, nonce}
@@ -84,7 +77,7 @@ defmodule GBrain.Memories.Pairing do
 
   defp machine_base_url(adapter, %Memory{} = memory) do
     name = Memories.adapter_name(memory)
-    tenant_opts = adapter.per_call_opts(memory.id)
+    tenant_opts = adapter.per_call_opts()
 
     case adapter.endpoint_for(name, tenant_opts) do
       {:ok, %{host: host, port: port}} -> {:ok, "http://#{host}:#{port}"}
@@ -107,9 +100,9 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  defp read_bootstrap_token(adapter, %Machine{external_id: external_id}, %Memory{} = memory)
+  defp read_bootstrap_token(adapter, %Machine{external_id: external_id})
        when is_binary(external_id) do
-    tenant_opts = adapter.per_call_opts(memory.id)
+    tenant_opts = adapter.per_call_opts()
 
     case adapter.exec(external_id, ["cat", "/data/.gbrain/serve.log"], tenant_opts) do
       {:ok, log} -> __MODULE__.extract_bootstrap_token(log)
@@ -117,7 +110,7 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  defp read_bootstrap_token(_adapter, _machine, _memory), do: {:error, :no_external_id}
+  defp read_bootstrap_token(_adapter, _machine), do: {:error, :no_external_id}
 
   # Upstream banner shape (see garrytan/gbrain
   # /src/commands/serve-http.ts:993-994):
@@ -161,9 +154,6 @@ defmodule GBrain.Memories.Pairing do
   end
 
   defp consume_magic_link(base_url, nonce) do
-    # Magic-link redemption is a GET that 302s and sets gbrain_admin cookie.
-    # `redirect: false` keeps us on the 302 so we can pull the cookie out
-    # of `Set-Cookie` before the redirect chain consumes it.
     case Req.get(url: "#{base_url}/admin/auth/#{nonce}", redirect: false, receive_timeout: 5_000) do
       {:ok, %Req.Response{status: 302, headers: headers}} ->
         case extract_cookie(headers, "gbrain_admin") do
@@ -179,9 +169,6 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  # Req normalizes response headers to a `%{name => [values]}` map with
-  # downcased string keys (Req >= 0.4). Older shapes (list of tuples)
-  # are kept as a fallback.
   defp extract_cookie(headers, name) do
     headers
     |> get_set_cookies()
@@ -231,9 +218,9 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  defp persist_credentials(%Machine{} = machine, client_id, client_secret) do
-    machine
-    |> Machine.internal_client_changeset(%{
+  defp persist_credentials(%Memory{} = memory, client_id, client_secret) do
+    memory
+    |> Memory.internal_client_changeset(%{
       internal_client_id: client_id,
       internal_client_secret_enc: client_secret
     })

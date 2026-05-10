@@ -1,13 +1,13 @@
-defmodule GBrain.Memories.Health do
+defmodule GBrain.Machines.Health do
   @moduledoc """
-  Current observed health of a Memory's machine. 1:1 with
-  `memory_machines`. The `HealthMonitor` writes here on every tick
-  (the cheap fields: `last_probed_at`, `consecutive_failures`,
-  `last_l1`, `last_l2`); status fields (`status`, `reason`, `layer`)
-  flip only on transitions.
+  Current observed health of a machine. 1:1 with `machines`. The
+  `HealthMonitor` writes here on every tick (cheap fields:
+  `last_probed_at`, `consecutive_failures`, `last_l1`, `last_l2`);
+  the status-shaped fields (`status`, `reason`, `layer`) flip only on
+  transitions.
 
   See `docs/healthcheck.md` for the four-status-fields explanation
-  and how this differs from `memory_machines.status` (lifecycle/intent).
+  and how this differs from `machines.status` (lifecycle/intent).
   """
 
   use Ecto.Schema
@@ -18,7 +18,7 @@ defmodule GBrain.Memories.Health do
   @statuses ~w(healthy degraded starting unreachable unknown)a
   @layers ~w(machine app both)a
 
-  schema "memory_health" do
+  schema "machine_health" do
     field :status, Ecto.Enum, values: @statuses, default: :unknown
     field :reason, :string
     field :layer, Ecto.Enum, values: @layers
@@ -27,7 +27,7 @@ defmodule GBrain.Memories.Health do
     field :last_l1, :string
     field :last_l2, :string
 
-    belongs_to :machine, GBrain.Memories.Machine
+    belongs_to :machine, GBrain.Machines.Machine
 
     timestamps(type: :utc_datetime_usec)
   end

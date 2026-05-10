@@ -346,7 +346,7 @@ defmodule GBrain.OpenClaw do
   defp maybe_mark_degraded(harness, reason)
        when reason in [:gateway_readiness_timeout, :pairing_timeout] do
     case GBrain.Harnesses.current_machine(harness) do
-      %GBrain.Harnesses.Machine{status: :running} ->
+      %GBrain.Machines.Machine{status: :running} ->
         GBrain.Harnesses.Lifecycle.mark_degraded(harness, reason: "chat: #{inspect(reason)}")
 
       _ ->

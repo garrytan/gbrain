@@ -99,36 +99,20 @@ defmodule GBrain.MemoriesTest do
 
     test ":not_paired when machine exists but internal_client_id is nil" do
       memory = memory_fixture(org_fixture())
-
-      {:ok, _machine} =
-        %{memory_id: memory.id, adapter: :docker, status: :running}
-        |> GBrain.Memories.Machine.create_changeset()
-        |> GBrain.Repo.insert()
-
+      {memory, _machine} = with_machine(memory, %{status: :running})
       assert :not_paired = Memories.app_health(memory)
     end
-
-    # Mocking the actual MCP probe roundtrip is meaningful only against
-    # a live container — covered by smoke tests in dev / CI integration.
-    # The mapping logic (response shape → atom) is exercised here via
-    # `with_paired_machine` setting up a paired row and the integration
-    # test of `Memories.list_pages` already validating the wire path.
   end
 
   describe "health persistence" do
     setup do
       memory = memory_fixture(org_fixture())
-
-      {:ok, machine} =
-        %{memory_id: memory.id, adapter: :docker, status: :running}
-        |> GBrain.Memories.Machine.create_changeset()
-        |> GBrain.Repo.insert()
-
+      {memory, machine} = with_machine(memory, %{status: :running})
       %{memory: memory, machine: machine}
     end
 
     test "upsert_health/2 inserts on first call, updates on second", %{machine: machine} do
-      assert nil == Memories.get_health(machine)
+      assert nil == GBrain.Machines.get_health(machine)
 
       attrs = %{
         status: :healthy,
@@ -138,12 +122,12 @@ defmodule GBrain.MemoriesTest do
         last_l2: "ok"
       }
 
-      {:ok, h1} = Memories.upsert_health(machine, attrs)
+      {:ok, h1} = GBrain.Machines.upsert_health(machine, attrs)
       assert h1.status == :healthy
       assert h1.last_l1 == "healthy"
 
       {:ok, h2} =
-        Memories.upsert_health(machine, %{
+        GBrain.Machines.upsert_health(machine, %{
           status: :degraded,
           consecutive_failures: 3,
           last_l2: "unreachable",
@@ -161,7 +145,7 @@ defmodule GBrain.MemoriesTest do
       now = DateTime.utc_now()
 
       {:ok, txn} =
-        Memories.record_health_transition(machine, %{
+        GBrain.Machines.record_health_transition(machine, %{
           from_status: "unknown",
           to_status: "healthy",
           reason: nil,
@@ -172,9 +156,6 @@ defmodule GBrain.MemoriesTest do
 
       assert txn.from_status == "unknown"
       assert txn.to_status == "healthy"
-      # Atom keys are kept in-process (Ecto's :map type doesn't roundtrip
-      # through Postgres in this test because the row is read back from
-      # the changeset cache, not the DB).
       assert txn.payload == %{l1: "healthy", l2: "ok"}
     end
 
@@ -182,20 +163,16 @@ defmodule GBrain.MemoriesTest do
          %{memory: m1, machine: machine1} do
       # m1 is :running already
       m2 = memory_fixture(org_fixture(), name: "stopped")
+      {_m2, _stopped_machine} = with_machine(m2, %{status: :stopped})
 
-      {:ok, _} =
-        %{memory_id: m2.id, adapter: :docker, status: :stopped}
-        |> GBrain.Memories.Machine.create_changeset()
-        |> GBrain.Repo.insert()
-
-      # External_id is required by list_runnable; set it on m1
+      # External_id is required by list_runnable; set it on machine1
       {:ok, _} =
         machine1
-        |> GBrain.Memories.Machine.external_id_changeset("gbrain-m#{m1.id}")
+        |> GBrain.Machines.Machine.external_id_changeset("gbrain-machine-#{machine1.id}")
         |> GBrain.Repo.update()
 
-      result = Memories.list_runnable()
-      ids = Enum.map(result, fn {m, _} -> m.id end)
+      result = GBrain.Machines.list_runnable()
+      ids = for {:memory, mem, _machine} <- result, do: mem.id
       assert m1.id in ids
       refute m2.id in ids
     end

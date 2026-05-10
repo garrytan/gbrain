@@ -68,7 +68,9 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
         if connected?(socket) do
           Enum.each(memories, fn m ->
-            Phoenix.PubSub.subscribe(GBrain.PubSub, "memory_health:#{m.id}")
+            if m.machine_id do
+              Phoenix.PubSub.subscribe(GBrain.PubSub, GBrain.Machines.health_topic(m.machine_id))
+            end
           end)
         end
 

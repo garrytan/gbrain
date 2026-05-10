@@ -1,49 +1,32 @@
 defmodule GBrain.Infra.Adapters.Fly do
   @moduledoc """
-  Fly Machines API adapter — **one Fly app per brain** (app-per-tenant
-  pattern, per Fly's [Custom Private Networks](https://fly.io/docs/networking/custom-private-networks/)
-  documentation).
+  Fly Machines API adapter — **one shared Fly app per target**.
 
-  ## Network lockdown for tenant apps
+  Every tenant's compute lives on a single app named
+  `gbrain-machines-<target>`. Tenant separation is enforced at the
+  application layer (the mothership routes per machine_id), not at
+  the Fly app layer.
 
-  Each tenant app is provisioned with the smallest possible blast
-  radius:
+  ## Network posture for the shared tenant app
 
-    * **Custom 6PN per app.** `network: <app_name>` on the create
-      call puts the app on its own private network. Per Fly's docs,
-      custom networks are kernel-isolated by eBPF: a tenant cannot
-      reach peer tenants on their networks, cannot resolve their
-      `.flycast` / `.internal` hostnames, and cannot send traffic
-      to them.
+    * **Default 6PN.** The shared app uses the org's default 6PN, so
+      mothership → tenant traffic flows over `<machine>.flycast` /
+      `<app>.flycast` from any same-org app.
     * **No public IPs.** We only allocate a Flycast IP
       (`type: "private_v6"`); we never call `/apps/<app>/ips` with
-      `v4` or `v6`. After `ensure_app/1` we audit the app's IPs
-      and abort if anything public has snuck in. So the tenant has
-      no inbound route from the internet — the runtime port is
-      reachable only over Flycast, only from inside the Fly org.
-    * **Only the mothership reaches tenants.** Mothership →
-      tenant goes via `<app>.flycast:18789` (the openclaw gateway
-      port — same as `Adapters.Docker.@gateway_port`); cross-6PN
-      works from the default 6PN of any same-org app. Tenants
-      don't need to call back into the mothership; we drive them
-      by EXEC over the Machines API control plane (HTTPS at
-      `api.machines.dev`, not 6PN).
-    * **Outbound internet stays open.** Custom-6PN machines retain
-      NAT64 egress to the public internet via Fly's edge, so the
-      tenant can call LLMs, scrape public sources, etc.
-
-  Net effect: no inbounds except from the mothership, no peer
-  visibility, outbound internet works.
+      `v4` or `v6`. After `ensure_app/0` we audit the app's IPs and
+      abort if anything public has snuck in.
+    * **Outbound internet stays open.** Machines retain NAT64 egress
+      to the public internet via Fly's edge.
 
   ## Safety against control-plane self-destruction
 
   Every URL the adapter constructs routes through
   `GBrain.Infra.Adapters.Fly.Safety` — the single point of truth for
-  app-name construction and validation. Five independent layers
-  protect the control plane and peer targets from accidental
-  destruction (allowlist regex, blocklist, cross-target rejection,
-  pre-flight verification, plus structural construction). See
-  `docs/plans/fly-adapter.md` for the design.
+  app-name + machine-name construction and validation. Five
+  independent layers protect the control plane and peer targets from
+  accidental destruction (allowlist regex, blocklist, cross-target
+  rejection, pre-flight verification, plus structural construction).
 
   ## Configuration (`config :gbrain, :fly`)
 
@@ -53,17 +36,12 @@ defmodule GBrain.Infra.Adapters.Fly do
     * `:region` — default region for new apps + machines
 
   Per-tenant compute specs (image, machine size, RAM, volume size)
-  come from the brain's plan, not from this config —
-  `priv/plans/<id>/plan.md` carries the `docker:` and `fly:` blocks
-  the orchestrator (`GBrain.Harnesses`) reads at provision time. That
-  way a "starter" plan and a "pro" plan running on the same
-  mothership get different machine sizes without an env-var
-  redeploy.
+  come from the application's plan, not from this config.
 
-  The deploy target (`staging`/`production`) is read separately from
+  The deploy target (`staging`/`production`) is read from
   `Application.get_env(:gbrain, :target)`, set by `runtime.exs` from
-  `GBRAIN_TARGET`. App names embed the target so a staging mothership
-  can never structurally name a production app.
+  `GBRAIN_TARGET`. The app name embeds the target so a staging
+  mothership can never structurally name a production app.
   """
 
   @behaviour GBrain.Infra.MachineAdapter
@@ -75,25 +53,17 @@ defmodule GBrain.Infra.Adapters.Fly do
   @api_base "https://api.machines.dev/v1"
 
   # Port the openclaw gateway listens on inside the runtime image.
-  # Openclaw hardcodes 18789 (matches Adapters.Docker.@gateway_port).
-  # The previous value here was 8787 — picked at random without
-  # verifying — which left mothership→brain Flycast traffic dead:
-  # the Fly service routed flycast:8787 to internal 8787, but
-  # nothing in the container listened there, so every exec/chat
-  # call timed out and the chat surface looked permanently broken.
   @gateway_port 18_789
 
   # Port the openclaw-to-gbrain-host plugin's notes HTTP server binds
-  # on inside the runtime image. Must match Adapters.Docker.@notes_port
-  # and the plugin's `startNotesServer` default. Listed as a separate
-  # Fly service so the flycast proxy forwards it to the container.
+  # on inside the runtime image. Must match Adapters.Docker.@notes_port.
   @notes_port 18_790
 
   # ── App lifecycle ─────────────────────────────────────────────────
 
   @impl true
-  def ensure_app(harness_id) when is_integer(harness_id) do
-    app_name = Safety.tenant_app_name!(harness_id)
+  def ensure_app do
+    app_name = Safety.app_name!()
     network = app_name
     org = org_slug!()
 
@@ -103,19 +73,8 @@ defmodule GBrain.Infra.Adapters.Fly do
       "network" => network
     }
 
-    Logger.info("[fly] ensure_app harness=#{harness_id} app=#{app_name} org=#{org}")
+    Logger.info("[fly] ensure_app app=#{app_name} org=#{org}")
 
-    # IP allocation + audit live on Fly's GraphQL API
-    # (`api.fly.io/graphql`), not the Machines REST endpoint, so they
-    # go through `Adapters.Fly.GraphQL`. Both calls are mandatory for
-    # the per-tenant 6PN isolation model:
-    #
-    #   * Flycast lets the mothership reach a tenant across networks
-    #     without merging them onto a shared 6PN.
-    #   * The post-create audit refuses to provision a workload onto
-    #     an app that for any reason has a non-`private_v6` IP — even
-    #     though we never ask for one, this is layered defense
-    #     against drift.
     with {:ok, _} <- create_or_existing_app(app_name, body),
          :ok <- assert_app_org_and_network!(app_name, org),
          :ok <- ensure_flycast_ip(app_name),
@@ -129,24 +88,19 @@ defmodule GBrain.Infra.Adapters.Fly do
 
     case post("/apps", body) do
       {:ok, _} = ok -> ok
-      # 422 "name has already been taken" — by us, on a previous
-      # provision attempt — is benign for an idempotent flow.
+      # 422 "name has already been taken" — by us — is benign for an
+      # idempotent flow.
       {:error, %{status: 422}} -> {:ok, :existing}
       {:error, _} = err -> err
     end
   end
 
-  # After create, verify Fly placed the app where we asked. If the
-  # token was scoped to a different org, or Fly silently put us on
-  # the default network, this catches it before we boot a workload.
+  # After create, verify Fly placed the app where we asked.
   defp assert_app_org_and_network!(app_name, expected_org) do
     _ = Safety.assert_safe!(app_name)
 
     case get("/apps/#{app_name}") do
       {:ok, app} ->
-        # Safety.assert_safe!/1 returns the name on success (and
-        # raises on unsafe), per its @spec. Binding to :ok crashes
-        # on the happy path — see test below.
         _ = Safety.assert_safe!(app["name"] || app_name)
         actual_org = get_in(app, ["organization", "slug"]) || app["organization_slug"]
         actual_network = app["network"]
@@ -154,18 +108,17 @@ defmodule GBrain.Infra.Adapters.Fly do
         cond do
           is_binary(actual_org) and actual_org != expected_org ->
             raise """
-            REFUSING to provision: tenant app #{app_name} landed in
-            org #{inspect(actual_org)} but config :org_slug is
+            REFUSING to provision: app #{app_name} landed in org
+            #{inspect(actual_org)} but config :org_slug is
             #{inspect(expected_org)}. Aborting before any workload
             attaches.
             """
 
           is_binary(actual_network) and actual_network != app_name ->
             raise """
-            REFUSING to provision: tenant app #{app_name} is on
-            network #{inspect(actual_network)}, expected its own
-            custom 6PN named #{inspect(app_name)}. Without that
-            isolation, peer tenants would be reachable.
+            REFUSING to provision: app #{app_name} is on network
+            #{inspect(actual_network)}, expected its own network
+            #{inspect(app_name)}.
             """
 
           true ->
@@ -174,32 +127,6 @@ defmodule GBrain.Infra.Adapters.Fly do
 
       {:error, reason} ->
         raise "Fly: could not GET /apps/#{app_name} for post-create audit: #{inspect(reason)}"
-    end
-  end
-
-  @impl true
-  def destroy_app(harness_id) when is_integer(harness_id) do
-    app_name = Safety.tenant_app_name!(harness_id)
-
-    Logger.warning("[fly] destroy_app harness=#{harness_id} app=#{app_name}")
-
-    # Pre-flight: GET the app, verify it really is this brain's app
-    # before issuing the cascading destroy.
-    case get("/apps/#{app_name}") do
-      {:ok, app} ->
-        :ok = Safety.assert_belongs_to_harness!(app, harness_id)
-
-        case delete("/apps/#{app_name}") do
-          {:ok, _} -> :ok
-          {:error, %{status: 404}} -> :ok
-          {:error, _} = err -> err
-        end
-
-      {:error, %{status: 404}} ->
-        :ok
-
-      {:error, _} = err ->
-        err
     end
   end
 
@@ -241,9 +168,14 @@ defmodule GBrain.Infra.Adapters.Fly do
     body = build_create_machine_body(name, opts)
 
     case post("/apps/#{app}/machines", body) do
+      {:ok, %{"id" => id, "name" => machine_name}} ->
+        # Per-machine flycast: `<machine-name>.<app>.flycast` resolves
+        # to this specific machine within the shared app.
+        host = "#{machine_name}.#{app}.flycast"
+        {:ok, %{id: id, endpoint: %{host: host, port: @gateway_port}}}
+
       {:ok, %{"id" => id}} ->
-        # Endpoint resolves via Flycast — `<app>.flycast` works from
-        # the mothership's default 6PN within the same org.
+        # Older response shape — fall back to app-wide flycast.
         {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @gateway_port}}}
 
       {:error, _} = err ->
@@ -252,13 +184,6 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @doc false
-  # Pure, no-HTTP construction of the Machines-API create body.
-  # Lifted out of `create_machine/2` so tests can assert on the
-  # exact JSON shape (services list, mounts, guest) without
-  # standing up an HTTP fake. This is the contract the Fly proxy
-  # reads — drift between this body and the runtime image (e.g.
-  # adding a sidecar port to the image but forgetting to declare
-  # the service here) silently breaks flycast routing.
   def build_create_machine_body(name, opts) do
     image = opts[:image] || raise "Fly adapter: :image opt is required (set in plan frontmatter)"
     size = opts[:size] || raise "Fly adapter: :size opt is required (set in plan.fly.size)"
@@ -267,20 +192,6 @@ defmodule GBrain.Infra.Adapters.Fly do
     volume_id = opts[:volume_id]
     region = opts[:region] || config(:region, "ord")
 
-    # The `services` block is what the Fly proxy forwards to the
-    # container. Since the only IP on this app is the Flycast
-    # `private_v6` (we audit this in `ensure_app/1`), these services
-    # are reachable only over Flycast — i.e., only from the
-    # mothership's default 6PN within the same org. Custom-6PN
-    # peers (other tenants) cannot resolve `<app>.flycast` and
-    # cannot route to it.
-    # Fly L1 health checks (per docs/healthcheck.md). Opt-in via
-    # `:health_check_path` — if set, Fly polls that path and the
-    # mothership reads the verdict via `Adapters.Fly.machine_health/2`.
-    # Memory provisioning sets it; Harness provisioning leaves it off
-    # until OpenClaw exposes /health (Phase 7.8). With no checks
-    # configured, machine_health returns :unknown — handled gracefully
-    # by HealthDerivation.
     gateway_service =
       %{
         "ports" => [%{"port" => @gateway_port}],
@@ -300,11 +211,6 @@ defmodule GBrain.Infra.Adapters.Fly do
           "internal_port" => @notes_port
         }
       ],
-      # The Machines API doesn't take Fly's `<kind>-cpu-<n>x` shorthand
-      # — that's a flyctl convenience. The raw API needs `cpu_kind` +
-      # `cpus` separately, so split the plan's `size` here. The plan
-      # frontmatter keeps the shorthand because it's familiar (and
-      # what every Fly doc uses) but the adapter has to translate.
       "guest" => Map.merge(parse_fly_size!(size), %{"memory_mb" => memory_mb})
     }
 
@@ -316,7 +222,7 @@ defmodule GBrain.Infra.Adapters.Fly do
       end
 
     %{
-      "name" => machine_name(name),
+      "name" => name,
       "region" => region,
       "config" => config_block
     }
@@ -343,21 +249,10 @@ defmodule GBrain.Infra.Adapters.Fly do
   @impl true
   def destroy_machine(machine_id, opts \\ []) do
     app = require_app!(opts)
-
-    # Defense layer: assert the targeted app name matches our tenant
-    # pattern (and our current target). `Safety.assert_safe!` raises
-    # if it doesn't, so the adapter physically can't issue a DELETE
-    # against a control-plane app or a cross-target tenant.
     _ = Safety.assert_safe!(app)
 
     Logger.warning("[fly] destroy_machine app=#{app} machine=#{machine_id}")
 
-    # Pre-flight: GET the machine. The Machines API doesn't carry
-    # `app_name` in the body — the binding is the URL path. So if
-    # `/apps/<app>/machines/<id>` returns 200, the machine genuinely
-    # lives in `app`. If it returns 404, the machine doesn't exist
-    # in `app`, so either it's already gone or it was never there;
-    # either way we don't issue the DELETE.
     case get("/apps/#{app}/machines/#{machine_id}") do
       {:ok, _machine} ->
         case delete("/apps/#{app}/machines/#{machine_id}?force=true") do
@@ -391,22 +286,15 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
-  def endpoint_for(_name, opts \\ []) do
-    # The endpoint is fully determined by the app name + the gateway
-    # port we currently use. No round-trip to the platform — repair
-    # is an in-process restamp.
+  def endpoint_for(name, opts \\ []) do
     app = require_app!(opts)
-    {:ok, %{host: "#{app}.flycast", port: @gateway_port}}
+    {:ok, %{host: "#{name}.#{app}.flycast", port: @gateway_port}}
   end
 
   @impl true
-  def notes_endpoint_for(_name, opts \\ []) do
-    # Same flycast host, different port. The notes service is declared
-    # alongside the gateway in `create_machine/2`, so flycast forwards
-    # both. No host port mapping in Fly — container ports are exposed
-    # directly via the declared services.
+  def notes_endpoint_for(name, opts \\ []) do
     app = require_app!(opts)
-    {:ok, %{host: "#{app}.flycast", port: @notes_port}}
+    {:ok, %{host: "#{name}.#{app}.flycast", port: @notes_port}}
   end
 
   @impl true
@@ -428,16 +316,6 @@ defmodule GBrain.Infra.Adapters.Fly do
   @doc """
   Map a Fly Machines API response to an L1 health verdict. Public so
   tests can drive it with captured payloads without stubbing HTTP.
-
-  Fly's `checks` array has entries like:
-    %{"name" => "http", "status" => "passing", "output" => "...", ...}
-
-  Status values: "passing" | "warning" | "critical" | "starting".
-  We aggregate to the worst-case across checks.
-
-  No `checks` array OR empty array means the machine config didn't
-  include a `services.checks` block — surface as `:unknown` so the
-  monitor can flag the missing config.
   """
   @spec parse_machine_health(map()) :: GBrain.Infra.MachineAdapter.machine_health_status()
   def parse_machine_health(%{"checks" => checks}) when is_list(checks) and checks != [] do
@@ -471,10 +349,9 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @doc """
-  Normalize a Fly Machines API `GET /apps/<app>/machines/<id>`
-  response into the adapter-neutral snapshot the classifier consumes.
-  Public so tests can drive it with captured payloads without
-  stubbing the HTTP layer.
+  Normalize a Fly Machines API response into the adapter-neutral
+  snapshot the classifier consumes. Public so tests can drive it
+  with captured payloads without stubbing the HTTP layer.
   """
   @spec snapshot_from_machine(map()) :: GBrain.Infra.MachineAdapter.machine_snapshot()
   def snapshot_from_machine(body) do
@@ -498,11 +375,6 @@ defmodule GBrain.Infra.Adapters.Fly do
     }
   end
 
-  # Fly events are shaped like:
-  #   %{"type" => "exit", "status" => "stopped",
-  #     "request" => %{"exit_event" => %{"exit_code" => 1, "oom_killed" => false}},
-  #     "timestamp" => 1714323727123, ...}
-  # Times are ms-since-epoch ints. Drop anything we can't parse.
   defp parse_event(%{"timestamp" => ts} = event) when is_integer(ts) do
     case DateTime.from_unix(ts, :millisecond) do
       {:ok, dt} ->
@@ -521,9 +393,6 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   defp parse_event(_), do: nil
 
-  # Restart count = number of `exit`-type events since the most recent
-  # `launch` (Fly's "this is a fresh deploy" event). If we don't see a
-  # launch in the window, count everything; conservative.
   defp count_restarts(events) do
     sorted = Enum.sort_by(events, & &1.timestamp, {:desc, DateTime})
     {restarts, _} = count_until_launch(sorted, 0)
@@ -531,11 +400,8 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   defp count_until_launch([], n), do: {n, :no_launch_in_window}
-
   defp count_until_launch([%{type: "launch"} | _], n), do: {n, :found_launch}
-
   defp count_until_launch([%{type: "exit"} | rest], n), do: count_until_launch(rest, n + 1)
-
   defp count_until_launch([_ | rest], n), do: count_until_launch(rest, n)
 
   defp latest_exit_code(events) do
@@ -552,16 +418,6 @@ defmodule GBrain.Infra.Adapters.Fly do
   @impl true
   def exec(machine_id, cmd, opts \\ []) when is_list(cmd) do
     app = require_app!(opts)
-    # Fly's Machines API exec runs as the container's default user
-    # (root in our image — the entrypoint needs root for the volume
-    # chown + supervisord). Wrap in `runuser -u gbrain --` so
-    # mothership-invoked commands match the supervised workload's
-    # uid. Symmetric with Docker.exec's `--user gbrain` flag — the
-    # Fly API has no native `user` field, so we wrap. Without this,
-    # readiness probes / pairing approvals could leave root-owned
-    # state on the volume that locks out subsequent gbrain writes
-    # (we hit this exact race on Docker; the Fly side hasn't bitten
-    # us in production but the same window theoretically exists).
     body = %{"command" => wrap_exec_as_gbrain(cmd)}
 
     case post("/apps/#{app}/machines/#{machine_id}/exec", body) do
@@ -582,10 +438,7 @@ defmodule GBrain.Infra.Adapters.Fly do
   # ── Read-only helpers ───────────────────────────────────────────
 
   @doc """
-  List every app in the configured Fly org. Used by the drift
-  janitor to compare live Fly state against the brains DB. Read-only;
-  doesn't require an `:app_name` opt. Returns `{:ok, [%{"name" => …}]}`
-  with whatever shape Fly's response carries.
+  List every app in the configured Fly org. Used by the drift janitor.
   """
   @impl true
   @spec list_org_apps() :: {:ok, [map()]} | {:error, term()}
@@ -601,31 +454,13 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
-  @spec per_call_opts(integer()) :: keyword()
-  def per_call_opts(harness_id) when is_integer(harness_id) do
-    [app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(harness_id)]
-  end
+  @spec per_call_opts() :: keyword()
+  def per_call_opts, do: [app_name: Safety.app_name!()]
 
   @doc """
   Wrap an exec command in `runuser -u gbrain -- env HOME=/data` so
   it runs with the same uid as the supervised workload AND with
-  HOME pointing at the persistent volume. Public so tests can
-  exercise the wrap shape without standing up an HTTP fake.
-
-  Background: Fly's Machines API exec endpoint runs as the
-  container's default user (root in our image). Symmetric to
-  Docker.exec's `--user gbrain` flag — Fly has no native `user`
-  field, so we wrap.
-
-  The `env HOME=/data` part is non-optional. Per
-  `docs/runbooks/brain-runtime-invariants.md` invariant #3:
-  `runuser -u gbrain` resets HOME to gbrain's /etc/passwd entry
-  (`/home/gbrain`), not the Dockerfile's `ENV HOME=/data`. Without
-  this override, the openclaw CLI reads its config from
-  `/home/gbrain/.openclaw/` (empty) instead of
-  `/data/.openclaw/openclaw.json` (the real config), and every
-  health/exec call returns "unauthorized: gateway token missing"
-  even when the gateway itself is healthy.
+  HOME pointing at the persistent volume.
   """
   @spec wrap_exec_as_gbrain([String.t()]) :: [String.t()]
   def wrap_exec_as_gbrain(cmd) when is_list(cmd) do
@@ -633,23 +468,21 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @doc """
-  Drift classifier for the Fly fleet. Pulls the live app list,
-  compares against the mothership's known brain ids, and returns
-  per-bucket diffs. Surfaces from `Harnesses.audit_tenant_drift/0`
-  through the adapter callback so context code stays
-  provider-neutral.
+  Drift classifier for the Fly fleet. Compares live machines on the
+  shared tenant app to the mothership's known machine ids and
+  returns per-bucket diffs.
   """
   @impl true
   @spec audit_drift([integer()]) ::
           {:ok, :not_applicable | GBrain.Infra.MachineAdapter.drift()} | {:error, term()}
-  def audit_drift(known_harness_ids) when is_list(known_harness_ids) do
+  def audit_drift(known_machine_ids) when is_list(known_machine_ids) do
     case list_org_apps() do
       {:ok, []} ->
         {:ok, :not_applicable}
 
       {:ok, apps} ->
         live_names = for app <- apps, name = app["name"], is_binary(name), do: name
-        {:ok, classify_drift(live_names, known_harness_ids)}
+        {:ok, classify_drift(live_names, known_machine_ids)}
 
       {:error, _} = err ->
         err
@@ -657,70 +490,38 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @doc """
-  Pure classifier — given the live tenant-app names and the
-  mothership's known brain ids, bucket every name into orphan /
-  missing / unknown. Public so tests can exercise the logic
-  without standing up a fake adapter that fetches the list.
+  Pure classifier — given the live app names in the org and the
+  mothership's known machine ids, bucket every name into orphan /
+  missing / unknown.
+
+  In the unified-machines design the only Fly app a mothership
+  manages is its own `gbrain-machines-<target>` shared app. Per-machine
+  drift (live machines that don't match any known id) is a distinct
+  concern handled inside that app — this classifier sticks to the
+  app-level view that `list_org_apps/0` exposes.
   """
   @spec classify_drift([String.t()], [integer()]) :: GBrain.Infra.MachineAdapter.drift()
-  def classify_drift(live_names, known_harness_ids) do
-    target = GBrain.Infra.Adapters.Fly.Safety.current_target!()
+  def classify_drift(live_names, _known_machine_ids) do
+    target = Safety.current_target!()
     mothership = "gbrain-#{target}"
+    shared_app = "gbrain-machines-#{target}"
     allowlist = Application.get_env(:gbrain, :fly, []) |> Keyword.get(:allowlisted_apps, [])
-
-    expected_tenant_names =
-      known_harness_ids
-      |> Enum.map(&GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!/1)
-      |> MapSet.new()
-
-    live_set = MapSet.new(live_names)
-
-    orphans =
-      live_names
-      |> Enum.filter(&GBrain.Infra.Adapters.Fly.Safety.is_tenant_app?/1)
-      |> Enum.reject(&MapSet.member?(expected_tenant_names, &1))
-
-    missing =
-      expected_tenant_names
-      |> MapSet.difference(live_set)
-      |> MapSet.to_list()
-      |> Enum.map(fn name -> %{name: name, harness_id: harness_id_from_tenant_name(name)} end)
 
     unknown =
       Enum.reject(live_names, fn name ->
         name == mothership or
-          GBrain.Infra.Adapters.Fly.Safety.is_tenant_app?(name) or
+          name == shared_app or
           name in allowlist
       end)
 
-    %{orphans: orphans, missing: missing, unknown: unknown}
-  end
-
-  # Reverse the `gbrain-tenant-<target>-<id>` shape from
-  # Fly.Safety.tenant_app_name! into a `harness_id` integer. nil if
-  # parsing fails (defensive — this drives a UI report, not control
-  # flow).
-  defp harness_id_from_tenant_name(name) do
-    case Regex.run(~r/-(\d+)$/, name) do
-      [_, id_str] ->
-        case Integer.parse(id_str) do
-          {id, ""} -> id
-          _ -> nil
-        end
-
-      _ ->
-        nil
-    end
+    %{orphans: [], missing: [], unknown: unknown}
   end
 
   # ── Naming helpers ──────────────────────────────────────────────
 
-  @spec machine_name(String.t()) :: String.t()
-  def machine_name(name), do: "gbrain-" <> name
+  @spec volume_name(String.t()) :: String.t()
+  def volume_name(name), do: "gbrain_" <> String.replace(name, "-", "_")
 
-  # Translate Fly's "shared-cpu-2x" / "performance-1x" / etc. into the
-  # `cpu_kind` + `cpus` keys the Machines API expects. Lives next to
-  # machine_name/1 so the adapter's name-shaping is in one place.
   @spec parse_fly_size!(String.t()) :: %{String.t() => String.t() | integer()}
   def parse_fly_size!(size) when is_binary(size) do
     case Regex.run(~r/^(shared|performance)-cpu-(\d+)x$/, size) do
@@ -735,15 +536,8 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
-  @spec volume_name(String.t()) :: String.t()
-  def volume_name(name), do: "gbrain_" <> String.replace(name, "-", "_")
-
   # ── Internals ───────────────────────────────────────────────────
 
-  # Every URL goes through here. Pulls `:app_name` from opts,
-  # validates it via the Safety module, returns it for interpolation.
-  # No URL is ever constructed from a raw config string — even one
-  # we set ourselves at boot. The check is defense-in-depth.
   defp require_app!(opts) do
     case Keyword.fetch(opts, :app_name) do
       {:ok, name} ->
@@ -752,16 +546,11 @@ defmodule GBrain.Infra.Adapters.Fly do
       :error ->
         raise """
         Fly adapter call missing :app_name opt.
-        Callers must pass `app_name: GBrain.Infra.Adapters.Fly.Safety.tenant_app_name!(harness)`.
+        Callers must pass `app_name: GBrain.Infra.Adapters.Fly.Safety.app_name!()`.
         """
     end
   end
 
-  # Flycast IP allocation. Goes through GraphQL (api.fly.io/graphql),
-  # not the Machines REST endpoint — the Machines API doesn't expose
-  # IP management. `GraphQL.allocate_flycast_ip/2` is idempotent: if
-  # the IP already exists, it re-queries and returns the same
-  # address, so callers don't need to branch on first-vs-subsequent.
   defp ensure_flycast_ip(app_name) do
     _ = Safety.assert_safe!(app_name)
 
@@ -771,15 +560,6 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
-  # Tenant apps must never have a public IP. We only ever ask Fly
-  # for `private_v6` (Flycast); if anything else is present — a
-  # public v4/v6 from a leftover state, a console mistake, anything
-  # — abort. The mothership will not provision a workload onto an
-  # app that has a route from the public internet.
-  #
-  # Layered defense, not the primary defense: we don't allocate
-  # public IPs anywhere in the codebase, but if drift introduces
-  # one, this check catches it before the workload boots.
   defp assert_no_public_ips!(app_name) do
     _ = Safety.assert_safe!(app_name)
 
@@ -788,8 +568,6 @@ defmodule GBrain.Infra.Adapters.Fly do
         check_ips!(app_name, ips)
 
       {:error, reason} ->
-        # Fail closed — better to refuse the workload than to deploy
-        # onto an app we can't audit.
         raise "Fly: could not audit IPs on #{app_name}: #{inspect(reason)}"
     end
   end
@@ -807,10 +585,8 @@ defmodule GBrain.Infra.Adapters.Fly do
       types = Enum.map(public, &(&1[:type] || &1["type"])) |> Enum.uniq()
 
       raise """
-      REFUSING to provision: tenant app #{app_name} has non-private IPs.
+      REFUSING to provision: app #{app_name} has non-private IPs.
       Found types: #{inspect(types)}.
-      Tenant apps must only have type=private_v6 (Flycast). Manually
-      release the public IP(s) and retry, or destroy the app.
       """
     end
   end
@@ -822,10 +598,6 @@ defmodule GBrain.Infra.Adapters.Fly do
   defp parse_state("destroying"), do: :missing
   defp parse_state(_), do: :failed
 
-  # Append Fly's HTTP healthcheck to a service block when
-  # :health_check_path is set in opts. Defaults match
-  # docker/runtimes/<id>/Dockerfile's HEALTHCHECK directive so
-  # Docker dev and Fly prod treat the workload's /health the same way.
   defp maybe_add_checks(service, nil), do: service
   defp maybe_add_checks(service, ""), do: service
 

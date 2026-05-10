@@ -1,7 +1,7 @@
 defmodule GBrainWeb.HarnessComponentsTest do
   use ExUnit.Case, async: true
 
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Machines.Machine
   alias GBrainWeb.HarnessComponents
 
   describe "status_kind/1 totality" do

@@ -20,8 +20,8 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
       {:ok, memory, org} ->
-        if connected?(socket) do
-          Phoenix.PubSub.subscribe(GBrain.PubSub, "memory_health:#{memory.id}")
+        if connected?(socket) and memory.machine_id do
+          Phoenix.PubSub.subscribe(GBrain.PubSub, GBrain.Machines.health_topic(memory.machine_id))
         end
 
         {:ok,

@@ -4,7 +4,8 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Notes.StubClient
   alias GBrain.Repo
@@ -18,24 +19,35 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLiveTest do
     org = opts[:org] || org_fixture(creator: user)
     harness = harness_fixture(org)
 
-    %Machine{
-      harness_id: harness.id,
-      adapter: :docker,
-      status: :running,
-      external_id: "gbrain-b#{harness.id}",
-      endpoint_url: "ws://127.0.0.1:#{28_000 + harness.id}"
-    }
-    |> Repo.insert!()
+    {:ok, machine} =
+      %{adapter: :docker, status: :running}
+      |> Machine.create_changeset()
+      |> Repo.insert()
+
+    {:ok, machine} =
+      machine
+      |> Machine.external_id_changeset("gbrain-machine-#{machine.id}")
+      |> Repo.update()
+
+    {:ok, machine} =
+      machine
+      |> Machine.endpoint_url_changeset("ws://127.0.0.1:#{28_000 + machine.id}")
+      |> Repo.update()
+
+    {:ok, harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
 
     %{harness_id: harness.id, auth_token: "tok-test-#{harness.id}"}
     |> Credential.create_changeset()
     |> Repo.insert!()
 
-    %{user: user, harness: harness}
+    %{user: user, harness: harness, machine: machine}
   end
 
-  defp put_cron_response(harness_id, body) do
-    StubClient.put_cron(harness_id, body)
+  defp put_cron_response(machine_id, body) do
+    StubClient.put_cron(machine_id, body)
   end
 
   describe "auth + access" do
@@ -66,8 +78,8 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLiveTest do
 
   describe "render" do
     test "shows the empty state when the brain has no schedules", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
-      put_cron_response(harness.id, %{"jobs" => [], "total" => 0, "hasMore" => false})
+      %{user: user, harness: harness, machine: machine} = running_harness!()
+      put_cron_response(machine.id, %{"jobs" => [], "total" => 0, "hasMore" => false})
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/schedule")
@@ -77,9 +89,9 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLiveTest do
     end
 
     test "renders scheduled triggers in plain English", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      put_cron_response(harness.id, %{
+      put_cron_response(machine.id, %{
         "jobs" => [
           %{
             "id" => "uuid-1",
@@ -119,9 +131,9 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLiveTest do
     end
 
     test "falls back to raw cron for unrecognised expressions", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
+      %{user: user, harness: harness, machine: machine} = running_harness!()
 
-      put_cron_response(harness.id, %{
+      put_cron_response(machine.id, %{
         "jobs" => [
           %{
             "id" => "uuid-weird",
@@ -154,8 +166,8 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLiveTest do
     end
 
     test "surfaces a 503 from the brain's cron service as a wait-and-retry hint", %{conn: conn} do
-      %{user: user, harness: harness} = running_harness!()
-      StubClient.put_status(harness.id, :cron, 503)
+      %{user: user, harness: harness, machine: machine} = running_harness!()
+      StubClient.put_status(machine.id, :cron, 503)
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/schedule")

@@ -3,7 +3,8 @@ defmodule GBrain.OpenClaw.NotesTest do
 
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Notes
   alias GBrain.Repo
@@ -14,31 +15,42 @@ defmodule GBrain.OpenClaw.NotesTest do
   # logic that runs *before* the HTTP call (path safety, endpoint
   # derivation, JWT minting requirements). Live HTTP is exercised
   # in the M3.5 end-to-end roll.
-  #
-  # If we ever want runtime-swappable client substitution, change
-  # the lookup in `lib/gbrain/open_claw/notes.ex` to
-  # `Application.get_env/3` (no `compile_env`).
 
   defp running_machine!(harness, attrs \\ []) do
-    attrs =
-      Keyword.merge(
-        [
-          adapter: :docker,
-          status: :running,
-          external_id: "gbrain-b#{harness.id}",
-          endpoint_url: "ws://127.0.0.1:18789"
-        ],
-        attrs
-      )
+    {:ok, machine} =
+      %{
+        adapter: Keyword.get(attrs, :adapter, :docker),
+        status: Keyword.get(attrs, :status, :running)
+      }
+      |> Machine.create_changeset()
+      |> Repo.insert()
 
-    %Machine{
-      harness_id: harness.id,
-      adapter: attrs[:adapter],
-      status: attrs[:status],
-      external_id: attrs[:external_id],
-      endpoint_url: attrs[:endpoint_url]
-    }
-    |> Repo.insert!()
+    machine =
+      case Keyword.get(attrs, :external_id, "gbrain-machine-#{machine.id}") do
+        nil ->
+          machine
+
+        ext ->
+          {:ok, m} = machine |> Machine.external_id_changeset(ext) |> Repo.update()
+          m
+      end
+
+    machine =
+      case Keyword.get(attrs, :endpoint_url, "ws://127.0.0.1:18789") do
+        nil ->
+          machine
+
+        url ->
+          {:ok, m} = machine |> Machine.endpoint_url_changeset(url) |> Repo.update()
+          m
+      end
+
+    {:ok, _harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
+
+    machine
   end
 
   defp insert_credential!(harness) do
@@ -46,6 +58,8 @@ defmodule GBrain.OpenClaw.NotesTest do
     |> Credential.create_changeset()
     |> Repo.insert!()
   end
+
+  defp reload(harness), do: Repo.reload!(harness)
 
   describe "list/1 — preconditions" do
     test "errors when the brain has no machine" do
@@ -56,14 +70,14 @@ defmodule GBrain.OpenClaw.NotesTest do
     test "errors when the machine has no endpoint_url" do
       harness = harness_fixture(org_fixture())
       _ = running_machine!(harness, endpoint_url: nil)
-      assert {:error, :no_endpoint_url} = Notes.list(harness)
+      assert {:error, :no_endpoint_url} = Notes.list(reload(harness))
     end
 
     test "errors when the brain has no openclaw credentials" do
       harness = harness_fixture(org_fixture())
       _ = running_machine!(harness)
       # No credential inserted → JWT mint fails
-      assert {:error, :no_credentials} = Notes.list(harness)
+      assert {:error, :no_credentials} = Notes.list(reload(harness))
     end
   end
 
@@ -72,7 +86,7 @@ defmodule GBrain.OpenClaw.NotesTest do
       harness = harness_fixture(org_fixture())
       _ = running_machine!(harness)
       _ = insert_credential!(harness)
-      %{harness: harness}
+      %{harness: reload(harness)}
     end
 
     test "rejects path traversal", %{harness: harness} do

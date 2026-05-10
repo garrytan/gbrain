@@ -1,14 +1,14 @@
 defmodule GBrain.Infra.Adapters.Stub do
   @moduledoc """
-  In-memory adapter used by tests that need `GBrain.Infra.GBrain`
-  orchestration without actually calling docker/fly. Records every call
-  in an Agent so tests can assert on them.
+  In-memory adapter used by tests that need orchestration without
+  actually calling docker/fly. Records every call in an Agent so
+  tests can assert on them.
   """
 
   @behaviour GBrain.Infra.MachineAdapter
 
   def start_link,
-    do: Agent.start_link(fn -> %{calls: [], machines: %{}, volumes: %{}, apps: MapSet.new()} end)
+    do: Agent.start_link(fn -> %{calls: [], machines: %{}, volumes: %{}, app_ensured: false} end)
 
   def calls(agent), do: Agent.get(agent, & &1.calls) |> Enum.reverse()
 
@@ -41,24 +41,16 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def ensure_app(harness_id) do
-    record({:ensure_app, harness_id})
-    Agent.update(agent(), fn s -> %{s | apps: MapSet.put(s.apps, harness_id)} end)
-    :ok
-  end
-
-  @impl true
-  def destroy_app(harness_id) do
-    record({:destroy_app, harness_id})
-    Agent.update(agent(), fn s -> %{s | apps: MapSet.delete(s.apps, harness_id)} end)
+  def ensure_app do
+    record({:ensure_app})
+    Agent.update(agent(), fn s -> %{s | app_ensured: true} end)
     :ok
   end
 
   @impl true
   def list_org_apps do
     record({:list_org_apps})
-    apps = Agent.get(agent(), & &1.apps) |> Enum.map(&%{"name" => "stub-app-#{&1}"})
-    {:ok, apps}
+    {:ok, []}
   end
 
   @impl true
@@ -131,7 +123,6 @@ defmodule GBrain.Infra.Adapters.Stub do
 
     case Process.get(:stub_agent) do
       nil ->
-        # Default: healthy in tests that don't drive the agent.
         {:ok, :healthy}
 
       _agent ->
@@ -151,29 +142,41 @@ defmodule GBrain.Infra.Adapters.Stub do
   @impl true
   def notes_endpoint_for(name, opts \\ []) do
     record({:notes_endpoint_for, name, opts})
-    # Encode brain id in the port so the StubClient can recover it
-    # from the URL when serving canned responses (LiveView tests run
+
+    # Encode the canonical id in the port so the StubClient can recover
+    # it from the URL when serving canned responses (LiveView tests run
     # mount in a separate process from the test pid, so we can't use
-    # the test's process dictionary). Brain id comes from the
-    # `b<id>` adapter name shape.
-    harness_id =
-      case Integer.parse(String.trim_leading(name, "b")) do
-        {n, _} -> n
-        :error -> 0
+    # the test's process dictionary). Two name shapes get picked apart
+    # here:
+    #
+    #   * `b<harness_id>` — pre-machine fallback returned by
+    #     `Harnesses.adapter_name/1` when the harness hasn't been
+    #     attached to a machine row yet.
+    #   * `gbrain-machine-<machine_id>` — the unified-machines name.
+    #     Tests that stage StubClient responses by harness id keep
+    #     working because their fixture uses the harness id as the
+    #     machine id (one harness, one machine).
+    id =
+      cond do
+        match = Regex.run(~r/^gbrain-machine-(\d+)$/, name) ->
+          [_, n] = match
+          String.to_integer(n)
+
+        match = Regex.run(~r/^b(\d+)$/, name) ->
+          [_, n] = match
+          String.to_integer(n)
+
+        true ->
+          0
       end
 
-    {:ok, %{host: "127.0.0.1", port: 28_000 + harness_id}}
+    {:ok, %{host: "127.0.0.1", port: 28_000 + id}}
   end
 
   @impl true
   def inspect_machine(id, opts \\ []) do
     record({:inspect_machine, id, opts})
 
-    # No agent bound (LiveView mount in another process, or any test
-    # that doesn't run inside `with_agent/2`): hand back a healthy
-    # snapshot so chat's compute-health probe doesn't crash. Tests
-    # that care about specific machine states use put_status/3 against
-    # the ownership-aware StubClient instead.
     snapshot =
       case Process.get(:stub_agent) do
         nil ->
@@ -201,12 +204,6 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def per_call_opts(_harness_id), do: []
-
-  @impl true
-  def audit_drift(_known_harness_ids), do: {:ok, :not_applicable}
-
-  @impl true
   def exec(id, cmd, opts \\ []) do
     record({:exec, id, cmd, opts})
 
@@ -215,4 +212,10 @@ defmodule GBrain.Infra.Adapters.Stub do
       _ -> {:ok, ""}
     end
   end
+
+  @impl true
+  def per_call_opts, do: []
+
+  @impl true
+  def audit_drift(_known_machine_ids), do: {:ok, :not_applicable}
 end

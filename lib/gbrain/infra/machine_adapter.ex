@@ -3,30 +3,30 @@ defmodule GBrain.Infra.MachineAdapter do
   Behaviour every backend (Docker for dev, Fly for prod) implements.
 
   Thin wrapper over the underlying platform. No business logic here —
-  orchestration lives in `GBrain.Harnesses`. Adapters take a string `name`
-  for naming containers, machines, and volumes — derived by the caller
-  from `brain.id` (currently `b<id>`).
+  orchestration lives in `GBrain.Harnesses` and `GBrain.Memories`.
+  Adapters take a string `name` for naming containers, machines, and
+  volumes — derived by the caller from the unified `machines.id`
+  integer.
 
-  ## App lifecycle (`ensure_app/1`, `destroy_app/1`)
+  ## App lifecycle (`ensure_app/0`)
 
-  On Fly, each tenant brain runs in its own Fly app for kernel-level
-  isolation (separate 6PN per app, eBPF-enforced). The orchestrator
-  calls `ensure_app/1` before creating volumes/machines, and
-  `destroy_app/1` after destroying them. On adapters where "app" is
-  not a primitive (Docker, Stub), both are no-ops.
+  On Fly, every tenant machine runs in a single shared app per target
+  (`gbrain-machines-<target>`). The orchestrator calls `ensure_app/0`
+  before creating a machine; it's idempotent. On adapters where "app"
+  is not a primitive (Docker, Stub), it's a no-op.
 
   ## `app_name` opt on per-resource ops
 
   All other callbacks accept an optional `:app_name` in opts. The
   Fly adapter requires it (every URL it builds is scoped to that
   app); Docker and Stub ignore it. Callers get the right value via
-  `per_call_opts(harness_id)` — the adapter knows how to compute its
-  own per-tenant opts (Fly: `[app_name: ...]`; Docker/Stub: `[]`)
-  so callers in `GBrain.Harnesses` don't need to import Fly internals.
+  `per_call_opts/0` — the adapter knows how to compute its own opts
+  (Fly: `[app_name: ...]`; Docker/Stub: `[]`) so callers in
+  `GBrain.Harnesses` / `GBrain.Memories` don't need to import Fly
+  internals.
   """
 
   @type name :: String.t()
-  @type harness_id :: integer()
   @type machine_id :: String.t()
   @type volume_id :: String.t()
   @type endpoint :: %{host: String.t(), port: non_neg_integer()}
@@ -34,15 +34,14 @@ defmodule GBrain.Infra.MachineAdapter do
   @typedoc """
   Free-form metadata applied to a created resource so we can later
   identify what the mothership owns (vs. unrelated containers/volumes
-  on the same host) and which brain a given resource belongs to.
+  on the same host) and which machine row a resource maps to.
 
   Adapters that don't have a native label concept may ignore this
   option, but Docker and Fly both do.
   """
   @type labels :: [{String.t() | atom(), String.t() | atom()}]
 
-  @callback ensure_app(harness_id()) :: :ok | {:error, term()}
-  @callback destroy_app(harness_id()) :: :ok | {:error, term()}
+  @callback ensure_app() :: :ok | {:error, term()}
 
   @callback create_volume(name :: name(), opts :: keyword()) ::
               {:ok, %{id: volume_id()}} | {:error, term()}
@@ -119,13 +118,12 @@ defmodule GBrain.Infra.MachineAdapter do
               {:ok, endpoint()} | {:error, term()}
 
   @doc """
-  Endpoint for the brain's notes HTTP server (`packages/openclaw-to-gbrain-host/src/notes.ts`).
+  Endpoint for the machine's notes HTTP server (`packages/openclaw-to-gbrain-host/src/notes.ts`).
   Same shape as `endpoint_for/2` but pointed at the notes port the
   adapter publishes for this machine.
 
   Each adapter encapsulates its own port-mapping convention:
-    * Fly: same host (`<app>.flycast`), port `18_790` (the in-container
-      port the plugin's HTTP server binds on).
+    * Fly: same host (`<app>.flycast`), port `18_790`.
     * Docker dev: same loopback host, but the published host port
       differs from the gateway port (host-port-mapping convention).
 
@@ -179,13 +177,6 @@ defmodule GBrain.Infra.MachineAdapter do
   on its own cadence; this callback just *reads* the most recent
   result.
 
-  Each adapter implements it natively:
-
-    * `Adapters.Docker` — parses `docker inspect`'s
-      `.State.Health.Status` field.
-    * `Adapters.Fly` — reads the `checks` array from the Machines API
-      response.
-
   See `docs/healthcheck.md` for the full L1/L2 model.
   """
   @callback machine_health(machine_id(), opts :: keyword()) ::
@@ -205,44 +196,44 @@ defmodule GBrain.Infra.MachineAdapter do
   @callback list_org_apps() :: {:ok, [map()]} | {:error, term()}
 
   @doc """
-  Per-call opts the adapter wants threaded through every per-tenant
-  call (`create_machine`, `destroy_machine`, `inspect_machine`, `exec`,
-  …). Lets `GBrain.Harnesses` stay provider-neutral — it asks the adapter
-  what to pass instead of importing Fly internals to compute it.
+  Per-call opts the adapter wants threaded through every call
+  (`create_machine`, `destroy_machine`, `inspect_machine`, `exec`, …).
+  Lets `GBrain.Harnesses` / `GBrain.Memories` stay provider-neutral —
+  it asks the adapter what to pass instead of importing Fly internals
+  to compute it.
 
-  Fly returns `[app_name: Safety.tenant_app_name!(harness_id)]`. Docker
-  and Stub return `[]`. Callers pass the result through unchanged.
+  Fly returns `[app_name: Safety.app_name!()]`. Docker and Stub
+  return `[]`. Callers pass the result through unchanged.
   """
-  @callback per_call_opts(harness_id()) :: keyword()
+  @callback per_call_opts() :: keyword()
 
   @typedoc """
   Result of `audit_drift/1`. `:not_applicable` for adapters that
-  have no concept of "list of tenant apps" (Docker, Stub). Otherwise
-  a classification of every live app in the adapter's scope:
+  have no concept of "list of org apps" (Docker, Stub). Otherwise a
+  list of every machine on the shared tenant app, classified
+  against the mothership's known machine ids:
 
-    * `:orphans` — app exists on the platform but no `Brain` row
-      claims it.
-    * `:missing` — `Brain` row claims an app that doesn't exist on
-      the platform.
-    * `:unknown` — app belongs to the org but isn't ours
-      (mothership, allowlisted operator workloads, or stranger).
+    * `:orphans` — Fly machine names that match the
+      `gbrain-machine-<id>` pattern but no `machines.id` row claims them.
+    * `:missing` — known machine id that doesn't exist on Fly.
+    * `:unknown` — apps in the org that aren't mothership / shared-tenant
+      / allowlisted.
   """
   @type drift :: %{
           orphans: [String.t()],
-          missing: [%{name: String.t(), harness_id: integer() | nil}],
+          missing: [%{name: String.t(), machine_id: integer() | nil}],
           unknown: [String.t()]
         }
 
   @doc """
-  Reconcile the platform's view of tenant apps with the mothership's
+  Reconcile the platform's view of resources with the mothership's
   expected set. Fly does the real work; Docker/Stub return
-  `{:ok, :not_applicable}` (drift is a fleet-wide concept).
+  `{:ok, :not_applicable}`.
 
-  `known_harness_ids` is a list of every `brain.id` the mothership
-  thinks should have a tenant app. The adapter is responsible for
-  mapping those to platform names (Fly: `tenant_app_name!/1`).
+  `known_machine_ids` is a list of every `machines.id` the mothership
+  thinks should have a Fly machine on the shared tenant app.
   """
-  @callback audit_drift([harness_id()]) ::
+  @callback audit_drift([integer()]) ::
               {:ok, :not_applicable | drift()} | {:error, term()}
 
   @doc "Returns the configured adapter module."

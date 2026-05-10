@@ -3,7 +3,8 @@ defmodule GBrain.OpenClaw.CronTest do
 
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Cron
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Notes.StubClient
@@ -14,18 +15,28 @@ defmodule GBrain.OpenClaw.CronTest do
     org = org_fixture(creator: user)
     harness = harness_fixture(org)
 
-    # Encode brain id in the gateway port so the StubClient (which
-    # decodes brain id from URL port) routes responses correctly.
-    # Gateway and notes endpoints can both ride the same scheme in
-    # tests because no real socket binds.
-    %Machine{
-      harness_id: harness.id,
-      adapter: :docker,
-      status: :running,
-      external_id: "gbrain-b#{harness.id}",
-      endpoint_url: "ws://127.0.0.1:#{28_000 + harness.id}"
-    }
-    |> Repo.insert!()
+    {:ok, machine} =
+      %{
+        adapter: :docker,
+        status: :running
+      }
+      |> Machine.create_changeset()
+      |> Repo.insert()
+
+    {:ok, machine} =
+      machine
+      |> Machine.external_id_changeset("gbrain-machine-#{machine.id}")
+      |> Repo.update()
+
+    {:ok, _machine} =
+      machine
+      |> Machine.endpoint_url_changeset("ws://127.0.0.1:#{28_000 + machine.id}")
+      |> Repo.update()
+
+    {:ok, harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
 
     %{harness_id: harness.id, auth_token: "shared-secret-#{harness.id}"}
     |> Credential.create_changeset()
@@ -34,8 +45,8 @@ defmodule GBrain.OpenClaw.CronTest do
     harness
   end
 
-  defp put_cron_response(harness_id, body) do
-    StubClient.put_cron(harness_id, body)
+  defp put_cron_response(machine_id, body) do
+    StubClient.put_cron(machine_id, body)
   end
 
   describe "list/1 — preconditions" do
@@ -47,13 +58,15 @@ defmodule GBrain.OpenClaw.CronTest do
     test "errors when the machine has no endpoint_url" do
       harness = harness_fixture(org_fixture())
 
-      %Machine{
-        harness_id: harness.id,
-        adapter: :docker,
-        status: :running,
-        endpoint_url: nil
-      }
-      |> Repo.insert!()
+      {:ok, machine} =
+        %{adapter: :docker, status: :running}
+        |> Machine.create_changeset()
+        |> Repo.insert()
+
+      {:ok, harness} =
+        harness
+        |> Harness.attach_machine_changeset(machine.id)
+        |> Repo.update()
 
       assert {:error, :no_endpoint_url} = Cron.list(harness)
     end
@@ -61,13 +74,22 @@ defmodule GBrain.OpenClaw.CronTest do
     test "errors when no openclaw credential exists" do
       harness = harness_fixture(org_fixture())
 
-      %Machine{
-        harness_id: harness.id,
-        adapter: :docker,
-        status: :running,
-        endpoint_url: "ws://127.0.0.1:18789"
-      }
-      |> Repo.insert!()
+      {:ok, machine} =
+        %{adapter: :docker, status: :running}
+        |> Machine.create_changeset()
+        |> Repo.insert()
+
+      {:ok, machine} =
+        machine
+        |> Machine.endpoint_url_changeset("ws://127.0.0.1:18789")
+        |> Repo.update()
+
+      {:ok, harness} =
+        harness
+        |> Harness.attach_machine_changeset(machine.id)
+        |> Repo.update()
+
+      _ = machine
 
       # Skip credential insert — JWT mint must fail.
       assert {:error, :no_credentials} = Cron.list(harness)
@@ -83,7 +105,7 @@ defmodule GBrain.OpenClaw.CronTest do
         %{"id" => "uuid-2", "name" => "Disabled one", "enabled" => false}
       ]
 
-      put_cron_response(harness.id, %{
+      put_cron_response(harness.machine_id, %{
         "jobs" => jobs,
         "total" => 2,
         "hasMore" => false
@@ -99,21 +121,21 @@ defmodule GBrain.OpenClaw.CronTest do
   describe "list/1 — error mapping" do
     test "503 from the brain becomes :service_unavailable" do
       harness = running_harness!()
-      StubClient.put_status(harness.id, :cron, 503)
+      StubClient.put_status(harness.machine_id, :cron, 503)
 
       assert {:error, :service_unavailable} = Cron.list(harness)
     end
 
     test "401 becomes :unauthorized" do
       harness = running_harness!()
-      StubClient.put_status(harness.id, :cron, 401)
+      StubClient.put_status(harness.machine_id, :cron, 401)
 
       assert {:error, :unauthorized} = Cron.list(harness)
     end
 
     test "403 becomes :forbidden" do
       harness = running_harness!()
-      StubClient.put_status(harness.id, :cron, 403)
+      StubClient.put_status(harness.machine_id, :cron, 403)
 
       assert {:error, :forbidden} = Cron.list(harness)
     end

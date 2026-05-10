@@ -3,8 +3,8 @@ defmodule GBrain.OpenClaw.PairingTest do
 
   alias GBrain.OpenClaw.Pairing
   alias GBrain.OpenClaw.Credential
-  alias GBrain.Harnesses
-  alias GBrain.Harnesses.Machine
+  alias GBrain.{Harnesses, Machines}
+  alias GBrain.Machines.Machine
 
   import GBrain.TestHelpers
 
@@ -16,6 +16,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       {:ok, _} = Harnesses.provision(harness)
     end)
 
+    harness = GBrain.Repo.reload!(harness)
     machine = Harnesses.current_machine(harness)
     cred = GBrain.Repo.get_by(Credential, harness_id: harness.id)
     {:ok, harness: harness, machine: machine, cred: cred, agent: agent}
@@ -164,7 +165,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       # we don't need to spend ~3.5s on a Fly Machines exec to
       # double-check.
       {:ok, _} =
-        Harnesses.upsert_health(machine, %{
+        Machines.upsert_health(machine, %{
           status: :healthy,
           last_probed_at: DateTime.utc_now(),
           layer: :app
@@ -209,7 +210,7 @@ defmodule GBrain.OpenClaw.PairingTest do
       # exactly when we want the readiness probe to re-verify, not
       # skip.
       {:ok, _} =
-        Harnesses.upsert_health(machine, %{
+        Machines.upsert_health(machine, %{
           status: :degraded,
           last_probed_at: DateTime.utc_now(),
           layer: :app,

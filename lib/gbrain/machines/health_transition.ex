@@ -1,9 +1,9 @@
-defmodule GBrain.Memories.HealthTransition do
+defmodule GBrain.Machines.HealthTransition do
   @moduledoc """
-  Append-only history of `memory_health.status` changes. One row per
+  Append-only history of `machine_health.status` changes. One row per
   transition, never per probe. Used during incident retrospectives
-  ("when did this brain last go bad?") and in `mix gbrain.brain.info`
-  to show recent state churn.
+  ("when did this machine last go bad?") and in
+  `mix gbrain.brain.info` to show recent state churn.
 
   Per-tick probe details go to logs, not this table — see
   `docs/healthcheck.md` for why.
@@ -14,7 +14,7 @@ defmodule GBrain.Memories.HealthTransition do
 
   @type t :: %__MODULE__{}
 
-  schema "memory_health_transitions" do
+  schema "machine_health_transitions" do
     field :from_status, :string
     field :to_status, :string
     field :reason, :string
@@ -22,7 +22,7 @@ defmodule GBrain.Memories.HealthTransition do
     field :payload, :map
     field :at, :utc_datetime_usec
 
-    belongs_to :machine, GBrain.Memories.Machine
+    belongs_to :machine, GBrain.Machines.Machine
 
     timestamps(type: :utc_datetime_usec)
   end

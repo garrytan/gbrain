@@ -42,7 +42,7 @@ Mothership outages don't break running harnesses. Harness failures are isolated 
 
 The two planes also exchange **three flows** at runtime:
 
-- **Liveness: mothership → brain (HTTP, polled).** `HealthMonitor` ticks every 30s and probes the openclaw gateway's `/healthz` (Harness) or the gbrain MCP server's `/health` (Memory). Result lands in `harness_health` / `memory_health` and broadcasts on a per-machine PubSub topic. See "Health observability" below and [`docs/healthcheck.md`](healthcheck.md).
+- **Liveness: mothership → brain (HTTP, polled).** `HealthMonitor` ticks every 30s and probes the openclaw gateway's `/healthz` (Harness) or the gbrain MCP server's `/health` (Memory). Result lands in `machine_health` (the unified compute table — applications point at it via `harnesses.machine_id` / `memories.machine_id`) and broadcasts on `machine_health:<machine_id>`. See "Health observability" below and [`docs/healthcheck.md`](healthcheck.md).
 
 - **Notes + cron: mothership → brain (HTTP, on demand).** For workspace UI reads, the mothership calls the `openclaw-to-gbrain-host` plugin's HTTP server inside the brain at `/gbrain/notes` and `/gbrain/cron`, gated by a per-request HS256 JWT. Pooled connections, ~10-15ms warm.
 
@@ -71,9 +71,11 @@ displays; the four-way distinction between L1, L2, lifecycle (operator
 intent), and derived (current observation) is documented in
 [`docs/healthcheck.md`](healthcheck.md).
 
-State lives in Postgres (`memory_health`, `harness_health` —
-transition-driven writes only); LiveView subscribes to a per-machine
-PubSub topic for push updates.
+State lives in Postgres on `machine_health` (one row per
+`machines.id`, transition-driven writes only). The Harness or Memory
+that points at the machine doesn't carry health columns of its own —
+the application layer is just the durable handle on top of compute.
+LiveView subscribes to `machine_health:<machine_id>` for push updates.
 
 ## Targets
 
@@ -98,7 +100,7 @@ Mix env credentials (`config/credentials/dev.yml.enc`, `config/credentials/test.
 - `GBRAIN_TARGET_KEY=<base64key>` is the master key (a Fly secret in deployed envs; read from `targets/<name>/credentials.key` locally).
 - When `GBRAIN_TARGET` is unset, the runtime falls back to the mix-env layout — what dev and test rely on.
 
-**Why targets carry through to tenant Fly apps.** The Fly adapter constructs every per-harness app name as `gbrain-tenant-<target>-<brain.id>`. That means a staging mothership, by the structural shape of the names it generates, can never address a production tenant. See [`docs/plans/fly-adapter.md`](plans/fly-adapter.md) for the multi-tenant isolation design.
+**Why targets carry through to tenant Fly resources.** The Fly adapter constructs every shared app name as `gbrain-machines-<target>` and every Fly machine name inside it as `gbrain-machine-<machines.id>`. That means a staging mothership, by the structural shape of the names it generates, can never address production resources. See [`docs/plans/fly-adapter.md`](plans/fly-adapter.md) for the multi-tenant isolation design.
 
 **Mix tasks for managing target assets:**
 
@@ -136,15 +138,30 @@ orgs(id, name, payor_user_id [→ users])
 org_memberships(id, org_id, user_id, role)
 -- unique(org_id, user_id) — role in :admin | :member
 
-harnesses(id, org_id, name)
+harnesses(id, org_id, name, machine_id [→ machines, nullable])
 
 harness_entitlements(id, harness_id [unique], stripe_subscription_id [unique nullable])
 
-machines(id, harness_id [unique], adapter, status, last_healthy_at)
+memories(id, org_id, name, runtime,
+         machine_id [→ machines, nullable],
+         internal_client_id, internal_client_secret_enc [encrypted])
+
+memory_entitlements(id, memory_id [unique], stripe_subscription_id [unique nullable])
+
+machines(id, adapter, status, external_id, endpoint_url, last_healthy_at)
 -- adapter in :docker | :fly
--- status: :pending | :provisioning | :running | :degraded | :stopped | :destroyed
+-- status: :pending | :provisioning | :running | :degraded | :upgrading | :stopped | :destroying | :destroyed
+-- pure infra; no FK to any application. Harnesses and Memories
+-- point at this row via their own `machine_id`.
 
 machine_fly_details(id, machine_id [unique], app_name, fly_machine_id, volume_id, fly_region, private_host)
+
+machine_health(id, machine_id [unique], status, reason, layer,
+               consecutive_failures, last_probed_at, last_l1, last_l2)
+
+machine_health_transitions(id, machine_id, from_status, to_status, reason, layer, payload, at)
+
+machine_transitions(id, machine_id, from_status, to_status, source, reason, metadata, occurred_at)
 
 openclaw_credentials(id, harness_id [unique], auth_token [encrypted])
 

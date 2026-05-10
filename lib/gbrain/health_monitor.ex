@@ -11,14 +11,15 @@ defmodule GBrain.HealthMonitor do
       - L1 probe via the configured `MachineAdapter.machine_health/2`
       - L2 probe via the runtime's `app_health/1` (Memories or Harnesses)
       - Combine via `HealthDerivation.derive/1`
-      - Update `memory_health` row (always — cheap fields like
+      - Update `machine_health` row (always — cheap fields like
         last_probed_at + consecutive_failures)
-      - On status change: write `memory_health_transitions` row +
-        broadcast on `Phoenix.PubSub` topic `memory_health:<id>`
+      - On status change: write `machine_health_transitions` row +
+        broadcast on `Phoenix.PubSub` topic `machine_health:<machine_id>`
       - Log a structured `[:gbrain, :health, :probe]` telemetry event
 
-  V1 scope: Memories only. Harnesses get probed in Phase 7.8 — same
-  module, just adds harness-side dispatch.
+  Both Harnesses and Memories run through the same machine probe
+  loop; the `kind` carried alongside picks which app-level
+  `app_health/1` to call.
 
   See `docs/healthcheck.md` for the full system. See
   `docs/plans/healthcheck.md` for the why-it-looks-like-this.
@@ -27,7 +28,7 @@ defmodule GBrain.HealthMonitor do
   use GenServer
   require Logger
 
-  alias GBrain.{Harnesses, HealthDerivation, Memories}
+  alias GBrain.{Harnesses, HealthDerivation, Machines, Memories}
   alias GBrain.Infra.MachineAdapter
 
   @tick_interval :timer.seconds(30)
@@ -48,9 +49,9 @@ defmodule GBrain.HealthMonitor do
   end
 
   @doc """
-  One-shot out-of-band probe for a specific machine. Used by the
-  ProvisionMemory worker on completion so the UI doesn't have to wait
-  a full tick before the status pill flips off `:provisioning`.
+  One-shot out-of-band probe for a specific application's machine.
+  Used by the provision workers on completion so the UI doesn't have
+  to wait a full tick before the status pill flips off `:provisioning`.
   """
   def probe_now({:memory, memory_id}) when is_integer(memory_id) do
     GenServer.cast(__MODULE__, {:probe_now, {:memory, memory_id}})
@@ -62,8 +63,6 @@ defmodule GBrain.HealthMonitor do
 
   @impl true
   def init(_opts) do
-    # Stagger the first tick so a mothership restart doesn't hit
-    # every machine simultaneously.
     Process.send_after(self(), :tick, :rand.uniform(@tick_interval))
 
     {:ok,
@@ -127,9 +126,7 @@ defmodule GBrain.HealthMonitor do
   def handle_info(:tick, state) do
     started = System.monotonic_time(:millisecond)
 
-    memory_jobs = Enum.map(Memories.list_runnable(), fn {m, mach} -> {:memory, m, mach} end)
-    harness_jobs = Enum.map(Harnesses.list_runnable(), fn {h, mach} -> {:harness, h, mach} end)
-    machines = memory_jobs ++ harness_jobs
+    machines = Machines.list_runnable()
 
     machines
     |> Task.async_stream(&safe_tick_one/1,
@@ -174,7 +171,7 @@ defmodule GBrain.HealthMonitor do
   defp tick_one({kind, owner, machine}) do
     started = System.monotonic_time(:millisecond)
     adapter = MachineAdapter.adapter()
-    tenant_opts = tenant_opts(kind, owner)
+    tenant_opts = adapter.per_call_opts()
 
     l1_task =
       Task.async(fn ->
@@ -189,7 +186,7 @@ defmodule GBrain.HealthMonitor do
     l1 = Task.await(l1_task, @per_probe_timeout_ms)
     l2 = Task.await(l2_task, @per_probe_timeout_ms)
 
-    prev = get_health(kind, machine)
+    prev = Machines.get_health(machine)
     prev_status = (prev && prev.status) || :unknown
     prev_failures = (prev && prev.consecutive_failures) || 0
 
@@ -205,7 +202,7 @@ defmodule GBrain.HealthMonitor do
       if derived.status == :healthy, do: 0, else: prev_failures + 1
 
     {:ok, _health} =
-      upsert_health(kind, machine, %{
+      Machines.upsert_health(machine, %{
         status: derived.status,
         reason: derived.reason,
         layer: derived.layer,
@@ -237,32 +234,12 @@ defmodule GBrain.HealthMonitor do
     :ok
   end
 
-  # ── Per-runtime dispatch ──────────────────────────────────────────
-
-  defp tenant_opts(:memory, owner), do: MachineAdapter.adapter().per_call_opts(owner.id)
-  defp tenant_opts(:harness, owner), do: MachineAdapter.adapter().per_call_opts(owner.id)
-
   defp probe_app_health(:memory, memory), do: Memories.app_health(memory)
   defp probe_app_health(:harness, harness), do: Harnesses.app_health(harness)
 
-  defp get_health(:memory, machine), do: Memories.get_health(machine)
-  defp get_health(:harness, machine), do: Harnesses.get_health(machine)
-
-  defp upsert_health(:memory, machine, attrs), do: Memories.upsert_health(machine, attrs)
-  defp upsert_health(:harness, machine, attrs), do: Harnesses.upsert_health(machine, attrs)
-
-  defp record_health_transition(:memory, machine, attrs),
-    do: Memories.record_health_transition(machine, attrs)
-
-  defp record_health_transition(:harness, machine, attrs),
-    do: Harnesses.record_health_transition(machine, attrs)
-
-  defp pubsub_topic(:memory, owner), do: "memory_health:#{owner.id}"
-  defp pubsub_topic(:harness, owner), do: "harness_health:#{owner.id}"
-
   defp record_transition(kind, owner, machine, prev_status, derived, l1, l2, consecutive_failures) do
     {:ok, _} =
-      record_health_transition(kind, machine, %{
+      Machines.record_health_transition(machine, %{
         from_status: to_string(prev_status),
         to_status: to_string(derived.status),
         reason: derived.reason,
@@ -277,12 +254,12 @@ defmodule GBrain.HealthMonitor do
 
     Phoenix.PubSub.broadcast(
       GBrain.PubSub,
-      pubsub_topic(kind, owner),
+      Machines.health_topic(machine.id),
       {:health_change, derived}
     )
 
     Logger.info(
-      "[health] #{kind} ##{owner.id} #{prev_status} → #{derived.status}" <>
+      "[health] #{kind} ##{owner.id} machine ##{machine.id} #{prev_status} → #{derived.status}" <>
         if(derived.reason, do: " (#{derived.reason})", else: "")
     )
 

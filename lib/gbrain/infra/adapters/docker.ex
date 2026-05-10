@@ -5,7 +5,7 @@ defmodule GBrain.Infra.Adapters.Docker do
 
   * "Machine" = a container named `gbrain-<name>`
   * "Volume" = a docker named volume `gbrain-<name>`
-  * Each brain gets a host port from a small range (18000-18999)
+  * Each machine gets a host port from a small range (18000-18999)
     derived from the name so restarts are stable.
 
   Every container and volume is also tagged with Docker labels so the
@@ -26,18 +26,11 @@ defmodule GBrain.Infra.Adapters.Docker do
   @port_base 18_000
   @port_span 1_000
 
-  # Inside-container port the openclaw gateway listens on. Host-side
-  # port-map binds to host loopback (`127.0.0.1:<host_port>`), so other
-  # tenants on the same docker host can't reach it.
-  # See docs/plans/harness-control-channel.md → transport table.
+  # Inside-container port the openclaw gateway listens on.
   @gateway_port 18_789
 
   # Inside-container port the openclaw-to-gbrain-host plugin's notes
-  # HTTP server listens on. Mapped to a separate host port (gateway
-  # port + `@notes_port_offset`) so the mothership can reach both
-  # endpoints over loopback. The +10_000 offset puts notes in the
-  # 28000-28999 range, well clear of the 18000-18999 gateway range
-  # — no collision possible regardless of brain count.
+  # HTTP server listens on.
   @notes_port 18_790
   @notes_port_offset 10_000
 
@@ -48,29 +41,21 @@ defmodule GBrain.Infra.Adapters.Docker do
   # ---------------------------------------------------------------------
 
   # Docker has no "app" concept — everything's a container on the
-  # host. `ensure_app`/`destroy_app` are no-ops here; they exist on
-  # the behaviour for the Fly adapter to use for per-tenant app
-  # lifecycle.
+  # host. `ensure_app/0` is a no-op here; it exists on the behaviour
+  # for the Fly adapter to use.
   @impl true
-  def ensure_app(_harness_id), do: :ok
+  def ensure_app, do: :ok
 
-  @impl true
-  def destroy_app(_harness_id), do: :ok
-
-  # Docker has no "org" concept. Drift checks are a Fly-only feature;
-  # returning [] makes the janitor a no-op in dev.
+  # Docker has no "org" concept. Drift checks are a Fly-only feature.
   @impl true
   def list_org_apps, do: {:ok, []}
 
-  # Docker calls don't need any per-tenant opts — there's no
-  # multi-app namespace to scope to.
+  # Docker calls don't need any per-tenant opts.
   @impl true
-  def per_call_opts(_harness_id), do: []
+  def per_call_opts, do: []
 
-  # Drift is a fleet-wide concept; Docker dev runs one host with
-  # locally-named containers. Always-applicable answer: `:not_applicable`.
   @impl true
-  def audit_drift(_known_harness_ids), do: {:ok, :not_applicable}
+  def audit_drift(_known_machine_ids), do: {:ok, :not_applicable}
 
   @impl true
   def create_volume(name, opts \\ []) do
@@ -98,14 +83,6 @@ defmodule GBrain.Infra.Adapters.Docker do
   @impl true
   def create_machine(name, opts \\ []) do
     container = machine_name(name)
-    # Plans declare a Fly registry image (e.g.
-    # `registry.fly.io/gbrain-runtime-<id>:<tag>`) for production;
-    # locally we don't have creds for that registry, so swap to the
-    # built-on-this-machine `gbrain-runtime-<id>:dev` tag. With multiple
-    # runtimes (`openclaw`, `gbrain`, …) we MUST keep the runtime id in
-    # the local tag — the legacy single `gbrain-runtime:dev` tag is
-    # last-build-wins and would silently boot the wrong image when more
-    # than one runtime exists.
     image =
       case Keyword.get(opts, :image, @image) do
         "registry.fly.io/gbrain-runtime-" <> rest ->
@@ -125,10 +102,6 @@ defmodule GBrain.Infra.Adapters.Docker do
     env = Keyword.get(opts, :env, [])
     labels = Keyword.get(opts, :labels, []) ++ [{"gbrain.kind", "machine"}]
 
-    # Map host ports → container's openclaw gateway + notes HTTP
-    # server. Both bound to host loopback so other tenants on the
-    # same docker host can't reach them — this is the dev equivalent
-    # of Fly's 6PN private addressing.
     gateway_port_mapping = "127.0.0.1:#{host_port}:#{@gateway_port}"
     notes_port_mapping = "127.0.0.1:#{notes_host_port}:#{@notes_port}"
 
@@ -233,12 +206,6 @@ defmodule GBrain.Infra.Adapters.Docker do
     end
   end
 
-  # `docker inspect` returns a list with a single object. We pull the
-  # state + restart count straight off `State`. Docker doesn't keep a
-  # typed event log on the container record, so events is one
-  # synthetic entry per known transition (current state, last finish,
-  # last start) — enough to render in the diagnostic UI without
-  # pretending we have richer data than Docker exposes.
   defp snapshot_from_container(container) do
     state = container["State"] || %{}
     state_atom = parse_status(to_string(state["Status"] || ""))
@@ -280,9 +247,6 @@ defmodule GBrain.Infra.Adapters.Docker do
 
   defp maybe_add_event(events, _type, _ts, _exit_code, _oom), do: events
 
-  # Docker stamps "0001-01-01T00:00:00Z" on transitions that haven't
-  # happened yet (e.g. FinishedAt for a still-running container). We
-  # drop those rather than render misleading "exited at year 1" lines.
   defp zero_time?(%DateTime{year: 1}), do: true
   defp zero_time?(_), do: false
 
@@ -290,10 +254,6 @@ defmodule GBrain.Infra.Adapters.Docker do
   def machine_health(machine_id, _opts \\ []) do
     case cmd(["inspect", "--format", "{{json .State.Health}}", machine_id]) do
       {:ok, "null\n"} ->
-        # Container exists but has no HEALTHCHECK directive in its
-        # image. Surface as :unknown so `mix gbrain.brain.info` can
-        # flag the missing directive rather than silently treating
-        # the container as healthy.
         {:ok, :unknown}
 
       {:ok, output} ->
@@ -309,11 +269,6 @@ defmodule GBrain.Infra.Adapters.Docker do
     end
   end
 
-  # Docker's `.State.Health.Status` is one of:
-  #   "starting" — within --start-period (boot grace)
-  #   "healthy"  — HEALTHCHECK CMD passed within --retries
-  #   "unhealthy" — HEALTHCHECK CMD failed past --retries
-  # Anything else is treated as :unknown.
   defp parse_health_status("healthy"), do: :healthy
   defp parse_health_status("unhealthy"), do: :unhealthy
   defp parse_health_status("starting"), do: :starting
@@ -321,15 +276,6 @@ defmodule GBrain.Infra.Adapters.Docker do
 
   @impl true
   def exec(machine_id, exec_cmd, _opts \\ []) when is_list(exec_cmd) do
-    # `--user gbrain` so anything invoked from the mothership runs
-    # under the same uid as the supervised workload. Without this,
-    # `docker exec` defaults to root and *writes* it leaves on the
-    # tenant volume (e.g. openclaw creating `/data/.openclaw/identity`
-    # during the readiness probe) end up root-owned, locking out
-    # subsequent gbrain writes. We hit this as a flake in the
-    # contract test suite — the readiness probe raced the
-    # entrypoint's `runuser` block and pre-created /data/.openclaw
-    # as root.
     case cmd(["exec", "--user", "gbrain", machine_id] ++ exec_cmd) do
       {:ok, output} -> {:ok, output}
       err -> err
@@ -359,8 +305,6 @@ defmodule GBrain.Infra.Adapters.Docker do
   # Internals
   # ---------------------------------------------------------------------
 
-  # `docker run` and `docker volume create` accept any number of
-  # `--label key=value` pairs. Atom keys/values are coerced to strings.
   defp label_flags(labels) do
     Enum.flat_map(labels, fn {k, v} -> ["--label", "#{k}=#{v}"] end)
   end

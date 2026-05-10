@@ -18,9 +18,10 @@ the UI, and what each operator-facing status word actually means.
 - **Pure derivation**: `HealthDerivation.derive/1` combines L1 + L2 +
   history into a single `:healthy | :degraded | :starting |
   :unreachable | :unknown` status.
-- **Single source of truth**: `memory_health` / `harness_health` rows
-  in Postgres. Updated only on transitions; current state queryable
-  from anywhere.
+- **Single source of truth**: `machine_health` rows in Postgres (one
+  per `machines.id`; both Harness and Memory machines share the
+  table since the unified-machines refactor). Updated only on
+  transitions; current state queryable from anywhere.
 - **PubSub for change notifications** (not state). LiveView reads from
   DB on mount, gets pushes on transitions.
 - **No auto-recovery in V1**. Monitor surfaces state and *recommends*
@@ -37,7 +38,7 @@ four; conflating them causes incidents.
 | **L1: machine_health/2** | `MachineAdapter` callback | `:healthy`, `:unhealthy`, `:starting`, `:unknown` | "What does the platform say about this container/VM?" Docker daemon's verdict via `.State.Health.Status`, or Fly's check engine via `services.checks[].status`. |
 | **L2: app_health/1** | runtime context (`Memories.app_health/1`, `Harnesses.app_health/1`) | `:ok`, `:degraded`, `:unreachable`, `:not_paired`, `:unknown` | "Did our auth'd probe to the runtime succeed and return what we expected?" Probe traffic uses each runtime's existing data plane (OAuth on /mcp for Memory; channel-token gateway HTTP for OpenClaw). |
 | **Derived: health.status** | `HealthDerivation.derive/1` | `:healthy`, `:degraded`, `:starting`, `:unreachable`, `:unknown` | "What's the truth, combining L1 + L2 + recent history?" This is the value the UI pill displays. |
-| **Lifecycle: machine.status** | `memory_machines.status` / `harness_machines.status` | `:pending`, `:provisioning`, `:running`, `:degraded`, `:upgrading`, `:stopped`, `:destroying`, `:destroyed` | "What does the operator/worker *want* this machine to be doing?" Drives provisioning, upgrade, destroy workflows. |
+| **Lifecycle: machine.status** | `machines.status` (the unified compute table) | `:pending`, `:provisioning`, `:running`, `:degraded`, `:upgrading`, `:stopped`, `:destroying`, `:destroyed` | "What does the operator/worker *want* this machine to be doing?" Drives provisioning, upgrade, destroy workflows. |
 
 **The duplicate `:degraded` between machine.status and health.status
 is intentional** but means very different things:
@@ -87,16 +88,17 @@ not just one.
                       ▼
             ┌──────────────────────────────────────┐
             │ Persistence (always)                 │
-            │  UPDATE memory_health SET            │
+            │  UPDATE machine_health SET           │
             │    last_probed_at, consecutive_failures │
             └─────────┬────────────────────────────┘
                       │
                       ▼ (only on transition)
             ┌──────────────────────────────────────┐
-            │  UPDATE memory_health SET status,    │
+            │  UPDATE machine_health SET status,   │
             │    reason, layer                     │
-            │  INSERT memory_health_transitions    │
+            │  INSERT machine_health_transitions   │
             │  Phoenix.PubSub.broadcast            │
+            │    machine_health:<machine_id>       │
             └─────────┬────────────────────────────┘
                       │
                       ▼
@@ -112,8 +114,8 @@ not just one.
 
 | State | Storage | Lifetime | Written by | Read by |
 |---|---|---|---|---|
-| **Current health status** | `memory_health` / `harness_health` (Postgres row, 1:1 with machine) | Until machine destroyed (cascade delete) | Monitor on transition | LiveView mount, mix tasks, anything else |
-| **Health transition history** | `memory_health_transitions` / `harness_health_transitions` (append-only) | Until machine destroyed (cascade delete) | Monitor on transition | Operators during incidents, retrospectives |
+| **Current health status** | `machine_health` (Postgres row, 1:1 with `machines.id`) | Until machine destroyed (cascade delete) | Monitor on transition | LiveView mount, mix tasks, anything else |
+| **Health transition history** | `machine_health_transitions` (append-only) | Until machine destroyed (cascade delete) | Monitor on transition | Operators during incidents, retrospectives |
 | **Per-probe details** | Logger output, structured fields | Log retention (24h–7d typical) | Monitor every tick | `journalctl` / Fly logs / log aggregator |
 | **Cached OAuth access tokens** | Monitor's GenServer state map | Until next deploy or 55-min TTL | Monitor on first probe per machine | Monitor on subsequent probes |
 | **Reaper liveness** | Monitor's GenServer state (`last_tick_at`) | Process lifetime | `:tick` handler | `HealthMonitor.status/0`, `mix gbrain.healthcheck.status` |

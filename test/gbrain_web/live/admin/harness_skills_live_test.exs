@@ -4,7 +4,8 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Credential
   alias GBrain.Repo
 
@@ -26,25 +27,37 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
   end
 
   defp running_machine!(harness, attrs \\ []) do
-    attrs =
-      Keyword.merge(
-        [
-          adapter: :docker,
-          status: :running,
-          external_id: "gbrain-b#{harness.id}",
-          endpoint_url: "ws://127.0.0.1:18789"
-        ],
-        attrs
-      )
+    {:ok, machine} =
+      %{
+        adapter: Keyword.get(attrs, :adapter, :docker),
+        status: Keyword.get(attrs, :status, :running)
+      }
+      |> Machine.create_changeset()
+      |> Repo.insert()
 
-    %Machine{
-      harness_id: harness.id,
-      adapter: attrs[:adapter],
-      status: attrs[:status],
-      external_id: attrs[:external_id],
-      endpoint_url: attrs[:endpoint_url]
-    }
-    |> Repo.insert!()
+    {:ok, machine} =
+      machine
+      |> Machine.external_id_changeset(
+        Keyword.get(attrs, :external_id, "gbrain-machine-#{machine.id}")
+      )
+      |> Repo.update()
+
+    machine =
+      case Keyword.get(attrs, :endpoint_url, "ws://127.0.0.1:18789") do
+        nil ->
+          machine
+
+        url ->
+          {:ok, m} = machine |> Machine.endpoint_url_changeset(url) |> Repo.update()
+          m
+      end
+
+    {:ok, _harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> Repo.update()
+
+    machine
   end
 
   defp insert_credential!(harness) do

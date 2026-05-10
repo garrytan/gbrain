@@ -20,7 +20,8 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
 
   @moduletag :integration
 
-  alias GBrain.Harnesses.Machine
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Machines.Machine
   alias GBrain.Infra.Adapters.Docker
   alias GBrain.OpenClaw.{Credential, Pairing}
 
@@ -45,8 +46,6 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
   end
 
   setup do
-    # Real Docker adapter for this test — config flips so the rest of
-    # the suite that uses Stub stays unaffected (we're async: false).
     prior_adapter = Application.get_env(:gbrain, :machine_adapter)
     prior_pairing = Application.get_env(:gbrain, :openclaw_pairing_module)
 
@@ -58,12 +57,20 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
       Application.put_env(:gbrain, :openclaw_pairing_module, prior_pairing)
     end)
 
-    # Unique brain id per run so we don't collide with anyone else's
-    # gbrain-bN container.
     harness =
       harness_fixture(org_fixture(), name: "integration-#{System.unique_integer([:positive])}")
 
-    name = "b#{harness.id}"
+    {:ok, machine} =
+      %{adapter: :docker, status: :pending}
+      |> Machine.create_changeset()
+      |> GBrain.Repo.insert()
+
+    {:ok, harness} =
+      harness
+      |> Harness.attach_machine_changeset(machine.id)
+      |> GBrain.Repo.update()
+
+    name = "gbrain-machine-#{machine.id}"
     container = Docker.machine_name(name)
     volume = Docker.volume_name(name)
 
@@ -72,12 +79,12 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
       System.cmd("docker", ["volume", "rm", "-f", volume], stderr_to_stdout: true)
     end)
 
-    {:ok, harness: harness, name: name, container: container, volume: volume}
+    {:ok, harness: harness, machine: machine, name: name, container: container, volume: volume}
   end
 
   @tag timeout: 180_000
   test "fresh brain pairs with mothership over WS and round-trips skills.status",
-       %{harness: harness, name: name} do
+       %{harness: harness, machine: machine, name: name} do
     auth_token = Credential.generate_token()
 
     {:ok, %Credential{}} =
@@ -97,11 +104,23 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
 
     endpoint_url = "ws://#{host}:#{port}"
 
-    {:ok, %Machine{} = _machine} =
-      %{harness_id: harness.id, adapter: :docker, status: :running, external_id: external_id}
-      |> Machine.create_changeset()
-      |> GBrain.Repo.insert()
-      |> elem(1)
+    {:ok, machine} =
+      machine
+      |> Machine.transition_changeset(:provisioning)
+      |> GBrain.Repo.update()
+
+    {:ok, machine} =
+      machine
+      |> Machine.transition_changeset(:running)
+      |> GBrain.Repo.update()
+
+    {:ok, machine} =
+      machine
+      |> Machine.external_id_changeset(external_id)
+      |> GBrain.Repo.update()
+
+    {:ok, _machine} =
+      machine
       |> Machine.endpoint_url_changeset(endpoint_url)
       |> GBrain.Repo.update()
 
@@ -110,14 +129,9 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
     assert :ok = Pairing.ensure_paired(harness, timeout_ms: 120_000)
 
     # Now we're paired — a real method call should round-trip cleanly.
-    # `skills.status` is `operator.read`, returns the brain's skill
-    # inventory.
     assert {:ok, payload} =
              OpenclawGateway.call(endpoint_url, auth_token, "skills.status", %{})
 
-    # Sanity: the response is a map with something useful in it.
-    # Don't pin the exact schema — that's openclaw's contract; we just
-    # want to confirm we received a real response, not a placeholder.
     assert is_map(payload)
     assert map_size(payload) > 0
   end
