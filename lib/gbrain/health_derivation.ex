@@ -20,7 +20,7 @@ defmodule GBrain.HealthDerivation do
   """
 
   @type l1 :: :healthy | :unhealthy | :starting | :unknown
-  @type l2 :: :ok | :degraded | :unreachable | :not_paired | :unknown
+  @type l2 :: :ok | :degraded | :unreachable | :unknown
   @type status :: :healthy | :degraded | :starting | :unreachable | :unknown
   @type layer :: :machine | :app | :both | nil
 
@@ -62,11 +62,6 @@ defmodule GBrain.HealthDerivation do
       # Boot grace — platform says still starting; don't consult L2.
       input.l1 == :starting ->
         %{status: :starting, reason: "machine boot grace", layer: :machine}
-
-      # Pairing window — workload exists but mothership hasn't yet
-      # minted credentials. Same UX as boot grace.
-      input.l2 == :not_paired ->
-        %{status: :starting, reason: "pairing in progress", layer: :app}
 
       # Machine layer says broken — overrides any L2 result, including
       # passing ones. Trust the platform on machine state.

@@ -361,37 +361,38 @@ defmodule GBrain.Memories do
   defdelegate get_health(machine), to: Machines
 
   @doc """
-  Mothership-side L2 health probe — calls a cheap MCP tool over the
-  auth'd OAuth channel.
+  Mothership-side L2 health probe — calls upstream gbrain's `/health`
+  endpoint over the host-mapped port. Mirrors `Harnesses.app_health/2`
+  hitting openclaw's `/healthz`. Network is the auth (Docker
+  loopback in dev, Fly 6PN private in prod); auth'd MCP calls
+  remain on the actual data plane (notes, search, …), not on
+  liveness probes.
 
   The two-arg form takes a pre-loaded machine struct so the caller
   (HealthMonitor, on every tick) can avoid a redundant
   `current_machine` lookup. The single-arg form re-queries.
   """
-  @spec app_health(Memory.t()) ::
-          :ok | :degraded | :unreachable | :not_paired | :unknown
+  @spec app_health(Memory.t()) :: :ok | :degraded | :unreachable | :unknown
   def app_health(%Memory{} = memory), do: app_health(memory, current_machine(memory))
 
   @spec app_health(Memory.t(), Machine.t() | nil) ::
-          :ok | :degraded | :unreachable | :not_paired | :unknown
+          :ok | :degraded | :unreachable | :unknown
   def app_health(%Memory{}, nil), do: :unknown
-
-  def app_health(%Memory{internal_client_id: id}, %Machine{})
-      when not is_binary(id) or id == "",
-      do: :not_paired
+  def app_health(%Memory{}, %Machine{external_id: nil}), do: :unknown
 
   def app_health(%Memory{} = memory, %Machine{}) do
-    case mcp_call(memory, "list_pages", %{limit: 1}) do
-      {:ok, %{"content" => _}} -> :ok
-      {:ok, list} when is_list(list) -> :ok
-      {:ok, _other} -> :degraded
-      {:error, {:mcp_request_failed, _}} -> :unreachable
-      {:error, {:mcp_http_error, status, _}} when status >= 500 -> :unreachable
-      {:error, {:token_exchange_request, _}} -> :unreachable
-      {:error, {:mcp_error, _}} -> :degraded
-      {:error, {:mcp_http_error, _, _}} -> :degraded
-      {:error, {:token_exchange_failed, _, _}} -> :degraded
-      {:error, _} -> :degraded
+    case machine_base_url(memory) do
+      {:ok, base_url} ->
+        case Req.get(url: "#{base_url}/health", retry: false, receive_timeout: 5_000) do
+          {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
+          {:ok, %Req.Response{status: 200, body: _}} -> :degraded
+          {:ok, %Req.Response{status: status}} when status >= 500 -> :unreachable
+          {:ok, %Req.Response{}} -> :degraded
+          {:error, _reason} -> :unreachable
+        end
+
+      {:error, _} ->
+        :unreachable
     end
   end
 

@@ -24,8 +24,8 @@ the UI, and what each operator-facing status word actually means.
   transitions; current state queryable from anywhere.
 - **PubSub for change notifications** (not state). LiveView reads from
   DB on mount, gets pushes on transitions.
-- **No auto-recovery in V1**. Monitor surfaces state and *recommends*
-  actions; operators run them via mix tasks.
+- **No auto-recovery.** Monitor surfaces state; operators read it via
+  `mix gbrain.brain.info` and run remediation by hand.
 
 ## The four status fields and what each one means
 
@@ -36,7 +36,7 @@ four; conflating them causes incidents.
 | Field | Module | Atoms | What it answers |
 |---|---|---|---|
 | **L1: machine_health/2** | `MachineAdapter` callback | `:healthy`, `:unhealthy`, `:starting`, `:unknown` | "What does the platform say about this container/VM?" Docker daemon's verdict via `.State.Health.Status`, or Fly's check engine via `services.checks[].status`. |
-| **L2: app_health/1** | runtime context (`Memories.app_health/1`, `Harnesses.app_health/1`) | `:ok`, `:degraded`, `:unreachable`, `:not_paired`, `:unknown` | "Did our auth'd probe to the runtime succeed and return what we expected?" Probe traffic uses each runtime's existing data plane (OAuth on /mcp for Memory; channel-token gateway HTTP for OpenClaw). |
+| **L2: app_health/1** | runtime context (`Memories.app_health/1`, `Harnesses.app_health/1`) | `:ok`, `:degraded`, `:unreachable`, `:unknown` | "Did the runtime's anonymous liveness endpoint return what we expected?" Plain HTTP `GET` against the framework's own liveness route — `/health` for upstream gbrain (Memory), `/healthz` for openclaw (Harness). Network is the auth (Docker loopback in dev, Fly 6PN private in prod). Auth'd MCP/RPC stays on the actual data plane (notes, search, exec), not on liveness. |
 | **Derived: health.status** | `HealthDerivation.derive/1` | `:healthy`, `:degraded`, `:starting`, `:unreachable`, `:unknown` | "What's the truth, combining L1 + L2 + recent history?" This is the value the UI pill displays. |
 | **Lifecycle: machine.status** | `machines.status` (the unified compute table) | `:pending`, `:provisioning`, `:running`, `:degraded`, `:upgrading`, `:stopped`, `:destroying`, `:destroyed` | "What does the operator/worker *want* this machine to be doing?" Drives provisioning, upgrade, destroy workflows. |
 
@@ -69,10 +69,10 @@ not just one.
    ┌─────────────────────┐     ┌─────────────────────────┐
    │ L1: adapter probe   │     │ L2: runtime probe       │
    │  - Docker:          │     │  - Memories:            │
-   │    `docker inspect` │     │    mcp_call(tools/list) │
-   │    .State.Health    │     │    via cached OAuth     │
-   │  - Fly:             │     │  - Harnesses:           │
-   │    GET machines/:id │     │    auth'd gateway HTTP  │
+   │    `docker inspect` │     │    GET /health          │
+   │    .State.Health    │     │  - Harnesses:           │
+   │  - Fly:             │     │    GET /healthz         │
+   │    GET machines/:id │     │                         │
    │    checks[]         │     │                         │
    └──────────┬──────────┘     └────────────┬────────────┘
               │                             │
@@ -99,14 +99,6 @@ not just one.
             │  INSERT machine_health_transitions   │
             │  Phoenix.PubSub.broadcast            │
             │    machine_health:<machine_id>       │
-            └─────────┬────────────────────────────┘
-                      │
-                      ▼
-            ┌──────────────────────────────────────┐
-            │ HealthRecovery.recommend/1 (pure)    │
-            │   → :none | :restart_app |           │
-            │     :restart_machine | …             │
-            │ V1: log only, do not execute         │
             └──────────────────────────────────────┘
 ```
 
@@ -117,7 +109,6 @@ not just one.
 | **Current health status** | `machine_health` (Postgres row, 1:1 with `machines.id`) | Until machine destroyed (cascade delete) | Monitor on transition | LiveView mount, mix tasks, anything else |
 | **Health transition history** | `machine_health_transitions` (append-only) | Until machine destroyed (cascade delete) | Monitor on transition | Operators during incidents, retrospectives |
 | **Per-probe details** | Logger output, structured fields | Log retention (24h–7d typical) | Monitor every tick | `journalctl` / Fly logs / log aggregator |
-| **Cached OAuth access tokens** | Monitor's GenServer state map | Until next deploy or 55-min TTL | Monitor on first probe per machine | Monitor on subsequent probes |
 | **Reaper liveness** | Monitor's GenServer state (`last_tick_at`) | Process lifetime | `:tick` handler | `HealthMonitor.status/0`, `mix gbrain.healthcheck.status` |
 
 **Postgres is the source of truth.** Phoenix.PubSub is *only* a
@@ -151,22 +142,25 @@ matches that.
 ## Decision matrix — what `derive/1` returns
 
 ```
-Inputs: l1 (machine), l2 (app), prev_status, consecutive_failures
+Inputs: l1 (machine), l2 (app), prev_status,
+        consecutive_failures, consecutive_successes
 
 Rule 1: l1 == :starting           → :starting (boot grace)
-Rule 2: l2 == :not_paired         → :starting (pairing in progress)
-Rule 3: l1 == :unhealthy          → :degraded (machine layer)
-Rule 4: l1 == :unknown AND
+Rule 2: l1 == :unhealthy          → :degraded (machine layer)
+Rule 3: l1 == :unknown AND
         l2 == :unknown            → :unknown (no signal anywhere)
+Rule 4: l1 == :healthy AND
+        l2 == :ok                 → :healthy IF prev was healthy/starting/unknown,
+                                    OR if consecutive_successes >= 2 and prev was
+                                    :degraded/:unreachable; otherwise hold prev
+                                    (recovery hysteresis).
 Rule 5: l1 == :healthy AND
-        l2 == :ok                 → :healthy
-Rule 6: l1 == :healthy AND
         l2 in [:degraded, :unreachable] AND
         consecutive_failures >= 3 → :degraded (app layer)
-Rule 7: l1 == :healthy AND
+Rule 6: l1 == :healthy AND
         l2 in [:degraded, :unreachable] AND
         consecutive_failures < 3  → prev_status (still healthy if it was)
-Rule 8: any other ambiguous       → prev_status (hold on to last known)
+Rule 7: any other ambiguous       → prev_status (hold on to last known)
 ```
 
 The `:layer` field on the result tells operators *which* layer caused
@@ -180,14 +174,15 @@ t=1       Memory row inserted; ProvisionMemory worker enqueued
 t=2-5     MachineAdapter.create_volume + create_machine
 t=5-15    Container boots (Postgres init + gbrain init + serve start)
 t=15-18   Pairing dance: mothership reads bootstrap token from log,
-          mints OAuth client_credentials, stores on memory_machines
+          mints OAuth client_credentials, stores on the memory row
+          (used later for actual MCP data calls — not for liveness)
 t=18      Worker calls HealthMonitor.probe_now(machine_id) — out-of-band
           one-shot probe (don't wait for next tick)
-t=18-19   First probe: L1 = :starting (still in grace), L2 = :not_paired
-          (race possible if probe fires before pairing write commits)
+t=18-19   First probe: L1 = :starting (still in grace), L2 = :unreachable
+          if /health isn't up yet
 t=19      Derive returns :starting, write health row with status=:starting
 t=20-30   Subsequent ticks (or probe_now retry): L1 transitions to :healthy
-          when grace expires; L2 transitions to :ok once mcp_call works
+          when grace expires; L2 transitions to :ok once /health responds
 t=~30     First :healthy derivation, transition row inserted, PubSub
           broadcast, UI flips pill from "Starting up" to "Running"
 ```
@@ -284,58 +279,14 @@ When `machine.status` transitions away from "probe yes" to "probe no,"
 the monitor's next tick stops touching that machine. No explicit
 deregistration needed.
 
-## OAuth token caching (L2 probe optimization)
+## Recovery
 
-L2 probes for Memory use OAuth `client_credentials`. Naive
-implementation = mint a fresh token per probe = ~200 token mints/min
-at fleet size. That's wasteful: tokens are valid for 1 hour.
-
-Monitor caches per-memory-id:
-
-```elixir
-%{
-  access_token: "gbrain_at_...",
-  access_token_expires_at: ~U[2026-05-09 17:55:00Z],   # mint_time + 55m
-  ...
-}
-```
-
-Cache rules:
-
-- **Mint** on first probe per machine.
-- **Reuse** until 55 minutes after mint.
-- **Refresh** on first probe after `expires_at`.
-- **Invalidate on 401** from `/mcp`: re-mint, retry probe **once**.
-  Avoid retry loops by treating second 401 as `:unreachable`.
-- **Cache is monitor-internal.** `Memories.mcp_call/3` (used by Notes
-  UI, external proxy) does NOT share this cache — those callers mint
-  fresh per request, which is fine because they're not on the hot path.
-
-## Recovery actions (V1 = alert-only)
-
-`HealthRecovery.recommend/1` is a pure function that maps derived
-state + attempt counts to a recommended action:
-
-| Derived state | Attempts so far | Recommendation |
-|---|---|---|
-| `:healthy` or `:starting` | n/a | `:none` |
-| `:degraded`, layer `:app` | 0 or 1 prior | `:restart_app` |
-| `:degraded`, layer `:app` | 2+ prior | `:alert_operator` |
-| `:degraded`, layer `:machine` | 0 or 1 prior | `:restart_machine` |
-| `:degraded`, layer `:machine` | 2+ prior | `:recreate_machine` |
-| `:unreachable` | n/a | `:alert_operator` |
-| `:unknown` | n/a | `:none` (be conservative) |
-
-**V1 does not execute these recommendations.** The monitor logs them:
-
-```
-[health] Memory 4 status=:degraded recommend=:restart_app reason="app degraded for 3 ticks"
-```
-
-Operators see them via `mix gbrain.brain.info` and run the action by
-hand if appropriate. Auto-execution lands in a follow-up phase only
-after the recommendations have been trustworthy in production for
-weeks.
+There is none — operators read the status via `mix gbrain.brain.info`
+and run remediation by hand (`mix gbrain.runtime.upgrade HARNESS=N`,
+`mix gbrain.harness.exec` to poke at the gateway, etc.). Adding a
+recovery layer is design space; until we have weeks of production
+data showing the monitor's signals are trustworthy enough to drive
+automated action, this stays manual.
 
 ## UI translation layer
 

@@ -14,16 +14,6 @@ defmodule GBrain.HealthDerivationTest do
       assert %{status: :starting, layer: :machine} =
                HealthDerivation.derive(%{l1: :starting, l2: :unknown})
     end
-
-    test "L2 :not_paired returns :starting regardless of L1" do
-      assert %{status: :starting, layer: :app, reason: "pairing in progress"} =
-               HealthDerivation.derive(%{l1: :healthy, l2: :not_paired})
-
-      # Even if L1 says unhealthy, :not_paired wins because the app
-      # hasn't had a chance to come up yet.
-      assert %{status: :starting} =
-               HealthDerivation.derive(%{l1: :unknown, l2: :not_paired})
-    end
   end
 
   describe "machine layer trumps app" do

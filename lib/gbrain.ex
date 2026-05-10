@@ -34,7 +34,6 @@ defmodule GBrain do
       Memories.ExternalClient,
       Memories.Pairing,
       HealthDerivation,
-      HealthRecovery,
       HealthMonitor,
       Channels,
       Content,

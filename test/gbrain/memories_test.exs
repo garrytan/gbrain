@@ -96,12 +96,6 @@ defmodule GBrain.MemoriesTest do
       memory = memory_fixture(org_fixture())
       assert :unknown = Memories.app_health(memory)
     end
-
-    test ":not_paired when machine exists but internal_client_id is nil" do
-      memory = memory_fixture(org_fixture())
-      {memory, _machine} = with_machine(memory, %{status: :running})
-      assert :not_paired = Memories.app_health(memory)
-    end
   end
 
   describe "health persistence" do
