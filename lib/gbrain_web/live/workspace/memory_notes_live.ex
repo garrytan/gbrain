@@ -57,14 +57,12 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         {:noreply, load_page(socket, slug)}
 
       _ ->
-        case socket.assigns[:pages] do
-          [first | _] ->
-            {:noreply, load_page(socket, first.slug)}
-
-          _ ->
-            {:noreply,
-             assign(socket, selected: nil, rendered: nil, outgoing_links: [], backlinks: [])}
-        end
+        # No slug = "browsing the brain" landing. Render a "Recently
+        # updated" view rather than silently picking the first page —
+        # gives the user something to do other than play scroll-and-click
+        # on the sidebar.
+        {:noreply,
+         assign(socket, selected: nil, rendered: nil, outgoing_links: [], backlinks: [])}
     end
   end
 
@@ -224,6 +222,36 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
 
   defp render_markdown(_), do: ""
 
+  @doc """
+  Format an ISO-8601 timestamp string (or DateTime) as a human-readable
+  relative time — "2h ago", "3d ago", "2026-04-12" past a week. Returns
+  "" for nil or unparseable input. Public for unit testing.
+  """
+  def format_relative_time(nil), do: ""
+
+  def format_relative_time(%DateTime{} = dt), do: format_relative_time(dt, DateTime.utc_now())
+
+  def format_relative_time(iso) when is_binary(iso) do
+    case DateTime.from_iso8601(iso) do
+      {:ok, dt, _} -> format_relative_time(dt, DateTime.utc_now())
+      _ -> ""
+    end
+  end
+
+  def format_relative_time(_), do: ""
+
+  def format_relative_time(%DateTime{} = dt, %DateTime{} = now) do
+    diff_seconds = DateTime.diff(now, dt)
+
+    cond do
+      diff_seconds < 60 -> "just now"
+      diff_seconds < 3600 -> "#{div(diff_seconds, 60)}m ago"
+      diff_seconds < 86_400 -> "#{div(diff_seconds, 3600)}h ago"
+      diff_seconds < 7 * 86_400 -> "#{div(diff_seconds, 86_400)}d ago"
+      true -> Calendar.strftime(dt, "%Y-%m-%d")
+    end
+  end
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -285,7 +313,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
                   backlinks={@backlinks}
                 />
               <% else %>
-                <p class="text-base-content/55">Select a page from the sidebar.</p>
+                <.recent_landing memory={@memory} pages={@pages} />
               <% end %>
             </article>
           </div>
@@ -352,6 +380,54 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
             class="inline-flex items-center px-2.5 py-1 rounded-full bg-base-content/5 hover:bg-base-content/10 text-xs transition-colors"
           >
             {target}
+          </.link>
+        </li>
+      </ul>
+    </section>
+    """
+  end
+
+  attr :memory, :map, required: true
+  attr :pages, :list, required: true
+
+  defp recent_landing(assigns) do
+    # Pages come in upstream-sorted by updated_at desc (list_pages
+    # default). Take the top N for the landing view; if there are
+    # fewer pages than that, show all of them.
+    assigns = assign(assigns, :recent, Enum.take(assigns.pages, 12))
+
+    ~H"""
+    <header class="mb-8">
+      <p class="text-sm text-base-content/55">Brain</p>
+      <h1 class="display text-3xl tracking-tight mt-1">{@memory.name}</h1>
+      <p class="mt-3 text-base-content/70 text-sm">
+        Pick a page from the sidebar, or jump to one of the most recently
+        updated below.
+      </p>
+    </header>
+
+    <section aria-labelledby="recent-updates" class="mb-12">
+      <h2
+        id="recent-updates"
+        class="text-xs uppercase tracking-wider text-base-content/55 font-medium"
+      >
+        Recently updated
+      </h2>
+      <ul class="mt-3 divide-y divide-base-content/10 border-y border-base-content/10">
+        <li :for={page <- @recent} class="py-3">
+          <.link
+            patch={~p"/workspace/brains/#{@memory.id}/notes/#{page.slug}"}
+            class="flex items-baseline justify-between gap-4 group"
+          >
+            <div class="min-w-0">
+              <div class="text-sm font-medium group-hover:text-primary transition-colors truncate">
+                {page.title}
+              </div>
+              <div class="text-xs text-base-content/55 truncate mt-0.5">{page.slug}</div>
+            </div>
+            <div :if={page.updated_at} class="text-xs text-base-content/45 shrink-0">
+              {format_relative_time(page.updated_at)}
+            </div>
           </.link>
         </li>
       </ul>

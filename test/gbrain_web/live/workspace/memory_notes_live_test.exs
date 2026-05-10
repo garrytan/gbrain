@@ -140,6 +140,51 @@ defmodule GBrainWeb.Workspace.MemoryNotesLiveTest do
     end
   end
 
+  describe "format_relative_time/2" do
+    test "shows just now for the last minute" do
+      now = ~U[2026-05-10 12:00:00Z]
+      dt = ~U[2026-05-10 11:59:30Z]
+      assert MemoryNotesLive.format_relative_time(dt, now) == "just now"
+    end
+
+    test "shows minutes within the last hour" do
+      now = ~U[2026-05-10 12:00:00Z]
+      dt = ~U[2026-05-10 11:45:00Z]
+      assert MemoryNotesLive.format_relative_time(dt, now) == "15m ago"
+    end
+
+    test "shows hours within the last day" do
+      now = ~U[2026-05-10 12:00:00Z]
+      dt = ~U[2026-05-10 09:00:00Z]
+      assert MemoryNotesLive.format_relative_time(dt, now) == "3h ago"
+    end
+
+    test "shows days within the last week" do
+      now = ~U[2026-05-10 12:00:00Z]
+      dt = ~U[2026-05-08 12:00:00Z]
+      assert MemoryNotesLive.format_relative_time(dt, now) == "2d ago"
+    end
+
+    test "falls back to date past a week" do
+      now = ~U[2026-05-10 12:00:00Z]
+      dt = ~U[2026-04-12 12:00:00Z]
+      assert MemoryNotesLive.format_relative_time(dt, now) == "2026-04-12"
+    end
+
+    test "parses ISO-8601 strings (real-time arity-1, smoke only)" do
+      # The single-arity form uses real DateTime.utc_now/0; we just
+      # verify it returns a non-empty string for a parseable input
+      # without asserting the specific bucket.
+      assert MemoryNotesLive.format_relative_time("2026-05-10T11:45:00Z") != ""
+    end
+
+    test "returns empty string for nil / unparseable" do
+      assert MemoryNotesLive.format_relative_time(nil) == ""
+      assert MemoryNotesLive.format_relative_time("not-a-date") == ""
+      assert MemoryNotesLive.format_relative_time(%{}) == ""
+    end
+  end
+
   describe "empty-state render" do
     test "shows the empty-state copy when the brain has no machine", %{conn: conn} do
       user = user_fixture()
