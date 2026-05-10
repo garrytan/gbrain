@@ -131,27 +131,30 @@ defmodule GBrain.Harnesses do
   def app_health(%Harness{}, nil), do: :unknown
   def app_health(%Harness{}, %Machine{external_id: nil}), do: :unknown
 
-  def app_health(%Harness{}, %Machine{} = machine) do
-    adapter = MachineAdapter.adapter()
-    name = Machines.adapter_name(machine)
-    opts = adapter.per_call_opts()
+  def app_health(%Harness{}, %Machine{endpoint_url: url}) when is_binary(url) and url != "" do
+    # Derive the L2 probe URL from `machine.endpoint_url` directly,
+    # not by re-hashing the adapter name. The stamped URL has the
+    # actual host:port that was wired at provision time — re-deriving
+    # via `adapter_name(machine)` breaks for machines provisioned
+    # under the old `gbrain-b<id>` shape (the hash differs from the
+    # stored `gbrain-machine-<id>` derivation, no listener at the
+    # computed port). Source of truth is the stored URL.
+    healthz = url |> ws_to_http() |> Kernel.<>("/healthz")
 
-    case adapter.endpoint_for(name, opts) do
-      {:ok, %{host: host, port: port}} ->
-        url = "http://#{host}:#{port}/healthz"
-
-        case Req.get(url: url, retry: false, receive_timeout: 5_000) do
-          {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
-          {:ok, %Req.Response{status: 200, body: _}} -> :degraded
-          {:ok, %Req.Response{status: status}} when status >= 500 -> :unreachable
-          {:ok, %Req.Response{}} -> :degraded
-          {:error, _reason} -> :unreachable
-        end
-
-      {:error, _} ->
-        :unreachable
+    case Req.get(url: healthz, retry: false, receive_timeout: 5_000) do
+      {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
+      {:ok, %Req.Response{status: 200, body: _}} -> :degraded
+      {:ok, %Req.Response{status: status}} when status >= 500 -> :unreachable
+      {:ok, %Req.Response{}} -> :degraded
+      {:error, _reason} -> :unreachable
     end
   end
+
+  def app_health(%Harness{}, %Machine{}), do: :unknown
+
+  defp ws_to_http("wss://" <> rest), do: "https://" <> rest
+  defp ws_to_http("ws://" <> rest), do: "http://" <> rest
+  defp ws_to_http(other), do: other
 
   @doc "Get the machine_health row for a machine. Forwards to Machines."
   @spec get_health(Machine.t()) :: GBrain.Machines.Health.t() | nil

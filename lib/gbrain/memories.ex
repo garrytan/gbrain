@@ -438,21 +438,22 @@ defmodule GBrain.Memories do
   end
 
   defp machine_base_url(%Memory{} = memory) do
+    # Source of truth for the host:port is `machine.endpoint_url`,
+    # stamped at provision time. Re-deriving via
+    # `adapter.endpoint_for(adapter_name(machine))` would re-hash the
+    # name and break for any machine whose stored `external_id`
+    # doesn't match the current `adapter_name/1` derivation (e.g.,
+    # legacy `gbrain-b<id>` rows from before the rename).
     case current_machine(memory) do
-      nil ->
-        {:error, :no_machine}
-
-      %Machine{} = machine ->
-        adapter = MachineAdapter.adapter()
-        name = Machines.adapter_name(machine)
-        tenant_opts = adapter.per_call_opts()
-
-        case adapter.endpoint_for(name, tenant_opts) do
-          {:ok, %{host: host, port: port}} -> {:ok, "http://#{host}:#{port}"}
-          err -> err
-        end
+      nil -> {:error, :no_machine}
+      %Machine{endpoint_url: nil} -> {:error, :no_endpoint_url}
+      %Machine{endpoint_url: url} when is_binary(url) -> {:ok, ws_to_http(url)}
     end
   end
+
+  defp ws_to_http("wss://" <> rest), do: "https://" <> rest
+  defp ws_to_http("ws://" <> rest), do: "http://" <> rest
+  defp ws_to_http(other), do: other
 
   defp mint_access_token(base_url, %Memory{
          internal_client_id: client_id,
