@@ -59,12 +59,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
         memories = Memories.list_for_org(org)
 
-        memory_health =
-          Map.new(memories, fn m ->
-            machine = Memories.current_machine(m)
-            health = machine && Memories.get_health(machine)
-            {m.id, (health && health.status) || :unknown}
-          end)
+        memory_status = Map.new(memories, fn m -> {m.id, Memories.derive_status(m)} end)
 
         if connected?(socket) do
           Enum.each(memories, fn m ->
@@ -82,23 +77,19 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> assign(:is_admin, Orgs.admin?(org, user))
          |> assign(:harnesses, harnesses)
          |> assign(:memories, memories)
-         |> assign(:memory_health, memory_health)}
+         |> assign(:memory_status, memory_status)}
     end
   end
 
   @impl true
   def handle_info({:health_change, _derived}, socket) do
-    # Re-fetch all memory statuses on any change. Tens of brains is
-    # the expected ceiling and we don't have memory_id in the
-    # broadcast payload — refresh-everything is correct + simple.
-    memory_health =
-      Map.new(socket.assigns.memories, fn m ->
-        machine = Memories.current_machine(m)
-        health = machine && Memories.get_health(machine)
-        {m.id, (health && health.status) || :unknown}
-      end)
+    # Re-derive every brain's status on any change. Tens of brains is
+    # the expected ceiling and the broadcast payload doesn't carry
+    # memory_id — refresh-everything is correct + simple.
+    memory_status =
+      Map.new(socket.assigns.memories, fn m -> {m.id, Memories.derive_status(m)} end)
 
-    {:noreply, assign(socket, :memory_health, memory_health)}
+    {:noreply, assign(socket, :memory_status, memory_status)}
   end
 
   # ── Render ──────────────────────────────────────────────────────
@@ -135,7 +126,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
           <h2 class="display text-xl tracking-tight">Brains</h2>
           <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <li :for={m <- @memories}>
-              <.memory_card memory={m} health_status={@memory_health[m.id] || :unknown} />
+              <.memory_card memory={m} status={@memory_status[m.id] || :no_machine} />
             </li>
           </ul>
         </div>
@@ -170,7 +161,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   end
 
   attr :memory, :map, required: true
-  attr :health_status, :atom, default: :unknown
+  attr :status, :atom, default: :no_machine
 
   defp memory_card(assigns) do
     ~H"""
@@ -188,7 +179,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
       </div>
       <div class="flex items-center justify-between text-xs">
         <span class="text-base-content/55">Brain · markdown + MCP</span>
-        <.status_pill status={@health_status} />
+        <.status_pill status={@status} />
       </div>
     </.link>
     """

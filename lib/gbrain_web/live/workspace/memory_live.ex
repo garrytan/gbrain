@@ -20,7 +20,7 @@ defmodule GBrainWeb.Workspace.MemoryLive do
     else
       orgs = Orgs.list_for_user(user)
       memories = Enum.flat_map(orgs, &Memories.list_for_org/1)
-      memory_health = build_memory_health(memories)
+      memory_status = Map.new(memories, fn m -> {m.id, Memories.derive_status(m)} end)
 
       if connected?(socket) do
         Enum.each(memories, fn m ->
@@ -34,42 +34,20 @@ defmodule GBrainWeb.Workspace.MemoryLive do
        socket
        |> assign(:page_title, "Brains")
        |> assign(:memories, memories)
-       |> assign(:memory_health, memory_health)
+       |> assign(:memory_status, memory_status)
        |> assign(:orgs_by_id, Map.new(orgs, &{&1.id, &1}))}
     end
   end
 
   @impl true
-  def handle_info({:health_change, derived}, socket) do
-    # We don't get the memory_id directly in the message — look it up
-    # by matching against currently-known memories. With future runtimes
-    # the topic name disambiguates, but for now there's only one
-    # memory_health:* channel set.
-    {:noreply,
-     update(socket, :memory_health, fn map ->
-       # Replace status for any memory whose health row matches this
-       # derivation's id. Simplest path: re-fetch all from DB.
-       Map.new(socket.assigns.memories, fn m ->
-         {m.id, fetch_health(m, fallback: Map.get(map, m.id), fresh: derived)}
-       end)
-     end)}
-  end
+  def handle_info({:health_change, _derived}, socket) do
+    # Re-derive every brain's status on any change. Tens of brains is
+    # the expected ceiling and the broadcast payload doesn't carry
+    # memory_id — refresh-everything is correct + simple.
+    memory_status =
+      Map.new(socket.assigns.memories, fn m -> {m.id, Memories.derive_status(m)} end)
 
-  defp build_memory_health(memories) do
-    Map.new(memories, fn m -> {m.id, fetch_health(m)} end)
-  end
-
-  defp fetch_health(memory, opts \\ []) do
-    case Memories.current_machine(memory) do
-      nil ->
-        Keyword.get(opts, :fallback) || %{status: :unknown, reason: nil}
-
-      machine ->
-        case Memories.get_health(machine) do
-          nil -> %{status: :unknown, reason: nil}
-          h -> %{status: h.status, reason: h.reason}
-        end
-    end
+    {:noreply, assign(socket, :memory_status, memory_status)}
   end
 
   @impl true
@@ -99,7 +77,7 @@ defmodule GBrainWeb.Workspace.MemoryLive do
                 {@orgs_by_id[memory.org_id].name}
               </div>
             </div>
-            <.status_pill status={(@memory_health[memory.id] || %{status: :unknown}).status} />
+            <.status_pill status={@memory_status[memory.id] || :no_machine} />
           </.link>
         </li>
       </ul>
