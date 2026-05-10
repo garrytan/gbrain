@@ -66,9 +66,134 @@ defmodule GBrain.Memories do
   def adapter_name(%Memory{machine_id: id}) when is_integer(id),
     do: Machines.adapter_name(%GBrain.Machines.Machine{id: id})
 
-  @spec delete(Memory.t()) :: {:ok, Memory.t()} | {:error, Ecto.Changeset.t()}
-  def delete(%Memory{} = memory) do
-    Repo.delete(memory)
+  @doc """
+  Rename a brain. Idempotent — passing the same name returns `{:ok, memory}`.
+  """
+  @spec rename(Memory.t(), String.t()) :: {:ok, Memory.t()} | {:error, Ecto.Changeset.t()}
+  def rename(%Memory{} = memory, name) when is_binary(name) do
+    memory
+    |> Memory.update_changeset(%{"name" => name})
+    |> Repo.update()
+  end
+
+  @doc """
+  Destroy the brain end-to-end: cancel Stripe (unless opted out),
+  tear down the machine + volume via the adapter, delete the memory
+  row. Idempotent against already-destroyed rows.
+
+  Mirrors `Harnesses.delete/2`. No PubSub broadcast because Memories
+  don't have a subscriber today (the per-brain page reloads on
+  destruction redirect).
+  """
+  @spec delete(Memory.t(), keyword()) :: :ok | {:error, term()}
+  def delete(%Memory{} = memory, opts \\ []) do
+    cancel_sub? = Keyword.get(opts, :cancel_subscription, true)
+    confirmed_by = Keyword.get(opts, :confirmed_by_user_id)
+
+    stripe_outcome =
+      if cancel_sub?, do: maybe_cancel_subscription(memory), else: :skipped
+
+    Logger.info(
+      "[memories] destroying ##{memory.id} confirmed_by=#{inspect(confirmed_by)} stripe=#{inspect(stripe_outcome)}"
+    )
+
+    _ = destroy_machine(memory)
+
+    case Repo.delete(memory) do
+      {:ok, _} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Tear down the brain's machine + volume via the adapter and delete
+  the row. Idempotent — no-op when the brain has no machine attached.
+  """
+  @spec destroy_machine(Memory.t()) :: :ok | {:error, term()}
+  def destroy_machine(%Memory{} = memory) do
+    adapter = MachineAdapter.adapter()
+    tenant_opts = adapter.per_call_opts()
+
+    case current_machine(memory) do
+      nil ->
+        :ok
+
+      %Machine{} = machine ->
+        machine = Repo.preload(machine, :fly_detail)
+
+        with {external_id, volume_id} <- machine_external_ids_for_destroy(machine),
+             :ok <- maybe_destroy_machine(adapter, external_id, tenant_opts),
+             :ok <- maybe_destroy_volume(adapter, volume_id, tenant_opts),
+             {:ok, _} <- Repo.delete(machine) do
+          :ok
+        end
+    end
+  end
+
+  defp machine_external_ids_for_destroy(%Machine{
+         adapter: :fly,
+         fly_detail: %GBrain.Machines.FlyDetail{} = detail
+       }),
+       do: {detail.fly_machine_id, detail.volume_id}
+
+  defp machine_external_ids_for_destroy(%Machine{adapter: :docker, external_id: external_id})
+       when is_binary(external_id) and external_id != "" do
+    {external_id, external_id}
+  end
+
+  defp machine_external_ids_for_destroy(_), do: {nil, nil}
+
+  defp maybe_destroy_machine(_adapter, nil, _opts), do: :ok
+
+  defp maybe_destroy_machine(adapter, external_id, opts) do
+    adapter.destroy_machine(external_id, opts)
+  end
+
+  defp maybe_destroy_volume(_adapter, nil, _opts), do: :ok
+
+  defp maybe_destroy_volume(adapter, volume_id, opts) do
+    adapter.destroy_volume(volume_id, opts)
+  end
+
+  defp maybe_cancel_subscription(%Memory{} = memory) do
+    memory = Repo.preload(memory, :entitlement)
+
+    case memory.entitlement do
+      %Entitlement{stripe_subscription_id: sub_id} when is_binary(sub_id) ->
+        case GBrain.Billing.Stripe.cancel_subscription(sub_id) do
+          {:ok, _} -> :canceled
+          {:error, reason} -> {:error, reason}
+        end
+
+      _ ->
+        :no_subscription
+    end
+  end
+
+  @doc """
+  User-facing status atom for a brain. Mirrors
+  `Harnesses.derive_status/2`. Lifecycle takes precedence when not
+  `:running`; otherwise the live health observation maps in.
+  """
+  @spec derive_status(Memory.t(), DateTime.t()) :: atom()
+  def derive_status(%Memory{} = memory, _now \\ DateTime.utc_now()) do
+    case current_machine(memory) do
+      nil ->
+        :no_machine
+
+      %Machine{status: lifecycle} when lifecycle != :running ->
+        lifecycle
+
+      %Machine{} = machine ->
+        case Machines.get_health(machine) do
+          %{status: :healthy} -> :running
+          %{status: :degraded} -> :degraded
+          %{status: :unreachable} -> :unreachable
+          %{status: :starting} -> :running
+          %{status: :unknown} -> :unreachable
+          nil -> :running
+        end
+    end
   end
 
   # ── Entitlements ─────────────────────────────────────────────────

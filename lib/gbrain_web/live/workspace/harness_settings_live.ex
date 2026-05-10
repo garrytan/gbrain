@@ -36,7 +36,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
       {:not_admin, org} ->
         {:ok,
          socket
-         |> put_flash(:error, "Only org admins can manage brain settings.")
+         |> put_flash(:error, "Only org admins can manage agent settings.")
          |> redirect(to: ~p"/workspace/orgs/#{org.id}")}
     end
   end
@@ -97,7 +97,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
           <section class="mt-12" aria-labelledby="settings-name">
             <h2 id="settings-name" class="display text-xl tracking-tight">Name</h2>
             <p class="text-sm text-base-content/60 mt-1">
-              How this brain shows up in your workspace.
+              How this agent shows up in your workspace.
             </p>
 
             <.form
@@ -140,10 +140,10 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
           </section>
 
           <.danger_zone
-            label="Delete brain"
+            label="Delete agent"
             navigate={~p"/workspace/harnesses/#{@harness.id}/confirmation?intent=destroy"}
           >
-            Destroying this brain permanently erases its chat history and
+            Destroying this agent permanently erases its chat history and
             memory, cancels its Stripe subscription, and removes its
             compute. Other agents in this org are unaffected.
           </.danger_zone>

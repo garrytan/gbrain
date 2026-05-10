@@ -84,7 +84,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
       nil ->
         {:noreply,
          socket
-         |> put_flash(:error, "Brain was deleted.")
+         |> put_flash(:error, "Agent was deleted.")
          |> redirect(to: ~p"/workspace")}
 
       harness ->
@@ -399,7 +399,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # `:ok` (compute is fine; the agent specifically is silent).
   defp silent_pane_copy(_status, {:crash_looping, _details}) do
     %{
-      headline: "Brain crashed at boot.",
+      headline: "Agent crashed at boot.",
       body:
         "Your brain's container failed to start. This is usually a runtime image problem; resetting the brain is the next step. If it keeps happening, get in touch.",
       show_recheck?: true
@@ -424,7 +424,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   defp silent_pane_copy(_status, {:missing, _details}) do
     %{
-      headline: "Brain has no machine.",
+      headline: "Agent has no machine.",
       body:
         "We can't find a running container for this brain on the host platform. Reprovision to recreate it.",
       show_recheck?: true
@@ -453,7 +453,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   defp silent_pane_copy(:unreachable, _) do
     %{
-      headline: "Brain isn't responding right now.",
+      headline: "Agent isn't responding right now.",
       body:
         "Your brain is online but hasn't reported in for a minute or two. It usually reconnects on its own — try refreshing in a moment.",
       show_recheck?: false

@@ -204,7 +204,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         +
       </div>
       <p class="display text-xl mt-4 text-base-content/65 group-hover:text-base-content transition-colors">
-        New brain
+        Launch Agent
       </p>
       <p class="mt-1 text-xs text-base-content/45">
         Pick a plan and spin one up.
@@ -216,7 +216,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   defp empty_state(assigns) do
     ~H"""
     <div class="mt-10 rounded-lg border border-base-content/10 p-10 text-center">
-      <p class="display text-xl">Spin up your first brain.</p>
+      <p class="display text-xl">Launch your first agent.</p>
       <p class="mt-2 text-base-content/60">
         A blank one to start; add abilities to it whenever.
       </p>
@@ -224,7 +224,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         href={~p"/checkout/harness"}
         class="mt-6 btn btn-primary rounded-full h-12 px-7 inline-flex items-center"
       >
-        + New brain
+        + Launch Agent
       </.link>
       <p class="mt-4 text-xs text-base-content/40">
         or

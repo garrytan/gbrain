@@ -1,17 +1,19 @@
 defmodule GBrainWeb.Workspace.MemoryNotesLive do
   @moduledoc """
-  Two-pane notes view for a Memory: sidebar lists pages via the MCP
-  `list_pages` tool, main pane renders the selected page's markdown
-  via `get_page`. No filter, no tree, no chat — keeps the V1 surface
-  small. The Memory exposes everything else through MCP, so power
-  users can plug their own agent in via `/brains/:id/mcp`.
+  Notes view for a brain. Two-column layout: page list on the left,
+  selected page's markdown on the right. Wraps in the brain sidebar
+  shell (Notes / Connections / Settings nav + status pill) so users
+  can move between brain surfaces without losing context.
+
+  External-token mint UI lives on `MemoryConnectionsLive` — keeps
+  this page focused on reading content.
   """
 
   use GBrainWeb, :live_view
 
   alias GBrain.Memories
   alias GBrainWeb.Workspace.MemoryAccess
-  import GBrainWeb.Workspace.UI
+  import GBrainWeb.Workspace.MemorySidebar.Components
 
   @impl true
   def mount(%{"memory_id" => memory_id}, _session, socket) do
@@ -27,14 +29,12 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         {:ok,
          socket
          |> assign(:page_title, "#{memory.name} — Notes")
+         |> assign(:user, socket.assigns[:current_user])
          |> assign(:memory, memory)
          |> assign(:org, org)
          |> assign(:selected, nil)
          |> assign(:rendered, nil)
-         |> assign(:show_connect_form, false)
-         |> assign(:new_client_name, "")
-         |> assign(:minted_token, nil)
-         |> assign(:external_clients, Memories.list_external_clients(memory))
+         |> assign(:status, Memories.derive_status(memory))
          |> assign_health()
          |> load_pages()}
     end
@@ -43,11 +43,13 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
   @impl true
   def handle_info({:health_change, derived}, socket) do
     {:noreply,
-     assign(socket,
+     socket
+     |> assign(
        health_status: derived.status,
        health_reason: derived.reason,
        health_layer: derived.layer
-     )}
+     )
+     |> assign(:status, Memories.derive_status(socket.assigns.memory))}
   end
 
   defp assign_health(socket) do
@@ -58,55 +60,6 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
     |> assign(:health_status, (health && health.status) || :unknown)
     |> assign(:health_reason, health && health.reason)
     |> assign(:health_layer, health && health.layer)
-  end
-
-  @impl true
-  def handle_event("show_connect_form", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:show_connect_form, true)
-     |> assign(:minted_token, nil)}
-  end
-
-  def handle_event("hide_connect_form", _params, socket) do
-    {:noreply,
-     socket
-     |> assign(:show_connect_form, false)
-     |> assign(:new_client_name, "")
-     |> assign(:minted_token, nil)}
-  end
-
-  def handle_event("update_name", %{"name" => name}, socket) do
-    {:noreply, assign(socket, :new_client_name, name)}
-  end
-
-  def handle_event("mint_client", %{"name" => name}, socket) do
-    case Memories.create_external_client(socket.assigns.memory, String.trim(name)) do
-      {:ok, raw_token, client} ->
-        {:noreply,
-         socket
-         |> assign(:minted_token, %{name: client.name, token: raw_token})
-         |> assign(:new_client_name, "")
-         |> assign(:external_clients, Memories.list_external_clients(socket.assigns.memory))}
-
-      {:error, reason} ->
-        {:noreply, socket |> put_flash(:error, "Couldn't mint a token: #{inspect(reason)}")}
-    end
-  end
-
-  def handle_event("revoke_client", %{"id" => id}, socket) do
-    client = Enum.find(socket.assigns.external_clients, &(to_string(&1.id) == id))
-
-    if client do
-      _ = Memories.revoke_external_client(client)
-
-      {:noreply,
-       socket
-       |> assign(:external_clients, Memories.list_external_clients(socket.assigns.memory))
-       |> put_flash(:info, "Revoked.")}
-    else
-      {:noreply, socket}
-    end
   end
 
   @impl true
@@ -153,7 +106,6 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
     case Memories.get_page(socket.assigns.memory, slug) do
       {:ok, page} ->
         body = Map.get(page, "compiled_truth") || Map.get(page, "content") || ""
-
         rendered = render_markdown(body)
 
         assign(socket,
@@ -180,140 +132,106 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <main class="max-w-6xl mx-auto px-6 py-8">
-      <.page_header eyebrow="Brain" title={@memory.name}>
-        <:subtitle>
-          <span class="inline-flex items-center gap-3">
-            <.health_pill status={@health_status} reason={@health_reason} show_reason={true} />
-            <span>{length(@pages || [])} pages.</span>
-            <span :if={@load_error} class="text-error/80">{@load_error}</span>
-          </span>
-        </:subtitle>
-      </.page_header>
+    <div class="h-dvh flex bg-base-100 text-base-content">
+      <.sidebar user={@user} memory={@memory} status={@status} section={:notes} />
 
-      <section class="mt-6 border border-base-content/10 rounded p-5">
-        <header class="flex items-center justify-between">
-          <div>
-            <h2 class="text-sm font-medium">Connect an external agent</h2>
-            <p class="text-xs opacity-60 mt-1">
-              Mint a token your agent can use to read and write through MCP.
-            </p>
-          </div>
-          <button
-            :if={!@show_connect_form && !@minted_token}
-            type="button"
-            phx-click="show_connect_form"
-            class="text-sm underline underline-offset-4 opacity-80 hover:opacity-100"
-          >
-            + New token
-          </button>
-        </header>
+      <main id="main-content" class="flex-1 min-w-0 overflow-hidden flex flex-col">
+        <.mobile_brain_topbar
+          user={@user}
+          memory={@memory}
+          status={@status}
+          section={:notes}
+        />
 
-        <div :if={@show_connect_form && !@minted_token} class="mt-4">
-          <form phx-submit="mint_client" phx-change="update_name" class="flex gap-3">
-            <input
-              type="text"
-              name="name"
-              value={@new_client_name}
-              placeholder="Claude Desktop"
-              class="flex-1 min-h-[44px] px-3 rounded border border-base-content/20 bg-base-100 text-sm"
-              required
-            />
-            <button
-              type="submit"
-              class="min-h-[44px] px-4 rounded bg-base-content text-base-100 text-sm font-medium hover:bg-base-content/90"
-            >
-              Mint
-            </button>
-            <button
-              type="button"
-              phx-click="hide_connect_form"
-              class="min-h-[44px] px-4 text-sm opacity-70 hover:opacity-100"
-            >
-              Cancel
-            </button>
-          </form>
-        </div>
-
+        <%!-- Status banner: only when not :running. Tells the user
+              what's wrong without making them hunt for the pill. --%>
         <div
-          :if={@minted_token}
-          class="mt-4 rounded border border-warning/40 bg-warning/5 p-4"
+          :if={@status not in [:running, :no_machine]}
+          class={[
+            "px-6 py-3 border-b border-base-content/10 text-sm",
+            status_banner_class(@status)
+          ]}
+          role="status"
         >
-          <p class="text-sm font-medium">{@minted_token.name} — copy this token now</p>
-          <p class="text-xs opacity-70 mt-1">
-            We won't show it again. If you lose it, revoke this entry and mint a new one.
-          </p>
-          <pre class="mt-3 p-3 rounded bg-base-content/10 text-xs overflow-x-auto"><%= @minted_token.token %></pre>
-          <p class="mt-3 text-xs opacity-70">
-            Endpoint: <code>{"/brains/#{@memory.id}/mcp"}</code>
-            · Auth: <code>Authorization: Bearer …</code>
-          </p>
-          <button
-            type="button"
-            phx-click="hide_connect_form"
-            class="mt-4 text-sm underline underline-offset-4"
-          >
-            Done
-          </button>
+          <span class="font-medium">{status_banner_title(@status)}</span>
+          <span :if={@health_reason} class="ml-2 text-base-content/70">{@health_reason}</span>
         </div>
 
-        <ul
-          :if={@external_clients != []}
-          class="mt-4 divide-y divide-base-content/10 border-t border-base-content/10"
-        >
-          <li
-            :for={client <- @external_clients}
-            class="flex items-center justify-between py-3"
-          >
-            <div>
-              <div class="text-sm">{client.name}</div>
-              <div class="text-xs opacity-60">
-                Created {Calendar.strftime(client.inserted_at, "%Y-%m-%d")}
-              </div>
-            </div>
-            <button
-              type="button"
-              phx-click="revoke_client"
-              phx-value-id={client.id}
-              class="text-sm text-error/80 underline underline-offset-4 hover:text-error"
-            >
-              Revoke
-            </button>
-          </li>
-        </ul>
-      </section>
+        <%= if @pages == [] do %>
+          <.empty_state memory={@memory} load_error={@load_error} />
+        <% else %>
+          <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[18rem_minmax(0,1fr)] divide-x divide-base-content/10">
+            <aside class="overflow-y-auto">
+              <ul class="divide-y divide-base-content/10">
+                <li :for={page <- @pages}>
+                  <.link
+                    patch={~p"/workspace/brains/#{@memory.id}/notes/#{page.slug}"}
+                    class={[
+                      "block px-5 py-3 hover:bg-base-content/5 transition-colors",
+                      @selected && @selected.slug == page.slug && "bg-base-content/10"
+                    ]}
+                  >
+                    <div class="text-sm font-medium truncate">{page.title}</div>
+                    <div class="text-xs text-base-content/55 truncate mt-0.5">{page.slug}</div>
+                  </.link>
+                </li>
+              </ul>
+            </aside>
 
-      <div class="mt-6 grid grid-cols-1 md:grid-cols-[18rem_minmax(0,1fr)] gap-6">
-        <aside class="md:sticky md:top-8 md:max-h-[calc(100vh-4rem)] md:overflow-y-auto">
-          <ul class="divide-y divide-base-content/10 border border-base-content/10 rounded">
-            <li :for={page <- @pages} class="">
-              <.link
-                patch={~p"/workspace/brains/#{@memory.id}/notes/#{page.slug}"}
-                class={[
-                  "block px-4 py-3 hover:bg-base-content/5",
-                  @selected && @selected.slug == page.slug && "bg-base-content/10"
-                ]}
-              >
-                <div class="text-sm font-medium truncate">{page.title}</div>
-                <div class="text-xs opacity-60 truncate">{page.slug}</div>
-              </.link>
-            </li>
-            <li :if={@pages == []} class="px-4 py-6 text-sm opacity-60">
-              No pages yet. Connect an agent over MCP to start writing.
-            </li>
-          </ul>
-        </aside>
-
-        <article>
-          <%= if @selected do %>
-            <h2 class="display text-2xl tracking-tight mb-4">{@selected.title}</h2>
-            <div class="chat-prose prose max-w-none">{@rendered}</div>
-          <% else %>
-            <p class="opacity-60">Select a page from the sidebar.</p>
-          <% end %>
-        </article>
-      </div>
-    </main>
+            <article class="overflow-y-auto px-6 sm:px-10 py-10">
+              <%= if @selected do %>
+                <header class="mb-6">
+                  <h1 class="display text-3xl tracking-tight">{@selected.title}</h1>
+                </header>
+                <div class="chat-prose prose max-w-none">{@rendered}</div>
+              <% else %>
+                <p class="text-base-content/55">Select a page from the sidebar.</p>
+              <% end %>
+            </article>
+          </div>
+        <% end %>
+      </main>
+    </div>
     """
   end
+
+  attr :memory, :map, required: true
+  attr :load_error, :string, default: nil
+
+  defp empty_state(assigns) do
+    ~H"""
+    <div class="flex-1 flex items-center justify-center p-8">
+      <div class="max-w-lg text-center">
+        <p class="display text-2xl tracking-tight">Your brain is ready.</p>
+        <p class="mt-3 text-base-content/65 text-sm">
+          Notes appear here once an agent writes them via MCP.
+          Connect Claude Desktop, ChatGPT, or your own agent to start writing.
+        </p>
+
+        <p :if={@load_error} class="mt-3 text-error text-xs">
+          Couldn't load pages: {@load_error}
+        </p>
+
+        <.link
+          navigate={~p"/workspace/brains/#{@memory.id}/connections"}
+          class="inline-flex items-center justify-center min-h-[44px] mt-6 px-5 rounded-md bg-base-content text-base-100 text-sm font-medium hover:bg-base-content/90 transition-colors"
+        >
+          Connect an agent
+        </.link>
+      </div>
+    </div>
+    """
+  end
+
+  defp status_banner_class(:degraded), do: "bg-warning/10 text-warning-content"
+  defp status_banner_class(:unreachable), do: "bg-error/10 text-error"
+  defp status_banner_class(:provisioning), do: "bg-base-content/5"
+  defp status_banner_class(_), do: "bg-base-content/5"
+
+  defp status_banner_title(:degraded), do: "This brain is degraded."
+  defp status_banner_title(:unreachable), do: "This brain is offline."
+  defp status_banner_title(:provisioning), do: "Provisioning…"
+  defp status_banner_title(:upgrading), do: "Upgrading…"
+  defp status_banner_title(:starting), do: "Starting up…"
+  defp status_banner_title(other), do: "Status: #{other}"
 end

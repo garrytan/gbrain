@@ -68,7 +68,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       org = org_fixture(creator: user)
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
-      assert html =~ "Spin up your first brain"
+      assert html =~ "Launch your first agent"
       assert html =~ ~s|href="/checkout/harness"|
     end
 
@@ -82,7 +82,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       assert html =~ "Brad&#39;s brain"
       assert html =~ ~s|href="/workspace/harnesses/#{harness.id}/chat"|
       # Grid still exposes the "+ New brain" tile.
-      assert html =~ "New brain"
+      assert html =~ "Launch Agent"
     end
 
     test "shows the Team link in the header (replaces 'People')", %{conn: conn} do

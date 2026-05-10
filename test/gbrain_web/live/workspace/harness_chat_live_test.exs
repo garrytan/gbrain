@@ -296,7 +296,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
       refute html =~ "Your brains"
-      refute html =~ "Delete brain"
+      refute html =~ "Delete agent"
     end
 
     test "sidebar shows brain name, status, and the user's name in a footer", %{conn: conn} do
@@ -563,7 +563,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
 
-      assert html =~ "Brain isn&#39;t responding right now"
+      assert html =~ "Agent isn&#39;t responding right now"
       refute html =~ "Re-check"
     end
 

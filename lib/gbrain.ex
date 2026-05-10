@@ -61,6 +61,7 @@ defmodule GBrain do
       Waitlist,
       Waitlist.Entry,
       Workers.DeleteHarness,
+      Workers.DeleteMemory,
       Workers.DeleteOrg,
       Workers.ProvisionHarness,
       Workers.ProvisionMemory,

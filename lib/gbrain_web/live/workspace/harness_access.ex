@@ -30,7 +30,7 @@ defmodule GBrainWeb.Workspace.HarnessAccess do
   workspace.
   """
   @spec authorize(map() | nil, String.t()) :: access_result()
-  def authorize(nil, _harness_id), do: {:redirect, "/", "Sign in to view this brain."}
+  def authorize(nil, _harness_id), do: {:redirect, "/", "Sign in to view this agent."}
 
   def authorize(user, harness_id) when is_binary(harness_id) do
     with {:ok, harness} <- fetch_harness(harness_id),
@@ -53,10 +53,10 @@ defmodule GBrainWeb.Workspace.HarnessAccess do
       %Orgs.Org{} = org ->
         if Orgs.member?(org, user),
           do: {:ok, org},
-          else: {:redirect, "/workspace", "You don't have access to that brain."}
+          else: {:redirect, "/workspace", "You don't have access to that agent."}
 
       _ ->
-        {:redirect, "/workspace", "You don't have access to that brain."}
+        {:redirect, "/workspace", "You don't have access to that agent."}
     end
   end
 end

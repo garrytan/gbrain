@@ -100,7 +100,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLiveTest do
       assert html =~
                "/workspace/harnesses/#{harness.id}/confirmation?intent=destroy"
 
-      assert html =~ "Delete brain"
+      assert html =~ "Delete agent"
     end
   end
 end

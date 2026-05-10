@@ -134,7 +134,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
     ~H"""
     <.confirmation
       heading={@heading}
-      subject_label="brain"
+      subject_label="agent"
       subject_name={@harness.name}
       consequences={@consequences}
       tone={:destructive}
