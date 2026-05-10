@@ -463,6 +463,55 @@ evidence looks like.
   open design space (was prototyped, removed as speculative; revisit
   if this ever bites in practice).
 
+### Multiple HealthMonitors racing on the same DB
+
+- **Symptom:** UI sidebar pill flips between Running and Degraded
+  every ~30s, even though the brain's `/health` endpoint passes 100%
+  of the time when probed manually. The "This brain is degraded"
+  banner appears on every page navigation. Every tick records a
+  `degraded → healthy` transition, and the next tick records the
+  opposite — neither the lifecycle nor the runtime is actually flapping.
+- **Layer:** mothership / db
+- **Evidence:**
+    - `mix gbrain.brain.info BRAIN=<id>` shows steady alternation in
+      the "Recent transitions" section (degraded → healthy → degraded → …).
+    - `mix gbrain.brain.probe BRAIN=<id> N=100` returns 100/100 `:ok`.
+    - `pg_stat_activity` lists multiple distinct PID groups writing
+      `machine_health` for the same `machine_id` at non-tick offsets
+      (e.g., :12, :22, :25, :42 of every minute when there's only
+      supposed to be a tick at :16/:46). Different writers send
+      slightly different `UPDATE` shapes (some include `status`,
+      others only `last_probed_at`) — that's the giveaway.
+    - `ps aux | grep beam.smp` shows multiple BEAM processes besides
+      the one running `mix gbrain.server`.
+- **Cause:** `mix run --no-halt -e "<oneliner>"` boots the whole OTP
+  application — Repo, Endpoint config, and `GBrain.HealthMonitor`
+  included — and then never exits because of `--no-halt`. Each such
+  zombie BEAM has its own monitor probing the same database. Several
+  monitors writing to the same `machine_health` row race on the
+  connection pool: some probes legitimately exhaust the pool and
+  classify as `:degraded`/`:unreachable`, the others overwrite with
+  `:healthy` on the next tick.
+- **Fix:**
+    - Immediate: `kill <zombie-pid>` for each unwanted BEAM. Verify
+      via `ps aux | grep "mix run --no-halt"`.
+    - Durable (now in code): `lib/gbrain/application.ex` only adds
+      `GBrain.HealthMonitor` to the supervisor children when
+      `Application.get_env(:gbrain, GBrainWeb.Endpoint)[:server]` is
+      truthy — i.e., only `mix phx.server` (the launcher behind
+      `mix gbrain.server`) starts a monitor. `mix run -e ...`,
+      `mix gbrain.brain.info`, `mix gbrain.brain.probe`, etc. boot the
+      app but don't start the monitor.
+    - Don't use `mix run --no-halt -e "<oneliner>"` for live debugging.
+      Use `mix gbrain.console` (remsh into the running BEAM) or one of
+      the `mix gbrain.brain.*` tasks.
+- **Legibility:** ✅ — `mix gbrain.brain.info` surfaces the transition
+  pattern; `pg_stat_activity` makes the duplicate writers obvious;
+  `mix gbrain.brain.probe` separates "is the runtime fine?" (yes) from
+  "is the monitor seeing it?" (something else is wrong). The
+  startup-time guard means the next time someone forgets to clean up
+  a `mix run -e` invocation, the symptom won't recur.
+
 ### OAuth client invalid (data-plane, not liveness)
 
 - **Symptom:** Notes UI fails to load pages for a Memory; chat plugin

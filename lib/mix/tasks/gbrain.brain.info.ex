@@ -40,7 +40,7 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
     machine = memory.machine
 
     print_section("Machine", machine_lines(machine))
-    print_section("Pairing", pairing_lines(machine))
+    print_section("Pairing", pairing_lines(memory))
     print_section("Health", health_lines(machine))
 
     if machine && machine.external_id do
@@ -49,6 +49,41 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
       Mix.shell().info(
         IO.ANSI.yellow() <> "\n(no container — skipping upstream probe)" <> IO.ANSI.reset()
       )
+    end
+
+    if machine, do: print_transitions(machine)
+  end
+
+  defp print_transitions(machine) do
+    import Ecto.Query
+
+    rows =
+      from(t in "machine_health_transitions",
+        where: t.machine_id == ^machine.id,
+        order_by: [desc: t.at],
+        limit: 10,
+        select: %{
+          at: t.at,
+          from: t.from_status,
+          to: t.to_status,
+          reason: t.reason,
+          payload: t.payload
+        }
+      )
+      |> GBrain.Repo.all()
+
+    Mix.shell().info(
+      "\n" <> IO.ANSI.bright() <> "Recent transitions (newest first)" <> IO.ANSI.reset()
+    )
+
+    if rows == [] do
+      Mix.shell().info("  (none)")
+    else
+      Enum.each(rows, fn r ->
+        Mix.shell().info(
+          "  #{Calendar.strftime(r.at, "%H:%M:%S")}  #{String.pad_trailing(r.from || "(nil)", 12)} → #{String.pad_trailing(r.to || "(nil)", 12)}  #{r.reason || ""}  #{inspect(r.payload)}"
+        )
+      end)
     end
   end
 
@@ -96,12 +131,12 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
     ]
   end
 
-  defp pairing_lines(nil), do: [{"<no machine>", ""}]
+  defp pairing_lines(nil), do: [{"<no memory>", ""}]
 
-  defp pairing_lines(%{internal_client_id: nil}),
+  defp pairing_lines(%GBrain.Memories.Memory{internal_client_id: nil}),
     do: [{"paired", "no — provision pairing didn't complete"}]
 
-  defp pairing_lines(%{internal_client_id: id}) do
+  defp pairing_lines(%GBrain.Memories.Memory{internal_client_id: id}) do
     last4 = String.slice(id, -4..-1)
     [{"paired", "yes"}, {"client_id (last 4)", last4}]
   end

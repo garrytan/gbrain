@@ -35,31 +35,13 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
          |> assign(:selected, nil)
          |> assign(:rendered, nil)
          |> assign(:status, Memories.derive_status(memory))
-         |> assign_health()
          |> load_pages()}
     end
   end
 
   @impl true
-  def handle_info({:health_change, derived}, socket) do
-    {:noreply,
-     socket
-     |> assign(
-       health_status: derived.status,
-       health_reason: derived.reason,
-       health_layer: derived.layer
-     )
-     |> assign(:status, Memories.derive_status(socket.assigns.memory))}
-  end
-
-  defp assign_health(socket) do
-    machine = Memories.current_machine(socket.assigns.memory)
-    health = machine && Memories.get_health(machine)
-
-    socket
-    |> assign(:health_status, (health && health.status) || :unknown)
-    |> assign(:health_reason, health && health.reason)
-    |> assign(:health_layer, health && health.layer)
+  def handle_info({:health_change, _derived}, socket) do
+    {:noreply, assign(socket, :status, Memories.derive_status(socket.assigns.memory))}
   end
 
   @impl true
@@ -143,8 +125,11 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
           section={:notes}
         />
 
-        <%!-- Status banner: only when not :running. Tells the user
-              what's wrong without making them hunt for the pill. --%>
+        <%!-- Status banner: only when not :running. Customer-facing
+              copy only — never leak the internal `reason` string
+              ("app degraded for 3 ticks", "machine unhealthy", etc.)
+              to users. The pill in the sidebar already shows the
+              status atom; the banner is the friendly explanation. --%>
         <div
           :if={@status not in [:running, :no_machine]}
           class={[
@@ -153,8 +138,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
           ]}
           role="status"
         >
-          <span class="font-medium">{status_banner_title(@status)}</span>
-          <span :if={@health_reason} class="ml-2 text-base-content/70">{@health_reason}</span>
+          {status_banner_title(@status)}
         </div>
 
         <%= if @pages == [] do %>
@@ -225,13 +209,16 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
 
   defp status_banner_class(:degraded), do: "bg-warning/10 text-warning-content"
   defp status_banner_class(:unreachable), do: "bg-error/10 text-error"
-  defp status_banner_class(:provisioning), do: "bg-base-content/5"
   defp status_banner_class(_), do: "bg-base-content/5"
 
-  defp status_banner_title(:degraded), do: "This brain is degraded."
-  defp status_banner_title(:unreachable), do: "This brain is offline."
-  defp status_banner_title(:provisioning), do: "Provisioning…"
-  defp status_banner_title(:upgrading), do: "Upgrading…"
+  defp status_banner_title(:degraded),
+    do: "Some agents may have trouble reaching this brain right now. We're checking on it."
+
+  defp status_banner_title(:unreachable),
+    do: "This brain is offline. Reconnect or contact support if it stays this way."
+
+  defp status_banner_title(:provisioning), do: "Setting up your brain…"
+  defp status_banner_title(:upgrading), do: "Updating your brain to a new version…"
   defp status_banner_title(:starting), do: "Starting up…"
-  defp status_banner_title(other), do: "Status: #{other}"
+  defp status_banner_title(_), do: "Working on it…"
 end
