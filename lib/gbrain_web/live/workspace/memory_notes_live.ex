@@ -43,9 +43,12 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
          |> assign(:upload_results, [])
          |> assign(:status, Memories.derive_status(memory))
          |> allow_upload(:files,
-           accept: ~w(.md .markdown .txt),
+           accept: ~w(.md .markdown .txt .pdf .png .jpg .jpeg .gif .webp),
            max_entries: 20,
-           max_file_size: 5_000_000
+           # 30MB: covers PDFs and big images. Anthropic's PDF input cap is
+           # ~32MB; staying inside it avoids per-file API rejections we'd
+           # surface as opaque failures.
+           max_file_size: 30_000_000
          )
          |> load_pages()}
     end
@@ -73,19 +76,26 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
     results =
       consume_uploaded_entries(socket, :files, fn %{path: path}, entry ->
         case File.read(path) do
-          {:ok, content} ->
-            slug = Memories.slug_for_upload(entry.client_name)
+          {:ok, bytes} ->
+            mime = entry.client_type
+            name = entry.client_name
 
-            case Memories.put_page(memory, slug, content) do
-              {:ok, _} ->
-                {:ok, %{name: entry.client_name, slug: slug, status: :ok}}
+            case GBrain.Memories.Ingest.from_upload(memory, name, bytes, mime) do
+              {:ok, %{slug: slug, kind: kind}} ->
+                {:ok, %{name: name, slug: slug, kind: kind, status: :ok}}
 
               {:error, reason} ->
-                {:ok, %{name: entry.client_name, slug: slug, status: {:error, reason}}}
+                {:ok, %{name: name, slug: nil, kind: nil, status: {:error, reason}}}
             end
 
           {:error, reason} ->
-            {:ok, %{name: entry.client_name, slug: nil, status: {:error, {:read_failed, reason}}}}
+            {:ok,
+             %{
+               name: entry.client_name,
+               slug: nil,
+               kind: nil,
+               status: {:error, {:read_failed, reason}}
+             }}
         end
       end)
 
@@ -554,9 +564,14 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
           <p class="text-sm font-medium">Drop files or click to choose</p>
           <p class="text-xs text-base-content/55 mt-1">
             <code class="text-xs">.md</code>
-            · <code class="text-xs">.markdown</code>
             · <code class="text-xs">.txt</code>
-            · up to 5MB each
+            · <code class="text-xs">.pdf</code>
+            · images (<code class="text-xs">.png</code>, <code class="text-xs">.jpg</code>, …)
+            · up to 30MB each
+          </p>
+          <p class="text-xs text-base-content/45 mt-1">
+            PDFs and images get extracted to structured markdown before
+            they land in the brain.
           </p>
         </label>
 
@@ -605,6 +620,12 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
             ]}
           >
             <span class="font-medium">{r.name}</span>
+            <span
+              :if={r[:kind] in [:pdf, :image]}
+              class="text-base-content/45"
+            >
+              ({r.kind} → markdown)
+            </span>
             <span :if={match?(%{status: :ok}, r)}>→ {r.slug}</span>
             <span :if={match?(%{status: {:error, _}}, r)}>
               failed: {format_upload_error(r.status)}
@@ -638,13 +659,31 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
     """
   end
 
-  defp error_to_string(:too_large), do: "File is too large (5MB max)."
+  defp error_to_string(:too_large), do: "File is too large (30MB max)."
   defp error_to_string(:too_many_files), do: "Too many files at once (20 max)."
-  defp error_to_string(:not_accepted), do: "We can't ingest that file type yet — try .md or .txt."
+
+  defp error_to_string(:not_accepted),
+    do: "We can't ingest that file type — try .md, .txt, .pdf, or an image."
+
   defp error_to_string(other), do: to_string(other)
+
+  defp format_upload_error({:error, :no_anthropic_api_key}),
+    do: "Anthropic API key not configured on the mothership."
+
+  defp format_upload_error({:error, {:unsupported_type, mime}}),
+    do: "unsupported file type (#{mime || "unknown"})"
+
+  defp format_upload_error({:error, {:unsupported_mime, mime}}),
+    do: "unsupported MIME type (#{mime || "unknown"})"
 
   defp format_upload_error({:error, {:read_failed, reason}}),
     do: "couldn't read file (#{inspect(reason)})"
+
+  defp format_upload_error({:error, {:claude_api_error, status, _body}}),
+    do: "extraction failed (Anthropic API status #{status})"
+
+  defp format_upload_error({:error, {:claude_request_failed, reason}}),
+    do: "extraction request failed (#{inspect(reason)})"
 
   defp format_upload_error({:error, reason}), do: inspect(reason)
   defp format_upload_error(_), do: "unknown error"
