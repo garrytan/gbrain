@@ -506,6 +506,51 @@ defmodule GBrain.Memories do
   end
 
   @doc """
+  Write or update a page in the brain. Calls upstream's `put_page` MCP
+  tool with the slug + full markdown content (frontmatter included if
+  the caller provided one). HTTP-accessible (not localOnly). Used by
+  the workspace's drag-and-drop upload to land manually-added content
+  in the brain.
+
+  The content is upstream's source of truth for the page body — it
+  chunks, embeds, reconciles tags, and (when frontmatter declares them)
+  extracts graph links + timeline entries. Don't pre-process here.
+  """
+  @spec put_page(Memory.t(), String.t(), String.t()) :: {:ok, term()} | {:error, term()}
+  def put_page(%Memory{} = memory, slug, content) when is_binary(slug) and is_binary(content) do
+    case mcp_call(memory, "put_page", %{slug: slug, content: content}) do
+      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
+      {:ok, result} -> {:ok, result}
+      err -> err
+    end
+  end
+
+  @doc """
+  Build a brain slug from an uploaded filename. Stamps the page into
+  upstream's `inbox/` directory — upstream's resolver-failure sentinel
+  for "I don't know what category this belongs to yet, an agent (or a
+  maintenance skill) will sort it later." Strips the file extension,
+  lowercases, replaces non-word characters with `-`, collapses runs of
+  `-`, and trims edge `-`. Public for unit testing.
+
+      "My Meeting Notes.md" -> "inbox/my-meeting-notes"
+      "garry-tan-call.md"   -> "inbox/garry-tan-call"
+      "URLs!! 2026.txt"     -> "inbox/urls-2026"
+  """
+  @spec slug_for_upload(String.t()) :: String.t()
+  def slug_for_upload(filename) when is_binary(filename) do
+    base =
+      filename
+      |> Path.basename()
+      |> Path.rootname()
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/, "-")
+      |> String.trim("-")
+
+    "inbox/" <> if base == "", do: "untitled", else: base
+  end
+
+  @doc """
   Get the health row for a Memory's machine. Forwards to Machines.
   """
   @spec get_health(Machine.t()) :: GBrain.Machines.Health.t() | nil

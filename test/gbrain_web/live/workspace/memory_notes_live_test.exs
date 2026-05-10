@@ -140,6 +140,32 @@ defmodule GBrainWeb.Workspace.MemoryNotesLiveTest do
     end
   end
 
+  describe "slug_for_upload/1 (in Memories)" do
+    alias GBrain.Memories
+
+    test "lands files in the upstream inbox/ directory" do
+      assert Memories.slug_for_upload("notes.md") == "inbox/notes"
+    end
+
+    test "kebab-cases multi-word names" do
+      assert Memories.slug_for_upload("My Meeting Notes.md") == "inbox/my-meeting-notes"
+      assert Memories.slug_for_upload("URLs!! 2026.txt") == "inbox/urls-2026"
+    end
+
+    test "preserves dates / hyphens / digits" do
+      assert Memories.slug_for_upload("garry-tan-2026-04-12.md") == "inbox/garry-tan-2026-04-12"
+    end
+
+    test "falls back to 'untitled' for blank-after-stripping inputs" do
+      assert Memories.slug_for_upload("!!!.md") == "inbox/untitled"
+      assert Memories.slug_for_upload(".md") == "inbox/untitled"
+    end
+
+    test "strips path prefixes (defensive — entry.client_name is usually basename already)" do
+      assert Memories.slug_for_upload("/some/dir/file.md") == "inbox/file"
+    end
+  end
+
   describe "format_relative_time/2" do
     test "shows just now for the last minute" do
       now = ~U[2026-05-10 12:00:00Z]

@@ -40,7 +40,13 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
          |> assign(:rendered, nil)
          |> assign(:outgoing_links, [])
          |> assign(:backlinks, [])
+         |> assign(:upload_results, [])
          |> assign(:status, Memories.derive_status(memory))
+         |> allow_upload(:files,
+           accept: ~w(.md .markdown .txt),
+           max_entries: 20,
+           max_file_size: 5_000_000
+         )
          |> load_pages()}
     end
   end
@@ -48,6 +54,61 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
   @impl true
   def handle_info({:health_change, _derived}, socket) do
     {:noreply, assign(socket, :status, Memories.derive_status(socket.assigns.memory))}
+  end
+
+  @impl true
+  def handle_event("validate_upload", _params, socket) do
+    # Phx LiveView calls this on every drop / file pick; presence-only —
+    # the upload entries are already on the socket.
+    {:noreply, socket}
+  end
+
+  def handle_event("cancel_upload", %{"ref" => ref}, socket) do
+    {:noreply, cancel_upload(socket, :files, ref)}
+  end
+
+  def handle_event("save_upload", _params, socket) do
+    memory = socket.assigns.memory
+
+    results =
+      consume_uploaded_entries(socket, :files, fn %{path: path}, entry ->
+        case File.read(path) do
+          {:ok, content} ->
+            slug = Memories.slug_for_upload(entry.client_name)
+
+            case Memories.put_page(memory, slug, content) do
+              {:ok, _} ->
+                {:ok, %{name: entry.client_name, slug: slug, status: :ok}}
+
+              {:error, reason} ->
+                {:ok, %{name: entry.client_name, slug: slug, status: {:error, reason}}}
+            end
+
+          {:error, reason} ->
+            {:ok, %{name: entry.client_name, slug: nil, status: {:error, {:read_failed, reason}}}}
+        end
+      end)
+
+    socket =
+      socket
+      |> assign(:upload_results, results)
+      |> load_pages()
+
+    flash =
+      cond do
+        Enum.all?(results, &match?(%{status: :ok}, &1)) ->
+          {:info, "Uploaded #{length(results)} file(s)."}
+
+        Enum.any?(results, &match?(%{status: :ok}, &1)) ->
+          ok = Enum.count(results, &match?(%{status: :ok}, &1))
+          fail = length(results) - ok
+          {:info, "Uploaded #{ok}; #{fail} failed (see results below)."}
+
+        true ->
+          {:error, "Upload failed for all #{length(results)} file(s)."}
+      end
+
+    {:noreply, put_flash(socket, elem(flash, 0), elem(flash, 1))}
   end
 
   @impl true
@@ -283,7 +344,12 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         </div>
 
         <%= if @pages == [] do %>
-          <.empty_state memory={@memory} load_error={@load_error} />
+          <.empty_state
+            memory={@memory}
+            load_error={@load_error}
+            uploads={@uploads}
+            upload_results={@upload_results}
+          />
         <% else %>
           <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[20rem_minmax(0,1fr)] divide-x divide-base-content/10">
             <.directory_sidebar
@@ -313,7 +379,12 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
                   backlinks={@backlinks}
                 />
               <% else %>
-                <.recent_landing memory={@memory} pages={@pages} />
+                <.recent_landing
+                  memory={@memory}
+                  pages={@pages}
+                  uploads={@uploads}
+                  upload_results={@upload_results}
+                />
               <% end %>
             </article>
           </div>
@@ -389,6 +460,8 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
 
   attr :memory, :map, required: true
   attr :pages, :list, required: true
+  attr :uploads, :map, required: true
+  attr :upload_results, :list, required: true
 
   defp recent_landing(assigns) do
     # Pages come in upstream-sorted by updated_at desc (list_pages
@@ -397,16 +470,14 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
     assigns = assign(assigns, :recent, Enum.take(assigns.pages, 12))
 
     ~H"""
-    <header class="mb-8">
+    <header class="mb-6">
       <p class="text-sm text-base-content/55">Brain</p>
       <h1 class="display text-3xl tracking-tight mt-1">{@memory.name}</h1>
-      <p class="mt-3 text-base-content/70 text-sm">
-        Pick a page from the sidebar, or jump to one of the most recently
-        updated below.
-      </p>
     </header>
 
-    <section aria-labelledby="recent-updates" class="mb-12">
+    <.upload_panel memory={@memory} uploads={@uploads} upload_results={@upload_results} compact />
+
+    <section :if={@recent != []} aria-labelledby="recent-updates" class="mt-12">
       <h2
         id="recent-updates"
         class="text-xs uppercase tracking-wider text-base-content/55 font-medium"
@@ -436,6 +507,149 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
   end
 
   attr :memory, :map, required: true
+  attr :uploads, :map, required: true
+  attr :upload_results, :list, default: []
+  attr :compact, :boolean, default: false
+
+  defp upload_panel(assigns) do
+    ~H"""
+    <section aria-labelledby="upload-heading">
+      <h2
+        :if={!@compact}
+        id="upload-heading"
+        class="display text-2xl tracking-tight"
+      >
+        Upload to the brain
+      </h2>
+      <h2
+        :if={@compact}
+        id="upload-heading"
+        class="text-xs uppercase tracking-wider text-base-content/55 font-medium"
+      >
+        Add to this brain
+      </h2>
+      <p :if={!@compact} class="mt-2 text-base-content/65 text-sm">
+        Drop markdown or text files here. They land in this brain's
+        <code class="text-xs">inbox/</code>
+        for you (or a connected agent) to triage and enrich later.
+      </p>
+
+      <form
+        id="brain-upload-form"
+        phx-submit="save_upload"
+        phx-change="validate_upload"
+        class={["mt-4", @compact && "mt-2"]}
+      >
+        <label
+          for={@uploads.files.ref}
+          phx-drop-target={@uploads.files.ref}
+          class={[
+            "flex flex-col items-center justify-center text-center",
+            "border-2 border-dashed border-base-content/20 rounded-lg",
+            "px-6 py-8 cursor-pointer",
+            "hover:border-base-content/40 hover:bg-base-content/[0.02] transition-colors"
+          ]}
+        >
+          <.live_file_input upload={@uploads.files} class="sr-only" />
+          <p class="text-sm font-medium">Drop files or click to choose</p>
+          <p class="text-xs text-base-content/55 mt-1">
+            <code class="text-xs">.md</code>
+            · <code class="text-xs">.markdown</code>
+            · <code class="text-xs">.txt</code>
+            · up to 5MB each
+          </p>
+        </label>
+
+        <%!-- In-flight entries (queued + uploading + errored) --%>
+        <ul :if={@uploads.files.entries != []} class="mt-3 space-y-2">
+          <li
+            :for={entry <- @uploads.files.entries}
+            class="flex items-center justify-between gap-3 text-sm"
+          >
+            <div class="min-w-0 flex-1">
+              <div class="truncate">{entry.client_name}</div>
+              <div
+                class="h-1 mt-1 rounded bg-base-content/10 overflow-hidden"
+                role="progressbar"
+                aria-valuenow={entry.progress}
+              >
+                <div class="h-full bg-base-content/60" style={"width: #{entry.progress}%"}></div>
+              </div>
+              <p
+                :for={err <- upload_errors(@uploads.files, entry)}
+                class="text-xs text-error mt-1"
+              >
+                {error_to_string(err)}
+              </p>
+            </div>
+            <button
+              type="button"
+              phx-click="cancel_upload"
+              phx-value-ref={entry.ref}
+              class="text-xs text-base-content/55 hover:text-error transition-colors"
+              aria-label={"Cancel upload of #{entry.client_name}"}
+            >
+              Cancel
+            </button>
+          </li>
+        </ul>
+
+        <%!-- Results from the last save (success / per-file error) --%>
+        <ul :if={@upload_results != []} class="mt-3 space-y-1 text-xs">
+          <li
+            :for={r <- @upload_results}
+            class={[
+              "flex items-center gap-2",
+              match?(%{status: :ok}, r) && "text-base-content/65",
+              match?(%{status: {:error, _}}, r) && "text-error"
+            ]}
+          >
+            <span class="font-medium">{r.name}</span>
+            <span :if={match?(%{status: :ok}, r)}>→ {r.slug}</span>
+            <span :if={match?(%{status: {:error, _}}, r)}>
+              failed: {format_upload_error(r.status)}
+            </span>
+          </li>
+        </ul>
+
+        <div class="mt-3 flex items-center gap-3">
+          <button
+            :if={@uploads.files.entries != []}
+            type="submit"
+            class="inline-flex items-center justify-center min-h-[44px] px-5 rounded bg-base-content text-base-100 text-sm font-medium hover:bg-base-content/90 transition-colors disabled:opacity-50"
+            disabled={!Enum.all?(@uploads.files.entries, &(&1.progress == 100))}
+          >
+            Save to brain
+          </button>
+        </div>
+      </form>
+
+      <p :if={!@compact} class="mt-6 text-xs text-base-content/55">
+        Or
+        <.link
+          navigate={~p"/workspace/brains/#{@memory.id}/connections"}
+          class="underline underline-offset-4 hover:text-base-content"
+        >
+          connect an agent
+        </.link>
+        — Claude Desktop, ChatGPT, or your own claw — to write here over MCP.
+      </p>
+    </section>
+    """
+  end
+
+  defp error_to_string(:too_large), do: "File is too large (5MB max)."
+  defp error_to_string(:too_many_files), do: "Too many files at once (20 max)."
+  defp error_to_string(:not_accepted), do: "We can't ingest that file type yet — try .md or .txt."
+  defp error_to_string(other), do: to_string(other)
+
+  defp format_upload_error({:error, {:read_failed, reason}}),
+    do: "couldn't read file (#{inspect(reason)})"
+
+  defp format_upload_error({:error, reason}), do: inspect(reason)
+  defp format_upload_error(_), do: "unknown error"
+
+  attr :memory, :map, required: true
   attr :backlinks, :list, required: true
 
   defp backlinks_panel(assigns) do
@@ -462,33 +676,31 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
   end
 
   attr :memory, :map, required: true
+  attr :uploads, :map, required: true
+  attr :upload_results, :list, default: []
   attr :load_error, :string, default: nil
 
   defp empty_state(assigns) do
     ~H"""
-    <div class="flex-1 flex items-center justify-center p-8">
-      <div class="max-w-xl text-center">
-        <p class="display text-2xl tracking-tight">Nothing here yet.</p>
-        <p class="mt-3 text-base-content/65 text-sm">
-          A brain holds what you and your agents know — people, companies,
-          concepts, meetings, ideas — as cross-linked markdown pages. They'll
-          show up here, organized by type, as content gets added.
-        </p>
-        <p class="mt-3 text-base-content/65 text-sm">
-          To start, connect an agent (Claude Desktop, ChatGPT, your own claw)
-          and let it write here.
-        </p>
+    <div class="flex-1 overflow-y-auto">
+      <div class="max-w-2xl mx-auto px-6 sm:px-8 py-12 md:py-16">
+        <header class="mb-8 text-center">
+          <p class="display text-2xl tracking-tight">Nothing here yet.</p>
+          <p class="mt-3 text-base-content/65 text-sm">
+            A brain holds what you and your agents know — people, companies,
+            concepts, meetings, ideas — as cross-linked markdown pages.
+            They'll show up here, organized by type, as content gets added.
+          </p>
+          <p :if={@load_error} class="mt-3 text-error text-xs">
+            Couldn't load pages: {@load_error}
+          </p>
+        </header>
 
-        <p :if={@load_error} class="mt-3 text-error text-xs">
-          Couldn't load pages: {@load_error}
-        </p>
-
-        <.link
-          navigate={~p"/workspace/brains/#{@memory.id}/connections"}
-          class="inline-flex items-center justify-center min-h-[44px] mt-6 px-5 rounded-md bg-base-content text-base-100 text-sm font-medium hover:bg-base-content/90 transition-colors"
-        >
-          Connect an agent
-        </.link>
+        <.upload_panel
+          memory={@memory}
+          uploads={@uploads}
+          upload_results={@upload_results}
+        />
       </div>
     </div>
     """
