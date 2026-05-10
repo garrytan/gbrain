@@ -29,6 +29,7 @@ defmodule GBrain.HealthMonitor do
   require Logger
 
   alias GBrain.{Harnesses, HealthDerivation, Machines, Memories}
+  alias GBrain.Machines.Machine
   alias GBrain.Infra.MachineAdapter
 
   @tick_interval :timer.seconds(30)
@@ -263,8 +264,42 @@ defmodule GBrain.HealthMonitor do
       record_transition(kind, owner, machine, prev_status, derived, l1, l2, new_failures)
     end
 
+    maybe_recover_lifecycle(kind, owner, machine, derived)
+
     :ok
   end
+
+  @doc """
+  Auto-heal: when the derived health is `:healthy` but the lifecycle
+  status is still `:degraded` (e.g., a prior upgrade failed and left
+  it stuck), flip the lifecycle back to `:running`. This used to live
+  on the now-deleted Phoenix.Presence agent-channel rejoin; the
+  observer (this monitor) is the natural place for it now — Postgres
+  is the source of truth and the observation is the signal.
+
+  Public for unit-testing the predicate behavior; not part of the
+  module's call-site contract. The tick loop calls it directly.
+  """
+  @spec maybe_recover_lifecycle(:harness | :memory, struct(), Machine.t(), map()) :: :ok
+  def maybe_recover_lifecycle(
+        :harness,
+        %Harnesses.Harness{} = harness,
+        %Machine{status: :degraded},
+        %{status: :healthy}
+      ) do
+    _ =
+      Harnesses.Lifecycle.mark_running(harness,
+        source: :recovery_worker,
+        reason: "health probe recovered"
+      )
+
+    :ok
+  end
+
+  # Memories don't have a Lifecycle module today; their machine status
+  # gets driven through the provision/recreate flow only. If/when a
+  # Memories.Lifecycle lands, mirror the harness clause above.
+  def maybe_recover_lifecycle(_kind, _owner, _machine, _derived), do: :ok
 
   defp await_with_timeout(task) do
     case Task.yield(task, @per_probe_timeout_ms) || Task.shutdown(task, :brutal_kill) do
