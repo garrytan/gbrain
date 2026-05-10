@@ -98,6 +98,26 @@ defmodule GBrain.HealthMonitor do
     # tick N+1 queued at the right interval.
     Process.send_after(self(), :tick, @tick_interval)
 
+    # Wrap the whole body so a transient DB error (Repo not started,
+    # `machines` table missing during a `mix migrations.check` rollback,
+    # connection blip) doesn't kill the GenServer and burn the
+    # supervisor's restart budget. The next tick is already scheduled.
+    try do
+      do_tick()
+    rescue
+      err ->
+        Logger.warning(
+          "[health] tick body raised: " <> Exception.format(:error, err, __STACKTRACE__)
+        )
+    catch
+      :exit, reason ->
+        Logger.warning("[health] tick body exited: " <> inspect(reason))
+    end
+
+    {:noreply, state}
+  end
+
+  defp do_tick do
     started = System.monotonic_time(:millisecond)
 
     machines = Machines.list_runnable()
@@ -141,8 +161,6 @@ defmodule GBrain.HealthMonitor do
       %{duration_ms: duration, machine_count: length(machines)},
       %{}
     )
-
-    {:noreply, state}
   end
 
   # Wrap tick_one so a single bad probe can't crash the monitor.
