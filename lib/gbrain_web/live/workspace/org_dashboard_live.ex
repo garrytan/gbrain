@@ -188,7 +188,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
       </div>
       <div class="flex items-center justify-between text-xs">
         <span class="text-base-content/55">Brain · markdown + MCP</span>
-        <.health_pill status={@health_status} />
+        <.status_pill status={@health_status} />
       </div>
     </.link>
     """

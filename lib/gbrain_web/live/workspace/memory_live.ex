@@ -9,6 +9,7 @@ defmodule GBrainWeb.Workspace.MemoryLive do
 
   alias GBrain.{Memories, Orgs}
   import GBrainWeb.Workspace.UI
+  import GBrainWeb.HarnessComponents, only: [status_pill: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -98,7 +99,7 @@ defmodule GBrainWeb.Workspace.MemoryLive do
                 {@orgs_by_id[memory.org_id].name}
               </div>
             </div>
-            <.health_pill status={(@memory_health[memory.id] || %{status: :unknown}).status} />
+            <.status_pill status={(@memory_health[memory.id] || %{status: :unknown}).status} />
           </.link>
         </li>
       </ul>
