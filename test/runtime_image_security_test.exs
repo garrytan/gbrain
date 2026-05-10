@@ -124,10 +124,11 @@ defmodule RuntimeImageSecurityTest do
   end
 
   test "openclaw-to-gbrain-host plugin is vendored into the image" do
-    # The brain's only way of telling the GBrain Host "I'm alive"
-    # (Phoenix.Channel + Phoenix.Presence — see
-    # docs/plans/brain-health.md). If the plugin isn't COPYed into the
-    # image, the Host UI will show every brain as offline.
+    # The brain's HTTP surface to the GBrain Host — serves
+    # /gbrain/notes and /gbrain/cron (see docs/healthcheck.md for the
+    # liveness side, which is separate). If the plugin isn't COPYed
+    # into the image, the Host's workspace UI gets connection-refused
+    # on every notes + cron read.
     dockerfile = read!("Dockerfile")
     assert dockerfile =~ "packages/openclaw-to-gbrain-host"
 
@@ -139,7 +140,7 @@ defmodule RuntimeImageSecurityTest do
     # The Dockerfile vendors the plugin into the image but openclaw
     # won't load it unless the entrypoint adds it to plugins.allow AND
     # points plugins.load.paths at its install dir. Both writes must
-    # be present or the brain is silently invisible to the Host.
+    # be present or the brain serves connection-refused on /gbrain/*.
     entry = read!("entrypoint.sh")
 
     assert entry =~ "openclaw-to-gbrain-host",

@@ -77,8 +77,9 @@ gone. That's fine; it's an investigative tool, not an audit log.
 When a chat is "thinking" forever:
 
 1. **`mix gbrain.harness.info`** — does the gateway show `OK`? Is
-   `last_agent_at` recent? Are there any `running` tasks matching
-   what you just asked?
+   the `harness_health` row's `last_probed_at` recent and `status:
+   :healthy`? Are there any `running` tasks matching what you just
+   asked?
 2. **If gateway is healthy and no matching task**: the UI's request
    never reached the gateway. Look at the LiveView side
    (`harness_chat_live.ex`, the operator-role WS, `harness.machine.endpoint_url`).
@@ -140,10 +141,10 @@ build failures, and post-recovery `:degraded` rows.
   on the current image, preserving the volume.
 - `mix gbrain.console` — IEx attached to the running dev BEAM. Use
   this when you need to inspect Host-side state (Repo, Oban,
-  AgentPresence, LiveView pids).
+  HealthMonitor, LiveView pids).
 - `docs/architecture.md` — system design, adapter pattern, lifecycle
   states.
 - `docs/runbooks/harness-runtime-invariants.md` — load-bearing rules
   the runtime container must satisfy.
-- `docs/plans/harness-health.md` — how presence + DB cache + staleness
-  threshold compose into the sidebar pill.
+- `docs/healthcheck.md` — how the L1 + L2 probes derive the sidebar
+  status pill, and the four distinct status fields they touch.

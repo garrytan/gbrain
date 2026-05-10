@@ -1353,16 +1353,15 @@ defmodule GBrain.Harnesses do
     ]
   end
 
-  # Env passed into the brain runtime container. Includes the per-brain
-  # gateway auth token (Phase 2 control channel) so the entrypoint can
-  # stamp it into openclaw.json before supervisord starts the gateway,
-  # plus the Host URL the openclaw-to-gbrain-host plugin uses to phone
-  # home for presence (see docs/plans/harness-health.md).
+  # Env passed into the brain runtime container. The entrypoint reads
+  # `GATEWAY_AUTH_TOKEN` and stamps it into openclaw.json before
+  # supervisord starts the gateway; the openclaw-to-gbrain-host
+  # plugin reads `HARNESS_ID` + `GATEWAY_AUTH_TOKEN` for its in-
+  # container HTTP server.
   defp build_env(%Harness{} = harness, auth_token) when is_binary(auth_token) do
     base = [
       {"HARNESS_ID", Integer.to_string(harness.id)},
-      {"GATEWAY_AUTH_TOKEN", auth_token},
-      {"GBRAIN_HOST_URL", gbrain_host_url()}
+      {"GATEWAY_AUTH_TOKEN", auth_token}
     ]
 
     # Forward the GBrain Host's Anthropic key so the in-container entrypoint
@@ -1371,48 +1370,6 @@ defmodule GBrain.Harnesses do
     case System.get_env("ANTHROPIC_API_KEY") do
       key when is_binary(key) and key != "" -> base ++ [{"ANTHROPIC_API_KEY", key}]
       _ -> base
-    end
-  end
-
-  # The WS URL of this Host that brain-side plugins (currently the
-  # openclaw-to-gbrain-host presence plugin) use to phone home. In dev
-  # we route through `host.docker.internal` so containers can reach
-  # the Phoenix server running on the host. In Fly we use the public
-  # WSS URL — brains land on the same Fly app's machines and connect
-  # over the public HTTPS endpoint, no 6PN required for the inbound
-  # direction (auth is the per-brain token).
-  defp gbrain_host_url do
-    Application.get_env(:gbrain, :gbrain_host_url) ||
-      default_gbrain_host_url()
-  end
-
-  defp default_gbrain_host_url do
-    config = Application.get_env(:gbrain, GBrainWeb.Endpoint, [])
-    url_cfg = Keyword.get(config, :url, [])
-    host = Keyword.get(url_cfg, :host, "localhost")
-    port = Keyword.get(url_cfg, :port) || Keyword.get(config, :http, [])[:port] || 4300
-    scheme = if Keyword.get(url_cfg, :scheme) == "https", do: "wss", else: "ws"
-
-    # Inside Docker, "localhost" resolves to the container itself.
-    # Rewrite to host.docker.internal so the brain can reach the Host
-    # running on the developer's machine. In prod the configured host
-    # is the public hostname and we leave it alone.
-    final_host =
-      case host do
-        "localhost" -> "host.docker.internal"
-        "127.0.0.1" -> "host.docker.internal"
-        other -> other
-      end
-
-    # Omit the default port — `wss://host:443` is technically legal but
-    # confuses some HTTP/2 stacks (Fly's edge has been observed to flake
-    # on it for WS upgrades; standard form is just `wss://host`).
-    default_port? = (scheme == "wss" and port == 443) or (scheme == "ws" and port == 80)
-
-    if default_port? do
-      "#{scheme}://#{final_host}"
-    else
-      "#{scheme}://#{final_host}:#{port}"
     end
   end
 

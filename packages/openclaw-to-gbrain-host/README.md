@@ -1,107 +1,98 @@
 # `@gbrain/openclaw-to-gbrain-host`
 
-OpenClaw plugin that connects a brain runtime to the **GBrain Host** —
-the central control-plane app that owns every brain in a fleet
-(<https://github.com/overtonxyz/gbrain>).
+OpenClaw plugin that exposes a small HTTP surface inside a brain's
+runtime container so the **GBrain Host** — the central control-plane
+app at <https://github.com/overtonxyz/gbrain> — can read the brain's
+notes and cron schedule.
 
 ## Why this plugin exists
 
-GBrain Host is a Phoenix LiveView app. It manages provisioning,
-billing, the chat UI, and a real-time view of every brain in an org.
-The brains themselves run OpenClaw inside a Docker container (or a
-microVM in production).
+The Host is a Phoenix LiveView app. Its workspace UI shows each brain's
+markdown notes (what the agent has been writing) and cron schedule (what
+the agent has been told to do on a timer). It needs to read those out
+of the brain's container.
 
-To show a brain as "alive" in the Host's UI, the Host needs to know
-each brain's runtime is running and the agent's event loop is
-processing. There are two ways to know that:
+There are two ways to read files + state out of a remote container:
 
-1. **Poll** every brain on a timer. Wastes work most of the time, has
-   detection latency floors, requires the Host to reach into each
-   brain's network.
-2. **Hold a connection open from each brain to the Host.** While the
-   connection is up, the brain is alive — the connection's existence
-   is the signal. When the connection drops, the brain is gone within
-   seconds. (Phoenix.Channel + Phoenix.Presence handles this natively
-   and cluster-correctly.)
+1. **Over the agent's WS-RPC channel.** Works, but every call pays an
+   Ed25519 device-identity handshake and scope auth — ~200-400ms warm
+   over flycast even for a paired brain. A page load lists 50 notes;
+   the latency adds up fast.
+2. **Over plain HTTP, gated by a per-request JWT.** A pooled HTTP
+   client (the Host uses Req with hackney's connection pool) lands at
+   ~10-15ms warm. The JWT is HS256, signed with the same per-brain
+   secret OpenClaw already uses for WS auth.
 
 This plugin is option 2. It runs **inside the OpenClaw gateway
-process**, opens a WebSocket to the Host, and holds it.
+process** and serves a small HTTP server on port 18790 with a
+namespaced `/gbrain/*` route table.
 
-> Crucial: because it runs *inside* the gateway, "plugin alive"
-> implies "gateway alive" implies "agent's event loop processing." If
-> OpenClaw crashes, the connection drops in the same kernel tick.
-> There's no separate sidecar process that could lie to the Host.
+## Routes
 
-## What gets sent
+All routes require an `Authorization: Bearer <jwt>` header. JWTs are
+HS256, signed with `GATEWAY_AUTH_TOKEN`, bound to a single
+`(METHOD, PATH)` via the `req` claim, and short-lived (60s default).
 
-Every 30 seconds the plugin pushes a small `update_meta` message:
+| Method + path                 | Returns                                              |
+| ----------------------------- | ---------------------------------------------------- |
+| `GET /gbrain/notes`           | `{notes: [{path, bytes, mtime}, …]}`                 |
+| `GET /gbrain/notes/<path>`    | File bytes with `Content-Type: text/markdown`        |
+| `GET /gbrain/cron`            | `{jobs: [...]}` from openclaw's in-process cron     |
 
-```json
-{
-  "seq": 142,
-  "client_sent_at_ms": 1714248712345,
-  "last_agent_tick_at": "2026-04-27T22:51:14Z",
-  "gateway_ok": true
-}
-```
+Path-traversal guard: `<path>` must end in `.md`, must not contain
+`..`, must not start with `/`, and is rooted under `NOTES_ROOT`
+(default `/data/brain`). Symlinks escaping the notes root are rejected
+via realpath comparison.
 
-The Host stamps `server_received_at_ms` on receipt and records
-`latency_ms = server_received - client_sent`. (Approximate RTT plus
-clock skew — useful as a per-brain *trend*, not as an absolute.)
+## What this plugin does NOT do
 
-`gateway_ok` is the result of running `openclaw gateway health`
-locally. `false` here while the connection is still up means the
-agent is hung but the transport is fine — the Host renders that as
-`:degraded` distinct from `:unreachable`.
-
-## What does NOT happen here
-
-- **No polling.** The plugin doesn't probe anything outside its own
-  process. The Host doesn't probe the brain.
-- **No tools.** The plugin doesn't expose anything the agent can
-  invoke. Future work may add an MCP-style tool channel over the
-  same wire, but as of this version the connection is one-way push
-  for liveness only.
-- **No secrets exposed.** The auth token is read from env, never
-  logged. The metadata broadcast cluster-wide on the Host side is
-  operational only — versions, timestamps, the `gateway_ok` flag.
+- **Liveness.** The Host probes the openclaw gateway's `/healthz`
+  endpoint directly (per [`gbrain/docs/healthcheck.md`](../../docs/healthcheck.md)).
+  The plugin holds no outbound connection, sends no heartbeat. If
+  this plugin fails to load, the brain still reports healthy as long
+  as openclaw itself is running — but `/gbrain/notes` and
+  `/gbrain/cron` will return connection-refused.
+- **Tools.** The plugin doesn't expose anything the agent can
+  invoke. It only serves the Host's HTTP routes.
+- **Writes.** Read-only by design. STOP if you're about to add PUT,
+  DELETE, MOVE, COPY, or any kind of custom-metadata route. Read the
+  "Tripwire" section in
+  [`docs/plans/openclaw-workspace-surfaces.md`](../../docs/plans/openclaw-workspace-surfaces.md)
+  first. The rule there: when this surface needs to grow past
+  read-only fetch, pick an existing protocol that already models the
+  semantic (WebDAV, S3-shaped object API, CRDT-over-WS, JSON-RPC,
+  etc.) rather than inventing a worse subset of one of them here.
 
 ## Required environment
 
-The Host sets all of these when it provisions a brain. In a
-self-hosted setup, your runtime image's entrypoint must pass them
-through.
+The Host sets these when it provisions a brain. In a self-hosted
+setup, your runtime image's entrypoint must pass them through.
 
-| Var | Purpose |
-| --- | --- |
-| `HARNESS_ID` | Positive integer. Identifies this brain to the Host. |
-| `GATEWAY_AUTH_TOKEN` | Per-brain shared secret. Same value OpenClaw already uses to authorize inbound operator-role WS calls from the Host — different direction, same secret. |
-| `GBRAIN_HOST_URL` | Base WS URL of the Host. e.g. `ws://host.docker.internal:4300` in dev, `wss://gbrain.fly.dev` in production. No trailing slash, no path. |
+| Var                  | Purpose                                                                                                     |
+| -------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `HARNESS_ID`         | Positive integer. Identifies this brain to the Host.                                                        |
+| `GATEWAY_AUTH_TOKEN` | Per-brain shared secret. Same value OpenClaw already uses to authorize inbound operator-role WS calls.      |
+| `NOTES_ROOT`         | Optional. Defaults to `/data/brain`. Where the agent writes markdown.                                       |
 
-Missing any of these = the plugin logs a warning and gives up.
-OpenClaw itself keeps running; the Host's UI just shows this brain
-as offline until the env is fixed and the gateway is restarted.
+Missing `HARNESS_ID` or `GATEWAY_AUTH_TOKEN` = the plugin logs a
+warning and skips starting the HTTP server. OpenClaw itself keeps
+running; the Host's calls to `/gbrain/notes` and `/gbrain/cron` will
+get connection-refused until the env is fixed and the gateway is
+restarted.
 
-## Wire format
+## Why namespace under `/gbrain/*`
 
-Phoenix.Channel over WebSocket. Endpoint: `<GBRAIN_HOST_URL>/socket/brain-agent`.
+These routes are part of the GBrain Host's contract with the brain
+runtime — they're not openclaw routes. The `/gbrain/*` prefix keeps
+the Host's surface from squatting on top-level paths and signals
+clearly where the boundary is between "openclaw exposes this" and
+"the GBrain Host serves this from its own sidecar plugin."
 
-Connect params: `{ token, harness_id }` — validated by the Host's
-`BrainAgentSocket.connect/3` against `openclaw_credentials`.
-
-Topic: `harnesses:<id>:agent` — composed via `topic(harnessId)` in
-[`src/topic.ts`](src/topic.ts). The Host has a matching helper at
-`GBrain.Brains.AgentPresence.topic/1`. **Both sides MUST stay in
-sync** — round-trip tests on each side pin the format from their
-perspective; if they ever disagree the wire is broken.
-
-## Topic, two implementations: why a function on each side
-
-The topic format `harnesses:<id>:agent` is a contract. We deliberately
-*do not* let either side spell it as a string at the call site.
-Each side has a `topic(harnessId)` function, with tests that pin the
-output. A topic-format change forces both sides' tests to update
-together, which forces the wire change to be deliberate.
+The flip side: **don't conflict with a framework's endpoint.**
+`/healthz` is openclaw's own liveness route; the Host probes it
+directly rather than adding `/gbrain/healthcheck`. New `/gbrain/*`
+routes go here only when the upstream doesn't already serve the
+need — otherwise we just call the framework's path.
 
 ## Running the tests
 
@@ -111,10 +102,8 @@ bun install
 bun test
 ```
 
-CI runs the same suite as a hard-gate job — see
-[`docs/plans/brain-health.md → Tests for the package`](../../docs/plans/brain-health.md)
-for what's covered. A red package suite blocks the merge regardless
-of which file changed.
+CI runs the same suite as a hard-gate job. A red package suite blocks
+the merge regardless of which file changed.
 
 ## I'm reading source in a deployed brain — what is this and can I delete it?
 
@@ -122,35 +111,13 @@ You're looking at this plugin probably because something in
 `docker exec gbrain-bN /bin/bash` led you here, or `openclaw plugins
 list` showed it, or supervisord shows the plugin loaded.
 
-**Don't delete it.** It is the brain's only way of telling the
-GBrain Host "I'm alive." If you remove or disable it, the Host's UI
-will show this brain as offline even though OpenClaw itself is
-running fine. End users will see "Unreachable" pills in their
-dashboard.
+**Don't delete it.** It is the brain's HTTP-side surface to the
+GBrain Host. If you remove or disable it, the Host's workspace UI
+will get connection-refused on every notes/cron read — users see
+empty sidebars and "couldn't load schedule" banners.
 
 If you actually want to disconnect this brain from the Host (e.g.
 you're moving from managed hosting to fully self-hosted with a
-different control plane), unset the `GBRAIN_HOST_URL` env var on the
-container. The plugin sees the missing var and skips startup
-cleanly, no error.
-
-## Future work
-
-This connection is currently presence + heartbeat only. The plan in
-[`docs/plans/brain-health.md`](../../docs/plans/brain-health.md)
-outlines what gets layered on top later:
-
-- **Event channel.** Brain-emitted events (`cron.fired`,
-  `skill.installed`, `finding`) flow over the same connection into
-  the Host's "what your brain has been doing" UI. Schema-locked
-  registry, rate-limited per event type.
-- **Fault tree on disconnect.** When this connection drops, the
-  Host falls back to layered probes (operator-role WS health → adapter
-  status → host probe) to diagnose what specifically broke.
-- **Recovery hooks.** The fault tree's demotion edges drive
-  recovery jobs (exec-restart agent, recreate container, replace
-  host) — automatic where it's safe.
-
-None of those are wired in this version. Adding them is purely
-additive — the wire and the auth and the topic format don't need to
-change.
+different control plane), unsetting `HARNESS_ID` or
+`GATEWAY_AUTH_TOKEN` makes the plugin skip startup cleanly with no
+error. OpenClaw itself keeps running.

@@ -56,7 +56,7 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
     end)
   end
 
-  @doc "Stage the body for `GET /notes/<path>` against `harness_id`."
+  @doc "Stage the body for `GET /gbrain/notes/<path>` against `harness_id`."
   @spec put_read(integer(), String.t(), String.t()) :: :ok
   def put_read(harness_id, path, body)
       when is_integer(harness_id) and is_binary(path) and is_binary(body) do
@@ -118,7 +118,7 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
 
   @doc """
   Stage the cron response body. Called from `cron_test.exs`. Identical
-  shape to `put_list/2` but for the `/cron` route.
+  shape to `put_list/2` but for the `/gbrain/cron` route.
   """
   @spec put_cron(integer(), map()) :: :ok
   def put_cron(harness_id, body) when is_integer(harness_id) and is_map(body) do

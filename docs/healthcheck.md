@@ -119,9 +119,7 @@ not just one.
 | **Reaper liveness** | Monitor's GenServer state (`last_tick_at`) | Process lifetime | `:tick` handler | `HealthMonitor.status/0`, `mix gbrain.healthcheck.status` |
 
 **Postgres is the source of truth.** Phoenix.PubSub is *only* a
-notification bus; no state lives in it. Phoenix.Presence is **not used**
-for health (was the OpenClaw model pre-Phase 7; replaced by this
-system).
+notification bus; no state lives in it.
 
 ## Hysteresis (when does the pill flip?)
 
@@ -210,6 +208,13 @@ The path differs by upstream: gbrain (Memory) exposes `/health`,
 openclaw (Harness) exposes `/healthz`. Use whichever the runtime
 actually serves; the L2 probe in `Memories.app_health/1` /
 `Harnesses.app_health/1` matches.
+
+**Principle: don't conflict with the framework's endpoint.** When
+an upstream already serves a liveness route, probe it rather than
+add our own at the same path or override it. Reserve our
+`/gbrain/*` namespace for routes that don't exist upstream (notes,
+cron) so the surfaces stay distinct and we never shadow a
+framework's behavior.
 
 If a runtime image lacks `HEALTHCHECK`, `Adapters.Docker.machine_health/2`
 returns `:unknown` and the monitor logs a `WARN` line per probe.
@@ -410,8 +415,11 @@ that aren't in the DB.
   runtimes. Revisit if a runtime needs different.
 - **Long-term metric retention** — Logs cover the 24h-post-incident
   window. Prometheus integration when/if we want longer.
-- **`Phoenix.Presence` integration** — Removed in this phase
-  (OpenClaw migration happens in Phase 7.8). Don't reintroduce it.
+- **Sub-second drop detection** — Polling is at 30s tick + 60s
+  hysteresis (a real failure flips the pill within ~90s, not
+  instantaneously). If sub-second matters later, that's the axis
+  to revisit; weigh it against the operational simplicity of a
+  single GenServer + a Postgres row.
 - **Probe payload size caps** — Cap not enforced in V1. If a runtime
   ever returns a giant `/health` body that bloats logs, add a cap.
   Not worth designing around now.

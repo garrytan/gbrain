@@ -101,8 +101,8 @@ layers, write two entries and cross-link them. Don't merge them.
 
 - **Layer:** pairing / agent-protocol
 - **Evidence:** `[pair] gateway readiness timeout` in `Harnesses.log`.
-  Machine is running per Fly/Docker but agent presence never went
-  fresh.
+  Machine is running per Fly/Docker but the readiness probe (or the
+  fresh-`harness_health` fast-path) never cleared.
 - **Cause:** OpenClaw gateway warmup took longer than the readiness
   deadline. Common right after image bumps that grow the boot
   sequence.
@@ -129,17 +129,19 @@ layers, write two entries and cross-link them. Don't merge them.
   request_id rotation pattern is what tells you what happened, and
   you have to recognize it.
 
-### Heartbeat stale → exec probe fallback
+### Health row stale → exec probe fallback
 
 - **Layer:** pairing
 - **Evidence:** `Pairing.default_readiness/2` falls through to
   `Harnesses.exec(brain, ["openclaw", "gateway", "health"])`.
-- **Cause:** WS heartbeat older than 60s (2× the heartbeat
-  interval), or `last_agent_status = :degraded`. The exec probe is
-  the bootstrap channel saying "the protocol can't tell us; ask
-  from below."
+- **Cause:** `harness_health` row is older than 60s (2× the
+  HealthMonitor tick), or its `status` is `:degraded` /
+  `:unreachable`. The fast-path in `Pairing.health_fresh?/1` only
+  accepts `:healthy` within 60s — anything else falls back to the
+  exec probe to ask the gateway directly.
 - **Fix:** the probe itself is the recovery path — if exec health
-  returns `ok`, agent presence updates; if not, escalate.
+  returns `ok`, the next HealthMonitor tick will refresh the row;
+  if not, escalate.
 - **Legibility:** ✅ — by design, the fallback *is* the visibility.
 
 ---
@@ -210,21 +212,6 @@ mothership-side aspect worth catching there.
   image; comparing to plan SHA is manual. A reconciler could
   surface `image_currency: :stale` automatically.
 
-### Heartbeat drops, no state transition
-
-- **Layer:** agent-protocol / mothership
-- **Evidence:** `BrainAgentChannel` logs heartbeat-receive errors
-  but the brain stays `:running` to the UI.
-- **Cause:** since 61d456e ("drop heartbeat instead of crashing
-  channel callback") heartbeats fail safely — but failure-as-data
-  without a follow-up transition just buries it. The drop counter
-  doesn't escalate.
-- **Fix:** none yet.
-- **Legibility:** ⚠️ — failure no longer crashes (good), but stale
-  heartbeats don't yet flip `agent_state`. Open work.
-- **Forward:** drops > N → `agent_state = :stale` → triggers exec
-  probe → `:unreachable` if the probe also fails.
-
 ---
 
 ## Partial transitions
@@ -232,7 +219,7 @@ mothership-side aspect worth catching there.
 The class of failure where the system has *started* a transition
 but not finished it — and no axis on the harness row names the
 in-between state. These are emergent today: a half-paired brain
-looks like "machine running + last_agent_at nil +
+looks like "machine running + no `harness_health` row +
 pairing_started_at not nil," which the reconciler has no rule for.
 Promoting each to a first-class state (`:awaiting_pairing`,
 `:destroying`, `:upgrade_pending`, …) is what lets the reconciler
@@ -265,8 +252,9 @@ below.
 
 - **Layer:** pairing / mothership
 - **Evidence:** machine row exists, `external_id` set, machine
-  running per the adapter, but `last_agent_at` is nil and
-  `last_agent_status` was never stamped.
+  running per the adapter, but no `harness_health` row exists
+  (HealthMonitor probes only fire after pairing logs the brain in)
+  or the row's `status` stays `:unknown` past the start-up grace.
 - **Cause:** mothership (or Oban worker) crashed between
   machine-start and pairing completion; nothing resumes.
 - **Fix:** none today beyond a manual `Pairing.run`. No reconciler
@@ -278,21 +266,23 @@ below.
 
 - **Layer:** pairing / mothership
 - **Evidence:** lifecycle timeline shows `recover_runtime` ran,
-  `machine.external_id` is the new id, but `last_agent_at`
-  predates the recovery and `last_agent_status` is stale.
+  `machine.external_id` is the new id, but `harness_health.status`
+  is `:degraded` / `:unreachable` and the next probes don't
+  recover.
 - **Cause:** the recreate succeeded; the re-pair against the new
   machine didn't (transient WS error, gateway warmup slower than
-  expected, mothership timed out). DB references the new machine
-  but agent presence is from the *old* one.
-- **Fix:** rerun `Pairing.run` against the current machine. If the
-  stale `last_agent_at` confused the reconciler into thinking the
-  brain is healthy, `Lifecycle.mark_running/2` flips the right
-  bit.
-- **Legibility:** ❌ — the staleness of timestamps relative to
-  the recovery event is the diagnostic, and you have to look for
-  it. Distinct from half-paired because there *was* a previous
-  successful pair — the artifacts are real, just for the wrong
-  machine.
+  expected, mothership timed out). The new machine row is correct
+  but the gateway never accepted the operator-role WS for a
+  successful pair, so subsequent L2 probes against the new gateway
+  fail.
+- **Fix:** rerun `Pairing.run` against the current machine. The
+  next HealthMonitor tick will then refresh `harness_health` to
+  `:healthy`.
+- **Legibility:** ❌ — the unhealthy `harness_health` row alone
+  doesn't tell you the recreate is the cause; you have to correlate
+  it with the recovery timeline. Distinct from half-paired because
+  there *was* a previous successful pair — but the new machine has
+  no successful pair on its own.
 
 ### Half-upgraded / image-mid-roll
 

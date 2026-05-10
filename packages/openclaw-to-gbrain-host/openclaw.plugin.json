@@ -1,7 +1,7 @@
 {
   "id": "openclaw-to-gbrain-host",
   "name": "Connection to GBrain Host",
-  "description": "Holds an outbound WebSocket connection from this OpenClaw runtime to the GBrain Host — the central control-plane app that owns every brain in the fleet (https://github.com/overtonxyz/gbrain). While the connection is up, the Host uses Phoenix.Presence to know this brain is alive, measure round-trip latency, and surface a 'gateway hung' signal when this OpenClaw process is up but its event loop has stalled. In the future the same connection carries events the agent emits (cron fires, findings, skill installs) into the Host's UI in real time. Required: this plugin reads the env vars BRAIN_ID, GATEWAY_AUTH_TOKEN, and GBRAIN_HOST_URL, all set by the Host when it provisions the brain. Removing or disabling this plugin makes this brain appear offline in the Host even when OpenClaw is running fine.",
+  "description": "Serves this brain's notes + cron over HTTP to the GBrain Host — the central control-plane app that owns every brain in the fleet (https://github.com/overtonxyz/gbrain). Routes are namespaced under /gbrain/* on the plugin's HTTP port; each request is gated by an HS256 JWT minted per-call by the Host using GATEWAY_AUTH_TOKEN. Liveness is handled separately: the Host probes the openclaw gateway's /healthz endpoint directly (see gbrain/docs/healthcheck.md). Required env vars (set by the Host on provision): HARNESS_ID, GATEWAY_AUTH_TOKEN. Removing or disabling this plugin breaks the Host's ability to read this brain's notes and cron schedule.",
   "configSchema": {
     "type": "object",
     "additionalProperties": false

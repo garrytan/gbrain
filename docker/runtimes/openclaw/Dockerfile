@@ -41,11 +41,10 @@ RUN chmod +x /opt/email-collector/collector.mjs \
 # session context.
 COPY priv/recipes /opt/gbrain-recipes
 
-# OpenClaw plugin: connects this brain to the GBrain Host over a
-# Phoenix.Channel WebSocket so the Host UI can show this brain as
-# alive and (in the future) receive events. See
+# OpenClaw plugin: serves this brain's notes + cron over HTTP under
+# /gbrain/* so the GBrain Host's workspace UI can read them. See
 # packages/openclaw-to-gbrain-host/README.md for what + why + the
-# env vars it expects (HARNESS_ID, GATEWAY_AUTH_TOKEN, GBRAIN_HOST_URL).
+# env vars it expects (HARNESS_ID, GATEWAY_AUTH_TOKEN).
 COPY packages/openclaw-to-gbrain-host /opt/openclaw-plugins/openclaw-to-gbrain-host
 RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host && bun install --production --frozen-lockfile
 

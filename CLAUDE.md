@@ -222,9 +222,11 @@ Everything that lands in a URL — folder names that become slugs, route segment
 ### Every runtime image declares a HEALTHCHECK
 
 Every Dockerfile under `docker/runtimes/<id>/` must include a
-`HEALTHCHECK` directive that probes the workload's `/health` (or
-equivalent) endpoint. Without it, `Adapters.Docker.machine_health/2`
-returns `:unknown` and the monitor logs warnings on every probe.
+`HEALTHCHECK` directive that probes the workload's liveness endpoint
+— `/healthz` for openclaw, `/health` for the gbrain (Memory)
+runtime, whatever the upstream framework exposes. Without it,
+`Adapters.Docker.machine_health/2` returns `:unknown` and the
+monitor logs warnings on every probe.
 
 The Fly side gets the same treatment via the `services.checks` block
 in `Adapters.Fly.create_machine/2` — every machine config must include

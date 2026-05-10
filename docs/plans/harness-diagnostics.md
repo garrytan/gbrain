@@ -12,10 +12,11 @@
 
 When a brain looks broken, today we have signals from two layers:
 
-  1. The agent (openclaw) over the presence channel — "is the agent
-     checking in."
-  2. Our DB columns (`Machine.status`, `last_agent_at`) — derived from
-     those check-ins.
+  1. The agent (openclaw) via the L2 health probe — "did `/healthz`
+     return 200 with `ok: true` on the last tick."
+  2. The lifecycle DB column (`Machine.status`) — what the
+     mothership *intended* the machine to be doing (`:running`,
+     `:upgrading`, `:stopped`).
 
 We have **nothing about the compute layer** — the Fly machine itself.
 If the machine crash-loops at boot (broken image, bad entrypoint,

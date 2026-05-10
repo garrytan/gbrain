@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict aCIhJUlNOscgiShYSnrVIvhuLqz6Tf1oPt9d55NNuZhX7CdKMG92HbmKOcscdH5
+\restrict Wvj6lrDXuL9PenztefgC3cIrzHdztan28vebVbAwxh6Y5ZeWShCE1MzZ1E9KqeC
 
 -- Dumped from database version 17.9 (Homebrew)
 -- Dumped by pg_dump version 17.9 (Homebrew)
@@ -115,6 +115,81 @@ CREATE SEQUENCE public.harness_entitlements_id_seq
 --
 
 ALTER SEQUENCE public.harness_entitlements_id_seq OWNED BY public.harness_entitlements.id;
+
+
+--
+-- Name: harness_health; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.harness_health (
+    id bigint NOT NULL,
+    machine_id bigint NOT NULL,
+    status character varying(255) DEFAULT 'unknown'::character varying NOT NULL,
+    reason character varying(255),
+    layer character varying(255),
+    consecutive_failures integer DEFAULT 0 NOT NULL,
+    last_probed_at timestamp without time zone,
+    last_l1 character varying(255),
+    last_l2 character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: harness_health_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.harness_health_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: harness_health_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.harness_health_id_seq OWNED BY public.harness_health.id;
+
+
+--
+-- Name: harness_health_transitions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.harness_health_transitions (
+    id bigint NOT NULL,
+    machine_id bigint NOT NULL,
+    from_status character varying(255),
+    to_status character varying(255) NOT NULL,
+    reason character varying(255),
+    layer character varying(255),
+    payload jsonb,
+    at timestamp without time zone NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: harness_health_transitions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.harness_health_transitions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: harness_health_transitions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.harness_health_transitions_id_seq OWNED BY public.harness_health_transitions.id;
 
 
 --
@@ -234,11 +309,7 @@ CREATE TABLE public.machines (
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     external_id character varying(255),
-    endpoint_url character varying(255),
-    last_agent_at timestamp without time zone,
-    last_agent_status character varying(255),
-    last_agent_latency_ms integer,
-    consecutive_failures integer DEFAULT 0 NOT NULL
+    endpoint_url character varying(255)
 );
 
 
@@ -259,6 +330,256 @@ CREATE SEQUENCE public.machines_id_seq
 --
 
 ALTER SEQUENCE public.machines_id_seq OWNED BY public.machines.id;
+
+
+--
+-- Name: memories; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memories (
+    id bigint NOT NULL,
+    org_id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    runtime character varying(255) DEFAULT 'gbrain'::character varying NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: memories_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.memories_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: memories_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.memories_id_seq OWNED BY public.memories.id;
+
+
+--
+-- Name: memory_entitlements; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_entitlements (
+    id bigint NOT NULL,
+    memory_id bigint NOT NULL,
+    stripe_subscription_id character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: memory_entitlements_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.memory_entitlements_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: memory_entitlements_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.memory_entitlements_id_seq OWNED BY public.memory_entitlements.id;
+
+
+--
+-- Name: memory_external_clients; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_external_clients (
+    id bigint NOT NULL,
+    memory_id bigint NOT NULL,
+    name character varying(255) NOT NULL,
+    our_token_hash bytea NOT NULL,
+    upstream_client_id character varying(255) NOT NULL,
+    upstream_client_secret_enc bytea NOT NULL,
+    revoked_at timestamp without time zone,
+    last_used_at timestamp without time zone,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: memory_external_clients_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.memory_external_clients_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: memory_external_clients_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.memory_external_clients_id_seq OWNED BY public.memory_external_clients.id;
+
+
+--
+-- Name: memory_health; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_health (
+    id bigint NOT NULL,
+    machine_id bigint NOT NULL,
+    status character varying(255) DEFAULT 'unknown'::character varying NOT NULL,
+    reason character varying(255),
+    layer character varying(255),
+    consecutive_failures integer DEFAULT 0 NOT NULL,
+    last_probed_at timestamp without time zone,
+    last_l1 character varying(255),
+    last_l2 character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: memory_health_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.memory_health_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: memory_health_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.memory_health_id_seq OWNED BY public.memory_health.id;
+
+
+--
+-- Name: memory_health_transitions; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_health_transitions (
+    id bigint NOT NULL,
+    machine_id bigint NOT NULL,
+    from_status character varying(255),
+    to_status character varying(255) NOT NULL,
+    reason character varying(255),
+    layer character varying(255),
+    payload jsonb,
+    at timestamp without time zone NOT NULL,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: memory_health_transitions_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.memory_health_transitions_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: memory_health_transitions_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.memory_health_transitions_id_seq OWNED BY public.memory_health_transitions.id;
+
+
+--
+-- Name: memory_machine_fly_details; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_machine_fly_details (
+    id bigint NOT NULL,
+    machine_id bigint NOT NULL,
+    app_name character varying(255) NOT NULL,
+    fly_machine_id character varying(255),
+    volume_id character varying(255),
+    fly_region character varying(255),
+    private_host character varying(255),
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: memory_machine_fly_details_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.memory_machine_fly_details_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: memory_machine_fly_details_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.memory_machine_fly_details_id_seq OWNED BY public.memory_machine_fly_details.id;
+
+
+--
+-- Name: memory_machines; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.memory_machines (
+    id bigint NOT NULL,
+    memory_id bigint NOT NULL,
+    adapter character varying(255) NOT NULL,
+    status character varying(255) DEFAULT 'pending'::character varying NOT NULL,
+    external_id character varying(255),
+    last_healthy_at timestamp without time zone,
+    internal_client_id character varying(255),
+    internal_client_secret_enc bytea,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: memory_machines_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.memory_machines_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: memory_machines_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.memory_machines_id_seq OWNED BY public.memory_machines.id;
 
 
 --
@@ -701,6 +1022,20 @@ ALTER TABLE ONLY public.harness_entitlements ALTER COLUMN id SET DEFAULT nextval
 
 
 --
+-- Name: harness_health id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_health ALTER COLUMN id SET DEFAULT nextval('public.harness_health_id_seq'::regclass);
+
+
+--
+-- Name: harness_health_transitions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_health_transitions ALTER COLUMN id SET DEFAULT nextval('public.harness_health_transitions_id_seq'::regclass);
+
+
+--
 -- Name: harnesses id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -726,6 +1061,55 @@ ALTER TABLE ONLY public.machine_transitions ALTER COLUMN id SET DEFAULT nextval(
 --
 
 ALTER TABLE ONLY public.machines ALTER COLUMN id SET DEFAULT nextval('public.machines_id_seq'::regclass);
+
+
+--
+-- Name: memories id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memories ALTER COLUMN id SET DEFAULT nextval('public.memories_id_seq'::regclass);
+
+
+--
+-- Name: memory_entitlements id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_entitlements ALTER COLUMN id SET DEFAULT nextval('public.memory_entitlements_id_seq'::regclass);
+
+
+--
+-- Name: memory_external_clients id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_external_clients ALTER COLUMN id SET DEFAULT nextval('public.memory_external_clients_id_seq'::regclass);
+
+
+--
+-- Name: memory_health id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_health ALTER COLUMN id SET DEFAULT nextval('public.memory_health_id_seq'::regclass);
+
+
+--
+-- Name: memory_health_transitions id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_health_transitions ALTER COLUMN id SET DEFAULT nextval('public.memory_health_transitions_id_seq'::regclass);
+
+
+--
+-- Name: memory_machine_fly_details id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_machine_fly_details ALTER COLUMN id SET DEFAULT nextval('public.memory_machine_fly_details_id_seq'::regclass);
+
+
+--
+-- Name: memory_machines id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_machines ALTER COLUMN id SET DEFAULT nextval('public.memory_machines_id_seq'::regclass);
 
 
 --
@@ -822,6 +1206,22 @@ ALTER TABLE ONLY public.harness_entitlements
 
 
 --
+-- Name: harness_health harness_health_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_health
+    ADD CONSTRAINT harness_health_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: harness_health_transitions harness_health_transitions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_health_transitions
+    ADD CONSTRAINT harness_health_transitions_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: harnesses harnesses_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -851,6 +1251,62 @@ ALTER TABLE ONLY public.machine_transitions
 
 ALTER TABLE ONLY public.machines
     ADD CONSTRAINT machines_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: memories memories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memories
+    ADD CONSTRAINT memories_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: memory_entitlements memory_entitlements_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_entitlements
+    ADD CONSTRAINT memory_entitlements_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: memory_external_clients memory_external_clients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_external_clients
+    ADD CONSTRAINT memory_external_clients_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: memory_health memory_health_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_health
+    ADD CONSTRAINT memory_health_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: memory_health_transitions memory_health_transitions_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_health_transitions
+    ADD CONSTRAINT memory_health_transitions_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: memory_machine_fly_details memory_machine_fly_details_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_machine_fly_details
+    ADD CONSTRAINT memory_machine_fly_details_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: memory_machines memory_machines_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_machines
+    ADD CONSTRAINT memory_machines_pkey PRIMARY KEY (id);
 
 
 --
@@ -994,6 +1450,27 @@ CREATE UNIQUE INDEX harness_entitlements_stripe_subscription_id_index ON public.
 
 
 --
+-- Name: harness_health_machine_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX harness_health_machine_id_index ON public.harness_health USING btree (machine_id);
+
+
+--
+-- Name: harness_health_status_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX harness_health_status_index ON public.harness_health USING btree (status);
+
+
+--
+-- Name: harness_health_transitions_machine_id_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX harness_health_transitions_machine_id_at_index ON public.harness_health_transitions USING btree (machine_id, at);
+
+
+--
 -- Name: machine_fly_details_fly_machine_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1033,6 +1510,90 @@ CREATE UNIQUE INDEX machines_harness_id_index ON public.machines USING btree (ha
 --
 
 CREATE INDEX machines_status_index ON public.machines USING btree (status);
+
+
+--
+-- Name: memories_org_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memories_org_id_index ON public.memories USING btree (org_id);
+
+
+--
+-- Name: memory_entitlements_memory_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX memory_entitlements_memory_id_index ON public.memory_entitlements USING btree (memory_id);
+
+
+--
+-- Name: memory_entitlements_stripe_subscription_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX memory_entitlements_stripe_subscription_id_index ON public.memory_entitlements USING btree (stripe_subscription_id);
+
+
+--
+-- Name: memory_external_clients_memory_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memory_external_clients_memory_id_index ON public.memory_external_clients USING btree (memory_id);
+
+
+--
+-- Name: memory_external_clients_our_token_hash_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX memory_external_clients_our_token_hash_index ON public.memory_external_clients USING btree (our_token_hash);
+
+
+--
+-- Name: memory_health_machine_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX memory_health_machine_id_index ON public.memory_health USING btree (machine_id);
+
+
+--
+-- Name: memory_health_status_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memory_health_status_index ON public.memory_health USING btree (status);
+
+
+--
+-- Name: memory_health_transitions_machine_id_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memory_health_transitions_machine_id_at_index ON public.memory_health_transitions USING btree (machine_id, at);
+
+
+--
+-- Name: memory_machine_fly_details_fly_machine_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX memory_machine_fly_details_fly_machine_id_index ON public.memory_machine_fly_details USING btree (fly_machine_id) WHERE (fly_machine_id IS NOT NULL);
+
+
+--
+-- Name: memory_machine_fly_details_machine_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX memory_machine_fly_details_machine_id_index ON public.memory_machine_fly_details USING btree (machine_id);
+
+
+--
+-- Name: memory_machines_memory_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX memory_machines_memory_id_index ON public.memory_machines USING btree (memory_id);
+
+
+--
+-- Name: memory_machines_status_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX memory_machines_status_index ON public.memory_machines USING btree (status);
 
 
 --
@@ -1192,6 +1753,22 @@ ALTER TABLE ONLY public.harness_entitlements
 
 
 --
+-- Name: harness_health harness_health_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_health
+    ADD CONSTRAINT harness_health_machine_id_fkey FOREIGN KEY (machine_id) REFERENCES public.machines(id) ON DELETE CASCADE;
+
+
+--
+-- Name: harness_health_transitions harness_health_transitions_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_health_transitions
+    ADD CONSTRAINT harness_health_transitions_machine_id_fkey FOREIGN KEY (machine_id) REFERENCES public.machines(id) ON DELETE CASCADE;
+
+
+--
 -- Name: harnesses harnesses_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1221,6 +1798,62 @@ ALTER TABLE ONLY public.machine_transitions
 
 ALTER TABLE ONLY public.machines
     ADD CONSTRAINT machines_harness_id_fkey FOREIGN KEY (harness_id) REFERENCES public.harnesses(id) ON DELETE CASCADE;
+
+
+--
+-- Name: memories memories_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memories
+    ADD CONSTRAINT memories_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.orgs(id) ON DELETE CASCADE;
+
+
+--
+-- Name: memory_entitlements memory_entitlements_memory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_entitlements
+    ADD CONSTRAINT memory_entitlements_memory_id_fkey FOREIGN KEY (memory_id) REFERENCES public.memories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: memory_external_clients memory_external_clients_memory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_external_clients
+    ADD CONSTRAINT memory_external_clients_memory_id_fkey FOREIGN KEY (memory_id) REFERENCES public.memories(id) ON DELETE CASCADE;
+
+
+--
+-- Name: memory_health memory_health_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_health
+    ADD CONSTRAINT memory_health_machine_id_fkey FOREIGN KEY (machine_id) REFERENCES public.memory_machines(id) ON DELETE CASCADE;
+
+
+--
+-- Name: memory_health_transitions memory_health_transitions_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_health_transitions
+    ADD CONSTRAINT memory_health_transitions_machine_id_fkey FOREIGN KEY (machine_id) REFERENCES public.memory_machines(id) ON DELETE CASCADE;
+
+
+--
+-- Name: memory_machine_fly_details memory_machine_fly_details_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_machine_fly_details
+    ADD CONSTRAINT memory_machine_fly_details_machine_id_fkey FOREIGN KEY (machine_id) REFERENCES public.memory_machines(id) ON DELETE CASCADE;
+
+
+--
+-- Name: memory_machines memory_machines_memory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.memory_machines
+    ADD CONSTRAINT memory_machines_memory_id_fkey FOREIGN KEY (memory_id) REFERENCES public.memories(id) ON DELETE CASCADE;
 
 
 --
@@ -1355,7 +1988,7 @@ ALTER TABLE ONLY public.waitlist_entries
 -- PostgreSQL database dump complete
 --
 
-\unrestrict aCIhJUlNOscgiShYSnrVIvhuLqz6Tf1oPt9d55NNuZhX7CdKMG92HbmKOcscdH5
+\unrestrict Wvj6lrDXuL9PenztefgC3cIrzHdztan28vebVbAwxh6Y5ZeWShCE1MzZ1E9KqeC
 
 INSERT INTO public."schema_migrations" (version) VALUES (20260416045111);
 INSERT INTO public."schema_migrations" (version) VALUES (20260416045114);
@@ -1390,3 +2023,6 @@ INSERT INTO public."schema_migrations" (version) VALUES (20260501172149);
 INSERT INTO public."schema_migrations" (version) VALUES (20260503224209);
 INSERT INTO public."schema_migrations" (version) VALUES (20260505224310);
 INSERT INTO public."schema_migrations" (version) VALUES (20260508120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260509120000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260509130000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260509140000);

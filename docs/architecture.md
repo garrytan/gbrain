@@ -40,11 +40,13 @@ The system splits into two planes that scale and fail independently:
 
 Mothership outages don't break running harnesses. Harness failures are isolated to that harness.
 
-The two planes also exchange **two streams** at runtime:
+The two planes also exchange **three flows** at runtime:
 
-- **Channel-up: brain → mothership.** Each brain's `openclaw-to-gbrain-host` plugin connects to `BrainAgentChannel` (Phoenix.Channel) and reports liveness/health via `Phoenix.Presence`. This is what populates `last_agent_status` and the sidebar status pill — and it's the signal that re-attaches mothership-side per-harness background processes after a deploy (see `Brains.ensure_attached/1`).
+- **Liveness: mothership → brain (HTTP, polled).** `HealthMonitor` ticks every 30s and probes the openclaw gateway's `/healthz` (Harness) or the gbrain MCP server's `/health` (Memory). Result lands in `harness_health` / `memory_health` and broadcasts on a per-machine PubSub topic. See "Health observability" below and [`docs/healthcheck.md`](healthcheck.md).
 
-- **Channel-down: mothership → brain.** For each `:running` brain mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the harness's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
+- **Notes + cron: mothership → brain (HTTP, on demand).** For workspace UI reads, the mothership calls the `openclaw-to-gbrain-host` plugin's HTTP server inside the brain at `/gbrain/notes` and `/gbrain/cron`, gated by a per-request HS256 JWT. Pooled connections, ~10-15ms warm.
+
+- **Reasoning stream: mothership → brain (WS, long-lived).** For each `:running` brain mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the harness's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
 
 ## Health observability
 
@@ -71,8 +73,7 @@ intent), and derived (current observation) is documented in
 
 State lives in Postgres (`memory_health`, `harness_health` —
 transition-driven writes only); LiveView subscribes to a per-machine
-PubSub topic for push updates. **Phoenix.Presence is not used** for
-health — replaced by this system in Phase 7.
+PubSub topic for push updates.
 
 ## Targets
 

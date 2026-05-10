@@ -150,7 +150,7 @@ not `0 9 * * 1-5`).
 ## Surface 3: Notes
 
 What "notes" means: arbitrary markdown files Claw writes during its
-work, addressable as `/notes/some/path.md`. Files are scoped to the
+work, addressable as `/gbrain/notes/some/path.md`. Files are scoped to the
 brain — there's no shared note pool.
 
 ### Transport: plain HTTP over 6PN, bearer-token auth
@@ -214,7 +214,7 @@ Concrete shape this takes when each scope change lands:
 
 - **Mothership writes notes** (in-app editor, drag-and-drop import). PUT
   + DELETE on a file tree is *exactly* WebDAV's job; CMIS or S3-style
-  object APIs also model this. Don't ship `POST /notes/<path>` — that's
+  object APIs also model this. Don't ship `POST /gbrain/notes/<path>` — that's
   the slide.
 - **Concurrent edits / locks.** WebDAV LOCK/UNLOCK exist, and so does
   CRDT-based collaboration (Yjs, Automerge) over WebSocket. Pick one
@@ -238,9 +238,9 @@ Inside the JS plugin, add a Node HTTP server listening on
 via the existing presence-update channel — or pinned to a known
 port in the runtime image). Routes:
 
-- **`GET /notes`** → JSON array of `{path, size, mtime}` for every
-  markdown file under the notes root.
-- **`GET /notes/<path>`** → file bytes with appropriate Content-Type
+- **`GET /gbrain/notes`** → JSON array of `{path, size, mtime}` for
+  every markdown file under the notes root.
+- **`GET /gbrain/notes/<path>`** → file bytes with appropriate Content-Type
   (`text/markdown` for `.md`).
 
 Both routes:
@@ -280,7 +280,7 @@ the controller.
 V1: serve any file the Claw HTTP server hands back, with whatever
 Content-Type the server sets. Markdown gets rendered; everything
 else passes through. Path-traversal guards apply uniformly. No
-extra protocol method needed for images — same `GET /notes/<path>`
+extra protocol method needed for images — same `GET /gbrain/notes/<path>`
 route.
 
 ## Auth model (universal)
@@ -310,7 +310,7 @@ payload {
   "sub": "user:42",                                       // signed-in user
   "iat": 1746518400,
   "exp": 1746518460,                                      // ~60s window
-  "req": "GET /notes/research/2026-05-06.md"              // method + path
+  "req": "GET /gbrain/notes/research/2026-05-06.md"              // method + path
 }
 signature  HS256(secret, header.payload)
 ```
@@ -454,12 +454,12 @@ Each milestone is independently shippable.
 ### M3 — Notes (read-only)
 
 - **JWT module**: `GBrain.OpenClaw.JWT` — small wrapper around Joken. `mint(brain, method, path)` returns a 60s JWT with the claims spec'd in "Auth model." One module, one function pair, ~30 LOC including tests.
-- **Plugin**: Node HTTP server in `packages/openclaw-to-gbrain-host/src/notes.ts`. Two routes (`GET /notes`, `GET /notes/<path>`). JWT verify via `jsonwebtoken` (algorithm pinned to HS256, audience and request-claim checks) + path-traversal guard.
+- **Plugin**: Node HTTP server in `packages/openclaw-to-gbrain-host/src/notes.ts`. Two routes (`GET /gbrain/notes`, `GET /gbrain/notes/<path>`). JWT verify via `jsonwebtoken` (algorithm pinned to HS256, audience and request-claim checks) + path-traversal guard.
 - Harness runtime: expose the listening port (well-known port baked into the runtime image, or per-harness port registered via the existing presence channel — pick during implementation).
 - **Mothership**: `GBrain.OpenClaw.notes_url(brain)` (transport-encapsulating helper), `GBrain.Brains.list_notes/1`, `read_note/2`. Both call `JWT.mint/3` then `Req.get` with the JWT.
 - **Controller**: `NotesController` (index + show). Markdown render via Earmark; non-markdown responses pass-through.
 - **Deps**: `{:joken, "~> 2.6"}` added to `mix.exs`; `jsonwebtoken` added to the openclaw plugin's `package.json`.
-- **Runtime image**: publish + bump plan + roll existing brains (see "Rolling out the new runtime image" above). Skipping this step means new brains get notes; existing brains 404 on `/notes/*` because their old plugin doesn't have the HTTP server.
+- **Runtime image**: publish + bump plan + roll existing brains (see "Rolling out the new runtime image" above). Skipping this step means new brains get notes; existing brains 404 on `/gbrain/notes/*` because their old plugin doesn't have the HTTP server.
 - **Tests**:
   - JWT module (Elixir): mint produces verifiable token; expired token rejected; wrong-secret token rejected; algorithm cannot be downgraded.
   - Plugin (bun test): valid JWT passes; expired/wrong-aud/wrong-req JWT all return 401; `alg: none` token rejected; traversal attempts (`..`, absolute path, symlink escape) all return 403; missing files 404.
