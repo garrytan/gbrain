@@ -171,6 +171,7 @@ defmodule GBrain.Memories do
                plan_opts.machine
            ),
          {:ok, machine} <- Machines.store_external_id(machine, machine_external_id),
+         {:ok, machine} <- Machines.store_endpoint_url(machine, endpoint),
          {:ok, machine} <- transition_machine(machine, :running),
          :ok <-
            upsert_adapter_details(machine, adapter_kind, %{
@@ -372,18 +373,36 @@ defmodule GBrain.Memories do
   def app_health(%Memory{} = memory, %Machine{}) do
     case machine_base_url(memory) do
       {:ok, base_url} ->
-        case Req.get(url: "#{base_url}/health", retry: false, receive_timeout: 5_000) do
-          {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
-          {:ok, %Req.Response{status: 200, body: _}} -> :degraded
-          {:ok, %Req.Response{status: status}} when status >= 500 -> :unreachable
-          {:ok, %Req.Response{}} -> :degraded
-          {:error, _reason} -> :unreachable
-        end
+        url = "#{base_url}/health"
+        Req.get(url: url, retry: false, receive_timeout: 5_000) |> classify_health_response()
 
       {:error, _} ->
         :unreachable
     end
   end
+
+  @doc """
+  Map a `Req.get/1` result against the upstream gbrain `/health`
+  endpoint into our health vocabulary.
+
+  Upstream returns `{"status":"ok","version":...,"engine":...}` when
+  healthy. Anything else 200-shaped is "responded but not in the
+  expected state" — `:degraded`. 5xx is `:unreachable`. Public so the
+  body-shape contract has a unit test (HTTP-stubbing infrastructure
+  isn't worth setting up just for this one classifier).
+  """
+  @spec classify_health_response({:ok, Req.Response.t()} | {:error, term()}) ::
+          :ok | :degraded | :unreachable
+  def classify_health_response({:ok, %Req.Response{status: 200, body: %{"status" => "ok"}}}),
+    do: :ok
+
+  def classify_health_response({:ok, %Req.Response{status: 200}}), do: :degraded
+
+  def classify_health_response({:ok, %Req.Response{status: status}}) when status >= 500,
+    do: :unreachable
+
+  def classify_health_response({:ok, %Req.Response{}}), do: :degraded
+  def classify_health_response({:error, _}), do: :unreachable
 
   @doc "Fetch a single page by slug."
   @spec get_page(Memory.t(), String.t()) :: {:ok, map()} | {:error, term()}

@@ -67,6 +67,44 @@ defmodule GBrain.HarnessesTest do
     end
   end
 
+  describe "classify_health_response/1" do
+    # The classifier is the body-shape contract for the openclaw
+    # `/healthz` endpoint. Different runtime than gbrain (Memories);
+    # different body shape. Keeps the matchers from drifting.
+
+    test ":ok when openclaw returns the canonical {\"ok\":true} body" do
+      response =
+        {:ok, %Req.Response{status: 200, body: %{"ok" => true, "status" => "live"}}}
+
+      assert :ok = Harnesses.classify_health_response(response)
+    end
+
+    test ":degraded on 200 with an unexpected body shape" do
+      assert :degraded =
+               Harnesses.classify_health_response(
+                 {:ok, %Req.Response{status: 200, body: %{"ok" => false}}}
+               )
+
+      assert :degraded =
+               Harnesses.classify_health_response({:ok, %Req.Response{status: 200, body: "fine"}})
+    end
+
+    test ":unreachable on 5xx, :degraded on 4xx" do
+      assert :unreachable =
+               Harnesses.classify_health_response({:ok, %Req.Response{status: 500, body: ""}})
+
+      assert :degraded =
+               Harnesses.classify_health_response({:ok, %Req.Response{status: 404, body: ""}})
+    end
+
+    test ":unreachable on transport error" do
+      assert :unreachable =
+               Harnesses.classify_health_response(
+                 {:error, %Req.TransportError{reason: :econnrefused}}
+               )
+    end
+  end
+
   describe "PubSub events" do
     test "subscribe + log delivers a :harness_event message to the subscriber" do
       harness = harness_fixture(org_fixture())
@@ -212,7 +250,8 @@ defmodule GBrain.HarnessesTest do
       harness = harness_fixture(org_fixture())
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
-        assert {:ok, _job} = GBrain.Workers.DeleteHarness.enqueue(harness, confirmed_by_user_id: 0)
+        assert {:ok, _job} =
+                 GBrain.Workers.DeleteHarness.enqueue(harness, confirmed_by_user_id: 0)
       end)
     end
   end

@@ -141,16 +141,30 @@ defmodule GBrain.Harnesses do
     # computed port). Source of truth is the stored URL.
     healthz = url |> ws_to_http() |> Kernel.<>("/healthz")
 
-    case Req.get(url: healthz, retry: false, receive_timeout: 5_000) do
-      {:ok, %Req.Response{status: 200, body: %{"ok" => true}}} -> :ok
-      {:ok, %Req.Response{status: 200, body: _}} -> :degraded
-      {:ok, %Req.Response{status: status}} when status >= 500 -> :unreachable
-      {:ok, %Req.Response{}} -> :degraded
-      {:error, _reason} -> :unreachable
-    end
+    Req.get(url: healthz, retry: false, receive_timeout: 5_000)
+    |> classify_health_response()
   end
 
   def app_health(%Harness{}, %Machine{}), do: :unknown
+
+  @doc """
+  Map a `Req.get/1` result against the openclaw `/healthz` endpoint
+  into our health vocabulary.
+
+  Openclaw returns `{"ok":true,"status":"live"}` when healthy. Public
+  so the body-shape contract has a unit test (HTTP-stubbing
+  infrastructure isn't worth setting up just for this one classifier).
+  """
+  @spec classify_health_response({:ok, Req.Response.t()} | {:error, term()}) ::
+          :ok | :degraded | :unreachable
+  def classify_health_response({:ok, %Req.Response{status: 200, body: %{"ok" => true}}}), do: :ok
+  def classify_health_response({:ok, %Req.Response{status: 200}}), do: :degraded
+
+  def classify_health_response({:ok, %Req.Response{status: status}}) when status >= 500,
+    do: :unreachable
+
+  def classify_health_response({:ok, %Req.Response{}}), do: :degraded
+  def classify_health_response({:error, _}), do: :unreachable
 
   defp ws_to_http("wss://" <> rest), do: "https://" <> rest
   defp ws_to_http("ws://" <> rest), do: "http://" <> rest

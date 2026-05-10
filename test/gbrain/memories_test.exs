@@ -107,6 +107,85 @@ defmodule GBrain.MemoriesTest do
     end
   end
 
+  describe "provision/1" do
+    # Regression: this used to skip stamping `endpoint_url` (only the
+    # harness side did), so every Memory shipped with `endpoint_url:
+    # nil`. The L2 probe relies on that field — without it, every
+    # Memory in prod reported `:unreachable` forever.
+    setup do
+      {:ok, agent} = GBrain.Infra.Adapters.Stub.start_link()
+      {:ok, agent: agent}
+    end
+
+    test "stamps machine.endpoint_url after a successful provision", %{agent: agent} do
+      memory =
+        memory_fixture(org_fixture())
+        # Pairing.ensure_paired/1 is a noop when internal_client_id is
+        # set — keeps this test off the bootstrap-token HTTP path.
+        |> Ecto.Changeset.change(%{internal_client_id: "pre-paired-test"})
+        |> GBrain.Repo.update!()
+
+      GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
+        assert {:ok, machine} = Memories.provision(memory)
+        assert is_binary(machine.endpoint_url)
+        assert String.starts_with?(machine.endpoint_url, "ws://")
+      end)
+    end
+  end
+
+  describe "classify_health_response/1" do
+    # The classifier is the body-shape contract for the upstream gbrain
+    # `/health` endpoint. Wrong matcher = every Memory in prod reports
+    # :degraded forever (we shipped that bug; this test prevents the
+    # next regression of the same shape).
+
+    test ":ok when the runtime returns the canonical {\"status\":\"ok\"} body" do
+      response =
+        {:ok,
+         %Req.Response{
+           status: 200,
+           body: %{"status" => "ok", "version" => "0.28.11", "engine" => "postgres"}
+         }}
+
+      assert :ok = Memories.classify_health_response(response)
+    end
+
+    test ":degraded on 200 with an unexpected body shape" do
+      # 200 means "responded" — but the wrong shape means something is
+      # wrong with how the runtime reports itself, not necessarily that
+      # the workload is dead.
+      assert :degraded =
+               Memories.classify_health_response(
+                 {:ok, %Req.Response{status: 200, body: %{"ok" => true}}}
+               )
+
+      assert :degraded =
+               Memories.classify_health_response({:ok, %Req.Response{status: 200, body: "fine"}})
+    end
+
+    test ":unreachable on 5xx" do
+      assert :unreachable =
+               Memories.classify_health_response({:ok, %Req.Response{status: 500, body: ""}})
+
+      assert :unreachable =
+               Memories.classify_health_response({:ok, %Req.Response{status: 503, body: ""}})
+    end
+
+    test ":degraded on 4xx" do
+      # Workload is up enough to return a structured response — call
+      # that "responded badly," not "unreachable."
+      assert :degraded =
+               Memories.classify_health_response({:ok, %Req.Response{status: 404, body: ""}})
+    end
+
+    test ":unreachable on transport error" do
+      assert :unreachable =
+               Memories.classify_health_response(
+                 {:error, %Req.TransportError{reason: :econnrefused}}
+               )
+    end
+  end
+
   describe "health persistence" do
     setup do
       memory = memory_fixture(org_fixture())
