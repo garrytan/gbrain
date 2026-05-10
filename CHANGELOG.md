@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.16.0] - 2026-05-10
+
+### Added
+- Govern For California (GFC) joins the voter-guide partner roster on `/elections` and the methodology page (logo grid + dropdown bullets).
+- `lib/tasks/20260510_195019_govern_for_california_endorsements.rake` — idempotent, self-contained rake that upserts the GFC Organization (slug `govern-for-california`, accent `#F5B742`) and writes their June 2026 California Primary endorsements: Matt Mahan (Governor), Patrick Wolff (Insurance Commissioner). Looks up the election by name so the same task works on staging and prod despite different election IDs. Self-hosted logo at `public/partners/govern-for-california.jpg` (resized to ~50 KB).
+
 ## [1.34.15.0] - 2026-05-09
 
 ### Fixed

@@ -78,9 +78,11 @@ module ElectionsHelper
         "Mission to \"empower Democrats across San Francisco to foster civic and philanthropic engagement\" while \"building a bench of democratic leaders by cultivating and nurturing grassroots activists.\"",
         "Historical endorsement pattern demonstrates consistent support for effective leaders and local candidates focused on governance rather than ideology."
       ] },
-      # NorCal: shown in the /elections logo grid only — methodology dropdown
-      # is hidden until partner-supplied copy is available.
-      { slug: "norcal-forward-iranian-diaspora", label: "NorCal Forward Iranian Diaspora", methodology_hidden: true, bullets: [] }
+      { slug: "govern-for-california", label: "Govern For California", bullets: [
+        "Statewide political philanthropy founded by David Crane (former special advisor to Governor Schwarzenegger) to counter special-interest influence over California's governments.",
+        "Backs candidates who put the broad public interest ahead of narrow rent-seeking — fiscal responsibility, education accountability, and reform of the state's pension and budgeting practices.",
+        "Operates a network of donor-advised funds and independent committees that recruit, educate, and support state and local officials willing to govern on the merits rather than along interest-group lines."
+      ] }
     ]
   end
 end
