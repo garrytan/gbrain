@@ -85,43 +85,21 @@ defmodule GBrain.HealthDerivationTest do
   end
 
   describe "recovery from degraded" do
-    test "first :ok tick after :degraded holds — recovery hysteresis takes 2 ticks" do
-      assert %{status: :degraded, reason: "recovering: 1/2 healthy ticks"} =
-               HealthDerivation.derive(%{
-                 l1: :healthy,
-                 l2: :ok,
-                 prev_status: :degraded,
-                 consecutive_successes: 1
-               })
-    end
-
-    test "second consecutive :ok after :degraded → :healthy" do
+    test "first :ok tick after :degraded → :healthy" do
       assert %{status: :healthy} =
                HealthDerivation.derive(%{
                  l1: :healthy,
                  l2: :ok,
-                 prev_status: :degraded,
-                 consecutive_successes: 2
+                 prev_status: :degraded
                })
     end
 
-    test "first :ok tick after :unreachable holds" do
-      assert %{status: :unreachable} =
-               HealthDerivation.derive(%{
-                 l1: :healthy,
-                 l2: :ok,
-                 prev_status: :unreachable,
-                 consecutive_successes: 1
-               })
-    end
-
-    test "second :ok tick after :unreachable → :healthy" do
+    test "first :ok tick after :unreachable → :healthy" do
       assert %{status: :healthy} =
                HealthDerivation.derive(%{
                  l1: :healthy,
                  l2: :ok,
-                 prev_status: :unreachable,
-                 consecutive_successes: 2
+                 prev_status: :unreachable
                })
     end
   end
@@ -166,7 +144,6 @@ defmodule GBrain.HealthDerivationTest do
   describe "thresholds are exposed" do
     test "matches the documented contract" do
       assert HealthDerivation.degrade_threshold() == 3
-      assert HealthDerivation.recover_threshold() == 2
     end
   end
 end

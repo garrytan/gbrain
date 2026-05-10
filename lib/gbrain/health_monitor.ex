@@ -35,17 +35,8 @@ defmodule GBrain.HealthMonitor do
   @per_probe_timeout_ms :timer.seconds(10)
   @max_concurrency 16
 
-  # Public liveness probe — operators ask "is the monitor alive and
-  # ticking?" via `mix gbrain.healthcheck.status`.
-  @stale_threshold_seconds 90
-
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
-  end
-
-  @doc "Liveness summary for operators."
-  def status do
-    GenServer.call(__MODULE__, :status, 5_000)
   end
 
   @doc """
@@ -63,32 +54,8 @@ defmodule GBrain.HealthMonitor do
 
   @impl true
   def init(_opts) do
-    Process.send_after(self(), :tick, :rand.uniform(@tick_interval))
-
-    {:ok,
-     %{
-       last_tick_at: nil,
-       last_tick_duration_ms: nil,
-       last_tick_count: 0
-     }}
-  end
-
-  @impl true
-  def handle_call(:status, _from, state) do
-    fresh? =
-      state.last_tick_at &&
-        DateTime.diff(DateTime.utc_now(), state.last_tick_at) < @stale_threshold_seconds
-
-    {:reply,
-     %{
-       alive: true,
-       last_tick_at: state.last_tick_at,
-       last_tick_duration_ms: state.last_tick_duration_ms,
-       last_tick_count: state.last_tick_count,
-       fresh: fresh? || false,
-       tick_interval_ms: @tick_interval,
-       stale_threshold_s: @stale_threshold_seconds
-     }, state}
+    send(self(), :tick)
+    {:ok, %{}}
   end
 
   @impl true
@@ -170,13 +137,7 @@ defmodule GBrain.HealthMonitor do
 
     Process.send_after(self(), :tick, @tick_interval)
 
-    {:noreply,
-     %{
-       state
-       | last_tick_at: DateTime.utc_now(),
-         last_tick_duration_ms: duration,
-         last_tick_count: length(machines)
-     }}
+    {:noreply, state}
   end
 
   # Wrap tick_one so a single bad probe can't crash the monitor.
@@ -230,20 +191,15 @@ defmodule GBrain.HealthMonitor do
     prev = Machines.get_health(machine)
     prev_status = (prev && prev.status) || :unknown
     prev_failures = (prev && prev.consecutive_failures) || 0
-    prev_successes = (prev && prev.consecutive_successes) || 0
 
-    healthy_tick? = l1 == :healthy and l2 == :ok
-
-    new_failures = if healthy_tick?, do: 0, else: prev_failures + 1
-    new_successes = if healthy_tick?, do: prev_successes + 1, else: 0
+    new_failures = if l1 == :healthy and l2 == :ok, do: 0, else: prev_failures + 1
 
     derived =
       HealthDerivation.derive(%{
         l1: l1,
         l2: l2,
         prev_status: prev_status,
-        consecutive_failures: new_failures,
-        consecutive_successes: new_successes
+        consecutive_failures: new_failures
       })
 
     case Machines.upsert_health(machine, %{
@@ -251,7 +207,6 @@ defmodule GBrain.HealthMonitor do
            reason: derived.reason,
            layer: derived.layer,
            consecutive_failures: new_failures,
-           consecutive_successes: new_successes,
            last_probed_at: DateTime.utc_now(),
            last_l1: to_string(l1),
            last_l2: to_string(l2)

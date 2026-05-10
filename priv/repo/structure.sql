@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict GAKt8mNTLtIfUoLjtmdKRu6gNQMmlndXrOkCeQCEMVJouPm0A6clIpbK17LaJm1
+\restrict KNDy5ASp2UkMnh664pnfwFG159vfkoNwh0XKcEcO7VYY9l0kBXC0VTNyvjULdTp
 
 -- Dumped from database version 17.9 (Homebrew)
 -- Dumped by pg_dump version 17.9 (Homebrew)
@@ -132,8 +132,7 @@ CREATE TABLE public.machine_health (
     last_l1 character varying(255),
     last_l2 character varying(255),
     inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    consecutive_successes integer DEFAULT 0 NOT NULL
+    updated_at timestamp without time zone NOT NULL
 );
 
 
@@ -1718,7 +1717,7 @@ ALTER TABLE ONLY public.waitlist_entries
 -- PostgreSQL database dump complete
 --
 
-\unrestrict GAKt8mNTLtIfUoLjtmdKRu6gNQMmlndXrOkCeQCEMVJouPm0A6clIpbK17LaJm1
+\unrestrict KNDy5ASp2UkMnh664pnfwFG159vfkoNwh0XKcEcO7VYY9l0kBXC0VTNyvjULdTp
 
 INSERT INTO public."schema_migrations" (version) VALUES (20260416045111);
 INSERT INTO public."schema_migrations" (version) VALUES (20260416045114);
@@ -1758,3 +1757,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20260509130000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260509140000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260509150000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260509160000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260509170000);

@@ -109,51 +109,36 @@ not just one.
 | **Current health status** | `machine_health` (Postgres row, 1:1 with `machines.id`) | Until machine destroyed (cascade delete) | Monitor on transition | LiveView mount, mix tasks, anything else |
 | **Health transition history** | `machine_health_transitions` (append-only) | Until machine destroyed (cascade delete) | Monitor on transition | Operators during incidents, retrospectives |
 | **Per-probe details** | Logger output, structured fields | Log retention (24h–7d typical) | Monitor every tick | `journalctl` / Fly logs / log aggregator |
-| **Reaper liveness** | Monitor's GenServer state (`last_tick_at`) | Process lifetime | `:tick` handler | `HealthMonitor.status/0`, `mix gbrain.healthcheck.status` |
 
 **Postgres is the source of truth.** Phoenix.PubSub is *only* a
 notification bus; no state lives in it.
 
 ## Hysteresis (when does the pill flip?)
 
-Asymmetric — slow to enter `:degraded`, faster to leave:
+One-sided: slow to enter `:degraded`, fast to leave.
 
 - **Enter `:degraded`**: 3 consecutive non-`:healthy` derivations.
-  Single transient probe failures don't transition the pill.
-- **Recover `:degraded → :healthy`**: 2 consecutive `:healthy`
-  derivations.
+  Single transient probe failures don't transition the pill —
+  protects operators from false alarms.
+- **Recover `:degraded → :healthy`**: first `:healthy` tick. With a
+  30s probe cadence, brief flicker is a 30s aesthetic blip, not
+  worth dual-counter machinery.
 - **Counter behavior**: `consecutive_failures` increments per
-  non-healthy tick, resets to 0 on a healthy tick.
-  `consecutive_successes` is the mirror — increments per healthy
-  tick, resets to 0 on non-healthy. Both columns live on
-  `machine_health`.
-- **The monitor passes the counters that already include this tick**
-  to `derive/1` (so the function can compare against the threshold
-  directly).
-- **`:starting` doesn't recover hysteresis** — boot grace bypasses
-  the streak check; the next healthy tick after `:starting`
-  recovers immediately.
-
-Why asymmetric: customers want to see "back up" fast (1 minute
-recovery, not 1.5). Operators want to be *slow* to flag false
-positives (3 minutes before alarm). 30s tick × these thresholds
-matches that.
+  non-healthy tick, resets to 0 on a healthy tick. The monitor
+  passes the counter value that already includes this tick, so
+  `derive/1` compares directly against `@degrade_threshold`.
 
 ## Decision matrix — what `derive/1` returns
 
 ```
-Inputs: l1 (machine), l2 (app), prev_status,
-        consecutive_failures, consecutive_successes
+Inputs: l1 (machine), l2 (app), prev_status, consecutive_failures
 
 Rule 1: l1 == :starting           → :starting (boot grace)
 Rule 2: l1 == :unhealthy          → :degraded (machine layer)
 Rule 3: l1 == :unknown AND
         l2 == :unknown            → :unknown (no signal anywhere)
 Rule 4: l1 == :healthy AND
-        l2 == :ok                 → :healthy IF prev was healthy/starting/unknown,
-                                    OR if consecutive_successes >= 2 and prev was
-                                    :degraded/:unreachable; otherwise hold prev
-                                    (recovery hysteresis).
+        l2 == :ok                 → :healthy (recovers from any prior bad state)
 Rule 5: l1 == :healthy AND
         l2 in [:degraded, :unreachable] AND
         consecutive_failures >= 3 → :degraded (app layer)
@@ -324,25 +309,6 @@ Health
 
 Same for `mix gbrain.harness.info`.
 
-### `mix gbrain.healthcheck.status`
-
-One-shot global view: is the monitor alive, when did it last tick,
-how many machines did it probe, how many are degraded/unreachable.
-
-```
-Reaper                 alive
-last_tick_at           2026-05-09 17:48:32 UTC
-last_tick_age          7s
-last_tick_duration     243ms
-machines_probed        12
-healthy                10
-degraded               2
-unreachable            0
-```
-
-If reaper hasn't ticked in >90s, `mix gbrain.healthcheck.status`
-prints a loud warning — that's the system telling on itself.
-
 ## Failure modes the monitor catches
 
 | Symptom | Pill shows | Likely cause |
@@ -352,7 +318,6 @@ prints a loud warning — that's the system telling on itself.
 | L1=`:healthy`, L2=`:degraded` (3+) | `:degraded` (layer=`:app`) | App responding but not correctly — DB connection lost, dependency timing out, OAuth provider issue |
 | L1=`:starting` for >30s | `:starting` indefinitely | Boot grace expired and Fly/Docker hasn't seen a single passing check — usually means the workload didn't bind its port. Check logs. |
 | L1=`:unknown`, L2=`:unknown` | `:unknown` | No HEALTHCHECK directive in image OR adapter API down OR network partition |
-| Reaper not ticking | `mix gbrain.healthcheck.status` warns | Monitor crashed silently. Supervisor should restart; if not, check application supervisor config |
 
 For deeper debugging: `mix gbrain.brain.exec BRAIN=<id> -- <cmd>` to
 inspect the container; logs via Fly/Docker for the per-probe details

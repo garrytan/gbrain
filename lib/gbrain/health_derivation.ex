@@ -10,13 +10,14 @@ defmodule GBrain.HealthDerivation do
   the result without caring how it was reached.
 
   See `docs/healthcheck.md` for the full status-atom vocabulary,
-  hysteresis thresholds (3 to enter `:degraded`, 2 to recover), and
-  decision matrix.
+  the degrade-hysteresis threshold (3 consecutive bad ticks before
+  flipping to `:degraded`), and the decision matrix.
 
-  The caller passes streak counters that already include the current
-  tick — `consecutive_failures` is "bad ticks in a row including this
-  one", `consecutive_successes` is "good ticks in a row including this
-  one." The derivation reads those counters against fixed thresholds.
+  The caller passes `consecutive_failures` already including the
+  current tick — "bad ticks in a row including this one." Recovery
+  is single-tick at the 30s cadence: a brief flicker on a transient
+  probe is a 30s aesthetic blip, not worth the dual-counter
+  machinery to suppress.
   """
 
   @type l1 :: :healthy | :unhealthy | :starting | :unknown
@@ -28,8 +29,7 @@ defmodule GBrain.HealthDerivation do
           required(:l1) => l1(),
           required(:l2) => l2(),
           optional(:prev_status) => status() | nil,
-          optional(:consecutive_failures) => non_neg_integer(),
-          optional(:consecutive_successes) => non_neg_integer()
+          optional(:consecutive_failures) => non_neg_integer()
         }
 
   @type output :: %{
@@ -39,24 +39,12 @@ defmodule GBrain.HealthDerivation do
         }
 
   @degrade_threshold 3
-  @recover_threshold 2
 
   def degrade_threshold, do: @degrade_threshold
-  def recover_threshold, do: @recover_threshold
 
-  @doc """
-  Combine probes + streak counters into a derived status.
-
-  Caller-side counter discipline: pass the counter values that
-  *include this tick*. If this tick is healthy, `consecutive_successes`
-  is `prev + 1` and `consecutive_failures` is 0; if it's unhealthy,
-  the reverse. The monitor handles this; pure-function callers
-  (tests) compose the same way.
-  """
   @spec derive(input()) :: output()
   def derive(input) do
     input = normalize(input)
-    healthy_tick? = input.l1 == :healthy and input.l2 == :ok
 
     cond do
       # Boot grace — platform says still starting; don't consult L2.
@@ -72,10 +60,10 @@ defmodule GBrain.HealthDerivation do
       input.l1 == :unknown and input.l2 == :unknown ->
         %{status: :unknown, reason: "no signal from either layer", layer: :both}
 
-      # Steady-state happy path — apply recovery hysteresis when the
-      # previous status was bad.
-      healthy_tick? ->
-        recover(input)
+      # Steady-state happy path — single good tick recovers from
+      # any prior bad state.
+      input.l1 == :healthy and input.l2 == :ok ->
+        %{status: :healthy, reason: nil, layer: nil}
 
       # App-layer trouble while machine is fine. Apply degrade
       # hysteresis: require @degrade_threshold consecutive failures
@@ -115,43 +103,12 @@ defmodule GBrain.HealthDerivation do
     end
   end
 
-  # Recovery rules:
-  #   * `:healthy → :healthy` — already there, stay.
-  #   * `:starting / :unknown / nil → :healthy` — these aren't failures,
-  #     don't gate behind hysteresis.
-  #   * `:degraded / :unreachable → :healthy` — gated by
-  #     `@recover_threshold` consecutive healthy ticks. Until the
-  #     threshold is met we hold the bad status; the streak counter
-  #     keeps advancing.
-  defp recover(%{prev_status: :healthy}),
-    do: %{status: :healthy, reason: nil, layer: nil}
-
-  defp recover(%{prev_status: prev}) when prev in [:starting, :unknown, nil],
-    do: %{status: :healthy, reason: nil, layer: nil}
-
-  defp recover(%{prev_status: prev, consecutive_successes: successes})
-       when prev in [:degraded, :unreachable] do
-    if successes >= @recover_threshold do
-      %{status: :healthy, reason: nil, layer: nil}
-    else
-      %{
-        status: prev,
-        reason: "recovering: #{successes}/#{@recover_threshold} healthy ticks",
-        layer: nil
-      }
-    end
-  end
-
-  defp recover(_),
-    do: %{status: :healthy, reason: nil, layer: nil}
-
   defp normalize(input) do
     %{
       l1: Map.get(input, :l1, :unknown),
       l2: Map.get(input, :l2, :unknown),
       prev_status: Map.get(input, :prev_status),
-      consecutive_failures: Map.get(input, :consecutive_failures, 0),
-      consecutive_successes: Map.get(input, :consecutive_successes, 0)
+      consecutive_failures: Map.get(input, :consecutive_failures, 0)
     }
   end
 end

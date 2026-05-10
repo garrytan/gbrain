@@ -23,7 +23,6 @@ defmodule GBrain.Machines.Health do
     field :reason, :string
     field :layer, Ecto.Enum, values: @layers
     field :consecutive_failures, :integer, default: 0
-    field :consecutive_successes, :integer, default: 0
     field :last_probed_at, :utc_datetime_usec
     field :last_l1, :string
     field :last_l2, :string
@@ -36,7 +35,7 @@ defmodule GBrain.Machines.Health do
   def statuses, do: @statuses
   def layers, do: @layers
 
-  @cast_fields ~w(machine_id status reason layer consecutive_failures consecutive_successes last_probed_at last_l1 last_l2)a
+  @cast_fields ~w(machine_id status reason layer consecutive_failures last_probed_at last_l1 last_l2)a
 
   def upsert_changeset(attrs) do
     %__MODULE__{}

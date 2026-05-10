@@ -50,8 +50,6 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
         IO.ANSI.yellow() <> "\n(no container — skipping upstream probe)" <> IO.ANSI.reset()
       )
     end
-
-    print_monitor_status()
   end
 
   defp health_lines(nil), do: [{"<no machine>", ""}]
@@ -67,33 +65,11 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
           {"reason", h.reason || "(none)"},
           {"layer", h.layer || "(none)"},
           {"consecutive_failures", h.consecutive_failures},
-          {"consecutive_successes", h.consecutive_successes},
           {"last_probed_at", h.last_probed_at && fmt_age(h.last_probed_at)},
           {"L1 (machine_health)", h.last_l1 || "(unknown)"},
           {"L2 (app_health)", h.last_l2 || "(unknown)"}
         ]
     end
-  end
-
-  defp print_monitor_status do
-    case GBrain.HealthMonitor.status() do
-      %{alive: true, fresh: fresh, last_tick_at: last_at, last_tick_count: count} ->
-        liveness =
-          if fresh,
-            do: IO.ANSI.green() <> "alive, fresh" <> IO.ANSI.reset(),
-            else: IO.ANSI.red() <> "STALE — last tick > 90s ago" <> IO.ANSI.reset()
-
-        print_section("Reaper", [
-          {"status", liveness},
-          {"last_tick_at", last_at && fmt_age(last_at)},
-          {"machines_probed_last_tick", count}
-        ])
-
-      _ ->
-        print_section("Reaper", [{"status", "(monitor not responding)"}])
-    end
-  catch
-    :exit, _ -> print_section("Reaper", [{"status", "(monitor not running)"}])
   end
 
   defp fmt_age(%DateTime{} = t) do
