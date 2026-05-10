@@ -470,6 +470,42 @@ defmodule GBrain.Memories do
   end
 
   @doc """
+  Hybrid search across a memory's pages — vector + keyword + backlink-
+  boosted via upstream's `search` MCP tool. Returns a list of result maps;
+  shape is whatever upstream returns (typically `slug`, `title`, `score`,
+  `snippet`). Defensive: callers should handle missing fields.
+
+  Use this for the "find a page by what it's about" surface; for
+  exact-title or exact-slug navigation, prefer `list_pages/2` +
+  client-side filtering.
+  """
+  @spec search(Memory.t(), String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def search(%Memory{} = memory, query, opts \\ []) when is_binary(query) do
+    args = opts |> Map.new() |> Map.put(:query, query)
+
+    case mcp_call(memory, "search", args) do
+      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
+      {:ok, list} when is_list(list) -> {:ok, list}
+      err -> err
+    end
+  end
+
+  @doc """
+  Incoming backlinks for a page — pages that link TO `slug`. Calls
+  upstream's `get_backlinks` MCP tool; HTTP-accessible (not localOnly).
+  Returns a list of maps; upstream typically returns `slug`, `title`,
+  `excerpt` per backlink.
+  """
+  @spec get_backlinks(Memory.t(), String.t()) :: {:ok, [map()]} | {:error, term()}
+  def get_backlinks(%Memory{} = memory, slug) when is_binary(slug) do
+    case mcp_call(memory, "get_backlinks", %{slug: slug}) do
+      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
+      {:ok, list} when is_list(list) -> {:ok, list}
+      err -> err
+    end
+  end
+
+  @doc """
   Get the health row for a Memory's machine. Forwards to Machines.
   """
   @spec get_health(Machine.t()) :: GBrain.Machines.Health.t() | nil

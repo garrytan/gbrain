@@ -39,6 +39,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
          |> assign(:selected, nil)
          |> assign(:rendered, nil)
          |> assign(:outgoing_links, [])
+         |> assign(:backlinks, [])
          |> assign(:status, Memories.derive_status(memory))
          |> load_pages()}
     end
@@ -57,8 +58,12 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
 
       _ ->
         case socket.assigns[:pages] do
-          [first | _] -> {:noreply, load_page(socket, first.slug)}
-          _ -> {:noreply, assign(socket, selected: nil, rendered: nil, outgoing_links: [])}
+          [first | _] ->
+            {:noreply, load_page(socket, first.slug)}
+
+          _ ->
+            {:noreply,
+             assign(socket, selected: nil, rendered: nil, outgoing_links: [], backlinks: [])}
         end
     end
   end
@@ -152,26 +157,48 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
 
         # Outgoing links: prefer whatever `get_page` returns under common
         # field names, fall back to parsing wiki-style [[links]] from the body.
-        # Backlinks (incoming links) aren't surfaced yet — pending a check
-        # of which upstream MCP tools are HTTP-accessible.
         outgoing =
           (Map.get(page, "outgoing_links") ||
              Map.get(page, "links") ||
              extract_wiki_links(body))
           |> Enum.uniq()
 
+        # Incoming backlinks via the upstream `get_backlinks` MCP tool.
+        # Best-effort: a failure here doesn't block rendering the page.
+        backlinks =
+          case Memories.get_backlinks(socket.assigns.memory, slug) do
+            {:ok, list} when is_list(list) -> Enum.map(list, &normalize_backlink/1)
+            _ -> []
+          end
+
         assign(socket,
           selected: %{slug: slug, title: Map.get(page, "title", slug), body: body},
           rendered: rendered,
-          outgoing_links: outgoing
+          outgoing_links: outgoing,
+          backlinks: backlinks
         )
 
       {:error, _reason} ->
         socket
         |> put_flash(:error, "Couldn't read that page.")
-        |> assign(selected: nil, rendered: nil, outgoing_links: [])
+        |> assign(selected: nil, rendered: nil, outgoing_links: [], backlinks: [])
     end
   end
+
+  @doc """
+  Normalize a backlink result. Upstream returns at least `slug` and
+  `title` per backlink; some versions also include `excerpt`. Public
+  for unit testing.
+  """
+  def normalize_backlink(%{} = b) do
+    %{
+      slug: Map.get(b, "slug") || Map.get(b, "path") || "",
+      title: Map.get(b, "title") || Map.get(b, "slug") || "",
+      excerpt: Map.get(b, "excerpt") || Map.get(b, "snippet") || ""
+    }
+  end
+
+  def normalize_backlink(_), do: %{slug: "", title: "", excerpt: ""}
 
   @doc """
   Pull `[[wiki-style/links]]` targets out of a markdown body. Returns
@@ -251,6 +278,12 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
                   memory={@memory}
                   links={@outgoing_links}
                 />
+
+                <.backlinks_panel
+                  :if={@backlinks != []}
+                  memory={@memory}
+                  backlinks={@backlinks}
+                />
               <% else %>
                 <p class="text-base-content/55">Select a page from the sidebar.</p>
               <% end %>
@@ -310,7 +343,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         id="outgoing-links"
         class="text-xs uppercase tracking-wider text-base-content/55 font-medium"
       >
-        Links
+        Links from this page
       </h2>
       <ul class="mt-3 flex flex-wrap gap-2">
         <li :for={target <- @links}>
@@ -319,6 +352,32 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
             class="inline-flex items-center px-2.5 py-1 rounded-full bg-base-content/5 hover:bg-base-content/10 text-xs transition-colors"
           >
             {target}
+          </.link>
+        </li>
+      </ul>
+    </section>
+    """
+  end
+
+  attr :memory, :map, required: true
+  attr :backlinks, :list, required: true
+
+  defp backlinks_panel(assigns) do
+    ~H"""
+    <section class="mt-8" aria-labelledby="backlinks">
+      <h2 id="backlinks" class="text-xs uppercase tracking-wider text-base-content/55 font-medium">
+        Linked from
+      </h2>
+      <ul class="mt-3 divide-y divide-base-content/10 border-y border-base-content/10">
+        <li :for={bl <- @backlinks} class="py-3">
+          <.link patch={~p"/workspace/brains/#{@memory.id}/notes/#{bl.slug}"} class="block group">
+            <div class="text-sm font-medium group-hover:text-primary transition-colors">
+              {bl.title}
+            </div>
+            <div class="text-xs text-base-content/55 mt-0.5">{bl.slug}</div>
+            <p :if={bl.excerpt != ""} class="text-sm text-base-content/70 mt-1 line-clamp-2">
+              {bl.excerpt}
+            </p>
           </.link>
         </li>
       </ul>

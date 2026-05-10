@@ -84,6 +84,37 @@ defmodule GBrainWeb.Workspace.MemoryNotesLiveTest do
     end
   end
 
+  describe "normalize_backlink/1" do
+    test "extracts slug + title + excerpt from upstream response" do
+      assert %{slug: "people/jane", title: "Jane Doe", excerpt: "Met Jane at the dinner."} =
+               MemoryNotesLive.normalize_backlink(%{
+                 "slug" => "people/jane",
+                 "title" => "Jane Doe",
+                 "excerpt" => "Met Jane at the dinner."
+               })
+    end
+
+    test "falls back to path / snippet when those are the field names" do
+      result =
+        MemoryNotesLive.normalize_backlink(%{
+          "path" => "companies/acme",
+          "snippet" => "Acme raised a Series A."
+        })
+
+      assert result.slug == "companies/acme"
+      assert result.excerpt == "Acme raised a Series A."
+    end
+
+    test "title falls back to slug when missing" do
+      result = MemoryNotesLive.normalize_backlink(%{"slug" => "concepts/founder-mode"})
+      assert result.title == "concepts/founder-mode"
+    end
+
+    test "non-map input returns the empty shape" do
+      assert MemoryNotesLive.normalize_backlink(nil) == %{slug: "", title: "", excerpt: ""}
+    end
+  end
+
   describe "extract_wiki_links/1" do
     test "pulls slugs out of [[link]] syntax" do
       body = "Met with [[people/jane-doe]] yesterday about [[companies/acme]]."
