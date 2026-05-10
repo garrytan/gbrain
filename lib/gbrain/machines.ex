@@ -29,6 +29,15 @@ defmodule GBrain.Machines do
     Repo.get_by(Machine, external_id: external_id)
   end
 
+  @doc """
+  The compute-side name for a machine — the string passed to Docker /
+  Fly when naming the container, the Fly machine, and the volume.
+  Single source of truth: `gbrain-machine-<machines.id>`. Same string
+  ties the DB row to the runtime resources.
+  """
+  @spec adapter_name(Machine.t()) :: String.t()
+  def adapter_name(%Machine{id: id}) when is_integer(id), do: "gbrain-machine-#{id}"
+
   @spec create(map()) :: {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
   def create(attrs) do
     attrs

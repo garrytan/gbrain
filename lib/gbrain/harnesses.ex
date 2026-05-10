@@ -133,9 +133,9 @@ defmodule GBrain.Harnesses do
   def app_health(%Harness{}, nil), do: :unknown
   def app_health(%Harness{}, %Machine{external_id: nil}), do: :unknown
 
-  def app_health(%Harness{} = harness, %Machine{}) do
+  def app_health(%Harness{}, %Machine{} = machine) do
     adapter = MachineAdapter.adapter()
-    name = adapter_name(harness)
+    name = Machines.adapter_name(machine)
     opts = adapter.per_call_opts()
 
     case adapter.endpoint_for(name, opts) do
@@ -229,7 +229,7 @@ defmodule GBrain.Harnesses do
 
     with {:ok, harness} <- ensure_machine_record(harness, adapter_kind),
          machine = current_machine(harness),
-         name = adapter_name(harness),
+         name = Machines.adapter_name(machine),
          labels = build_labels(harness, machine),
          {:ok, machine} <-
            GBrain.Harnesses.Lifecycle.mark_provisioning(harness,
@@ -455,7 +455,7 @@ defmodule GBrain.Harnesses do
 
   defp do_recreate(%Harness{} = harness, %Machine{} = machine) do
     adapter = MachineAdapter.adapter()
-    name = adapter_name(harness)
+    name = Machines.adapter_name(machine)
     labels = build_labels(harness, machine)
     tenant_opts = adapter.per_call_opts()
     plan = plan_for(harness)
@@ -608,13 +608,14 @@ defmodule GBrain.Harnesses do
   @spec repair_endpoint(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
   def repair_endpoint(%Harness{} = harness) do
     adapter = MachineAdapter.adapter()
-    name = adapter_name(harness)
 
     case current_machine(harness) do
       nil ->
         {:error, :no_machine}
 
       %Machine{} = machine ->
+        name = Machines.adapter_name(machine)
+
         with {:ok, %{host: _, port: _} = endpoint} <-
                adapter.endpoint_for(name, adapter.per_call_opts()),
              {:ok, updated} <- Machines.store_endpoint_url(machine, endpoint),
@@ -653,7 +654,6 @@ defmodule GBrain.Harnesses do
   @spec destroy_machine(Harness.t()) :: :ok | {:error, term()}
   def destroy_machine(%Harness{} = harness) do
     adapter = MachineAdapter.adapter()
-    name = adapter_name(harness)
     tenant_opts = adapter.per_call_opts()
 
     case current_machine(harness) do
@@ -662,6 +662,7 @@ defmodule GBrain.Harnesses do
 
       %Machine{} = machine ->
         machine = Repo.preload(machine, :fly_detail)
+        name = Machines.adapter_name(machine)
 
         with {external_id, volume_id} <- machine_external_ids(machine, name),
              :ok <- maybe_destroy_machine(adapter, external_id, tenant_opts),
@@ -872,9 +873,9 @@ defmodule GBrain.Harnesses do
   @spec notes_endpoint(Harness.t()) ::
           {:ok, %{host: String.t(), port: integer()}} | {:error, term()}
   def notes_endpoint(%Harness{} = harness) do
-    with {:ok, %Machine{}} <- endpoint(harness) do
+    with {:ok, %Machine{} = machine} <- endpoint(harness) do
       adapter = MachineAdapter.adapter()
-      name = adapter_name(harness)
+      name = Machines.adapter_name(machine)
       tenant_opts = adapter.per_call_opts()
       adapter.notes_endpoint_for(name, tenant_opts)
     end
@@ -906,15 +907,16 @@ defmodule GBrain.Harnesses do
   # ── Internals ───────────────────────────────────────────────────
 
   @doc """
-  Adapter-side name for a harness's machine. Derived from the unified
-  `machines.id` so the same string ties the machine row, the
-  container/Fly-machine name, and the volume name together. Falls
-  back to the harness id (`b<id>`) before a machine has been
-  inserted — used in early-provision logs and the LogStreamer.
+  The Fly machine / Docker container name for the harness's compute.
+  Thin wrapper around `Machines.adapter_name/1` — kept here for
+  callers that hold a harness struct and want the name for its
+  attached machine. Raises if no machine is attached. Prefer the
+  `Machines.adapter_name(machine)` form when you already have the
+  machine in hand.
   """
   @spec adapter_name(Harness.t()) :: String.t()
-  def adapter_name(%Harness{machine_id: id}) when is_integer(id), do: "gbrain-machine-#{id}"
-  def adapter_name(%Harness{id: id}), do: "b#{id}"
+  def adapter_name(%Harness{machine_id: id}) when is_integer(id),
+    do: Machines.adapter_name(%Machine{id: id})
 
   defp ensure_machine_record(%Harness{machine_id: machine_id} = harness, _adapter_kind)
        when is_integer(machine_id) do

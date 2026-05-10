@@ -85,9 +85,18 @@ defmodule GBrain.MemoriesTest do
   end
 
   describe "adapter_name/1" do
-    test "prefixes with gbrain-m so the namespace doesn't collide with harnesses" do
+    test "uses the unified gbrain-machine-<machine_id> shape once a machine is attached" do
       memory = memory_fixture(org_fixture())
-      assert Memories.adapter_name(memory) == "gbrain-m#{memory.id}"
+      {memory, machine} = with_machine(memory, %{status: :running})
+      assert Memories.adapter_name(memory) == "gbrain-machine-#{machine.id}"
+    end
+
+    test "raises on a memory with no attached machine" do
+      memory = memory_fixture(org_fixture())
+
+      assert_raise FunctionClauseError, fn ->
+        Memories.adapter_name(memory)
+      end
     end
   end
 

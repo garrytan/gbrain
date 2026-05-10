@@ -66,8 +66,8 @@ defmodule GBrain.Harnesses.LogStreamer do
 
   defp start_with_machine(_harness, nil), do: {:ok, :no_op}
 
-  defp start_with_machine(%Harness{} = harness, %Machine{adapter: :docker}) do
-    spawn_streamer(harness.id, {:docker, harness})
+  defp start_with_machine(%Harness{} = harness, %Machine{adapter: :docker} = machine) do
+    spawn_streamer(harness.id, {:docker, harness, machine})
   end
 
   defp start_with_machine(%Harness{} = harness, %Machine{adapter: :fly} = machine) do
@@ -120,7 +120,7 @@ defmodule GBrain.Harnesses.LogStreamer do
       end
 
       case payload do
-        {:docker, %Harness{} = harness} -> stream_docker(harness)
+        {:docker, %Harness{} = harness, %Machine{} = machine} -> stream_docker(harness, machine)
         {:fly, %Harness{} = harness, %Machine{} = machine} -> poll_fly(harness, machine, nil, 0)
       end
     catch
@@ -143,8 +143,8 @@ defmodule GBrain.Harnesses.LogStreamer do
 
   # ── Docker: docker logs -f via Port ─────────────────────────────
 
-  defp stream_docker(%Harness{} = harness) do
-    container = "gbrain-" <> Harnesses.adapter_name(harness)
+  defp stream_docker(%Harness{} = harness, %Machine{} = machine) do
+    container = "gbrain-" <> GBrain.Machines.adapter_name(machine)
 
     case System.find_executable("docker") do
       nil ->

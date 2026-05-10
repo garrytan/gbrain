@@ -55,7 +55,7 @@ defmodule GBrain.Memories.Pairing do
   defp run(%Memory{} = memory, %Machine{} = machine) do
     adapter = MachineAdapter.adapter()
 
-    with {:ok, base_url} <- machine_base_url(adapter, memory),
+    with {:ok, base_url} <- machine_base_url(adapter, machine),
          :ok <- wait_for_health(base_url),
          {:ok, bootstrap_token} <- read_bootstrap_token(adapter, machine),
          {:ok, magic_url} <- issue_magic_link(base_url, bootstrap_token),
@@ -75,8 +75,8 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  defp machine_base_url(adapter, %Memory{} = memory) do
-    name = Memories.adapter_name(memory)
+  defp machine_base_url(adapter, %Machine{} = machine) do
+    name = GBrain.Machines.adapter_name(machine)
     tenant_opts = adapter.per_call_opts()
 
     case adapter.endpoint_for(name, tenant_opts) do

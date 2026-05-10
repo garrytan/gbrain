@@ -57,15 +57,14 @@ defmodule GBrain.Memories do
   end
 
   @doc """
-  String passed to compute adapters when naming the container, Fly
-  machine, and volume. Uses the unified `machines.id` so the name is
-  stable across compute layers and never collides with Harness
-  machines. Falls back to `gbrain-m<memory_id>` before a machine row
-  has been inserted.
+  The Fly machine / Docker container name for the memory's compute.
+  Thin wrapper around `Machines.adapter_name/1`. Raises if no
+  machine is attached. Prefer `Machines.adapter_name(machine)` when
+  you already have the machine in hand.
   """
   @spec adapter_name(Memory.t()) :: String.t()
-  def adapter_name(%Memory{machine_id: id}) when is_integer(id), do: "gbrain-machine-#{id}"
-  def adapter_name(%Memory{id: id}) when is_integer(id), do: "gbrain-m#{id}"
+  def adapter_name(%Memory{machine_id: id}) when is_integer(id),
+    do: Machines.adapter_name(%GBrain.Machines.Machine{id: id})
 
   @spec delete(Memory.t()) :: {:ok, Memory.t()} | {:error, Ecto.Changeset.t()}
   def delete(%Memory{} = memory) do
@@ -150,7 +149,7 @@ defmodule GBrain.Memories do
 
     with {:ok, memory} <- ensure_machine_record(memory, adapter_kind),
          %Machine{} = machine <- current_machine(memory),
-         name = adapter_name(memory),
+         name = Machines.adapter_name(machine),
          labels = build_labels(memory, machine),
          {:ok, machine} <- transition_machine(machine, :provisioning),
          :ok <- adapter.ensure_app(),
@@ -449,13 +448,19 @@ defmodule GBrain.Memories do
   end
 
   defp machine_base_url(%Memory{} = memory) do
-    adapter = MachineAdapter.adapter()
-    name = adapter_name(memory)
-    tenant_opts = adapter.per_call_opts()
+    case current_machine(memory) do
+      nil ->
+        {:error, :no_machine}
 
-    case adapter.endpoint_for(name, tenant_opts) do
-      {:ok, %{host: host, port: port}} -> {:ok, "http://#{host}:#{port}"}
-      err -> err
+      %Machine{} = machine ->
+        adapter = MachineAdapter.adapter()
+        name = Machines.adapter_name(machine)
+        tenant_opts = adapter.per_call_opts()
+
+        case adapter.endpoint_for(name, tenant_opts) do
+          {:ok, %{host: host, port: port}} -> {:ok, "http://#{host}:#{port}"}
+          err -> err
+        end
     end
   end
 

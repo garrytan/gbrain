@@ -91,6 +91,13 @@ defmodule GBrain.HealthMonitor do
 
   @impl true
   def handle_info(:tick, state) do
+    # Schedule the next tick FIRST, before any work that could raise.
+    # If the body of this handler crashes uncaught, the supervisor
+    # restarts us and `init/1` schedules a fresh tick — but doing the
+    # send_after up front means a transient crash on tick N still gets
+    # tick N+1 queued at the right interval.
+    Process.send_after(self(), :tick, @tick_interval)
+
     started = System.monotonic_time(:millisecond)
 
     machines = Machines.list_runnable()
@@ -134,8 +141,6 @@ defmodule GBrain.HealthMonitor do
       %{duration_ms: duration, machine_count: length(machines)},
       %{}
     )
-
-    Process.send_after(self(), :tick, @tick_interval)
 
     {:noreply, state}
   end
