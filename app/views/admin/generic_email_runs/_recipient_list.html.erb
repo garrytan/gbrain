@@ -1,5 +1,15 @@
 <%# Locals: run, user_emails %>
 <%
+  total = @total_recipients || user_emails.size
+  limit = Admin::GenericEmailRunsController::REVIEW_LIST_LIMIT
+  truncated = total > limit
+%>
+<% if truncated %>
+  <p style="padding: 8px 16px; font-size: 11px; color: var(--color-hills); border-bottom: 1px solid var(--color-fog-dark); background: var(--color-fog); margin: 0;">
+    Showing first <%= limit %> of <%= total %> recipients. Counts above reflect the full run.
+  </p>
+<% end %>
+<%
   pill_colors = {
     "pending"    => "background: #E2DFDA; color: #6B6355;",
     "generating" => "background: #FFF3E0; color: #B04A32;",

@@ -43,20 +43,36 @@ class EmailRunApprovalService
   # prevent racing with skip/regenerate/unapprove flips. Returns true
   # when THIS call did the transition, false if the row was in any
   # other state (already approved, skipped, sending, sent, …).
+  #
+  # Also bumps the parent run's `approved_count` counter so the reviewer
+  # header reflects per-row approvals immediately. Without this, only
+  # `approve_all!` keeps the counter in sync — and per-row approvals
+  # silently drift the counter from reality (production 2026-05-11:
+  # 218 user_emails in `approved` status, run.approved_count = 0, UI
+  # showed "0 approved" and "Send All Queued (0)" because the counter
+  # was the truth source).
   def approve!
-    UserEmail.transaction do
+    run_id_for_counter = nil
+
+    transitioned = UserEmail.transaction do
       # Row-lock to stop a concurrent skip/unapprove from flipping state
       # between our snapshot read and the status flip.
       fresh = UserEmail.lock.find_by(id: @user_email.id)
-      return false if fresh.nil? || fresh.status != "generated"
+      next false if fresh.nil? || fresh.status != "generated"
 
       @user_email = fresh
       @user = fresh.user
       frozen = build_frozen_blocks
 
       fresh.update!(status: "approved", approved_at: Time.current, blocks: frozen)
+      run_id_for_counter = fresh.generic_email_run_id
       true
     end
+
+    # Counter bump happens AFTER the txn commits so a roll-back can't
+    # leave the counter ahead of the actual row state.
+    GenericEmailRun.increment_counter(:approved_count, run_id_for_counter) if transitioned && run_id_for_counter
+    transitioned
   end
 
   private

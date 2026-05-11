@@ -166,4 +166,61 @@ class EmailRunApprovalServiceTest < ActiveSupport::TestCase
         "status should not change from #{bad_status}"
     end
   end
+
+  test "approve! bumps run.approved_count counter on success" do
+    run = build_run(blocks: [{ "id" => "a", "type" => "ai", "instructions" => "x" }])
+    email = build_email(run, generated_body: "content")
+    before = run.reload.approved_count
+
+    assert EmailRunApprovalService.new(email).approve!
+
+    assert_equal before + 1, run.reload.approved_count,
+      "approve! must bump run.approved_count so the reviewer header reflects per-row approvals"
+  end
+
+  test "approve! does NOT bump counter when transition is refused" do
+    # Counter must only move when the row actually flipped — otherwise
+    # repeated approve! calls on already-approved rows would inflate
+    # the counter past the live row count.
+    run = build_run(blocks: [{ "id" => "a", "type" => "ai", "instructions" => "x" }])
+    email = build_email(run, generated_body: "content")
+
+    # First call flips and bumps.
+    EmailRunApprovalService.new(email).approve!
+    after_first = run.reload.approved_count
+
+    # Second call sees status="approved", refuses, counter must hold.
+    refute EmailRunApprovalService.new(email.reload).approve!
+    assert_equal after_first, run.reload.approved_count,
+      "counter must not move when approve! refuses the transition"
+  end
+
+  test "approve! keeps counter consistent across many per-row approvals" do
+    # Regression for the 2026-05-11 production drift where per-row approvals
+    # left the run's approved_count cached at 0 while live approved rows
+    # were in the hundreds. The reviewer header reads the counter, so the
+    # drift makes "Send All Queued (N)" useless.
+    run = build_run(blocks: [{ "id" => "a", "type" => "ai", "instructions" => "x" }])
+    emails = [users(:regular_user), users(:verified_user), users(:passwordless_user)].map do |user|
+      ue = UserEmail.create!(
+        user: user,
+        generic_email_run: run,
+        email_type: "generic",
+        status: "generated",
+        generated_subject: "subj",
+        generated_body: "body",
+        user_context: {},
+        post_data: {}
+      )
+      ue.update!(conversation_id: ue.id)
+      ue
+    end
+
+    emails.each { |ue| EmailRunApprovalService.new(ue).approve! }
+
+    assert_equal emails.size, run.reload.approved_count,
+      "counter must equal live approved-row count after per-row approvals"
+    assert_equal emails.size, run.user_emails.where(status: "approved").count,
+      "live count sanity check"
+  end
 end

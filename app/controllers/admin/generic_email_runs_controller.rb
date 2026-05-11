@@ -68,9 +68,17 @@ class Admin::GenericEmailRunsController < Admin::BaseController
     end
   end
 
+  # Cap the sidebar to a recipients-window that's actually usable. 5k+ runs
+  # were loading the full collection on every poll (every 3s while
+  # generating), blowing past 5-second pool checkout windows under load.
+  # Pagination is a follow-up; for now the cap is enough to keep the page
+  # interactive while still showing a meaningful slice.
+  REVIEW_LIST_LIMIT = 250
+
   def review
     @runnable = @run
-    @user_emails = @run.user_emails.includes(:user).order(:id)
+    @total_recipients = @run.user_emails.count
+    @user_emails = @run.user_emails.includes(:user).order(:id).limit(REVIEW_LIST_LIMIT)
     if params[:only] == "list"
       render "admin/generic_email_runs/review_list", layout: false
     else
