@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.16.2] - 2026-05-11
+
+### Added
+- Voter guide: U.S. House — California 14th Congressional District (CA-14, Swalwell's vacated seat) is now on `/elections` for the June 2026 California Primary. Race + 9 candidates seeded by `bin/rails t20260511_105305_voter_guide_ca14_endorsements_and_gfc:run` (idempotent). BAJC and Bay Area Hindus United Vote endorsements for Rakhi Israni Singh attached based on a sweep of our partner-org guides; no other partner org has published a CA-14 endorsement for June 2026 as of today.
+
+### Changed
+- `/elections` Govern For California partner logo now uses a white-background render of GFC's site logo. The prior `public/partners/govern-for-california.jpg` was a black-background image that read poorly against the white partner-grid cards. Self-hosted from `governforcalifornia.org`'s header logo.
+
 ## [1.34.16.1] - 2026-05-10
 
 ### Fixed

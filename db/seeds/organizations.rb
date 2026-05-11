@@ -674,6 +674,19 @@ organizations = [
     gl_affinity_score: 70
   },
   {
+    name: "Govern For California",
+    slug: "govern-for-california",
+    description: "Political philanthropy founded by David Crane to counter special-interest influence on California's state and local governments. Supports aligned reform organizations and surfaces transparency on tax, budget, and ballot-measure proposals.",
+    mission_statement: "Counter special interest influence and support like-minded organizations.",
+    core_issues: %w[governance budget transparency],
+    website_url: "https://www.governforcalifornia.org",
+    logo_url: "/partners/govern-for-california.jpg",
+    accent_color: "#F4B942",
+    region: "california",
+    group_type: "advocacy",
+    gl_affinity_score: 70
+  },
+  {
     name: "New California Coalition",
     slug: "new-california-coalition",
     description: "Non-partisan civic action movement building 'California's new political center.' Movement-building over candidate endorsement.",
