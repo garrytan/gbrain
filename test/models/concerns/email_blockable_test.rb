@@ -245,4 +245,179 @@ class EmailBlockableTest < ActiveSupport::TestCase
     ai = @run.blocks.find { |b| b["type"] == "ai" }
     assert_equal "Try again.", ai["instructions"]
   end
+
+  # ──────────────────────────────────────────────────────────────────
+  # approve_all!
+  #
+  # Bulk approval: flips `status: "generated"` → `"approved"` for every
+  # matching row on the run and snapshots run.blocks → user_email.blocks
+  # (with each row's body substituted into the ai block).
+  #
+  # The per-row snapshot semantics are the regression risk — if the bulk
+  # write swaps bodies between rows, or applies row #1's body to every
+  # row, status-only checks would still pass. These tests assert each
+  # row's blocks contain ITS OWN body.
+  # ──────────────────────────────────────────────────────────────────
+
+  test "approve_all! freezes blocks per row, each with its own body" do
+    @run.update_columns(blocks: [
+      { "id" => "g", "type" => "greeting", "role" => "system", "locked" => true },
+      ai_block,
+      { "id" => "u", "type" => "unsubscribe", "role" => "system", "locked" => true }
+    ])
+
+    triples = [
+      [users(:regular_user),     "Body for regular."],
+      [users(:verified_user),    "Body for verified."],
+      [users(:passwordless_user), "Body for passwordless."]
+    ]
+    emails = triples.map do |user, body|
+      ue = UserEmail.create!(
+        generic_email_run: @run,
+        user: user,
+        email_type: "generic",
+        status: "generated",
+        generated_subject: "subj",
+        generated_body: body,
+        user_context: {},
+        post_data: {}
+      )
+      ue.update!(conversation_id: ue.id)
+      ue
+    end
+
+    result = @run.approve_all!
+
+    assert_equal triples.size, result[:approved]
+    emails.each_with_index do |ue, i|
+      ue.reload
+      assert_equal "approved", ue.status
+      assert_not_nil ue.approved_at
+      ai_replacement = ue.blocks.find { |b| b["type"] == "text" && b["style"] == "body" }
+      assert_not_nil ai_replacement, "row #{i} should have an AI→text replacement block"
+      assert_equal triples[i][1], ai_replacement["content"],
+        "row #{i} blocks must contain its OWN body, not another row's"
+      types = ue.blocks.map { |b| b["type"] }
+      assert_equal %w[greeting text unsubscribe], types,
+        "non-AI blocks should pass through unchanged"
+    end
+  end
+
+  test "approve_all! prefers final_body over generated_body per row" do
+    @run.update_columns(blocks: [ai_block])
+
+    ue = UserEmail.create!(
+      generic_email_run: @run,
+      user: users(:regular_user),
+      email_type: "generic",
+      status: "generated",
+      generated_subject: "subj",
+      generated_body: "LLM draft",
+      final_body: "Admin edit",
+      user_context: {},
+      post_data: {}
+    )
+    ue.update!(conversation_id: ue.id)
+
+    @run.approve_all!
+
+    blocks = ue.reload.blocks
+    text = blocks.find { |b| b["type"] == "text" }
+    assert_equal "Admin edit", text["content"],
+      "approve_all! must use user_email.body (final_body when present), matching single-row approve!"
+  end
+
+  test "approve_all! drops the AI block when body is blank (static row)" do
+    @run.update_columns(blocks: [
+      ai_block,
+      { "id" => "sig", "type" => "text", "style" => "signature", "content" => "— Garry" }
+    ])
+
+    ue = UserEmail.create!(
+      generic_email_run: @run,
+      user: users(:regular_user),
+      email_type: "generic",
+      status: "generated",
+      generated_subject: "subj",
+      generated_body: "",
+      user_context: {},
+      post_data: {}
+    )
+    ue.update!(conversation_id: ue.id)
+
+    @run.approve_all!
+
+    blocks = ue.reload.blocks
+    types = blocks.map { |b| b["type"] }
+    assert_not_includes types, "ai"
+    assert_includes types, "text"
+    assert_equal "— Garry", blocks.find { |b| b["type"] == "text" }["content"],
+      "non-AI blocks must survive the drop"
+  end
+
+  test "approve_all! ignores non-generated rows" do
+    @run.update_columns(blocks: [ai_block])
+
+    statuses = %w[generated skipped failed pending approved sending]
+    rows = statuses.zip([
+      users(:regular_user), users(:verified_user), users(:passwordless_user),
+      users(:applicant_user), users(:applicant_user_two), users(:garry_tan)
+    ]).map do |status, user|
+      ue = UserEmail.create!(
+        generic_email_run: @run,
+        user: user,
+        email_type: "generic",
+        status: "pending",
+        generated_subject: "subj",
+        generated_body: "body for #{status}",
+        user_context: {},
+        post_data: {}
+      )
+      ue.update!(conversation_id: ue.id)
+      ue.update_columns(status: status) # bypass state-machine guards for setup
+      [status, ue]
+    end
+
+    result = @run.approve_all!
+
+    assert_equal 1, result[:approved], "only the 'generated' row should be approved"
+    rows.each do |original_status, ue|
+      ue.reload
+      expected = original_status == "generated" ? "approved" : original_status
+      assert_equal expected, ue.status,
+        "row originally in #{original_status} should end at #{expected}"
+    end
+  end
+
+  test "approve_all! syncs run.approved_count to the live count" do
+    @run.update_columns(blocks: [ai_block])
+
+    [users(:regular_user), users(:verified_user)].each do |user|
+      ue = UserEmail.create!(
+        generic_email_run: @run,
+        user: user,
+        email_type: "generic",
+        status: "generated",
+        generated_subject: "subj",
+        generated_body: "body",
+        user_context: {},
+        post_data: {}
+      )
+      ue.update!(conversation_id: ue.id)
+    end
+
+    @run.update_columns(approved_count: 0) # ensure the counter is stale
+
+    result = @run.approve_all!
+
+    assert_equal 2, result[:approved]
+    assert_equal 2, result[:total_approved]
+    assert_equal 2, @run.reload.approved_count
+  end
+
+  test "approve_all! is a no-op when no rows are in 'generated' state" do
+    result = @run.approve_all!
+    assert_equal 0, result[:approved]
+    assert_equal @run.approved_count, result[:total_approved]
+  end
 end

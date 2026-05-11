@@ -132,5 +132,5 @@ gem "sentry-rails", "~> 6.5"
 gem "mission_control-jobs", "~> 1.1"
 
 # Static site for admin docs
-gem "sitepress-rails", github: "sitepress/sitepress", glob: "sitepress-rails/*.gemspec"
+gem "sitepress-rails", github: "sitepress/sitepress", glob: "sitepress-*/*.gemspec"
 gem "markdown-rails"

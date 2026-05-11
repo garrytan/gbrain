@@ -169,13 +169,39 @@ module EmailBlockable
   # Shared approve_all! — flips all generated user_emails to "approved",
   # snapshots run.blocks → user_email.blocks for each (see
   # EmailRunApprovalService), and syncs the run's approved_count counter.
+  #
+  # Bulk write: collapses what was a per-row transaction loop (1 SELECT FOR
+  # UPDATE + 1 UPDATE per row, ×N) into a SELECT + a single UPDATE...FROM
+  # VALUES that carries each row's frozen blocks. At 5500 recipients the
+  # old loop ran for ~4.5 min from a single fiber, pinned a primary AR
+  # connection the whole time, and let polling/middleware exhaust the
+  # per-process Rails pool (15 slots) — production crashed on 2026-05-11.
+  # The bulk write returns in <1s and never holds the connection long
+  # enough for pool exhaustion to be possible.
   def approve_all!
-    approved = 0
-    user_emails.where(status: "generated").find_each do |ue|
-      approved += 1 if EmailRunApprovalService.new(ue).approve!
-    end
+    generated = user_emails.where(status: "generated").to_a
+    return { approved: 0, total_approved: approved_count } if generated.empty?
+
+    approved_at = Time.current
+
+    values_sql = generated.map do |ue|
+      blocks_json = EmailRunApprovalService.new(ue).build_frozen_blocks.to_json
+      UserEmail.sanitize_sql_array(["(?, ?::jsonb)", ue.id, blocks_json])
+    end.join(", ")
+
+    update_sql = UserEmail.sanitize_sql_array([
+      <<~SQL.squish,
+        UPDATE user_emails ue
+        SET status = ?, approved_at = ?, updated_at = ?, blocks = v.blocks
+        FROM (VALUES #{values_sql}) AS v(id, blocks)
+        WHERE ue.id = v.id AND ue.status = ?
+      SQL
+      "approved", approved_at, approved_at, "generated"
+    ])
+    UserEmail.connection.execute(update_sql)
+
     update!(approved_count: user_emails.where(status: "approved").count)
-    { approved: approved, total_approved: reload.approved_count }
+    { approved: generated.size, total_approved: reload.approved_count }
   end
 
   private
