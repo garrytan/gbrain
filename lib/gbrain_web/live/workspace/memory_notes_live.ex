@@ -44,8 +44,14 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
          |> assign(:status, Memories.derive_status(memory))
          |> allow_upload(:files,
            accept: ~w(.md .markdown .txt),
-           max_entries: 20,
-           max_file_size: 5_000_000
+           # Cap matches the brain runtime's postgres pool size
+           # (DEFAULT_POOL_SIZE_FALLBACK = 10 upstream). Beyond that the
+           # brain serializes at the pool, locking other ops; better to
+           # surface a clear "too many files" rejection in the UI.
+           max_entries: 10,
+           max_file_size: 5_000_000,
+           auto_upload: true,
+           progress: &handle_progress/3
          )
          |> load_pages()}
     end
@@ -67,61 +73,58 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
     {:noreply, cancel_upload(socket, :files, ref)}
   end
 
-  def handle_event("save_upload", _params, socket) do
-    memory = socket.assigns.memory
+  # Fires for every progress tick. When an entry hits 100% we consume
+  # it on the spot — no intermediate "Save" button. Drop = saved.
+  defp handle_progress(:files, entry, socket) do
+    if entry.done? do
+      memory = socket.assigns.memory
 
-    results =
-      consume_uploaded_entries(socket, :files, fn %{path: path}, entry ->
-        case File.read(path) do
-          {:ok, bytes} ->
-            name = entry.client_name
-            slug = Memories.slug_for_upload(name)
+      result =
+        consume_uploaded_entry(socket, entry, fn %{path: path} ->
+          name = entry.client_name
+          slug = Memories.slug_for_upload(name)
 
-            case Memories.put_page(memory, slug, bytes) do
-              {:ok, _} ->
-                {:ok, %{name: name, slug: slug, status: :ok}}
+          outcome =
+            case File.read(path) do
+              {:ok, bytes} ->
+                case Memories.put_page(memory, slug, bytes) do
+                  {:ok, _} -> %{name: name, slug: slug, status: :ok}
+                  {:error, reason} -> %{name: name, slug: nil, status: {:error, reason}}
+                end
 
               {:error, reason} ->
-                {:ok, %{name: name, slug: nil, status: {:error, reason}}}
+                %{name: name, slug: nil, status: {:error, {:read_failed, reason}}}
             end
 
-          {:error, reason} ->
-            {:ok,
-             %{
-               name: entry.client_name,
-               slug: nil,
-               status: {:error, {:read_failed, reason}}
-             }}
-        end
-      end)
+          {:ok, outcome}
+        end)
 
-    socket =
-      socket
-      |> assign(:upload_results, results)
-      |> load_pages()
+      socket =
+        socket
+        |> update(:upload_results, &[result | &1])
+        |> load_pages()
+        |> put_flash(
+          (match?(%{status: :ok}, result) && :info) || :error,
+          case result do
+            %{status: :ok, name: name, slug: slug} -> "Saved #{name} → #{slug}"
+            %{status: {:error, _}, name: name} -> "Failed to save #{name}"
+          end
+        )
 
-    flash =
-      cond do
-        Enum.all?(results, &match?(%{status: :ok}, &1)) ->
-          {:info, "Uploaded #{length(results)} file(s)."}
-
-        Enum.any?(results, &match?(%{status: :ok}, &1)) ->
-          ok = Enum.count(results, &match?(%{status: :ok}, &1))
-          fail = length(results) - ok
-          {:info, "Uploaded #{ok}; #{fail} failed (see results below)."}
-
-        true ->
-          {:error, "Upload failed for all #{length(results)} file(s)."}
-      end
-
-    {:noreply, put_flash(socket, elem(flash, 0), elem(flash, 1))}
+      {:noreply, socket}
+    else
+      {:noreply, socket}
+    end
   end
 
   @impl true
   def handle_params(params, _uri, socket) do
+    # The router uses `*slug` so `params["slug"]` is a list of unencoded
+    # path segments — e.g. ["inbox", "foo"] for /notes/inbox/foo. Join
+    # back to upstream's slash-separated slug form.
     case params["slug"] do
-      slug when is_binary(slug) and slug != "" ->
-        {:noreply, load_page(socket, slug)}
+      segments when is_list(segments) and segments != [] ->
+        {:noreply, load_page(socket, Path.join(segments))}
 
       _ ->
         # No slug = "browsing the brain" landing. Render a "Recently
@@ -421,7 +424,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
           <ul>
             <li :for={page <- group.pages}>
               <.link
-                patch={~p"/workspace/brains/#{@memory.id}/notes/#{page.slug}"}
+                patch={~p"/workspace/brains/#{@memory.id}/notes/#{Path.split(page.slug)}"}
                 class={[
                   "block px-2 py-1.5 rounded transition-colors hover:bg-base-content/5",
                   @selected && @selected.slug == page.slug && "bg-base-content/10"
@@ -453,7 +456,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       <ul class="mt-3 flex flex-wrap gap-2">
         <li :for={target <- @links}>
           <.link
-            patch={~p"/workspace/brains/#{@memory.id}/notes/#{target}"}
+            patch={~p"/workspace/brains/#{@memory.id}/notes/#{Path.split(target)}"}
             class="inline-flex items-center px-2.5 py-1 rounded-full bg-base-content/5 hover:bg-base-content/10 text-xs transition-colors"
           >
             {target}
@@ -493,7 +496,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       <ul class="mt-3 divide-y divide-base-content/10 border-y border-base-content/10">
         <li :for={page <- @recent} class="py-3">
           <.link
-            patch={~p"/workspace/brains/#{@memory.id}/notes/#{page.slug}"}
+            patch={~p"/workspace/brains/#{@memory.id}/notes/#{Path.split(page.slug)}"}
             class="flex items-baseline justify-between gap-4 group"
           >
             <div class="min-w-0">
@@ -542,7 +545,6 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
 
       <form
         id="brain-upload-form"
-        phx-submit="save_upload"
         phx-change="validate_upload"
         class={["mt-4", @compact && "mt-2"]}
       >
@@ -614,17 +616,6 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
             </span>
           </li>
         </ul>
-
-        <div class="mt-3 flex items-center gap-3">
-          <button
-            :if={@uploads.files.entries != []}
-            type="submit"
-            class="inline-flex items-center justify-center min-h-[44px] px-5 rounded bg-base-content text-base-100 text-sm font-medium hover:bg-base-content/90 transition-colors disabled:opacity-50"
-            disabled={!Enum.all?(@uploads.files.entries, &(&1.progress == 100))}
-          >
-            Save to brain
-          </button>
-        </div>
       </form>
 
       <p :if={!@compact} class="mt-6 text-xs text-base-content/55">
@@ -666,7 +657,10 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       </h2>
       <ul class="mt-3 divide-y divide-base-content/10 border-y border-base-content/10">
         <li :for={bl <- @backlinks} class="py-3">
-          <.link patch={~p"/workspace/brains/#{@memory.id}/notes/#{bl.slug}"} class="block group">
+          <.link
+            patch={~p"/workspace/brains/#{@memory.id}/notes/#{Path.split(bl.slug)}"}
+            class="block group"
+          >
             <div class="text-sm font-medium group-hover:text-primary transition-colors">
               {bl.title}
             </div>

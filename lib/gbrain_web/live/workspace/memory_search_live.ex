@@ -183,7 +183,7 @@ defmodule GBrainWeb.Workspace.MemorySearchLive do
               <ul class="divide-y divide-base-content/10 border-y border-base-content/10">
                 <li :for={result <- @results} class="py-4">
                   <.link
-                    patch={~p"/workspace/brains/#{@memory.id}/notes/#{result.slug}"}
+                    patch={~p"/workspace/brains/#{@memory.id}/notes/#{Path.split(result.slug)}"}
                     class="block group"
                   >
                     <div class="flex items-baseline justify-between gap-4">
