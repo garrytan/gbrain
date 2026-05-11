@@ -49,7 +49,7 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
            Memories.find_external_client_by_token(memory, raw_token),
          {:ok, %{base_url: base_url, access_token: access_token}} <-
            Memories.exchange_external_for_access_token(client),
-         {:ok, body, conn} <- read_or_reencode_body(conn),
+         {:ok, body} <- read_raw_body(conn),
          {:ok, %Req.Response{status: status, body: resp_body, headers: headers}} <-
            proxy_request(base_url, access_token, body) do
       conn
@@ -93,24 +93,25 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
     end
   end
 
-  # Phoenix's pipeline runs Plug.Parsers before our route, so by the
-  # time we reach the proxy `read_body` returns "" (the body was already
-  # parsed into `conn.body_params`). Re-encode that map to JSON for the
-  # forward. If Plug.Parsers wasn't run (e.g. unit test, raw plug pipe),
-  # fall back to the raw body.
-  defp read_or_reencode_body(conn) do
-    case conn.body_params do
-      %Plug.Conn.Unfetched{} ->
-        case Plug.Conn.read_body(conn, length: 8 * 1024 * 1024) do
-          {:ok, body, conn} -> {:ok, body, conn}
-          {:more, _, conn} -> {:error, {:body_too_large, conn}}
-          {:error, reason} -> {:error, {:body_read, reason}}
-        end
+  # `Plug.Parsers` runs before this plug, but `CacheBodyReader` snapshots
+  # the raw bytes for `/brains/:id/mcp` on the way through, so we can
+  # forward the original JSONRPC byte-for-byte. Re-encoding from
+  # `conn.body_params` would lose whitespace + key-order fidelity and
+  # do pointless work; that's why the cache exists.
+  #
+  # If the cache is missing (a test path that bypasses `Plug.Parsers`,
+  # or someone removes the prefix from `CacheBodyReader`), fall back
+  # to reading the body directly — never silently re-encode.
+  defp read_raw_body(conn) do
+    case GBrainWeb.CacheBodyReader.read_raw_body(conn) do
+      body when is_binary(body) ->
+        {:ok, body}
 
-      params when is_map(params) ->
-        case Jason.encode(params) do
-          {:ok, json} -> {:ok, json, conn}
-          {:error, reason} -> {:error, {:body_encode, reason}}
+      nil ->
+        case Plug.Conn.read_body(conn, length: 8 * 1024 * 1024) do
+          {:ok, body, _conn} -> {:ok, body}
+          {:more, _, _conn} -> {:error, :body_too_large}
+          {:error, reason} -> {:error, {:body_read, reason}}
         end
     end
   end

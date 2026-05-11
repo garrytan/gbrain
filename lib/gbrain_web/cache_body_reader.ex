@@ -1,22 +1,24 @@
 defmodule GBrainWeb.CacheBodyReader do
   @moduledoc """
   Custom `body_reader` for `Plug.Parsers` that caches the raw request
-  body on a narrow allowlist of paths (`/inference/*`). The inference
-  proxy forwards the original JSON bytes to the upstream provider —
-  re-encoding `body_params` would mean an unnecessary parse + serialize
-  in the hot path (and any future provider that does byte-comparison
-  caching would break).
+  body for proxy routes that forward the bytes upstream unchanged:
+
+    - `/inference/*` — the inference proxy (Anthropic/OpenAI)
+    - `/brains/:id/mcp` — the Memory MCP proxy
+
+  Both forward the original JSON bytes verbatim. Re-encoding from
+  `body_params` would mean an unnecessary parse + serialize in the hot
+  path, change byte-for-byte fidelity, and break any future provider
+  that does request signing or byte-comparison caching.
 
   `Plug.Parsers` still parses the body normally; we just snapshot the
   bytes on the way through.
 
-  Read the assembled body with `read_raw_body!/1` — it pops the
-  cached iolist off `conn.assigns` and returns a binary.
+  Read the assembled body with `read_raw_body/1` — it returns a binary,
+  or nil if the request wasn't on the allowlist.
   """
 
   alias Plug.Conn
-
-  @cached_paths ["/inference/"]
 
   @doc false
   # Plug.Conn.read_body/2 returns {:ok, body, conn} | {:more, body, conn}
@@ -32,12 +34,17 @@ defmodule GBrainWeb.CacheBodyReader do
   end
 
   defp maybe_cache(%Conn{request_path: path} = conn, chunk) do
-    if Enum.any?(@cached_paths, &String.starts_with?(path, &1)) do
+    if cached?(path) do
       existing = conn.assigns[:raw_body_chunks] || []
       Conn.assign(conn, :raw_body_chunks, [chunk | existing])
     else
       conn
     end
+  end
+
+  defp cached?(path) do
+    String.starts_with?(path, "/inference/") or
+      (String.starts_with?(path, "/brains/") and String.ends_with?(path, "/mcp"))
   end
 
   @doc """
