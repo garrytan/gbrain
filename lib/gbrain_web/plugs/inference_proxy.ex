@@ -371,8 +371,20 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
         lines = String.split(resp.body, ~r/\r?\n/)
 
         case Providers.extract_streaming_usage(cfg, lines) do
-          {:complete, usage} -> usage
-          {:partial, usage} -> usage
+          {:complete, usage} ->
+            usage
+
+          {:partial, usage} ->
+            # Stream closed before the configured final event. Usage
+            # counts may be incomplete — log so operators notice
+            # systematic stream-aborts or a provider format change.
+            Logger.warning(
+              "[inference] SSE stream ended without final event " <>
+                "(provider expected event=#{inspect(cfg.streaming.final_event)}); " <>
+                "tokens recorded may be partial"
+            )
+
+            usage
         end
 
       is_binary(resp.body) ->

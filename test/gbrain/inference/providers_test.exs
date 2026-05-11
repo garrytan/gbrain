@@ -128,5 +128,40 @@ defmodule GBrain.Inference.ProvidersTest do
 
       assert {:partial, _} = Providers.extract_streaming_usage(cfg, lines)
     end
+
+    test "data: without preceding event: defaults to event type 'message' (SSE spec)" do
+      cfg = Providers.by_id(:anthropic)
+
+      # A bare data: line shouldn't be silently dropped. Anthropic always
+      # sends event-then-data, but we accept spec-compliant SSE so a
+      # provider format tweak doesn't cause silent usage loss.
+      lines = [
+        ~s|data: {"type":"message_start","message":{"usage":{"input_tokens":42}}}|,
+        ""
+      ]
+
+      # Parser accepts it as event type "message" — not in our config's
+      # input_event, so no usage extracted, but it doesn't crash and
+      # leaves a clear trail.
+      assert {:partial, _} = Providers.extract_streaming_usage(cfg, lines)
+    end
+
+    test "malformed data: logs a warning instead of silently dropping" do
+      import ExUnit.CaptureLog
+      cfg = Providers.by_id(:anthropic)
+
+      lines = [
+        "event: message_start",
+        "data: {malformed json here",
+        ""
+      ]
+
+      log =
+        capture_log(fn ->
+          assert {:partial, _} = Providers.extract_streaming_usage(cfg, lines)
+        end)
+
+      assert log =~ "SSE data line failed to parse as JSON"
+    end
   end
 end

@@ -9,11 +9,12 @@ defmodule GBrain.Inference.Providers do
   We carry *just enough* protocol awareness to:
     - rewrite the auth header (so the real provider key never reaches
       the tenant VM)
-    - parse `model` from the request body to enforce the per-plan
-      allowlist
+    - parse `model` from the request body for inspection
     - parse `usage` from the response (or final SSE event) to record
-      token counts for cap enforcement and billing visibility
+      token counts for visibility
   """
+
+  require Logger
 
   @providers %{
     anthropic: %{
@@ -137,9 +138,12 @@ defmodule GBrain.Inference.Providers do
 
   def extract_streaming_usage(_, _), do: {:partial, %{}}
 
-  # SSE events come as alternating `event: TYPE` and `data: JSON`
-  # lines (plus blank separators). Walk and emit {type, payload}
-  # tuples for each complete pair.
+  # SSE events come as `event: TYPE` + `data: JSON` line pairs (plus
+  # blank separators). Per the SSE spec, `data:` without a preceding
+  # `event:` defaults to event type `message` — we accept that shape
+  # so a provider format change doesn't silently strip usage. JSON
+  # parse failures log a warning so operators notice if a provider
+  # ships malformed events.
   defp parse_sse_events(lines) do
     {events, _} =
       Enum.reduce(lines, {[], nil}, fn line, {events, current_event} ->
@@ -148,12 +152,22 @@ defmodule GBrain.Inference.Providers do
             type = line |> String.replace_prefix("event: ", "") |> String.trim()
             {events, type}
 
-          String.starts_with?(line, "data: ") and is_binary(current_event) ->
+          String.starts_with?(line, "data: ") ->
             data = String.replace_prefix(line, "data: ", "")
+            # SSE default event type when no preceding `event:` line.
+            event_type = current_event || "message"
 
             case Jason.decode(data) do
-              {:ok, payload} -> {[{current_event, payload} | events], nil}
-              _ -> {events, nil}
+              {:ok, payload} ->
+                {[{event_type, payload} | events], nil}
+
+              {:error, reason} ->
+                Logger.warning(
+                  "[inference] SSE data line failed to parse as JSON, dropping " <>
+                    "(event=#{inspect(event_type)} bytes=#{byte_size(data)} reason=#{inspect(reason)})"
+                )
+
+                {events, nil}
             end
 
           true ->
