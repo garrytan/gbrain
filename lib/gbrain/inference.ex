@@ -279,22 +279,16 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  True if the consumer is over their monthly cap or has been
-  shut off. Used by the proxy plug as the gate before forwarding.
+  True if the consumer has been manually shut off. The proxy uses
+  this as the only gate before forwarding — there's no auto-cap. If
+  abuse happens, operators see it via `mix gbrain.inference.hot` and
+  shut the offender off manually.
   """
-  @spec over_cap?(consumer()) :: boolean()
-  def over_cap?(consumer) do
+  @spec shutoff?(consumer()) :: boolean()
+  def shutoff?(consumer) do
     case get_entitlement(consumer) do
-      nil ->
-        # No entitlement yet (e.g., consumer mid-provision). Allow.
-        false
-
-      ent ->
-        cond do
-          ent.inference_shutoff_at != nil -> true
-          ent.inference_cap_cents_monthly == nil -> false
-          true -> spend_cents(consumer, month_start()) >= ent.inference_cap_cents_monthly
-        end
+      nil -> false
+      ent -> ent.inference_shutoff_at != nil
     end
   end
 
@@ -320,13 +314,6 @@ defmodule GBrain.Inference do
     })
   end
 
-  @doc "Set the monthly cap (in cents). nil = unlimited."
-  @spec set_monthly_cap(consumer(), integer() | nil) ::
-          :ok | {:error, :no_entitlement}
-  def set_monthly_cap(consumer, cap_cents) when is_integer(cap_cents) or is_nil(cap_cents) do
-    update_entitlement(consumer, %{inference_cap_cents_monthly: cap_cents})
-  end
-
   defp get_entitlement({:memory, id}), do: Repo.get_by(MemoryEntitlement, memory_id: id)
   defp get_entitlement({:harness, id}), do: Repo.get_by(HarnessEntitlement, harness_id: id)
 
@@ -343,9 +330,5 @@ defmodule GBrain.Inference do
 
   defp now do
     DateTime.utc_now() |> DateTime.truncate(:microsecond)
-  end
-
-  defp month_start do
-    %{DateTime.utc_now() | day: 1, hour: 0, minute: 0, second: 0, microsecond: {0, 0}}
   end
 end

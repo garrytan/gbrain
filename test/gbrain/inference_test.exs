@@ -192,7 +192,7 @@ defmodule GBrain.InferenceTest do
     end
   end
 
-  describe "spend_cents/2 + over_cap?/1" do
+  describe "spend_cents/2 + shutoff?/1" do
     test "sums cost across calls; ignores non-ok rows", %{memory: m} do
       base = %{
         provider: "anthropic",
@@ -205,56 +205,28 @@ defmodule GBrain.InferenceTest do
       }
 
       {:ok, _} = Inference.record_call({:memory, m.id}, base)
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "capped"))
+      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "upstream_error"))
 
       # One ok call: 1M × 100c/M (input) + 500K × 500c/M (output) = 100 + 250 = 350 cents
       assert Inference.spend_cents({:memory, m.id}, ~U[2026-01-01 00:00:00Z]) == 350
     end
 
-    test "over_cap? false when no cap set", %{memory: m} do
-      refute Inference.over_cap?({:memory, m.id})
+    test "shutoff? false by default", %{memory: m} do
+      refute Inference.shutoff?({:memory, m.id})
     end
 
-    test "over_cap? false when under the cap", %{memory: m} do
-      :ok = Inference.set_monthly_cap({:memory, m.id}, 1_000)
-
-      {:ok, _} =
-        Inference.record_call({:memory, m.id}, %{
-          provider: "anthropic",
-          model: "claude-haiku-4-5-20251001",
-          endpoint: "messages",
-          duration_ms: 250,
-          status: "ok",
-          input_tokens: 1_000_000,
-          output_tokens: 0
-        })
-
-      refute Inference.over_cap?({:memory, m.id})
-    end
-
-    test "over_cap? true when at or above the cap", %{memory: m} do
-      :ok = Inference.set_monthly_cap({:memory, m.id}, 100)
-
-      {:ok, _} =
-        Inference.record_call({:memory, m.id}, %{
-          provider: "anthropic",
-          model: "claude-haiku-4-5-20251001",
-          endpoint: "messages",
-          duration_ms: 250,
-          status: "ok",
-          input_tokens: 1_000_000,
-          output_tokens: 0
-        })
-
-      assert Inference.over_cap?({:memory, m.id})
-    end
-
-    test "over_cap? true when shutoff is set, regardless of spend", %{memory: m} do
+    test "shutoff? true after shutoff/2; false after clear_shutoff/1", %{memory: m} do
       :ok = Inference.shutoff({:memory, m.id}, "smoke test")
-      assert Inference.over_cap?({:memory, m.id})
+      assert Inference.shutoff?({:memory, m.id})
 
       :ok = Inference.clear_shutoff({:memory, m.id})
-      refute Inference.over_cap?({:memory, m.id})
+      refute Inference.shutoff?({:memory, m.id})
+    end
+
+    test "shutoff? false when consumer has no entitlement", _ do
+      org = org_fixture()
+      orphan = memory_fixture(org)
+      refute Inference.shutoff?({:memory, orphan.id})
     end
   end
 
@@ -278,13 +250,9 @@ defmodule GBrain.InferenceTest do
       assert {:error, :no_entitlement} = Inference.clear_shutoff({:memory, orphan.id})
     end
 
-    test "set_monthly_cap returns {:error, :no_entitlement}", %{orphan: orphan} do
-      assert {:error, :no_entitlement} = Inference.set_monthly_cap({:memory, orphan.id}, 5000)
-    end
-
-    test "over_cap? still returns false (mid-provision should not be over its non-existent cap)",
+    test "shutoff? still returns false (mid-provision is not 'shut off')",
          %{orphan: orphan} do
-      refute Inference.over_cap?({:memory, orphan.id})
+      refute Inference.shutoff?({:memory, orphan.id})
     end
   end
 end

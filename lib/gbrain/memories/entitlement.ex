@@ -13,7 +13,6 @@ defmodule GBrain.Memories.Entitlement do
   schema "memory_entitlements" do
     field :stripe_subscription_id, :string
 
-    field :inference_cap_cents_monthly, :integer
     field :inference_shutoff_at, :utc_datetime_usec
     field :inference_shutoff_reason, :string
 

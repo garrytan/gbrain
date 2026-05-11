@@ -1,9 +1,9 @@
 defmodule GBrainWeb.Plugs.InferenceProxyTest do
   @moduledoc """
-  Auth + cap bailout tests for the outbound inference proxy. These
-  paths bail before any upstream HTTP call, so no Bypass / Req mock
-  surface is needed. The happy path (real upstream forwarding) is
-  verified during the staging smoke test (see docs/healthcheck.md →
+  Auth + shutoff bailout tests for the outbound inference proxy.
+  These paths bail before any upstream HTTP call, so no Bypass / Req
+  mock surface is needed. The happy path (real upstream forwarding)
+  is verified during the staging smoke test (see docs/healthcheck.md →
   boot timeline).
   """
   use GBrainWeb.ConnCase, async: false
@@ -71,7 +71,7 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
     end
   end
 
-  describe "cap + shutoff bailouts" do
+  describe "shutoff bailout" do
     test "shutoff → 429 + a usage row tagged shutoff", %{
       conn: conn,
       memory: memory,
@@ -97,46 +97,6 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
         )
 
       assert row.status == "shutoff"
-    end
-
-    test "over monthly cap → 429 + a usage row tagged capped", %{
-      conn: conn,
-      memory: memory,
-      token: token
-    } do
-      :ok = Inference.set_monthly_cap({:memory, memory.id}, 100)
-
-      # Seed a $2.00 historical call (2M tokens × 100c/M = 200 cents)
-      # against the $1.00 cap. Uses the real hardcoded haiku rate.
-      {:ok, _} =
-        Inference.record_call({:memory, memory.id}, %{
-          provider: "anthropic",
-          model: "claude-haiku-4-5-20251001",
-          endpoint: "messages",
-          duration_ms: 250,
-          status: "ok",
-          input_tokens: 2_000_000,
-          output_tokens: 0
-        })
-
-      conn =
-        conn
-        |> put_req_header("x-api-key", token)
-        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
-
-      assert conn.status == 429
-      assert Jason.decode!(conn.resp_body)["error"] == "inference_cap_exceeded"
-
-      capped =
-        Repo.one(
-          from(u in Usage,
-            where: u.consumer_type == "memory" and u.consumer_id == ^memory.id,
-            where: u.status == "capped",
-            limit: 1
-          )
-        )
-
-      refute capped == nil
     end
   end
 

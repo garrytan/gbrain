@@ -63,7 +63,7 @@ defmodule GBrain.Inference.ReportsTest do
       assert sonnet.model == @sonnet and sonnet.calls == 1 and sonnet.cost_cents == 1050
     end
 
-    test "ignores non-ok rows (capped, model_denied, etc.)", %{memory: m} do
+    test "ignores non-ok rows (shutoff, model_denied, upstream_error)", %{memory: m} do
       base = %{
         provider: "anthropic",
         model: @haiku,
@@ -74,7 +74,7 @@ defmodule GBrain.Inference.ReportsTest do
       }
 
       {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "ok"))
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "capped"))
+      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "shutoff"))
       {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "upstream_error"))
 
       summary = Reports.summary({:memory, m.id}, ~U[2026-01-01 00:00:00Z])

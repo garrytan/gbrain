@@ -14,7 +14,7 @@ defmodule GBrain.Inference.Usage do
   @type t :: %__MODULE__{}
 
   @consumer_types ~w(memory harness)
-  @statuses ~w(ok upstream_error capped model_denied shutoff)
+  @statuses ~w(ok upstream_error model_denied shutoff)
 
   schema "inference_usage" do
     field :consumer_type, :string

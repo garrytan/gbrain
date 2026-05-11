@@ -85,9 +85,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy.ThreatTest do
 
       # Try to spoof the consumer id via various headers. Should be
       # ignored — we identify by token only, so this brain (memory)
-      # makes a call and is NOT mistakenly counted against `other_memory`.
-      :ok = Inference.set_monthly_cap({:memory, memory.id}, 1_000_000)
-
+      # is NOT mistakenly gated against `other_memory`'s shutoff.
       conn =
         conn
         |> put_req_header("x-api-key", token)

@@ -82,7 +82,6 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     else
       :token_missing -> reply_unauthorized(conn, "missing inference token")
       :token_not_found -> reply_unauthorized(conn, "invalid or revoked inference token")
-      {:capped, _row} -> reply_capped(conn)
       {:shutoff, _row} -> reply_shutoff(conn)
       {:error, {:body_too_large, _}} -> reply_error(conn, 413, "request body too large")
       {:error, {:body_read, _}} -> reply_error(conn, 400, "could not read request body")
@@ -122,38 +121,22 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     end
   end
 
-  # === Cap + shutoff =====================================================
+  # === Shutoff gate ======================================================
 
   defp check_cap(consumer, provider, endpoint, idempotency_key, started_at) do
-    if Inference.over_cap?(consumer) do
-      kind = if shutoff?(consumer), do: :shutoff, else: :capped
-
+    if Inference.shutoff?(consumer) do
       Inference.record_call(consumer, %{
         provider: Atom.to_string(provider),
         model: "unknown",
         endpoint: endpoint,
         duration_ms: elapsed_ms(started_at),
-        status: Atom.to_string(kind),
+        status: "shutoff",
         idempotency_key: idempotency_key
       })
 
-      {kind, nil}
+      {:shutoff, nil}
     else
       :ok
-    end
-  end
-
-  defp shutoff?({:memory, id}) do
-    case GBrain.Repo.get_by(GBrain.Memories.Entitlement, memory_id: id) do
-      %{inference_shutoff_at: %DateTime{}} -> true
-      _ -> false
-    end
-  end
-
-  defp shutoff?({:harness, id}) do
-    case GBrain.Repo.get_by(GBrain.Harnesses.Entitlement, harness_id: id) do
-      %{inference_shutoff_at: %DateTime{}} -> true
-      _ -> false
     end
   end
 
@@ -395,10 +378,6 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
   defp reply_unauthorized(conn, reason) do
     json_resp(conn, 401, %{error: "unauthorized", reason: reason})
-  end
-
-  defp reply_capped(conn) do
-    json_resp(conn, 429, %{error: "inference_cap_exceeded", window: "month"})
   end
 
   defp reply_shutoff(conn) do
