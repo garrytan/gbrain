@@ -171,6 +171,19 @@ defmodule GBrainWeb.Router do
     post "/:memory_id/mcp", MemoryProxyController, :call
   end
 
+  # ── Inference proxy ────────────────────────────────────────────
+  # Mothership-mediated LLM calls. Tenant runtimes (brain, harness)
+  # configure their SDKs with `*_BASE_URL` pointing here and present a
+  # per-consumer inference token as the SDK's "api key". We swap in
+  # the real provider key (held only on the mothership), forward, and
+  # record token usage. Caps + shutoff enforced before forwarding.
+  scope "/inference", GBrainWeb do
+    pipe_through :api
+
+    post "/anthropic/v1/messages", InferenceController, :anthropic_messages
+    post "/openai/v1/embeddings", InferenceController, :openai_embeddings
+  end
+
   # ── Admin (operator tools) ─────────────────────────────────────
   # Allow-list-gated operator surface. The pipeline 404s any user not
   # in :gbrain, :admin_emails — the section's existence isn't part

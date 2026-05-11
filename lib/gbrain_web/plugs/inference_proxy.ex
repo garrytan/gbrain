@@ -1,0 +1,424 @@
+defmodule GBrainWeb.Plugs.InferenceProxy do
+  @moduledoc """
+  Outbound proxy that lets tenant VMs (brain + harness runtimes) make
+  Anthropic / OpenAI calls without ever holding a real provider key.
+  The runtime SDK is configured with `*_BASE_URL` pointing at us and
+  `*_API_KEY` set to a per-consumer mothership token; we validate the
+  token, look up the consumer, swap the auth header for the real
+  provider key (held only on the mothership), and forward.
+
+  ## Order of operations
+
+    1. Pull the inference token from `x-api-key` (Anthropic shape) or
+       `Authorization: Bearer …` (OpenAI shape).
+    2. SHA-256 lookup → `{:memory|:harness, id}` or 401.
+    3. `Inference.over_cap?/1` (covers shutoff + monthly cap) — 429 +
+       a usage row tagged `status: "capped"` or `"shutoff"`.
+    4. Read raw request body (Plug.Parsers is bypassed on these routes).
+    5. Forward to the upstream provider URL with the real key. Response
+       body is returned verbatim (no transformation).
+    6. Record a usage row with token counts + duration + status.
+
+  ## Body-content redaction
+
+  The plug never logs prompts, completions, or any request/response
+  body. Only metadata (consumer, provider, model, status, tokens,
+  duration) reaches Logger. Pinned by tests in
+  `test/security/inference_proxy_threat_test.exs`.
+  """
+
+  import Plug.Conn
+  require Logger
+
+  alias GBrain.Inference
+  alias GBrain.Inference.Providers
+
+  # Hard 5-minute timeout per request. Long enough for the slowest
+  # Anthropic Messages call; short enough that we don't accumulate
+  # half-dead streams.
+  @timeout_ms 5 * 60 * 1000
+  @max_body_bytes 10 * 1024 * 1024
+
+  # Headers we never forward in either direction (hop-by-hop +
+  # transport-encoding + things the proxy sets itself).
+  @hop_by_hop ~w(host connection keep-alive transfer-encoding content-length proxy-authorization upgrade)
+
+  @doc """
+  Run the proxy for a specific provider and upstream path. Invoked
+  from `GBrainWeb.InferenceController` actions; not a `Plug.init/call`
+  plug in its own right (we want the controller to declare which
+  provider+path we're targeting).
+
+      run(conn, provider: :anthropic, upstream_path: "/v1/messages",
+                  endpoint_label: "messages")
+  """
+  @spec run(Plug.Conn.t(), keyword()) :: Plug.Conn.t()
+  def run(conn, opts) do
+    started_at = System.monotonic_time(:millisecond)
+    provider = Keyword.fetch!(opts, :provider)
+    upstream_path = Keyword.fetch!(opts, :upstream_path)
+    endpoint_label = Keyword.fetch!(opts, :endpoint_label)
+    cfg = Providers.by_id(provider) || raise "unknown provider: #{provider}"
+
+    idempotency_key = conn |> get_req_header("idempotency-key") |> List.first()
+
+    with {:ok, token} <- extract_token(conn),
+         {:ok, consumer} <- find_consumer(token),
+         :ok <- check_cap(consumer, provider, endpoint_label, idempotency_key, started_at),
+         {:ok, body, conn} <- read_body_or_error(conn),
+         model <- parse_model(cfg, body) do
+      forward_and_record(
+        conn,
+        consumer,
+        provider,
+        cfg,
+        upstream_path,
+        endpoint_label,
+        model,
+        body,
+        idempotency_key,
+        started_at
+      )
+    else
+      :token_missing -> reply_unauthorized(conn, "missing inference token")
+      :token_not_found -> reply_unauthorized(conn, "invalid or revoked inference token")
+      {:capped, _row} -> reply_capped(conn)
+      {:shutoff, _row} -> reply_shutoff(conn)
+      {:error, {:body_too_large, _}} -> reply_error(conn, 413, "request body too large")
+      {:error, {:body_read, _}} -> reply_error(conn, 400, "could not read request body")
+      {:error, reason} -> reply_bad_gateway(conn, reason)
+    end
+  end
+
+  # === Auth + lookup =====================================================
+
+  defp extract_token(conn) do
+    cond do
+      token = first_header(conn, "x-api-key") -> {:ok, token}
+      token = bearer(conn) -> {:ok, token}
+      true -> :token_missing
+    end
+  end
+
+  defp first_header(conn, name) do
+    case get_req_header(conn, name) do
+      [value | _] when value != "" -> value
+      _ -> nil
+    end
+  end
+
+  defp bearer(conn) do
+    case get_req_header(conn, "authorization") do
+      ["Bearer " <> token | _] when token != "" -> token
+      ["bearer " <> token | _] when token != "" -> token
+      _ -> nil
+    end
+  end
+
+  defp find_consumer(token) do
+    case Inference.find_consumer_by_token(token) do
+      nil -> :token_not_found
+      consumer -> {:ok, consumer}
+    end
+  end
+
+  # === Cap + shutoff =====================================================
+
+  defp check_cap(consumer, provider, endpoint, idempotency_key, started_at) do
+    if Inference.over_cap?(consumer) do
+      kind = if shutoff?(consumer), do: :shutoff, else: :capped
+
+      Inference.record_call(consumer, %{
+        provider: Atom.to_string(provider),
+        model: "unknown",
+        endpoint: endpoint,
+        duration_ms: elapsed_ms(started_at),
+        status: Atom.to_string(kind),
+        idempotency_key: idempotency_key
+      })
+
+      {kind, nil}
+    else
+      :ok
+    end
+  end
+
+  defp shutoff?({:memory, id}) do
+    case GBrain.Repo.get_by(GBrain.Memories.Entitlement, memory_id: id) do
+      %{inference_shutoff_at: %DateTime{}} -> true
+      _ -> false
+    end
+  end
+
+  defp shutoff?({:harness, id}) do
+    case GBrain.Repo.get_by(GBrain.Harnesses.Entitlement, harness_id: id) do
+      %{inference_shutoff_at: %DateTime{}} -> true
+      _ -> false
+    end
+  end
+
+  # === Body handling =====================================================
+
+  # Phoenix's endpoint pipeline runs Plug.Parsers before us, so on the
+  # JSON content-type the body is already parsed into conn.body_params
+  # by the time we get here — read_body returns "". Mirror the
+  # MemoryProxy pattern: if body_params is populated, re-encode to JSON
+  # for forwarding; otherwise fall back to read_body for raw bytes.
+  defp read_body_or_error(conn) do
+    case conn.body_params do
+      %Plug.Conn.Unfetched{} ->
+        case Plug.Conn.read_body(conn, length: @max_body_bytes) do
+          {:ok, body, conn} -> {:ok, body, conn}
+          {:more, _, conn} -> {:error, {:body_too_large, conn}}
+          {:error, reason} -> {:error, {:body_read, reason}}
+        end
+
+      params when is_map(params) ->
+        case Jason.encode(params) do
+          {:ok, body} -> {:ok, body, conn}
+          {:error, reason} -> {:error, {:body_read, reason}}
+        end
+    end
+  end
+
+  defp parse_model(cfg, body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, parsed} -> Providers.extract_model(cfg, parsed)
+      _ -> nil
+    end
+  end
+
+  defp parse_model(_, _), do: nil
+
+  # === Forward to upstream + record ======================================
+
+  defp forward_and_record(
+         conn,
+         consumer,
+         provider,
+         cfg,
+         upstream_path,
+         endpoint_label,
+         model,
+         body,
+         idempotency_key,
+         started_at
+       ) do
+    upstream_url = cfg.upstream_base <> upstream_path
+
+    case build_upstream_headers(conn, cfg, provider) do
+      {:error, :no_api_key} ->
+        Inference.record_call(consumer, %{
+          provider: Atom.to_string(provider),
+          model: model || "unknown",
+          endpoint: endpoint_label,
+          duration_ms: elapsed_ms(started_at),
+          status: "upstream_error",
+          idempotency_key: idempotency_key
+        })
+
+        reply_bad_gateway(conn, :no_provider_key)
+
+      {:ok, headers} ->
+        forward_request(
+          conn,
+          consumer,
+          provider,
+          cfg,
+          upstream_url,
+          endpoint_label,
+          model,
+          body,
+          headers,
+          idempotency_key,
+          started_at
+        )
+    end
+  end
+
+  defp forward_request(
+         conn,
+         consumer,
+         provider,
+         cfg,
+         upstream_url,
+         endpoint_label,
+         model,
+         body,
+         headers,
+         idempotency_key,
+         started_at
+       ) do
+    case Req.post(
+           url: upstream_url,
+           headers: headers,
+           body: body,
+           receive_timeout: @timeout_ms,
+           decode_body: false
+         ) do
+      {:ok, resp} ->
+        usage = extract_usage(cfg, resp)
+
+        Inference.record_call(consumer, %{
+          provider: Atom.to_string(provider),
+          model: model || "unknown",
+          endpoint: endpoint_label,
+          duration_ms: elapsed_ms(started_at),
+          status: if(resp.status in 200..299, do: "ok", else: "upstream_error"),
+          upstream_status: resp.status,
+          input_tokens: usage[:input],
+          output_tokens: usage[:output],
+          cache_read_input_tokens: usage[:cache_read],
+          cache_creation_input_tokens: usage[:cache_write],
+          idempotency_key: idempotency_key
+        })
+
+        conn
+        |> copy_response_headers(resp.headers)
+        |> resp(resp.status, response_body(resp.body))
+        |> send_resp()
+        |> halt()
+
+      {:error, reason} ->
+        Inference.record_call(consumer, %{
+          provider: Atom.to_string(provider),
+          model: model || "unknown",
+          endpoint: endpoint_label,
+          duration_ms: elapsed_ms(started_at),
+          status: "upstream_error",
+          idempotency_key: idempotency_key
+        })
+
+        reply_bad_gateway(conn, reason)
+    end
+  end
+
+  # Rewrite client headers for the upstream call: drop the inference
+  # token, inject the real provider key, drop hop-by-hop, pass through
+  # the provider's configured passthrough headers (anthropic-version,
+  # etc.).
+  defp build_upstream_headers(conn, cfg, provider) do
+    case real_key_for(provider) do
+      {:ok, real_key} ->
+        passthrough =
+          conn.req_headers
+          |> Enum.filter(fn {name, _} ->
+            downcased = String.downcase(name)
+            downcased in Enum.map(cfg.pass_headers, &String.downcase/1)
+          end)
+
+        auth = auth_header(cfg.auth, real_key)
+
+        {:ok,
+         [auth | passthrough] ++
+           [
+             {"content-type", "application/json"},
+             {"accept", "application/json, text/event-stream"}
+           ]}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp auth_header({:header, name}, key), do: {String.downcase(name), key}
+  defp auth_header({:header, name, prefix}, key), do: {String.downcase(name), prefix <> key}
+
+  defp real_key_for(:anthropic), do: fetch_key(:anthropic_api_key)
+  defp real_key_for(:openai), do: fetch_key(:openai_api_key)
+
+  defp fetch_key(config_key) do
+    case Application.get_env(:gbrain, :inference)[config_key] do
+      key when is_binary(key) and key != "" -> {:ok, key}
+      _ -> {:error, :no_api_key}
+    end
+  end
+
+  # Strip headers we shouldn't forward back to the client (hop-by-hop +
+  # transport encoding — Plug will recompute content-length).
+  defp copy_response_headers(conn, headers) when is_map(headers) do
+    Enum.reduce(headers, conn, fn {name, values}, acc ->
+      lname = String.downcase(to_string(name))
+
+      if lname in @hop_by_hop do
+        acc
+      else
+        Enum.reduce(List.wrap(values), acc, fn v, c ->
+          put_resp_header(c, lname, to_string(v))
+        end)
+      end
+    end)
+  end
+
+  defp copy_response_headers(conn, _), do: conn
+
+  defp response_body(body) when is_binary(body), do: body
+  defp response_body(body) when is_list(body), do: IO.iodata_to_binary(body)
+  defp response_body(body) when is_map(body), do: Jason.encode!(body)
+  defp response_body(_), do: ""
+
+  defp extract_usage(cfg, %Req.Response{} = resp) do
+    content_type =
+      case resp.headers do
+        %{"content-type" => [ct | _]} -> ct
+        %{} -> ""
+        _ -> ""
+      end
+
+    cond do
+      String.starts_with?(content_type, "text/event-stream") and is_binary(resp.body) ->
+        # Final-event usage extraction — see Providers.extract_streaming_usage.
+        lines = String.split(resp.body, ~r/\r?\n/)
+
+        case Providers.extract_streaming_usage(cfg, lines) do
+          {:complete, usage} -> usage
+          {:partial, usage} -> usage
+        end
+
+      is_binary(resp.body) ->
+        case Jason.decode(resp.body) do
+          {:ok, parsed} -> Providers.extract_usage(cfg, parsed)
+          _ -> %{}
+        end
+
+      is_map(resp.body) ->
+        Providers.extract_usage(cfg, resp.body)
+
+      true ->
+        %{}
+    end
+  end
+
+  defp elapsed_ms(started_at), do: System.monotonic_time(:millisecond) - started_at
+
+  # === Replies ===========================================================
+
+  defp reply_unauthorized(conn, reason) do
+    json_resp(conn, 401, %{error: "unauthorized", reason: reason})
+  end
+
+  defp reply_capped(conn) do
+    json_resp(conn, 429, %{error: "inference_cap_exceeded", window: "month"})
+  end
+
+  defp reply_shutoff(conn) do
+    json_resp(conn, 429, %{error: "inference_shutoff"})
+  end
+
+  defp reply_error(conn, status, reason) do
+    json_resp(conn, status, %{error: reason})
+  end
+
+  defp reply_bad_gateway(conn, reason) do
+    Logger.warning("[inference] upstream error: #{inspect(reason)}")
+    json_resp(conn, 502, %{error: "upstream_error"})
+  end
+
+  defp json_resp(conn, status, body) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> resp(status, Jason.encode!(body))
+    |> send_resp()
+    |> halt()
+  end
+end

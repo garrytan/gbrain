@@ -164,6 +164,13 @@ config :gbrain, :stripe,
   secret_key: stripe["secret_key"] || "",
   publishable_key: stripe["publishable_key"] || ""
 
+# Inference proxy — real provider keys held here, never on tenant VMs.
+# The brain/harness runtimes call `<base_url>/inference/<provider>/...`
+# with a per-consumer token; we re-sign with these keys at the edge.
+config :gbrain, :inference,
+  anthropic_api_key: creds["anthropic_api_key"] || System.get_env("ANTHROPIC_API_KEY") || "",
+  openai_api_key: creds["openai_api_key"] || System.get_env("OPENAI_API_KEY") || ""
+
 # OAuth
 google = creds["google_oauth"] || %{}
 
