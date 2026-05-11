@@ -20,9 +20,9 @@ defmodule GBrain.Inference do
   - `spend_cents/2` joins `inference_pricing` to compute total cost
     for a window. Pricing is read at query time, so price corrections
     apply retroactively without backfill.
-  - `over_cap?/1` checks the consumer's entitlement: shutoff flag
-    short-circuits to true; null cap means unlimited; otherwise sum
-    month-to-date spend against the cap.
+  - `shutoff?/1` checks the consumer's entitlement: true when an
+    operator has set `inference_shutoff_at`. The proxy uses this as
+    the only gate before forwarding — no auto-cap.
   """
 
   alias GBrain.Repo

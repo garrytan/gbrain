@@ -12,8 +12,8 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     1. Pull the inference token from `x-api-key` (Anthropic shape) or
        `Authorization: Bearer …` (OpenAI shape).
     2. SHA-256 lookup → `{:memory|:harness, id}` or 401.
-    3. `Inference.over_cap?/1` (covers shutoff + monthly cap) — 429 +
-       a usage row tagged `status: "capped"` or `"shutoff"`.
+    3. `Inference.shutoff?/1` — 429 + a usage row tagged `"shutoff"`
+       if an operator has cut this consumer off.
     4. Read raw request body (Plug.Parsers is bypassed on these routes).
     5. Forward to the upstream provider URL with the real key. Response
        body is returned verbatim (no transformation).
