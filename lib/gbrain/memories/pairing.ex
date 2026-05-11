@@ -63,7 +63,7 @@ defmodule GBrain.Memories.Pairing do
          {:ok, cookie} <- consume_magic_link(base_url, nonce),
          {:ok, %{client_id: cid, client_secret: csec}} <- register_client(base_url, cookie),
          {:ok, _memory} <- persist_credentials(memory, cid, csec) do
-      Logger.info("[memories.pairing] memory ##{memory.id} paired (client_id=#{cid})")
+      Logger.info("[memories.pairing] memory ##{memory.id} paired")
       :ok
     end
   end
