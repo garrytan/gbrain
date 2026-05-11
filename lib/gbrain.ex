@@ -38,6 +38,7 @@ defmodule GBrain do
       HealthMonitor,
       Inference,
       Inference.Providers,
+      Inference.Reports,
       Inference.Usage,
       Inference.Pricing,
       Channels,
