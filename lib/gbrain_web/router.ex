@@ -65,6 +65,13 @@ defmodule GBrainWeb.Router do
     # /privacy → 301 to /trust/privacy (existing inbound links + SEO)
     get "/privacy", PrivacyController, :show
     get "/waitlist/status", WaitlistController, :status
+
+    # Customer-facing documentation. Backed by Sitepress sites under
+    # `priv/content/docs/<section>/`. The `*path` segment captures
+    # both rendered HTML (`/docs/brain/setup`) and raw markdown
+    # (`/docs/brain/setup.md`) lookups; the controller dispatches.
+    get "/docs/:section", DocsController, :section
+    get "/docs/:section/*path", DocsController, :show
   end
 
   # Marketing pages we don't want adversaries / press seeing

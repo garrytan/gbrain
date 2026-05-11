@@ -2,6 +2,8 @@
 
 GBrain is a Phoenix LiveView app that lets users provision and run gbrain instances ("brains") without touching a terminal. Sign in, create a brain by clicking an ability, talk to it.
 
+The **customer-facing** setup guide (provision a brain, mint a connection, wire it into Claude Desktop) lives at `/docs/brain/*` on the marketing site — source under `priv/content/docs/brain/*.md`. This doc is the internal architecture reference.
+
 ## Terminology
 
 | Term | Meaning |

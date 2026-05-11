@@ -61,7 +61,12 @@ config :gbrain, GBrainWeb.Endpoint,
       ~r"priv/static/(?!uploads/).*\.(js|css|png|jpeg|jpg|gif|svg)$"E,
       # Router, Controllers, LiveViews and LiveComponents
       ~r"lib/gbrain_web/router\.ex$"E,
-      ~r"lib/gbrain_web/(controllers|live|components)/.*\.(ex|heex)$"E
+      ~r"lib/gbrain_web/(controllers|live|components)/.*\.(ex|heex)$"E,
+      # Compile-time-loaded content: Sitepress docs, marketing copy,
+      # plan/ability frontmatter. Each `@external_resource` already
+      # invalidates the .beam; this pattern flips the browser tab too.
+      ~r"priv/content/.*\.md$"E,
+      ~r"priv/(abilities|plans)/.*\.md$"E
     ]
   ]
 

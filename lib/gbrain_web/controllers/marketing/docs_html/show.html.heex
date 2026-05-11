@@ -1,0 +1,74 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-5xl mx-auto w-full px-6 pt-8 flex items-baseline justify-between">
+    <.link
+      navigate={~p"/"}
+      class="text-sm opacity-60 hover:opacity-100 transition-opacity"
+    >
+      ← gbrain.io
+    </.link>
+    <a
+      href={raw_md_url(@section, @page)}
+      class="text-xs opacity-60 hover:opacity-100 transition-opacity"
+      title="View raw markdown source"
+    >
+      View as Markdown
+    </a>
+  </header>
+
+  <main
+    id="main-content"
+    class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-24 grid grid-cols-1 md:grid-cols-[16rem_1fr] gap-12"
+  >
+    <%!-- Section nav --%>
+    <aside class="md:sticky md:top-12 md:self-start text-sm">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60 mb-3">
+        Docs · {String.capitalize(@section)}
+      </p>
+      <nav>
+        <ul class="space-y-2">
+          <li :for={p <- @section_pages}>
+            <.link
+              navigate={page_url(@section, p)}
+              class={[
+                "block py-1 transition-opacity",
+                p.url_path == @page.url_path && "opacity-100 font-medium",
+                p.url_path != @page.url_path && "opacity-60 hover:opacity-100"
+              ]}
+            >
+              {p.title || p.slug}
+            </.link>
+          </li>
+        </ul>
+      </nav>
+    </aside>
+
+    <%!-- Page content --%>
+    <article>
+      <div class="rise rise-1">
+        <p
+          :if={@page.updated_at not in [nil, ""]}
+          class="text-xs tracking-[0.2em] uppercase opacity-60"
+        >
+          Updated {@page.updated_at}
+        </p>
+        <h1 class="display text-3xl md:text-4xl mt-3 leading-[1.08] tracking-tight">
+          {@page.title}
+        </h1>
+        <p
+          :if={@page.subtitle not in [nil, ""]}
+          class="mt-4 text-lg text-base-content/70 leading-relaxed"
+        >
+          {@page.subtitle}
+        </p>
+      </div>
+
+      <section class="prose mt-10 rise rise-2">
+        {Phoenix.HTML.raw(@page.body_html)}
+      </section>
+    </article>
+  </main>
+
+  <footer class="max-w-5xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50">
+    Questions? Reply to any email from us.
+  </footer>
+</div>
