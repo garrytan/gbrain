@@ -34,6 +34,8 @@ defmodule GBrain.Inference do
 
   import Ecto.Query
 
+  @completed_status "ok"
+
   @rotation_window_seconds 60
   @token_byte_length 32
   @token_prefix "gbi_"
@@ -248,38 +250,32 @@ defmodule GBrain.Inference do
 
   @doc """
   Total cents the consumer has spent on completed (`status: "ok"`)
-  calls since `since`. Joins `inference_pricing` per call.
+  calls since `since`. Aggregates tokens per (provider, model) in SQL,
+  then multiplies by hardcoded rates in Elixir — no pricing JOIN,
+  no empty-table footgun.
   """
   @spec spend_cents(consumer(), DateTime.t()) :: integer()
   def spend_cents({kind, id}, %DateTime{} = since) do
     consumer_type = Atom.to_string(kind)
 
-    query =
-      from(u in Usage,
-        left_join: p in Pricing,
-        on: p.provider == u.provider and p.model == u.model,
-        where: u.consumer_type == ^consumer_type,
-        where: u.consumer_id == ^id,
-        where: u.inserted_at >= ^since,
-        where: u.status == "ok",
-        select:
-          fragment(
-            "COALESCE(SUM(COALESCE(? * ?, 0) + COALESCE(? * ?, 0) + COALESCE(? * ?, 0) + COALESCE(? * ?, 0)), 0)",
-            u.input_tokens,
-            p.input_cents_per_million,
-            u.output_tokens,
-            p.output_cents_per_million,
-            u.cache_read_input_tokens,
-            p.cache_read_cents_per_million,
-            u.cache_creation_input_tokens,
-            p.cache_write_cents_per_million
-          )
-      )
-
-    case Repo.one(query) do
-      nil -> 0
-      total -> div(total, 1_000_000)
-    end
+    from(u in Usage,
+      where: u.consumer_type == ^consumer_type,
+      where: u.consumer_id == ^id,
+      where: u.inserted_at >= ^since,
+      where: u.status == @completed_status,
+      group_by: [u.provider, u.model],
+      select: %{
+        provider: u.provider,
+        model: u.model,
+        input_tokens: type(coalesce(sum(u.input_tokens), 0), :integer),
+        output_tokens: type(coalesce(sum(u.output_tokens), 0), :integer),
+        cache_read_input_tokens: type(coalesce(sum(u.cache_read_input_tokens), 0), :integer),
+        cache_creation_input_tokens:
+          type(coalesce(sum(u.cache_creation_input_tokens), 0), :integer)
+      }
+    )
+    |> Repo.all()
+    |> Enum.reduce(0, fn row, acc -> acc + Pricing.cost_cents(row) end)
   end
 
   @doc """

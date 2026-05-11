@@ -2,7 +2,7 @@ defmodule GBrain.InferenceTest do
   use GBrain.DataCase, async: true
 
   alias GBrain.Inference
-  alias GBrain.Inference.{Pricing, Usage}
+  alias GBrain.Inference.Usage
   alias GBrain.Repo
   alias GBrain.Memories.Memory
   alias GBrain.Memories.Entitlement, as: MemoryEntitlement
@@ -193,26 +193,10 @@ defmodule GBrain.InferenceTest do
   end
 
   describe "spend_cents/2 + over_cap?/1" do
-    setup do
-      # Seed pricing: $1 input / $5 output per million tokens (in cents).
-      {:ok, _} =
-        %Pricing{}
-        |> Pricing.changeset(%{
-          provider: "anthropic",
-          model: "claude-haiku-4-5",
-          valid_from: ~D[2026-01-01],
-          input_cents_per_million: 100,
-          output_cents_per_million: 500
-        })
-        |> Repo.insert()
-
-      :ok
-    end
-
     test "sums cost across calls; ignores non-ok rows", %{memory: m} do
       base = %{
         provider: "anthropic",
-        model: "claude-haiku-4-5",
+        model: "claude-haiku-4-5-20251001",
         endpoint: "messages",
         duration_ms: 250,
         status: "ok",
@@ -237,7 +221,7 @@ defmodule GBrain.InferenceTest do
       {:ok, _} =
         Inference.record_call({:memory, m.id}, %{
           provider: "anthropic",
-          model: "claude-haiku-4-5",
+          model: "claude-haiku-4-5-20251001",
           endpoint: "messages",
           duration_ms: 250,
           status: "ok",
@@ -254,7 +238,7 @@ defmodule GBrain.InferenceTest do
       {:ok, _} =
         Inference.record_call({:memory, m.id}, %{
           provider: "anthropic",
-          model: "claude-haiku-4-5",
+          model: "claude-haiku-4-5-20251001",
           endpoint: "messages",
           duration_ms: 250,
           status: "ok",

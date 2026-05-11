@@ -2,35 +2,25 @@ defmodule GBrain.Inference.ReportsTest do
   @moduledoc """
   Pins the SQL aggregations that back the operator surface
   (`mix gbrain.{brain,harness}.inference.usage` + `mix gbrain.inference.hot`).
-  These queries do LEFT JOIN against `inference_pricing` with
-  COALESCE-heavy SUMs and GROUP BY — exactly the shape that "works in
-  dev, returns wrong number when an edge case hits" without tests.
+  Costs come from hardcoded `GBrain.Inference.Pricing` — these tests
+  use the real rates so they also pin "this model is priced" as a side
+  effect.
   """
   use GBrain.DataCase, async: true
 
   alias GBrain.Inference
-  alias GBrain.Inference.{Pricing, Reports}
+  alias GBrain.Inference.Reports
   alias GBrain.Memories.Entitlement, as: MemoryEntitlement
   alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
   alias GBrain.Repo
 
   import GBrain.TestHelpers
 
-  defp seed_pricing!(provider, model, attrs) do
-    attrs =
-      Map.merge(
-        %{
-          provider: provider,
-          model: model,
-          valid_from: ~D[2026-01-01],
-          input_cents_per_million: 100
-        },
-        attrs
-      )
-
-    {:ok, p} = %Pricing{} |> Pricing.changeset(attrs) |> Repo.insert()
-    p
-  end
+  # Real hardcoded rates from GBrain.Inference.Pricing:
+  #   claude-haiku-4-5-20251001:  100c input / 500c output per M
+  #   claude-sonnet-4-6:          300c input / 1500c output per M
+  @haiku "claude-haiku-4-5-20251001"
+  @sonnet "claude-sonnet-4-6"
 
   setup do
     org = org_fixture()
@@ -44,18 +34,6 @@ defmodule GBrain.Inference.ReportsTest do
 
   describe "summary/2 — per-consumer breakdown" do
     test "sums calls + tokens + cost; groups by model", %{memory: m} do
-      _ =
-        seed_pricing!("anthropic", "claude-haiku-4-5", %{
-          input_cents_per_million: 100,
-          output_cents_per_million: 500
-        })
-
-      _ =
-        seed_pricing!("anthropic", "claude-sonnet-4-6", %{
-          input_cents_per_million: 300,
-          output_cents_per_million: 1500
-        })
-
       base = %{
         provider: "anthropic",
         endpoint: "messages",
@@ -65,44 +43,30 @@ defmodule GBrain.Inference.ReportsTest do
         output_tokens: 500_000
       }
 
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :model, "claude-haiku-4-5"))
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :model, "claude-haiku-4-5"))
-
-      {:ok, _} =
-        Inference.record_call({:memory, m.id}, Map.put(base, :model, "claude-sonnet-4-6"))
+      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :model, @haiku))
+      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :model, @haiku))
+      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :model, @sonnet))
 
       summary = Reports.summary({:memory, m.id}, ~U[2026-01-01 00:00:00Z])
 
       assert summary.calls == 3
-      # 3 × 1M input + 3 × 500K output
       assert summary.input_tokens == 3_000_000
       assert summary.output_tokens == 1_500_000
 
-      # Haiku: 2 × (1M × 100c + 500K × 500c) = 2 × (100 + 250) = 700
-      # Sonnet: 1 × (1M × 300c + 500K × 1500c) = 1 × (300 + 750) = 1050
+      # Haiku: 2 × (1M × 100c + 500K × 500c) = 2 × 350 = 700
+      # Sonnet: 1 × (1M × 300c + 500K × 1500c) = 1050
       # Total: 1750
       assert summary.cost_cents == 1750
 
-      # Sorted by call count desc, so Haiku (2) before Sonnet (1).
       assert [haiku, sonnet] = summary.by_model
-      assert haiku.model == "claude-haiku-4-5"
-      assert haiku.calls == 2
-      assert haiku.cost_cents == 700
-      assert sonnet.model == "claude-sonnet-4-6"
-      assert sonnet.calls == 1
-      assert sonnet.cost_cents == 1050
+      assert haiku.model == @haiku and haiku.calls == 2 and haiku.cost_cents == 700
+      assert sonnet.model == @sonnet and sonnet.calls == 1 and sonnet.cost_cents == 1050
     end
 
     test "ignores non-ok rows (capped, model_denied, etc.)", %{memory: m} do
-      _ =
-        seed_pricing!("anthropic", "claude-haiku-4-5", %{
-          input_cents_per_million: 100,
-          output_cents_per_million: 500
-        })
-
       base = %{
         provider: "anthropic",
-        model: "claude-haiku-4-5",
+        model: @haiku,
         endpoint: "messages",
         duration_ms: 100,
         input_tokens: 1_000_000,
@@ -128,13 +92,11 @@ defmodule GBrain.Inference.ReportsTest do
       assert summary.by_model == []
     end
 
-    test "missing pricing row → cost is 0 (the load-bearing gotcha — caps DO NOT FIRE without seed data)",
-         %{memory: m} do
-      # No pricing seeded.
+    test "unknown model → cost is 0 (fail-open; we log but don't block)", %{memory: m} do
       {:ok, _} =
         Inference.record_call({:memory, m.id}, %{
           provider: "anthropic",
-          model: "claude-haiku-4-5",
+          model: "claude-imaginary-2099",
           endpoint: "messages",
           duration_ms: 100,
           status: "ok",
@@ -143,41 +105,33 @@ defmodule GBrain.Inference.ReportsTest do
         })
 
       summary = Reports.summary({:memory, m.id}, ~U[2026-01-01 00:00:00Z])
-
       assert summary.calls == 1
       assert summary.input_tokens == 1_000_000
-      # Without pricing, the LEFT JOIN produces null cents-per-million,
-      # COALESCE collapses to 0 — cost is 0 and dollar caps will never
-      # fire. This test pins the precondition so a deployer notices
-      # before tenants start burning.
+      # Unknown model: Pricing.rate returns nil → cost_cents returns 0.
+      # Surfaces as $0.00 in usage reports — operator should notice
+      # tokens-without-dollars and add the model to the rate table.
       assert summary.cost_cents == 0
     end
   end
 
   describe "hot/2 — fleet-wide top spenders" do
     test "sorts consumers by cost desc; covers both consumer kinds", %{memory: m, harness: h} do
-      _ =
-        seed_pricing!("anthropic", "claude-haiku-4-5", %{
-          input_cents_per_million: 100,
-          output_cents_per_million: 500
-        })
-
       base = %{
         provider: "anthropic",
-        model: "claude-haiku-4-5",
+        model: @haiku,
         endpoint: "messages",
         duration_ms: 100,
         status: "ok"
       }
 
-      # Memory: 5M input → 500 cents
+      # Memory: 5M input × 100c/M = 500 cents
       {:ok, _} =
         Inference.record_call(
           {:memory, m.id},
           Map.merge(base, %{input_tokens: 5_000_000, output_tokens: 0})
         )
 
-      # Harness: 1M input → 100 cents
+      # Harness: 1M input × 100c/M = 100 cents
       {:ok, _} =
         Inference.record_call(
           {:harness, h.id},
@@ -195,15 +149,10 @@ defmodule GBrain.Inference.ReportsTest do
     end
 
     test "limit caps the row count", %{memory: m} do
-      _ = seed_pricing!("anthropic", "claude-haiku-4-5", %{input_cents_per_million: 100})
-
-      # Two records for the same consumer — hot/2 groups by consumer, so
-      # this counts as one row. Limit doesn't really matter here, but
-      # exercise the parameter.
       {:ok, _} =
         Inference.record_call({:memory, m.id}, %{
           provider: "anthropic",
-          model: "claude-haiku-4-5",
+          model: @haiku,
           endpoint: "messages",
           duration_ms: 100,
           status: "ok",

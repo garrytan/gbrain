@@ -106,22 +106,12 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
     } do
       :ok = Inference.set_monthly_cap({:memory, memory.id}, 100)
 
-      # Seed a $2.00 historical call so we're already over the $1.00 cap.
-      {:ok, _} =
-        %GBrain.Inference.Pricing{}
-        |> GBrain.Inference.Pricing.changeset(%{
-          provider: "anthropic",
-          model: "claude-haiku-4-5",
-          valid_from: ~D[2026-01-01],
-          input_cents_per_million: 100,
-          output_cents_per_million: 500
-        })
-        |> Repo.insert()
-
+      # Seed a $2.00 historical call (2M tokens × 100c/M = 200 cents)
+      # against the $1.00 cap. Uses the real hardcoded haiku rate.
       {:ok, _} =
         Inference.record_call({:memory, memory.id}, %{
           provider: "anthropic",
-          model: "claude-haiku-4-5",
+          model: "claude-haiku-4-5-20251001",
           endpoint: "messages",
           duration_ms: 250,
           status: "ok",

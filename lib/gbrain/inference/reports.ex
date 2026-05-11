@@ -1,9 +1,9 @@
 defmodule GBrain.Inference.Reports do
   @moduledoc """
   Aggregate queries against `inference_usage` for the operator surface
-  (mix tasks today; admin LiveView dashboards later). Pure functions —
-  no GenServer state — backed by the same Postgres rows that the proxy
-  writes on every call.
+  (mix tasks today; admin LiveView dashboards later). SQL aggregates
+  tokens per (provider, model); Elixir multiplies by hardcoded rates
+  from `GBrain.Inference.Pricing`. No JOIN, no empty-table footgun.
   """
 
   alias GBrain.Repo
@@ -19,90 +19,56 @@ defmodule GBrain.Inference.Reports do
           by_model: [%{model: String.t(), calls: integer(), cost_cents: integer()}]
         }
 
+  @completed_status "ok"
+
   @doc """
   Aggregated usage for one consumer over a window. Returns calls + raw
-  token counts + computed dollar cost (cents) joined against current
-  `inference_pricing`.
+  token counts + computed dollar cost.
   """
   @spec summary(consumer(), DateTime.t()) :: summary()
   def summary({kind, id}, %DateTime{} = since) do
     consumer_type = Atom.to_string(kind)
 
-    base =
+    rows =
       from(u in Usage,
-        left_join: p in Pricing,
-        on: p.provider == u.provider and p.model == u.model,
         where: u.consumer_type == ^consumer_type,
         where: u.consumer_id == ^id,
         where: u.inserted_at >= ^since,
-        where: u.status == "ok"
-      )
-
-    totals =
-      base
-      |> select(
-        [u, p],
-        %{
-          calls: count(u.id),
-          input_tokens: coalesce(sum(u.input_tokens), 0),
-          output_tokens: coalesce(sum(u.output_tokens), 0),
-          cost_micro:
-            fragment(
-              "COALESCE(SUM(COALESCE(? * ?, 0) + COALESCE(? * ?, 0) + COALESCE(? * ?, 0) + COALESCE(? * ?, 0)), 0)",
-              u.input_tokens,
-              p.input_cents_per_million,
-              u.output_tokens,
-              p.output_cents_per_million,
-              u.cache_read_input_tokens,
-              p.cache_read_cents_per_million,
-              u.cache_creation_input_tokens,
-              p.cache_write_cents_per_million
-            )
+        where: u.status == @completed_status,
+        group_by: [u.provider, u.model],
+        select: %{
+          provider: u.provider,
+          model: u.model,
+          input_tokens: type(coalesce(sum(u.input_tokens), 0), :integer),
+          output_tokens: type(coalesce(sum(u.output_tokens), 0), :integer),
+          cache_read_input_tokens: type(coalesce(sum(u.cache_read_input_tokens), 0), :integer),
+          cache_creation_input_tokens:
+            type(coalesce(sum(u.cache_creation_input_tokens), 0), :integer),
+          calls: count(u.id)
         }
       )
-      |> Repo.one()
+      |> Repo.all()
 
     by_model =
-      base
-      |> group_by([u, _], u.model)
-      |> select(
-        [u, p],
-        %{
-          model: u.model,
-          calls: count(u.id),
-          cost_micro:
-            fragment(
-              "COALESCE(SUM(COALESCE(? * ?, 0) + COALESCE(? * ?, 0) + COALESCE(? * ?, 0) + COALESCE(? * ?, 0)), 0)",
-              u.input_tokens,
-              p.input_cents_per_million,
-              u.output_tokens,
-              p.output_cents_per_million,
-              u.cache_read_input_tokens,
-              p.cache_read_cents_per_million,
-              u.cache_creation_input_tokens,
-              p.cache_write_cents_per_million
-            )
-        }
-      )
-      |> order_by([u, _], desc: count(u.id))
-      |> Repo.all()
+      rows
       |> Enum.map(fn row ->
-        %{model: row.model, calls: row.calls, cost_cents: div(row.cost_micro, 1_000_000)}
+        %{model: row.model, calls: row.calls, cost_cents: Pricing.cost_cents(row)}
       end)
+      |> Enum.sort_by(& &1.calls, :desc)
 
     %{
-      calls: totals.calls,
-      input_tokens: totals.input_tokens,
-      output_tokens: totals.output_tokens,
-      cost_cents: div(totals.cost_micro, 1_000_000),
+      calls: rows |> Enum.map(& &1.calls) |> Enum.sum(),
+      input_tokens: rows |> Enum.map(& &1.input_tokens) |> Enum.sum(),
+      output_tokens: rows |> Enum.map(& &1.output_tokens) |> Enum.sum(),
+      cost_cents: by_model |> Enum.map(& &1.cost_cents) |> Enum.sum(),
       by_model: by_model
     }
   end
 
   @doc """
-  Top consumers by spend over a window. Returns a list of
-  `{consumer_type, consumer_id, calls, cost_cents}` sorted desc.
-  Useful for `mix gbrain.inference.hot` — "who's burning the most?"
+  Top consumers by spend over a window. SQL groups tokens by
+  (consumer, provider, model); Elixir computes cost + folds per
+  consumer + sorts.
   """
   @spec hot(DateTime.t(), pos_integer()) :: [
           %{
@@ -114,48 +80,43 @@ defmodule GBrain.Inference.Reports do
         ]
   def hot(%DateTime{} = since, limit \\ 25) do
     from(u in Usage,
-      left_join: p in Pricing,
-      on: p.provider == u.provider and p.model == u.model,
       where: u.inserted_at >= ^since,
-      where: u.status == "ok",
-      group_by: [u.consumer_type, u.consumer_id],
+      where: u.status == @completed_status,
+      group_by: [u.consumer_type, u.consumer_id, u.provider, u.model],
       select: %{
         consumer_type: u.consumer_type,
         consumer_id: u.consumer_id,
-        calls: count(u.id),
-        cost_micro:
-          fragment(
-            "COALESCE(SUM(COALESCE(? * ?, 0) + COALESCE(? * ?, 0) + COALESCE(? * ?, 0) + COALESCE(? * ?, 0)), 0)",
-            u.input_tokens,
-            p.input_cents_per_million,
-            u.output_tokens,
-            p.output_cents_per_million,
-            u.cache_read_input_tokens,
-            p.cache_read_cents_per_million,
-            u.cache_creation_input_tokens,
-            p.cache_write_cents_per_million
-          )
-      },
-      order_by: [
-        desc:
-          fragment(
-            "COALESCE(SUM(COALESCE(? * ?, 0) + COALESCE(? * ?, 0)), 0)",
-            u.input_tokens,
-            p.input_cents_per_million,
-            u.output_tokens,
-            p.output_cents_per_million
-          )
-      ],
-      limit: ^limit
+        provider: u.provider,
+        model: u.model,
+        input_tokens: type(coalesce(sum(u.input_tokens), 0), :integer),
+        output_tokens: type(coalesce(sum(u.output_tokens), 0), :integer),
+        cache_read_input_tokens: type(coalesce(sum(u.cache_read_input_tokens), 0), :integer),
+        cache_creation_input_tokens:
+          type(coalesce(sum(u.cache_creation_input_tokens), 0), :integer),
+        calls: count(u.id)
+      }
     )
     |> Repo.all()
-    |> Enum.map(fn row ->
-      %{
-        consumer_type: row.consumer_type,
-        consumer_id: row.consumer_id,
-        calls: row.calls,
-        cost_cents: div(row.cost_micro, 1_000_000)
-      }
+    |> Enum.reduce(%{}, fn row, acc ->
+      key = {row.consumer_type, row.consumer_id}
+      cost = Pricing.cost_cents(row)
+
+      Map.update(
+        acc,
+        key,
+        %{calls: row.calls, cost_cents: cost},
+        fn existing ->
+          %{
+            calls: existing.calls + row.calls,
+            cost_cents: existing.cost_cents + cost
+          }
+        end
+      )
     end)
+    |> Enum.map(fn {{ct, ci}, v} ->
+      %{consumer_type: ct, consumer_id: ci, calls: v.calls, cost_cents: v.cost_cents}
+    end)
+    |> Enum.sort_by(& &1.cost_cents, :desc)
+    |> Enum.take(limit)
   end
 end
