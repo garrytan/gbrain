@@ -31,6 +31,11 @@ defmodule GBrain.Memories.Memory do
     field :internal_client_id, :string
     field :internal_client_secret_enc, GBrain.Encrypted.Binary
 
+    field :inference_token_hash, :binary
+    field :inference_token_enc, GBrain.Encrypted.Binary
+    field :previous_inference_token_hash, :binary
+    field :previous_inference_token_expires_at, :utc_datetime_usec
+
     belongs_to :org, GBrain.Orgs.Org
     has_one :entitlement, GBrain.Memories.Entitlement
     belongs_to :machine, GBrain.Machines.Machine
