@@ -37,8 +37,8 @@ module ElectionsHelper
         "Publishes the WhatMatters newsletter, the same kind of civic-information infrastructure Garry's List is building, but at the statewide level.",
         "Rated \"Least Biased\" by Media Bias/Fact Check with \"High\" factual reporting."
       ] },
-      { slug: "bajc", label: "BAJC-Action (Bay Area Jewish Coalition - Action)", bullets: [
-        "Grassroots organization formed in response to the October 7, 2023 terrorist attacks in Israel, addressing the alarming rise in local antisemitism with community-driven solutions that protect civil rights and safety for all Bay Area residents.",
+      { slug: "bajc", label: "BAJC-Action (Bay Area Jewish Coalition Action)", bullets: [
+        "Grassroots group formed in response to the October 7, 2023 terrorist attacks in Israel, addressing the alarming rise in local antisemitism with community-driven solutions that protect civil rights and safety for all Bay Area residents.",
         "Operates the most thorough voter guides in the Bay Area, evaluating candidates across federal, state, and local races based on principled support for civil rights, public safety, and democratic values."
       ] },
       { slug: "spur", label: "SPUR", bullets: [
@@ -68,7 +68,7 @@ module ElectionsHelper
         "Builds bridges between diverse communities through voter registration drives, policy panels, networking events, and leadership development."
       ] },
       { slug: "hindu-united-vote", label: "Bay Area Hindus United Vote", bullets: [
-        "Coalition partner with Bay Area Jewish Coalition in creating comprehensive voter guides that combat hate, antisemitism, and Hinduphobia while focusing on moderate candidates from both parties who support civil rights and community safety.",
+        "Coalition partner with Bay Area Jewish Coalition Action in creating comprehensive voter guides that combat hate, antisemitism, and Hinduphobia while focusing on moderate candidates from both parties who support civil rights and community safety.",
         "Represents a growing civic voice in Bay Area politics, advocating for religious freedom, civil rights, and protection from hate crimes, values that strengthen pluralistic democracy.",
         "Part of broader Hindu advocacy movement monitoring acts of Hinduphobia, advocating for civil rights, and engaging in legislative action on religious freedom issues."
       ] },

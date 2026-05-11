@@ -86,6 +86,35 @@
   <p class="text-sm text-hills">No races on election day applicable to your address.</p>
 <% end %>
 
+<%# Mobile-only quick-jump chips. The sidebar nav (`_ballot_nav`) is hidden
+    below `lg` because it's sticky and steals viewport on small screens.
+    These chips give mobile voters the same jump-to-section affordance,
+    inline above the content, non-sticky. %>
+<%
+  mobile_race_buckets    = bucket_order.select { |b| races_by_bucket[b].present? }
+  mobile_measure_buckets = bucket_order.select { |b| measures_by_bucket[b].present? }
+%>
+<% if mobile_race_buckets.any? || mobile_measure_buckets.any? %>
+  <nav aria-label="Jump to ballot section" class="lg:hidden mb-5 -mx-4 px-4 sm:-mx-6 sm:px-6 overflow-x-auto">
+    <ul class="flex gap-2 list-none p-0 whitespace-nowrap">
+      <% mobile_race_buckets.each do |bucket| %>
+        <li>
+          <a href="#races-<%= bucket.parameterize %>" class="inline-block text-xs font-medium text-earth-dark bg-fog hover:bg-fog-dark/60 px-3 py-1.5 rounded-full border border-fog-dark/30">
+            <%= bucket %>
+          </a>
+        </li>
+      <% end %>
+      <% mobile_measure_buckets.each do |bucket| %>
+        <li>
+          <a href="#measures-<%= bucket.parameterize %>" class="inline-block text-xs font-medium text-earth-dark bg-bridge/10 hover:bg-bridge/20 px-3 py-1.5 rounded-full border border-bridge/30">
+            <%= bucket %> measures
+          </a>
+        </li>
+      <% end %>
+    </ul>
+  </nav>
+<% end %>
+
 <%# Two-column layout on desktop: sidebar nav (left) + content (right). The
     nav hides on mobile via `hidden lg:block` inside the partial. Both columns
     stack into a single column under the lg breakpoint. %>

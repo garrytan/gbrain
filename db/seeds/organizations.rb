@@ -589,7 +589,7 @@ organizations = [
     mission_statement: nil,
     core_issues: %w[housing economy infrastructure],
     website_url: "https://www.bayareacouncil.org",
-    logo_url: "https://www.google.com/s2/favicons?domain=bayareacouncil.org&sz=128",
+    logo_url: "/partners/bay-area-council.png",
     accent_color: "#0369a1",
     region: "bay_area",
     group_type: "advocacy",
@@ -637,7 +637,7 @@ organizations = [
   {
     name: "BAJC-Action",
     slug: "bajc",
-    description: "Bay Area Jewish Coalition - Action. Bipartisan grassroots org founded after October 7, 2023. Combats antisemitism through civic engagement.",
+    description: "Bay Area Jewish Coalition Action. Bipartisan grassroots group founded after October 7, 2023. Combats antisemitism through civic engagement.",
     mission_statement: "Combat antisemitism and ensure Jewish/Israeli American safety in the Bay Area.",
     core_issues: %w[public_safety antisemitism community_safety],
     website_url: "https://bajc.unitedvote.net",

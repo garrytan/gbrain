@@ -11,6 +11,7 @@ module Outlets::GarrysList
   def og_image       = "garrys_list/images/og.png"
   def logo           = "garrys_list/images/logo.png"
   def logo_dark      = "garrys_list/images/logo-dark.png"
+  def action_logo    = "garrys_list/images/action-logo.png"
   def features       = %w[posts x_threads voice chat memberships elections digests comments stripe applications affinity_scoring email_outreach voter_guide article_ideas video_gen]
   def accent_color   = "#A5432E"
   def sidebar_bg     = "#2F2C27"

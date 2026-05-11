@@ -4,6 +4,25 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.17.0] - 2026-05-11
+
+### Added
+- Garry's List Action wordmark logo (small, h-5) now appears stacked above the "Voter Guide" link in both the desktop navbar and the mobile hamburger menu on garryslist.org. Gated by `outlet.respond_to?(:action_logo)` so other outlets (Garry's Guide, Root Access) are unaffected. Asset: `app/outlets/garrys_list/assets/garrys_list/images/action-logo.png`.
+- Mobile-only horizontal chip rail above the ballot content on `/elections` and `/elections/all`. Chips link to the same `#races-<bucket>` / `#measures-<bucket>` anchors as the desktop sticky sidebar (which stays hidden under the `lg` breakpoint), giving mobile voters a quick way to jump between State / SF / Santa Clara / San Mateo / U.S. Congress sections. Non-sticky.
+- Bay Area Council partner logo: full wordmark + bridge-knot mark at `public/partners/bay-area-council.png` replaces the favicon-proxy used in the `/elections` partner grid.
+- Govern For California now opposes SF Proposition D (CEO-to-worker pay ratio business tax) in the June 2026 California Primary voter guide.
+
+### Changed
+- `/elections` methodology page BAJC-Action entry: label drops the inner dash ("Bay Area Jewish Coalition - Action" → "Bay Area Jewish Coalition Action"); bullet 1 wording changed from "Grassroots organization" to "Grassroots group" to match the BAJC-Action team's preferred phrasing.
+- `/elections` methodology page Bay Area Hindus United Vote entry: bullet 1 now references "Bay Area Jewish Coalition Action" (was "Bay Area Jewish Coalition"), consistent with the BAJC-Action rename.
+- BAJC-Action Organization description (admin/profile surface) re-synced to match the methodology copy ("Bay Area Jewish Coalition Action. Bipartisan grassroots group...").
+
+### Fixed
+- `ElectionPayloadImporter` no longer rejects root-relative logo URLs (`/partners/foo.png`). The prior http(s)-only validator would have blocked a fresh-DB migration replay of `db/seeds/elections/endorsers.json` because NorCal Forward and Bay Area Council both self-host their logos under `public/partners/`. Foreign schemes like `javascript:` are still rejected.
+
+### Operations
+- `lib/tasks/20260511_200500_bac_logo_and_gfc_opposes_prop_d.rake` — idempotent post-deploy task that (1) swaps the Bay Area Council `Organization#logo_url` to the new asset path, (2) syncs the BAJC-Action description, and (3) appends Govern For California's "no" position to the SF Prop D `ballot_measure.endorsements` JSONB under a row lock. Run post-deploy: `fly ssh console -a garryslist -C 'bin/rails t20260511_200500_bac_logo_and_gfc_opposes_prop_d:run'`.
+
 ## [1.34.16.3] - 2026-05-11
 
 ### Changed

@@ -240,12 +240,14 @@ class ElectionPayloadImporter
   end
 
   # Returns an array of error strings (possibly empty). nil/blank URLs are
-  # accepted (the field is optional); only validates the scheme of present URLs.
+  # accepted (the field is optional). Accepts http(s) URLs and root-relative
+  # paths like "/partners/foo.png" that resolve to a self-hosted asset.
   def invalid_url_for(prefix, url)
     return [] if url.blank?
+    return [] if url.to_s.start_with?("/")
     parsed = URI.parse(url.to_s)
     return [] if ALLOWED_URL_SCHEMES.include?(parsed.scheme)
-    ["#{prefix}: '#{url}' must use http(s) scheme (got '#{parsed.scheme}')"]
+    ["#{prefix}: '#{url}' must use http(s) scheme or be a root-relative path (got '#{parsed.scheme}')"]
   rescue URI::InvalidURIError => e
     ["#{prefix}: '#{url}' is not a valid URL (#{e.message})"]
   end
