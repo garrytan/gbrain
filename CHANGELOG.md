@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.16.3] - 2026-05-11
+
+### Changed
+- `/elections` partner: renamed BAJC → BAJC-Action (Bay Area Jewish Coalition - Action) in the logo grid caption and methodology header. Logo + outbound link unchanged.
+
+### Fixed
+- `/elections` methodology page: removed the AB 715 bullet from the BAJC-Action section. Educational K-12 advocacy on AB 715 belongs to BAJC (501(c)(3)), not BAJC-Action (501(c)(4)).
+- `/elections` AD-21: Diane Papan's bio incorrectly described her father Lou Papan as "former Speaker." Lou Papan served as Assembly Majority Leader, not Speaker.
+
+### Added
+- `lib/tasks/20260511_110406_bajc_action_rename_and_papan_bio.rake` — idempotent rake task that updates the BAJC Organization (name + description) and Diane Papan candidacy bio. Run post-deploy: `fly ssh console -a garryslist -C 'bin/rails t20260511_110406_bajc_action_rename_and_papan_bio:run'`.
+
 ## [1.34.16.2] - 2026-05-11
 
 ### Added

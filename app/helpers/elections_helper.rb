@@ -37,9 +37,8 @@ module ElectionsHelper
         "Publishes the WhatMatters newsletter, the same kind of civic-information infrastructure Garry's List is building, but at the statewide level.",
         "Rated \"Least Biased\" by Media Bias/Fact Check with \"High\" factual reporting."
       ] },
-      { slug: "bajc", label: "BAJC (Bay Area Jewish Coalition)", bullets: [
+      { slug: "bajc", label: "BAJC-Action (Bay Area Jewish Coalition - Action)", bullets: [
         "Grassroots organization formed in response to the October 7, 2023 terrorist attacks in Israel, addressing the alarming rise in local antisemitism with community-driven solutions that protect civil rights and safety for all Bay Area residents.",
-        "Successfully advocated for Assembly Bill 715, landmark California legislation signed by Governor Newsom in 2025 to combat antisemitism in K-12 schools.",
         "Operates the most thorough voter guides in the Bay Area, evaluating candidates across federal, state, and local races based on principled support for civil rights, public safety, and democratic values."
       ] },
       { slug: "spur", label: "SPUR", bullets: [

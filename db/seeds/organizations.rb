@@ -635,9 +635,9 @@ organizations = [
     gl_affinity_score: 65
   },
   {
-    name: "BAJC",
+    name: "BAJC-Action",
     slug: "bajc",
-    description: "Bay Area Jewish Coalition. Bipartisan grassroots org founded after October 7, 2023. Combats antisemitism through civic engagement.",
+    description: "Bay Area Jewish Coalition - Action. Bipartisan grassroots org founded after October 7, 2023. Combats antisemitism through civic engagement.",
     mission_statement: "Combat antisemitism and ensure Jewish/Israeli American safety in the Bay Area.",
     core_issues: %w[public_safety antisemitism community_safety],
     website_url: "https://bajc.unitedvote.net",
