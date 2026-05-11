@@ -22,7 +22,7 @@ defmodule GBrainWeb do
   # compile warning — flipped to an error in CI via `--warnings-as-errors`.
   # `Endpoint` and `Telemetry` are exported so `GBrain.Application` can
   # start them in its supervision tree.
-  use Boundary, deps: [GBrain], exports: [Endpoint, Telemetry]
+  use Boundary, deps: [GBrain, Sitepress], exports: [Endpoint, Telemetry]
 
   def static_paths, do: ~w(assets branding fonts images favicon.ico robots.txt)
 
