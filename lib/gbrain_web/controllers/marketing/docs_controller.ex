@@ -77,9 +77,22 @@ defmodule GBrainWeb.Marketing.DocsController do
   # Path segments come in unencoded from Phoenix. The last segment
   # may carry a `.md` suffix — strip it and return `{url_path,
   # raw_markdown?}`. URL paths are always leading-slashed.
+  #
+  # `index` is special: `Sitepress.Loader` collapses `<dir>/index.md`
+  # to the parent dir's url_path (`/` for the top-level index), so we
+  # mirror that collapse on the way in. `/docs/brain/index.md` looks
+  # up `/`; `/docs/brain/sub/index.md` looks up `/sub`.
   defp build_url_path(segments) do
     {raw_markdown?, segments} = pop_md_suffix(segments)
-    {"/" <> Enum.join(segments, "/"), raw_markdown?}
+    segments = drop_trailing_index(segments)
+
+    url_path =
+      case segments do
+        [] -> "/"
+        _ -> "/" <> Enum.join(segments, "/")
+      end
+
+    {url_path, raw_markdown?}
   end
 
   defp pop_md_suffix([]), do: {false, []}
@@ -90,6 +103,15 @@ defmodule GBrainWeb.Marketing.DocsController do
     case String.replace_suffix(last, ".md", "") do
       ^last -> {false, segments}
       stripped -> {true, leading ++ [stripped]}
+    end
+  end
+
+  defp drop_trailing_index([]), do: []
+
+  defp drop_trailing_index(segments) do
+    case Enum.split(segments, -1) do
+      {leading, ["index"]} -> leading
+      _ -> segments
     end
   end
 
