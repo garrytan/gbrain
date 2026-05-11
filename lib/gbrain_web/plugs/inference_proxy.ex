@@ -37,11 +37,15 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # Anthropic Messages call; short enough that we don't accumulate
   # half-dead streams.
   @timeout_ms 5 * 60 * 1000
-  @max_body_bytes 10 * 1024 * 1024
 
-  # Headers we never forward in either direction (hop-by-hop +
-  # transport-encoding + things the proxy sets itself).
-  @hop_by_hop ~w(host connection keep-alive transfer-encoding content-length proxy-authorization upgrade)
+  # Plug.Parsers caps at 8MB by default — anything larger gets
+  # rejected before we see it. Match that limit so our error message
+  # is honest.
+  @max_body_bytes 8 * 1024 * 1024
+
+  # Headers we never forward in either direction. Hop-by-hop list per
+  # RFC 7230 §6.1 + Plug-managed transport headers.
+  @hop_by_hop ~w(host connection keep-alive transfer-encoding content-length proxy-authorization proxy-authenticate te trailer upgrade)
 
   @doc """
   Run the proxy for a specific provider and upstream path. Invoked
@@ -101,15 +105,27 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
   defp first_header(conn, name) do
     case get_req_header(conn, name) do
-      [value | _] when value != "" -> value
-      _ -> nil
+      [value | _] ->
+        case String.trim(value) do
+          "" -> nil
+          trimmed -> trimmed
+        end
+
+      _ ->
+        nil
     end
   end
 
+  # RFC 6750 §2.1 says the "Bearer" scheme is case-insensitive. Some
+  # SDKs and proxies normalize header case but not value case; accept
+  # whatever capitalization showed up.
   defp bearer(conn) do
-    case get_req_header(conn, "authorization") do
-      ["Bearer " <> token | _] when token != "" -> token
-      ["bearer " <> token | _] when token != "" -> token
+    with [value | _] <- get_req_header(conn, "authorization"),
+         [scheme, token] <- String.split(value, " ", parts: 2),
+         true <- String.downcase(scheme) == "bearer",
+         trimmed when trimmed != "" <- String.trim(token) do
+      trimmed
+    else
       _ -> nil
     end
   end
@@ -125,7 +141,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
   defp check_cap(consumer, provider, endpoint, idempotency_key, started_at) do
     if Inference.shutoff?(consumer) do
-      Inference.record_call(consumer, %{
+      record!(consumer, %{
         provider: Atom.to_string(provider),
         model: "unknown",
         endpoint: endpoint,
@@ -137,6 +153,29 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
       {:shutoff, nil}
     else
       :ok
+    end
+  end
+
+  # Centralised record_call wrapper. If the insert fails we MUST NOT
+  # pretend the call didn't happen — log loudly with the call metadata
+  # so an operator can investigate. Doesn't bubble the error to the
+  # client because the actual inference call already succeeded; the
+  # bookkeeping is the part that failed.
+  defp record!(consumer, attrs) do
+    case Inference.record_call(consumer, attrs) do
+      {:ok, row} ->
+        row
+
+      {:error, reason} ->
+        Logger.error(
+          "[inference] failed to record usage row " <>
+            "(consumer=#{inspect(consumer)} provider=#{attrs[:provider]} " <>
+            "model=#{attrs[:model]} status=#{attrs[:status]} " <>
+            "input_tokens=#{attrs[:input_tokens]} output_tokens=#{attrs[:output_tokens]} " <>
+            "reason=#{inspect(reason)})"
+        )
+
+        nil
     end
   end
 
@@ -208,7 +247,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
     case build_upstream_headers(conn, cfg, provider) do
       {:error, :no_api_key} ->
-        Inference.record_call(consumer, %{
+        record!(consumer, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
@@ -258,13 +297,25 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
          ) do
       {:ok, resp} ->
         usage = extract_usage(cfg, resp)
+        ok? = resp.status in 200..299
 
-        Inference.record_call(consumer, %{
+        # Loud warning on 200 OK with no input_tokens: usually means
+        # the provider changed response shape and our extractor is
+        # silently returning 0-cost. We'd rather see this immediately
+        # than discover a month of under-counted spend.
+        if ok? and is_nil(usage[:input]) do
+          Logger.warning(
+            "[inference] 200 OK from #{provider} but extractor returned no input_tokens " <>
+              "(model=#{model || "unknown"}) — provider response shape may have drifted"
+          )
+        end
+
+        record!(consumer, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
           duration_ms: elapsed_ms(started_at),
-          status: if(resp.status in 200..299, do: "ok", else: "upstream_error"),
+          status: if(ok?, do: "ok", else: "upstream_error"),
           upstream_status: resp.status,
           input_tokens: usage[:input],
           output_tokens: usage[:output],
@@ -280,7 +331,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
         |> halt()
 
       {:error, reason} ->
-        Inference.record_call(consumer, %{
+        record!(consumer, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
@@ -378,10 +429,18 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
             # Stream closed before the configured final event. Usage
             # counts may be incomplete — log so operators notice
             # systematic stream-aborts or a provider format change.
+            # Defensive `case` on cfg.streaming so a misconfigured
+            # provider (streaming: nil but upstream returned SSE) can't
+            # turn this warning path into a crash.
+            expected =
+              case cfg do
+                %{streaming: %{final_event: ev}} -> inspect(ev)
+                _ -> "(provider has no streaming config — unexpected SSE response)"
+              end
+
             Logger.warning(
               "[inference] SSE stream ended without final event " <>
-                "(provider expected event=#{inspect(cfg.streaming.final_event)}); " <>
-                "tokens recorded may be partial"
+                "(expected=#{expected}); tokens recorded may be partial"
             )
 
             usage
@@ -406,11 +465,18 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # === Replies ===========================================================
 
   defp reply_unauthorized(conn, reason) do
-    json_resp(conn, 401, %{error: "unauthorized", reason: reason})
+    conn
+    |> put_resp_header("www-authenticate", ~s|Bearer realm="gbrain-inference"|)
+    |> json_resp(401, %{error: "unauthorized", reason: reason})
   end
 
+  # 60s Retry-After: tenants getting shut off shouldn't hot-retry —
+  # the resolution is an operator action (clear_shutoff), not time.
+  # 60s is a reasonable "back off and let a human notice" default.
   defp reply_shutoff(conn) do
-    json_resp(conn, 429, %{error: "inference_shutoff"})
+    conn
+    |> put_resp_header("retry-after", "60")
+    |> json_resp(429, %{error: "inference_shutoff"})
   end
 
   defp reply_error(conn, status, reason) do

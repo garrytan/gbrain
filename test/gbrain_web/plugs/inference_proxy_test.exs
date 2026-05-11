@@ -69,6 +69,38 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
 
       assert conn.status == 401
     end
+
+    test "401 response includes WWW-Authenticate (RFC 6750)", %{conn: conn} do
+      conn = post(conn, ~p"/inference/anthropic/v1/messages", %{})
+      assert conn.status == 401
+      assert ["Bearer realm=\"gbrain-inference\""] = get_resp_header(conn, "www-authenticate")
+    end
+
+    test "x-api-key with surrounding whitespace is trimmed, not silently rejected",
+         %{conn: conn, token: token} do
+      conn =
+        conn
+        |> put_req_header("x-api-key", "  #{token}  ")
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5-20251001"})
+
+      # Auth passed (got further than 401). 502 is fine — no real provider
+      # key configured in test env.
+      refute conn.status == 401
+    end
+
+    test "Bearer scheme is case-insensitive per RFC 6750",
+         %{conn: conn, token: token} do
+      for scheme <- ["Bearer", "bearer", "BEARER", "BeArEr"] do
+        c =
+          build_conn()
+          |> put_req_header("authorization", "#{scheme} #{token}")
+          |> post(~p"/inference/anthropic/v1/messages", %{
+            "model" => "claude-haiku-4-5-20251001"
+          })
+
+        refute c.status == 401, "scheme #{inspect(scheme)} unexpectedly rejected"
+      end
+    end
   end
 
   describe "shutoff bailout" do
@@ -97,6 +129,19 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
         )
 
       assert row.status == "shutoff"
+    end
+
+    test "429 response includes Retry-After (RFC 6585)",
+         %{conn: conn, memory: memory, token: token} do
+      :ok = Inference.shutoff({:memory, memory.id}, "smoke test")
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5-20251001"})
+
+      assert conn.status == 429
+      assert ["60"] = get_resp_header(conn, "retry-after")
     end
   end
 
