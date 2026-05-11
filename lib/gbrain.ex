@@ -30,8 +30,6 @@ defmodule GBrain do
       Machines.FlyDetail,
       Machines.Transition,
       Memories,
-      Memories.Ingest,
-      Memories.MediaExtract,
       Memories.Memory,
       Memories.Entitlement,
       Memories.ExternalClient,
