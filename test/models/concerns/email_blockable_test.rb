@@ -249,36 +249,22 @@ class EmailBlockableTest < ActiveSupport::TestCase
   # ──────────────────────────────────────────────────────────────────
   # approve_all!
   #
-  # Bulk approval: flips `status: "generated"` → `"approved"` for every
-  # matching row on the run and snapshots run.blocks → user_email.blocks
-  # (with each row's body substituted into the ai block).
-  #
-  # The per-row snapshot semantics are the regression risk — if the bulk
-  # write swaps bodies between rows, or applies row #1's body to every
-  # row, status-only checks would still pass. These tests assert each
-  # row's blocks contain ITS OWN body.
+  # Pure status flip. Generated → Approved for every matching row,
+  # plus a counter sync. No per-row blocks snapshot — the mailer
+  # composes run.blocks + user_email.body at render time.
   # ──────────────────────────────────────────────────────────────────
 
-  test "approve_all! freezes blocks per row, each with its own body" do
-    @run.update_columns(blocks: [
-      { "id" => "g", "type" => "greeting", "role" => "system", "locked" => true },
-      ai_block,
-      { "id" => "u", "type" => "unsubscribe", "role" => "system", "locked" => true }
-    ])
+  test "approve_all! flips every generated row to approved and stamps approved_at" do
+    @run.update_columns(blocks: [ai_block])
 
-    triples = [
-      [users(:regular_user),     "Body for regular."],
-      [users(:verified_user),    "Body for verified."],
-      [users(:passwordless_user), "Body for passwordless."]
-    ]
-    emails = triples.map do |user, body|
+    emails = [users(:regular_user), users(:verified_user), users(:passwordless_user)].map do |user|
       ue = UserEmail.create!(
         generic_email_run: @run,
         user: user,
         email_type: "generic",
         status: "generated",
         generated_subject: "subj",
-        generated_body: body,
+        generated_body: "Will you attend? Check https://example.com/x?id=1&ref=y",
         user_context: {},
         post_data: {}
       )
@@ -288,22 +274,20 @@ class EmailBlockableTest < ActiveSupport::TestCase
 
     result = @run.approve_all!
 
-    assert_equal triples.size, result[:approved]
-    emails.each_with_index do |ue, i|
+    assert_equal emails.size, result[:approved]
+    emails.each do |ue|
       ue.reload
       assert_equal "approved", ue.status
       assert_not_nil ue.approved_at
-      ai_replacement = ue.blocks.find { |b| b["type"] == "text" && b["style"] == "body" }
-      assert_not_nil ai_replacement, "row #{i} should have an AI→text replacement block"
-      assert_equal triples[i][1], ai_replacement["content"],
-        "row #{i} blocks must contain its OWN body, not another row's"
-      types = ue.blocks.map { |b| b["type"] }
-      assert_equal %w[greeting text unsubscribe], types,
-        "non-AI blocks should pass through unchanged"
     end
   end
 
-  test "approve_all! prefers final_body over generated_body per row" do
+  test "approve_all! does NOT write user_email.blocks (snapshot deleted)" do
+    # The per-row blocks snapshot at approval time was removed on
+    # 2026-05-11. The mailer composes run.blocks + user_email.body
+    # at render time via EmailBlockRenderer's ai_body parameter.
+    # This test pins that approve_all! does not silently re-introduce
+    # the snapshot (and the SQL-assembly bug class that came with it).
     @run.update_columns(blocks: [ai_block])
 
     ue = UserEmail.create!(
@@ -312,47 +296,17 @@ class EmailBlockableTest < ActiveSupport::TestCase
       email_type: "generic",
       status: "generated",
       generated_subject: "subj",
-      generated_body: "LLM draft",
-      final_body: "Admin edit",
+      generated_body: "body",
       user_context: {},
       post_data: {}
     )
     ue.update!(conversation_id: ue.id)
+    assert_nil ue.blocks, "fixture sanity: starts with nil blocks"
 
     @run.approve_all!
 
-    blocks = ue.reload.blocks
-    text = blocks.find { |b| b["type"] == "text" }
-    assert_equal "Admin edit", text["content"],
-      "approve_all! must use user_email.body (final_body when present), matching single-row approve!"
-  end
-
-  test "approve_all! drops the AI block when body is blank (static row)" do
-    @run.update_columns(blocks: [
-      ai_block,
-      { "id" => "sig", "type" => "text", "style" => "signature", "content" => "— Garry" }
-    ])
-
-    ue = UserEmail.create!(
-      generic_email_run: @run,
-      user: users(:regular_user),
-      email_type: "generic",
-      status: "generated",
-      generated_subject: "subj",
-      generated_body: "",
-      user_context: {},
-      post_data: {}
-    )
-    ue.update!(conversation_id: ue.id)
-
-    @run.approve_all!
-
-    blocks = ue.reload.blocks
-    types = blocks.map { |b| b["type"] }
-    assert_not_includes types, "ai"
-    assert_includes types, "text"
-    assert_equal "— Garry", blocks.find { |b| b["type"] == "text" }["content"],
-      "non-AI blocks must survive the drop"
+    assert_nil ue.reload.blocks,
+      "approve_all! must not write user_email.blocks — composition deferred to send time"
   end
 
   test "approve_all! ignores non-generated rows" do
