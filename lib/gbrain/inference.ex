@@ -71,6 +71,33 @@ defmodule GBrain.Inference do
   end
 
   @doc """
+  Idempotent mint. If the consumer already has a current token, return
+  its plaintext (decrypted from `inference_token_enc`). Otherwise mint
+  a new one. Used by provisioning code that needs to know the plaintext
+  to inject as an env var — safe to call on every restart.
+  """
+  @spec ensure_token(consumer()) :: {:ok, String.t()} | {:error, term()}
+  def ensure_token({:memory, id}) do
+    case Repo.get!(Memory, id) do
+      %{inference_token_enc: plaintext} when is_binary(plaintext) and plaintext != "" ->
+        {:ok, plaintext}
+
+      _ ->
+        mint_token({:memory, id})
+    end
+  end
+
+  def ensure_token({:harness, id}) do
+    case Repo.get!(Harness, id) do
+      %{inference_token_enc: plaintext} when is_binary(plaintext) and plaintext != "" ->
+        {:ok, plaintext}
+
+      _ ->
+        mint_token({:harness, id})
+    end
+  end
+
+  @doc """
   Rotate the consumer's token. Current hash becomes the previous
   hash (with a 60s expiry); a new token is minted. Both are valid
   during the rotation window.

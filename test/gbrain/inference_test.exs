@@ -53,6 +53,32 @@ defmodule GBrain.InferenceTest do
     end
   end
 
+  describe "ensure_token/1 — idempotent variant for provisioning" do
+    test "mints on first call, returns the same plaintext on subsequent calls", %{memory: m} do
+      {:ok, t1} = Inference.ensure_token({:memory, m.id})
+      {:ok, t2} = Inference.ensure_token({:memory, m.id})
+      {:ok, t3} = Inference.ensure_token({:memory, m.id})
+
+      assert t1 == t2
+      assert t2 == t3
+      assert Inference.find_consumer_by_token(t1) == {:memory, m.id}
+    end
+
+    test "if the row has no token, it mints; with one, it returns existing", %{
+      memory: m,
+      harness: h
+    } do
+      # Memory: no token yet → mint.
+      {:ok, m_token} = Inference.ensure_token({:memory, m.id})
+      assert Inference.find_consumer_by_token(m_token) == {:memory, m.id}
+
+      # Harness: same story, separate token.
+      {:ok, h_token} = Inference.ensure_token({:harness, h.id})
+      assert Inference.find_consumer_by_token(h_token) == {:harness, h.id}
+      assert m_token != h_token
+    end
+  end
+
   describe "find_consumer_by_token/1" do
     test "returns nil for unknown tokens", _ do
       assert Inference.find_consumer_by_token("gbi_does-not-exist") == nil

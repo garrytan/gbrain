@@ -165,11 +165,24 @@ config :gbrain, :stripe,
   publishable_key: stripe["publishable_key"] || ""
 
 # Inference proxy — real provider keys held here, never on tenant VMs.
-# The brain/harness runtimes call `<base_url>/inference/<provider>/...`
+# The brain/harness runtimes call `<tenant_base_url>/inference/<provider>/...`
 # with a per-consumer token; we re-sign with these keys at the edge.
+#
+# `tenant_base_url` is the URL THE TENANT VM uses to reach the mothership
+# (`host.docker.internal` in dev so containers reach the host's port; the
+# canonical public URL in staging/prod). Explicitly settable via
+# INFERENCE_TENANT_BASE_URL.
+inference_tenant_base =
+  System.get_env("INFERENCE_TENANT_BASE_URL") ||
+    case config_env() do
+      :prod -> "https://#{System.get_env("PHX_HOST") || "example.com"}"
+      _ -> "http://host.docker.internal:#{System.get_env("PORT", "4300")}"
+    end
+
 config :gbrain, :inference,
   anthropic_api_key: creds["anthropic_api_key"] || System.get_env("ANTHROPIC_API_KEY") || "",
-  openai_api_key: creds["openai_api_key"] || System.get_env("OPENAI_API_KEY") || ""
+  openai_api_key: creds["openai_api_key"] || System.get_env("OPENAI_API_KEY") || "",
+  tenant_base_url: inference_tenant_base
 
 # OAuth
 google = creds["google_oauth"] || %{}

@@ -390,10 +390,30 @@ defmodule GBrain.Memories do
     "#{base}/brains/#{id}/mcp"
   end
 
-  defp build_env(%Memory{}, public_url) do
+  defp build_env(%Memory{} = memory, public_url) do
+    {:ok, token} = GBrain.Inference.ensure_token({:memory, memory.id})
+
+    base = inference_tenant_base_url()
+
     [
-      {"PUBLIC_URL", public_url}
+      {"PUBLIC_URL", public_url},
+      # SDK clients pick these up natively (ANTHROPIC_BASE_URL +
+      # ANTHROPIC_API_KEY for the @anthropic-ai SDK; OPENAI_BASE_URL +
+      # OPENAI_API_KEY for the openai SDK and anything OpenAI-compatible).
+      # The "key" is actually our per-brain mothership token; the proxy
+      # swaps it for the real provider key on the way out.
+      {"ANTHROPIC_BASE_URL", "#{base}/inference/anthropic"},
+      {"ANTHROPIC_API_KEY", token},
+      {"OPENAI_BASE_URL", "#{base}/inference/openai"},
+      {"OPENAI_API_KEY", token}
     ]
+  end
+
+  defp inference_tenant_base_url do
+    case Application.get_env(:gbrain, :inference)[:tenant_base_url] do
+      url when is_binary(url) and url != "" -> String.trim_trailing(url, "/")
+      _ -> "http://host.docker.internal:4300"
+    end
   end
 
   defp adapter_kind(GBrain.Infra.Adapters.Docker), do: :docker
