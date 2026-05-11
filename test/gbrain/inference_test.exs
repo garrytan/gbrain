@@ -273,4 +273,34 @@ defmodule GBrain.InferenceTest do
       refute Inference.over_cap?({:memory, m.id})
     end
   end
+
+  describe "entitlement-mutating operations on a consumer with no entitlement" do
+    # Consumer that has a memory row but no MemoryEntitlement row —
+    # mimics a half-provisioned brain. The operator surface must NOT
+    # silently no-op on shutoff: that would give a false sense of
+    # containment when the cap protection isn't actually wired up.
+    setup do
+      org = org_fixture()
+      orphan = memory_fixture(org)
+      %{orphan: orphan}
+    end
+
+    test "shutoff returns {:error, :no_entitlement} instead of silently succeeding",
+         %{orphan: orphan} do
+      assert {:error, :no_entitlement} = Inference.shutoff({:memory, orphan.id}, "test")
+    end
+
+    test "clear_shutoff returns {:error, :no_entitlement}", %{orphan: orphan} do
+      assert {:error, :no_entitlement} = Inference.clear_shutoff({:memory, orphan.id})
+    end
+
+    test "set_monthly_cap returns {:error, :no_entitlement}", %{orphan: orphan} do
+      assert {:error, :no_entitlement} = Inference.set_monthly_cap({:memory, orphan.id}, 5000)
+    end
+
+    test "over_cap? still returns false (mid-provision should not be over its non-existent cap)",
+         %{orphan: orphan} do
+      refute Inference.over_cap?({:memory, orphan.id})
+    end
+  end
 end

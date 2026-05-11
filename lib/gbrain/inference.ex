@@ -302,8 +302,12 @@ defmodule GBrain.Inference do
     end
   end
 
-  @doc "Set the kill-switch for a consumer."
-  @spec shutoff(consumer(), String.t()) :: :ok
+  @doc """
+  Set the kill-switch for a consumer. Returns `{:error, :no_entitlement}`
+  if the consumer has no entitlement row (e.g., still mid-provision) —
+  callers can't silently assume the protection landed.
+  """
+  @spec shutoff(consumer(), String.t()) :: :ok | {:error, :no_entitlement}
   def shutoff(consumer, reason) when is_binary(reason) do
     update_entitlement(consumer, %{
       inference_shutoff_at: now(),
@@ -312,7 +316,7 @@ defmodule GBrain.Inference do
   end
 
   @doc "Clear the kill-switch."
-  @spec clear_shutoff(consumer()) :: :ok
+  @spec clear_shutoff(consumer()) :: :ok | {:error, :no_entitlement}
   def clear_shutoff(consumer) do
     update_entitlement(consumer, %{
       inference_shutoff_at: nil,
@@ -321,7 +325,8 @@ defmodule GBrain.Inference do
   end
 
   @doc "Set the monthly cap (in cents). nil = unlimited."
-  @spec set_monthly_cap(consumer(), integer() | nil) :: :ok
+  @spec set_monthly_cap(consumer(), integer() | nil) ::
+          :ok | {:error, :no_entitlement}
   def set_monthly_cap(consumer, cap_cents) when is_integer(cap_cents) or is_nil(cap_cents) do
     update_entitlement(consumer, %{inference_cap_cents_monthly: cap_cents})
   end
@@ -332,7 +337,7 @@ defmodule GBrain.Inference do
   defp update_entitlement(consumer, attrs) do
     case get_entitlement(consumer) do
       nil ->
-        :ok
+        {:error, :no_entitlement}
 
       ent ->
         ent |> Ecto.Changeset.change(attrs) |> Repo.update!()

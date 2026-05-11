@@ -36,15 +36,21 @@ defmodule Mix.Tasks.Gbrain.Brain.Inference.Cap do
 
     GBrain.Memories.get(id) || Mix.raise("No brain with id #{id}")
 
-    :ok = GBrain.Inference.set_monthly_cap({:memory, id}, cap)
+    case GBrain.Inference.set_monthly_cap({:memory, id}, cap) do
+      :ok ->
+        case cap do
+          nil ->
+            Mix.shell().info("brain ##{id}: monthly cap cleared (unlimited)")
 
-    case cap do
-      nil ->
-        Mix.shell().info("brain ##{id}: monthly cap cleared (unlimited)")
+          n ->
+            Mix.shell().info(
+              "brain ##{id}: monthly cap set to $#{Mix.Tasks.Gbrain.Inference.CLI.format_cents(n)}"
+            )
+        end
 
-      n ->
-        Mix.shell().info(
-          "brain ##{id}: monthly cap set to $#{Mix.Tasks.Gbrain.Inference.CLI.format_cents(n)}"
+      {:error, :no_entitlement} ->
+        Mix.raise(
+          "brain ##{id} has no entitlement row yet — provisioning incomplete? Re-check with `mix gbrain.brain.info BRAIN=#{id}`."
         )
     end
   end

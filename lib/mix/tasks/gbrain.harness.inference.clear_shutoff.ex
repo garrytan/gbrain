@@ -18,7 +18,9 @@ defmodule Mix.Tasks.Gbrain.Harness.Inference.ClearShutoff do
 
     GBrain.Harnesses.get(id) || Mix.raise("No harness with id #{id}")
 
-    :ok = GBrain.Inference.clear_shutoff({:harness, id})
-    Mix.shell().info("harness ##{id}: inference re-enabled")
+    case GBrain.Inference.clear_shutoff({:harness, id}) do
+      :ok -> Mix.shell().info("harness ##{id}: inference re-enabled")
+      {:error, :no_entitlement} -> Mix.raise("harness ##{id} has no entitlement row.")
+    end
   end
 end

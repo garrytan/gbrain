@@ -19,7 +19,9 @@ defmodule Mix.Tasks.Gbrain.Brain.Inference.ClearShutoff do
 
     GBrain.Memories.get(id) || Mix.raise("No brain with id #{id}")
 
-    :ok = GBrain.Inference.clear_shutoff({:memory, id})
-    Mix.shell().info("brain ##{id}: inference re-enabled")
+    case GBrain.Inference.clear_shutoff({:memory, id}) do
+      :ok -> Mix.shell().info("brain ##{id}: inference re-enabled")
+      {:error, :no_entitlement} -> Mix.raise("brain ##{id} has no entitlement row.")
+    end
   end
 end

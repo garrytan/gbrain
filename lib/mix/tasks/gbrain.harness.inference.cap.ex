@@ -32,16 +32,20 @@ defmodule Mix.Tasks.Gbrain.Harness.Inference.Cap do
 
     GBrain.Harnesses.get(id) || Mix.raise("No harness with id #{id}")
 
-    :ok = GBrain.Inference.set_monthly_cap({:harness, id}, cap)
+    case GBrain.Inference.set_monthly_cap({:harness, id}, cap) do
+      :ok ->
+        case cap do
+          nil ->
+            Mix.shell().info("harness ##{id}: monthly cap cleared (unlimited)")
 
-    case cap do
-      nil ->
-        Mix.shell().info("harness ##{id}: monthly cap cleared (unlimited)")
+          n ->
+            Mix.shell().info(
+              "harness ##{id}: monthly cap set to $#{Mix.Tasks.Gbrain.Inference.CLI.format_cents(n)}"
+            )
+        end
 
-      n ->
-        Mix.shell().info(
-          "harness ##{id}: monthly cap set to $#{Mix.Tasks.Gbrain.Inference.CLI.format_cents(n)}"
-        )
+      {:error, :no_entitlement} ->
+        Mix.raise("harness ##{id} has no entitlement row yet — provisioning incomplete?")
     end
   end
 end
