@@ -163,5 +163,28 @@ defmodule GBrain.Inference.ProvidersTest do
 
       assert log =~ "SSE data line failed to parse as JSON"
     end
+
+    test "tolerates spec-edge spacing: 'data:foo' (no space), 'data:  foo' (two spaces)" do
+      cfg = Providers.by_id(:anthropic)
+
+      # Per WHATWG SSE spec, the space after `:` is optional. We
+      # accept zero or more whitespace. Anthropic always sends one
+      # space; defending against spec-valid variants costs nothing.
+      lines = [
+        "event:message_start",
+        ~s|data:{"type":"message_start","message":{"usage":{"input_tokens":7}}}|,
+        "",
+        "event:  message_delta",
+        ~s|data:  {"type":"message_delta","usage":{"output_tokens":3}}|,
+        "",
+        "event: message_stop",
+        ~s|data: {"type":"message_stop"}|,
+        ""
+      ]
+
+      assert {:complete, usage} = Providers.extract_streaming_usage(cfg, lines)
+      assert usage[:input] == 7
+      assert usage[:output] == 3
+    end
   end
 end

@@ -19,15 +19,22 @@ defmodule GBrainWeb.CacheBodyReader do
   @cached_paths ["/inference/"]
 
   @doc false
+  # Plug.Conn.read_body/2 returns {:ok, body, conn} | {:more, body, conn}
+  # | {:error, reason} — the error case is a 2-tuple, NOT 3. We have
+  # to pattern-match each shape; an `{state, body, conn} = ...` would
+  # crash on an HTTP error or client disconnect.
   def read_body(conn, opts) do
-    {state, body, conn} = Conn.read_body(conn, opts)
-    conn = maybe_cache(conn, body)
-    {state, body, conn}
+    case Conn.read_body(conn, opts) do
+      {:ok, body, conn} -> {:ok, body, maybe_cache(conn, body)}
+      {:more, body, conn} -> {:more, body, maybe_cache(conn, body)}
+      {:error, _} = err -> err
+    end
   end
 
   defp maybe_cache(%Conn{request_path: path} = conn, chunk) do
     if Enum.any?(@cached_paths, &String.starts_with?(path, &1)) do
-      Conn.assign(conn, :raw_body_chunks, [chunk | conn.assigns[:raw_body_chunks] || []])
+      existing = conn.assigns[:raw_body_chunks] || []
+      Conn.assign(conn, :raw_body_chunks, [chunk | existing])
     else
       conn
     end

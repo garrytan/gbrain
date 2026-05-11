@@ -138,23 +138,25 @@ defmodule GBrain.Inference.Providers do
 
   def extract_streaming_usage(_, _), do: {:partial, %{}}
 
-  # SSE events come as `event: TYPE` + `data: JSON` line pairs (plus
-  # blank separators). Per the SSE spec, `data:` without a preceding
-  # `event:` defaults to event type `message` — we accept that shape
-  # so a provider format change doesn't silently strip usage. JSON
-  # parse failures log a warning so operators notice if a provider
-  # ships malformed events.
+  # SSE event-stream parser. Spec (WHATWG HTML §9.2.6) says field
+  # lines are `<name>:<optional-space>?<value>`, blank lines separate
+  # events. We handle:
+  #   - `event:` and `data:` with 0-or-more whitespace after the colon
+  #   - `data:` without a preceding `event:` defaulting to event type
+  #     `message` (the SSE default)
+  #   - other field names (`id:`, `retry:`, comments starting with `:`)
+  #     are ignored
+  #   - JSON parse failures Logger.warn rather than silently drop
   defp parse_sse_events(lines) do
     {events, _} =
       Enum.reduce(lines, {[], nil}, fn line, {events, current_event} ->
         cond do
-          String.starts_with?(line, "event: ") ->
-            type = line |> String.replace_prefix("event: ", "") |> String.trim()
-            {events, type}
+          m = Regex.run(~r/^event:\s*(.*)$/, line) ->
+            [_, type] = m
+            {events, String.trim(type)}
 
-          String.starts_with?(line, "data: ") ->
-            data = String.replace_prefix(line, "data: ", "")
-            # SSE default event type when no preceding `event:` line.
+          m = Regex.run(~r/^data:\s*(.*)$/, line) ->
+            [_, data] = m
             event_type = current_event || "message"
 
             case Jason.decode(data) do
