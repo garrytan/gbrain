@@ -30,10 +30,23 @@ defmodule GBrain.InferenceTest do
       {:ok, token} = Inference.mint_token({:memory, m.id})
 
       assert is_binary(token)
-      assert String.starts_with?(token, "gbi_")
+      # Prefix encodes consumer kind so find_consumer_by_token can
+      # route to the right table in a single query.
+      assert String.starts_with?(token, "gbi_m_")
 
       reloaded = Repo.get!(Memory, m.id)
       assert reloaded.inference_token_hash == :crypto.hash(:sha256, token)
+    end
+
+    test "harness tokens use the harness prefix", %{harness: h} do
+      {:ok, token} = Inference.mint_token({:harness, h.id})
+      assert String.starts_with?(token, "gbi_h_")
+    end
+
+    test "find_consumer_by_token rejects tokens with unknown prefixes", _ do
+      assert Inference.find_consumer_by_token("gbi_doesnotexist") == nil
+      assert Inference.find_consumer_by_token("random_garbage") == nil
+      assert Inference.find_consumer_by_token("") == nil
     end
 
     test "different consumers get different tokens", %{memory: m, harness: h} do

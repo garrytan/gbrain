@@ -38,7 +38,8 @@ defmodule GBrain.Inference do
 
   @rotation_window_seconds 60
   @token_byte_length 32
-  @token_prefix "gbi_"
+  @memory_prefix "gbi_m_"
+  @harness_prefix "gbi_h_"
 
   @type consumer_kind :: :memory | :harness
   @type consumer :: {consumer_kind(), integer()}
@@ -51,11 +52,11 @@ defmodule GBrain.Inference do
   VM (env var); we only retain the SHA-256 hash.
   """
   @spec mint_token(consumer()) :: {:ok, String.t()} | {:error, term()}
-  def mint_token({:memory, id}), do: do_mint(Memory, id)
-  def mint_token({:harness, id}), do: do_mint(Harness, id)
+  def mint_token({:memory, id}), do: do_mint(Memory, :memory, id)
+  def mint_token({:harness, id}), do: do_mint(Harness, :harness, id)
 
-  defp do_mint(schema, id) do
-    {plaintext, hash} = generate_token()
+  defp do_mint(schema, kind, id) do
+    {plaintext, hash} = generate_token(kind)
 
     schema
     |> Repo.get!(id)
@@ -105,12 +106,12 @@ defmodule GBrain.Inference do
   during the rotation window.
   """
   @spec rotate_token(consumer()) :: {:ok, String.t()} | {:error, term()}
-  def rotate_token({:memory, id}), do: do_rotate(Memory, id)
-  def rotate_token({:harness, id}), do: do_rotate(Harness, id)
+  def rotate_token({:memory, id}), do: do_rotate(Memory, :memory, id)
+  def rotate_token({:harness, id}), do: do_rotate(Harness, :harness, id)
 
-  defp do_rotate(schema, id) do
+  defp do_rotate(schema, kind, id) do
     row = Repo.get!(schema, id)
-    {plaintext, new_hash} = generate_token()
+    {plaintext, new_hash} = generate_token(kind)
 
     expires_at =
       DateTime.utc_now()
@@ -154,20 +155,23 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  SHA-256 lookup. Checks the current hash; on miss, checks the
-  previous hash (with `expires_at > now`). Returns `{:memory|:harness, id}`
-  or nil.
+  SHA-256 lookup of a consumer token. Routes to a single table by
+  parsing the token's prefix (`gbi_m_…` → memories, `gbi_h_…` → harnesses),
+  so the hot path is one DB query, not two. Checks current hash;
+  on miss, checks the previous hash within its expiry window. Returns
+  `{:memory|:harness, id}` or nil.
   """
   @spec find_consumer_by_token(String.t()) :: consumer() | nil
-  def find_consumer_by_token(token) when is_binary(token) do
-    hash = :crypto.hash(:sha256, token)
+  def find_consumer_by_token(@memory_prefix <> _ = token),
+    do: find_in_schema(Memory, :memory, token)
 
-    find_in_schema(Memory, :memory, hash) || find_in_schema(Harness, :harness, hash)
-  end
+  def find_consumer_by_token(@harness_prefix <> _ = token),
+    do: find_in_schema(Harness, :harness, token)
 
   def find_consumer_by_token(_), do: nil
 
-  defp find_in_schema(schema, kind, hash) do
+  defp find_in_schema(schema, kind, token) do
+    hash = :crypto.hash(:sha256, token)
     now = DateTime.utc_now()
 
     query =
@@ -186,9 +190,15 @@ defmodule GBrain.Inference do
     end
   end
 
-  defp generate_token do
+  defp generate_token(kind) do
+    prefix =
+      case kind do
+        :memory -> @memory_prefix
+        :harness -> @harness_prefix
+      end
+
     bytes = :crypto.strong_rand_bytes(@token_byte_length)
-    plaintext = @token_prefix <> Base.url_encode64(bytes, padding: false)
+    plaintext = prefix <> Base.url_encode64(bytes, padding: false)
     hash = :crypto.hash(:sha256, plaintext)
     {plaintext, hash}
   end
