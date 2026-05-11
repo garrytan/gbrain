@@ -88,16 +88,50 @@ mkdir -p "$(dirname "$config_file")"
 
 current_config=$(cat "$config_file" 2>/dev/null || echo '{}')
 
+# When ANTHROPIC_BASE_URL is set (mothership inference proxy enabled),
+# route Anthropic traffic through a custom provider so the API key
+# stays on the mothership. The provider id matches the agent default
+# model prefix below.
+if [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
+  default_model="anthropic-via-mothership/claude-haiku-4-5-20251001"
+  use_proxy=1
+else
+  default_model="anthropic/claude-sonnet-4-5"
+  use_proxy=0
+fi
+
 echo "$current_config" | jq \
   --arg token "$GATEWAY_AUTH_TOKEN" \
+  --arg anthropic_base "${ANTHROPIC_BASE_URL:-}" \
+  --arg anthropic_key "${ANTHROPIC_API_KEY:-}" \
+  --arg default_model "$default_model" \
+  --argjson use_proxy "$use_proxy" \
   '. as $base | $base + {
     "agents": (($base.agents // {}) + {
       "defaults": ((($base.agents // {}).defaults // {}) + {
-        "model": "anthropic/claude-sonnet-4-5",
-        "pdfModel": "anthropic/claude-sonnet-4-5",
+        "model": $default_model,
+        "pdfModel": $default_model,
         "timeoutSeconds": 600
       })
     }),
+    "models": (if $use_proxy == 1 then
+      (($base.models // {}) + {
+        "mode": "merge",
+        "providers": ((($base.models // {}).providers // {}) + {
+          "anthropic-via-mothership": {
+            "baseUrl": $anthropic_base,
+            "apiKey": $anthropic_key,
+            "api": "anthropic-messages",
+            "models": [
+              {"id": "claude-haiku-4-5-20251001"},
+              {"id": "claude-sonnet-4-6"}
+            ]
+          }
+        })
+      })
+    else
+      ($base.models // {})
+    end),
     "gateway": (($base.gateway // {}) + {
       "mode": "local",
       "bind": "lan",

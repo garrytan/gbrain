@@ -929,14 +929,26 @@ defmodule GBrain.Harnesses do
   end
 
   defp build_env(%Harness{} = harness, auth_token) when is_binary(auth_token) do
-    base = [
-      {"HARNESS_ID", Integer.to_string(harness.id)},
-      {"GATEWAY_AUTH_TOKEN", auth_token}
-    ]
+    {:ok, inference_token} = GBrain.Inference.ensure_token({:harness, harness.id})
+    inference_base = inference_tenant_base_url()
 
-    case System.get_env("ANTHROPIC_API_KEY") do
-      key when is_binary(key) and key != "" -> base ++ [{"ANTHROPIC_API_KEY", key}]
-      _ -> base
+    [
+      {"HARNESS_ID", Integer.to_string(harness.id)},
+      {"GATEWAY_AUTH_TOKEN", auth_token},
+      # Mothership-mediated inference. The entrypoint picks these up and
+      # writes a `models.providers.anthropic-via-mothership` block in
+      # openclaw.json with baseUrl + apiKey + api: "anthropic-messages".
+      # The real Anthropic key never reaches the harness VM; the proxy
+      # swaps the per-harness token for it on the way out.
+      {"ANTHROPIC_BASE_URL", "#{inference_base}/inference/anthropic"},
+      {"ANTHROPIC_API_KEY", inference_token}
+    ]
+  end
+
+  defp inference_tenant_base_url do
+    case Application.get_env(:gbrain, :inference)[:tenant_base_url] do
+      url when is_binary(url) and url != "" -> String.trim_trailing(url, "/")
+      _ -> "http://host.docker.internal:4300"
     end
   end
 
