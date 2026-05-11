@@ -62,6 +62,9 @@ defmodule GBrainWeb.Endpoint do
   plug Plug.Parsers,
     parsers: [:urlencoded, :multipart, :json],
     pass: ["*/*"],
+    # Caches the raw body on /inference/* paths so the proxy can
+    # forward original bytes to the upstream provider. No-op elsewhere.
+    body_reader: {GBrainWeb.CacheBodyReader, :read_body, []},
     json_decoder: Phoenix.json_library()
 
   # Attaches request metadata (method, path, params, headers) to any

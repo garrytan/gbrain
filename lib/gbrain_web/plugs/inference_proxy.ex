@@ -142,12 +142,29 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
   # === Body handling =====================================================
 
-  # Phoenix's endpoint pipeline runs Plug.Parsers before us, so on the
-  # JSON content-type the body is already parsed into conn.body_params
-  # by the time we get here — read_body returns "". Mirror the
-  # MemoryProxy pattern: if body_params is populated, re-encode to JSON
-  # for forwarding; otherwise fall back to read_body for raw bytes.
+  # We forward the upstream provider whatever bytes the SDK sent us.
+  # GBrainWeb.CacheBodyReader (wired into Plug.Parsers in the endpoint)
+  # caches the raw body on /inference/* paths, so by the time we
+  # get here the original bytes are in conn.assigns. We still get
+  # conn.body_params for parsed-shape inspection (model extraction),
+  # but the *forwarded* payload is the original byte sequence — no
+  # parse + re-encode in the hot path.
   defp read_body_or_error(conn) do
+    case GBrainWeb.CacheBodyReader.read_raw_body(conn) do
+      body when is_binary(body) and byte_size(body) <= @max_body_bytes ->
+        {:ok, body, conn}
+
+      body when is_binary(body) ->
+        {:error, {:body_too_large, conn}}
+
+      nil ->
+        # Fallback: body_reader didn't run (test with bypass, raw plug
+        # pipeline, etc.). Read directly or re-encode from body_params.
+        fallback_read_body(conn)
+    end
+  end
+
+  defp fallback_read_body(conn) do
     case conn.body_params do
       %Plug.Conn.Unfetched{} ->
         case Plug.Conn.read_body(conn, length: @max_body_bytes) do
