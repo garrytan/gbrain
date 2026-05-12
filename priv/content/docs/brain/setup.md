@@ -113,5 +113,5 @@ same brain are unaffected.
 
 ## Next
 
-See **[Tools](tools)** for the full set of MCP tools your brain
-exposes and example prompts for each.
+See **[Tools](/docs/brain/tools)** for the full set of MCP tools
+your brain exposes and example prompts for each.

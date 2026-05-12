@@ -31,7 +31,7 @@ shared across every agent you connect to it.
 
 ## Where to next
 
-- **[Setup](setup)** — provision a brain, mint a connection token,
-  wire it into Claude Desktop.
-- **[Tools](tools)** — reference for the MCP tools your brain
-  exposes, with example prompts.
+- **[Setup](/docs/brain/setup)** — provision a brain, mint a
+  connection token, wire it into Claude Desktop.
+- **[Tools](/docs/brain/tools)** — reference for the MCP tools your
+  brain exposes, with example prompts.
