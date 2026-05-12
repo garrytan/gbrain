@@ -103,51 +103,35 @@ Each wave's machines move through `:upgrading` lifecycle state — distinct from
 
 **Phase smoke:** bump plan to a new sha that intentionally exits 1 immediately on boot. Confirm canary catches it and the rollout halts before wave 2.
 
-### Phase 5 — Backups & restoration
+### Phase 5 — Backups & restoration *(deferred — own plan)*
 
-The four named capabilities in the product framing are spin-up,
-introspect, upgrade, *backup/restore*. Phase 5 makes the fourth real.
+Carved out of this plan. Reason: backups need to work both inside and
+outside Fly (we don't get to lock the platform's only data-durability
+guarantee to one provider). That means the surface isn't "wrap Fly's
+snapshot API" — it's "an adapter behaviour, with Fly being one
+implementation and at least one provider-neutral option (volume tar to
+object storage, or similar)." Big enough to merit its own design pass.
 
-Fly snapshots tenant volumes automatically (daily, 5-day retention by
-default). We do nothing with that today — no UI surface, no
-ad-hoc-snapshot trigger, no restore path. A tenant who corrupts their
-brain has no way to ask us for yesterday's data.
+What this means for the rest of the plan: phases 1–4 and 6 ship
+without touching backups. The product still has the *implicit* daily
+Fly snapshot for tenants on Fly; we just don't expose, trigger, or
+verify it yet. Restores in the interim are an operator-side flyctl
+operation, documented in a runbook.
 
-What this phase ships:
+Sketch of what this phase 5 plan will need to address when it's its
+own document:
 
-- **List snapshots per tenant.** `GBrain.Fleet.Backups.list/1` calls
-  Fly's `/v1/apps/<app>/volumes/<volume_id>/snapshots` for a given
-  machine, returns `[{snapshot_id, created_at, size_bytes, digest}]`.
-- **Take an ad-hoc snapshot.** `Backups.snapshot_now/1` POSTs to
-  Fly's snapshot endpoint. Tagged so the UI can distinguish operator-
-  triggered from scheduled.
-- **Restore to a new machine.** `Backups.restore_to_new_machine/2`
-  takes `(brain_or_harness, snapshot_id)`, calls Fly to create a
-  volume from the snapshot, then `recreate_machine` against that new
-  volume. The original stays untouched until the restore is verified.
-- **Retention policy.** Configured in `priv/plans/<id>/plan.md`
-  frontmatter — `fly.snapshot_retention_days` per tier. Plan loader
-  reconciles on machine create.
-- **Operator surface.** Per-tenant page lists snapshots + has
-  "Snapshot now" and "Restore from this one" controls. Admin gets a
-  cross-fleet view of restore activity.
-
-What this phase does NOT ship (separate plan if/when wanted):
-
-- Cross-region snapshot replication (Fly's snapshots are
-  region-pinned by default).
-- Customer-facing restore UI inside the workspace (operator-only
-  for v1 — restore is a heavy op).
-- Continuous backup / point-in-time recovery (snapshots are
-  per-day-ish; sub-day RPO is its own initiative).
-- Backup-of-backup off-platform export.
-
-**Tests:** Fly snapshot API client mocks; restore-flow state machine
-pure logic; retention policy resolution from plan frontmatter.
-
-**Phase smoke:** snapshot a staging brain, write a note into it,
-restore from the snapshot, verify the note isn't there yet (proves
-the restored machine boots from the older volume state).
+- An adapter behaviour: `list_snapshots/1`, `snapshot_now/1`,
+  `restore_to_new_machine/2`. Fly impl wraps the Fly snapshot API;
+  Docker impl tars the volume contents to object storage. Both
+  return `{snapshot_id, created_at, size_bytes}` so the operator
+  surface doesn't care which path was used.
+- A `machine_snapshots` table that records the operator-side view
+  of snapshots regardless of which provider stored them.
+- Restore validation: snapshot the original before restore so we
+  can roll back if the restore boots into a worse state.
+- Retention policy resolution (per-plan config).
+- An operator UI that doesn't change based on provider.
 
 ### Phase 6 — Aggregated visibility + blast-radius
 
@@ -205,7 +189,7 @@ Each phase's "phase smoke" above is the verification. Roll-up:
 - ✅ Phase 2 done when a stopped tenant auto-restarts within 75s end-to-end.
 - ✅ Phase 3 done when bumping a plan flags existing tenants as drifted, no action taken.
 - ✅ Phase 4 done when a broken canary halts a rollout before wave 2.
-- ✅ Phase 5 done when snapshot → restore round-trip surfaces a known-older state on the restored machine.
+- Phase 5 deferred to its own plan (see header — backups need a provider-neutral adapter, not a Fly-only wrapper).
 - ✅ Phase 6 done when 30 simultaneous failures queue cleanly under the configured cap.
 
 ## Files this plan would touch
@@ -215,12 +199,9 @@ Each phase's "phase smoke" above is the verification. Roll-up:
 - `lib/gbrain/fleet/recovery.ex` (GenServer, the action ladder + attempts persistence)
 - `lib/gbrain/fleet/drift.ex` (pure comparator: image_ref vs plan.docker.image)
 - `lib/gbrain/fleet/upgrades.ex` (wave selection, rollout state machine)
-- `lib/gbrain/fleet/backups.ex` (Fly snapshot list / trigger / restore-to-new-machine)
 - `lib/gbrain/fleet/blast_radius.ex` (concurrent-op + per-org rate limits)
 - `priv/repo/migrations/<ts>_create_machine_recovery_attempts.exs`
-- `priv/repo/migrations/<ts>_create_machine_snapshots.exs` (id, fly_snapshot_id, taken_by, taken_at, size_bytes, retention_until)
 - `lib/gbrain_web/live/admin/fleet_live.ex` (the dashboard)
-- `lib/gbrain_web/live/admin/tenant_backups_live.ex` (per-tenant snapshot list + controls)
 - Plus tests for each module.
 
 **Modified**
