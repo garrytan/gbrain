@@ -11,6 +11,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   use GBrainWeb, :live_view
 
   alias GBrain.Memories
+  alias GBrain.Memories.MCPSessions
   alias GBrainWeb.Workspace.MemoryAccess
   import GBrainWeb.Workspace.MemorySidebar.Components
   import GBrainWeb.Workspace.UI
@@ -25,6 +26,11 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
 
       {:ok, memory, org} ->
         mcp_url = GBrainWeb.Endpoint.url() <> "/brains/#{memory.id}/mcp"
+        sse_url = GBrainWeb.Endpoint.url() <> "/brains/#{memory.id}/sse"
+
+        if connected?(socket) do
+          Phoenix.PubSub.subscribe(GBrain.PubSub, MCPSessions.topic(memory.id))
+        end
 
         {:ok,
          socket
@@ -34,6 +40,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
          |> assign(:org, org)
          |> assign(:status, Memories.derive_status(memory))
          |> assign(:mcp_url, mcp_url)
+         |> assign(:sse_url, sse_url)
          |> assign(:new_name, "")
          |> assign(:minted, nil)
          |> reload_clients()}
@@ -43,7 +50,22 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   defp reload_clients(socket) do
     all = Memories.list_all_external_clients(socket.assigns.memory)
     {active, revoked} = Enum.split_with(all, &is_nil(&1.revoked_at))
-    socket |> assign(:active_clients, active) |> assign(:revoked_clients, revoked)
+
+    socket
+    |> assign(:active_clients, active)
+    |> assign(:revoked_clients, revoked)
+    |> assign_session_counts()
+  end
+
+  defp assign_session_counts(socket) do
+    sessions = MCPSessions.list_for_memory(socket.assigns.memory.id)
+
+    counts =
+      Enum.reduce(sessions, %{}, fn %{external_client_id: cid}, acc ->
+        Map.update(acc, cid, 1, &(&1 + 1))
+      end)
+
+    assign(socket, :session_counts, counts)
   end
 
   @impl true
@@ -87,6 +109,38 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
     end
   end
 
+  def handle_event("disable", %{"id" => id}, socket) do
+    toggle_client(socket, id, false, "Disabled.")
+  end
+
+  def handle_event("enable", %{"id" => id}, socket) do
+    toggle_client(socket, id, true, "Enabled.")
+  end
+
+  defp toggle_client(socket, id, enabled, flash_msg) do
+    client = Enum.find(socket.assigns.active_clients, &(to_string(&1.id) == id))
+
+    if client do
+      _ = Memories.set_external_client_enabled(client, enabled)
+      {:noreply, socket |> reload_clients() |> put_flash(:info, flash_msg)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  # ── PubSub: live session count ────────────────────────────────────
+
+  @impl true
+  def handle_info({:session_opened, _payload}, socket) do
+    {:noreply, assign_session_counts(socket)}
+  end
+
+  def handle_info({:session_closed, _payload}, socket) do
+    {:noreply, assign_session_counts(socket)}
+  end
+
+  def handle_info(_msg, socket), do: {:noreply, socket}
+
   @impl true
   def render(assigns) do
     ~H"""
@@ -102,13 +156,19 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         />
 
         <%= if @minted do %>
-          <.connection_created memory={@memory} minted={@minted} mcp_url={@mcp_url} />
+          <.connection_created
+            memory={@memory}
+            minted={@minted}
+            mcp_url={@mcp_url}
+            sse_url={@sse_url}
+          />
         <% else %>
           <.connections_list
             memory={@memory}
             new_name={@new_name}
             active_clients={@active_clients}
             revoked_clients={@revoked_clients}
+            session_counts={@session_counts}
           />
         <% end %>
       </main>
@@ -122,6 +182,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   attr :new_name, :string, required: true
   attr :active_clients, :list, required: true
   attr :revoked_clients, :list, required: true
+  attr :session_counts, :map, required: true
 
   defp connections_list(assigns) do
     ~H"""
@@ -182,20 +243,48 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
             class="flex items-center justify-between gap-4 py-4"
           >
             <div class="min-w-0">
-              <div class="text-sm truncate">{c.name}</div>
+              <div class="flex items-center gap-2">
+                <span class="text-sm truncate">{c.name}</span>
+                <.connection_state_badge
+                  enabled={c.enabled}
+                  sessions={Map.get(@session_counts, c.id, 0)}
+                />
+              </div>
               <div class="text-xs text-base-content/55 mt-0.5">
                 {format_meta(c)}
               </div>
             </div>
-            <button
-              type="button"
-              phx-click="revoke"
-              phx-value-id={c.id}
-              class="text-sm text-error/80 underline underline-offset-4 hover:text-error min-h-[44px] px-2"
-              aria-label={"Revoke #{c.name}"}
-            >
-              Revoke
-            </button>
+            <div class="flex items-center gap-3 shrink-0">
+              <button
+                :if={c.enabled}
+                type="button"
+                phx-click="disable"
+                phx-value-id={c.id}
+                class="text-sm underline underline-offset-4 hover:opacity-80 min-h-[44px] px-2"
+                aria-label={"Disable #{c.name}"}
+              >
+                Disable
+              </button>
+              <button
+                :if={not c.enabled}
+                type="button"
+                phx-click="enable"
+                phx-value-id={c.id}
+                class="text-sm underline underline-offset-4 hover:opacity-80 min-h-[44px] px-2"
+                aria-label={"Enable #{c.name}"}
+              >
+                Enable
+              </button>
+              <button
+                type="button"
+                phx-click="revoke"
+                phx-value-id={c.id}
+                class="text-sm text-error/80 underline underline-offset-4 hover:text-error min-h-[44px] px-2"
+                aria-label={"Revoke #{c.name}"}
+              >
+                Revoke
+              </button>
+            </div>
           </li>
         </ul>
 
@@ -227,11 +316,36 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
     """
   end
 
+  # ── Live-state badge ─────────────────────────────────────────────
+
+  attr :enabled, :boolean, required: true
+  attr :sessions, :integer, required: true
+
+  defp connection_state_badge(assigns) do
+    ~H"""
+    <span
+      :if={not @enabled}
+      class="inline-flex items-center gap-1 rounded-full bg-base-content/10 text-base-content/60 px-2 py-0.5 text-xs"
+    >
+      Disabled
+    </span>
+    <span
+      :if={@enabled and @sessions > 0}
+      class="inline-flex items-center gap-1.5 rounded-full bg-success/10 text-success px-2 py-0.5 text-xs"
+      title={"#{@sessions} active session#{if @sessions == 1, do: "", else: "s"}"}
+    >
+      <span class="inline-block w-1.5 h-1.5 rounded-full bg-success animate-pulse" aria-hidden="true" />
+      Connected{if @sessions > 1, do: " (#{@sessions})", else: ""}
+    </span>
+    """
+  end
+
   # ── Just-created view (full-page takeover) ───────────────────────
 
   attr :memory, :map, required: true
   attr :minted, :map, required: true
   attr :mcp_url, :string, required: true
+  attr :sse_url, :string, required: true
 
   defp connection_created(assigns) do
     assigns =
@@ -240,6 +354,10 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
       |> assign(
         :claude_config,
         claude_desktop_config(assigns.memory, assigns.minted, assigns.mcp_url)
+      )
+      |> assign(
+        :openclaw_config,
+        openclaw_config(assigns.memory, assigns.minted, assigns.sse_url)
       )
       |> assign(:download_href, download_href(assigns.memory, assigns.minted, assigns.mcp_url))
       |> assign(:download_filename, download_filename(assigns.memory, assigns.minted))
@@ -268,10 +386,12 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         <dl class="mt-6 grid grid-cols-1 sm:grid-cols-[max-content_1fr] gap-x-8 gap-y-3 text-sm">
           <dt class="text-base-content/55">MCP endpoint</dt>
           <dd class="break-all"><code class="text-sm">{@mcp_url}</code></dd>
+          <dt class="text-base-content/55">Legacy SSE endpoint</dt>
+          <dd class="break-all"><code class="text-sm">{@sse_url}</code></dd>
           <dt class="text-base-content/55">Auth header</dt>
           <dd class="break-all"><code class="text-sm">{@auth_header}</code></dd>
-          <dt class="text-base-content/55">Transport</dt>
-          <dd>HTTP POST · JSON-RPC 2.0 (MCP)</dd>
+          <dt class="text-base-content/55">Transports</dt>
+          <dd>Streamable HTTP (Claude, ChatGPT) · Legacy SSE (openclaw)</dd>
         </dl>
       </section>
 
@@ -327,7 +447,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         </p>
       </section>
 
-      <%!-- Sample config --%>
+      <%!-- Sample config: Claude Desktop --%>
       <section class="mt-12" aria-labelledby="created-claude">
         <h2 id="created-claude" class="display text-xl tracking-tight">Claude Desktop</h2>
         <p class="text-sm text-base-content/60 mt-1">
@@ -335,6 +455,16 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
           (<code class="text-xs">claude_desktop_config.json</code>).
         </p>
         <pre class="mt-3 p-4 rounded bg-base-content/10 text-xs overflow-x-auto"><%= @claude_config %></pre>
+      </section>
+
+      <%!-- Sample config: openclaw --%>
+      <section class="mt-12" aria-labelledby="created-openclaw">
+        <h2 id="created-openclaw" class="display text-xl tracking-tight">openclaw</h2>
+        <p class="text-sm text-base-content/60 mt-1">
+          openclaw uses the legacy SSE endpoint. Run this inside your
+          openclaw runtime to register the brain.
+        </p>
+        <pre class="mt-3 p-4 rounded bg-base-content/10 text-xs overflow-x-auto"><%= @openclaw_config %></pre>
       </section>
 
       <div class="mt-12 border-t border-base-content/10 pt-6">
@@ -376,6 +506,19 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
       },
       pretty: true
     )
+  end
+
+  defp openclaw_config(memory, minted, sse_url) do
+    body =
+      Jason.encode!(
+        %{
+          "url" => sse_url,
+          "headers" => %{"Authorization" => "Bearer #{minted.token}"}
+        },
+        pretty: true
+      )
+
+    "openclaw mcp set #{slug(memory.name)} '#{body}'"
   end
 
   defp download_href(memory, minted, mcp_url) do

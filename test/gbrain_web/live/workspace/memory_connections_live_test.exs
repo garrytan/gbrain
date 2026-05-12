@@ -93,4 +93,70 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLiveTest do
   # would require stubbing the upstream gbrain token-exchange — out of
   # scope here. The list-view tests cover the wiring; the credentials
   # view is small and visually verified.
+
+  describe "enable / disable toggle" do
+    setup [:setup_memory]
+
+    test "disabling shows the Disabled badge and switches the toggle to Enable",
+         %{conn: conn, user: user, memory: memory} do
+      _ec = insert_external_client!(memory, "Toggle bot")
+
+      {:ok, view, _html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+
+      html =
+        view
+        |> element("button[phx-click=disable]")
+        |> render_click()
+
+      assert html =~ "Disabled"
+      assert html =~ "phx-click=\"enable\""
+      refute html =~ "phx-click=\"disable\""
+    end
+
+    test "re-enabling clears the Disabled badge", %{
+      conn: conn,
+      user: user,
+      memory: memory
+    } do
+      _ec = insert_external_client!(memory, "Toggle bot")
+
+      {:ok, view, _html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+
+      _ = view |> element("button[phx-click=disable]") |> render_click()
+
+      html = view |> element("button[phx-click=enable]") |> render_click()
+
+      refute html =~ "Disabled"
+      assert html =~ "phx-click=\"disable\""
+    end
+  end
+
+  describe "live session count" do
+    setup [:setup_memory]
+
+    test "Connected badge appears when a session opens, disappears when it closes",
+         %{conn: conn, user: user, memory: memory} do
+      ec = insert_external_client!(memory, "Live bot")
+
+      {:ok, view, html} =
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+
+      refute html =~ "Connected"
+
+      session_id = "session-#{System.unique_integer([:positive])}"
+      :ok = GBrain.Memories.MCPSessions.register(session_id, memory.id, ec.id)
+
+      # render_async/1 waits for any pending handle_info from the
+      # PubSub broadcast to settle before pulling the new HTML.
+      Process.sleep(50)
+      assert render(view) =~ "Connected"
+
+      :ok = GBrain.Memories.MCPSessions.unregister(session_id)
+
+      Process.sleep(50)
+      refute render(view) =~ "Connected"
+    end
+  end
 end
