@@ -18,7 +18,7 @@ runtime app lives in [runbooks/target-setup.md](runbooks/target-setup.md).
   for the Fly console, the billing email, and any SSO we layer on later.
   Personal Gmail addresses don't get invited to the org.
 - **CLI:** day-to-day operations go through `./gb <target>`, which
-  loads the operator's per-target Fly token from `.env`. Every
+  loads the operator's per-target Fly token from `.envrc`. Every
   engineer mints their own once via `./gb setup <target>`. No shared
   service accounts.
 
@@ -173,7 +173,7 @@ enough confidence that an unattended deploy isn't a foot-gun.
 ```
 
 `./gb` is the per-target dispatcher (script at the repo root). It
-loads the operator's namespaced Fly token from `.env`, auto-injects
+loads the operator's namespaced Fly token from `.envrc`, auto-injects
 `--config targets/<target>/fly.toml`, and execs flyctl. There is
 intentionally no `mix targets.deploy` — flyctl is the canonical
 deploy CLI and we don't wrap it. See [README → Deploying](../README.md#deploying)

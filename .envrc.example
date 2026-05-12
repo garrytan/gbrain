@@ -1,7 +1,12 @@
 # Local dev runtime overrides + per-target operator credentials.
 #
-# Copy this file to .env (which is gitignored) and fill in the values:
-#   cp .env.example .env
+# Copy this file to .envrc (which is gitignored) and fill in the values:
+#   cp .envrc.example .envrc
+#   direnv allow .            # if you have direnv installed
+#
+# Without direnv, `./gb` still loads this file for you when invoked. With
+# direnv, the vars are also exported into your shell automatically on
+# `cd`, so you can run `gb staging deploy` without the `./` prefix.
 #
 # For each deploy target, mint your personal Fly deploy token:
 #   ./gb setup staging
@@ -13,16 +18,21 @@
 # — edit with `mix credentials.edit ENV=dev`.
 
 # Local dev port. Phoenix defaults to 4000; we use 4300 to avoid clashes.
-PORT=4300
+export PORT=4300
 
 # Per-target Fly deploy tokens. Each developer mints their own (per Fly's
 # per-user model). Generated via:
 #   flyctl tokens create deploy --org <org> --name "$(whoami)-<target>"
 # (or run `./gb setup <target>` which does that and writes the line for you)
-STAGING_FLY_ACCESS_TOKEN=
-PRODUCTION_FLY_ACCESS_TOKEN=
+export STAGING_FLY_ACCESS_TOKEN=
+export PRODUCTION_FLY_ACCESS_TOKEN=
 
 # Master key for the encrypted dev credentials file. Only needed if you
 # don't have config/credentials/dev.key on disk (e.g. fresh clone or CI).
 # Format: <name>:<base64key>.
-# CREDENTIALS_KEY=dev:<base64-of-dev.key>
+# export CREDENTIALS_KEY=dev:<base64-of-dev.key>
+
+# direnv: add the repo root to PATH so `gb staging deploy` works without
+# the leading `./` from anywhere in the repo. No-op outside direnv (the
+# helper is stubbed by `./gb` when this file is sourced from bash).
+PATH_add .

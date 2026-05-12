@@ -347,7 +347,7 @@ defmodule GBrain.RuntimeImages do
   # System.cmd-shaped contract preserved so tests can stub one fn,
   # so we accept the small ps-leak risk: this only runs in CI
   # runners (ephemeral, single-tenant) and on developer machines
-  # where the token's already in `.env` plaintext. Docker prints a
+  # where the token's already in `.envrc` plaintext. Docker prints a
   # cosmetic warning about CLI passwords; ignore it.
   defp login(runner, cd, token) do
     case runner.("docker", ["login", @registry, "-u", "x", "-p", token],
@@ -376,7 +376,7 @@ defmodule GBrain.RuntimeImages do
   # Resolve the Fly token from either explicit opt or env. We accept
   # both `FLY_API_TOKEN` (CI / Fly secret convention) and
   # `FLY_ACCESS_TOKEN` (the variable flyctl reads, which is what
-  # `.env` carries for local dev). Same value either way.
+  # `.envrc` carries for local dev). Same value either way.
   defp require_fly_token!(opts, caller) do
     opts[:fly_token] || System.get_env("FLY_API_TOKEN") ||
       System.get_env("FLY_ACCESS_TOKEN") ||

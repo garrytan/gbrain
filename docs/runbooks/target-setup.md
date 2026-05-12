@@ -35,12 +35,13 @@ The example uses `staging`; substitute your target name throughout
 
 ### Operator credential setup (per dev, per target)
 
-Each developer needs their own per-target Fly deploy token in `.env`
+Each developer needs their own per-target Fly deploy token in `.envrc`
 (namespaced as `<UPPER_TARGET>_FLY_ACCESS_TOKEN`). The `./gb` script
 mints one for you:
 
 ```bash
-cp .env.example .env       # if you haven't already
+cp .envrc.example .envrc   # if you haven't already
+direnv allow .             # if you use direnv; otherwise ./gb loads it itself
 ./gb setup staging         # generates a Fly deploy token, writes STAGING_FLY_ACCESS_TOKEN
 ./gb setup production      # same for production
 ```
@@ -191,10 +192,11 @@ deploy.
 
 The mothership needs a token that can **create** new apps inside the
 org (so it can provision per-harness tenant Fly apps). The token
-`./gb setup <target>` already minted for you in `.env` works for
-this — it's scoped to the target's org with full `rwcdC` (read /
-write / create / delete / control) mask, which covers app + Postgres
-+ secrets management. The same value goes in `targets/<target>/secrets.env`
+`./gb setup <target>` already minted for you in `.envrc` works for
+**app-scoped** mothership operations (create per-tenant apps, push
+secrets to those apps, deploy). It is **not** sufficient for pushing
+to the org's runtime image registry — that needs an org-scoped
+token. The same value goes in `targets/<target>/secrets.env`
 as `FLY_API_TOKEN` (next step).
 
 The five-layer safety in `GBrain.Infra.Adapters.Fly.Safety` is what
@@ -222,7 +224,7 @@ GitHub):
 
 | Key | Where it comes from |
 |---|---|
-| `FLY_API_TOKEN` | paste the namespaced token from root `.env` verbatim (with the `FlyV1 ` prefix; flyctl + the mothership both expect it) |
+| `FLY_API_TOKEN` | paste the namespaced token from root `.envrc` verbatim (with the `FlyV1 ` prefix; flyctl + the mothership both expect it) |
 | `FLY_ORG` | the Fly org slug |
 | `SECRET_KEY_BASE` | `mix phx.gen.secret` once, then 1Password |
 | `DATABASE_URL` | step 3 (`fly mpg attach` output) |

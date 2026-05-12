@@ -176,15 +176,19 @@ different on-disk layout (`targets/<target>/credentials.yml.enc` for
 Edit with `mix credentials.edit ENV=dev`. The decryption key lives
 at `config/credentials/dev.key` (gitignored).
 
-`.env` at the repo root is loaded by `config/runtime.exs` for
-non-secret runtime overrides only. Typical contents:
+`.envrc` at the repo root is loaded by `config/runtime.exs` for
+non-secret runtime overrides only (and by `./gb` for per-target
+Fly tokens). Direnv-format bash; the same file works with or
+without direnv installed. Typical contents:
 
 ```
-PORT=4300                                 # local dev port
+export PORT=4300                          # local dev port
+export STAGING_FLY_ACCESS_TOKEN=…         # `./gb setup staging` writes this
+PATH_add .                                # direnv: `gb …` works without ./
 ```
 
 Don't put product secrets (Stripe keys, OAuth client secrets,
-Anthropic key, etc.) in `.env` — those go in the encrypted file.
+Anthropic key, etc.) in `.envrc` — those go in the encrypted file.
 Putting them in both places is the bug, not the feature.
 
 We deliberately don't short-circuit Stripe in dev: keeping the
@@ -263,10 +267,12 @@ target — staging, production, future canaries — three rules apply.
 
 ### 0. Per-target credentials live in two places.
 
-- **`.env` at the repo root** (gitignored) holds the per-developer
-  Fly tokens, namespaced as `<UPPER_TARGET>_FLY_ACCESS_TOKEN`:
-  `STAGING_FLY_ACCESS_TOKEN`, `PRODUCTION_FLY_ACCESS_TOKEN`. Each
-  developer mints their own. See `.env.example` for the template.
+- **`.envrc` at the repo root** (gitignored, direnv-format bash)
+  holds the per-developer Fly tokens, namespaced as
+  `<UPPER_TARGET>_FLY_ACCESS_TOKEN`: `STAGING_FLY_ACCESS_TOKEN`,
+  `PRODUCTION_FLY_ACCESS_TOKEN`. Each developer mints their own.
+  See `.envrc.example` for the template; copy it to `.envrc` and
+  `direnv allow .` (or use `./gb` which loads `.envrc` itself).
 
 - **`targets/<target>/public.env`** (committed) holds **shared,
   non-secret** per-target config — currently just `FLY_ORG`
@@ -281,7 +287,7 @@ execs whatever you pass:
 ./gb production fly deploy              # one-shot, --config auto-injected
 ./gb production mix gbrain.brain.ssh BRAIN=42
 ./gb setup staging                      # one-time per dev: mints a Fly token,
-                                        # writes to .env
+                                        # writes to .envrc
 ```
 
 The `--config targets/<target>/fly.toml` injection is automatic for
@@ -291,15 +297,20 @@ create`, `mpg`, `tokens`, `orgs`, `wireguard`, …) reject `--config`
 and the dispatcher correctly skips it for them. Add new org-scoped
 subcommands to the carve-out in `gb` if flyctl introduces them.
 
-`./gb setup` mints an org-scoped token by default — that token is
-sufficient for everything operators need (deploys, app/db creation,
-secrets management). It cannot mint *more* tokens (Fly's
-`createLimitedAccessToken` is restricted), but no operator workflow
-needs to.
+`./gb setup` runs `flyctl tokens create deploy --org <org>` — a
+**deploy-scoped** token bound to the target's Fly app. Sufficient for
+`fly deploy`, app status, machine ops, secrets management on that
+app. **Not** sufficient for org-wide operations like pushing to the
+runtime image registry (`registry.fly.io/gbrain-runtime-*`) — those
+need an org-level token. Mint one ad-hoc via
+`flyctl tokens create org --org <org> --name <name>` and stash as
+`<UPPER_TARGET>_FLY_ACCESS_TOKEN` if you need the broader scope, or
+push to main and let CI handle the runtime image publish (the org
+token lives as a GitHub repo secret on the CI side).
 
 `mix targets.*` and `mix gbrain.*` tasks invoked **directly** (without
 `./gb`) also work — `GBrain.Targets.CLI.ensure_fly_token!/0` reads
-the namespaced var from `.env` based on the target arg the task
+the namespaced var from `.envrc` based on the target arg the task
 already takes. The target-specific token always wins over an
 inherited bare `FLY_ACCESS_TOKEN` from the parent shell, so a
 `./gb staging` session left open won't cross-contaminate a

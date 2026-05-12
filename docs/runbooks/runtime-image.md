@@ -95,14 +95,24 @@ publishes for you.
 ### Bypass CI (publish manually)
 
 ```bash
-export FLY_API_TOKEN=$(grep '^FLY_ACCESS_TOKEN=' .env | cut -d= -f2-)
+# Source .envrc so namespaced operator tokens land in the environment.
+# Or use direnv, which already did this on `cd`.
+set -a; source .envrc; set +a
+
+# Runtime image registry is org-scoped — a `./gb setup` deploy token
+# won't work here (it's app-scoped to the target's mothership app).
+# Mint an org token if needed:
+#   flyctl tokens create org --org gbrain --name "$(whoami)-runtime"
+export FLY_API_TOKEN=<your-org-scoped-fly-token>
+
 SHA=$(git rev-parse --short HEAD)
 mix gbrain.runtime.publish openclaw --tag "$SHA" --tag latest
 ```
 
-The task accepts `FLY_ACCESS_TOKEN` (what `.env` carries for
+The task accepts `FLY_ACCESS_TOKEN` (what `.envrc` carries for
 `flyctl`) **or** `FLY_API_TOKEN` (CI-style) — same value, different
-convention.
+convention. The token must have org scope, not just deploy scope —
+the registry is its own Fly app per runtime.
 
 ### Add a new runtime (e.g. `hermes`)
 

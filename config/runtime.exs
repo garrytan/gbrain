@@ -7,16 +7,20 @@ import Config
 # any compile-time configuration in here, as it won't be applied.
 # The block below contains prod specific runtime configuration.
 
-# Load `.env` so it can supply env-var-shaped overrides like PORT
+# Load `.envrc` so it can supply env-var-shaped overrides like PORT
 # and (in deployed environments) `CREDENTIALS_KEY`. We don't put
-# product secrets in `.env` — those live in the encrypted credentials
-# file, decrypted by the master key that `.env` (or `dev.key` on disk)
+# product secrets in `.envrc` — those live in the encrypted credentials
+# file, decrypted by the master key that `.envrc` (or `dev.key` on disk)
 # carries. Existing env vars always win.
-if File.exists?(".env") do
-  ".env"
+#
+# Format: direnv-style bash, but we only care about `[export ]KEY=VALUE`
+# lines. Anything else (direnv helpers like `PATH_add .`, blank lines,
+# comments) is silently skipped.
+if File.exists?(".envrc") do
+  ".envrc"
   |> File.stream!()
   |> Enum.each(fn line ->
-    line = String.trim(line)
+    line = line |> String.trim() |> String.replace_prefix("export ", "")
 
     case line do
       "" ->
@@ -29,10 +33,13 @@ if File.exists?(".env") do
         case String.split(line, "=", parts: 2) do
           [key, value] ->
             key = String.trim(key)
-            value = value |> String.trim() |> String.trim("\"") |> String.trim("'")
 
-            if System.get_env(key) == nil do
-              System.put_env(key, value)
+            if Regex.match?(~r/^[A-Za-z_][A-Za-z0-9_]*$/, key) do
+              value = value |> String.trim() |> String.trim("\"") |> String.trim("'")
+
+              if System.get_env(key) == nil do
+                System.put_env(key, value)
+              end
             end
 
           _ ->

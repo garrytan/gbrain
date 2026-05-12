@@ -14,7 +14,10 @@
 #   ./gb setup staging               # one-time per dev per target
 #
 # Conventions this script reads:
-#   .env                             — gitignored, holds <UPPER_TARGET>_FLY_ACCESS_TOKEN per target
+#   .envrc                           — gitignored, holds <UPPER_TARGET>_FLY_ACCESS_TOKEN per target.
+#                                      direnv-format (bash with `export FOO=…`). Sourced here with
+#                                      direnv helpers stubbed, so `PATH_add` is a no-op when invoked
+#                                      from this script (it still works under direnv).
 #   targets/<target>/public.env      — committed, holds FLY_ORG (and other non-secret per-target env)
 #   targets/<target>/fly.toml        — committed, the Fly app config
 #
@@ -76,9 +79,9 @@ if [ "${1:-}" = "setup" ]; then
   upper="$(echo "$target" | tr '[:lower:]' '[:upper:]')"
   var="${upper}_FLY_ACCESS_TOKEN"
 
-  # If .env already has this var (non-empty), refuse to clobber
-  if [ -f .env ] && grep -qE "^${var}=.+$" .env; then
-    echo "$var already set in .env. Delete the line first if you want to regenerate."
+  # If .envrc already has this var (non-empty), refuse to clobber
+  if [ -f .envrc ] && grep -qE "^export ${var}=.+$" .envrc; then
+    echo "$var already set in .envrc. Delete the line first if you want to regenerate."
     exit 1
   fi
 
@@ -91,8 +94,8 @@ if [ "${1:-}" = "setup" ]; then
   fi
   [ -n "$token" ] || { echo "Failed to generate Fly token."; exit 1; }
 
-  printf '%s=%s\n' "$var" "$token" >> .env
-  echo "Wrote $var to .env."
+  printf 'export %s=%s\n' "$var" "$token" >> .envrc
+  echo "Wrote $var to .envrc."
   exit 0
 fi
 
@@ -105,15 +108,30 @@ dir="targets/$target"
 [ -d "$dir" ] || { echo "Unknown target: $target. Available: $(ls targets 2>/dev/null | tr '\n' ' ')"; exit 2; }
 [ -f "$dir/fly.toml" ] || { echo "Missing $dir/fly.toml"; exit 1; }
 
-# Load operator's .env (namespaced tokens) and target's public.env (FLY_ORG, etc.)
-[ -f .env              ] && { set -a; source .env;              set +a; }
+# Load operator's .envrc (namespaced tokens, direnv-format bash) and the
+# target's public.env (FLY_ORG, plain dotenv format).
+#
+# `.envrc` may contain direnv helpers like `PATH_add`. Stub them as
+# no-ops here so `source` doesn't error when we're not running under
+# direnv. (Under direnv, the helpers are already defined by direnv's
+# stdlib before .envrc evaluates — these stubs only apply when bash
+# sources the file directly.)
+if [ -f .envrc ]; then
+  PATH_add()              { :; }
+  source_env_if_exists()  { :; }
+  source_env()            { :; }
+  dotenv()                { :; }
+  dotenv_if_exists()      { :; }
+  set -a; source .envrc; set +a
+  unset -f PATH_add source_env_if_exists source_env dotenv dotenv_if_exists
+fi
 [ -f "$dir/public.env" ] && { set -a; source "$dir/public.env"; set +a; }
 
 # Map <UPPER_TARGET>_FLY_ACCESS_TOKEN → FLY_ACCESS_TOKEN (what flyctl reads)
 upper="$(echo "$target" | tr '[:lower:]' '[:upper:]')"
 var="${upper}_FLY_ACCESS_TOKEN"
 if [ -z "${!var:-}" ]; then
-  echo "Missing $var in .env. See .env.example or run: ./gb setup $target" >&2
+  echo "Missing $var in .envrc. See .envrc.example or run: ./gb setup $target" >&2
   exit 1
 fi
 export FLY_ACCESS_TOKEN="${!var}"

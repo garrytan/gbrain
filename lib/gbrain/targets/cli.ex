@@ -33,7 +33,7 @@ defmodule GBrain.Targets.CLI do
   Side effect: stashes the resolved target in the process dictionary
   under `:gbrain_current_target` so `ensure_fly_token!/0` (called
   later by `flyctl!/2`) can look up the per-target namespaced
-  `<UPPER_TARGET>_FLY_ACCESS_TOKEN` from `.env` without us having
+  `<UPPER_TARGET>_FLY_ACCESS_TOKEN` from `.envrc` without us having
   to thread `target` through every call site.
   """
   @spec resolve_target!([String.t()]) :: String.t()
@@ -381,12 +381,12 @@ defmodule GBrain.Targets.CLI do
 
   Lookup order:
     1. `FLY_ACCESS_TOKEN` already in env — use it.
-    2. `<UPPER_TARGET>_FLY_ACCESS_TOKEN` in env or in `.env`, where
+    2. `<UPPER_TARGET>_FLY_ACCESS_TOKEN` in env or in `.envrc`, where
        `<UPPER_TARGET>` is the target stashed by `resolve_target!/1`.
        Primary path — `mix gbrain.harness.ssh TARGET=production` reads
        `PRODUCTION_FLY_ACCESS_TOKEN`.
     3. `FLY_API_TOKEN` in env — backwards compat / CI.
-    4. `FLY_ACCESS_TOKEN` / `FLY_API_TOKEN` in `.env` — backwards compat.
+    4. `FLY_ACCESS_TOKEN` / `FLY_API_TOKEN` in `.envrc` — backwards compat.
     5. Raise with a setup hint.
 
   Tasks invoked through `./gb <target> ...` already have
@@ -421,7 +421,7 @@ defmodule GBrain.Targets.CLI do
       true ->
         hint =
           if target do
-            "Set #{String.upcase(target)}_FLY_ACCESS_TOKEN in `.env` " <>
+            "Set #{String.upcase(target)}_FLY_ACCESS_TOKEN in `.envrc` " <>
               "(or run `./gb setup #{target}`)."
           else
             "Set FLY_ACCESS_TOKEN (or run `./gb setup <target>`)."
@@ -514,14 +514,16 @@ defmodule GBrain.Targets.CLI do
       """)
   end
 
-  # Lookup a single var in `.env` at the repo root without mutating
+  # Lookup a single var in `.envrc` at the repo root without mutating
   # the surrounding env. Mirrors the loader in `config/runtime.exs`.
+  # Tolerates direnv-style `export KEY=VALUE` lines and direnv helpers
+  # like `PATH_add .` that the runtime.exs loader also skips.
   defp read_dotenv_var(key) do
-    if File.exists?(".env") do
-      ".env"
+    if File.exists?(".envrc") do
+      ".envrc"
       |> File.stream!()
       |> Enum.find_value(fn line ->
-        line = String.trim(line)
+        line = line |> String.trim() |> String.replace_prefix("export ", "")
 
         case line do
           "" ->

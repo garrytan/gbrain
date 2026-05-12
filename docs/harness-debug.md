@@ -112,7 +112,7 @@ exec. The mothership shell is the most useful primitive — once
 you're inside it, every `*.internal` hostname resolves and you can
 run all the other `gbrain.brain.*` tasks against any tenant brain
 without leaving the network. `FLY_ACCESS_TOKEN` is auto-sourced
-from `.env`.
+from `.envrc`.
 
 ## Why it's wrapped in mix tasks (not just `docker exec`)
 

@@ -1,11 +1,13 @@
 # Environment secrets — never commit. Per-target operator tokens live
-# here, namespaced as <UPPER_TARGET>_FLY_ACCESS_TOKEN. See .env.example
+# here, namespaced as <UPPER_TARGET>_FLY_ACCESS_TOKEN. See .envrc.example
 # and `./gb setup <target>`.
-.env
-.env.backup-*
+.envrc
+.envrc.backup-*
 
-# Old per-target dotenv pattern (.production.env, etc.) was replaced by
-# namespaced vars in root .env. Catch-all in case anyone recreates one.
+# Old per-target dotenv pattern (.production.env, etc., or a root `.env`)
+# was replaced by namespaced vars in `.envrc`. Catch-alls in case anyone
+# recreates the old shape.
+.env
 .*.env
 
 # Credentials master keys — never commit.
