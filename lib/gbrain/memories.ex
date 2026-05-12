@@ -57,6 +57,17 @@ defmodule GBrain.Memories do
   end
 
   @doc """
+  Every Memory, with its runtime preloaded. Used by `Fleet` to build
+  cross-fleet reports (drift, recovery, etc.).
+  """
+  @spec list_all_with_runtime() :: [Memory.t()]
+  def list_all_with_runtime do
+    from(m in Memory, order_by: [asc: m.id])
+    |> Repo.all()
+    |> Repo.preload([:entitlement, machine: :fly_detail])
+  end
+
+  @doc """
   The Fly machine / Docker container name for the memory's compute.
   Thin wrapper around `Machines.adapter_name/1`. Raises if no
   machine is attached. Prefer `Machines.adapter_name(machine)` when
@@ -297,6 +308,7 @@ defmodule GBrain.Memories do
            ),
          {:ok, machine} <- Machines.store_external_id(machine, machine_external_id),
          {:ok, machine} <- Machines.store_endpoint_url(machine, endpoint),
+         {:ok, machine} <- Machines.store_image_ref(machine, plan.docker.image),
          {:ok, machine} <- transition_machine(machine, :running),
          :ok <-
            upsert_adapter_details(machine, adapter_kind, %{

@@ -61,6 +61,18 @@ defmodule GBrain.Harnesses do
     Repo.preload(harness, [:entitlement, machine: :fly_detail])
   end
 
+  @doc """
+  Every Harness, with its runtime preloaded. Used by `Fleet` to build
+  cross-fleet reports (drift, recovery, etc.). Skips destroyed
+  machines so dead tenants don't show up.
+  """
+  @spec list_all_with_runtime() :: [Harness.t()]
+  def list_all_with_runtime do
+    from(h in Harness, order_by: [asc: h.id])
+    |> Repo.all()
+    |> Repo.preload([:entitlement, machine: :fly_detail])
+  end
+
   # ── Entitlements ────────────────────────────────────────────────
 
   @spec record_entitlement(Harness.t(), String.t() | nil) ::
@@ -283,7 +295,8 @@ defmodule GBrain.Harnesses do
          {:ok, machine} <-
            persist_running_machine(harness, machine, adapter_kind, machine_external_id,
              endpoint: endpoint,
-             volume_id: volume_id
+             volume_id: volume_id,
+             image_ref: plan.docker.image
            ),
          _ <- log_persistent(harness, "Pairing mothership with agent…"),
          :ok <- GBrain.AgentControl.ensure_paired(harness) do
@@ -310,9 +323,11 @@ defmodule GBrain.Harnesses do
   defp persist_running_machine(harness, machine, adapter_kind, external_id, opts) do
     endpoint = Keyword.fetch!(opts, :endpoint)
     volume_id = Keyword.fetch!(opts, :volume_id)
+    image_ref = Keyword.get(opts, :image_ref)
 
     with {:ok, machine} <- Machines.store_external_id(machine, external_id),
-         {:ok, _machine} <- Machines.store_endpoint_url(machine, endpoint),
+         {:ok, machine} <- Machines.store_endpoint_url(machine, endpoint),
+         {:ok, _machine} <- Machines.store_image_ref(machine, image_ref),
          {:ok, machine} <-
            GBrain.Harnesses.Lifecycle.mark_running(harness,
              source: :provision_worker,
@@ -467,7 +482,8 @@ defmodule GBrain.Harnesses do
          {:ok, machine} <-
            persist_running_machine(harness, machine, machine.adapter, new_external_id,
              endpoint: endpoint,
-             volume_id: volume_id
+             volume_id: volume_id,
+             image_ref: plan.docker.image
            ),
          _ <- log(harness, "[upgrade] re-establishing mothership pairing…"),
          :ok <- GBrain.AgentControl.ensure_paired(harness) do

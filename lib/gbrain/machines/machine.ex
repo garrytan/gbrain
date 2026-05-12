@@ -30,6 +30,7 @@ defmodule GBrain.Machines.Machine do
     field :status, Ecto.Enum, values: @statuses, default: :pending
     field :external_id, :string
     field :endpoint_url, :string
+    field :image_ref, :string
     field :last_healthy_at, :utc_datetime_usec
 
     has_one :fly_detail, GBrain.Machines.FlyDetail, foreign_key: :machine_id
@@ -58,6 +59,12 @@ defmodule GBrain.Machines.Machine do
   def endpoint_url_changeset(%__MODULE__{} = machine, endpoint_url) do
     machine
     |> cast(%{endpoint_url: endpoint_url}, [:endpoint_url])
+  end
+
+  def image_ref_changeset(%__MODULE__{} = machine, image_ref)
+      when is_binary(image_ref) or is_nil(image_ref) do
+    machine
+    |> cast(%{image_ref: image_ref}, [:image_ref])
   end
 
   @allowed_transitions %{

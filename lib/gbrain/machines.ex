@@ -100,6 +100,21 @@ defmodule GBrain.Machines do
     |> Repo.update()
   end
 
+  @doc """
+  Stamp the runtime image the machine was created with. Called from
+  the provision flow once the adapter has returned `:ok` from
+  `create_machine` — and again from `recreate_machine` once the new
+  container is up. Used by `Fleet.Drift` to detect pin drift.
+  """
+  @spec store_image_ref(Machine.t(), String.t() | nil) ::
+          {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
+  def store_image_ref(%Machine{} = machine, image_ref)
+      when is_binary(image_ref) or is_nil(image_ref) do
+    machine
+    |> Machine.image_ref_changeset(image_ref)
+    |> Repo.update()
+  end
+
   @doc "Update the machine's `endpoint_url`."
   @spec store_endpoint_url(Machine.t(), %{host: String.t(), port: integer()}) ::
           {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
