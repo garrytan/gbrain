@@ -141,7 +141,12 @@ defmodule GBrain.Harnesses do
     # computed port). Source of truth is the stored URL.
     healthz = url |> ws_to_http() |> Kernel.<>("/healthz")
 
-    Req.get(url: healthz, retry: false, receive_timeout: 5_000)
+    Req.get(
+      url: healthz,
+      retry: false,
+      receive_timeout: 5_000,
+      connect_options: GBrain.Net.TenantHTTP.connect_options(healthz)
+    )
     |> classify_health_response()
   end
 

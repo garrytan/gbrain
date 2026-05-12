@@ -456,14 +456,17 @@ defmodule GBrain.Memories do
         params: %{name: tool_name, arguments: arguments}
       }
 
+      mcp_url = "#{base_url}/mcp"
+
       case Req.post(
-             url: "#{base_url}/mcp",
+             url: mcp_url,
              headers: [
                {"authorization", "Bearer #{access_token}"},
                {"accept", "application/json, text/event-stream"}
              ],
              json: body,
-             receive_timeout: 15_000
+             receive_timeout: 15_000,
+             connect_options: GBrain.Net.TenantHTTP.connect_options(mcp_url)
            ) do
         {:ok, %Req.Response{status: 200, body: body}} ->
           decode_mcp_response(body)
@@ -600,7 +603,14 @@ defmodule GBrain.Memories do
     case machine_base_url(memory) do
       {:ok, base_url} ->
         url = "#{base_url}/health"
-        Req.get(url: url, retry: false, receive_timeout: 5_000) |> classify_health_response()
+
+        Req.get(
+          url: url,
+          retry: false,
+          receive_timeout: 5_000,
+          connect_options: GBrain.Net.TenantHTTP.connect_options(url)
+        )
+        |> classify_health_response()
 
       {:error, _} ->
         :unreachable
@@ -724,15 +734,18 @@ defmodule GBrain.Memories do
          internal_client_id: client_id,
          internal_client_secret_enc: client_secret
        }) do
+    token_url = "#{base_url}/token"
+
     case Req.post(
-           url: "#{base_url}/token",
+           url: token_url,
            form: [
              grant_type: "client_credentials",
              client_id: client_id,
              client_secret: client_secret,
              scope: "read write"
            ],
-           receive_timeout: 5_000
+           receive_timeout: 5_000,
+           connect_options: GBrain.Net.TenantHTTP.connect_options(token_url)
          ) do
       {:ok, %Req.Response{status: 200, body: %{"access_token" => token}}} ->
         {:ok, token}
@@ -941,14 +954,17 @@ defmodule GBrain.Memories do
   # upstream doesn't return `expires_in` (legacy gbrain versions);
   # the cache's safety margin keeps us conservative.
   defp token_exchange(base_url, client_id, client_secret) do
+    token_url = "#{base_url}/token"
+
     case Req.post(
-           url: "#{base_url}/token",
+           url: token_url,
            form: [
              grant_type: "client_credentials",
              client_id: client_id,
              client_secret: client_secret,
              scope: "read write"
            ],
+           connect_options: GBrain.Net.TenantHTTP.connect_options(token_url),
            receive_timeout: 5_000
          ) do
       {:ok, %Req.Response{status: 200, body: %{"access_token" => token} = body}} ->

@@ -219,8 +219,10 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   # ── Streamable HTTP forwarder ─────────────────────────────────────
 
   defp proxy_mcp(base_url, access_token, body) do
+    url = "#{base_url}/mcp"
+
     case Req.post(
-           url: "#{base_url}/mcp",
+           url: url,
            headers: [
              {"authorization", "Bearer #{access_token}"},
              {"content-type", "application/json"},
@@ -228,7 +230,8 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
            ],
            body: body,
            receive_timeout: 30_000,
-           decode_body: false
+           decode_body: false,
+           connect_options: GBrain.Net.TenantHTTP.connect_options(url)
          ) do
       {:ok, resp} -> {:ok, resp}
       {:error, reason} -> {:error, {:proxy_request_failed, reason}}
@@ -313,9 +316,11 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   end
 
   defp upstream_sse_reader(parent, base_url, access_token) do
+    url = "#{base_url}/sse"
+
     Req.request(
       method: :get,
-      url: "#{base_url}/sse",
+      url: url,
       headers: [
         {"authorization", "Bearer #{access_token}"},
         {"accept", "text/event-stream"}
@@ -323,6 +328,7 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
       receive_timeout: :infinity,
       pool_timeout: :infinity,
       decode_body: false,
+      connect_options: GBrain.Net.TenantHTTP.connect_options(url),
       into: fn {:data, chunk}, acc ->
         send(parent, {:upstream_chunk, chunk})
         {:cont, acc}
@@ -433,8 +439,10 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   # ── /messages forwarder ───────────────────────────────────────────
 
   defp proxy_message(base_url, access_token, session_id, body) do
+    url = "#{base_url}/messages"
+
     case Req.post(
-           url: "#{base_url}/messages",
+           url: url,
            params: [sessionId: session_id],
            headers: [
              {"authorization", "Bearer #{access_token}"},
@@ -442,7 +450,8 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
            ],
            body: body,
            receive_timeout: 30_000,
-           decode_body: false
+           decode_body: false,
+           connect_options: GBrain.Net.TenantHTTP.connect_options(url)
          ) do
       {:ok, resp} -> {:ok, resp}
       {:error, reason} -> {:error, {:proxy_request_failed, reason}}
