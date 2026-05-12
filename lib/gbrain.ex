@@ -11,7 +11,7 @@ defmodule GBrain do
   # in `exports` can't be used from outside. GBrain.Infra is a nested
   # child boundary so web cannot reach into it directly.
   use Boundary,
-    deps: [Sitepress],
+    deps: [],
     exports: [
       Abilities,
       Accounts,

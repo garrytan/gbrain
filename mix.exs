@@ -159,6 +159,11 @@ defmodule GBrain.MixProject do
       # dependency — Hex-publishable, not gbrain-specific. See
       # docs/openclaw-protocol.md for the upgrade procedure.
       {:openclaw_gateway, path: "packages/openclaw_gateway"},
+      # Folder-of-files → navigable site. Shape mirrors a publishable
+      # Hex package; lives in-tree until we decide it's externally
+      # useful enough to publish. First consumer is /docs/brain/*.
+      # See packages/sitepress/README.md for the roadmap.
+      {:sitepress, path: "packages/sitepress"},
       {:oban, "~> 2.18"},
       {:cloak_ecto, "~> 1.3"},
       {:earmark, "~> 1.4"},

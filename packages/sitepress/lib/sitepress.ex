@@ -1,6 +1,4 @@
 defmodule Sitepress do
-  use Boundary, top_level?: true, deps: [], exports: [Site, Page]
-
   @moduledoc """
   Folder-of-files → navigable site, Elixir-flavored.
 
