@@ -46,9 +46,17 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   """
 
   import Plug.Conn
+  require Logger
 
   alias GBrain.Memories
   alias GBrain.Memories.{ExternalClient, MCPSessions, Memory}
+
+  # Hard cap on the buffered upstream bytes we'll hold while waiting for
+  # the first SSE event terminator. The MCP `endpoint` event is a few
+  # dozen bytes; anything larger is upstream malfunctioning or producing
+  # non-SSE output, and we'd rather drop the stream than let the buffer
+  # grow without bound.
+  @max_endpoint_event_bytes 64 * 1024
 
   def init(opts), do: opts
 
@@ -316,7 +324,19 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
         end
 
       :nomatch ->
-        {:cont, %{state | buffer: buffer}}
+        if byte_size(buffer) > @max_endpoint_event_bytes do
+          # Upstream stream has produced > @max_endpoint_event_bytes
+          # without a terminator. Either upstream is malfunctioning
+          # or producing non-SSE output. Halt — don't accumulate
+          # unbounded buffer in this process's memory.
+          Logger.warning(
+            "[memory_proxy] sse upstream sent #{byte_size(buffer)} bytes with no event terminator; halting"
+          )
+
+          {:halt, state}
+        else
+          {:cont, %{state | buffer: buffer}}
+        end
     end
   end
 
@@ -444,10 +464,20 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
     |> halt()
   end
 
+  # Log the full reason for operators (Logger.warning is captured by
+  # Sentry in prod via the LoggerHandler) but only return a generic
+  # body to the external caller. `inspect(reason)` can include OAuth
+  # response fragments, Mint transport errors with internal hostnames,
+  # and other implementation details we shouldn't be leaking to a
+  # third-party MCP client.
   defp bad_gateway(conn, reason) do
+    Logger.warning(
+      "[memory_proxy] bad_gateway path=#{conn.request_path} reason=#{inspect(reason)}"
+    )
+
     conn
     |> put_resp_content_type("application/json")
-    |> resp(502, Jason.encode!(%{error: "bad_gateway", reason: inspect(reason)}))
+    |> resp(502, Jason.encode!(%{error: "bad_gateway"}))
     |> send_resp()
     |> halt()
   end

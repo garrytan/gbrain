@@ -191,6 +191,84 @@ sampling, etc. Spec: <https://modelcontextprotocol.io>.)
 - **Fix:** n/a — this is the happy path.
 - **Legibility:** ✅
 
+### Bearer-bound legacy SSE: cross-tenant invariant is layered
+
+- **Layer:** mcp (proxy + upstream)
+- **Symptom:** A second external client (different bearer, same
+  upstream OAuth client) could in principle POST `/messages` on a
+  session opened by the first client.
+- **Why this can happen:** *All* `memory_external_clients` for a
+  given memory share one upstream OAuth client (the memory's
+  `internal_client_id`). Upstream gbrain's `/messages` handler binds
+  sessions to the upstream `clientId` — different external clients
+  see the same `clientId` to upstream, so its check is loose.
+- **Why it doesn't break us:** Our proxy's `/messages` handler binds
+  sessions to the `external_client_id` (a column on
+  `memory_external_clients`), which IS distinct per token. Cross-
+  client `/messages` POSTs fall through the proxy's `with` chain to
+  `{:ok, %{}}` → 401.
+- **Fix:** None needed today — the proxy invariant is enough. Note
+  for the future: if we ever expose upstream `/sse` + `/messages`
+  directly (no proxy in front), the upstream check needs to be
+  tightened to a per-issued-token discriminator (e.g., bind sessions
+  on the upstream's row id, not the OAuth client_id).
+- **Legibility:** ⚠️ — defense lives in two places; a code reader
+  has to know to look at both. The proxy test
+  `"session belongs to a different external client → 401"` is the
+  pinned regression.
+
+### Bad-gateway responses leak inspect()'d internals
+
+- **Layer:** proxy
+- **Symptom:** External callers can see hostnames, OAuth response
+  bodies, or `%Mint.TransportError{...}` fragments in the 502
+  response body.
+- **Why this can happen:** Until 2026-05-12 every error path in
+  `MemoryProxy` ended in `bad_gateway(conn, reason)` which
+  `inspect/1`'d the reason into the JSON response. Convenient for
+  dev, leaks internals in prod.
+- **Fix:** `bad_gateway/2` now logs the full reason at warning level
+  and returns a generic `%{error: "bad_gateway"}` body. Operators
+  pull the detail from Logger; external clients see nothing.
+- **Legibility:** ✅ — fix is in `MemoryProxy.bad_gateway/2`.
+
+### Idle SSE streams drop after Cowboy's `idle_timeout` (~60s default)
+
+- **Layer:** proxy / transport
+- **Symptom:** Customer says the agent "stops working after a minute
+  of waiting". Browser-side logs show the SSE connection closing
+  with `EventStream error: network error`.
+- **Why this can happen:** Cowboy's per-socket `idle_timeout` resets
+  on traffic; if upstream gbrain doesn't emit anything for >timeout,
+  the SSE connection from our proxy to the client times out. Upstream
+  gbrain currently doesn't heartbeat its SSE stream.
+- **Fix (deferred):** the proxy needs to emit `: heartbeat\n\n`
+  comments every ~30s when upstream is silent. Requires moving from
+  the synchronous `Req.request(... into: ...)` pattern to either
+  an async-Finch loop with a receive-after, or a separate process
+  forwarding chunks. Tracked but not yet implemented.
+- **Mitigation today:** any agent loop doing tool calls every few
+  seconds (the common case) won't hit it. Long-idle SSE sessions
+  will — re-connect once you observe the drop.
+- **Legibility:** ⚠️ — failure mode is known, fix path is sketched,
+  not yet wired.
+
+### Token exchange happens on every MCP call
+
+- **Layer:** proxy / perf
+- **Symptom:** Latency on every `tools/call` includes an extra HTTP
+  round-trip from mothership to upstream gbrain to mint an access
+  token. Cumulative effect over an agent loop is noticeable.
+- **Why this can happen:** `Memories.exchange_external_for_access_token/1`
+  is called per-request from `MemoryProxy.{call, sse, messages}`.
+  The minted access token has an `expires_in` we currently ignore.
+- **Fix (deferred):** cache `{external_client_id => {token, exp}}`
+  in ETS keyed by external_client_id, return the cached token if
+  not expired. Single-process so no distributed cache invalidation
+  to worry about.
+- **Legibility:** ⚠️ — exists in two places (mcp + sse + messages
+  paths). One ETS cache would unify.
+
 ---
 
 ## Runtime

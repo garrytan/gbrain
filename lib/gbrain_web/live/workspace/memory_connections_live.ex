@@ -110,6 +110,12 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
      |> assign(:attach_log, [])}
   end
 
+  # The attach_log is a short audit trail of attach attempts shown to
+  # the user while the just-created credentials view is open. Cap to
+  # the last @attach_log_limit entries so a runaway script can't grow
+  # LiveView state unbounded.
+  @attach_log_limit 20
+
   def handle_event("attach", %{"harness_id" => harness_id}, socket) do
     minted = socket.assigns.minted
     memory = socket.assigns.memory
@@ -142,7 +148,10 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
 
             {:noreply,
              socket
-             |> assign(:attach_log, [entry | socket.assigns.attach_log])
+             |> assign(
+               :attach_log,
+               Enum.take([entry | socket.assigns.attach_log], @attach_log_limit)
+             )
              |> put_flash(:info, "Attached #{memory.name} to #{harness.name}.")}
 
           {:error, reason} ->
@@ -155,7 +164,10 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
 
             {:noreply,
              socket
-             |> assign(:attach_log, [entry | socket.assigns.attach_log])
+             |> assign(
+               :attach_log,
+               Enum.take([entry | socket.assigns.attach_log], @attach_log_limit)
+             )
              |> put_flash(:error, "Couldn't attach: #{inspect(reason)}")}
         end
     end

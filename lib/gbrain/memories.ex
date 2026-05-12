@@ -817,22 +817,34 @@ defmodule GBrain.Memories do
 
   def find_external_client_by_token(_, _), do: nil
 
-  # Bump `last_used_at` on every successful auth. One indexed UPDATE
-  # per MCP call — at v1 traffic, the cost is irrelevant; if call
-  # volume grows enough to matter, gate the write on "last touched
-  # > 60s ago" before changing the architecture. The workspace
-  # "Connections" page reads this to surface recency to the user.
+  # Bump `last_used_at` on successful auth — but only if it's been at
+  # least @touch_throttle_seconds since the last bump. The workspace
+  # "Connections" page only needs minute-grained recency to render
+  # ("Last used 2m ago"); writing on every MCP frame would amplify
+  # tool-call loops into hundreds of UPDATEs per agent action.
+  @touch_throttle_seconds 60
+
   defp touch_last_used(nil), do: nil
 
   defp touch_last_used(%ExternalClient{} = client) do
     now = DateTime.utc_now()
 
-    {:ok, updated} =
-      client
-      |> ExternalClient.touch_changeset(now)
-      |> Repo.update()
+    if should_touch?(client.last_used_at, now) do
+      {:ok, updated} =
+        client
+        |> ExternalClient.touch_changeset(now)
+        |> Repo.update()
 
-    updated
+      updated
+    else
+      client
+    end
+  end
+
+  defp should_touch?(nil, _now), do: true
+
+  defp should_touch?(%DateTime{} = previous, now) do
+    DateTime.diff(now, previous, :second) >= @touch_throttle_seconds
   end
 
   @doc """

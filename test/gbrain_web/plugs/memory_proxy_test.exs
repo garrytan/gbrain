@@ -183,6 +183,32 @@ defmodule GBrainWeb.Plugs.MemoryProxyTest do
     end
   end
 
+  describe "error sanitization" do
+    test "502 response body does not include upstream/internal detail",
+         %{conn: conn, memory: memory, token: token} do
+      # Drive the flow past auth so it bails at the token-exchange
+      # step, which produces a `{:error, ...}` carrying upstream
+      # details. The response we return to the external caller must
+      # not include those.
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post(~p"/brains/#{memory.id}/mcp", %{})
+
+      assert conn.status == 502
+      body = Jason.decode!(conn.resp_body)
+      assert body == %{"error" => "bad_gateway"}
+
+      # Specifically: no inspect output, no transport-error fragments,
+      # no module names (Mint/Req/etc.), no internal hostnames.
+      refute conn.resp_body =~ "Mint"
+      refute conn.resp_body =~ "Req"
+      refute conn.resp_body =~ "token_exchange"
+      refute conn.resp_body =~ "proxy_request"
+      refute conn.resp_body =~ "host.docker.internal"
+    end
+  end
+
   # ─── Legacy SSE — GET /brains/:id/sse ───────────────────────────
   #
   # Auth bailouts mirror the /mcp ones. A successful auth flow opens
