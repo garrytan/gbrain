@@ -26,8 +26,20 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
       {:ok, memory, org} ->
-        mcp_url = GBrainWeb.Endpoint.url() <> "/brains/#{memory.id}/mcp"
-        sse_url = GBrainWeb.Endpoint.url() <> "/brains/#{memory.id}/sse"
+        # Two host bases: the one a human/external agent reaches (the
+        # canonical public URL — what we show in the UI), and the one
+        # a tenant container reaches the mothership on (host.docker.
+        # internal in dev, public hostname in prod). The displayed
+        # MCP / SSE URLs use the public base because that's what the
+        # user copies into their agent config; the in-container
+        # `Attach to harness` action uses the tenant base because
+        # `localhost:4300` from inside a harness container resolves to
+        # the container, not the host.
+        public_base = GBrainWeb.Endpoint.url()
+        tenant_base = tenant_base_url()
+        mcp_url = public_base <> "/brains/#{memory.id}/mcp"
+        sse_url = public_base <> "/brains/#{memory.id}/sse"
+        tenant_sse_url = tenant_base <> "/brains/#{memory.id}/sse"
 
         if connected?(socket) do
           Phoenix.PubSub.subscribe(GBrain.PubSub, MCPSessions.topic(memory.id))
@@ -42,11 +54,24 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
          |> assign(:status, Memories.derive_status(memory))
          |> assign(:mcp_url, mcp_url)
          |> assign(:sse_url, sse_url)
+         |> assign(:tenant_sse_url, tenant_sse_url)
          |> assign(:new_name, "")
          |> assign(:minted, nil)
          |> assign(:attach_log, [])
          |> reload_harnesses()
          |> reload_clients()}
+    end
+  end
+
+  # The URL a tenant container uses to reach the mothership. In dev
+  # that's `host.docker.internal:4300`; in deployed targets the
+  # canonical public hostname. Mirrors the same lookup that
+  # `Harnesses` + `Memories` already do for the inference proxy
+  # endpoint baked into tenant env vars.
+  defp tenant_base_url do
+    case Application.get_env(:gbrain, :inference)[:tenant_base_url] do
+      url when is_binary(url) and url != "" -> String.trim_trailing(url, "/")
+      _ -> "http://host.docker.internal:4300"
     end
   end
 
@@ -119,7 +144,10 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   def handle_event("attach", %{"harness_id" => harness_id}, socket) do
     minted = socket.assigns.minted
     memory = socket.assigns.memory
-    sse_url = socket.assigns.sse_url
+    # Tenant-facing URL — the harness's openclaw runs INSIDE a container,
+    # so `localhost` and the canonical public URL both fail there. Use
+    # the same base we feed tenants for the inference proxy.
+    tenant_sse_url = socket.assigns.tenant_sse_url
 
     harness =
       socket.assigns.harnesses
@@ -136,7 +164,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         case Harnesses.attach_mcp_server(
                harness,
                "brain-#{memory.id}",
-               sse_url,
+               tenant_sse_url,
                minted.token
              ) do
           {:ok, _output} ->

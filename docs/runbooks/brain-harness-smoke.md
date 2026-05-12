@@ -1,9 +1,13 @@
 # End-to-end smoke: openclaw harness ↔ hosted brain
 
 Walks through the loop the product is built on — an openclaw harness
-in this org reading and writing a hosted brain over MCP. Everything
-in this runbook is clickable from the workspace UI; the only command
-line is `mix gbrain.server` to boot the mothership.
+in this org reading and writing a hosted brain over MCP. Two faces:
+
+- **Full UI walkthrough** (this doc): click through every step.
+- **One-shot CLI**: provision via UI, then run
+  `BRAIN=<id> HARNESS=<id> mix gbrain.smoke.brain_harness` —
+  attaches, drives a put_page + get_page, verifies the page exists
+  in the brain, prints PASS / FAIL. Same wire, less clicking.
 
 Status: ✅ wire validated end-to-end (legacy SSE proxy + attach UI
 landed 2026-05-12). Both the brain and the harness use the runtime
