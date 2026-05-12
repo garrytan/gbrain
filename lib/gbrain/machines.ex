@@ -15,7 +15,7 @@ defmodule GBrain.Machines do
   import Ecto.Query
 
   alias GBrain.Repo
-  alias GBrain.Machines.{Machine, Health, HealthTransition, FlyDetail}
+  alias GBrain.Machines.{Machine, Health, HealthTransition, FlyDetail, RecoveryAttempt}
   alias GBrain.Harnesses.Harness
   alias GBrain.Memories.Memory
   alias GBrain.Infra.MachineAdapter
@@ -252,6 +252,100 @@ defmodule GBrain.Machines do
     end
   end
 
+  # ── Recovery attempts ──────────────────────────────────────────
+
+  @doc """
+  Latest recovery attempt for a machine, or nil if none. `Fleet.Recovery`
+  reads this to decide the next attempt number and whether the
+  cooldown window has elapsed.
+  """
+  @spec latest_recovery_attempt(Machine.t() | integer()) :: RecoveryAttempt.t() | nil
+  def latest_recovery_attempt(%Machine{id: id}), do: latest_recovery_attempt(id)
+
+  def latest_recovery_attempt(id) when is_integer(id) do
+    from(a in RecoveryAttempt,
+      where: a.machine_id == ^id,
+      order_by: [desc: a.started_at],
+      limit: 1
+    )
+    |> Repo.one()
+  end
+
+  @doc """
+  Insert an in-flight recovery attempt. Returns the attempt with
+  `finished_at: nil` — caller flips it via `finish_recovery_attempt/2`
+  once the action completes.
+  """
+  @spec start_recovery_attempt(Machine.t(), integer(), String.t()) ::
+          {:ok, RecoveryAttempt.t()} | {:error, Ecto.Changeset.t()}
+  def start_recovery_attempt(%Machine{id: machine_id}, attempt_count, action)
+      when is_integer(attempt_count) and is_binary(action) do
+    %{
+      machine_id: machine_id,
+      attempt_count: attempt_count,
+      action: action,
+      started_at: DateTime.utc_now()
+    }
+    |> RecoveryAttempt.start_changeset()
+    |> Repo.insert()
+  end
+
+  @spec finish_recovery_attempt(RecoveryAttempt.t(), :ok | {:error, term()}) ::
+          {:ok, RecoveryAttempt.t()} | {:error, Ecto.Changeset.t()}
+  def finish_recovery_attempt(%RecoveryAttempt{} = attempt, :ok) do
+    attempt
+    |> RecoveryAttempt.finish_changeset(%{
+      finished_at: DateTime.utc_now(),
+      result: "ok",
+      reason: nil
+    })
+    |> Repo.update()
+  end
+
+  def finish_recovery_attempt(%RecoveryAttempt{} = attempt, {:error, reason}) do
+    attempt
+    |> RecoveryAttempt.finish_changeset(%{
+      finished_at: DateTime.utc_now(),
+      result: "error",
+      reason: format_reason(reason)
+    })
+    |> Repo.update()
+  end
+
+  defp format_reason(reason) when is_binary(reason), do: String.slice(reason, 0, 2000)
+  defp format_reason(reason), do: reason |> inspect() |> String.slice(0, 2000)
+
+  @doc """
+  Machines whose latest health row crosses the recovery threshold and
+  are NOT currently mid-recovery. Returns a list of `{machine, health}`
+  pairs so the caller doesn't need a separate query to compute next
+  steps.
+
+  Threshold: `:unreachable` with `consecutive_failures` ≥ `threshold`.
+  Exclude machines with an open recovery row (`finished_at IS NULL`).
+  """
+  @spec list_recovery_candidates(pos_integer()) :: [{Machine.t(), Health.t()}]
+  def list_recovery_candidates(threshold) when is_integer(threshold) and threshold > 0 do
+    in_flight =
+      from(a in RecoveryAttempt,
+        where: is_nil(a.finished_at),
+        select: a.machine_id
+      )
+
+    unreachable = :unreachable
+
+    from(m in Machine,
+      join: h in Health,
+      on: h.machine_id == m.id,
+      where:
+        h.status == ^unreachable and
+          h.consecutive_failures >= ^threshold and
+          m.id not in subquery(in_flight),
+      select: {m, h}
+    )
+    |> Repo.all()
+  end
+
   # ── Topic helpers ───────────────────────────────────────────────
 
   @doc """
@@ -261,4 +355,12 @@ defmodule GBrain.Machines do
   @spec health_topic(integer()) :: String.t()
   def health_topic(machine_id) when is_integer(machine_id),
     do: "machine_health:#{machine_id}"
+
+  @doc """
+  PubSub topic `Fleet.Recovery` broadcasts on when an attempt starts /
+  ends / escalates. Per-machine, so admin UIs can subscribe scoped.
+  """
+  @spec recovery_topic(integer()) :: String.t()
+  def recovery_topic(machine_id) when is_integer(machine_id),
+    do: "machine_recovery:#{machine_id}"
 end

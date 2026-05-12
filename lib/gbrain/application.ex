@@ -98,7 +98,7 @@ defmodule GBrain.Application do
     # bare `mix run -e ...`, bare `mix gbrain.brain.info`, or
     # `MIX_ENV=test`. Use that as the single source of truth.
     if Phoenix.Endpoint.server?(:gbrain, GBrainWeb.Endpoint),
-      do: [GBrain.HealthMonitor],
+      do: [GBrain.HealthMonitor, GBrain.Fleet.Recovery],
       else: []
   end
 end
