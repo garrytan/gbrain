@@ -554,6 +554,33 @@ defmodule GBrain.Harnesses do
   end
 
   @doc """
+  Wire an external MCP server into this harness's openclaw config —
+  the equivalent of running `openclaw mcp set <slug> '<json>'`
+  inside the container, but driven from the mothership.
+
+  Used by the workspace UI to attach a hosted brain to a harness: we
+  mint a connection token on the brain, then immediately call this
+  with the brain's SSE URL + bearer. The token bytes live only in
+  the openclaw config inside the harness — the customer never has to
+  copy or paste it.
+
+  Idempotent — `openclaw mcp set` overwrites any existing entry with
+  the same slug.
+  """
+  @spec attach_mcp_server(Harness.t(), String.t(), String.t(), String.t()) ::
+          {:ok, String.t()} | {:error, term()}
+  def attach_mcp_server(%Harness{} = harness, slug, url, bearer_token)
+      when is_binary(slug) and is_binary(url) and is_binary(bearer_token) do
+    config =
+      Jason.encode!(%{
+        "url" => url,
+        "headers" => %{"Authorization" => "Bearer #{bearer_token}"}
+      })
+
+    exec(harness, ["openclaw", "mcp", "set", slug, config])
+  end
+
+  @doc """
   Recover a brain whose runtime image is stale or whose underlying
   container is wedged. Equivalent to `recreate_machine/1`.
   """

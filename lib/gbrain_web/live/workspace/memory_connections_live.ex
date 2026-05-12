@@ -10,6 +10,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
 
   use GBrainWeb, :live_view
 
+  alias GBrain.Harnesses
   alias GBrain.Memories
   alias GBrain.Memories.MCPSessions
   alias GBrainWeb.Workspace.MemoryAccess
@@ -43,8 +44,22 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
          |> assign(:sse_url, sse_url)
          |> assign(:new_name, "")
          |> assign(:minted, nil)
+         |> assign(:attach_log, [])
+         |> reload_harnesses()
          |> reload_clients()}
     end
+  end
+
+  defp reload_harnesses(socket) do
+    org = socket.assigns.org
+
+    harnesses =
+      org
+      |> Harnesses.list_for_org()
+      |> Enum.map(&Harnesses.with_runtime/1)
+      |> Enum.filter(fn h -> Harnesses.derive_status(h) == :running end)
+
+    assign(socket, :harnesses, harnesses)
   end
 
   defp reload_clients(socket) do
@@ -89,7 +104,61 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   end
 
   def handle_event("dismiss_minted", _params, socket) do
-    {:noreply, assign(socket, :minted, nil)}
+    {:noreply,
+     socket
+     |> assign(:minted, nil)
+     |> assign(:attach_log, [])}
+  end
+
+  def handle_event("attach", %{"harness_id" => harness_id}, socket) do
+    minted = socket.assigns.minted
+    memory = socket.assigns.memory
+    sse_url = socket.assigns.sse_url
+
+    harness =
+      socket.assigns.harnesses
+      |> Enum.find(&(to_string(&1.id) == harness_id))
+
+    cond do
+      is_nil(minted) ->
+        {:noreply, put_flash(socket, :error, "No token to attach. Mint one first.")}
+
+      is_nil(harness) ->
+        {:noreply, put_flash(socket, :error, "That harness is no longer running.")}
+
+      true ->
+        case Harnesses.attach_mcp_server(
+               harness,
+               "brain-#{memory.id}",
+               sse_url,
+               minted.token
+             ) do
+          {:ok, _output} ->
+            entry = %{
+              harness_name: harness.name,
+              at: DateTime.utc_now(),
+              status: :ok
+            }
+
+            {:noreply,
+             socket
+             |> assign(:attach_log, [entry | socket.assigns.attach_log])
+             |> put_flash(:info, "Attached #{memory.name} to #{harness.name}.")}
+
+          {:error, reason} ->
+            entry = %{
+              harness_name: harness.name,
+              at: DateTime.utc_now(),
+              status: :error,
+              reason: inspect(reason)
+            }
+
+            {:noreply,
+             socket
+             |> assign(:attach_log, [entry | socket.assigns.attach_log])
+             |> put_flash(:error, "Couldn't attach: #{inspect(reason)}")}
+        end
+    end
   end
 
   def handle_event("noop", _params, socket) do
@@ -161,6 +230,8 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
             minted={@minted}
             mcp_url={@mcp_url}
             sse_url={@sse_url}
+            harnesses={@harnesses}
+            attach_log={@attach_log}
           />
         <% else %>
           <.connections_list
@@ -346,6 +417,8 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   attr :minted, :map, required: true
   attr :mcp_url, :string, required: true
   attr :sse_url, :string, required: true
+  attr :harnesses, :list, required: true
+  attr :attach_log, :list, required: true
 
   defp connection_created(assigns) do
     assigns =
@@ -467,6 +540,68 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         <pre class="mt-3 p-4 rounded bg-base-content/10 text-xs overflow-x-auto"><%= @openclaw_config %></pre>
       </section>
 
+      <%!-- Attach to a harness in this org --%>
+      <section
+        :if={@harnesses != []}
+        class="mt-12"
+        aria-labelledby="created-attach"
+      >
+        <h2 id="created-attach" class="display text-xl tracking-tight">
+          Attach to a harness
+        </h2>
+        <p class="text-sm text-base-content/60 mt-1">
+          Wire this connection into one of your harnesses in a single click.
+          We'll configure the harness's openclaw to use this brain — the
+          agent inside gets the token, you never have to copy it out.
+        </p>
+
+        <ul class="mt-4 divide-y divide-base-content/10 border-y border-base-content/10">
+          <li
+            :for={h <- @harnesses}
+            class="flex items-center justify-between gap-4 py-3"
+          >
+            <div class="min-w-0">
+              <div class="text-sm truncate">{h.name}</div>
+              <div :if={attached?(@attach_log, h.name)} class="text-xs text-success mt-0.5">
+                Attached
+              </div>
+            </div>
+            <button
+              type="button"
+              phx-click="attach"
+              phx-value-harness_id={h.id}
+              class="text-sm underline underline-offset-4 hover:opacity-80 min-h-[44px] px-2"
+              aria-label={"Attach #{@memory.name} to #{h.name}"}
+            >
+              {if attached?(@attach_log, h.name), do: "Re-attach", else: "Attach"}
+            </button>
+          </li>
+        </ul>
+
+        <ul :if={@attach_log != []} class="mt-4 space-y-1">
+          <li
+            :for={entry <- @attach_log}
+            class={[
+              "text-xs",
+              entry.status == :ok && "text-success",
+              entry.status == :error && "text-error"
+            ]}
+          >
+            <%= if entry.status == :ok do %>
+              ✓ Attached to {entry.harness_name}
+            <% else %>
+              ✗ {entry.harness_name}: {entry.reason}
+            <% end %>
+          </li>
+        </ul>
+      </section>
+
+      <p :if={@harnesses == []} class="mt-12 text-sm text-base-content/55">
+        No running harnesses in this org yet — provision one from the
+        workspace to attach this brain to it without copying the token by
+        hand.
+      </p>
+
       <div class="mt-12 border-t border-base-content/10 pt-6">
         <button
           type="button"
@@ -478,6 +613,10 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
       </div>
     </div>
     """
+  end
+
+  defp attached?(attach_log, harness_name) do
+    Enum.any?(attach_log, &(&1.harness_name == harness_name and &1.status == :ok))
   end
 
   # ── Helpers ──────────────────────────────────────────────────────
