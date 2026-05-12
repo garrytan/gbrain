@@ -52,6 +52,7 @@ defmodule GBrain.Application do
          max_seconds: 60,
          max_children: 500},
         GBrain.OpenClaw.PendingRegistry,
+        GBrain.Memories.MCPSessions,
         GBrain.RateLimit,
         {Oban, Application.fetch_env!(:gbrain, Oban)}
       ] ++ health_monitor_child() ++ [GBrainWeb.Endpoint]

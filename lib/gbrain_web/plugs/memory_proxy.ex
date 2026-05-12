@@ -4,7 +4,12 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   ChatGPT, third-party harnesses) to a tenant's hosted gbrain
   instance, gated by a token *we* issued.
 
-  ## Wire shape
+  ## Two transports
+
+  We speak both halves of the MCP HTTP spec so any client works:
+
+  **Streamable HTTP** (newer; Claude Desktop, ChatGPT, anything on
+  `StreamableHTTPClientTransport`):
 
       POST /brains/:memory_id/mcp
       Authorization: Bearer <our-token>
@@ -13,7 +18,13 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
 
       <jsonrpc body>
 
-  The plug:
+  **Legacy SSE** (older; openclaw's stock SDK, anything pinned to
+  `SSEClientTransport`):
+
+      GET  /brains/:memory_id/sse                   ← opens stream
+      POST /brains/:memory_id/messages?sessionId=…  ← submits frames
+
+  The proxy:
 
     1. Parses `:memory_id` from the path.
     2. Looks up the `Authorization: Bearer …` header → SHA-256 hash
@@ -21,25 +32,27 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
        to the memory).
     3. Exchanges the row's stored upstream credentials for a fresh
        access token.
-    4. Forwards the body verbatim to the machine's `/mcp` with the
-       new access token, returning the upstream response untouched.
+    4. Forwards traffic byte-for-byte to the machine's matching
+       endpoint, returning the upstream response untouched.
+
+  For SSE: we open the upstream stream, rewrite the first endpoint
+  event so the client POSTs back here (not directly to upstream),
+  and register the sessionId in `GBrain.Memories.MCPSessions` so
+  subsequent `/messages` POSTs are bound to the same external token.
 
   401 for missing/invalid/revoked tokens. 404 for memories that
-  don't exist or have no machine. 502 for upstream-side problems
-  (token exchange, transport).
-
-  Read-once tokens: callers see the raw token exactly once at
-  creation time. We store only the SHA-256 hash, so leaking our DB
-  doesn't leak the token (the bytes are gone). Re-issue a token by
-  revoking the old client and minting a new one.
+  don't exist or unknown sessionIds. 400 for missing sessionId.
+  502 for upstream-side problems.
   """
 
   import Plug.Conn
 
   alias GBrain.Memories
-  alias GBrain.Memories.{Memory, ExternalClient}
+  alias GBrain.Memories.{ExternalClient, MCPSessions, Memory}
 
   def init(opts), do: opts
+
+  # ── Streamable HTTP (POST /mcp) ───────────────────────────────────
 
   def call(%Plug.Conn{path_params: %{"memory_id" => memory_id_str}} = conn, _opts) do
     with {memory_id, ""} <- Integer.parse(memory_id_str),
@@ -51,7 +64,64 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
            Memories.exchange_external_for_access_token(client),
          {:ok, body} <- read_raw_body(conn),
          {:ok, %Req.Response{status: status, body: resp_body, headers: headers}} <-
-           proxy_request(base_url, access_token, body) do
+           proxy_mcp(base_url, access_token, body) do
+      conn
+      |> set_response_headers(headers)
+      |> resp(status, encode_body(resp_body))
+      |> send_resp()
+    else
+      :error_token_missing -> unauthorized(conn, "missing bearer token")
+      :error_no_client -> unauthorized(conn, "invalid or revoked token")
+      nil -> unauthorized(conn, "invalid or revoked token")
+      {:error, {:token_exchange_failed, _, _} = reason} -> bad_gateway(conn, reason)
+      {:error, {:token_exchange_request, _} = reason} -> bad_gateway(conn, reason)
+      {:error, {:proxy_request_failed, _} = reason} -> bad_gateway(conn, reason)
+      {:error, reason} -> bad_gateway(conn, reason)
+      _ -> not_found(conn)
+    end
+  end
+
+  def call(conn, _opts), do: not_found(conn)
+
+  # ── Legacy SSE (GET /sse) ─────────────────────────────────────────
+
+  def sse(%Plug.Conn{path_params: %{"memory_id" => memory_id_str}} = conn, _opts) do
+    with {memory_id, ""} <- Integer.parse(memory_id_str),
+         %Memory{} = memory <- Memories.get(memory_id),
+         {:ok, raw_token} <- extract_bearer(conn),
+         %ExternalClient{id: client_id} = client <-
+           Memories.find_external_client_by_token(memory, raw_token),
+         {:ok, %{base_url: base_url, access_token: access_token}} <-
+           Memories.exchange_external_for_access_token(client) do
+      stream_sse(conn, memory_id, client_id, base_url, access_token)
+    else
+      :error_token_missing -> unauthorized(conn, "missing bearer token")
+      nil -> unauthorized(conn, "invalid or revoked token")
+      {:error, {:token_exchange_failed, _, _} = reason} -> bad_gateway(conn, reason)
+      {:error, {:token_exchange_request, _} = reason} -> bad_gateway(conn, reason)
+      {:error, reason} -> bad_gateway(conn, reason)
+      _ -> not_found(conn)
+    end
+  end
+
+  def sse(conn, _opts), do: not_found(conn)
+
+  # ── Legacy SSE (POST /messages?sessionId=…) ───────────────────────
+
+  def messages(%Plug.Conn{path_params: %{"memory_id" => memory_id_str}} = conn, _opts) do
+    with {memory_id, ""} <- Integer.parse(memory_id_str),
+         {:ok, session_id} <- fetch_session_id(conn),
+         %Memory{} = memory <- Memories.get(memory_id),
+         {:ok, raw_token} <- extract_bearer(conn),
+         %ExternalClient{id: client_id} = client <-
+           Memories.find_external_client_by_token(memory, raw_token),
+         {:ok, %{memory_id: ^memory_id, external_client_id: ^client_id}} <-
+           MCPSessions.lookup(session_id),
+         {:ok, %{base_url: base_url, access_token: access_token}} <-
+           Memories.exchange_external_for_access_token(client),
+         {:ok, body} <- read_raw_body(conn),
+         {:ok, %Req.Response{status: status, body: resp_body, headers: headers}} <-
+           proxy_message(base_url, access_token, session_id, body) do
       conn
       |> set_response_headers(headers)
       |> resp(status, encode_body(resp_body))
@@ -60,8 +130,18 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
       :error_token_missing ->
         unauthorized(conn, "missing bearer token")
 
-      :error_no_client ->
-        unauthorized(conn, "invalid or revoked token")
+      :error_session_missing ->
+        bad_request(conn, "missing sessionId")
+
+      :error ->
+        not_found_session(conn)
+
+      {:ok, %{}} ->
+        # MCPSessions.lookup returned a session that didn't match
+        # the URL memory_id or the authenticated client. Treat as
+        # unauthorized rather than 404 — leaking which sessionIds
+        # exist would let an attacker enumerate.
+        unauthorized(conn, "session does not belong to this token")
 
       nil ->
         unauthorized(conn, "invalid or revoked token")
@@ -83,7 +163,9 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
     end
   end
 
-  def call(conn, _opts), do: not_found(conn)
+  def messages(conn, _opts), do: not_found(conn)
+
+  # ── Auth helpers ──────────────────────────────────────────────────
 
   defp extract_bearer(conn) do
     case get_req_header(conn, "authorization") do
@@ -93,15 +175,17 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
     end
   end
 
+  defp fetch_session_id(%Plug.Conn{query_params: %{"sessionId" => sid}})
+       when is_binary(sid) and sid != "",
+       do: {:ok, sid}
+
+  defp fetch_session_id(_), do: :error_session_missing
+
   # `Plug.Parsers` runs before this plug, but `CacheBodyReader` snapshots
-  # the raw bytes for `/brains/:id/mcp` on the way through, so we can
-  # forward the original JSONRPC byte-for-byte. Re-encoding from
-  # `conn.body_params` would lose whitespace + key-order fidelity and
-  # do pointless work; that's why the cache exists.
-  #
-  # If the cache is missing (a test path that bypasses `Plug.Parsers`,
-  # or someone removes the prefix from `CacheBodyReader`), fall back
-  # to reading the body directly — never silently re-encode.
+  # the raw bytes for `/brains/:id/mcp` and `/brains/:id/messages` on
+  # the way through, so we can forward the original JSONRPC byte-for-byte.
+  # Re-encoding from `conn.body_params` would lose whitespace + key-order
+  # fidelity and do pointless work; that's why the cache exists.
   defp read_raw_body(conn) do
     case GBrainWeb.CacheBodyReader.read_raw_body(conn) do
       body when is_binary(body) ->
@@ -116,7 +200,9 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
     end
   end
 
-  defp proxy_request(base_url, access_token, body) do
+  # ── Streamable HTTP forwarder ─────────────────────────────────────
+
+  defp proxy_mcp(base_url, access_token, body) do
     case Req.post(
            url: "#{base_url}/mcp",
            headers: [
@@ -132,6 +218,175 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
       {:error, reason} -> {:error, {:proxy_request_failed, reason}}
     end
   end
+
+  # ── SSE stream forwarder ──────────────────────────────────────────
+
+  # Open an SSE stream to upstream gbrain, rewrite the initial
+  # `endpoint` event so the client POSTs back to OUR /messages route,
+  # register the session, then stream subsequent bytes verbatim.
+  #
+  # The Req.request runs synchronously inside this request process;
+  # if the client disconnects, Cowboy kills us, MCPSessions's monitor
+  # fires, the session is unregistered. Clean.
+  defp stream_sse(conn, memory_id, external_client_id, base_url, access_token) do
+    conn =
+      conn
+      |> put_resp_header("content-type", "text/event-stream")
+      |> put_resp_header("cache-control", "no-cache, no-transform")
+      # nginx and friends buffer responses by default; this header is
+      # the documented opt-out.
+      |> put_resp_header("x-accel-buffering", "no")
+      |> send_chunked(200)
+
+    initial = %{
+      conn: conn,
+      memory_id: memory_id,
+      external_client_id: external_client_id,
+      phase: :awaiting_endpoint,
+      buffer: "",
+      session_id: nil
+    }
+
+    result =
+      Req.request(
+        method: :get,
+        url: "#{base_url}/sse",
+        headers: [
+          {"authorization", "Bearer #{access_token}"},
+          {"accept", "text/event-stream"}
+        ],
+        receive_timeout: :infinity,
+        pool_timeout: :infinity,
+        decode_body: false,
+        into: fn {:data, chunk}, {req, resp} ->
+          state = resp.private[:sse_state] || initial
+
+          case process_sse_chunk(state, chunk) do
+            {:cont, new_state} ->
+              {:cont, {req, put_in(resp.private[:sse_state], new_state)}}
+
+            {:halt, new_state} ->
+              {:halt, {req, put_in(resp.private[:sse_state], new_state)}}
+          end
+        end
+      )
+
+    final_state =
+      case result do
+        {:ok, %Req.Response{private: %{sse_state: s}}} -> s
+        _ -> initial
+      end
+
+    if sid = final_state.session_id, do: MCPSessions.unregister(sid)
+    final_state.conn
+  end
+
+  defp process_sse_chunk(%{phase: :awaiting_endpoint, buffer: buf} = state, chunk) do
+    buffer = buf <> chunk
+
+    case :binary.match(buffer, "\n\n") do
+      {pos, _len} ->
+        <<event_text::binary-size(pos), "\n\n", rest::binary>> = buffer
+
+        case parse_endpoint_event(event_text) do
+          {:ok, session_id} ->
+            :ok = MCPSessions.register(session_id, state.memory_id, state.external_client_id)
+            rewritten = build_endpoint_event(state.memory_id, session_id)
+
+            state = %{state | session_id: session_id}
+
+            with {:ok, conn} <- Plug.Conn.chunk(state.conn, rewritten),
+                 state = %{state | phase: :streaming, buffer: "", conn: conn},
+                 {:ok, conn} <- maybe_chunk(conn, rest) do
+              {:cont, %{state | conn: conn}}
+            else
+              {:error, _} -> {:halt, state}
+            end
+
+          :error ->
+            # Not the endpoint event we expected (or malformed). Pass
+            # the bytes through verbatim and switch to streaming.
+            case Plug.Conn.chunk(state.conn, buffer) do
+              {:ok, conn} ->
+                {:cont, %{state | phase: :streaming, buffer: "", conn: conn}}
+
+              {:error, _} ->
+                {:halt, state}
+            end
+        end
+
+      :nomatch ->
+        {:cont, %{state | buffer: buffer}}
+    end
+  end
+
+  defp process_sse_chunk(%{phase: :streaming} = state, chunk) do
+    case Plug.Conn.chunk(state.conn, chunk) do
+      {:ok, conn} -> {:cont, %{state | conn: conn}}
+      {:error, _} -> {:halt, state}
+    end
+  end
+
+  defp maybe_chunk(conn, ""), do: {:ok, conn}
+  defp maybe_chunk(conn, bytes), do: Plug.Conn.chunk(conn, bytes)
+
+  # The MCP SDK's SSE transport emits the first event in this shape:
+  #
+  #     event: endpoint
+  #     data: /messages?sessionId=<uuid>
+  #
+  # Pull the sessionId out of the data URL's query. If the event
+  # doesn't match this shape exactly, return :error and let the caller
+  # pass the bytes through unchanged.
+  defp parse_endpoint_event(text) do
+    lines = String.split(text, ~r/\r?\n/)
+    event = field(lines, "event: ")
+    data = field(lines, "data: ")
+
+    with "endpoint" <- event,
+         data when is_binary(data) <- data,
+         %URI{query: query} when is_binary(query) <- URI.parse(data),
+         %{"sessionId" => sid} when is_binary(sid) and sid != "" <-
+           URI.decode_query(query) do
+      {:ok, sid}
+    else
+      _ -> :error
+    end
+  end
+
+  defp field(lines, prefix) do
+    Enum.find_value(lines, fn line ->
+      case line do
+        ^prefix <> _ -> String.replace_prefix(line, prefix, "")
+        _ -> nil
+      end
+    end)
+  end
+
+  defp build_endpoint_event(memory_id, session_id) do
+    "event: endpoint\ndata: /brains/#{memory_id}/messages?sessionId=#{URI.encode_www_form(session_id)}\n\n"
+  end
+
+  # ── /messages forwarder ───────────────────────────────────────────
+
+  defp proxy_message(base_url, access_token, session_id, body) do
+    case Req.post(
+           url: "#{base_url}/messages",
+           params: [sessionId: session_id],
+           headers: [
+             {"authorization", "Bearer #{access_token}"},
+             {"content-type", "application/json"}
+           ],
+           body: body,
+           receive_timeout: 30_000,
+           decode_body: false
+         ) do
+      {:ok, resp} -> {:ok, resp}
+      {:error, reason} -> {:error, {:proxy_request_failed, reason}}
+    end
+  end
+
+  # ── Response helpers ──────────────────────────────────────────────
 
   # Strip hop-by-hop and transport-encoding headers so the client
   # gets the upstream payload at face value. Don't pass through
@@ -165,10 +420,26 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
     |> halt()
   end
 
+  defp bad_request(conn, reason) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> resp(400, Jason.encode!(%{error: "bad_request", reason: to_string(reason)}))
+    |> send_resp()
+    |> halt()
+  end
+
   defp not_found(conn) do
     conn
     |> put_resp_content_type("application/json")
     |> resp(404, Jason.encode!(%{error: "not_found"}))
+    |> send_resp()
+    |> halt()
+  end
+
+  defp not_found_session(conn) do
+    conn
+    |> put_resp_content_type("application/json")
+    |> resp(404, Jason.encode!(%{error: "unknown_session"}))
     |> send_resp()
     |> halt()
   end

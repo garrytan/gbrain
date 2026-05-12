@@ -175,7 +175,17 @@ defmodule GBrainWeb.Router do
   scope "/brains", GBrainWeb do
     pipe_through :api
 
-    post "/:memory_id/mcp", MemoryProxyController, :call
+    post "/:memory_id/mcp", MemoryProxyController, :mcp
+
+    # Legacy SSE transport — older MCP clients (openclaw's stock SDK,
+    # anything pinned to @modelcontextprotocol/sdk's SSEClientTransport)
+    # open an SSE stream on /sse, then POST JSONRPC frames to /messages
+    # with a sessionId issued by the stream's initial endpoint event.
+    # We pass both halves through to the tenant's gbrain instance,
+    # rewriting the endpoint URL so the client posts back here, not
+    # upstream.
+    get "/:memory_id/sse", MemoryProxyController, :sse
+    post "/:memory_id/messages", MemoryProxyController, :messages
   end
 
   # ── Inference proxy ────────────────────────────────────────────

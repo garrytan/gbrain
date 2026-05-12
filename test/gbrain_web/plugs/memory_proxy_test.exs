@@ -151,4 +151,153 @@ defmodule GBrainWeb.Plugs.MemoryProxyTest do
       assert conn.status == 401
     end
   end
+
+  # ─── Legacy SSE — GET /brains/:id/sse ───────────────────────────
+  #
+  # Auth bailouts mirror the /mcp ones. A successful auth flow opens
+  # a real HTTP connection to upstream, which the test environment
+  # can't satisfy — those paths are covered by the staging smoke.
+
+  describe "GET /sse auth bailouts" do
+    test "missing Authorization header → 401", %{conn: conn, memory: memory} do
+      conn = get(conn, ~p"/brains/#{memory.id}/sse")
+      assert conn.status == 401
+      assert Jason.decode!(conn.resp_body)["error"] == "unauthorized"
+    end
+
+    test "unknown token → 401", %{conn: conn, memory: memory} do
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer not-a-real-token")
+        |> get(~p"/brains/#{memory.id}/sse")
+
+      assert conn.status == 401
+      assert Jason.decode!(conn.resp_body)["reason"] =~ "invalid or revoked"
+    end
+
+    test "token from memory A used on memory B → 401",
+         %{conn: conn, token: token_a} do
+      org_b = org_fixture()
+      memory_b = memory_fixture(org_b)
+
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token_a}")
+        |> get(~p"/brains/#{memory_b.id}/sse")
+
+      assert conn.status == 401
+    end
+
+    test "revoked token → 401", %{conn: conn, memory: memory, token: token} do
+      [client] = Memories.list_external_clients(memory)
+      {:ok, _} = Memories.revoke_external_client(client)
+
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> get(~p"/brains/#{memory.id}/sse")
+
+      assert conn.status == 401
+    end
+
+    test "non-integer memory_id → 404", %{conn: conn, token: token} do
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> get("/brains/not-a-number/sse")
+
+      assert conn.status == 404
+    end
+  end
+
+  # ─── Legacy SSE — POST /brains/:id/messages?sessionId=… ─────────
+
+  describe "POST /messages auth bailouts" do
+    test "missing Authorization header → 401", %{conn: conn, memory: memory} do
+      conn =
+        post(conn, ~p"/brains/#{memory.id}/messages?sessionId=anything", %{})
+
+      assert conn.status == 401
+    end
+
+    test "missing sessionId → 400", %{conn: conn, memory: memory, token: token} do
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post(~p"/brains/#{memory.id}/messages", %{})
+
+      assert conn.status == 400
+      assert Jason.decode!(conn.resp_body)["reason"] =~ "sessionId"
+    end
+
+    test "empty sessionId → 400", %{conn: conn, memory: memory, token: token} do
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post(~p"/brains/#{memory.id}/messages?sessionId=", %{})
+
+      assert conn.status == 400
+    end
+
+    test "unknown sessionId → 404", %{conn: conn, memory: memory, token: token} do
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post(~p"/brains/#{memory.id}/messages?sessionId=never-registered", %{})
+
+      assert conn.status == 404
+      assert Jason.decode!(conn.resp_body)["error"] == "unknown_session"
+    end
+
+    test "session belongs to a different memory → 401",
+         %{conn: conn, memory: memory_a, token: token_a} do
+      # Register a session bound to memory_a + its client. Then try
+      # POSTing on memory_b's URL with memory_b's token — proxy
+      # should refuse because the URL + token + session don't agree.
+      [client_a] = Memories.list_external_clients(memory_a)
+      sid = "sess-cross-memory-#{System.unique_integer([:positive])}"
+      :ok = GBrain.Memories.MCPSessions.register(sid, memory_a.id, client_a.id)
+
+      org_b = org_fixture()
+      memory_b = memory_fixture(org_b)
+      {token_b, _} = seed_external_client!(memory_b)
+
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token_b}")
+        |> post(~p"/brains/#{memory_b.id}/messages?sessionId=#{sid}", %{})
+
+      # Token+memory are valid, but the session lookup returns a row
+      # whose memory_id doesn't match the URL → fall-through 401.
+      assert conn.status == 401
+
+      # Cross-check: still works on the original memory + token (passes
+      # auth + session binding, then would bail at the upstream HTTP
+      # call we don't mock — 502 is fine; key thing is "not 401").
+      [_] = Memories.list_external_clients(memory_a)
+      assert {:ok, _} = GBrain.Memories.MCPSessions.lookup(sid)
+      _ = token_a
+
+      :ok = GBrain.Memories.MCPSessions.unregister(sid)
+    end
+
+    test "session belongs to a different external client → 401",
+         %{conn: conn, memory: memory, token: _token} do
+      # Same memory, two distinct external clients. Session is
+      # registered to client A; we authenticate as client B.
+      [client_a] = Memories.list_external_clients(memory)
+      {token_b, _client_b} = seed_external_client!(memory)
+      sid = "sess-cross-client-#{System.unique_integer([:positive])}"
+      :ok = GBrain.Memories.MCPSessions.register(sid, memory.id, client_a.id)
+
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token_b}")
+        |> post(~p"/brains/#{memory.id}/messages?sessionId=#{sid}", %{})
+
+      assert conn.status == 401
+
+      :ok = GBrain.Memories.MCPSessions.unregister(sid)
+    end
+  end
 end

@@ -33,6 +33,7 @@ defmodule GBrain do
       Memories.Memory,
       Memories.Entitlement,
       Memories.ExternalClient,
+      Memories.MCPSessions,
       Memories.Pairing,
       HealthDerivation,
       HealthMonitor,
