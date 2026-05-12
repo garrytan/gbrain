@@ -28,8 +28,18 @@ RUN curl -fsSL https://bun.sh/install | bash
 # Pin upstream gbrain to a known SHA so image rebuilds are
 # reproducible. Bump in a focused commit to advertise the upgrade
 # (and so we can roll it back).
-ARG GBRAIN_SHA=bfab1ded089662823e24e3a1e09e874dc16ae88d
-RUN git clone https://github.com/garrytan/gbrain.git /opt/gbrain \
+#
+# TEMPORARY — sourcing from bradgessler/gbrain instead of
+# garrytan/gbrain until the legacy SSE MCP transport PR
+# (feat/legacy-sse-mcp-transport) merges upstream. The SSE transport
+# is required for openclaw harnesses (and any other MCP client
+# pinned to the older SSEClientTransport) to consume a hosted brain
+# over HTTP. Switch back to garrytan/gbrain + bump SHA once the PR
+# lands. See docs/brain-failure-modes.md (MCP section) for the
+# failure shape this unblocks.
+ARG GBRAIN_REPO=https://github.com/bradgessler/gbrain.git
+ARG GBRAIN_SHA=bb015e4acd62c3a8fd892b922a71ea10fbe39a08
+RUN git clone "${GBRAIN_REPO}" /opt/gbrain \
     && git -C /opt/gbrain checkout ${GBRAIN_SHA} \
     && cd /opt/gbrain \
     && bun install --production
