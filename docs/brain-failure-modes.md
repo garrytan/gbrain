@@ -238,20 +238,19 @@ sampling, etc. Spec: <https://modelcontextprotocol.io>.)
 - **Symptom:** Customer says the agent "stops working after a minute
   of waiting". Browser-side logs show the SSE connection closing
   with `EventStream error: network error`.
-- **Why this can happen:** Cowboy's per-socket `idle_timeout` resets
+- **Why this could happen:** Cowboy's per-socket `idle_timeout` resets
   on traffic; if upstream gbrain doesn't emit anything for >timeout,
   the SSE connection from our proxy to the client times out. Upstream
-  gbrain currently doesn't heartbeat its SSE stream.
-- **Fix (deferred):** the proxy needs to emit `: heartbeat\n\n`
-  comments every ~30s when upstream is silent. Requires moving from
-  the synchronous `Req.request(... into: ...)` pattern to either
-  an async-Finch loop with a receive-after, or a separate process
-  forwarding chunks. Tracked but not yet implemented.
-- **Mitigation today:** any agent loop doing tool calls every few
-  seconds (the common case) won't hit it. Long-idle SSE sessions
-  will — re-connect once you observe the drop.
-- **Legibility:** ⚠️ — failure mode is known, fix path is sketched,
-  not yet wired.
+  gbrain doesn't heartbeat its SSE stream.
+- **Fix:** the proxy emits `: keepalive\n\n` SSE comments every 30s
+  when upstream is silent. Required restructuring `MemoryProxy.stream_sse/5`
+  away from the synchronous `Req.request(into:)` pattern — the
+  upstream HTTP read now happens in a `spawn_link`'d reader process
+  that forwards chunks via messages, and the main loop is a `receive`
+  with `after @heartbeat_interval_ms` clause. Client disconnect
+  propagates via the link; reader errors propagate via trapped EXITs.
+- **Legibility:** ✅ — fix is in `MemoryProxy.sse_loop/1` +
+  `upstream_sse_reader/3`. The interval is a module attribute.
 
 ### Token exchange happens on every MCP call
 
@@ -259,15 +258,21 @@ sampling, etc. Spec: <https://modelcontextprotocol.io>.)
 - **Symptom:** Latency on every `tools/call` includes an extra HTTP
   round-trip from mothership to upstream gbrain to mint an access
   token. Cumulative effect over an agent loop is noticeable.
-- **Why this can happen:** `Memories.exchange_external_for_access_token/1`
+- **Why this could happen:** `Memories.exchange_external_for_access_token/1`
   is called per-request from `MemoryProxy.{call, sse, messages}`.
-  The minted access token has an `expires_in` we currently ignore.
-- **Fix (deferred):** cache `{external_client_id => {token, exp}}`
-  in ETS keyed by external_client_id, return the cached token if
-  not expired. Single-process so no distributed cache invalidation
-  to worry about.
-- **Legibility:** ⚠️ — exists in two places (mcp + sse + messages
-  paths). One ETS cache would unify.
+  Each call did the OAuth `client_credentials` round-trip.
+- **Fix:** `GBrain.Memories.TokenCache` — ETS-backed cache keyed on
+  `external_client_id`, value is `{access_token, expires_at_unix}`.
+  `Memories.exchange_external_for_access_token/1` now hits the cache
+  first; on miss (no entry, or entry within 30s of expiry) it does
+  the round-trip and caches. `revoke_external_client/1` and
+  `set_external_client_enabled(_, false)` both invalidate eagerly
+  so a paused/revoked token never gets a free hour on the back of a
+  stale cache hit (defense-in-depth — the auth-step DB filter is the
+  authoritative gate, but the cache shouldn't carry phantoms).
+- **Legibility:** ✅ — fix is in `Memories.access_token_for/2` and
+  `Memories.TokenCache`. Cache cohabits the supervision tree next to
+  MCPSessions.
 
 ---
 

@@ -35,6 +35,7 @@ defmodule GBrain do
       Memories.ExternalClient,
       Memories.MCPSessions,
       Memories.Pairing,
+      Memories.TokenCache,
       HealthDerivation,
       HealthMonitor,
       Inference,

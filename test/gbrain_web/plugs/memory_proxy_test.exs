@@ -183,6 +183,40 @@ defmodule GBrainWeb.Plugs.MemoryProxyTest do
     end
   end
 
+  describe "token cache invalidation on state change" do
+    test "revoke clears the cached upstream access token", %{memory: memory} do
+      [client] = Memories.list_external_clients(memory)
+      :ok = GBrain.Memories.TokenCache.put(client.id, "cached-tok", 3600)
+      assert {:ok, "cached-tok"} == GBrain.Memories.TokenCache.get(client.id)
+
+      {:ok, _} = Memories.revoke_external_client(client)
+      assert GBrain.Memories.TokenCache.get(client.id) == :miss
+    end
+
+    test "disable clears the cached upstream access token", %{memory: memory} do
+      [client] = Memories.list_external_clients(memory)
+      :ok = GBrain.Memories.TokenCache.put(client.id, "cached-tok", 3600)
+      assert {:ok, "cached-tok"} == GBrain.Memories.TokenCache.get(client.id)
+
+      {:ok, _} = Memories.set_external_client_enabled(client, false)
+      assert GBrain.Memories.TokenCache.get(client.id) == :miss
+    end
+
+    test "re-enable does NOT clear the cache (next call will refresh on its own)",
+         %{memory: memory} do
+      [client] = Memories.list_external_clients(memory)
+      :ok = GBrain.Memories.TokenCache.put(client.id, "cached-tok", 3600)
+
+      {:ok, disabled} = Memories.set_external_client_enabled(client, false)
+      assert GBrain.Memories.TokenCache.get(client.id) == :miss
+
+      # Pre-fill so we can prove re-enable is a no-op on the cache.
+      :ok = GBrain.Memories.TokenCache.put(client.id, "kept", 3600)
+      {:ok, _} = Memories.set_external_client_enabled(disabled, true)
+      assert {:ok, "kept"} == GBrain.Memories.TokenCache.get(client.id)
+    end
+  end
+
   describe "error sanitization" do
     test "502 response body does not include upstream/internal detail",
          %{conn: conn, memory: memory, token: token} do

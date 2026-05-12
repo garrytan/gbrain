@@ -21,7 +21,7 @@ defmodule GBrain.Memories do
   import Ecto.Query
   require Logger
 
-  alias GBrain.Memories.{Memory, Entitlement, ExternalClient}
+  alias GBrain.Memories.{Memory, Entitlement, ExternalClient, TokenCache}
   alias GBrain.Machines
   alias GBrain.Machines.Machine
   alias GBrain.Orgs.Org
@@ -857,17 +857,34 @@ defmodule GBrain.Memories do
           {:ok, ExternalClient.t()} | {:error, term()}
   def set_external_client_enabled(%ExternalClient{} = client, enabled)
       when is_boolean(enabled) do
-    client
-    |> ExternalClient.enabled_changeset(enabled)
-    |> Repo.update()
+    result =
+      client
+      |> ExternalClient.enabled_changeset(enabled)
+      |> Repo.update()
+
+    # On disable, drop the cached upstream access token so a new
+    # request can't slip through on a still-valid cache entry while
+    # the auth check (which filters on `enabled`) is what's actually
+    # gating new traffic. Belt-and-suspenders — the auth filter alone
+    # is sufficient, but a stale cache entry has no business living on.
+    if not enabled, do: TokenCache.invalidate(client.id)
+
+    result
   end
 
   @doc "Revoke an external client. Idempotent."
   @spec revoke_external_client(ExternalClient.t()) :: {:ok, ExternalClient.t()} | {:error, term()}
   def revoke_external_client(%ExternalClient{} = client) do
-    client
-    |> ExternalClient.revoke_changeset(DateTime.utc_now())
-    |> Repo.update()
+    result =
+      client
+      |> ExternalClient.revoke_changeset(DateTime.utc_now())
+      |> Repo.update()
+
+    # Drop the cached upstream access token so a revocation takes
+    # effect immediately, not when the cached token expires.
+    TokenCache.invalidate(client.id)
+
+    result
   end
 
   @spec exchange_external_for_access_token(ExternalClient.t()) ::
@@ -875,12 +892,35 @@ defmodule GBrain.Memories do
   def exchange_external_for_access_token(%ExternalClient{memory_id: memory_id} = client) do
     with %Memory{} = memory <- get(memory_id),
          {:ok, base_url} <- machine_base_url(memory),
-         {:ok, access_token} <-
-           token_exchange(base_url, client.upstream_client_id, client.upstream_client_secret_enc) do
+         {:ok, access_token} <- access_token_for(client, base_url) do
       {:ok, %{base_url: base_url, access_token: access_token}}
     else
       nil -> {:error, :memory_missing}
       err -> err
+    end
+  end
+
+  # Per-frame token resolution: hit the TokenCache first. On miss
+  # (no entry, or near-expired), do the OAuth round-trip and cache
+  # the result so subsequent frames in the same agent loop reuse it.
+  defp access_token_for(%ExternalClient{id: cid} = client, base_url) do
+    case TokenCache.get(cid) do
+      {:ok, token} ->
+        {:ok, token}
+
+      :miss ->
+        case token_exchange(
+               base_url,
+               client.upstream_client_id,
+               client.upstream_client_secret_enc
+             ) do
+          {:ok, {token, expires_in}} ->
+            TokenCache.put(cid, token, expires_in)
+            {:ok, token}
+
+          err ->
+            err
+        end
     end
   end
 
@@ -896,6 +936,10 @@ defmodule GBrain.Memories do
     end
   end
 
+  # Returns `{:ok, {token, expires_in_seconds}}` so the caller can
+  # cache with the upstream-declared TTL. Fall back to one hour if
+  # upstream doesn't return `expires_in` (legacy gbrain versions);
+  # the cache's safety margin keeps us conservative.
   defp token_exchange(base_url, client_id, client_secret) do
     case Req.post(
            url: "#{base_url}/token",
@@ -907,8 +951,14 @@ defmodule GBrain.Memories do
            ],
            receive_timeout: 5_000
          ) do
-      {:ok, %Req.Response{status: 200, body: %{"access_token" => token}}} ->
-        {:ok, token}
+      {:ok, %Req.Response{status: 200, body: %{"access_token" => token} = body}} ->
+        expires_in =
+          case Map.get(body, "expires_in") do
+            n when is_integer(n) and n > 0 -> n
+            _ -> 3600
+          end
+
+        {:ok, {token, expires_in}}
 
       {:ok, %Req.Response{status: status, body: body}} ->
         {:error, {:token_exchange_failed, status, body}}
