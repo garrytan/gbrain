@@ -134,8 +134,62 @@ runtime's `/mcp`.)
 (JSONRPC over HTTP — `initialize`, `tools/list`, `tools/call`,
 sampling, etc. Spec: <https://modelcontextprotocol.io>.)
 
-*No entries yet. Phase 1 walkthrough will populate this with any
-tool-discovery, parameter-validation, or response-shape surprises.*
+### Openclaw can't consume our `/brains/:id/mcp` proxy directly
+
+- **Layer:** mcp / proxy
+- **Symptom:** in a harness, register the hosted brain via
+  `openclaw mcp set gbrain-hosted '{"url":"https://.../brains/N/mcp","headers":{...}}'`,
+  then ask the agent to use it. The agent appears to "have tools"
+  but every call returns a plausibly-shaped error (the agent
+  *hallucinates* the tool list — there are no real tools because
+  the connection didn't establish).
+- **Evidence:** the openclaw gateway log
+  (`/tmp/openclaw/openclaw-YYYY-MM-DD.log` inside the harness) shows:
+  ```
+  {"subsystem":"bundle-mcp"} failed to start server "gbrain-hosted"
+    (http://host.docker.internal:4300/brains/N/mcp):
+    Error: SSE error: Non-200 status code (404)
+  ```
+  A `curl -X GET` against the same URL also returns 404 (only POST
+  is routed).
+- **Cause:** openclaw's MCP client uses the **legacy `SSEClientTransport`**
+  (the older two-endpoint MCP transport: client sends `GET` to open an
+  SSE stream, then `POST`s to the URL the stream emits). Our proxy
+  serves only `POST`. Upstream gbrain's own `/mcp` is *also* POST-only,
+  so this is fundamentally an openclaw-vs-server transport mismatch,
+  not specifically a proxy bug.
+- **Fix:** ship a tiny stdio↔HTTPS bridge inside the openclaw runtime
+  image. Customer registers the bridge as a stdio MCP server
+  (`openclaw mcp set gbrain '{"command":"gbrain-mcp-bridge","args":["--url","https://gbrain.io/brains/N/mcp","--token","gb_ext_..."]}'`).
+  Bridge does HTTP POST against the proxy; openclaw stays happy with
+  stdio. Alternative: add legacy SSE transport to the mothership proxy
+  (heavier — stateful per-token SSE connection management). Bridge is
+  the v1 answer.
+- **Legibility:** ⚠️ — openclaw logs the SSE 404 cleanly, but the
+  agent doesn't surface "I have zero MCP tools" to the user; instead
+  it hallucinates a plausible tool surface. Hard to recognize without
+  reading the gateway log directly. Improvement axis: surface MCP
+  server connection status in the mix tasks (`mix gbrain.harness.info`
+  could read the gateway log + show "MCP: gbrain-hosted [FAILED:
+  SSE 404]").
+
+### Direct curl POST through the proxy: works ✅
+
+- **Layer:** mcp / proxy
+- **Symptom:** `curl -X POST https://gbrain.io/brains/N/mcp -H
+  "Authorization: Bearer gb_ext_..." -d '{"jsonrpc":"2.0",...}'`
+  returns the brain's response inline (or as SSE-formatted
+  `event: message\ndata: {...}` when the brain chose SSE for that
+  particular response).
+- **Evidence:** verified end-to-end on dev (2026-05-12). A POST
+  with a `tools/call put_page` request created `inbox/curl-external-test`
+  in brain 5; round-tripped status `created_or_updated` + 1 chunk.
+- **Cause:** the mothership proxy + brain runtime correctly implement
+  the Streamable HTTP MCP transport on the POST path. Streamable-HTTP
+  clients (Claude Desktop, ChatGPT-MCP when shipped, anything using
+  `StreamableHTTPClientTransport`) work today.
+- **Fix:** n/a — this is the happy path.
+- **Legibility:** ✅
 
 ---
 

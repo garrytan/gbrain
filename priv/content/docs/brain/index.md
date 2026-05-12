@@ -35,3 +35,5 @@ shared across every agent you connect to it.
   connection token, wire it into Claude Desktop.
 - **[Tools](/docs/brain/tools)** — reference for the MCP tools your
   brain exposes, with example prompts.
+- **[Openclaw](/docs/brain/openclaw)** — connect your openclaw
+  harness to a hosted brain (bridge required; recipe inside).
