@@ -152,6 +152,37 @@ defmodule GBrainWeb.Plugs.MemoryProxyTest do
     end
   end
 
+  describe "enabled toggle" do
+    test "disabled token → 401", %{conn: conn, memory: memory, token: token} do
+      [client] = Memories.list_external_clients(memory)
+      {:ok, _} = Memories.set_external_client_enabled(client, false)
+
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post(~p"/brains/#{memory.id}/mcp", %{})
+
+      assert conn.status == 401
+    end
+
+    test "re-enabled token works again (then bails on upstream)",
+         %{conn: conn, memory: memory, token: token} do
+      [client] = Memories.list_external_clients(memory)
+      {:ok, disabled} = Memories.set_external_client_enabled(client, false)
+      {:ok, _} = Memories.set_external_client_enabled(disabled, true)
+
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post(~p"/brains/#{memory.id}/mcp", %{})
+
+      # Auth + lookup pass; bails at the upstream token exchange (no
+      # real gbrain running in tests). The key invariant is "not 401" —
+      # the toggle correctly let the request through to the next stage.
+      refute conn.status == 401
+    end
+  end
+
   # ─── Legacy SSE — GET /brains/:id/sse ───────────────────────────
   #
   # Auth bailouts mirror the /mcp ones. A successful auth flow opens

@@ -808,12 +808,47 @@ defmodule GBrain.Memories do
       where:
         c.memory_id == ^memory_id and
           c.our_token_hash == ^hash and
+          c.enabled == true and
           is_nil(c.revoked_at)
     )
     |> Repo.one()
+    |> touch_last_used()
   end
 
   def find_external_client_by_token(_, _), do: nil
+
+  # Bump `last_used_at` on every successful auth. One indexed UPDATE
+  # per MCP call — at v1 traffic, the cost is irrelevant; if call
+  # volume grows enough to matter, gate the write on "last touched
+  # > 60s ago" before changing the architecture. The workspace
+  # "Connections" page reads this to surface recency to the user.
+  defp touch_last_used(nil), do: nil
+
+  defp touch_last_used(%ExternalClient{} = client) do
+    now = DateTime.utc_now()
+
+    {:ok, updated} =
+      client
+      |> ExternalClient.touch_changeset(now)
+      |> Repo.update()
+
+    updated
+  end
+
+  @doc """
+  Flip an external client's `enabled` flag. Disabled clients fail
+  auth in `find_external_client_by_token/2`. Distinct from
+  `revoke_external_client/1`, which is permanent — `enabled` is a
+  user-controlled on/off switch (revoke is "this token leaked").
+  """
+  @spec set_external_client_enabled(ExternalClient.t(), boolean()) ::
+          {:ok, ExternalClient.t()} | {:error, term()}
+  def set_external_client_enabled(%ExternalClient{} = client, enabled)
+      when is_boolean(enabled) do
+    client
+    |> ExternalClient.enabled_changeset(enabled)
+    |> Repo.update()
+  end
 
   @doc "Revoke an external client. Idempotent."
   @spec revoke_external_client(ExternalClient.t()) :: {:ok, ExternalClient.t()} | {:error, term()}

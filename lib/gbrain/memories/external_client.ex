@@ -27,6 +27,7 @@ defmodule GBrain.Memories.ExternalClient do
     field :our_token_hash, :binary
     field :upstream_client_id, :string
     field :upstream_client_secret_enc, GBrain.Encrypted.Binary
+    field :enabled, :boolean, default: true
     field :revoked_at, :utc_datetime_usec
     field :last_used_at, :utc_datetime_usec
 
@@ -63,5 +64,10 @@ defmodule GBrain.Memories.ExternalClient do
   def touch_changeset(%__MODULE__{} = client, now) do
     client
     |> cast(%{last_used_at: now}, [:last_used_at])
+  end
+
+  def enabled_changeset(%__MODULE__{} = client, enabled) when is_boolean(enabled) do
+    client
+    |> cast(%{enabled: enabled}, [:enabled])
   end
 end
