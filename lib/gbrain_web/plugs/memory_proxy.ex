@@ -58,6 +58,14 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   # grow without bound.
   @max_endpoint_event_bytes 64 * 1024
 
+  # SSE heartbeat cadence. Cowboy's default `idle_timeout` for HTTP/1.1
+  # is 60s; we keep the connection alive by writing an SSE comment
+  # (`: keepalive\n\n` — clients ignore lines starting with `:`) every
+  # @heartbeat_interval_ms of upstream silence. 30s leaves a safe
+  # margin under the default and gives reverse proxies (nginx, ELB,
+  # Cloudflare) similar headroom.
+  @heartbeat_interval_ms 30_000
+
   def init(opts), do: opts
 
   # ── Streamable HTTP (POST /mcp) ───────────────────────────────────
@@ -233,10 +241,19 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   # `endpoint` event so the client POSTs back to OUR /messages route,
   # register the session, then stream subsequent bytes verbatim.
   #
-  # The Req.request runs synchronously inside this request process;
-  # if the client disconnects, Cowboy kills us, MCPSessions's monitor
-  # fires, the session is unregistered. Clean.
+  # We can't use `Req.request(into: …)` directly here — that call is
+  # synchronous, so the request process can't interleave heartbeats
+  # while waiting for upstream chunks. Instead we spawn a linked
+  # reader process that does the HTTP call and forwards chunks via
+  # messages; the main loop selects between {:upstream_chunk, _} and
+  # the heartbeat timeout. If the client disconnects, Cowboy kills us
+  # → the link kills the reader → upstream HTTP connection closes.
+  # If the reader errors, we get {:EXIT, _} (we trap exits) and finish
+  # the stream cleanly. MCPSessions' pid monitor handles the session
+  # unregister either way.
   defp stream_sse(conn, memory_id, external_client_id, base_url, access_token) do
+    Process.flag(:trap_exit, true)
+
     conn =
       conn
       |> put_resp_header("content-type", "text/event-stream")
@@ -246,47 +263,73 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
       |> put_resp_header("x-accel-buffering", "no")
       |> send_chunked(200)
 
+    parent = self()
+    upstream_pid = spawn_link(fn -> upstream_sse_reader(parent, base_url, access_token) end)
+
     initial = %{
       conn: conn,
       memory_id: memory_id,
       external_client_id: external_client_id,
       phase: :awaiting_endpoint,
       buffer: "",
-      session_id: nil
+      session_id: nil,
+      upstream_pid: upstream_pid
     }
 
-    result =
-      Req.request(
-        method: :get,
-        url: "#{base_url}/sse",
-        headers: [
-          {"authorization", "Bearer #{access_token}"},
-          {"accept", "text/event-stream"}
-        ],
-        receive_timeout: :infinity,
-        pool_timeout: :infinity,
-        decode_body: false,
-        into: fn {:data, chunk}, {req, resp} ->
-          state = resp.private[:sse_state] || initial
+    final_state = sse_loop(initial)
 
-          case process_sse_chunk(state, chunk) do
-            {:cont, new_state} ->
-              {:cont, {req, put_in(resp.private[:sse_state], new_state)}}
-
-            {:halt, new_state} ->
-              {:halt, {req, put_in(resp.private[:sse_state], new_state)}}
-          end
-        end
-      )
-
-    final_state =
-      case result do
-        {:ok, %Req.Response{private: %{sse_state: s}}} -> s
-        _ -> initial
-      end
-
+    if Process.alive?(upstream_pid), do: Process.exit(upstream_pid, :kill)
     if sid = final_state.session_id, do: MCPSessions.unregister(sid)
     final_state.conn
+  end
+
+  # Loops forwarding chunks until upstream is done OR we can't write
+  # to the client. The receive-after clause guarantees we write at
+  # least one heartbeat comment per @heartbeat_interval_ms of upstream
+  # silence, keeping Cowboy + any reverse proxy from idling us out.
+  defp sse_loop(state) do
+    receive do
+      {:upstream_chunk, chunk} ->
+        case process_sse_chunk(state, chunk) do
+          {:cont, new_state} -> sse_loop(new_state)
+          {:halt, new_state} -> new_state
+        end
+
+      :upstream_done ->
+        state
+
+      {:EXIT, pid, _reason} when pid == state.upstream_pid ->
+        state
+
+      _other ->
+        sse_loop(state)
+    after
+      @heartbeat_interval_ms ->
+        case Plug.Conn.chunk(state.conn, ": keepalive\n\n") do
+          {:ok, conn} -> sse_loop(%{state | conn: conn})
+          {:error, _} -> state
+        end
+    end
+  end
+
+  defp upstream_sse_reader(parent, base_url, access_token) do
+    Req.request(
+      method: :get,
+      url: "#{base_url}/sse",
+      headers: [
+        {"authorization", "Bearer #{access_token}"},
+        {"accept", "text/event-stream"}
+      ],
+      receive_timeout: :infinity,
+      pool_timeout: :infinity,
+      decode_body: false,
+      into: fn {:data, chunk}, acc ->
+        send(parent, {:upstream_chunk, chunk})
+        {:cont, acc}
+      end
+    )
+
+    send(parent, :upstream_done)
   end
 
   defp process_sse_chunk(%{phase: :awaiting_endpoint, buffer: buf} = state, chunk) do
