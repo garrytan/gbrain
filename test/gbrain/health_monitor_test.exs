@@ -74,4 +74,69 @@ defmodule GBrain.HealthMonitorTest do
       assert %Machine{status: :degraded} = Machines.current_machine_for(memory)
     end
   end
+
+  describe "interval_seconds_for/1 — per-status probe cadence" do
+    test "unreachable + starting + degraded probe at sub-30s intervals" do
+      assert HealthMonitor.interval_seconds_for(:unreachable) == 5
+      assert HealthMonitor.interval_seconds_for(:starting) == 10
+      assert HealthMonitor.interval_seconds_for(:degraded) == 10
+    end
+
+    test "healthy + unknown probe at 30s" do
+      assert HealthMonitor.interval_seconds_for(:healthy) == 30
+      assert HealthMonitor.interval_seconds_for(:unknown) == 30
+    end
+
+    test "unknown atom falls back to default" do
+      assert HealthMonitor.interval_seconds_for(:something_new) == 30
+    end
+
+    test "binary status works (e.g. when called with a stringified field)" do
+      assert HealthMonitor.interval_seconds_for("unreachable") == 5
+      assert HealthMonitor.interval_seconds_for("does-not-exist") == 30
+    end
+  end
+
+  describe "due?/2 — probe scheduling predicate" do
+    test "no health row at all → due (newly-provisioned machine)" do
+      assert HealthMonitor.due?(nil, DateTime.utc_now())
+    end
+
+    test "health row without last_probed_at → due" do
+      assert HealthMonitor.due?(%{status: :healthy, last_probed_at: nil}, DateTime.utc_now())
+    end
+
+    test "healthy and just probed → NOT due (saves 5 ticks of work)" do
+      now = ~U[2026-05-12 22:00:00Z]
+      health = %{status: :healthy, last_probed_at: ~U[2026-05-12 21:59:55Z]}
+      refute HealthMonitor.due?(health, now)
+    end
+
+    test "healthy and 30s+ since last probe → due" do
+      now = ~U[2026-05-12 22:00:00Z]
+      health = %{status: :healthy, last_probed_at: ~U[2026-05-12 21:59:29Z]}
+      assert HealthMonitor.due?(health, now)
+    end
+
+    test "unreachable and just probed (<5s ago) → NOT due" do
+      now = ~U[2026-05-12 22:00:00Z]
+      health = %{status: :unreachable, last_probed_at: ~U[2026-05-12 21:59:58Z]}
+      refute HealthMonitor.due?(health, now)
+    end
+
+    test "unreachable and 5s+ since last probe → due (recovery hits hard)" do
+      now = ~U[2026-05-12 22:00:00Z]
+      health = %{status: :unreachable, last_probed_at: ~U[2026-05-12 21:59:55Z]}
+      assert HealthMonitor.due?(health, now)
+    end
+
+    test "degraded probes at 10s, not 30s — half as long under repair" do
+      now = ~U[2026-05-12 22:00:00Z]
+      not_yet = %{status: :degraded, last_probed_at: ~U[2026-05-12 21:59:55Z]}
+      refute HealthMonitor.due?(not_yet, now)
+
+      due = %{status: :degraded, last_probed_at: ~U[2026-05-12 21:59:48Z]}
+      assert HealthMonitor.due?(due, now)
+    end
+  end
 end

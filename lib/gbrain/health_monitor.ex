@@ -6,8 +6,23 @@ defmodule GBrain.HealthMonitor do
 
   Lifecycle:
 
-    * `:tick` every 30s (first tick jittered to avoid cold-start storm)
-    * For each runnable machine, in parallel (max 16 concurrent):
+    * `:tick` every 5s (the fastest cadence — unreachable machines
+      get probed at this rate so a degraded fleet recovers quickly).
+    * Per-machine cadence is *adaptive*: each tick we ask, for every
+      runnable machine, "has enough time elapsed since the last probe
+      given the machine's current derived status?" Healthy machines
+      skip most ticks; only those overdue per their status's interval
+      actually get probed:
+
+        :unreachable        → 5s   (probe every tick — recover fast)
+        :starting           → 10s  (transient state; should resolve fast)
+        :degraded           → 10s
+        :healthy, :unknown  → 30s  (the steady-state cost)
+
+      Machines without a health row yet (just provisioned) always
+      probe — that's how the status pill flips off `:provisioning`.
+
+    * For each due machine, in parallel (max 16 concurrent):
       - L1 probe via the configured `MachineAdapter.machine_health/2`
       - L2 probe via the runtime's `app_health/1` (Memories or Harnesses)
       - Combine via `HealthDerivation.derive/1`
@@ -21,8 +36,16 @@ defmodule GBrain.HealthMonitor do
   loop; the `kind` carried alongside picks which app-level
   `app_health/1` to call.
 
+  Why adaptive cadence is the right primitive: fleet management is
+  the product. An unreachable machine sitting unprobed for 30s burns
+  half a minute of customer-visible outage we could have used to
+  attempt recovery (see `docs/plans/fleet-manager.md`). A healthy
+  machine probed every 5s would multiply our DB write rate by 6x for
+  no benefit. Pick the cadence per-machine.
+
   See `docs/healthcheck.md` for the full system. See
-  `docs/plans/healthcheck.md` for the why-it-looks-like-this.
+  `docs/plans/healthcheck.md` for the why-it-looks-like-this and
+  `docs/plans/fleet-manager.md` for where this is heading.
   """
 
   use GenServer
@@ -32,9 +55,23 @@ defmodule GBrain.HealthMonitor do
   alias GBrain.Machines.Machine
   alias GBrain.Infra.MachineAdapter
 
-  @tick_interval :timer.seconds(30)
+  # Fastest probe cadence. Unreachable / starting / degraded machines
+  # get this. Healthy ones effectively coalesce 6 ticks into one work
+  # unit via `due?/2`.
+  @tick_interval :timer.seconds(5)
   @per_probe_timeout_ms :timer.seconds(10)
   @max_concurrency 16
+
+  # Per-status probe interval in *seconds*. Read at `due?/2`. Add new
+  # status atoms here as `HealthDerivation` learns them.
+  @interval_by_status %{
+    unreachable: 5,
+    starting: 10,
+    degraded: 10,
+    healthy: 30,
+    unknown: 30
+  }
+  @default_interval_seconds 30
 
   def start_link(opts \\ []) do
     GenServer.start_link(__MODULE__, opts, name: __MODULE__)
@@ -120,15 +157,32 @@ defmodule GBrain.HealthMonitor do
 
   defp do_tick do
     started = System.monotonic_time(:millisecond)
+    now = DateTime.utc_now()
 
-    machines = Machines.list_runnable()
+    runnable = Machines.list_runnable()
+
+    # Batch-fetch health rows for the runnable set in one query, then
+    # filter to those whose per-status interval has elapsed. Healthy
+    # machines naturally coalesce: they only appear in `due` every
+    # 6 ticks (30s / 5s). Newly-provisioned machines (no health row)
+    # always pass `due?` so the status pill flips off `:provisioning`
+    # without waiting a full interval.
+    health_by_machine_id =
+      runnable
+      |> Enum.map(fn {_, _, machine} -> machine.id end)
+      |> Machines.health_map_for()
+
+    due =
+      Enum.filter(runnable, fn {_, _, machine} ->
+        due?(Map.get(health_by_machine_id, machine.id), now)
+      end)
 
     # Capture results so a per-machine timeout (`on_timeout: :kill_task`
     # → `{:exit, :timeout}`) doesn't disappear silently. Pairing each
     # input with its result lets us log + emit telemetry naming the
     # machine whose probe wedged.
     results =
-      machines
+      due
       |> Task.async_stream(&safe_tick_one/1,
         max_concurrency: @max_concurrency,
         timeout: @per_probe_timeout_ms,
@@ -137,7 +191,7 @@ defmodule GBrain.HealthMonitor do
       )
       |> Enum.to_list()
 
-    Enum.zip(machines, results)
+    Enum.zip(due, results)
     |> Enum.each(fn
       {_, {:ok, _}} ->
         :ok
@@ -159,9 +213,46 @@ defmodule GBrain.HealthMonitor do
 
     :telemetry.execute(
       [:gbrain, :health, :tick],
-      %{duration_ms: duration, machine_count: length(machines)},
+      %{
+        duration_ms: duration,
+        runnable_count: length(runnable),
+        due_count: length(due)
+      },
       %{}
     )
+  end
+
+  @doc """
+  Is this machine due for a probe at `now`?
+
+    * Never probed (no health row, or `last_probed_at` nil): true.
+    * Otherwise: true iff `now - last_probed_at >= interval_for(status)`.
+
+  Pure and public for unit testing. The tick loop calls this against
+  every runnable machine each tick.
+  """
+  @spec due?(GBrain.Machines.Health.t() | nil, DateTime.t()) :: boolean()
+  def due?(nil, _now), do: true
+  def due?(%{last_probed_at: nil}, _now), do: true
+
+  def due?(%{status: status, last_probed_at: %DateTime{} = at}, %DateTime{} = now) do
+    DateTime.diff(now, at, :second) >= interval_seconds_for(status)
+  end
+
+  @doc """
+  Seconds between probes for a machine in `status`. Falls back to
+  `@default_interval_seconds` for status atoms we haven't tabulated.
+  """
+  @spec interval_seconds_for(atom() | String.t()) :: pos_integer()
+  def interval_seconds_for(status) when is_atom(status),
+    do: Map.get(@interval_by_status, status, @default_interval_seconds)
+
+  def interval_seconds_for(status) when is_binary(status) do
+    case String.to_existing_atom(status) do
+      atom -> interval_seconds_for(atom)
+    end
+  rescue
+    ArgumentError -> @default_interval_seconds
   end
 
   # Wrap tick_one so a single bad probe can't crash the monitor.

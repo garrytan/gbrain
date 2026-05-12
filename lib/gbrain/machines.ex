@@ -184,6 +184,24 @@ defmodule GBrain.Machines do
   @spec get_health(Machine.t()) :: Health.t() | nil
   def get_health(%Machine{id: id}), do: Repo.get_by(Health, machine_id: id)
 
+  @doc """
+  Fetch the `machine_health` row for many machines at once. Returns a
+  map keyed by `machine_id`. Used by `HealthMonitor` to compute "which
+  machines are due for a probe" without N+1'ing one health lookup per
+  machine.
+  """
+  @spec health_map_for([Machine.t()] | [integer()]) :: %{integer() => Health.t()}
+  def health_map_for([]), do: %{}
+
+  def health_map_for([%Machine{} | _] = machines),
+    do: machines |> Enum.map(& &1.id) |> health_map_for()
+
+  def health_map_for(ids) when is_list(ids) do
+    from(h in Health, where: h.machine_id in ^ids, select: {h.machine_id, h})
+    |> Repo.all()
+    |> Map.new()
+  end
+
   @doc "Upsert the machine_health row for a machine. Called every monitor tick."
   @spec upsert_health(Machine.t(), map()) :: {:ok, Health.t()} | {:error, Ecto.Changeset.t()}
   def upsert_health(%Machine{id: machine_id}, attrs) do
