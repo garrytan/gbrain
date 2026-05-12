@@ -100,7 +100,7 @@ organizations = [
       "housing" => "Support housing development and affordability",
       "public_safety" => "Safe communities for all"
     },
-    website_url: "https://www.edleedems.org",
+    website_url: "https://www.edleedems.org/june2026/",
     logo_url: "https://www.google.com/s2/favicons?domain=edleedems.org&sz=128",
     accent_color: "#dc2626",
     membership_url: "https://edleedemclub.org/join",
@@ -627,7 +627,7 @@ organizations = [
     description: "San Francisco Association of Realtors. 4,000+ real estate professionals; pro-property-rights, pro-housing, anti-excessive-regulation.",
     mission_statement: nil,
     core_issues: %w[housing property_rights],
-    website_url: "https://www.sfarcommittees.com",
+    website_url: "https://my.sfrealtors.com/",
     logo_url: "https://www.google.com/s2/favicons?domain=sfrealtors.com&sz=128",
     accent_color: "#9333ea",
     region: "sf",
@@ -698,6 +698,19 @@ organizations = [
     region: "california",
     group_type: "advocacy",
     gl_affinity_score: 65
+  },
+  {
+    name: "Association for the Advancement of Asians",
+    slug: "advancing-asians",
+    description: "Civic engagement group that issues data-driven Accountability Report Cards grading California candidates on Public Safety, Public Education, and Economic Development.",
+    mission_statement: "Hold elected officials accountable through transparent grading on the issues that matter most to AAPI communities.",
+    core_issues: %w[public_safety public_education economic_development],
+    website_url: "https://www.advancingasians.org/reports.html",
+    logo_url: "/partners/advancing-asians.png",
+    accent_color: "#1E3A8A",
+    region: "bay_area",
+    group_type: "advocacy",
+    gl_affinity_score: 70
   }
 ]
 

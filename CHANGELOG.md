@@ -4,6 +4,30 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.17.3] - 2026-05-12
+
+### Added
+- **Association for the Advancement of Asians (AAA)** is now a Garry's List voter-guide partner. AAA publishes data-driven Accountability Report Cards grading candidates on Public Safety, Public Education, and Economic Development. Logo self-hosted at `public/partners/advancing-asians.png`; methodology entry added; only unambiguous "all A or A-" candidates are surfaced as `endorsed` — no opposed entries, since AAA grades rather than opposes.
+
+### Changed
+- **SF Realtors** partner-card link updated from `sfarcommittees.com` to `https://my.sfrealtors.com/` (their voter-guide subdomain).
+
+### Operations
+- `lib/tasks/20260512_181500_voter_guide_realtors_aaa_partner.rake` — idempotent post-deploy task that (1) updates SF Realtors `website_url`, (2) upserts the AAA `Organization`, and (3) writes AAA endorsed/opposed positions onto June 2026 candidacies under row locks. Run post-deploy: `fly ssh console -a garryslist -C 'bin/rails t20260512_181500_voter_guide_realtors_aaa_partner:run'`.
+
+## [1.34.17.2] - 2026-05-12
+
+### Added
+- New third paragraph in the `/elections` intro signaling the statewide ambition and asking voters to send us partner orgs they trust. Includes inline links to `hello@garryslist.org` and `x.com/garryslist`.
+
+## [1.34.17.1] - 2026-05-11
+
+### Fixed
+- `/elections` partner card for Ed Lee Democratic Club now links to `https://www.edleedems.org/june2026/` (their June 2026 voter guide) instead of the org homepage, which doesn't surface their slate.
+
+### Operations
+- `lib/tasks/20260511_223000_ed_lee_dems_link.rake` — idempotent post-deploy task that updates the Ed Lee Dems `Organization#website_url`. Run post-deploy: `fly ssh console -a garryslist -C 'bin/rails t20260511_223000_ed_lee_dems_link:run'`.
+
 ## [1.34.17.0] - 2026-05-11
 
 ### Added

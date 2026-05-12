@@ -81,6 +81,11 @@ module ElectionsHelper
         "Statewide political philanthropy founded by David Crane (former special advisor to Governor Schwarzenegger) to counter special-interest influence over California's governments.",
         "Backs candidates who put the broad public interest ahead of narrow rent-seeking — fiscal responsibility, education accountability, and reform of the state's pension and budgeting practices.",
         "Operates a network of donor-advised funds and independent committees that recruit, educate, and support state and local officials willing to govern on the merits rather than along interest-group lines."
+      ] },
+      { slug: "advancing-asians", label: "Association for the Advancement of Asians (AAA)", bullets: [
+        "Issues data-driven Accountability Report Cards that grade candidates on Public Safety, Public Education, and Economic Development — three of the axes Garry's List cares most about.",
+        "Holds elected officials accountable through transparent grading rather than blanket endorsements, so voters can see exactly where each candidate stands on the issues that affect AAPI communities and the broader Bay Area.",
+        "Reports cover statewide constitutional offices, U.S. House, California Assembly, SF Board of Supervisors, and Board of Education for both 2024 and 2026 election cycles."
       ] }
     ]
   end
