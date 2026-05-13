@@ -45,7 +45,48 @@ defmodule GBrain.Infra.Adapters.Docker do
   def list_org_apps, do: {:ok, []}
 
   @impl true
-  def audit_drift(_known_machine_ids), do: {:ok, :not_applicable}
+  def audit_drift(known_machine_ids) when is_list(known_machine_ids) do
+    # Walk every container labeled `app=gbrain` and bucket against the
+    # known set. On dev there's no "Fly app" concept, so the orphan
+    # bucket carries container names (not app names) — destroy_app is
+    # a no-op on Docker; cleanup goes through destroy_machine +
+    # destroy_volume directly.
+    case cmd(["ps", "-a", "--filter", "label=app=gbrain", "--format", "{{.Names}}"]) do
+      {:ok, out} ->
+        live_names =
+          out |> String.split("\n", trim: true) |> Enum.map(&String.trim/1)
+
+        known = MapSet.new(known_machine_ids)
+
+        {tenant, unknown} =
+          Enum.split_with(live_names, &Regex.match?(~r/^gbrain-machine-\d+$/, &1))
+
+        live_ids =
+          tenant
+          |> Enum.map(fn name ->
+            [_, n] = Regex.run(~r/^gbrain-machine-(\d+)$/, name)
+            String.to_integer(n)
+          end)
+          |> MapSet.new()
+
+        orphans =
+          tenant
+          |> Enum.filter(fn name ->
+            [_, n] = Regex.run(~r/^gbrain-machine-(\d+)$/, name)
+            not MapSet.member?(known, String.to_integer(n))
+          end)
+
+        missing =
+          known
+          |> MapSet.difference(live_ids)
+          |> Enum.map(fn id -> %{name: "gbrain-machine-#{id}", machine_id: id} end)
+
+        {:ok, %{orphans: orphans, missing: missing, unknown: unknown}}
+
+      {:error, _} = err ->
+        err
+    end
+  end
 
   @impl true
   def create_volume(name, opts \\ []) do

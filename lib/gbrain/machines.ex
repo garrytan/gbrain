@@ -866,6 +866,49 @@ defmodule GBrain.Machines do
     MachineAdapter.adapter().audit_drift(known_machine_ids)
   end
 
+  @doc """
+  Destroy every orphan resource the active adapter knows about — a
+  provider-side resource (Fly app, Docker container) that no `machines`
+  row points at. Each orphan is identified by its adapter-side name
+  (`gbrain-app-<id>` on Fly, `gbrain-machine-<id>` on Docker).
+
+  Returns `{:ok, [{name, :ok | {:error, reason}}, …]}` so the caller
+  (wipe task, future janitor) can render a per-row outcome. Idempotent.
+  """
+  @spec reconcile_orphans() ::
+          {:ok, [{String.t(), :ok | {:error, term()}}]} | {:error, term()}
+  def reconcile_orphans do
+    case audit_drift() do
+      {:ok, %{orphans: orphans}} -> {:ok, Enum.map(orphans, &destroy_orphan/1)}
+      {:ok, :not_applicable} -> {:ok, []}
+      err -> err
+    end
+  end
+
+  defp destroy_orphan(name) when is_binary(name) do
+    adapter = MachineAdapter.adapter()
+    # Fly orphan = an app name (gbrain-app-<id>); destroy_app cascades
+    # the machine + volume. Docker orphan = a container name
+    # (gbrain-machine-<id>); destroy_machine + destroy_volume cover it
+    # because Docker uses the same name for both.
+    case adapter_kind() do
+      :fly ->
+        if function_exported?(adapter, :destroy_app, 1) do
+          {name, adapter.destroy_app(app_name: name)}
+        else
+          {name, {:error, :destroy_app_not_implemented}}
+        end
+
+      :docker ->
+        with :ok <- adapter.destroy_machine(name, []),
+             :ok <- adapter.destroy_volume(name, []) do
+          {name, :ok}
+        else
+          err -> {name, err}
+        end
+    end
+  end
+
   # ── Internal helpers for the lifecycle wrappers ─────────────────
 
   @doc """
