@@ -288,6 +288,33 @@ defmodule GBrain.MemoriesTest do
     end
   end
 
+  describe "exchange_external_for_access_token/1 — return-shape contract" do
+    # MemoryProxy pattern-matches on `{:ok, %{machine: m, access_token: t}}`
+    # in three places (lib/gbrain_web/plugs/memory_proxy.ex). The audit
+    # caught that Phase 3 only just got OFF the leakier shape
+    # `{:ok, %{base_url, http_opts, access_token}}`; pin the current
+    # contract so a future refactor that returns a 3-tuple compiles but
+    # fails this test instead of breaking the wire under load.
+
+    test "missing memory returns {:error, :memory_missing}" do
+      # ExternalClient with no backing memory row.
+      ec = %GBrain.Memories.ExternalClient{memory_id: -1, upstream_client_id: "x"}
+      assert {:error, :memory_missing} = Memories.exchange_external_for_access_token(ec)
+    end
+
+    test "no machine on the memory returns {:error, :no_machine}" do
+      memory = memory_fixture(org_fixture())
+
+      ec = %GBrain.Memories.ExternalClient{
+        memory_id: memory.id,
+        upstream_client_id: "x",
+        upstream_client_secret_enc: "y"
+      }
+
+      assert {:error, :no_machine} = Memories.exchange_external_for_access_token(ec)
+    end
+  end
+
   describe "Pairing.extract_bootstrap_token (private)" do
     # Lifted-out fixture: the box-drawn banner gbrain serve --http
     # prints to stderr on first start. Pinned here so a regex regression

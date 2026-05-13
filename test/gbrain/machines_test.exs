@@ -106,4 +106,101 @@ defmodule GBrain.MachinesTest do
              )
     end
   end
+
+  describe "recreate/2 — volume preservation contract" do
+    # Recreate destroys the existing container and creates a new one
+    # against the SAME volume. The audit caught a regression where
+    # Fly's destroy_machine deleted the whole app — cascading the
+    # volume — which broke every upgrade. This test pins the contract:
+    # the adapter call sequence must NOT include `destroy_volume`
+    # between the destroy_machine and the create_machine of the
+    # successor.
+    test "destroys the machine but never the volume between destroy + create",
+         %{agent: agent} do
+      # Seed a machine that's been provisioned, with a fly_detail row
+      # so destroy_targets returns a known volume_id.
+      {:ok, machine} =
+        Machines.create(%{adapter: :docker, status: :running, external_id: "mach-1"})
+
+      _ = Machines.store_external_id(machine, "mach-1")
+
+      spec = %{
+        image: "stub-image",
+        size: "shared-cpu-1x",
+        memory_mb: 256,
+        volume_gb: 1,
+        env: [],
+        health_check_path: "/health"
+      }
+
+      machine = GBrain.Repo.get!(GBrain.Machines.Machine, machine.id)
+      assert {:ok, %Machine{}} = Machines.recreate(machine, spec)
+
+      calls = Stub.calls(agent)
+
+      destroy_idx = Enum.find_index(calls, &match?({:destroy_machine, _, _}, &1))
+      create_idx = Enum.find_index(calls, &match?({:create_machine, _, _}, &1))
+
+      assert is_integer(destroy_idx)
+      assert is_integer(create_idx)
+      assert create_idx > destroy_idx
+
+      between = Enum.slice(calls, destroy_idx..create_idx)
+
+      refute Enum.any?(between, &match?({:destroy_volume, _, _}, &1)),
+             "recreate must preserve the volume — saw destroy_volume between destroy_machine and create_machine"
+    end
+  end
+
+  describe "provision/2 — orphaned-volume rollback" do
+    # If create_machine fails after create_volume succeeds, the volume
+    # must NOT be left dangling — every staging tenant accumulates Fly
+    # volumes nothing in the DB points at otherwise. Drive a failure
+    # by stubbing the adapter's create_machine to error.
+    test "rolls back the volume when create_machine fails", %{agent: agent} do
+      # The Stub's default create_machine returns {:ok, ...}. To force
+      # failure we wrap with a fake adapter via process-dict swap.
+      defmodule FailingMachineAdapter do
+        @behaviour GBrain.Infra.MachineAdapter
+
+        defdelegate create_volume(name, opts), to: Stub
+        defdelegate destroy_volume(id, opts), to: Stub
+        defdelegate destroy_machine(id, opts), to: Stub
+        defdelegate start_machine(id, opts), to: Stub
+        defdelegate stop_machine(id, opts), to: Stub
+        defdelegate restart_machine(id, opts), to: Stub
+        defdelegate get_status(id, opts), to: Stub
+        defdelegate machine_health(id, opts), to: Stub
+        defdelegate endpoint(name, opts, port), to: Stub
+        defdelegate exec(id, cmd, opts), to: Stub
+        defdelegate inspect_machine(id, opts), to: Stub
+        defdelegate list_org_apps(), to: Stub
+        defdelegate audit_drift(ids), to: Stub
+        def create_machine(_name, _opts), do: {:error, :stubbed_failure}
+      end
+
+      prev = Application.get_env(:gbrain, :machine_adapter)
+      Application.put_env(:gbrain, :machine_adapter, FailingMachineAdapter)
+      on_exit(fn -> Application.put_env(:gbrain, :machine_adapter, prev) end)
+
+      {:ok, machine} = Machines.create(%{adapter: :docker, status: :pending})
+
+      spec = %{
+        image: "stub-image",
+        size: "shared-cpu-1x",
+        memory_mb: 256,
+        volume_gb: 1,
+        env: [],
+        health_check_path: "/health"
+      }
+
+      assert {:error, :stubbed_failure} = Machines.provision(machine, spec)
+
+      calls = Stub.calls(agent)
+      assert Enum.any?(calls, &match?({:create_volume, _, _}, &1))
+
+      assert Enum.any?(calls, &match?({:destroy_volume, _, _}, &1)),
+             "create_machine failure must trigger destroy_volume rollback"
+    end
+  end
 end

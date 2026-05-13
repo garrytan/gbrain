@@ -60,7 +60,30 @@ defmodule GBrain.Infra.Adapters.Fly do
   # flycast IP. Called from `create_machine/2` so provisioning a
   # machine on a fresh app is atomic. Idempotent — a re-provision of
   # the same machine_id reuses its app.
+  #
+  # Memoized per-process via the process dictionary so a single
+  # provision (`create_volume` → `create_machine`) that bootstraps a
+  # fresh app pays the 4-call bootstrap exactly once, not twice. The
+  # cache is scoped to the calling process (typically an Oban worker)
+  # so two concurrent provisions of different apps don't collide.
   defp ensure_app(app_name) do
+    case Process.get({__MODULE__, :ensure_app, app_name}) do
+      :ok ->
+        :ok
+
+      _ ->
+        case do_ensure_app(app_name) do
+          :ok ->
+            Process.put({__MODULE__, :ensure_app, app_name}, :ok)
+            :ok
+
+          err ->
+            err
+        end
+    end
+  end
+
+  defp do_ensure_app(app_name) do
     network = app_name
     org = org_slug!()
 
@@ -73,9 +96,9 @@ defmodule GBrain.Infra.Adapters.Fly do
     Logger.info("[fly] ensure_app app=#{app_name} org=#{org}")
 
     with {:ok, _} <- create_or_existing_app(app_name, body),
-         :ok <- assert_app_org_and_network!(app_name, org),
+         :ok <- assert_app_org_and_network(app_name, org),
          :ok <- ensure_flycast_ip(app_name),
-         :ok <- assert_no_public_ips!(app_name) do
+         :ok <- assert_no_public_ips(app_name) do
       :ok
     end
   end
@@ -92,8 +115,11 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
-  # After create, verify Fly placed the app where we asked.
-  defp assert_app_org_and_network!(app_name, expected_org) do
+  # After create, verify Fly placed the app where we asked. Returns
+  # `{:error, …}` (not raises) so the `with` chain in `do_ensure_app`
+  # can surface the failure to the lifecycle layer for clean status
+  # transition + recovery, instead of a bare process exit.
+  defp assert_app_org_and_network(app_name, expected_org) do
     _ = Safety.assert_safe!(app_name)
 
     case get("/apps/#{app_name}") do
@@ -104,26 +130,18 @@ defmodule GBrain.Infra.Adapters.Fly do
 
         cond do
           is_binary(actual_org) and actual_org != expected_org ->
-            raise """
-            REFUSING to provision: app #{app_name} landed in org
-            #{inspect(actual_org)} but config :org_slug is
-            #{inspect(expected_org)}. Aborting before any workload
-            attaches.
-            """
+            {:error, {:wrong_org, %{app: app_name, actual: actual_org, expected: expected_org}}}
 
           is_binary(actual_network) and actual_network != app_name ->
-            raise """
-            REFUSING to provision: app #{app_name} is on network
-            #{inspect(actual_network)}, expected its own network
-            #{inspect(app_name)}.
-            """
+            {:error,
+             {:wrong_network, %{app: app_name, actual: actual_network, expected: app_name}}}
 
           true ->
             :ok
         end
 
       {:error, reason} ->
-        raise "Fly: could not GET /apps/#{app_name} for post-create audit: #{inspect(reason)}"
+        {:error, {:app_audit_failed, %{app: app_name, reason: reason}}}
     end
   end
 
@@ -242,10 +260,35 @@ defmodule GBrain.Infra.Adapters.Fly do
 
     Logger.warning("[fly] destroy_machine app=#{app} machine=#{machine_id}")
 
-    # Destroying the app cascades: machine, volume, flycast IP. The
-    # `volume_id` arg to `destroy_volume/2` becomes a no-op for Fly
-    # (handled by `destroy_volume` returning :ok when the app is
-    # already gone).
+    # Deletes the machine instance ONLY — preserves the app, the
+    # volume, and the flycast IP. The facade calls this from both
+    # `Machines.destroy/1` (terminal teardown, where it's followed by
+    # `destroy_volume + destroy_app`) and `Machines.recreate/2`
+    # (volume-preserving rebuild, where the app + volume must
+    # survive). An earlier version of this callback deleted the whole
+    # app, which broke recreate by cascading the volume that the next
+    # `create_machine` was about to mount.
+    case delete("/apps/#{app}/machines/#{machine_id}?force=true") do
+      {:ok, _} -> :ok
+      {:error, %{status: 404}} -> :ok
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Terminal teardown of a tenant's Fly app — deletes the app and
+  cascades everything inside (machine, volume, flycast IP). Called
+  from the facade's destroy path AFTER `destroy_machine + destroy_volume`
+  as a belt-and-suspenders sweep; in practice the cascade does the
+  real work and the prior callbacks are 404s.
+  """
+  @spec destroy_app(opts :: keyword()) :: :ok | {:error, term()}
+  def destroy_app(opts \\ []) do
+    app = require_app!(opts)
+    _ = Safety.assert_safe!(app)
+
+    Logger.warning("[fly] destroy_app app=#{app}")
+
     case delete("/apps/#{app}?force=true") do
       {:ok, _} -> :ok
       {:error, %{status: 404}} -> :ok
@@ -548,19 +591,19 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
-  defp assert_no_public_ips!(app_name) do
+  defp assert_no_public_ips(app_name) do
     _ = Safety.assert_safe!(app_name)
 
     case GBrain.Infra.Adapters.Fly.GraphQL.list_ip_addresses(app_name) do
       {:ok, ips} ->
-        check_ips!(app_name, ips)
+        check_ips(app_name, ips)
 
       {:error, reason} ->
-        raise "Fly: could not audit IPs on #{app_name}: #{inspect(reason)}"
+        {:error, {:ip_audit_failed, %{app: app_name, reason: reason}}}
     end
   end
 
-  defp check_ips!(app_name, ips) do
+  defp check_ips(app_name, ips) do
     public =
       Enum.reject(ips, fn ip ->
         type = ip[:type] || ip["type"]
@@ -571,11 +614,7 @@ defmodule GBrain.Infra.Adapters.Fly do
       :ok
     else
       types = Enum.map(public, &(&1[:type] || &1["type"])) |> Enum.uniq()
-
-      raise """
-      REFUSING to provision: app #{app_name} has non-private IPs.
-      Found types: #{inspect(types)}.
-      """
+      {:error, {:public_ips_present, %{app: app_name, types: types}}}
     end
   end
 
@@ -617,18 +656,39 @@ defmodule GBrain.Infra.Adapters.Fly do
     end
   end
 
+  # Default per-call timeout for Fly Machines API. Most ops respond in
+  # under a second; create_machine on a fresh app can run 5-10s during
+  # the image pull. 15s is a forgiving ceiling that still keeps Oban
+  # workers from wedging — they'd previously inherit Req's silent
+  # 15s default, but explicit is better than implicit, and we want a
+  # single knob to bump if Fly slows down at scale.
+  @api_timeout_ms 15_000
+
   defp post(path, body) do
-    Req.post("#{@api_base}#{path}", json: body, headers: headers())
+    Req.post("#{@api_base}#{path}",
+      json: body,
+      headers: headers(),
+      receive_timeout: @api_timeout_ms,
+      retry: false
+    )
     |> handle()
   end
 
   defp delete(path) do
-    Req.delete("#{@api_base}#{path}", headers: headers())
+    Req.delete("#{@api_base}#{path}",
+      headers: headers(),
+      receive_timeout: @api_timeout_ms,
+      retry: false
+    )
     |> handle()
   end
 
   defp get(path) do
-    Req.get("#{@api_base}#{path}", headers: headers())
+    Req.get("#{@api_base}#{path}",
+      headers: headers(),
+      receive_timeout: @api_timeout_ms,
+      retry: false
+    )
     |> handle()
   end
 

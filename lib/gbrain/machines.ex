@@ -52,7 +52,25 @@ defmodule GBrain.Machines do
   def adapter_opts_for(%Machine{adapter: :fly, id: id}) when is_integer(id),
     do: [app_name: GBrain.Infra.Adapters.Fly.Safety.app_name!(id)]
 
-  def adapter_opts_for(%Machine{}), do: []
+  def adapter_opts_for(%Machine{adapter: :docker}), do: []
+
+  # adapter: nil only safely returns [] when the configured adapter
+  # doesn't care about per-machine opts. For Fly that's a silent
+  # misroute (every call would land on a random tenant) so we
+  # fail-closed instead.
+  def adapter_opts_for(%Machine{adapter: nil} = m) do
+    if MachineAdapter.adapter() == GBrain.Infra.Adapters.Fly do
+      raise """
+      adapter_opts_for/1 called on machine ##{m.id || "?"} with adapter: nil
+      while the active adapter is Fly. The row was constructed in memory and
+      never persisted, or the caller bypassed Machines.create/1. Fly opts
+      would silently fall through to [] and every call would land on a
+      random tenant. Fix the caller.
+      """
+    else
+      []
+    end
+  end
 
   @spec create(map()) :: {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
   def create(attrs) do
@@ -582,12 +600,27 @@ defmodule GBrain.Machines do
     tenant_opts = adapter_opts_for(machine)
     labels = Map.get(spec, :labels, [])
 
-    with {:ok, %{id: volume_id}} <-
-           adapter.create_volume(
-             adapter_name(machine),
-             [labels: labels, size_gb: spec.volume_gb] ++ tenant_opts
-           ),
-         {:ok, %{id: external_id, endpoint: endpoint}} <-
+    case adapter.create_volume(
+           adapter_name(machine),
+           [labels: labels, size_gb: spec.volume_gb] ++ tenant_opts
+         ) do
+      {:ok, %{id: volume_id}} ->
+        provision_machine_with_volume(machine, spec, adapter, tenant_opts, labels, volume_id)
+
+      {:error, reason} = err ->
+        require Logger
+        Logger.error("[machines] provision (create_volume) failed: #{inspect(reason)}")
+        err
+    end
+  end
+
+  # Volume is created — now create the machine + stamp fields. If
+  # `create_machine` fails we MUST clean up the orphaned volume, or
+  # Phase-4 staging accumulates dangling Fly volumes that nothing in
+  # the DB points at (and provisioning a fresh machine with the same
+  # name fails because Fly thinks the volume is in use).
+  defp provision_machine_with_volume(machine, spec, adapter, tenant_opts, labels, volume_id) do
+    with {:ok, %{id: external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              adapter_name(machine),
              [
@@ -608,7 +641,18 @@ defmodule GBrain.Machines do
     else
       {:error, reason} = err ->
         require Logger
-        Logger.error("[machines] provision failed: #{inspect(reason)}")
+        Logger.error("[machines] provision (post-volume) failed: #{inspect(reason)}")
+
+        case adapter.destroy_volume(volume_id, tenant_opts) do
+          :ok ->
+            Logger.warning("[machines] rolled back orphan volume #{volume_id}")
+
+          {:error, cleanup_err} ->
+            Logger.error(
+              "[machines] failed to roll back volume #{volume_id}: #{inspect(cleanup_err)}"
+            )
+        end
+
         err
 
       other ->
@@ -693,9 +737,22 @@ defmodule GBrain.Machines do
     tenant_opts = adapter_opts_for(machine)
     {external_id, volume_id} = destroy_targets(machine)
 
+    # Order: machine instance → volume → (Fly only) the per-tenant
+    # app. `destroy_machine` is volume-preserving by contract so
+    # `recreate/2` can reuse it; terminal teardown therefore needs
+    # the explicit volume + app calls on top.
     with :ok <- maybe_destroy_machine(adapter, external_id, tenant_opts),
          :ok <- maybe_destroy_volume(adapter, volume_id, tenant_opts),
+         :ok <- maybe_destroy_app(adapter, tenant_opts),
          {:ok, _} <- Repo.delete(machine) do
+      :ok
+    end
+  end
+
+  defp maybe_destroy_app(adapter, opts) do
+    if function_exported?(adapter, :destroy_app, 1) do
+      adapter.destroy_app(opts)
+    else
       :ok
     end
   end
