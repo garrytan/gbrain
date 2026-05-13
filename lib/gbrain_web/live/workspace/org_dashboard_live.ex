@@ -108,9 +108,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
       <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <.page_header eyebrow="Workspace" title={@org.name} />
 
-        <.empty_state :if={@harnesses == []} />
-
-        <div :if={@harnesses != []} class="mt-10">
+        <div class="mt-10">
           <h2 class="display text-xl tracking-tight">Agents</h2>
           <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <li :for={h <- @harnesses}>
@@ -122,11 +120,14 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
           </ul>
         </div>
 
-        <div :if={@memories != []} class="mt-10">
+        <div class="mt-10">
           <h2 class="display text-xl tracking-tight">Brains</h2>
           <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <li :for={m <- @memories}>
               <.memory_card memory={m} status={@memory_status[m.id] || :no_machine} />
+            </li>
+            <li>
+              <.new_memory_tile />
             </li>
           </ul>
         </div>
@@ -204,27 +205,22 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
     """
   end
 
-  defp empty_state(assigns) do
+  defp new_memory_tile(assigns) do
     ~H"""
-    <div class="mt-10 rounded-lg border border-base-content/10 p-10 text-center">
-      <p class="display text-xl">Launch your first agent.</p>
-      <p class="mt-2 text-base-content/60">
-        A blank one to start; add abilities to it whenever.
+    <.link
+      href={~p"/checkout/brain"}
+      class="group flex flex-col items-center justify-center text-center h-56 p-6 rounded-2xl border border-dashed border-base-content/15 hover:border-base-content/40 hover:bg-base-200/30 transition-all"
+    >
+      <div class="w-12 h-12 rounded-full border border-base-content/20 group-hover:border-secondary/60 text-base-content/50 group-hover:text-secondary flex items-center justify-center text-2xl leading-none transition-colors">
+        +
+      </div>
+      <p class="display text-xl mt-4 text-base-content/65 group-hover:text-base-content transition-colors">
+        Launch Brain
       </p>
-      <.link
-        href={~p"/checkout/harness"}
-        class="mt-6 btn btn-primary rounded-full h-12 px-7 inline-flex items-center"
-      >
-        + Launch Agent
-      </.link>
-      <p class="mt-4 text-xs text-base-content/40">
-        or
-        <.link navigate={~p"/home"} class="underline hover:text-base-content/70">
-          browse abilities
-        </.link>
-        to start a brain pre-loaded with one
+      <p class="mt-1 text-xs text-base-content/45">
+        Markdown + search, plug in any agent over MCP.
       </p>
-    </div>
+    </.link>
     """
   end
 end

@@ -102,8 +102,10 @@ defmodule GBrainWeb.Router do
     pipe_through :browser
 
     get "/checkout/harness", CheckoutController, :harness
+    get "/checkout/brain", CheckoutController, :brain
     get "/checkout/abilities/:ability_id", CheckoutController, :ability
     get "/checkout/success", CheckoutController, :success
+    get "/checkout/brain/success", CheckoutController, :brain_success
   end
 
   # ── Workspace (user's signed-in space) ────────────────────────
