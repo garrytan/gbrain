@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.17.5] - 2026-05-13
+
+### Added
+- **BAJC-Action endorsement of Xavier Becerra** in the Governor's race for the June 2026 California Primary. Same source as BAJC's other June 2026 picks (`bajc.unitedvote.net`).
+
+### Operations
+- `lib/tasks/20260513_174500_voter_guide_bajc_becerra.rake` — idempotent post-deploy task that appends the BAJC entry to Becerra's candidacy `endorsements` JSONB under a row lock. Run post-deploy: `fly ssh console -a garryslist -C 'bin/rails t20260513_174500_voter_guide_bajc_becerra:run'`.
+
+## [1.34.17.4] - 2026-05-13
+
+### Added
+- **21st Century Alliance endorsements** for the June 2026 California Primary. 21CA's "Results Network" lists 16 candidates statewide; of those, only Catherine Stefani (AD-19, San Francisco) is in a race we currently track. Future rakes can extend the list as we ingest more races.
+
+### Operations
+- `lib/tasks/20260513_014900_voter_guide_21ca_endorsements.rake` — idempotent post-deploy task that writes the 21CA endorsement entry onto matching candidacies under a row lock. Run post-deploy: `fly ssh console -a garryslist -C 'bin/rails t20260513_014900_voter_guide_21ca_endorsements:run'`.
+
 ## [1.34.17.3] - 2026-05-12
 
 ### Added
