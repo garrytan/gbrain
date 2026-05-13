@@ -22,6 +22,65 @@ defmodule GBrain.Machines do
 
   # ── Machine rows ────────────────────────────────────────────────
 
+  # Env vars permitted on a tenant machine. Adding a key here is a
+  # security review event — these strings are the contract surface
+  # between mothership and tenant. Anything not in this set is rejected
+  # at `provision/2` and `recreate/2` entry. Real provider keys, Fly
+  # tokens, Stripe keys, the Cloak master key, etc. must NEVER appear
+  # in tenant env — this allow-list is the chokepoint that enforces
+  # it. See `docs/secrets.md`.
+  @tenant_env_allowlist MapSet.new(~w(
+    HARNESS_ID
+    GATEWAY_AUTH_TOKEN
+    PUBLIC_URL
+    ANTHROPIC_BASE_URL
+    ANTHROPIC_API_KEY
+    OPENAI_BASE_URL
+    OPENAI_API_KEY
+  ))
+
+  @doc """
+  Reject any tenant env var not in `@tenant_env_allowlist`. Called at
+  the top of `provision/2` and `recreate/2`. Public so tests can pin
+  the contract directly.
+
+  Raises `ArgumentError` with the offending key. Loud-fail is correct:
+  silent filter would hide a refactor mistake (someone adds a key in
+  `build_env` and forgets the allow-list, or a real provider key gets
+  in by accident). We want the deploy to red-light.
+  """
+  @spec validate_tenant_env!([{String.t(), String.t()}]) :: :ok
+  def validate_tenant_env!(env) when is_list(env) do
+    Enum.each(env, fn
+      {key, _value} when is_binary(key) ->
+        unless MapSet.member?(@tenant_env_allowlist, key) do
+          raise ArgumentError, """
+          tenant env rejected by allowlist: #{inspect(key)}
+
+          GBrain.Machines.@tenant_env_allowlist is the contract for which env vars
+          the mothership stamps on a tenant machine. Anything not listed is rejected
+          to keep real provider keys, Fly tokens, etc. out of tenant containers.
+
+          If this key is legitimate: add it to @tenant_env_allowlist in
+          lib/gbrain/machines.ex (security review event).
+          """
+        end
+
+      other ->
+        raise ArgumentError,
+              "tenant env entries must be {String.t(), String.t()}; got #{inspect(other)}"
+    end)
+
+    :ok
+  end
+
+  @doc """
+  Return the canonical allow-list. Public so contract tests can assert
+  the set hasn't drifted (and so docs can render it).
+  """
+  @spec tenant_env_allowlist() :: MapSet.t(String.t())
+  def tenant_env_allowlist, do: @tenant_env_allowlist
+
   @spec get(integer()) :: Machine.t() | nil
   def get(id) when is_integer(id), do: Repo.get(Machine, id)
 
@@ -597,6 +656,7 @@ defmodule GBrain.Machines do
   """
   @spec provision(Machine.t(), provision_spec()) :: {:ok, Machine.t()} | {:error, term()}
   def provision(%Machine{} = machine, spec) when is_map(spec) do
+    :ok = validate_tenant_env!(spec.env)
     adapter = MachineAdapter.adapter()
     tenant_opts = adapter_opts_for(machine)
     labels = Map.get(spec, :labels, [])
@@ -673,6 +733,7 @@ defmodule GBrain.Machines do
   """
   @spec recreate(Machine.t(), provision_spec()) :: {:ok, Machine.t()} | {:error, term()}
   def recreate(%Machine{} = machine, spec) when is_map(spec) do
+    :ok = validate_tenant_env!(spec.env)
     machine = Repo.preload(machine, :fly_detail)
     adapter = MachineAdapter.adapter()
     tenant_opts = adapter_opts_for(machine)

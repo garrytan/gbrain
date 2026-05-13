@@ -203,4 +203,84 @@ defmodule GBrain.MachinesTest do
              "create_machine failure must trigger destroy_volume rollback"
     end
   end
+
+  describe "tenant env allow-list" do
+    # These tests pin the contract between mothership and tenant. The
+    # allow-list is the chokepoint that keeps real provider keys, Fly
+    # tokens, etc. out of tenant containers. If a refactor needs to
+    # change this set, both the allow-list and these tests update
+    # together — that's the intended security-review event.
+
+    test "validate_tenant_env! accepts every key in the published allow-list" do
+      env = Enum.map(Machines.tenant_env_allowlist(), &{&1, "value"})
+      assert :ok = Machines.validate_tenant_env!(env)
+    end
+
+    test "validate_tenant_env! raises ArgumentError for unknown keys" do
+      assert_raise ArgumentError, ~r/tenant env rejected by allowlist.*FLY_ACCESS_TOKEN/, fn ->
+        Machines.validate_tenant_env!([{"FLY_ACCESS_TOKEN", "FlyV1 fm2_..."}])
+      end
+    end
+
+    test "validate_tenant_env! raises for malformed entries" do
+      assert_raise ArgumentError, ~r/must be \{String\.t/, fn ->
+        Machines.validate_tenant_env!([{:atom_key, "value"}])
+      end
+    end
+
+    test "allow-list does not contain any high-stakes mothership-only secrets" do
+      forbidden = ~w(
+        FLY_ACCESS_TOKEN FLY_API_TOKEN
+        CREDENTIALS_KEY GBRAIN_TARGET_KEY
+        DATABASE_URL SECRET_KEY_BASE
+        STRIPE_SECRET_KEY GOOGLE_OAUTH_CLIENT_SECRET
+        CLOAK_KEY
+      )
+
+      for key <- forbidden do
+        refute MapSet.member?(Machines.tenant_env_allowlist(), key),
+               "high-stakes secret #{key} must never be on the tenant allow-list"
+      end
+    end
+
+    test "provision/2 rejects a spec carrying a non-allowed env key", %{agent: _agent} do
+      {:ok, machine} = Machines.create(%{adapter: :docker, status: :pending})
+
+      bad_spec = %{
+        image: "stub/image:latest",
+        size: "shared-cpu-1x",
+        memory_mb: 256,
+        volume_gb: 1,
+        env: [{"FLY_ACCESS_TOKEN", "FlyV1 fm2_..."}],
+        health_check_path: "/health"
+      }
+
+      assert_raise ArgumentError, ~r/tenant env rejected by allowlist.*FLY_ACCESS_TOKEN/, fn ->
+        Machines.provision(machine, bad_spec)
+      end
+    end
+
+    test "recreate/2 rejects a spec carrying a non-allowed env key", %{agent: _agent} do
+      {:ok, machine} =
+        Machines.create(%{
+          adapter: :docker,
+          status: :running,
+          external_id: "stub-ext-9999",
+          image_ref: "stub/image:old"
+        })
+
+      bad_spec = %{
+        image: "stub/image:new",
+        size: "shared-cpu-1x",
+        memory_mb: 256,
+        volume_gb: 1,
+        env: [{"STRIPE_SECRET_KEY", "sk_live_..."}],
+        health_check_path: "/health"
+      }
+
+      assert_raise ArgumentError, ~r/STRIPE_SECRET_KEY/, fn ->
+        Machines.recreate(machine, bad_spec)
+      end
+    end
+  end
 end
