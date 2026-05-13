@@ -846,6 +846,13 @@ defmodule GBrain.Harnesses do
     [
       {"HARNESS_ID", Integer.to_string(harness.id)},
       {"GATEWAY_AUTH_TOKEN", auth_token},
+      # GBRAIN_HOST_URL: the mothership's externally-reachable base.
+      # The openclaw-to-gbrain-host plugin gates its notes HTTP server
+      # (port 18790) on this env in older builds of the runtime image;
+      # missing it = the plugin bails and the Notes tab returns
+      # `{:transport, :closed}`. Newer plugin versions ignore the value
+      # but pinning it costs nothing.
+      {"GBRAIN_HOST_URL", inference_base},
       # Mothership-mediated inference. The entrypoint picks these up and
       # writes a `models.providers.anthropic-via-mothership` block in
       # openclaw.json with baseUrl + apiKey + api: "anthropic-messages".
