@@ -396,13 +396,7 @@ defmodule GBrain.Memories do
   @doc "List pages in a memory."
   @spec list_pages(Memory.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def list_pages(%Memory{} = memory, opts \\ []) do
-    args = Map.new(opts)
-
-    case mcp_call(memory, "list_pages", args) do
-      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
-      {:ok, list} when is_list(list) -> {:ok, list}
-      err -> err
-    end
+    memory |> mcp_call("list_pages", Map.new(opts)) |> decode_tool_result()
   end
 
   @doc """
@@ -418,12 +412,7 @@ defmodule GBrain.Memories do
   @spec search(Memory.t(), String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
   def search(%Memory{} = memory, query, opts \\ []) when is_binary(query) do
     args = opts |> Map.new() |> Map.put(:query, query)
-
-    case mcp_call(memory, "search", args) do
-      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
-      {:ok, list} when is_list(list) -> {:ok, list}
-      err -> err
-    end
+    memory |> mcp_call("search", args) |> decode_tool_result()
   end
 
   @doc """
@@ -434,11 +423,7 @@ defmodule GBrain.Memories do
   """
   @spec get_backlinks(Memory.t(), String.t()) :: {:ok, [map()]} | {:error, term()}
   def get_backlinks(%Memory{} = memory, slug) when is_binary(slug) do
-    case mcp_call(memory, "get_backlinks", %{slug: slug}) do
-      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
-      {:ok, list} when is_list(list) -> {:ok, list}
-      err -> err
-    end
+    memory |> mcp_call("get_backlinks", %{slug: slug}) |> decode_tool_result()
   end
 
   @doc """
@@ -454,12 +439,38 @@ defmodule GBrain.Memories do
   """
   @spec put_page(Memory.t(), String.t(), String.t()) :: {:ok, term()} | {:error, term()}
   def put_page(%Memory{} = memory, slug, content) when is_binary(slug) and is_binary(content) do
-    case mcp_call(memory, "put_page", %{slug: slug, content: content}) do
-      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
-      {:ok, result} -> {:ok, result}
-      err -> err
-    end
+    memory |> mcp_call("put_page", %{slug: slug, content: content}) |> decode_tool_result()
   end
+
+  # Normalize an MCP tool-call result into {:ok, payload} | {:error, …}.
+  #
+  # Upstream gbrain's MCP tools can return three shapes inside a
+  # successful JSON-RPC envelope:
+  #
+  #   1. `%{"content" => [%{"text" => "<json>"} | _]}` — the canonical
+  #      MCP success envelope. Decode the inner JSON and return its
+  #      content as {:ok, …}.
+  #
+  #   2. `%{"error" => message, ...}` — the tool ran but reported a
+  #      structured failure (embedding endpoint unreachable, page
+  #      conflict, etc.). Surface as {:error, {:tool_error, …}} so
+  #      LiveViews can flash an actually-useful message instead of
+  #      silently flashing "Saved" on a no-op. This was the
+  #      embeddings outage failure shape; pre-fix the result fell into
+  #      the catch-all `{:ok, result}` branch and got reported as
+  #      success.
+  #
+  #   3. Anything else — pass through as {:ok, payload} for callers
+  #      that know what to do with it (most are list_pages/search).
+  defp decode_tool_result({:ok, %{"content" => [%{"text" => json} | _]}}),
+    do: Jason.decode(json)
+
+  defp decode_tool_result({:ok, %{"error" => err} = body}),
+    do: {:error, {:tool_error, %{error: err, message: Map.get(body, "message")}}}
+
+  defp decode_tool_result({:ok, list}) when is_list(list), do: {:ok, list}
+  defp decode_tool_result({:ok, result}), do: {:ok, result}
+  defp decode_tool_result({:error, _} = err), do: err
 
   @doc """
   Build a brain slug from an uploaded filename. Stamps the page into
@@ -564,11 +575,7 @@ defmodule GBrain.Memories do
   @doc "Fetch a single page by slug."
   @spec get_page(Memory.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_page(%Memory{} = memory, slug) when is_binary(slug) do
-    case mcp_call(memory, "get_page", %{slug: slug}) do
-      {:ok, %{"content" => [%{"text" => json} | _]}} -> Jason.decode(json)
-      {:ok, page} when is_map(page) -> {:ok, page}
-      err -> err
-    end
+    memory |> mcp_call("get_page", %{slug: slug}) |> decode_tool_result()
   end
 
   defp decode_mcp_response(body) when is_map(body) do

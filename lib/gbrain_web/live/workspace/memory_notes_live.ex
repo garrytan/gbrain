@@ -105,10 +105,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         |> load_pages()
         |> put_flash(
           (match?(%{status: :ok}, result) && :info) || :error,
-          case result do
-            %{status: :ok, name: name, slug: slug} -> "Saved #{name} → #{slug}"
-            %{status: {:error, _}, name: name} -> "Failed to save #{name}"
-          end
+          flash_message(result)
         )
 
       {:noreply, socket}
@@ -116,6 +113,26 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       {:noreply, socket}
     end
   end
+
+  defp flash_message(%{status: :ok, name: name, slug: slug}),
+    do: "Saved #{name} → #{slug}"
+
+  defp flash_message(%{status: {:error, {:tool_error, %{message: msg}}}, name: name})
+       when is_binary(msg),
+       do: "Failed to save #{name}: #{msg}"
+
+  defp flash_message(%{status: {:error, {:tool_error, %{error: err}}}, name: name})
+       when is_binary(err),
+       do: "Failed to save #{name}: #{err}"
+
+  defp flash_message(%{status: {:error, {:mcp_http_error, status, _}}, name: name}),
+    do: "Failed to save #{name}: brain returned HTTP #{status}"
+
+  defp flash_message(%{status: {:error, {:mcp_request_failed, _}}, name: name}),
+    do: "Failed to save #{name}: couldn't reach the brain"
+
+  defp flash_message(%{status: {:error, _}, name: name}),
+    do: "Failed to save #{name}"
 
   @impl true
   def handle_params(params, _uri, socket) do

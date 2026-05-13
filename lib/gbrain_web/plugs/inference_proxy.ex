@@ -256,6 +256,22 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
           idempotency_key: idempotency_key
         })
 
+        # Missing provider key = every tenant call against this provider
+        # is dead. Page on it. Logger.error → Sentry via the
+        # LoggerHandler wired in GBrain.Application.
+        Logger.error(
+          "[inference] missing provider key for #{provider} — every tenant " <>
+            "call to this provider returns 502 until staging/prod secrets " <>
+            "are updated. config_key=:#{provider}_api_key",
+          provider: provider,
+          endpoint: endpoint_label,
+          consumer: inspect(consumer),
+          sentry_tags: %{
+            inference_provider: Atom.to_string(provider),
+            inference_failure: "no_provider_key"
+          }
+        )
+
         reply_bad_gateway(conn, :no_provider_key)
 
       {:ok, headers} ->
@@ -307,6 +323,22 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
           Logger.warning(
             "[inference] 200 OK from #{provider} but extractor returned no input_tokens " <>
               "(model=#{model || "unknown"}) — provider response shape may have drifted"
+          )
+        end
+
+        # Upstream auth failure = our stored key has been rotated or
+        # revoked. Same blast radius as :no_provider_key — page on it.
+        if resp.status in [401, 403] do
+          Logger.error(
+            "[inference] #{provider} returned #{resp.status} — provider key is " <>
+              "likely stale or revoked. Rotate via mix credentials.edit + redeploy.",
+            provider: provider,
+            endpoint: endpoint_label,
+            upstream_status: resp.status,
+            sentry_tags: %{
+              inference_provider: Atom.to_string(provider),
+              inference_failure: "upstream_auth_failed"
+            }
           )
         end
 
