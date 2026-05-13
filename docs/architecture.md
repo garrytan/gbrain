@@ -332,6 +332,8 @@ See [CLAUDE.md](../CLAUDE.md#architecture-boundaries) for the full rules and how
 | `GBrain.Infra.Adapters.{Docker, Fly, Stub}` | Adapter implementations. Fly = one app per tenant (`gbrain-app-<id>`). |
 | `GBrain.Billing.Stripe` | Checkout session creation, Price find-or-create, session retrieval |
 | `GBrain.Credentials` | Encrypted credentials per env (see below) |
+| `GBrain.Secrets` | Credential-shape patterns + boot-env check + drop_boot_secrets + redactor. The runtime side of the encrypted bag — keeps real keys out of tenants and out of logs. |
+| `GBrain.Secrets.LoggerAlarm` | `:logger` handler scanning every log emission for high-stakes credential shapes; fires fatal Sentry capture on match. |
 
 ## Credentials
 
@@ -343,6 +345,18 @@ App secrets (Stripe, Google OAuth, Anthropic, Cloak master key) live in `config/
 `runtime.exs` parses `CREDENTIALS_KEY` via `GBrain.Credentials.parse_env_key/0` to pick the file (prefix wins; falls back to `Mix.env()` when absent), then decrypts via `GBrain.Credentials.load/1`. `mix release` ships every non-dev/non-test encrypted file in the image — the same SHA deploys to either staging or production with `CREDENTIALS_KEY` selecting which file unlocks.
 
 Editing: `mix credentials.edit ENV=<target>` decrypts to tmp, opens `$EDITOR`, validates YAML on save, atomically re-encrypts. Bootstrap a new target with `mix credentials.generate ENV=<target>`.
+
+### Secrets in motion — keeping them out of tenants
+
+The encrypted bag is the source of truth for *which* secrets exist. The separate question is *how* they flow inside the running mothership, and what stops them from reaching a tenant container. That's a five-layer defense:
+
+1. **Allow-list:** `GBrain.Machines.@tenant_env_allowlist` — only seven specific env-var names can ever appear in a tenant machine's env. `validate_tenant_env!/1` raises on anything else at the top of `provision/2` and `recreate/2`.
+2. **Boot self-check:** `GBrain.Secrets.check_boot_env!/0` refuses to start if a high-stakes credential shape (Anthropic, OpenAI, Fly macaroon, Stripe, Google OAuth) appears in OS env outside the boot-carrier slots.
+3. **OS-env cleanup:** `GBrain.Secrets.drop_boot_secrets/0` clears boot carriers from `System.get_env` after `runtime.exs` has read them into Application config. From there the value lives only in BEAM memory — not `/proc/<pid>/environ`, not inherited by `System.cmd` children.
+4. **Proxy egress:** the inference proxy strips credential-bearing response headers and runs `GBrain.Secrets.redact/1` on forwarded bodies + the bad-gateway Logger.warning.
+5. **Fire alarm:** `GBrain.Secrets.LoggerAlarm` — `:logger` handler that pages Sentry at `fatal` level if any high-stakes credential shape ever reaches a log line, throttled to one event per kind per minute.
+
+See [docs/secrets.md](secrets.md) for the threat model, the layer-by-layer contract, and the procedures for adding a new secret / a new tenant env var / a new credential shape pattern.
 
 ## Layer rules
 

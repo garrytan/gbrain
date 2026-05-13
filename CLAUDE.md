@@ -116,6 +116,7 @@ docker/
 - **[packages/sitepress/](packages/sitepress/README.md)** — Folder-of-files → navigable site, for Elixir / Phoenix / Plug. Hex-publishable-shape package living in-tree; first consumer is `GBrain.Docs.Brain` at `/docs/brain/*`. `use Sitepress.Site, root: "priv/content/<dir>"` compiles a directory of markdown + binary assets into a struct-backed inventory (`pages/0`, `get/1`, `children/1`, `siblings/1`, `parent/1`). Markdown gets frontmatter parsed + Earmark-rendered at compile time; assets pass through with `MIME.from_path/1`. Read the README before adding a new docs site — the roadmap (EXIF for images, metadata extractors per file kind, traversal helpers, sitemap/feed generation, Phoenix-native plug, relative-link auto-resolution) is the contract for where the package is heading.
 - **[docs/openclaw-protocol.md](docs/openclaw-protocol.md)** — Which OpenClaw protocol version we speak, every JSONRPC method we call (with the wrapper that owns it), and the upgrade procedure. **Read before bumping the OpenClaw runtime image.**
 - **[docs/healthcheck.md](docs/healthcheck.md)** — How we know whether a Harness or Brain is working. Two-layer probes (platform-owned L1 via Docker `HEALTHCHECK` / Fly `services.checks` + mothership-owned L2 via plain HTTP on the framework's anonymous liveness route), pure derivation logic, hysteresis rules, status-atom vocabulary across the four distinct status fields, where state lives, operator surface. **Read before touching anything in `GBrain.HealthMonitor` or `HealthDerivation`. Read also when the status pill in the UI doesn't match what `mix gbrain.brain.info` says.**
+- **[docs/secrets.md](docs/secrets.md)** — Five-layer defense keeping real Anthropic / OpenAI / Fly / Stripe / Google OAuth keys out of tenant containers, forwarded HTTP responses, and Sentry logs. Allow-list on tenant env (`GBrain.Machines`), boot self-check + OS-env cleanup (`GBrain.Secrets`), proxy egress sanitization, code-red `LoggerAlarm`. Threat model + how-tos for adding a new secret, a new tenant env var, a new credential-shape pattern. **Read before editing `GBrain.Machines.@tenant_env_allowlist`, `GBrain.Secrets.@patterns`, `GBrain.Secrets.@boot_carriers`, or any `build_env/2` (Harnesses or Memories). Read also when triaging a `CODE RED: <kind> key leaked into log stream` Sentry event.**
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, harness lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target (staging/production) end-to-end: `mix targets.generate` → fly app → secrets → deploy. **Start here when you've forgotten which `mix targets.*` task to run when.**
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning` or you need to roll a runtime.**
@@ -259,6 +260,25 @@ end
 ```
 
 This matters because rollback is the escape hatch when a deploy goes wrong. A migration that *silently* can't be reversed (broken `down/0`, forgotten `down/0`) hides that failure mode until you're at 3am trying to undo a bad deploy. Better to fail the build and surface it before merge.
+
+### Real provider/platform keys never reach a tenant container
+
+Tenants run untrusted code (the agent, plugins, fetched docs, prompt-injected payloads). A real `sk-ant-…`, `sk-proj-…`, `FlyV1 fm2_…`, `sk_live_…`, or `GOCSPX-…` inside a tenant container is a Sev1 incident. The five-layer defense that prevents it:
+
+1. **Tenant env allow-list** — `GBrain.Machines.@tenant_env_allowlist` is the only set of env-var names the mothership stamps on a tenant machine. `validate_tenant_env!/1` raises on anything else.
+2. **Boot self-check** — `GBrain.Secrets.check_boot_env!/0` refuses to start if a credential shape appears in OS env outside the legitimate boot-carrier slots.
+3. **OS-env cleanup** — `drop_boot_secrets/0` clears those carriers after `runtime.exs` reads them into Application config. `/proc/<pid>/environ` doesn't show them; `System.cmd` children don't inherit.
+4. **Proxy egress sanitization** — credential-bearing response headers stripped, response bodies + Logger error reasons run through `GBrain.Secrets.redact/1`.
+5. **Code-red Logger alarm** — fatal Sentry capture if a credential shape ever reaches a log line.
+
+Concrete rules that follow:
+
+- **Never `System.put_env` a real provider/platform key.** `Credentials.export_env/1` used to do this for Anthropic; it's deleted. Don't bring it back. If a child process needs a secret, pass it via the `env:` opt to `System.cmd`.
+- **Never read a real key directly in tenant-facing code paths.** Application contexts (`Harnesses`, `Memories`) stamp a per-tenant minted `gbi_*` token via `GBrain.Inference.ensure_token/1`. Only the inference proxy (and `runtime.exs` at boot) reads the real provider key.
+- **Adding a new env var the mothership stamps on a tenant is a security review event.** Edit `@tenant_env_allowlist` in `lib/gbrain/machines.ex` *and* `build_env/2` in the same PR. Contract tests in `test/gbrain/machines_test.exs` enforce that the allow-list never contains a high-stakes mothership-only secret.
+- **Adding a new credential vendor means adding its shape pattern to `GBrain.Secrets.@patterns`.** Without it, neither the boot check nor the fire alarm will recognize the new key shape.
+
+Full procedure + threat model + rotation paths in [docs/secrets.md](docs/secrets.md).
 
 ## Operating remote targets (Fly/Docker)
 
