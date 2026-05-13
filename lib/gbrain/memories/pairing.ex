@@ -75,15 +75,20 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  defp machine_base_url(adapter, %Machine{} = machine) do
-    name = GBrain.Machines.adapter_name(machine)
-    tenant_opts = adapter.per_call_opts()
+  # Source of truth is `machine.endpoint_url`, stamped at provision
+  # time. On Fly this resolves to `ws://[fdaa:...]:18789` — the
+  # machine's direct private 6PN IP, no flycast proxy in the path.
+  # We shift to `http://` here because pairing speaks plain HTTP.
+  defp machine_base_url(_adapter, %Machine{endpoint_url: nil}),
+    do: {:error, :no_endpoint_url}
 
-    case adapter.endpoint_for(name, tenant_opts) do
-      {:ok, %{host: host, port: port}} -> {:ok, "http://#{host}:#{port}"}
-      err -> err
-    end
+  defp machine_base_url(_adapter, %Machine{endpoint_url: url}) when is_binary(url) do
+    {:ok, ws_to_http(url)}
   end
+
+  defp ws_to_http("wss://" <> rest), do: "https://" <> rest
+  defp ws_to_http("ws://" <> rest), do: "http://" <> rest
+  defp ws_to_http(other), do: other
 
   defp wait_for_health(base_url, attempts \\ @poll_attempts)
 
