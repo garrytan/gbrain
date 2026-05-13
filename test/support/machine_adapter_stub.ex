@@ -140,6 +140,24 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def endpoint(name, opts, port) when is_binary(name) and is_integer(port) do
+    record({:endpoint, name, opts, port})
+    # Same id-encoding scheme as notes_endpoint_for so the StubClient
+    # can recover the canonical id from the URL.
+    id =
+      case Regex.run(~r/^gbrain-machine-(\d+)$/, name) do
+        [_, n] -> String.to_integer(n)
+        _ -> 0
+      end
+
+    {:ok, %{host: "127.0.0.1", port: 28_000 + id + port_offset(port)}}
+  end
+
+  defp port_offset(18_789), do: 0
+  defp port_offset(18_790), do: 10_000
+  defp port_offset(_), do: 20_000
+
+  @impl true
   def instance_headers(_external_id, _opts \\ []), do: []
 
   @impl true

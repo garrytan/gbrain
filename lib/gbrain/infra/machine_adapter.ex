@@ -105,6 +105,31 @@ defmodule GBrain.Infra.MachineAdapter do
         }
 
   @doc """
+  Resolve a machine + internal port to a reachable `{host, port}`
+  for the mothership. The single network primitive every adapter
+  implements; the `Machines` facade wraps this so application
+  contexts never see it.
+
+  Same calling convention as the (deprecated) `endpoint_for/2`:
+  `name` is the adapter-side container/machine name string the
+  caller derives from `Machines.adapter_name/1`; `opts` carries
+  adapter-specific routing info (e.g., `:app_name` for Fly).
+  Application contexts never construct either — the `Machines`
+  facade computes them from the row and passes them through.
+
+  - **Fly:** returns `%{host: "<app>.flycast", port: port}` where
+    `<app>` is `opts[:app_name]`.
+  - **Docker:** returns `%{host: "127.0.0.1", port: published_host_port}`
+    via the adapter's hash-based per-(name, internal-port) scheme.
+  - **Stub:** returns canonical `localhost` + encoded port.
+
+  Replaces `endpoint_for/2` + `notes_endpoint_for/2` (deprecated;
+  removed in Phase 3 of the Machines-as-facade refactor).
+  """
+  @callback endpoint(name :: name(), opts :: keyword(), port :: non_neg_integer()) ::
+              {:ok, endpoint()} | {:error, term()}
+
+  @doc """
   Reconstruct the canonical endpoint for a machine name *as the
   adapter currently configures it*. Used by the mothership's
   in-place repair flow when a stored `endpoint_url` is stale (port
@@ -113,6 +138,10 @@ defmodule GBrain.Infra.MachineAdapter do
 
   The shape matches `create_machine/2`'s `:endpoint` return value so
   callers can feed it into the same `store_endpoint_url` path.
+
+  Deprecated — superseded by `endpoint/2`. Kept during Phase 2 of
+  the Machines-as-facade refactor so existing app code still works;
+  removed in Phase 3.
   """
   @callback endpoint_for(name :: name(), opts :: keyword()) ::
               {:ok, endpoint()} | {:error, term()}

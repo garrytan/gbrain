@@ -184,6 +184,21 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
+  def endpoint(name, _opts, port) when is_binary(name) and is_integer(port) do
+    {:ok, %{host: "127.0.0.1", port: port_for(name, port)}}
+  end
+
+  # Per-(name, internal_port) host port. Today's adapter only
+  # publishes 18789 (openclaw gateway / brain HTTP) and 18790 (notes);
+  # this hash-based scheme keeps their published host ports stable +
+  # distinct across containers and across the two known internal
+  # ports. New internal ports get an offset slot so collisions stay
+  # absent if/when the runtime images expose more services.
+  defp port_for(name, 18_789), do: host_port_for(name)
+  defp port_for(name, 18_790), do: notes_host_port_for(name)
+  defp port_for(name, other), do: host_port_for(name) + 20_000 + rem(other, 1_000)
+
+  @impl true
   def instance_headers(_external_id, _opts \\ []), do: []
 
   @impl true

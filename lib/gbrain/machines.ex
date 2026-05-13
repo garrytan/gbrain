@@ -413,4 +413,326 @@ defmodule GBrain.Machines do
   @spec recovery_topic(integer()) :: String.t()
   def recovery_topic(machine_id) when is_integer(machine_id),
     do: "machine_recovery:#{machine_id}"
+
+  # ── HTTP facade ─────────────────────────────────────────────────
+  #
+  # The four functions below are the *only* way application contexts
+  # (`Memories`, `Harnesses`, …) talk HTTP to a tenant runtime.
+  # Applications never construct URLs, never see flycast hostnames,
+  # never thread `connect_options` or instance-routing headers. They
+  # call `Machines.http_get(machine, port, path)` and get back a
+  # `Req.Response`.
+  #
+  # Under the hood: the adapter's `endpoint(name, opts, port)`
+  # resolves `(machine, internal_port) → {host, port}`; we layer on
+  # dual-stack DNS (`connect_options`) and any per-call routing
+  # headers the adapter requires. Identical caller code on Docker dev
+  # and Fly staging.
+
+  @doc "HTTP GET against a tenant runtime. See module docs."
+  @spec http_get(Machine.t(), pos_integer(), String.t(), keyword()) ::
+          {:ok, Req.Response.t()} | {:error, term()}
+  def http_get(%Machine{} = machine, port, path, opts \\ [])
+      when is_integer(port) and is_binary(path) do
+    with {:ok, base, req_opts} <- adapter_request_opts(machine, port) do
+      Req.get(merge_req_opts([url: base <> path], req_opts, opts))
+    end
+  end
+
+  @doc "HTTP POST against a tenant runtime. See module docs."
+  @spec http_post(Machine.t(), pos_integer(), String.t(), keyword()) ::
+          {:ok, Req.Response.t()} | {:error, term()}
+  def http_post(%Machine{} = machine, port, path, opts \\ [])
+      when is_integer(port) and is_binary(path) do
+    with {:ok, base, req_opts} <- adapter_request_opts(machine, port) do
+      Req.post(merge_req_opts([url: base <> path], req_opts, opts))
+    end
+  end
+
+  @doc """
+  Arbitrary-method HTTP request against a tenant runtime. Caller
+  supplies `:method` and `:path` in `opts`. Use the verb-specific
+  helpers (`http_get/4`, `http_post/4`) by default; reach for this
+  when the method varies at runtime.
+  """
+  @spec http_request(Machine.t(), pos_integer(), keyword()) ::
+          {:ok, Req.Response.t()} | {:error, term()}
+  def http_request(%Machine{} = machine, port, opts) when is_integer(port) do
+    path = Keyword.get(opts, :path, "/")
+    remaining = Keyword.delete(opts, :path)
+
+    with {:ok, base, req_opts} <- adapter_request_opts(machine, port) do
+      Req.request(merge_req_opts([url: base <> path], req_opts, remaining))
+    end
+  end
+
+  @doc """
+  Stream chunks of a tenant-runtime HTTP response through a callback.
+  Defaults to `GET` (the SSE-upstream pattern). `chunk_fn` is invoked
+  for every raw byte chunk; flow control is the caller's job. Returns
+  `:ok` on a clean read, `{:error, reason}` on transport failure.
+  """
+  @spec http_stream(Machine.t(), pos_integer(), String.t(), keyword(), (binary() -> any())) ::
+          :ok | {:error, term()}
+  def http_stream(%Machine{} = machine, port, path, opts, chunk_fn)
+      when is_integer(port) and is_binary(path) and is_function(chunk_fn, 1) do
+    into = fn {:data, chunk}, acc ->
+      chunk_fn.(chunk)
+      {:cont, acc}
+    end
+
+    request_opts =
+      Keyword.merge([method: :get, receive_timeout: :infinity, decode_body: false], opts)
+
+    with {:ok, base, req_opts} <- adapter_request_opts(machine, port) do
+      case Req.request(merge_req_opts([url: base <> path, into: into], req_opts, request_opts)) do
+        {:ok, _resp} -> :ok
+        {:error, reason} -> {:error, reason}
+      end
+    end
+  end
+
+  # Build the base URL + per-call Req opts (headers + connect_options)
+  # for talking to a specific machine on a specific internal port.
+  defp adapter_request_opts(%Machine{} = machine, port) do
+    adapter = MachineAdapter.adapter()
+    name = adapter_name(machine)
+    tenant_opts = adapter_opts_for(machine)
+
+    with {:ok, %{host: host, port: resolved_port}} <- adapter.endpoint(name, tenant_opts, port) do
+      base = "http://#{host}:#{resolved_port}"
+
+      opts = [
+        headers: adapter.instance_headers(machine.external_id, tenant_opts),
+        connect_options: tenant_connect_options(base)
+      ]
+
+      {:ok, base, opts}
+    end
+  end
+
+  # Caller's per-call opts win on duplicate keys, but :headers gets
+  # concatenated (so adapter-supplied routing headers + caller's
+  # auth/content-type headers both make it onto the wire).
+  defp merge_req_opts(seed, adapter_opts, caller_opts) do
+    base = Keyword.merge(seed, adapter_opts)
+
+    Enum.reduce(caller_opts, base, fn
+      {:headers, extra}, acc ->
+        Keyword.update(acc, :headers, extra, &(&1 ++ extra))
+
+      {k, v}, acc ->
+        Keyword.put(acc, k, v)
+    end)
+  end
+
+  # Dual-stack `connect_options` — Fly's `.flycast` hostnames are
+  # AAAA-only (IPv6); Erlang's `:gen_tcp.connect/3` defaults to
+  # IPv4 and gets `:nxdomain`. We detect AAAA per call against the
+  # OS resolver and force `inet6: true` when present. Literal IPv6
+  # hosts (`[fdaa:…]`) parse-as-address and short-circuit the lookup.
+  defp tenant_connect_options(url) when is_binary(url),
+    do: tenant_connect_options(URI.parse(url))
+
+  defp tenant_connect_options(%URI{host: host}) when is_binary(host) and host != "" do
+    if host_has_aaaa?(host) do
+      [transport_opts: [inet6: true]]
+    else
+      []
+    end
+  end
+
+  defp tenant_connect_options(_), do: []
+
+  defp host_has_aaaa?(host) do
+    case :inet.parse_address(String.to_charlist(host)) do
+      {:ok, addr} when tuple_size(addr) == 8 -> true
+      {:ok, _ipv4} -> false
+      _ -> aaaa_lookup?(host)
+    end
+  end
+
+  defp aaaa_lookup?(host) do
+    case :inet.gethostbyname(String.to_charlist(host), :inet6) do
+      {:ok, _hostent} -> true
+      _ -> false
+    end
+  end
+
+  # ── Lifecycle facade ────────────────────────────────────────────
+  #
+  # Thin wrappers around the adapter's lifecycle callbacks. The point
+  # is the same as the HTTP facade: application code never imports
+  # `MachineAdapter`, never threads `per_call_opts`. It says
+  # `Machines.start(machine)` and lets `Machines` figure out the rest.
+  #
+  # `Machines.provision/1` is the larger of the bunch — it builds a
+  # fresh machine row, calls the adapter to create the underlying
+  # volume + container, stamps the response back on the row. Today's
+  # `Memories.provision/1` and `Harnesses.provision/1` will reduce to
+  # `Machines.provision(spec)` in Phase 3 of the facade refactor.
+
+  @typedoc """
+  Platform-agnostic spec for `provision/1`. The adapter is free to
+  ignore fields it doesn't need (Docker ignores `:size`, etc.).
+  """
+  @type provision_spec :: %{
+          required(:image) => String.t(),
+          required(:size) => String.t(),
+          required(:memory_mb) => pos_integer(),
+          required(:volume_gb) => pos_integer(),
+          required(:env) => keyword(),
+          required(:health_check_path) => String.t(),
+          optional(:labels) => keyword()
+        }
+
+  @doc """
+  Provision a fresh machine — adapter creates the volume + container
+  + (on Fly) the per-tenant app. Returns the new `%Machine{}` row
+  with `external_id`, `image_ref`, and `endpoint_url` stamped.
+
+  Spec is platform-agnostic; the adapter maps it onto its own
+  primitives. Failures leave the machine row in `:degraded` for the
+  fleet recovery loop to pick up.
+  """
+  @spec provision(provision_spec()) :: {:ok, Machine.t()} | {:error, term()}
+  def provision(spec) when is_map(spec) do
+    adapter = MachineAdapter.adapter()
+    adapter_kind = adapter_kind(adapter)
+
+    with {:ok, machine} <- create(%{adapter: adapter_kind, status: :pending}),
+         tenant_opts = adapter_opts_for(machine),
+         labels = Keyword.get(spec, :labels, []),
+         {:ok, machine} <- transition(machine, :provisioning),
+         :ok <- maybe_ensure_app(adapter),
+         {:ok, %{id: volume_id}} <-
+           adapter.create_volume(
+             adapter_name(machine),
+             [labels: labels, size_gb: spec.volume_gb] ++ tenant_opts
+           ),
+         {:ok, %{id: external_id, endpoint: endpoint}} <-
+           adapter.create_machine(
+             adapter_name(machine),
+             [
+               image: spec.image,
+               size: spec.size,
+               memory_mb: spec.memory_mb,
+               env: spec.env,
+               volume_id: volume_id,
+               health_check_path: spec.health_check_path,
+               labels: labels
+             ] ++ tenant_opts
+           ),
+         {:ok, machine} <- store_external_id(machine, external_id),
+         {:ok, machine} <- store_image_ref(machine, spec.image),
+         {:ok, machine} <- store_endpoint_url(machine, endpoint),
+         {:ok, machine} <- transition(machine, :running) do
+      {:ok, machine}
+    else
+      {:error, reason} = err ->
+        require Logger
+        Logger.error("[machines] provision failed: #{inspect(reason)}")
+        err
+
+      other ->
+        other
+    end
+  end
+
+  @doc "Destroy a machine + its volume via the adapter. Idempotent."
+  @spec destroy(Machine.t()) :: :ok | {:error, term()}
+  def destroy(%Machine{external_id: nil}), do: :ok
+
+  def destroy(%Machine{} = machine) do
+    adapter = MachineAdapter.adapter()
+    tenant_opts = adapter_opts_for(machine)
+
+    with :ok <- adapter.destroy_machine(machine.external_id, tenant_opts),
+         volume_id = volume_id_for(machine),
+         :ok <- maybe_destroy_volume(adapter, volume_id, tenant_opts),
+         {:ok, _} <- transition(machine, :destroyed) do
+      :ok
+    end
+  end
+
+  @doc "Start a stopped machine via the adapter."
+  @spec start(Machine.t()) :: :ok | {:error, term()}
+  def start(%Machine{external_id: id} = machine) when is_binary(id) do
+    adapter = MachineAdapter.adapter()
+    adapter.start_machine(id, adapter_opts_for(machine))
+  end
+
+  @doc "Stop a running machine via the adapter."
+  @spec stop(Machine.t()) :: :ok | {:error, term()}
+  def stop(%Machine{external_id: id} = machine) when is_binary(id) do
+    adapter = MachineAdapter.adapter()
+    adapter.stop_machine(id, adapter_opts_for(machine))
+  end
+
+  @doc "Restart a machine via the adapter."
+  @spec restart(Machine.t()) :: :ok | {:error, term()}
+  def restart(%Machine{external_id: id} = machine) when is_binary(id) do
+    adapter = MachineAdapter.adapter()
+    adapter.restart_machine(id, adapter_opts_for(machine))
+  end
+
+  @doc """
+  Read the adapter's lifecycle status for a machine
+  (`:started | :stopped | :failed | :missing`). Wraps the existing
+  `adapter.get_status/2` so callers don't import the adapter.
+  """
+  @spec get_status(Machine.t()) :: {:ok, atom()} | {:error, term()}
+  def get_status(%Machine{external_id: nil}), do: {:ok, :missing}
+
+  def get_status(%Machine{external_id: id} = machine) when is_binary(id) do
+    adapter = MachineAdapter.adapter()
+    adapter.get_status(id, adapter_opts_for(machine))
+  end
+
+  @doc """
+  Read the platform's own healthcheck verdict (L1) for a machine.
+  Wraps the existing `adapter.machine_health/2`.
+  """
+  @spec machine_health(Machine.t()) :: {:ok, atom()} | {:error, term()}
+  def machine_health(%Machine{external_id: nil}), do: {:ok, :unknown}
+
+  def machine_health(%Machine{external_id: id} = machine) when is_binary(id) do
+    adapter = MachineAdapter.adapter()
+    adapter.machine_health(id, adapter_opts_for(machine))
+  end
+
+  # ── Internal helpers for the lifecycle wrappers ─────────────────
+
+  defp adapter_kind(GBrain.Infra.Adapters.Docker), do: :docker
+  defp adapter_kind(GBrain.Infra.Adapters.Fly), do: :fly
+  defp adapter_kind(_), do: :docker
+
+  defp transition(%Machine{} = machine, status) do
+    machine
+    |> Machine.transition_changeset(status)
+    |> Repo.update()
+  end
+
+  defp maybe_ensure_app(adapter) do
+    if function_exported?(adapter, :ensure_app, 0) do
+      adapter.ensure_app()
+    else
+      :ok
+    end
+  end
+
+  # Pull the volume_id off `machine_fly_details` if present; Docker
+  # adapter's destroy_volume takes the name, not the id, so this is
+  # adapter-dependent.
+  defp volume_id_for(%Machine{} = machine) do
+    case Repo.get_by(FlyDetail, machine_id: machine.id) do
+      %FlyDetail{volume_id: vid} when is_binary(vid) -> vid
+      _ -> nil
+    end
+  end
+
+  defp maybe_destroy_volume(_adapter, nil, _opts), do: :ok
+
+  defp maybe_destroy_volume(adapter, volume_id, opts),
+    do: adapter.destroy_volume(volume_id, opts)
 end

@@ -297,6 +297,12 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
+  def endpoint(_name, opts, port) when is_integer(port) do
+    app = require_app!(opts)
+    {:ok, %{host: "#{app}.flycast", port: port}}
+  end
+
+  @impl true
   def instance_headers(external_id, opts \\ [])
 
   def instance_headers(external_id, _opts) when is_binary(external_id) do
