@@ -207,6 +207,28 @@ defmodule GBrain.Infra.MachineAdapter do
   """
   @callback per_call_opts() :: keyword()
 
+  @doc """
+  HTTP headers the mothership must include in every request that
+  needs to land on a *specific* tenant machine (not just "any
+  machine in the app").
+
+  On Fly, all tenant machines for a target share one app + one
+  flycast IP. `<app>.flycast` DNS resolves to the app-wide Fly proxy
+  which load-balances across every machine in the app. To pin a
+  request to a specific machine the adapter returns
+  `[{"fly-force-instance-id", external_id}]`; the proxy honors that
+  header and routes only to the machine whose id matches. Without
+  it, the mothership's pairing call (or any per-machine health
+  probe) round-robins onto a random tenant, which is meaningless.
+
+  Docker dev returns `[]` — there is no proxy; each machine has its
+  own loopback port mapping, so the URL itself targets it.
+
+  See https://fly.io/docs/networking/flycast/#routing-to-a-specific-machine.
+  """
+  @callback instance_headers(external_id :: String.t(), opts :: keyword()) ::
+              [{String.t(), String.t()}]
+
   @typedoc """
   Result of `audit_drift/1`. `:not_applicable` for adapters that
   have no concept of "list of org apps" (Docker, Stub). Otherwise a

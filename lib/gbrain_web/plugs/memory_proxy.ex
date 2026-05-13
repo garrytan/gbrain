@@ -76,11 +76,11 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
          {:ok, raw_token} <- extract_bearer(conn),
          %ExternalClient{} = client <-
            Memories.find_external_client_by_token(memory, raw_token),
-         {:ok, %{base_url: base_url, access_token: access_token}} <-
+         {:ok, %{base_url: base_url, http_opts: http_opts, access_token: access_token}} <-
            Memories.exchange_external_for_access_token(client),
          {:ok, body} <- read_raw_body(conn),
          {:ok, %Req.Response{status: status, body: resp_body, headers: headers}} <-
-           proxy_mcp(base_url, access_token, body) do
+           proxy_mcp(base_url, http_opts, access_token, body) do
       conn
       |> set_response_headers(headers)
       |> resp(status, encode_body(resp_body))
@@ -107,9 +107,9 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
          {:ok, raw_token} <- extract_bearer(conn),
          %ExternalClient{id: client_id} = client <-
            Memories.find_external_client_by_token(memory, raw_token),
-         {:ok, %{base_url: base_url, access_token: access_token}} <-
+         {:ok, %{base_url: base_url, http_opts: http_opts, access_token: access_token}} <-
            Memories.exchange_external_for_access_token(client) do
-      stream_sse(conn, memory_id, client_id, base_url, access_token)
+      stream_sse(conn, memory_id, client_id, base_url, http_opts, access_token)
     else
       :error_token_missing -> unauthorized(conn, "missing bearer token")
       nil -> unauthorized(conn, "invalid or revoked token")
@@ -133,11 +133,11 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
            Memories.find_external_client_by_token(memory, raw_token),
          {:ok, %{memory_id: ^memory_id, external_client_id: ^client_id}} <-
            MCPSessions.lookup(session_id),
-         {:ok, %{base_url: base_url, access_token: access_token}} <-
+         {:ok, %{base_url: base_url, http_opts: http_opts, access_token: access_token}} <-
            Memories.exchange_external_for_access_token(client),
          {:ok, body} <- read_raw_body(conn),
          {:ok, %Req.Response{status: status, body: resp_body, headers: headers}} <-
-           proxy_message(base_url, access_token, session_id, body) do
+           proxy_message(base_url, http_opts, access_token, session_id, body) do
       conn
       |> set_response_headers(headers)
       |> resp(status, encode_body(resp_body))
@@ -218,24 +218,26 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
 
   # ── Streamable HTTP forwarder ─────────────────────────────────────
 
-  defp proxy_mcp(base_url, access_token, body) do
-    url = "#{base_url}/mcp"
+  defp proxy_mcp(base_url, http_opts, access_token, body) do
+    extra = [
+      {"authorization", "Bearer #{access_token}"},
+      {"content-type", "application/json"},
+      {"accept", "application/json, text/event-stream"}
+    ]
 
-    case Req.post(
-           url: url,
-           headers: [
-             {"authorization", "Bearer #{access_token}"},
-             {"content-type", "application/json"},
-             {"accept", "application/json, text/event-stream"}
-           ],
-           body: body,
-           receive_timeout: 30_000,
-           decode_body: false,
-           connect_options: GBrain.Net.TenantHTTP.connect_options(url)
-         ) do
+    opts =
+      merge_http_headers(http_opts, extra) ++
+        [url: "#{base_url}/mcp", body: body, receive_timeout: 30_000, decode_body: false]
+
+    case Req.post(opts) do
       {:ok, resp} -> {:ok, resp}
       {:error, reason} -> {:error, {:proxy_request_failed, reason}}
     end
+  end
+
+  defp merge_http_headers(http_opts, extra) do
+    base = Keyword.get(http_opts, :headers, [])
+    Keyword.put(http_opts, :headers, base ++ extra)
   end
 
   # ── SSE stream forwarder ──────────────────────────────────────────
@@ -254,7 +256,7 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   # If the reader errors, we get {:EXIT, _} (we trap exits) and finish
   # the stream cleanly. MCPSessions' pid monitor handles the session
   # unregister either way.
-  defp stream_sse(conn, memory_id, external_client_id, base_url, access_token) do
+  defp stream_sse(conn, memory_id, external_client_id, base_url, http_opts, access_token) do
     Process.flag(:trap_exit, true)
 
     conn =
@@ -267,7 +269,9 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
       |> send_chunked(200)
 
     parent = self()
-    upstream_pid = spawn_link(fn -> upstream_sse_reader(parent, base_url, access_token) end)
+
+    upstream_pid =
+      spawn_link(fn -> upstream_sse_reader(parent, base_url, http_opts, access_token) end)
 
     initial = %{
       conn: conn,
@@ -315,25 +319,27 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
     end
   end
 
-  defp upstream_sse_reader(parent, base_url, access_token) do
-    url = "#{base_url}/sse"
+  defp upstream_sse_reader(parent, base_url, http_opts, access_token) do
+    extra = [
+      {"authorization", "Bearer #{access_token}"},
+      {"accept", "text/event-stream"}
+    ]
 
-    Req.request(
-      method: :get,
-      url: url,
-      headers: [
-        {"authorization", "Bearer #{access_token}"},
-        {"accept", "text/event-stream"}
-      ],
-      receive_timeout: :infinity,
-      pool_timeout: :infinity,
-      decode_body: false,
-      connect_options: GBrain.Net.TenantHTTP.connect_options(url),
-      into: fn {:data, chunk}, acc ->
-        send(parent, {:upstream_chunk, chunk})
-        {:cont, acc}
-      end
-    )
+    opts =
+      merge_http_headers(http_opts, extra) ++
+        [
+          method: :get,
+          url: "#{base_url}/sse",
+          receive_timeout: :infinity,
+          pool_timeout: :infinity,
+          decode_body: false,
+          into: fn {:data, chunk}, acc ->
+            send(parent, {:upstream_chunk, chunk})
+            {:cont, acc}
+          end
+        ]
+
+    Req.request(opts)
 
     send(parent, :upstream_done)
   end
@@ -438,21 +444,23 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
 
   # ── /messages forwarder ───────────────────────────────────────────
 
-  defp proxy_message(base_url, access_token, session_id, body) do
-    url = "#{base_url}/messages"
+  defp proxy_message(base_url, http_opts, access_token, session_id, body) do
+    extra = [
+      {"authorization", "Bearer #{access_token}"},
+      {"content-type", "application/json"}
+    ]
 
-    case Req.post(
-           url: url,
-           params: [sessionId: session_id],
-           headers: [
-             {"authorization", "Bearer #{access_token}"},
-             {"content-type", "application/json"}
-           ],
-           body: body,
-           receive_timeout: 30_000,
-           decode_body: false,
-           connect_options: GBrain.Net.TenantHTTP.connect_options(url)
-         ) do
+    opts =
+      merge_http_headers(http_opts, extra) ++
+        [
+          url: "#{base_url}/messages",
+          params: [sessionId: session_id],
+          body: body,
+          receive_timeout: 30_000,
+          decode_body: false
+        ]
+
+    case Req.post(opts) do
       {:ok, resp} -> {:ok, resp}
       {:error, reason} -> {:error, {:proxy_request_failed, reason}}
     end

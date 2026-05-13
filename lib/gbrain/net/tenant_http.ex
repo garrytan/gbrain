@@ -52,6 +52,57 @@ defmodule GBrain.Net.TenantHTTP do
 
   def connect_options(_), do: []
 
+  @doc """
+  Build a base URL + Req option keyword list for talking to a
+  specific tenant machine.
+
+  Returns `{:ok, base_url, opts}` on success. `base_url` is what
+  callers concatenate paths to (`base_url <> "/health"`); `opts` is
+  what they splat into the Req call (`url:` plus path is the
+  caller's job, but `headers:` and `connect_options:` are baked in).
+
+  Picks the host:port via the adapter (`endpoint_for/2` for the
+  agent-protocol port, `notes_endpoint_for/2` for the upstream
+  gbrain HTTP port). Routes per-machine via the adapter's
+  `instance_headers/2` — on Fly that's `fly-force-instance-id`
+  pinning the request through `<app>.flycast` to a specific
+  machine; on Docker dev there's no header and the URL itself
+  targets the right loopback port.
+
+      iex> {:ok, base, opts} = TenantHTTP.for_machine(machine, :notes)
+      iex> Req.get([url: base <> "/health"] ++ opts)
+
+  `kind` is one of:
+    * `:gateway` — the agent-protocol port (openclaw WS gateway *or*
+      upstream gbrain HTTP on the brain runtime, which share port
+      18789 by convention).
+    * `:notes` — the openclaw notes-HTTP port (harness only).
+  """
+  @spec for_machine(GBrain.Machines.Machine.t(), :gateway | :notes) ::
+          {:ok, String.t(), keyword()} | {:error, term()}
+  def for_machine(%GBrain.Machines.Machine{} = machine, kind) when kind in [:gateway, :notes] do
+    adapter = GBrain.Infra.MachineAdapter.adapter()
+    name = GBrain.Machines.adapter_name(machine)
+    tenant_opts = adapter.per_call_opts()
+
+    endpoint_call =
+      case kind do
+        :gateway -> :endpoint_for
+        :notes -> :notes_endpoint_for
+      end
+
+    with {:ok, %{host: host, port: port}} <- apply(adapter, endpoint_call, [name, tenant_opts]) do
+      base_url = "http://#{host}:#{port}"
+
+      opts = [
+        headers: adapter.instance_headers(machine.external_id, tenant_opts),
+        connect_options: connect_options(base_url)
+      ]
+
+      {:ok, base_url, opts}
+    end
+  end
+
   # A literal IPv6 / IPv4 address shouldn't be re-resolved. If the
   # caller already typed `http://[fdaa::1]/…` they meant it. Anything
   # else: real DNS lookup for AAAA. Short timeout so a slow resolver

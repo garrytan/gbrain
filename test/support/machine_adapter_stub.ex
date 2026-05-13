@@ -140,6 +140,9 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def instance_headers(_external_id, _opts \\ []), do: []
+
+  @impl true
   def notes_endpoint_for(name, opts \\ []) do
     record({:notes_endpoint_for, name, opts})
 

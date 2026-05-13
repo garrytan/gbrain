@@ -168,14 +168,13 @@ defmodule GBrain.Infra.Adapters.Fly do
     body = build_create_machine_body(name, opts)
 
     case post("/apps/#{app}/machines", body) do
-      {:ok, %{"id" => id, "name" => machine_name}} ->
-        # Per-machine flycast: `<machine-name>.<app>.flycast` resolves
-        # to this specific machine within the shared app.
-        host = "#{machine_name}.#{app}.flycast"
-        {:ok, %{id: id, endpoint: %{host: host, port: @gateway_port}}}
-
       {:ok, %{"id" => id}} ->
-        # Older response shape — fall back to app-wide flycast.
+        # Always use `<app>.flycast` — the app-wide proxy. Per-machine
+        # routing is layered on top via the `fly-force-instance-id`
+        # header (see `instance_headers/2`), NOT via DNS — Fly does
+        # not allocate `<machine-name>.<app>.flycast` records. An
+        # earlier version of this adapter constructed that form and
+        # got `:nxdomain` on every mothership→tenant call.
         {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @gateway_port}}}
 
       {:error, _} = err ->
@@ -286,16 +285,25 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @impl true
-  def endpoint_for(name, opts \\ []) do
+  def endpoint_for(_name, opts \\ []) do
     app = require_app!(opts)
-    {:ok, %{host: "#{name}.#{app}.flycast", port: @gateway_port}}
+    {:ok, %{host: "#{app}.flycast", port: @gateway_port}}
   end
 
   @impl true
-  def notes_endpoint_for(name, opts \\ []) do
+  def notes_endpoint_for(_name, opts \\ []) do
     app = require_app!(opts)
-    {:ok, %{host: "#{name}.#{app}.flycast", port: @notes_port}}
+    {:ok, %{host: "#{app}.flycast", port: @notes_port}}
   end
+
+  @impl true
+  def instance_headers(external_id, opts \\ [])
+
+  def instance_headers(external_id, _opts) when is_binary(external_id) do
+    [{"fly-force-instance-id", external_id}]
+  end
+
+  def instance_headers(_, _opts), do: []
 
   @impl true
   def machine_health(machine_id, opts \\ []) do

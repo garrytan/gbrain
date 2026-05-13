@@ -83,6 +83,7 @@ defmodule GBrain.Infra.Adapters.Docker do
   @impl true
   def create_machine(name, opts \\ []) do
     container = machine_name(name)
+
     image =
       case Keyword.get(opts, :image, @image) do
         "registry.fly.io/gbrain-runtime-" <> rest ->
@@ -181,6 +182,9 @@ defmodule GBrain.Infra.Adapters.Docker do
   def notes_endpoint_for(name, _opts \\ []) do
     {:ok, %{host: "127.0.0.1", port: notes_host_port_for(name)}}
   end
+
+  @impl true
+  def instance_headers(_external_id, _opts \\ []), do: []
 
   @impl true
   def inspect_machine(machine_id, _opts \\ []) do
