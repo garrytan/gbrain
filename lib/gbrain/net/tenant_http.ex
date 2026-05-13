@@ -83,7 +83,7 @@ defmodule GBrain.Net.TenantHTTP do
   def for_machine(%GBrain.Machines.Machine{} = machine, kind) when kind in [:gateway, :notes] do
     adapter = GBrain.Infra.MachineAdapter.adapter()
     name = GBrain.Machines.adapter_name(machine)
-    tenant_opts = tenant_opts_for(adapter, machine)
+    tenant_opts = adapter.per_call_opts()
 
     endpoint_call =
       case kind do
@@ -102,35 +102,6 @@ defmodule GBrain.Net.TenantHTTP do
       {:ok, base_url, opts}
     end
   end
-
-  # The Fly adapter's `per_call_opts/0` returns the *current target's*
-  # shared app name. For machines provisioned under that app this is
-  # right. But staging carries some legacy harnesses still rooted in
-  # the older per-tenant-app architecture (`gbrain-tenant-staging-N`).
-  # Their `machine_fly_details.app_name` records the actual app
-  # they live in; we honor that when present so flycast routes to
-  # the right place. Falls back to `adapter.per_call_opts()` for
-  # machines that don't have a `:fly_detail` preloaded or aren't
-  # on Fly at all.
-  defp tenant_opts_for(adapter, %GBrain.Machines.Machine{} = machine) do
-    case machine_app_name(machine) do
-      app when is_binary(app) and app != "" -> [app_name: app]
-      _ -> adapter.per_call_opts()
-    end
-  end
-
-  defp machine_app_name(%GBrain.Machines.Machine{fly_detail: %{app_name: name}})
-       when is_binary(name),
-       do: name
-
-  defp machine_app_name(%GBrain.Machines.Machine{id: id}) when is_integer(id) do
-    case GBrain.Repo.get_by(GBrain.Machines.FlyDetail, machine_id: id) do
-      %GBrain.Machines.FlyDetail{app_name: name} when is_binary(name) -> name
-      _ -> nil
-    end
-  end
-
-  defp machine_app_name(_), do: nil
 
   # A literal IPv6 / IPv4 address shouldn't be re-resolved. If the
   # caller already typed `http://[fdaa::1]/…` they meant it. Anything
