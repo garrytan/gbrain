@@ -32,10 +32,11 @@ defmodule GBrain.Harnesses do
   alias GBrain.OpenClaw.Credential, as: OpenClawCredential
   alias GBrain.Orgs.Org
 
-  # OpenClaw gateway's HTTP server listens on 18789 inside the container.
-  # Notes plugin listens on 18790. Adapters map these onto reachable
-  # host:ports via Machines.http_*.
-  @gateway_port 18_789
+  # OpenClaw gateway's HTTP server inside the harness container. The
+  # notes plugin lives on 18790 and is owned by `GBrain.OpenClaw.Notes`
+  # (not this module). Adapters map both onto reachable host:ports via
+  # `Machines.http_*`.
+  @harness_gateway_port 18_789
 
   # ── Harnesses ───────────────────────────────────────────────────
 
@@ -160,7 +161,7 @@ defmodule GBrain.Harnesses do
 
   def app_health(%Harness{}, %Machine{external_id: ext} = machine) when is_binary(ext) do
     machine
-    |> Machines.http_get(@gateway_port, "/healthz", retry: false, receive_timeout: 5_000)
+    |> Machines.http_get(@harness_gateway_port, "/healthz", retry: false, receive_timeout: 5_000)
     |> classify_health_response()
   end
 
@@ -842,18 +843,13 @@ defmodule GBrain.Harnesses do
     [
       {"HARNESS_ID", Integer.to_string(harness.id)},
       {"GATEWAY_AUTH_TOKEN", auth_token},
-      # GBRAIN_HOST_URL: the mothership's externally-reachable base.
-      # The openclaw-to-gbrain-host plugin gates its notes HTTP server
-      # (port 18790) on this env in older builds of the runtime image;
-      # missing it = the plugin bails and the Notes tab returns
-      # `{:transport, :closed}`. Newer plugin versions ignore the value
-      # but pinning it costs nothing.
-      {"GBRAIN_HOST_URL", inference_base},
       # Mothership-mediated inference. The entrypoint picks these up and
       # writes a `models.providers.anthropic-via-mothership` block in
       # openclaw.json with baseUrl + apiKey + api: "anthropic-messages".
-      # The real Anthropic key never reaches the harness VM; the proxy
-      # swaps the per-harness token for it on the way out.
+      # The "api key" is a per-harness mothership token (looks like a
+      # provider key so the SDK accepts it); the inference proxy swaps
+      # it for the real Anthropic key on the way out. The real provider
+      # key never reaches the harness VM.
       {"ANTHROPIC_BASE_URL", "#{inference_base}/inference/anthropic"},
       {"ANTHROPIC_API_KEY", inference_token}
     ]

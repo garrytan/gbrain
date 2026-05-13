@@ -37,10 +37,12 @@ defmodule GBrain.Memories do
   alias GBrain.Orgs.Org
   alias GBrain.Repo
 
-  # Upstream gbrain's HTTP server listens on 18789 inside the container —
-  # both the OAuth /token surface and the /mcp endpoint. Adapters map
-  # this internal port onto a reachable host:port via Machines.http_*.
-  @gateway_port 18_789
+  # Upstream `gbrain serve --http` inside the brain container — hosts
+  # both the OAuth `/token` surface and the `/mcp` endpoint. Distinct
+  # from the harness's `@harness_gateway_port` (also 18789 by coincidence,
+  # different workload). Adapters map this internal port onto a reachable
+  # host:port via `Machines.http_*`.
+  @brain_serve_port 18_789
 
   # ── Memories ─────────────────────────────────────────────────────
 
@@ -330,8 +332,12 @@ defmodule GBrain.Memories do
       # SDK clients pick these up natively (ANTHROPIC_BASE_URL +
       # ANTHROPIC_API_KEY for the @anthropic-ai SDK; OPENAI_BASE_URL +
       # OPENAI_API_KEY for the openai SDK and anything OpenAI-compatible).
-      # The "key" is actually our per-brain mothership token; the proxy
-      # swaps it for the real provider key on the way out.
+      # The "key" is a per-brain mothership token (shaped like a provider
+      # key so SDKs accept it); the inference proxy swaps it for the real
+      # provider key on the way out. The real provider keys never reach
+      # the brain VM — leaking them would let a tenant exfiltrate our
+      # fleet-wide inference budget. The OpenAI proxy supports
+      # `/v1/embeddings` only; chat completions are not proxied.
       {"ANTHROPIC_BASE_URL", "#{base}/inference/anthropic"},
       {"ANTHROPIC_API_KEY", token},
       {"OPENAI_BASE_URL", "#{base}/inference/openai"},
@@ -376,7 +382,7 @@ defmodule GBrain.Memories do
         {"accept", "application/json, text/event-stream"}
       ]
 
-      case Machines.http_post(machine, @gateway_port, "/mcp",
+      case Machines.http_post(machine, @brain_serve_port, "/mcp",
              json: body,
              headers: headers,
              receive_timeout: 15_000
@@ -538,7 +544,7 @@ defmodule GBrain.Memories do
 
   def app_health(%Memory{}, %Machine{} = machine) do
     machine
-    |> Machines.http_get(@gateway_port, "/health", retry: false, receive_timeout: 5_000)
+    |> Machines.http_get(@brain_serve_port, "/health", retry: false, receive_timeout: 5_000)
     |> classify_health_response()
   end
 
@@ -647,7 +653,7 @@ defmodule GBrain.Memories do
          internal_client_id: client_id,
          internal_client_secret_enc: client_secret
        }) do
-    case Machines.http_post(machine, @gateway_port, "/token",
+    case Machines.http_post(machine, @brain_serve_port, "/token",
            form: [
              grant_type: "client_credentials",
              client_id: client_id,
@@ -862,7 +868,7 @@ defmodule GBrain.Memories do
   # upstream doesn't return `expires_in` (legacy gbrain versions);
   # the cache's safety margin keeps us conservative.
   defp token_exchange(%Machine{} = machine, client_id, client_secret) do
-    case Machines.http_post(machine, @gateway_port, "/token",
+    case Machines.http_post(machine, @brain_serve_port, "/token",
            form: [
              grant_type: "client_credentials",
              client_id: client_id,

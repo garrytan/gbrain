@@ -31,8 +31,8 @@ defmodule GBrain.Memories.Pairing do
   alias GBrain.Machines.Machine
   alias GBrain.Repo
 
-  # Upstream gbrain's HTTP server listens on 18789 inside the container.
-  @gateway_port 18_789
+  # Upstream `gbrain serve --http` — must match `GBrain.Memories.@brain_serve_port`.
+  @brain_serve_port 18_789
 
   @poll_attempts 30
   @poll_delay_ms 1_000
@@ -80,7 +80,7 @@ defmodule GBrain.Memories.Pairing do
   defp wait_for_health(_machine, 0), do: {:error, :health_timeout}
 
   defp wait_for_health(%Machine{} = machine, attempts) do
-    case Machines.http_get(machine, @gateway_port, "/health",
+    case Machines.http_get(machine, @brain_serve_port, "/health",
            retry: false,
            receive_timeout: 2_000
          ) do
@@ -130,7 +130,7 @@ defmodule GBrain.Memories.Pairing do
   end
 
   defp issue_magic_link(%Machine{} = machine, bootstrap_token) do
-    case Machines.http_post(machine, @gateway_port, "/admin/api/issue-magic-link",
+    case Machines.http_post(machine, @brain_serve_port, "/admin/api/issue-magic-link",
            headers: [{"authorization", "Bearer #{bootstrap_token}"}],
            json: %{},
            receive_timeout: 5_000
@@ -147,7 +147,7 @@ defmodule GBrain.Memories.Pairing do
   end
 
   defp consume_magic_link(%Machine{} = machine, nonce) do
-    case Machines.http_get(machine, @gateway_port, "/admin/auth/#{nonce}",
+    case Machines.http_get(machine, @brain_serve_port, "/admin/auth/#{nonce}",
            redirect: false,
            receive_timeout: 5_000
          ) do
@@ -193,7 +193,7 @@ defmodule GBrain.Memories.Pairing do
   defp get_set_cookies(_), do: []
 
   defp register_client(%Machine{} = machine, cookie) do
-    case Machines.http_post(machine, @gateway_port, "/admin/api/register-client",
+    case Machines.http_post(machine, @brain_serve_port, "/admin/api/register-client",
            headers: [{"cookie", cookie}],
            json: %{name: "mothership", scopes: "read write"},
            receive_timeout: 5_000

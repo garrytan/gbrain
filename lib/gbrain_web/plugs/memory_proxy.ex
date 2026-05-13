@@ -52,10 +52,8 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   alias GBrain.Memories
   alias GBrain.Memories.{ExternalClient, MCPSessions, Memory}
 
-  # Upstream gbrain's HTTP server listens on 18789 inside the container.
-  # Adapters map this internal port onto a reachable host:port via
-  # Machines.http_*.
-  @gateway_port 18_789
+  # Upstream `gbrain serve --http` — must match `GBrain.Memories.@brain_serve_port`.
+  @brain_serve_port 18_789
 
   # Hard cap on the buffered upstream bytes we'll hold while waiting for
   # the first SSE event terminator. The MCP `endpoint` event is a few
@@ -231,7 +229,7 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
       {"accept", "application/json, text/event-stream"}
     ]
 
-    case Machines.http_post(machine, @gateway_port, "/mcp",
+    case Machines.http_post(machine, @brain_serve_port, "/mcp",
            body: body,
            headers: headers,
            receive_timeout: 30_000,
@@ -329,7 +327,7 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
 
     Machines.http_stream(
       machine,
-      @gateway_port,
+      @brain_serve_port,
       "/sse",
       [
         headers: headers,
@@ -448,7 +446,7 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
       {"content-type", "application/json"}
     ]
 
-    case Machines.http_post(machine, @gateway_port, "/messages",
+    case Machines.http_post(machine, @brain_serve_port, "/messages",
            params: [sessionId: session_id],
            body: body,
            headers: headers,
