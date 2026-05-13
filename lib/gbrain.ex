@@ -61,6 +61,7 @@ defmodule GBrain do
       Content,
       Credentials,
       Secrets,
+      Secrets.LoggerAlarm,
       Cron.Humanize,
       Customers,
       Docs.Brain,

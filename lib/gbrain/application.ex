@@ -34,6 +34,14 @@ defmodule GBrain.Application do
     # belt-and-suspenders.
     if @sentry_enabled do
       :logger.add_handler(:sentry_handler, Sentry.LoggerHandler, %{})
+
+      # CODE RED fire alarm — scan every log emission for high-stakes
+      # secret shapes. Last line of defense; if a real provider key
+      # ever reaches a log line, every layer above this failed and we
+      # want a fatal Sentry event in the next 60s. See
+      # `GBrain.Secrets.LoggerAlarm`. Gated to :prod so dev debugging
+      # of real keys (e.g., on a local credentials test) doesn't page.
+      GBrain.Secrets.LoggerAlarm.attach()
     end
 
     children =
