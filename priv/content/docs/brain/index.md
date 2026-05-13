@@ -31,9 +31,12 @@ shared across every agent you connect to it.
 
 ## Where to next
 
-- **[Setup](/docs/brain/setup)** — provision a brain, mint a
-  connection token, wire it into Claude Desktop.
+- **[Setup](/docs/brain/setup)** — provision a brain, mint your
+  first connection token.
+- **[Connect an agent](/docs/brain/connect)** — copy-paste configs
+  for Claude Desktop, Claude Code, ChatGPT, Cursor, openclaw, and
+  custom clients.
 - **[Tools](/docs/brain/tools)** — reference for the MCP tools your
   brain exposes, with example prompts.
-- **[Openclaw](/docs/brain/openclaw)** — connect your openclaw
-  harness to a hosted brain (bridge required; recipe inside).
+- **[Openclaw](/docs/brain/openclaw)** — deeper dive on the openclaw
+  integration path (the legacy-SSE side).

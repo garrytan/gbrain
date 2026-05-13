@@ -116,11 +116,22 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   def handle_event("create", %{"name" => name}, socket) do
     case Memories.create_external_client(socket.assigns.memory, String.trim(name)) do
       {:ok, raw_token, client} ->
+        minted = %{name: client.name, token: raw_token}
+
         {:noreply,
          socket
-         |> assign(:minted, %{name: client.name, token: raw_token})
+         |> assign(:minted, minted)
          |> assign(:new_name, "")
-         |> reload_clients()}
+         |> reload_clients()
+         # Persist the minted reveal in sessionStorage so a LiveView
+         # reconnect (tab blur, laptop sleep, flaky wifi) doesn't drop
+         # the token out from under the user mid-copy. Server-side we
+         # never re-store the raw token; the JS hook stashes it and
+         # pushes it back on reconnect via `restore_minted`.
+         |> push_event("minted-persist", %{
+           memory_id: socket.assigns.memory.id,
+           minted: minted
+         })}
 
       {:error, reason} ->
         {:noreply,
@@ -128,11 +139,19 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
     end
   end
 
+  # Fired by the MintedReveal JS hook on mount when it finds a stashed
+  # mint for this memory in sessionStorage. Re-hydrates `:minted` so
+  # the reveal screen survives reconnects.
+  def handle_event("restore_minted", %{"name" => name, "token" => token}, socket) do
+    {:noreply, assign(socket, :minted, %{name: name, token: token})}
+  end
+
   def handle_event("dismiss_minted", _params, socket) do
     {:noreply,
      socket
      |> assign(:minted, nil)
-     |> assign(:attach_log, [])}
+     |> assign(:attach_log, [])
+     |> push_event("minted-clear", %{memory_id: socket.assigns.memory.id})}
   end
 
   # The attach_log is a short audit trail of attach attempts shown to
@@ -253,7 +272,12 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="h-dvh flex bg-base-100 text-base-content">
+    <div
+      id={"memory-connections-#{@memory.id}"}
+      data-memory-id={@memory.id}
+      phx-hook="MintedReveal"
+      class="h-dvh flex bg-base-100 text-base-content"
+    >
       <.sidebar user={@user} memory={@memory} status={@status} section={:connections} />
 
       <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
@@ -516,32 +540,67 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         </p>
 
         <div class="mt-4 flex flex-col sm:flex-row gap-3 sm:items-start">
-          <.form
-            for={%{}}
-            as={:save}
-            phx-submit="noop"
-            class="contents"
+          <%!--
+            Plain HTML form (not Phoenix `<.form>` — phx-submit would
+            intercept before the password-manager extension's submit
+            listener fires). 1Password / Bitwarden / browser-native
+            password managers detect "saveable credentials" by:
+              1. A real <form action="…">
+              2. With autocomplete="username" and autocomplete="new-password" fields
+              3. That fires a submit event
+            We let the submit event reach the password manager via the
+            bubble phase, then preventDefault() stops navigation. The
+            credentials are sr-only (off-screen but in the accessibility
+            + autofill tree); type="hidden" inputs are skipped by most
+            password managers.
+          --%>
+          <form
+            id={"save-credentials-form-#{@minted.name}"}
+            phx-hook="SaveCredentials"
+            action="#save-credentials"
+            method="post"
             autocomplete="on"
+            class="contents"
           >
-            <input type="hidden" name="username" autocomplete="username" value={@save_label} />
+            <label class="sr-only" for="save-credentials-username">
+              Connection name
+            </label>
             <input
-              type="hidden"
+              id="save-credentials-username"
+              type="text"
+              name="username"
+              autocomplete="username"
+              value={@save_label}
+              readonly
+              tabindex="-1"
+              class="sr-only"
+            />
+            <label class="sr-only" for="save-credentials-url">URL</label>
+            <input
+              id="save-credentials-url"
+              type="url"
               name="url"
               autocomplete="url"
               value={@mcp_url}
+              readonly
+              tabindex="-1"
+              class="sr-only"
             />
+            <label class="sr-only" for="save-credentials-password">
+              Bearer token
+            </label>
             <input
+              id="save-credentials-password"
               type="password"
               name="password"
               autocomplete="new-password"
               value={@minted.token}
               readonly
               tabindex="-1"
-              aria-hidden="true"
               class="sr-only"
             />
-            <.primary_button>Add to 1Password</.primary_button>
-          </.form>
+            <.primary_button type="submit">Save to password manager</.primary_button>
+          </form>
 
           <a
             href={@download_href}
@@ -553,10 +612,10 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         </div>
 
         <p class="mt-3 text-xs text-base-content/50">
-          "Add to 1Password" submits the credentials to your browser's password
-          manager (1Password, Bitwarden, the built-in browser one) so it can
-          save the entry. "Download credentials" gets you a JSON file with
-          everything below.
+          "Save to password manager" submits the credentials so 1Password,
+          Bitwarden, or your browser's built-in manager can offer to save
+          them. "Download credentials" gets you a JSON file with everything
+          below.
         </p>
       </section>
 
@@ -566,6 +625,10 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
         <p class="text-sm text-base-content/60 mt-1">
           Add this block to your Claude Desktop MCP config
           (<code class="text-xs">claude_desktop_config.json</code>).
+          Configs for Claude Code, ChatGPT, Cursor, and curl are in the <.link
+            navigate="/docs/brain/connect"
+            class="underline underline-offset-4 hover:opacity-80"
+          >connect-an-agent docs</.link>.
         </p>
         <pre class="mt-3 p-4 rounded bg-base-content/10 text-xs overflow-x-auto"><%= @claude_config %></pre>
       </section>
@@ -717,8 +780,15 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
       }
     }
 
+    # Percent-encode (URI.encode), NOT form-encode (URI.encode_www_form).
+    # Form-encoding turns every space into `+`; browsers downloading a
+    # data: URL preserve those `+` chars literally because nothing on
+    # the data-URL path treats `+` as a space. Result: every space in
+    # the pretty-printed JSON would land in the downloaded file as `+`,
+    # which is what the user reported. Plain percent-encoding (%20)
+    # round-trips through the browser cleanly.
     "data:application/json;charset=utf-8," <>
-      URI.encode_www_form(Jason.encode!(payload, pretty: true))
+      URI.encode(Jason.encode!(payload, pretty: true))
   end
 
   defp download_filename(memory, minted) do

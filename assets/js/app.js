@@ -265,6 +265,78 @@ const liveSocket = new LiveSocket("/live", Socket, {
         // a flash error left the form populated). Resync the auto-grow.
         if (this.ta && this.autogrow) this.autogrow()
       }
+    },
+
+    // Persist the connection-create reveal across LiveView reconnects.
+    //
+    // Phoenix LiveView re-runs `mount/3` on every websocket reconnect
+    // (tab blur, laptop sleep, flaky network) — which drops the
+    // freshly-minted token off the page mid-copy. The server can't
+    // re-derive the token (we only store the SHA-256 hash). Solution:
+    // when the server mints a token it pushes `minted-persist` with
+    // the payload; this hook stores it under `gbrain:minted:<memory_id>`
+    // in sessionStorage. On mount, the hook reads sessionStorage and
+    // pushes the value back to the server via `restore_minted`, which
+    // re-assigns `:minted` so the reveal screen survives. Token never
+    // round-trips through the server again.
+    //
+    // sessionStorage (not localStorage) so closing the tab clears it —
+    // the token is a "show once, copy now" credential, not a long-lived
+    // record. Dismiss button + the server's `minted-clear` event both
+    // wipe the stash deterministically.
+    // Let password managers (1Password, Bitwarden, browser-built-in)
+    // detect a saveable credential submit, then prevent page navigation.
+    //
+    // The flow: the user clicks the submit button → the browser dispatches
+    // a `submit` event. Password-manager extensions register their own
+    // listener on `document` (capture phase) and offer to save when they
+    // see fields with autocomplete="username" + autocomplete="new-password".
+    // We register our handler in the bubble phase and call preventDefault()
+    // there — that runs AFTER the extension's capture handler, so the
+    // save offer fires while the page stays put. Without this hook, the
+    // form would either submit (page navigates, no chance to save) or be
+    // swallowed by phx-submit (extension never sees the event).
+    SaveCredentials: {
+      mounted() {
+        this.handler = (e) => {
+          // bubble phase — password manager has already seen the event
+          e.preventDefault()
+        }
+        this.el.addEventListener("submit", this.handler)
+      },
+      destroyed() {
+        if (this.handler) this.el.removeEventListener("submit", this.handler)
+      }
+    },
+
+    MintedReveal: {
+      mounted() {
+        const memoryId = this.el.dataset.memoryId
+        if (!memoryId) return
+
+        this.key = `gbrain:minted:${memoryId}`
+
+        this.handleEvent("minted-persist", ({ minted }) => {
+          try { sessionStorage.setItem(this.key, JSON.stringify(minted)) } catch (_) {}
+        })
+
+        this.handleEvent("minted-clear", () => {
+          try { sessionStorage.removeItem(this.key) } catch (_) {}
+        })
+
+        // Try to restore on mount. If the server is already showing a
+        // mint (race: the LV re-mounted milliseconds after the create
+        // event), the server will overwrite our restore — fine.
+        try {
+          const raw = sessionStorage.getItem(this.key)
+          if (raw) {
+            const minted = JSON.parse(raw)
+            if (minted && minted.name && minted.token) {
+              this.pushEvent("restore_minted", minted)
+            }
+          }
+        } catch (_) {}
+      }
     }
   },
 })

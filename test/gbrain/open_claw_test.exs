@@ -290,6 +290,32 @@ defmodule GBrain.OpenClawTest do
                "Anthropic rate limit exceeded"
     end
 
+    test "raw upstream auth wire shape gets rewritten to operator-facing prose" do
+      # The exact shape openclaw bubbles up when the inference proxy's
+      # stored Anthropic key is stale/revoked. Pin this — a regression
+      # that puts "HTTP 401 authentication_error: invalid x-api-key" in
+      # front of a customer is a "polish is the product" violation.
+      humanized =
+        OpenClaw.humanize_chat_error("HTTP 401 authentication_error: invalid x-api-key")
+
+      refute humanized =~ "HTTP 401"
+      refute humanized =~ "authentication_error"
+      refute humanized =~ "x-api-key"
+      assert humanized =~ ~r/rotate|operator|credentials/i
+    end
+
+    test "no_provider_key wire reason gets rewritten" do
+      humanized = OpenClaw.humanize_chat_error("no_provider_key")
+      refute humanized =~ "no_provider_key"
+      assert humanized =~ ~r/configured|operator/i
+    end
+
+    test "raw HTTP 429 wire shape gets rewritten" do
+      humanized = OpenClaw.humanize_chat_error("HTTP 429 too many requests")
+      refute humanized =~ "HTTP 429"
+      assert humanized =~ ~r/rate.?limit/i
+    end
+
     test "known atoms render as plain prose without leaking the atom" do
       for reason <- [
             :gateway_readiness_timeout,

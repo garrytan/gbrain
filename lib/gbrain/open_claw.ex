@@ -368,7 +368,32 @@ defmodule GBrain.OpenClaw do
   as the generic fallback; if you see that warning, add a clause.
   """
   @spec humanize_chat_error(term()) :: String.t()
-  def humanize_chat_error(reason) when is_binary(reason), do: reason
+  def humanize_chat_error(reason) when is_binary(reason) do
+    cond do
+      # Raw upstream auth error surfaced from openclaw — the provider
+      # rejected our key. Match the literal wire shape
+      # (`HTTP 401 authentication_error: invalid x-api-key`); a
+      # already-humanized message that happens to mention "401" won't
+      # match because we require both the HTTP-prefix AND the
+      # authentication_error tag.
+      Regex.match?(~r/\bHTTP 40[13]\b.*authentication_error/, reason) ->
+        "The AI provider rejected our credentials. An operator needs " <>
+          "to rotate the configured API key — chat will work again once that's done."
+
+      # Inference proxy 502 with no_provider_key reason.
+      Regex.match?(~r/no_provider_key/, reason) ->
+        "The AI provider isn't configured for this environment yet. " <>
+          "An operator needs to set the provider API key."
+
+      # Raw upstream 429 wire shape. Already-humanized prose with
+      # "rate limit" passes through.
+      Regex.match?(~r/\bHTTP 429\b/, reason) ->
+        "The AI provider is rate-limiting us right now. Try again in a moment."
+
+      true ->
+        reason
+    end
+  end
 
   def humanize_chat_error(:gateway_readiness_timeout) do
     "The brain didn't answer in time. It may still be starting up — try again in a moment."
