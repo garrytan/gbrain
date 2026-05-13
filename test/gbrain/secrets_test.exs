@@ -141,6 +141,16 @@ defmodule GBrain.SecretsTest do
       assert :ok = Secrets.check_boot_env!()
     end
 
+    test "passes for ANTHROPIC_API_KEY carrying a real anthropic key (Fly-secret boot path)" do
+      System.put_env("ANTHROPIC_API_KEY", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890")
+      assert :ok = Secrets.check_boot_env!()
+    end
+
+    test "passes for OPENAI_API_KEY carrying a real openai_project key" do
+      System.put_env("OPENAI_API_KEY", "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890")
+      assert :ok = Secrets.check_boot_env!()
+    end
+
     test "raises when an Anthropic key sits in a random env var" do
       System.put_env("SOME_RANDOM_VAR", "sk-ant-api03-abcdefghijklmnopqrstuvwxyz1234567890")
 
@@ -149,10 +159,11 @@ defmodule GBrain.SecretsTest do
       end
     end
 
-    test "raises when an OpenAI key sits in ANTHROPIC_API_KEY by mistake" do
-      # ANTHROPIC_API_KEY is not in @boot_carriers — there's no
-      # legitimate reason for it to exist at boot anymore. (export_env
-      # is dead; the proxy reads from Application config.)
+    test "raises when an OpenAI key sits in ANTHROPIC_API_KEY by mistake (crossed shape)" do
+      # ANTHROPIC_API_KEY is a legitimate boot carrier for an
+      # :anthropic-shaped value (Fly secrets path). But if the *wrong*
+      # provider key shows up there, that's the kind of operator
+      # mistake we want to catch loudly.
       System.put_env("ANTHROPIC_API_KEY", "sk-proj-abcdefghijklmnopqrstuvwxyz1234567890")
 
       assert_raise RuntimeError, ~r/openai_project/, fn ->

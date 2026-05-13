@@ -109,6 +109,8 @@ defmodule GBrain.Secrets do
     FLY_API_TOKEN
     CREDENTIALS_KEY
     GBRAIN_TARGET_KEY
+    ANTHROPIC_API_KEY
+    OPENAI_API_KEY
   )
 
   @doc """
@@ -173,6 +175,8 @@ defmodule GBrain.Secrets do
   # keep them in @boot_carriers so `drop_boot_secrets/0` clears them.
   defp expected?("FLY_ACCESS_TOKEN", kinds), do: kinds == [:fly_macaroon]
   defp expected?("FLY_API_TOKEN", kinds), do: kinds == [:fly_macaroon]
+  defp expected?("ANTHROPIC_API_KEY", kinds), do: kinds == [:anthropic]
+  defp expected?("OPENAI_API_KEY", kinds), do: kinds == [:openai_project]
 
   defp expected?(var, kinds) when is_binary(var) do
     String.ends_with?(var, "_FLY_ACCESS_TOKEN") and kinds == [:fly_macaroon]
