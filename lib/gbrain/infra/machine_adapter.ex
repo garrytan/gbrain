@@ -3,27 +3,22 @@ defmodule GBrain.Infra.MachineAdapter do
   Behaviour every backend (Docker for dev, Fly for prod) implements.
 
   Thin wrapper over the underlying platform. No business logic here —
-  orchestration lives in `GBrain.Harnesses` and `GBrain.Memories`.
-  Adapters take a string `name` for naming containers, machines, and
-  volumes — derived by the caller from the unified `machines.id`
-  integer.
+  orchestration lives behind the `GBrain.Machines` facade. Adapters
+  take a string `name` for naming containers, machines, and volumes —
+  derived by the caller from the unified `machines.id` integer.
 
-  ## App lifecycle (`ensure_app/0`)
+  ## App scoping (Fly)
 
-  On Fly, every tenant machine runs in a single shared app per target
-  (`gbrain-machines-<target>`). The orchestrator calls `ensure_app/0`
-  before creating a machine; it's idempotent. On adapters where "app"
-  is not a primitive (Docker, Stub), it's a no-op.
+  Every Fly machine lives in its own app named `gbrain-app-<machine_id>`.
+  `create_machine/2` creates the app inline (idempotent) and the
+  machine in one operation. `destroy_machine/2` deletes the app, which
+  cascades to the machine + volume.
 
-  ## `app_name` opt on per-resource ops
-
-  All other callbacks accept an optional `:app_name` in opts. The
-  Fly adapter requires it (every URL it builds is scoped to that
-  app); Docker and Stub ignore it. Callers get the right value via
-  `per_call_opts/0` — the adapter knows how to compute its own opts
-  (Fly: `[app_name: ...]`; Docker/Stub: `[]`) so callers in
-  `GBrain.Harnesses` / `GBrain.Memories` don't need to import Fly
-  internals.
+  Callbacks that operate on an existing Fly resource (start, stop,
+  destroy, get_status, machine_health, exec, endpoint) take the app
+  name via `opts[:app_name]`. The `Machines` facade computes that for
+  every machine via `Machines.adapter_opts_for/1`; adapter callers
+  never see it.
   """
 
   @type name :: String.t()
@@ -40,8 +35,6 @@ defmodule GBrain.Infra.MachineAdapter do
   option, but Docker and Fly both do.
   """
   @type labels :: [{String.t() | atom(), String.t() | atom()}]
-
-  @callback ensure_app() :: :ok | {:error, term()}
 
   @callback create_volume(name :: name(), opts :: keyword()) ::
               {:ok, %{id: volume_id()}} | {:error, term()}
@@ -130,40 +123,6 @@ defmodule GBrain.Infra.MachineAdapter do
               {:ok, endpoint()} | {:error, term()}
 
   @doc """
-  Reconstruct the canonical endpoint for a machine name *as the
-  adapter currently configures it*. Used by the mothership's
-  in-place repair flow when a stored `endpoint_url` is stale (port
-  changed, hostname format changed, etc.) and we want to re-stamp
-  without destroying + recreating the machine.
-
-  The shape matches `create_machine/2`'s `:endpoint` return value so
-  callers can feed it into the same `store_endpoint_url` path.
-
-  Deprecated — superseded by `endpoint/2`. Kept during Phase 2 of
-  the Machines-as-facade refactor so existing app code still works;
-  removed in Phase 3.
-  """
-  @callback endpoint_for(name :: name(), opts :: keyword()) ::
-              {:ok, endpoint()} | {:error, term()}
-
-  @doc """
-  Endpoint for the machine's notes HTTP server (`packages/openclaw-to-gbrain-host/src/notes.ts`).
-  Same shape as `endpoint_for/2` but pointed at the notes port the
-  adapter publishes for this machine.
-
-  Each adapter encapsulates its own port-mapping convention:
-    * Fly: same host (`<app>.flycast`), port `18_790`.
-    * Docker dev: same loopback host, but the published host port
-      differs from the gateway port (host-port-mapping convention).
-
-  Surfaced as a separate callback so the protocol layer
-  (`GBrain.OpenClaw.Notes`) doesn't have to know about adapter
-  internals.
-  """
-  @callback notes_endpoint_for(name :: name(), opts :: keyword()) ::
-              {:ok, endpoint()} | {:error, term()}
-
-  @doc """
   Read-only deep-state probe of a machine. Returns a normalized
   snapshot the classifier in `GBrain.Harnesses.compute_health/1`
   consumes.
@@ -223,40 +182,6 @@ defmodule GBrain.Infra.MachineAdapter do
   Each map should at minimum carry `"name"` (string app name).
   """
   @callback list_org_apps() :: {:ok, [map()]} | {:error, term()}
-
-  @doc """
-  Per-call opts the adapter wants threaded through every call
-  (`create_machine`, `destroy_machine`, `inspect_machine`, `exec`, …).
-  Lets `GBrain.Harnesses` / `GBrain.Memories` stay provider-neutral —
-  it asks the adapter what to pass instead of importing Fly internals
-  to compute it.
-
-  Fly returns `[app_name: Safety.app_name!()]`. Docker and Stub
-  return `[]`. Callers pass the result through unchanged.
-  """
-  @callback per_call_opts() :: keyword()
-
-  @doc """
-  HTTP headers the mothership must include in every request that
-  needs to land on a *specific* tenant machine (not just "any
-  machine in the app").
-
-  On Fly, all tenant machines for a target share one app + one
-  flycast IP. `<app>.flycast` DNS resolves to the app-wide Fly proxy
-  which load-balances across every machine in the app. To pin a
-  request to a specific machine the adapter returns
-  `[{"fly-force-instance-id", external_id}]`; the proxy honors that
-  header and routes only to the machine whose id matches. Without
-  it, the mothership's pairing call (or any per-machine health
-  probe) round-robins onto a random tenant, which is meaningless.
-
-  Docker dev returns `[]` — there is no proxy; each machine has its
-  own loopback port mapping, so the URL itself targets it.
-
-  See https://fly.io/docs/networking/flycast/#routing-to-a-specific-machine.
-  """
-  @callback instance_headers(external_id :: String.t(), opts :: keyword()) ::
-              [{String.t(), String.t()}]
 
   @typedoc """
   Result of `audit_drift/1`. `:not_applicable` for adapters that

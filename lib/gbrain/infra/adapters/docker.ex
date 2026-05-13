@@ -40,19 +40,9 @@ defmodule GBrain.Infra.Adapters.Docker do
   # Public API
   # ---------------------------------------------------------------------
 
-  # Docker has no "app" concept — everything's a container on the
-  # host. `ensure_app/0` is a no-op here; it exists on the behaviour
-  # for the Fly adapter to use.
-  @impl true
-  def ensure_app, do: :ok
-
   # Docker has no "org" concept. Drift checks are a Fly-only feature.
   @impl true
   def list_org_apps, do: {:ok, []}
-
-  # Docker calls don't need any per-tenant opts.
-  @impl true
-  def per_call_opts, do: []
 
   @impl true
   def audit_drift(_known_machine_ids), do: {:ok, :not_applicable}
@@ -174,16 +164,6 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
-  def endpoint_for(name, _opts \\ []) do
-    {:ok, %{host: "127.0.0.1", port: host_port_for(name)}}
-  end
-
-  @impl true
-  def notes_endpoint_for(name, _opts \\ []) do
-    {:ok, %{host: "127.0.0.1", port: notes_host_port_for(name)}}
-  end
-
-  @impl true
   def endpoint(name, _opts, port) when is_binary(name) and is_integer(port) do
     {:ok, %{host: "127.0.0.1", port: port_for(name, port)}}
   end
@@ -197,9 +177,6 @@ defmodule GBrain.Infra.Adapters.Docker do
   defp port_for(name, 18_789), do: host_port_for(name)
   defp port_for(name, 18_790), do: notes_host_port_for(name)
   defp port_for(name, other), do: host_port_for(name) + 20_000 + rem(other, 1_000)
-
-  @impl true
-  def instance_headers(_external_id, _opts \\ []), do: []
 
   @impl true
   def inspect_machine(machine_id, _opts \\ []) do

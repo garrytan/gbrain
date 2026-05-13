@@ -41,13 +41,6 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def ensure_app do
-    record({:ensure_app})
-    Agent.update(agent(), fn s -> %{s | app_ensured: true} end)
-    :ok
-  end
-
-  @impl true
   def list_org_apps do
     record({:list_org_apps})
     {:ok, []}
@@ -134,64 +127,38 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
-  def endpoint_for(name, opts \\ []) do
-    record({:endpoint_for, name, opts})
-    {:ok, %{host: "localhost", port: 18_042}}
-  end
-
-  @impl true
   def endpoint(name, opts, port) when is_binary(name) and is_integer(port) do
     record({:endpoint, name, opts, port})
-    # Same id-encoding scheme as notes_endpoint_for so the StubClient
-    # can recover the canonical id from the URL.
-    id =
-      case Regex.run(~r/^gbrain-machine-(\d+)$/, name) do
-        [_, n] -> String.to_integer(n)
-        _ -> 0
-      end
-
-    {:ok, %{host: "127.0.0.1", port: 28_000 + id + port_offset(port)}}
+    # Encode the canonical machine id in the host port so the
+    # StubClient can recover it from the URL when serving canned
+    # responses (LiveView tests run mount in a separate process from
+    # the test pid, so we can't use the test's process dictionary).
+    # Two name shapes get picked apart here:
+    #
+    #   * `gbrain-machine-<machine_id>` — the unified-machines name.
+    #   * `b<harness_id>` — pre-machine fallback used by some tests.
+    #
+    # Both encode to `28_000 + id` regardless of internal port — the
+    # StubClient looks at the request path to disambiguate routes,
+    # not the port. Real adapters (Docker, Fly) differentiate gateway
+    # vs notes via distinct host:port pairs; the stub doesn't need to.
+    id = parse_id(name)
+    {:ok, %{host: "127.0.0.1", port: 28_000 + id}}
   end
 
-  defp port_offset(18_789), do: 0
-  defp port_offset(18_790), do: 10_000
-  defp port_offset(_), do: 20_000
+  defp parse_id(name) do
+    cond do
+      match = Regex.run(~r/^gbrain-machine-(\d+)$/, name) ->
+        [_, n] = match
+        String.to_integer(n)
 
-  @impl true
-  def instance_headers(_external_id, _opts \\ []), do: []
+      match = Regex.run(~r/^b(\d+)$/, name) ->
+        [_, n] = match
+        String.to_integer(n)
 
-  @impl true
-  def notes_endpoint_for(name, opts \\ []) do
-    record({:notes_endpoint_for, name, opts})
-
-    # Encode the canonical id in the port so the StubClient can recover
-    # it from the URL when serving canned responses (LiveView tests run
-    # mount in a separate process from the test pid, so we can't use
-    # the test's process dictionary). Two name shapes get picked apart
-    # here:
-    #
-    #   * `b<harness_id>` — pre-machine fallback returned by
-    #     `Harnesses.adapter_name/1` when the harness hasn't been
-    #     attached to a machine row yet.
-    #   * `gbrain-machine-<machine_id>` — the unified-machines name.
-    #     Tests that stage StubClient responses by harness id keep
-    #     working because their fixture uses the harness id as the
-    #     machine id (one harness, one machine).
-    id =
-      cond do
-        match = Regex.run(~r/^gbrain-machine-(\d+)$/, name) ->
-          [_, n] = match
-          String.to_integer(n)
-
-        match = Regex.run(~r/^b(\d+)$/, name) ->
-          [_, n] = match
-          String.to_integer(n)
-
-        true ->
-          0
-      end
-
-    {:ok, %{host: "127.0.0.1", port: 28_000 + id}}
+      true ->
+        0
+    end
   end
 
   @impl true
@@ -233,9 +200,6 @@ defmodule GBrain.Infra.Adapters.Stub do
       _ -> {:ok, ""}
     end
   end
-
-  @impl true
-  def per_call_opts, do: []
 
   @impl true
   def audit_drift(_known_machine_ids), do: {:ok, :not_applicable}

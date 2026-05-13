@@ -7,61 +7,59 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
   Five independent layers protect the control plane and other
   targets' tenants:
 
-    1. **Construction is structural.** The app name is computed from
-       `(target,)` — never from a raw string a caller hands in. The
-       machine name is computed from `(machine_id,)`, where
-       `machine_id` is the unified `machines.id` integer.
+    1. **Construction is structural.** App + machine names are computed
+       from `machine_id` (the unified `machines.id` integer) — never
+       from a raw string a caller hands in. One Fly app per machine.
     2. **Allowlist regex.** Every constructed name is matched against
        its expected pattern (one for app, one for machine). Anything
        that doesn't match raises before any HTTP call goes out.
-    3. **Hardcoded blocklist.** Even if a malformed value somehow
-       passed the regex, a list of known control-plane apps is
-       rejected outright.
-    4. **Cross-target rejection.** A staging mothership refuses to
-       act on `gbrain-machines-production` and vice versa. The embedded
-       target must equal the running process's `:gbrain, :target`
-       config.
+    3. **Hardcoded blocklist.** A list of known control-plane apps is
+       rejected outright even if a malformed value somehow passed the
+       regex.
+    4. **Org scoping.** Fly's org membership is what stops a staging
+       mothership from reaching a production tenant — staging and
+       production live in separate Fly orgs and use separate API
+       tokens. We assert the org on app create.
     5. **Pre-flight verification.** Before any destructive operation
        (`machines delete`, `volumes delete`), the caller passes the
        live response from a `GET` against the resource through
        `assert_belongs_to_machine!/2` to confirm the resource Fly
        thinks it's about to delete really matches the expected name.
-
-  A bug that wants to delete the mothership — or a peer target's
-  resources — has to defeat all five.
   """
 
-  @app_prefix "gbrain-machines-"
+  @app_prefix "gbrain-app-"
   @machine_prefix "gbrain-machine-"
-  @valid_targets ~w(staging production)
-  # Two valid app shapes:
-  #   1. Shared-app (current, all new provisions):
-  #      `gbrain-machines-<target>`
-  #   2. Legacy per-tenant-app (rows pre-dating the shared-app pivot):
-  #      `gbrain-tenant-<target>-<id>` — staging still has a handful.
-  # The cross-target check (defense layer 4) reads the embedded target
-  # from capture group 1 in both forms, so we never let a staging
-  # mothership reach a production tenant regardless of which shape.
-  @valid_app_re ~r/^(?:gbrain-machines-(staging|production)|gbrain-tenant-(staging|production)-\d+)$/
+  @valid_app_re ~r/^gbrain-app-\d+$/
   @valid_machine_re ~r/^gbrain-machine-\d+$/
   @control_plane_apps ~w(gbrain gbrain-staging gbrain-production gbrain-staging-runtime gbrain-production-runtime)
 
   @doc """
-  The Fly app name for the running target. One shared app per target
-  holds every tenant machine. Validated on the way out — a caller can
-  never receive a malformed name from this function.
+  The Fly app name for a given `machine_id` (the unified
+  `GBrain.Machines.Machine` row's primary key). One Fly app per
+  machine; the app's only purpose is to scope the machine + volume
+  and provide its own flycast IP.
   """
-  @spec app_name!() :: String.t()
-  def app_name! do
-    target = current_target!()
-    name = "#{@app_prefix}#{target}"
+  @spec app_name!(integer()) :: String.t()
+  def app_name!(machine_id) when is_integer(machine_id) and machine_id > 0 do
+    name = "#{@app_prefix}#{machine_id}"
     assert_safe_app!(name)
     name
   end
 
   @doc """
-  The Fly machine name for a given `machine_id` (the unified
-  `GBrain.Machines.Machine` row's primary key).
+  Extract `machine_id` from a `gbrain-app-<id>` string. Raises if the
+  name doesn't match the expected shape — fail-closed.
+  """
+  @spec machine_id_from_app!(String.t()) :: integer()
+  def machine_id_from_app!(name) when is_binary(name) do
+    case Regex.run(~r/^gbrain-app-(\d+)$/, name) do
+      [_, id] -> String.to_integer(id)
+      _ -> raise "REFUSING: app name #{inspect(name)} does not embed a machine_id"
+    end
+  end
+
+  @doc """
+  The Fly machine name for a given `machine_id`.
   """
   @spec machine_name!(integer()) :: String.t()
   def machine_name!(machine_id) when is_integer(machine_id) and machine_id > 0 do
@@ -71,31 +69,9 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
   end
 
   @doc """
-  Read the configured target. Raises if missing or unknown — never
-  guesses, never falls back.
-  """
-  @spec current_target!() :: String.t()
-  def current_target! do
-    case Application.get_env(:gbrain, :target) do
-      target when target in @valid_targets ->
-        target
-
-      nil ->
-        raise """
-        Fly adapter: :gbrain, :target is not configured.
-        Set GBRAIN_TARGET=staging|production in the runtime env.
-        """
-
-      other ->
-        raise "Fly adapter: invalid target #{inspect(other)}; must be one of #{inspect(@valid_targets)}"
-    end
-  end
-
-  @doc """
-  Validate an app name against the allowlist regex, the blocklist,
-  AND the running process's target. Raises immediately if any check
-  fails. Returns the name on success so it can be inlined:
-  `name = assert_safe!(name)`.
+  Validate an app name against the allowlist regex and the blocklist.
+  Raises immediately if any check fails. Returns the name on success
+  so it can be inlined: `name = assert_safe!(name)`.
 
   This is the single function every URL builder funnels through.
   """
@@ -121,12 +97,10 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
       not Regex.match?(@valid_app_re, name) ->
         raise """
         REFUSING Fly API call: app name #{inspect(name)} did not
-        match the shared-app pattern #{inspect(Regex.source(@valid_app_re))}.
-        The adapter only operates on the gbrain-machines-<target> app.
+        match the per-tenant-app pattern #{inspect(Regex.source(@valid_app_re))}.
         """
 
       true ->
-        assert_target_matches_app!(name)
         name
     end
   end
@@ -150,40 +124,6 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
 
   def assert_safe_machine_name!(other) do
     raise "REFUSING Fly API call: machine name must be a binary, got #{inspect(other)}"
-  end
-
-  # Defense layer 4: even though the regex accepts both staging and
-  # production app names, a running process is bound to exactly one
-  # target. A staging mothership has no business issuing API calls
-  # against the production app and vice versa.
-  #
-  # The regex has two alternations (shared-app + legacy per-tenant)
-  # with the target in capture group 1 or 2. Take whichever non-empty
-  # group matched.
-  defp assert_target_matches_app!(name) do
-    expected = current_target!()
-
-    case Regex.run(@valid_app_re, name) do
-      [_ | groups] ->
-        case Enum.find(groups, &(&1 != "")) do
-          ^expected ->
-            :ok
-
-          embedded when is_binary(embedded) ->
-            raise """
-            REFUSING Fly API call: app name #{inspect(name)} embeds target
-            #{inspect(embedded)} but this process is configured for target
-            #{inspect(expected)}. A target's mothership only operates on
-            its own resources.
-            """
-
-          _ ->
-            raise "REFUSING Fly API call: could not extract target from #{inspect(name)}."
-        end
-
-      _ ->
-        raise "REFUSING Fly API call: could not extract target from #{inspect(name)}."
-    end
   end
 
   @doc """
@@ -221,16 +161,4 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
         :ok
     end
   end
-
-  @doc """
-  True only when `name` is THE shared app for the running target.
-  Used by janitor jobs walking the org's full app list.
-  """
-  @spec is_shared_app?(String.t()) :: boolean()
-  def is_shared_app?(name) when is_binary(name) do
-    expected = current_target!()
-    name == "#{@app_prefix}#{expected}"
-  end
-
-  def is_shared_app?(_), do: false
 end

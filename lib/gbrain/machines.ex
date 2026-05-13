@@ -40,39 +40,19 @@ defmodule GBrain.Machines do
   def adapter_name(%Machine{id: id}) when is_integer(id), do: "gbrain-machine-#{id}"
 
   @doc """
-  Adapter `per_call_opts` to use when talking to *this specific*
-  machine — as opposed to the global "current target's shared app"
-  opts. On Fly, threads the machine's actual `app_name` (from
-  `machine_fly_details`) so legacy per-tenant-app machines route
-  to the right Fly app. Falls back to `adapter.per_call_opts()`
-  when no fly_detail row exists (Docker dev, brand-new machines
-  before fly_detail is stamped, future adapters).
+  Adapter opts for talking to a specific machine. On Fly the only
+  per-call opt is the machine's app name (`gbrain-app-<id>`) — every
+  API call needs it. On Docker there are no per-call opts.
 
   Single source of truth for "how do I reach this machine" — used
   by `Machines.http_*` (L2 HTTP probes, MCP, OAuth) and the L1
   adapter probe (`Machines.machine_health/1`).
   """
   @spec adapter_opts_for(Machine.t()) :: keyword()
-  def adapter_opts_for(%Machine{} = machine) do
-    adapter = GBrain.Infra.MachineAdapter.adapter()
+  def adapter_opts_for(%Machine{adapter: :fly, id: id}) when is_integer(id),
+    do: [app_name: GBrain.Infra.Adapters.Fly.Safety.app_name!(id)]
 
-    case machine_app_name(machine) do
-      app when is_binary(app) and app != "" -> [app_name: app]
-      _ -> adapter.per_call_opts()
-    end
-  end
-
-  defp machine_app_name(%Machine{fly_detail: %{app_name: name}}) when is_binary(name),
-    do: name
-
-  defp machine_app_name(%Machine{id: id}) when is_integer(id) do
-    case Repo.get_by(GBrain.Machines.FlyDetail, machine_id: id) do
-      %GBrain.Machines.FlyDetail{app_name: name} when is_binary(name) -> name
-      _ -> nil
-    end
-  end
-
-  defp machine_app_name(_), do: nil
+  def adapter_opts_for(%Machine{}), do: []
 
   @spec create(map()) :: {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
   def create(attrs) do
@@ -117,10 +97,10 @@ defmodule GBrain.Machines do
   @spec exec(Machine.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
   def exec(%Machine{external_id: nil}, _cmd), do: {:error, :no_external_id}
 
-  def exec(%Machine{external_id: external_id}, cmd)
+  def exec(%Machine{external_id: external_id} = machine, cmd)
       when is_binary(external_id) and is_list(cmd) do
     adapter = MachineAdapter.adapter()
-    adapter.exec(external_id, cmd, adapter.per_call_opts())
+    adapter.exec(external_id, cmd, adapter_opts_for(machine))
   end
 
   @doc """
@@ -180,17 +160,16 @@ defmodule GBrain.Machines do
 
   @doc """
   Resolve a Harness/Memory to its OpenClaw notes-plugin endpoint
-  (host + port). The plugin listens on a different port than the
-  agent gateway; the adapter's `notes_endpoint_for/2` gives us the
-  right one.
+  (host + port). The plugin listens on a different port (18790)
+  than the agent gateway; the adapter's `endpoint/3` maps that to a
+  reachable host:port.
   """
   @spec notes_endpoint(Harness.t() | Memory.t()) ::
           {:ok, %{host: String.t(), port: integer()}} | {:error, term()}
   def notes_endpoint(owner) do
     with {:ok, %Machine{} = machine} <- endpoint(owner) do
       adapter = MachineAdapter.adapter()
-      tenant_opts = adapter.per_call_opts()
-      adapter.notes_endpoint_for(adapter_name(machine), tenant_opts)
+      adapter.endpoint(adapter_name(machine), adapter_opts_for(machine), 18_790)
     end
   end
 
@@ -492,8 +471,10 @@ defmodule GBrain.Machines do
     end
   end
 
-  # Build the base URL + per-call Req opts (headers + connect_options)
-  # for talking to a specific machine on a specific internal port.
+  # Build the base URL + per-call Req opts (connect_options) for
+  # talking to a specific machine on a specific internal port. With
+  # one Fly app per machine, the app-wide flycast IP routes directly
+  # to the machine — no per-instance routing header is needed.
   defp adapter_request_opts(%Machine{} = machine, port) do
     adapter = MachineAdapter.adapter()
     name = adapter_name(machine)
@@ -501,12 +482,7 @@ defmodule GBrain.Machines do
 
     with {:ok, %{host: host, port: resolved_port}} <- adapter.endpoint(name, tenant_opts, port) do
       base = "http://#{host}:#{resolved_port}"
-
-      opts = [
-        headers: adapter.instance_headers(machine.external_id, tenant_opts),
-        connect_options: tenant_connect_options(base)
-      ]
-
+      opts = [connect_options: tenant_connect_options(base)]
       {:ok, base, opts}
     end
   end
@@ -606,8 +582,7 @@ defmodule GBrain.Machines do
     tenant_opts = adapter_opts_for(machine)
     labels = Map.get(spec, :labels, [])
 
-    with :ok <- maybe_ensure_app(adapter),
-         {:ok, %{id: volume_id}} <-
+    with {:ok, %{id: volume_id}} <-
            adapter.create_volume(
              adapter_name(machine),
              [labels: labels, size_gb: spec.volume_gb] ++ tenant_opts
@@ -660,7 +635,6 @@ defmodule GBrain.Machines do
     labels = Map.get(spec, :labels, [])
 
     with :ok <- maybe_destroy_machine(adapter, existing_external_id, tenant_opts),
-         :ok <- maybe_ensure_app(adapter),
          {:ok, %{id: new_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              adapter_name(machine),
@@ -687,7 +661,7 @@ defmodule GBrain.Machines do
        }) do
     case upsert_fly_detail(%{
            machine_id: machine_id,
-           app_name: GBrain.Infra.Adapters.Fly.Safety.app_name!(),
+           app_name: GBrain.Infra.Adapters.Fly.Safety.app_name!(machine_id),
            fly_machine_id: fly_machine_id,
            volume_id: volume_id,
            private_host: host
@@ -850,14 +824,6 @@ defmodule GBrain.Machines do
       GBrain.Infra.Adapters.Docker -> :docker
       GBrain.Infra.Adapters.Fly -> :fly
       _ -> :docker
-    end
-  end
-
-  defp maybe_ensure_app(adapter) do
-    if function_exported?(adapter, :ensure_app, 0) do
-      adapter.ensure_app()
-    else
-      :ok
     end
   end
 
