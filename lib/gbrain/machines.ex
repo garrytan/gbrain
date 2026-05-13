@@ -120,18 +120,7 @@ defmodule GBrain.Machines do
           {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
   def store_endpoint_url(%Machine{} = machine, %{host: host, port: port})
       when is_binary(host) and is_integer(port) do
-    # `ws://` scheme by convention — callers that talk plain HTTP do
-    # `Memories.machine_base_url/1`'s `ws_to_http` shift. URL-format
-    # literal IPv6 hosts with brackets so URI parsers (and Req's
-    # Finch pool keys) don't confuse the IPv6 colons with port
-    # separators.
-    formatted_host =
-      case :inet.parse_address(String.to_charlist(host)) do
-        {:ok, addr} when tuple_size(addr) == 8 -> "[#{host}]"
-        _ -> host
-      end
-
-    url = "ws://#{formatted_host}:#{port}"
+    url = "ws://#{host}:#{port}"
 
     machine
     |> Machine.endpoint_url_changeset(url)

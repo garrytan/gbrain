@@ -168,22 +168,15 @@ defmodule GBrain.Infra.Adapters.Fly do
     body = build_create_machine_body(name, opts)
 
     case post("/apps/#{app}/machines", body) do
-      {:ok, %{"id" => id, "private_ip" => ip}} when is_binary(ip) and ip != "" ->
-        # Direct 6PN private IPv6 — no flycast proxy, no DNS hop, no
-        # per-call routing header. Mothership talks straight to this
-        # machine's stable private address. Flycast was the wrong
-        # abstraction here: the proxy is for load-balancing across
-        # multiple machines, and we have exactly one machine per
-        # tenant. See `docs/architecture.md` if/when we need TLS on
-        # this wire as defense-in-depth.
-        {:ok, %{id: id, endpoint: %{host: ip, port: @gateway_port}}}
+      {:ok, %{"id" => id, "name" => machine_name}} ->
+        # Per-machine flycast: `<machine-name>.<app>.flycast` resolves
+        # to this specific machine within the shared app.
+        host = "#{machine_name}.#{app}.flycast"
+        {:ok, %{id: id, endpoint: %{host: host, port: @gateway_port}}}
 
       {:ok, %{"id" => id}} ->
-        # No private_ip in the response — shouldn't happen on the
-        # current Fly Machines API but raise loudly so we notice if
-        # the contract changes. Falling back to a flycast URL would
-        # silently break tenant routing.
-        raise "Fly create_machine response missing private_ip for machine #{id}"
+        # Older response shape — fall back to app-wide flycast.
+        {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @gateway_port}}}
 
       {:error, _} = err ->
         err
