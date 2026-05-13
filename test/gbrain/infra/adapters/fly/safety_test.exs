@@ -86,7 +86,7 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyTest do
       end
     end
 
-    test "rejects any name that doesn't match the shared-app pattern" do
+    test "rejects any name that doesn't match either app pattern" do
       Application.put_env(:gbrain, :target, "staging")
 
       for name <- [
@@ -94,7 +94,9 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyTest do
             "gbrain-machines-",
             "gbrain-machines",
             "gbrain-machines-staging-42",
-            "gbrain-tenant-staging-42",
+            "gbrain-tenant-staging-",
+            "gbrain-tenant-staging-abc",
+            "gbrain-tenant-preprod-1",
             "fly-builder-something",
             ""
           ] do
@@ -102,6 +104,25 @@ defmodule GBrain.Infra.Adapters.Fly.SafetyTest do
           Safety.assert_safe!(name)
         end
       end
+    end
+
+    test "accepts legacy per-tenant app names for the current target" do
+      Application.put_env(:gbrain, :target, "staging")
+      assert Safety.assert_safe!("gbrain-tenant-staging-5") == "gbrain-tenant-staging-5"
+      assert Safety.assert_safe!("gbrain-tenant-staging-42") == "gbrain-tenant-staging-42"
+
+      Application.put_env(:gbrain, :target, "production")
+      assert Safety.assert_safe!("gbrain-tenant-production-1") == "gbrain-tenant-production-1"
+    end
+
+    test "REFUSES a peer target's legacy app — cross-target rule applies to legacy form too" do
+      Application.put_env(:gbrain, :target, "staging")
+
+      assert_raise RuntimeError,
+                   ~r/embeds target.*production.*configured for target.*staging/s,
+                   fn ->
+                     Safety.assert_safe!("gbrain-tenant-production-7")
+                   end
     end
 
     test "rejects non-binary inputs" do

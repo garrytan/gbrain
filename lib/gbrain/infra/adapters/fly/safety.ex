@@ -34,7 +34,15 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
   @app_prefix "gbrain-machines-"
   @machine_prefix "gbrain-machine-"
   @valid_targets ~w(staging production)
-  @valid_app_re ~r/^gbrain-machines-(staging|production)$/
+  # Two valid app shapes:
+  #   1. Shared-app (current, all new provisions):
+  #      `gbrain-machines-<target>`
+  #   2. Legacy per-tenant-app (rows pre-dating the shared-app pivot):
+  #      `gbrain-tenant-<target>-<id>` — staging still has a handful.
+  # The cross-target check (defense layer 4) reads the embedded target
+  # from capture group 1 in both forms, so we never let a staging
+  # mothership reach a production tenant regardless of which shape.
+  @valid_app_re ~r/^(?:gbrain-machines-(staging|production)|gbrain-tenant-(staging|production)-\d+)$/
   @valid_machine_re ~r/^gbrain-machine-\d+$/
   @control_plane_apps ~w(gbrain gbrain-staging gbrain-production gbrain-staging-runtime gbrain-production-runtime)
 
@@ -148,20 +156,30 @@ defmodule GBrain.Infra.Adapters.Fly.Safety do
   # production app names, a running process is bound to exactly one
   # target. A staging mothership has no business issuing API calls
   # against the production app and vice versa.
+  #
+  # The regex has two alternations (shared-app + legacy per-tenant)
+  # with the target in capture group 1 or 2. Take whichever non-empty
+  # group matched.
   defp assert_target_matches_app!(name) do
     expected = current_target!()
 
     case Regex.run(@valid_app_re, name) do
-      [_, ^expected] ->
-        :ok
+      [_ | groups] ->
+        case Enum.find(groups, &(&1 != "")) do
+          ^expected ->
+            :ok
 
-      [_, embedded] ->
-        raise """
-        REFUSING Fly API call: app name #{inspect(name)} embeds target
-        #{inspect(embedded)} but this process is configured for target
-        #{inspect(expected)}. A target's mothership only operates on
-        its own resources.
-        """
+          embedded when is_binary(embedded) ->
+            raise """
+            REFUSING Fly API call: app name #{inspect(name)} embeds target
+            #{inspect(embedded)} but this process is configured for target
+            #{inspect(expected)}. A target's mothership only operates on
+            its own resources.
+            """
+
+          _ ->
+            raise "REFUSING Fly API call: could not extract target from #{inspect(name)}."
+        end
 
       _ ->
         raise "REFUSING Fly API call: could not extract target from #{inspect(name)}."
