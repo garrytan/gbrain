@@ -39,6 +39,7 @@ defmodule GBrain.Fleet.Recovery do
   require Logger
 
   alias GBrain.{Harnesses, Machines}
+  alias GBrain.Fleet.BlastRadius
   alias GBrain.Machines.Machine
   alias GBrain.Infra.MachineAdapter
   alias GBrain.Harnesses.Harness
@@ -170,8 +171,33 @@ defmodule GBrain.Fleet.Recovery do
       not cooldown_elapsed?(last && last.finished_at, cooldown_for(next_count), now) ->
         :ok
 
+      not BlastRadius.can_recover_machine?(machine) ->
+        Logger.info(
+          "[fleet/recovery] machine ##{machine.id} hit per-machine recovery cap; deferring"
+        )
+
+        :ok
+
+      not org_budget_available?(machine) ->
+        Logger.info(
+          "[fleet/recovery] org for machine ##{machine.id} hit org recovery cap; deferring"
+        )
+
+        :ok
+
       true ->
         attempt(machine, next_count)
+    end
+  end
+
+  # Resolve the org_id for the machine via whichever owner claims it.
+  # If neither does (orphan machine — shouldn't happen but be defensive),
+  # treat as "always under budget" — there's no org to rate-limit.
+  defp org_budget_available?(%Machine{} = machine) do
+    case owner_for(machine) do
+      {:harness, %Harness{org_id: org_id}} -> BlastRadius.can_recover_org?(org_id)
+      {:memory, %Memory{org_id: org_id}} -> BlastRadius.can_recover_org?(org_id)
+      :no_owner -> true
     end
   end
 
