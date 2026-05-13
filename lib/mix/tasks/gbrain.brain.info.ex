@@ -142,23 +142,24 @@ defmodule Mix.Tasks.Gbrain.Brain.Info do
   end
 
   defp print_health(memory) do
-    case GBrain.Memories.base_url(memory) do
-      {:ok, base} ->
-        url = "#{base}/health"
+    case GBrain.Memories.current_machine(memory) do
+      nil ->
+        print_section("Upstream /health", [{"error", "no machine attached"}])
 
-        case Req.get(url: url, retry: false, receive_timeout: 3_000) do
+      machine ->
+        case GBrain.Machines.http_get(machine, 18_789, "/health",
+               retry: false,
+               receive_timeout: 3_000
+             ) do
           {:ok, %{status: 200, body: body}} ->
-            print_section("Upstream /health", [{"url", url}, {"body", inspect(body)}])
+            print_section("Upstream /health", [{"body", inspect(body)}])
 
           {:ok, %{status: status}} ->
-            print_section("Upstream /health", [{"url", url}, {"status", status}])
+            print_section("Upstream /health", [{"status", status}])
 
           {:error, reason} ->
-            print_section("Upstream /health", [{"url", url}, {"error", inspect(reason)}])
+            print_section("Upstream /health", [{"error", inspect(reason)}])
         end
-
-      err ->
-        print_section("Upstream /health", [{"base_url error", inspect(err)}])
     end
   end
 

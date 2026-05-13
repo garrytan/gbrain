@@ -34,16 +34,13 @@ defmodule Mix.Tasks.Gbrain.Brain.Probe do
       GBrain.Memories.get(memory_id) ||
         Mix.raise("No memory with id #{memory_id}")
 
-    {:ok, base_url} =
-      case GBrain.Memories.base_url(memory) do
-        {:ok, _} = ok -> ok
-        err -> Mix.raise("base_url error: #{inspect(err)}")
-      end
-
-    url = "#{base_url}/health"
+    machine =
+      GBrain.Memories.current_machine(memory) ||
+        Mix.raise("Memory ##{memory_id} has no machine attached")
 
     Mix.shell().info(
-      "Probing #{url} #{n} times" <> if(gap_ms > 0, do: " (#{gap_ms}ms gap)", else: "")
+      "Probing /health on machine ##{machine.id} #{n} times" <>
+        if(gap_ms > 0, do: " (#{gap_ms}ms gap)", else: "")
     )
 
     Mix.shell().info("")
@@ -55,9 +52,14 @@ defmodule Mix.Tasks.Gbrain.Brain.Probe do
         started = System.monotonic_time(:millisecond)
 
         # Match HealthMonitor's call exactly:
-        # Req.get(url: url, retry: false, receive_timeout: 5_000)
+        # Machines.http_get(machine, 18789, "/health", retry: false, receive_timeout: 5_000)
         # |> Memories.classify_health_response/1
-        result = Req.get(url: url, retry: false, receive_timeout: 5_000)
+        result =
+          GBrain.Machines.http_get(machine, 18_789, "/health",
+            retry: false,
+            receive_timeout: 5_000
+          )
+
         classified = GBrain.Memories.classify_health_response(result)
 
         duration = System.monotonic_time(:millisecond) - started

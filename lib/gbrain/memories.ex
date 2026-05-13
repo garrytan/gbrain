@@ -260,20 +260,10 @@ defmodule GBrain.Memories do
   @spec exec(Memory.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
   def exec(%Memory{} = memory, cmd) when is_list(cmd) do
     case current_machine(memory) do
-      %Machine{external_id: id} when is_binary(id) ->
-        adapter = MachineAdapter.adapter()
-        adapter.exec(id, cmd, adapter.per_call_opts())
-
-      _ ->
-        {:error, :no_machine}
+      %Machine{} = machine -> Machines.exec(machine, cmd)
+      _ -> {:error, :no_machine}
     end
   end
-
-  @doc """
-  Resolve the canonical HTTP base URL for a memory's machine.
-  """
-  @spec base_url(Memory.t()) :: {:ok, String.t()} | {:error, term()}
-  def base_url(%Memory{} = memory), do: machine_base_url(memory)
 
   @doc """
   Provision a Memory's compute via the configured `MachineAdapter`.
@@ -464,8 +454,8 @@ defmodule GBrain.Memories do
   @spec mcp_call(Memory.t(), String.t(), map()) :: {:ok, term()} | {:error, term()}
   def mcp_call(%Memory{} = memory, tool_name, arguments \\ %{}) do
     with {:ok, %Memory{} = paired_memory} <- fetch_paired_memory(memory),
-         {:ok, base_url, http_opts} <- machine_base_url(paired_memory),
-         {:ok, access_token} <- mint_access_token(base_url, http_opts, paired_memory) do
+         {:ok, %Machine{} = machine} <- paired_memory_machine(paired_memory),
+         {:ok, access_token} <- mint_access_token(machine, paired_memory) do
       body = %{
         jsonrpc: "2.0",
         id: System.unique_integer([:positive]),
@@ -473,20 +463,16 @@ defmodule GBrain.Memories do
         params: %{name: tool_name, arguments: arguments}
       }
 
-      extra_headers = [
+      headers = [
         {"authorization", "Bearer #{access_token}"},
         {"accept", "application/json, text/event-stream"}
       ]
 
-      opts =
-        merge_http_headers(http_opts, extra_headers) ++
-          [
-            url: "#{base_url}/mcp",
-            json: body,
-            receive_timeout: 15_000
-          ]
-
-      case Req.post(opts) do
+      case Machines.http_post(machine, @gateway_port, "/mcp",
+             json: body,
+             headers: headers,
+             receive_timeout: 15_000
+           ) do
         {:ok, %Req.Response{status: 200, body: body}} ->
           decode_mcp_response(body)
 
@@ -497,14 +483,6 @@ defmodule GBrain.Memories do
           {:error, {:mcp_request_failed, reason}}
       end
     end
-  end
-
-  # Merge per-call headers into the adapter-supplied http_opts (which
-  # already carries `headers:` for instance routing). Concat both so
-  # the wire gets both the routing header and the per-call auth header.
-  defp merge_http_headers(http_opts, extra) do
-    base = Keyword.get(http_opts, :headers, [])
-    Keyword.put(http_opts, :headers, base ++ extra)
   end
 
   @doc "List pages in a memory."
@@ -727,38 +705,29 @@ defmodule GBrain.Memories do
     end
   end
 
-  # Returns `{:ok, base_url, http_opts}` for talking to the memory's
-  # current machine. `http_opts` carries the adapter-specific bits
-  # the caller must include in every Req call: dual-stack
-  # `connect_options` and (on Fly) the `fly-force-instance-id` header
-  # that pins routing to this specific machine through `<app>.flycast`.
-  # See `GBrain.Net.TenantHTTP.for_machine/2`.
-  defp machine_base_url(%Memory{} = memory) do
+  # Resolve a paired memory to its current Machine. Used by the MCP +
+  # token-exchange flows that have already validated `paired_memory`.
+  defp paired_memory_machine(%Memory{} = memory) do
     case current_machine(memory) do
       nil -> {:error, :no_machine}
       %Machine{external_id: nil} -> {:error, :no_external_id}
-      %Machine{} = machine -> GBrain.Net.TenantHTTP.for_machine(machine, :gateway)
+      %Machine{} = machine -> {:ok, machine}
     end
   end
 
-  defp mint_access_token(base_url, http_opts, %Memory{
+  defp mint_access_token(%Machine{} = machine, %Memory{
          internal_client_id: client_id,
          internal_client_secret_enc: client_secret
        }) do
-    opts =
-      http_opts ++
-        [
-          url: "#{base_url}/token",
-          form: [
-            grant_type: "client_credentials",
-            client_id: client_id,
-            client_secret: client_secret,
-            scope: "read write"
-          ],
-          receive_timeout: 5_000
-        ]
-
-    case Req.post(opts) do
+    case Machines.http_post(machine, @gateway_port, "/token",
+           form: [
+             grant_type: "client_credentials",
+             client_id: client_id,
+             client_secret: client_secret,
+             scope: "read write"
+           ],
+           receive_timeout: 5_000
+         ) do
       {:ok, %Req.Response{status: 200, body: %{"access_token" => token}}} ->
         {:ok, token}
 
@@ -803,9 +772,9 @@ defmodule GBrain.Memories do
           {:ok, String.t(), ExternalClient.t()} | {:error, term()}
   def create_external_client(%Memory{} = memory, name) when is_binary(name) and name != "" do
     with {:ok, %Memory{} = paired_memory} <- fetch_paired_memory(memory),
-         {:ok, base_url, http_opts} <- machine_base_url(paired_memory),
+         {:ok, %Machine{} = machine} <- paired_memory_machine(paired_memory),
          {:ok, %{client_id: cid, client_secret: csec}} <-
-           register_upstream_external_client(paired_memory, base_url, http_opts, name) do
+           register_upstream_external_client(paired_memory, machine, name) do
       raw_token = "gb_ext_" <> Base.url_encode64(:crypto.strong_rand_bytes(24), padding: false)
       hash = :crypto.hash(:sha256, raw_token)
 
@@ -913,13 +882,13 @@ defmodule GBrain.Memories do
   end
 
   @spec exchange_external_for_access_token(ExternalClient.t()) ::
-          {:ok, %{base_url: String.t(), http_opts: keyword(), access_token: String.t()}}
+          {:ok, %{machine: Machine.t(), access_token: String.t()}}
           | {:error, term()}
   def exchange_external_for_access_token(%ExternalClient{memory_id: memory_id} = client) do
     with %Memory{} = memory <- get(memory_id),
-         {:ok, base_url, http_opts} <- machine_base_url(memory),
-         {:ok, access_token} <- access_token_for(client, base_url, http_opts) do
-      {:ok, %{base_url: base_url, http_opts: http_opts, access_token: access_token}}
+         {:ok, %Machine{} = machine} <- paired_memory_machine(memory),
+         {:ok, access_token} <- access_token_for(client, machine) do
+      {:ok, %{machine: machine, access_token: access_token}}
     else
       nil -> {:error, :memory_missing}
       err -> err
@@ -929,15 +898,14 @@ defmodule GBrain.Memories do
   # Per-frame token resolution: hit the TokenCache first. On miss
   # (no entry, or near-expired), do the OAuth round-trip and cache
   # the result so subsequent frames in the same agent loop reuse it.
-  defp access_token_for(%ExternalClient{id: cid} = client, base_url, http_opts) do
+  defp access_token_for(%ExternalClient{id: cid} = client, %Machine{} = machine) do
     case TokenCache.get(cid) do
       {:ok, token} ->
         {:ok, token}
 
       :miss ->
         case token_exchange(
-               base_url,
-               http_opts,
+               machine,
                client.upstream_client_id,
                client.upstream_client_secret_enc
              ) do
@@ -951,10 +919,8 @@ defmodule GBrain.Memories do
     end
   end
 
-  defp register_upstream_external_client(%Memory{} = memory, base_url, http_opts, _name) do
-    with {:ok, access_token} <- mint_access_token(base_url, http_opts, memory) do
-      _ = access_token
-
+  defp register_upstream_external_client(%Memory{} = memory, %Machine{} = machine, _name) do
+    with {:ok, _access_token} <- mint_access_token(machine, memory) do
       {:ok,
        %{
          client_id: memory.internal_client_id,
@@ -967,21 +933,16 @@ defmodule GBrain.Memories do
   # cache with the upstream-declared TTL. Fall back to one hour if
   # upstream doesn't return `expires_in` (legacy gbrain versions);
   # the cache's safety margin keeps us conservative.
-  defp token_exchange(base_url, http_opts, client_id, client_secret) do
-    opts =
-      http_opts ++
-        [
-          url: "#{base_url}/token",
-          form: [
-            grant_type: "client_credentials",
-            client_id: client_id,
-            client_secret: client_secret,
-            scope: "read write"
-          ],
-          receive_timeout: 5_000
-        ]
-
-    case Req.post(opts) do
+  defp token_exchange(%Machine{} = machine, client_id, client_secret) do
+    case Machines.http_post(machine, @gateway_port, "/token",
+           form: [
+             grant_type: "client_credentials",
+             client_id: client_id,
+             client_secret: client_secret,
+             scope: "read write"
+           ],
+           receive_timeout: 5_000
+         ) do
       {:ok, %Req.Response{status: 200, body: %{"access_token" => token} = body}} ->
         expires_in =
           case Map.get(body, "expires_in") do
