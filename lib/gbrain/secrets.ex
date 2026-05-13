@@ -81,6 +81,25 @@ defmodule GBrain.Secrets do
 
   def scan(iodata), do: iodata |> IO.iodata_to_binary() |> scan()
 
+  @doc """
+  Replace any substring matching one of `@patterns` with `[REDACTED:<kind>]`.
+  Used at egress boundaries — response bodies forwarded to tenants,
+  Logger.warning strings on proxy error paths — where we'd rather emit
+  a placeholder than leak the key string itself if a provider ever
+  embeds it in their response/error shape.
+
+  Idempotent on already-redacted strings (the placeholders don't match
+  any pattern).
+  """
+  @spec redact(String.t() | iodata()) :: String.t()
+  def redact(text) when is_binary(text) do
+    Enum.reduce(@patterns, text, fn {re, kind}, acc ->
+      Regex.replace(re, acc, "[REDACTED:#{kind}]")
+    end)
+  end
+
+  def redact(iodata), do: iodata |> IO.iodata_to_binary() |> redact()
+
   # Vars Fly auto-injects (or we set externally) that legitimately
   # carry a high-stakes secret at boot. After runtime.exs has read them
   # into Application config, `drop_boot_secrets/0` clears them — these

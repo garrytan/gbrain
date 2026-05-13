@@ -47,6 +47,14 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # RFC 7230 §6.1 + Plug-managed transport headers.
   @hop_by_hop ~w(host connection keep-alive transfer-encoding content-length proxy-authorization proxy-authenticate te trailer upgrade)
 
+  # Headers we never echo back to the tenant in the RESPONSE direction.
+  # Defense in depth: if upstream ever regresses and echoes the
+  # Authorization header it received (Anthropic doesn't today, but
+  # provider drift is real), we strip it before it reaches the SDK in
+  # the tenant container. Same idea for `x-api-key` (some providers
+  # accept it as an alt auth shape) and proxy-auth headers.
+  @strip_response_headers ~w(authorization x-api-key proxy-authorization)
+
   @doc """
   Run the proxy for a specific provider and upstream path. Invoked
   from `GBrainWeb.InferenceController` actions; not a `Plug.init/call`
@@ -358,7 +366,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
         conn
         |> copy_response_headers(resp.headers)
-        |> resp(resp.status, response_body(resp.body))
+        |> resp(resp.status, redact_body(response_body(resp.body)))
         |> send_resp()
         |> halt()
 
@@ -417,18 +425,27 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     end
   end
 
-  # Strip headers we shouldn't forward back to the client (hop-by-hop +
-  # transport encoding — Plug will recompute content-length).
+  # Strip headers we shouldn't forward back to the client. Three
+  # filters:
+  #   * @hop_by_hop — transport headers Plug will recompute
+  #   * @strip_response_headers — credential-bearing names (defense in
+  #     depth against upstream provider drift echoing the Authorization
+  #     it received)
   defp copy_response_headers(conn, headers) when is_map(headers) do
     Enum.reduce(headers, conn, fn {name, values}, acc ->
       lname = String.downcase(to_string(name))
 
-      if lname in @hop_by_hop do
-        acc
-      else
-        Enum.reduce(List.wrap(values), acc, fn v, c ->
-          put_resp_header(c, lname, to_string(v))
-        end)
+      cond do
+        lname in @hop_by_hop ->
+          acc
+
+        lname in @strip_response_headers ->
+          acc
+
+        true ->
+          Enum.reduce(List.wrap(values), acc, fn v, c ->
+            put_resp_header(c, lname, to_string(v))
+          end)
       end
     end)
   end
@@ -439,6 +456,13 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   defp response_body(body) when is_list(body), do: IO.iodata_to_binary(body)
   defp response_body(body) when is_map(body), do: Jason.encode!(body)
   defp response_body(_), do: ""
+
+  # Defense in depth: scrub known credential shapes from forwarded
+  # response bodies. Anthropic/OpenAI don't currently embed the failing
+  # key in error envelopes, but provider drift is real and we'd rather
+  # emit a `[REDACTED:anthropic]` placeholder than ship the key to a
+  # tenant container that doesn't already have it.
+  defp redact_body(body) when is_binary(body), do: GBrain.Secrets.redact(body)
 
   defp extract_usage(cfg, %Req.Response{} = resp) do
     content_type =
@@ -516,7 +540,8 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   end
 
   defp reply_bad_gateway(conn, reason) do
-    Logger.warning("[inference] upstream error: #{inspect(reason)}")
+    Logger.warning("[inference] upstream error: #{GBrain.Secrets.redact(inspect(reason))}")
+
     json_resp(conn, 502, %{error: "upstream_error"})
   end
 

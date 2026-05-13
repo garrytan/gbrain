@@ -61,6 +61,51 @@ defmodule GBrain.SecretsTest do
     end
   end
 
+  describe "redact/1" do
+    test "replaces an Anthropic key with a labelled placeholder" do
+      redacted =
+        Secrets.redact("Authorization: Bearer sk-ant-api03-abcdefghijklmnopq1234567890")
+
+      assert redacted == "Authorization: Bearer [REDACTED:anthropic]"
+    end
+
+    test "replaces multiple distinct kinds in one string" do
+      input =
+        "key1=sk-ant-api03-abcdefghijklmnopq1234567890 key2=sk-proj-abcdefghijklmnopq1234567890"
+
+      redacted = Secrets.redact(input)
+      assert redacted =~ "[REDACTED:anthropic]"
+      assert redacted =~ "[REDACTED:openai_project]"
+      refute redacted =~ "sk-ant-"
+      refute redacted =~ "sk-proj-"
+    end
+
+    test "leaves harmless strings untouched" do
+      assert Secrets.redact("hello world") == "hello world"
+
+      assert Secrets.redact("gbi_h_FozwROz-jL1NIKJrCqTimpFlVYR2RuwRW8") ==
+               "gbi_h_FozwROz-jL1NIKJrCqTimpFlVYR2RuwRW8"
+    end
+
+    test "is idempotent on already-redacted strings" do
+      once = Secrets.redact("sk-ant-api03-abcdefghijklmnopq1234567890")
+      twice = Secrets.redact(once)
+      assert once == twice
+    end
+
+    test "scrubs a Fly macaroon" do
+      token =
+        "FlyV1 fm2_lJPETBnAcOlSqxQ7iVlqB5fM8xYTuQ4lqcMR12345678901234567890abcdefghij"
+
+      assert Secrets.redact("token=" <> token) == "token=[REDACTED:fly_macaroon]"
+    end
+
+    test "accepts iodata" do
+      assert Secrets.redact(["sk-ant-", "api03-abcdefghijklmnopq1234567890"]) ==
+               "[REDACTED:anthropic]"
+    end
+  end
+
   describe "check_boot_env!/0" do
     # We can't actually mutate System.get_env() to inject a fake
     # ANTHROPIC_API_KEY mid-run (would race with other async tests),
