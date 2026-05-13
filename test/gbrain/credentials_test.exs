@@ -1,7 +1,5 @@
 defmodule GBrain.CredentialsTest do
-  # async: false — export_env/1 tests mutate the ANTHROPIC_API_KEY OS env var,
-  # which provision_job_test also manipulates. Running in parallel races.
-  use ExUnit.Case, async: false
+  use ExUnit.Case, async: true
 
   alias GBrain.Credentials
 
@@ -85,53 +83,6 @@ defmodule GBrain.CredentialsTest do
       assert_raise RuntimeError, ~r/No credentials key found/, fn ->
         Credentials.load("staging")
       end
-    end
-  end
-
-  describe "export_env/1" do
-    setup do
-      previous = System.get_env("ANTHROPIC_API_KEY")
-      System.delete_env("ANTHROPIC_API_KEY")
-
-      on_exit(fn ->
-        if previous,
-          do: System.put_env("ANTHROPIC_API_KEY", previous),
-          else: System.delete_env("ANTHROPIC_API_KEY")
-      end)
-
-      :ok
-    end
-
-    test "sets ANTHROPIC_API_KEY from creds" do
-      refute System.get_env("ANTHROPIC_API_KEY")
-
-      exported = Credentials.export_env(%{"anthropic_api_key" => "sk-ant-abc123"})
-
-      assert "ANTHROPIC_API_KEY" in exported
-      assert System.get_env("ANTHROPIC_API_KEY") == "sk-ant-abc123"
-    end
-
-    test "overwrites an existing value (the rotation path)" do
-      System.put_env("ANTHROPIC_API_KEY", "sk-ant-old")
-
-      Credentials.export_env(%{"anthropic_api_key" => "sk-ant-new"})
-
-      assert System.get_env("ANTHROPIC_API_KEY") == "sk-ant-new"
-    end
-
-    test "skips missing keys, leaves env untouched" do
-      Credentials.export_env(%{})
-      refute System.get_env("ANTHROPIC_API_KEY")
-    end
-
-    test "skips empty-string values" do
-      Credentials.export_env(%{"anthropic_api_key" => ""})
-      refute System.get_env("ANTHROPIC_API_KEY")
-    end
-
-    test "skips nil values" do
-      Credentials.export_env(%{"anthropic_api_key" => nil})
-      refute System.get_env("ANTHROPIC_API_KEY")
     end
   end
 end

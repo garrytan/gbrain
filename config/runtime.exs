@@ -160,10 +160,6 @@ if config_env() != :test and creds["cloak_key"] not in [nil, ""] do
     ]
 end
 
-# Export credential values that are consumed via System.get_env (e.g. ANTHROPIC_API_KEY,
-# which provision_job.ex forwards to tenant containers).
-GBrain.Credentials.export_env(creds)
-
 # Stripe
 stripe = creds["stripe"] || %{}
 

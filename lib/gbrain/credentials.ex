@@ -195,26 +195,6 @@ defmodule GBrain.Credentials do
     end
   end
 
-  # ── Env-var exports for OS-level consumers ────────────────────────
-
-  # YAML key → OS env var. Secrets that are easier to consume via the
-  # environment than Application config (e.g. things the provisioner
-  # forwards to child processes) are populated here at boot.
-  @env_exports [{"anthropic_api_key", "ANTHROPIC_API_KEY"}]
-
-  @doc """
-  Export credential values as OS env vars for code that reads via
-  `System.get_env/1`. Overwrites any existing value.
-  """
-  def export_env(creds) when is_map(creds) do
-    for {yaml_key, env_var} <- @env_exports,
-        value = creds[yaml_key],
-        is_binary(value) and value != "" do
-      System.put_env(env_var, value)
-      env_var
-    end
-  end
-
   # ── Backwards-compat shims (used by existing mix tasks until they
   #    migrate to the per-axis API) ──────────────────────────────────
 
