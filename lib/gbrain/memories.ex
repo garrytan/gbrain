@@ -26,7 +26,6 @@ defmodule GBrain.Memories do
   alias GBrain.Machines.Machine
   alias GBrain.Orgs.Org
   alias GBrain.Repo
-  alias GBrain.Infra.MachineAdapter
 
   # Upstream gbrain's HTTP server listens on 18789 inside the container —
   # both the OAuth /token surface and the /mcp endpoint. Adapters map
@@ -127,48 +126,10 @@ defmodule GBrain.Memories do
   """
   @spec destroy_machine(Memory.t()) :: :ok | {:error, term()}
   def destroy_machine(%Memory{} = memory) do
-    adapter = MachineAdapter.adapter()
-    tenant_opts = adapter.per_call_opts()
-
     case current_machine(memory) do
-      nil ->
-        :ok
-
-      %Machine{} = machine ->
-        machine = Repo.preload(machine, :fly_detail)
-
-        with {external_id, volume_id} <- machine_external_ids_for_destroy(machine),
-             :ok <- maybe_destroy_machine(adapter, external_id, tenant_opts),
-             :ok <- maybe_destroy_volume(adapter, volume_id, tenant_opts),
-             {:ok, _} <- Repo.delete(machine) do
-          :ok
-        end
+      nil -> :ok
+      %Machine{} = machine -> Machines.destroy(machine)
     end
-  end
-
-  defp machine_external_ids_for_destroy(%Machine{
-         adapter: :fly,
-         fly_detail: %GBrain.Machines.FlyDetail{} = detail
-       }),
-       do: {detail.fly_machine_id, detail.volume_id}
-
-  defp machine_external_ids_for_destroy(%Machine{adapter: :docker, external_id: external_id})
-       when is_binary(external_id) and external_id != "" do
-    {external_id, external_id}
-  end
-
-  defp machine_external_ids_for_destroy(_), do: {nil, nil}
-
-  defp maybe_destroy_machine(_adapter, nil, _opts), do: :ok
-
-  defp maybe_destroy_machine(adapter, external_id, opts) do
-    adapter.destroy_machine(external_id, opts)
-  end
-
-  defp maybe_destroy_volume(_adapter, nil, _opts), do: :ok
-
-  defp maybe_destroy_volume(adapter, volume_id, opts) do
-    adapter.destroy_volume(volume_id, opts)
   end
 
   defp maybe_cancel_subscription(%Memory{} = memory) do
@@ -266,51 +227,21 @@ defmodule GBrain.Memories do
   end
 
   @doc """
-  Provision a Memory's compute via the configured `MachineAdapter`.
+  Provision a Memory's compute through the Machines facade.
   """
   @spec provision(Memory.t()) :: {:ok, Machine.t()} | {:error, term()}
   def provision(%Memory{} = memory) do
-    adapter = MachineAdapter.adapter()
-    adapter_kind = adapter_kind(adapter)
-    tenant_opts = adapter.per_call_opts()
+    adapter_kind = Machines.adapter_kind()
     plan = plan_for(memory)
-    plan_opts = plan_opts(plan)
 
     Logger.info("[memories] provisioning ##{memory.id} via #{adapter_kind}")
 
     with {:ok, memory} <- ensure_machine_record(memory, adapter_kind),
          %Machine{} = machine <- current_machine(memory),
-         name = Machines.adapter_name(machine),
-         labels = build_labels(memory, machine),
          {:ok, machine} <- transition_machine(machine, :provisioning),
-         :ok <- adapter.ensure_app(),
-         {:ok, %{id: volume_id}} <-
-           adapter.create_volume(
-             name,
-             [labels: labels] ++ tenant_opts ++ plan_opts.volume
-           ),
-         {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(
-             name,
-             [
-               env: build_env(memory, endpoint_url(adapter_kind, memory)),
-               labels: labels,
-               volume_id: volume_id,
-               health_check_path: "/health"
-             ] ++
-               tenant_opts ++
-               plan_opts.machine
-           ),
-         {:ok, machine} <- Machines.store_external_id(machine, machine_external_id),
-         {:ok, machine} <- Machines.store_endpoint_url(machine, endpoint),
-         {:ok, machine} <- Machines.store_image_ref(machine, plan.docker.image),
+         spec = build_spec(memory, machine, plan, adapter_kind),
+         {:ok, machine} <- Machines.provision(machine, spec),
          {:ok, machine} <- transition_machine(machine, :running),
-         :ok <-
-           upsert_adapter_details(machine, adapter_kind, %{
-             machine_external_id: machine_external_id,
-             volume_id: volume_id,
-             endpoint: endpoint
-           }),
          :ok <- GBrain.Memories.Pairing.ensure_paired(memory) do
       Logger.info("[memories] memory ##{memory.id} running")
       {:ok, machine}
@@ -319,7 +250,7 @@ defmodule GBrain.Memories do
         Logger.error("[memories] provisioning ##{memory.id} failed: #{inspect(reason)}")
 
         case current_machine(memory) do
-          %Machine{} = machine -> _ = transition_machine(machine, :degraded)
+          %Machine{} = m -> _ = transition_machine(m, :degraded)
           _ -> :ok
         end
 
@@ -328,6 +259,12 @@ defmodule GBrain.Memories do
       other ->
         other
     end
+  end
+
+  defp transition_machine(%Machine{} = machine, target) do
+    machine
+    |> Machine.transition_changeset(target)
+    |> Repo.update()
   end
 
   defp ensure_machine_record(%Memory{machine_id: machine_id} = memory, _adapter_kind)
@@ -346,34 +283,17 @@ defmodule GBrain.Memories do
     end
   end
 
-  defp transition_machine(%Machine{} = machine, target) do
-    machine
-    |> Machine.transition_changeset(target)
-    |> Repo.update()
-  end
-
-  defp upsert_adapter_details(%Machine{id: machine_id}, :fly, %{
-         machine_external_id: external_id,
-         volume_id: volume_id,
-         endpoint: endpoint
-       }) do
-    private_host = endpoint && Map.get(endpoint, :host)
-
-    attrs = %{
-      machine_id: machine_id,
-      app_name: GBrain.Infra.Adapters.Fly.Safety.app_name!(),
-      fly_machine_id: external_id,
-      volume_id: volume_id,
-      private_host: private_host
+  defp build_spec(%Memory{} = memory, %Machine{} = machine, plan, adapter_kind) do
+    %{
+      image: plan.docker.image,
+      size: plan.fly.size,
+      memory_mb: plan.fly.memory_mb,
+      volume_gb: plan.fly.volume_gb,
+      env: build_env(memory, public_url(adapter_kind, memory)),
+      health_check_path: "/health",
+      labels: build_labels(memory, machine)
     }
-
-    case Machines.upsert_fly_detail(attrs) do
-      {:ok, _} -> :ok
-      {:error, changeset} -> {:error, changeset}
-    end
   end
-
-  defp upsert_adapter_details(%Machine{}, :docker, _), do: :ok
 
   defp build_labels(%Memory{id: memory_id}, %Machine{id: machine_id}) do
     [
@@ -383,16 +303,9 @@ defmodule GBrain.Memories do
     ]
   end
 
-  defp build_labels(%Memory{id: memory_id}, _) do
-    [
-      {"app", "gbrain"},
-      {"gbrain.memory_id", Integer.to_string(memory_id)}
-    ]
-  end
+  defp public_url(:docker, %Memory{id: id}), do: "http://localhost:#{4300 + id}"
 
-  defp endpoint_url(:docker, %Memory{id: id}), do: "http://localhost:#{4300 + id}"
-
-  defp endpoint_url(:fly, %Memory{id: id}) do
+  defp public_url(:fly, %Memory{id: id}) do
     base = System.get_env("GBRAIN_PUBLIC_URL", "https://gbrain.io")
     "#{base}/brains/#{id}/mcp"
   end
@@ -423,26 +336,11 @@ defmodule GBrain.Memories do
     end
   end
 
-  defp adapter_kind(GBrain.Infra.Adapters.Docker), do: :docker
-  defp adapter_kind(GBrain.Infra.Adapters.Fly), do: :fly
-  defp adapter_kind(_), do: :docker
-
   defp plan_for(%Memory{}) do
     case GBrain.Plans.get("brain-starter") do
       nil -> raise "brain-starter plan missing — add priv/plans/brain-starter/plan.md"
       plan -> plan
     end
-  end
-
-  defp plan_opts(plan) do
-    %{
-      machine: [
-        image: plan.docker.image,
-        size: plan.fly.size,
-        memory_mb: plan.fly.memory_mb
-      ],
-      volume: [size_gb: plan.fly.volume_gb]
-    }
   end
 
   # ── MCP — internal calls from the mothership ─────────────────────

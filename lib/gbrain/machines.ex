@@ -587,24 +587,26 @@ defmodule GBrain.Machines do
         }
 
   @doc """
-  Provision a fresh machine — adapter creates the volume + container
-  + (on Fly) the per-tenant app. Returns the new `%Machine{}` row
+  Provision an existing machine row — adapter creates the volume +
+  container + (on Fly) the per-tenant app. Returns the updated row
   with `external_id`, `image_ref`, and `endpoint_url` stamped.
 
-  Spec is platform-agnostic; the adapter maps it onto its own
-  primitives. Failures leave the machine row in `:degraded` for the
-  fleet recovery loop to pick up.
-  """
-  @spec provision(provision_spec()) :: {:ok, Machine.t()} | {:error, term()}
-  def provision(spec) when is_map(spec) do
-    adapter = MachineAdapter.adapter()
-    adapter_kind = adapter_kind(adapter)
+  Status transitions (`:provisioning`, `:running`, `:degraded` on
+  failure) are the caller's responsibility — application contexts run
+  them through their `Lifecycle` module so the transition carries an
+  audit `source` and `reason`. This function only deals with the
+  adapter dance + persisting the machine's stamped fields.
 
-    with {:ok, machine} <- create(%{adapter: adapter_kind, status: :pending}),
-         tenant_opts = adapter_opts_for(machine),
-         labels = Keyword.get(spec, :labels, []),
-         {:ok, machine} <- transition(machine, :provisioning),
-         :ok <- maybe_ensure_app(adapter),
+  Spec is platform-agnostic; the adapter maps it onto its own
+  primitives.
+  """
+  @spec provision(Machine.t(), provision_spec()) :: {:ok, Machine.t()} | {:error, term()}
+  def provision(%Machine{} = machine, spec) when is_map(spec) do
+    adapter = MachineAdapter.adapter()
+    tenant_opts = adapter_opts_for(machine)
+    labels = Map.get(spec, :labels, [])
+
+    with :ok <- maybe_ensure_app(adapter),
          {:ok, %{id: volume_id}} <-
            adapter.create_volume(
              adapter_name(machine),
@@ -626,7 +628,7 @@ defmodule GBrain.Machines do
          {:ok, machine} <- store_external_id(machine, external_id),
          {:ok, machine} <- store_image_ref(machine, spec.image),
          {:ok, machine} <- store_endpoint_url(machine, endpoint),
-         {:ok, machine} <- transition(machine, :running) do
+         :ok <- refresh_fly_detail(machine, external_id, volume_id, endpoint) do
       {:ok, machine}
     else
       {:error, reason} = err ->
@@ -639,21 +641,102 @@ defmodule GBrain.Machines do
     end
   end
 
-  @doc "Destroy a machine + its volume via the adapter. Idempotent."
+  @doc """
+  Recreate a machine's container against the same volume. The volume
+  is preserved (so the app's persistent state survives); the container
+  is destroyed and re-created with the supplied `spec`. Returns the
+  updated `%Machine{}` row with refreshed `external_id`, `image_ref`,
+  and `endpoint_url`.
+
+  Used by the runtime-upgrade path (`Harnesses.recreate_machine/1`)
+  and the fleet recovery ladder's `:recreate_machine` action.
+  """
+  @spec recreate(Machine.t(), provision_spec()) :: {:ok, Machine.t()} | {:error, term()}
+  def recreate(%Machine{} = machine, spec) when is_map(spec) do
+    machine = Repo.preload(machine, :fly_detail)
+    adapter = MachineAdapter.adapter()
+    tenant_opts = adapter_opts_for(machine)
+    {existing_external_id, volume_id} = destroy_targets(machine)
+    labels = Map.get(spec, :labels, [])
+
+    with :ok <- maybe_destroy_machine(adapter, existing_external_id, tenant_opts),
+         :ok <- maybe_ensure_app(adapter),
+         {:ok, %{id: new_external_id, endpoint: endpoint}} <-
+           adapter.create_machine(
+             adapter_name(machine),
+             [
+               image: spec.image,
+               size: spec.size,
+               memory_mb: spec.memory_mb,
+               env: spec.env,
+               volume_id: volume_id,
+               health_check_path: spec.health_check_path,
+               labels: labels
+             ] ++ tenant_opts
+           ),
+         {:ok, machine} <- store_external_id(machine, new_external_id),
+         {:ok, machine} <- store_image_ref(machine, spec.image),
+         {:ok, machine} <- store_endpoint_url(machine, endpoint),
+         :ok <- refresh_fly_detail(machine, new_external_id, volume_id, endpoint) do
+      {:ok, machine}
+    end
+  end
+
+  defp refresh_fly_detail(%Machine{adapter: :fly, id: machine_id}, fly_machine_id, volume_id, %{
+         host: host
+       }) do
+    case upsert_fly_detail(%{
+           machine_id: machine_id,
+           app_name: GBrain.Infra.Adapters.Fly.Safety.app_name!(),
+           fly_machine_id: fly_machine_id,
+           volume_id: volume_id,
+           private_host: host
+         }) do
+      {:ok, _} -> :ok
+      {:error, changeset} -> {:error, changeset}
+    end
+  end
+
+  defp refresh_fly_detail(_, _, _, _), do: :ok
+
+  @doc """
+  Destroy a machine + its volume via the adapter and delete the row.
+  Idempotent — no-op when the machine has never been provisioned.
+
+  Per-adapter quirks:
+    * On Fly, the volume_id lives in `machine_fly_details.volume_id`
+      and is distinct from the machine's external_id (the Fly machine
+      id). Both get destroyed via separate API calls.
+    * On Docker, the same name (`gbrain-machine-<id>`) names the
+      container and the volume; the external_id IS the volume id.
+  """
   @spec destroy(Machine.t()) :: :ok | {:error, term()}
   def destroy(%Machine{external_id: nil}), do: :ok
 
   def destroy(%Machine{} = machine) do
+    machine = Repo.preload(machine, :fly_detail)
     adapter = MachineAdapter.adapter()
     tenant_opts = adapter_opts_for(machine)
+    {external_id, volume_id} = destroy_targets(machine)
 
-    with :ok <- adapter.destroy_machine(machine.external_id, tenant_opts),
-         volume_id = volume_id_for(machine),
+    with :ok <- maybe_destroy_machine(adapter, external_id, tenant_opts),
          :ok <- maybe_destroy_volume(adapter, volume_id, tenant_opts),
-         {:ok, _} <- transition(machine, :destroyed) do
+         {:ok, _} <- Repo.delete(machine) do
       :ok
     end
   end
+
+  defp destroy_targets(%Machine{adapter: :fly, fly_detail: %FlyDetail{} = detail}),
+    do: {detail.fly_machine_id, detail.volume_id}
+
+  defp destroy_targets(%Machine{adapter: :docker, external_id: ext})
+       when is_binary(ext) and ext != "",
+       do: {ext, ext}
+
+  defp destroy_targets(_), do: {nil, nil}
+
+  defp maybe_destroy_machine(_adapter, nil, _opts), do: :ok
+  defp maybe_destroy_machine(adapter, id, opts), do: adapter.destroy_machine(id, opts)
 
   @doc "Start a stopped machine via the adapter."
   @spec start(Machine.t()) :: :ok | {:error, term()}
@@ -701,16 +784,52 @@ defmodule GBrain.Machines do
     adapter.machine_health(id, adapter_opts_for(machine))
   end
 
+  @doc """
+  Operator-grade compute-layer snapshot for a machine — restart count,
+  recent state-change events, exit code, image ref. Wraps the existing
+  `adapter.inspect_machine/2`. Used by `Harnesses.compute_health/2` to
+  diagnose crash-loops and stopped machines in the UI.
+  """
+  @spec snapshot(Machine.t()) :: {:ok, map()} | {:error, term()}
+  def snapshot(%Machine{external_id: nil}), do: {:error, :no_external_id}
+
+  def snapshot(%Machine{external_id: id} = machine) when is_binary(id) do
+    adapter = MachineAdapter.adapter()
+    adapter.inspect_machine(id, adapter_opts_for(machine))
+  end
+
+  @doc """
+  Compare live provider state against the machines DB and return a list
+  of drift findings. Wraps the existing `adapter.audit_drift/1`.
+  Returns `{:ok, :not_applicable}` for adapters with no provider-side
+  inventory (Docker).
+  """
+  @spec audit_drift() :: {:ok, :not_applicable | MachineAdapter.drift()} | {:error, term()}
+  def audit_drift do
+    known_machine_ids =
+      Machine
+      |> Ecto.Query.select([m], m.id)
+      |> Repo.all()
+
+    MachineAdapter.adapter().audit_drift(known_machine_ids)
+  end
+
   # ── Internal helpers for the lifecycle wrappers ─────────────────
 
-  defp adapter_kind(GBrain.Infra.Adapters.Docker), do: :docker
-  defp adapter_kind(GBrain.Infra.Adapters.Fly), do: :fly
-  defp adapter_kind(_), do: :docker
-
-  defp transition(%Machine{} = machine, status) do
-    machine
-    |> Machine.transition_changeset(status)
-    |> Repo.update()
+  @doc """
+  Which compute adapter is configured for the current target. Returns
+  `:docker` (dev) or `:fly` (staging/production). Used by application
+  contexts to pick adapter-specific bits (URLs they expose to the
+  runtime, which plan tier maps to which size, etc.) without having
+  to import `GBrain.Infra.MachineAdapter`.
+  """
+  @spec adapter_kind() :: :docker | :fly
+  def adapter_kind do
+    case MachineAdapter.adapter() do
+      GBrain.Infra.Adapters.Docker -> :docker
+      GBrain.Infra.Adapters.Fly -> :fly
+      _ -> :docker
+    end
   end
 
   defp maybe_ensure_app(adapter) do
@@ -718,16 +837,6 @@ defmodule GBrain.Machines do
       adapter.ensure_app()
     else
       :ok
-    end
-  end
-
-  # Pull the volume_id off `machine_fly_details` if present; Docker
-  # adapter's destroy_volume takes the name, not the id, so this is
-  # adapter-dependent.
-  defp volume_id_for(%Machine{} = machine) do
-    case Repo.get_by(FlyDetail, machine_id: machine.id) do
-      %FlyDetail{volume_id: vid} when is_binary(vid) -> vid
-      _ -> nil
     end
   end
 

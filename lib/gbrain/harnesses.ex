@@ -17,10 +17,9 @@ defmodule GBrain.Harnesses do
   alias GBrain.Repo
   alias GBrain.Harnesses.{Harness, Entitlement, Events}
   alias GBrain.Machines
-  alias GBrain.Machines.{Machine, FlyDetail}
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Credential, as: OpenClawCredential
   alias GBrain.Orgs.Org
-  alias GBrain.Infra.MachineAdapter
 
   # OpenClaw gateway's HTTP server listens on 18789 inside the container.
   # Notes plugin listens on 18790. Adapters map these onto reachable
@@ -238,53 +237,27 @@ defmodule GBrain.Harnesses do
   """
   @spec provision(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
   def provision(%Harness{} = harness) do
-    adapter = MachineAdapter.adapter()
-    adapter_kind = adapter_kind(adapter)
-    tenant_opts = adapter.per_call_opts()
+    adapter_kind = Machines.adapter_kind()
     plan = plan_for(harness)
-    plan_opts = plan_opts(plan)
 
     log(harness, "Resolving adapter: #{adapter_kind}")
     log(harness, "Resolved plan: #{plan.id} (#{plan.docker.image})")
 
     with {:ok, harness} <- ensure_machine_record(harness, adapter_kind),
-         machine = current_machine(harness),
-         name = Machines.adapter_name(machine),
-         labels = build_labels(harness, machine),
          {:ok, machine} <-
            GBrain.Harnesses.Lifecycle.mark_provisioning(harness,
              source: :provision_worker,
              reason: "provision worker started"
            ),
          {:ok, auth_token} <- ensure_agent_credentials(harness),
-         _ <- log_persistent(harness, "Ensuring tenant app…"),
-         :ok <- adapter.ensure_app(),
-         _ <- log_persistent(harness, "Creating volume…"),
-         {:ok, %{id: volume_id}} <-
-           adapter.create_volume(
-             name,
-             [labels: labels] ++ tenant_opts ++ plan_opts.volume
-           ),
-         _ <- log_persistent(harness, "Volume ready (#{volume_id})"),
-         _ <- log_persistent(harness, "Starting machine…"),
-         {:ok, %{id: machine_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(
-             name,
-             [
-               env: build_env(harness, auth_token),
-               labels: labels,
-               volume_id: volume_id,
-               health_check_path: "/healthz"
-             ] ++
-               tenant_opts ++
-               plan_opts.machine
-           ),
-         _ <- log_persistent(harness, "Machine started (#{machine_external_id})"),
+         spec = build_spec(harness, machine, plan, auth_token),
+         _ <- log_persistent(harness, "Provisioning machine…"),
+         {:ok, machine} <- Machines.provision(machine, spec),
+         _ <- log_persistent(harness, "Machine started (#{machine.external_id})"),
          {:ok, machine} <-
-           persist_running_machine(harness, machine, adapter_kind, machine_external_id,
-             endpoint: endpoint,
-             volume_id: volume_id,
-             image_ref: plan.docker.image
+           GBrain.Harnesses.Lifecycle.mark_running(harness,
+             source: :provision_worker,
+             reason: "machine started + endpoint stamped"
            ),
          _ <- log_persistent(harness, "Pairing mothership with agent…"),
          :ok <- GBrain.AgentControl.ensure_paired(harness) do
@@ -308,27 +281,16 @@ defmodule GBrain.Harnesses do
     end
   end
 
-  defp persist_running_machine(harness, machine, adapter_kind, external_id, opts) do
-    endpoint = Keyword.fetch!(opts, :endpoint)
-    volume_id = Keyword.fetch!(opts, :volume_id)
-    image_ref = Keyword.get(opts, :image_ref)
-
-    with {:ok, machine} <- Machines.store_external_id(machine, external_id),
-         {:ok, machine} <- Machines.store_endpoint_url(machine, endpoint),
-         {:ok, _machine} <- Machines.store_image_ref(machine, image_ref),
-         {:ok, machine} <-
-           GBrain.Harnesses.Lifecycle.mark_running(harness,
-             source: :provision_worker,
-             reason: "machine started + endpoint stamped"
-           ),
-         :ok <-
-           upsert_adapter_details(machine, adapter_kind, %{
-             machine_external_id: external_id,
-             volume_id: volume_id,
-             endpoint: endpoint
-           }) do
-      {:ok, machine}
-    end
+  defp build_spec(%Harness{} = harness, %Machine{} = machine, plan, auth_token) do
+    %{
+      image: plan.docker.image,
+      size: plan.fly.size,
+      memory_mb: plan.fly.memory_mb,
+      volume_gb: plan.fly.volume_gb,
+      env: build_env(harness, auth_token),
+      health_check_path: "/healthz",
+      labels: build_labels(harness, machine)
+    }
   end
 
   defp format_reason(reason) when is_binary(reason), do: reason
@@ -433,45 +395,27 @@ defmodule GBrain.Harnesses do
   end
 
   defp do_recreate(%Harness{} = harness, %Machine{} = machine) do
-    adapter = MachineAdapter.adapter()
-    name = Machines.adapter_name(machine)
-    labels = build_labels(harness, machine)
-    tenant_opts = adapter.per_call_opts()
     plan = plan_for(harness)
-    plan_opts = plan_opts(plan)
-    {existing_external_id, volume_id} = machine_external_ids(machine, name)
-
+    labels = build_labels(harness, machine)
     {:ok, auth_token} = ensure_agent_credentials(harness)
 
-    log(harness, "[upgrade] removing existing container #{existing_external_id || "—"}…")
+    spec = %{
+      image: plan.docker.image,
+      size: plan.fly.size,
+      memory_mb: plan.fly.memory_mb,
+      volume_gb: plan.fly.volume_gb,
+      env: build_env(harness, auth_token),
+      health_check_path: "/healthz",
+      labels: labels
+    }
 
-    _ =
-      if existing_external_id,
-        do: maybe_destroy_machine(adapter, existing_external_id, tenant_opts),
-        else: :ok
+    log(harness, "[upgrade] removing existing container and starting on current image…")
 
-    log(
-      harness,
-      "[upgrade] starting container on current image (volume #{volume_id || "—"} preserved)…"
-    )
-
-    with :ok <- adapter.ensure_app(),
-         {:ok, %{id: new_external_id, endpoint: endpoint}} <-
-           adapter.create_machine(
-             name,
-             [
-               env: build_env(harness, auth_token),
-               labels: labels,
-               volume_id: volume_id,
-               health_check_path: "/healthz"
-             ] ++
-               tenant_opts ++ plan_opts.machine
-           ),
+    with {:ok, _machine} <- Machines.recreate(machine, spec),
          {:ok, machine} <-
-           persist_running_machine(harness, machine, machine.adapter, new_external_id,
-             endpoint: endpoint,
-             volume_id: volume_id,
-             image_ref: plan.docker.image
+           GBrain.Harnesses.Lifecycle.mark_running(harness,
+             source: :provision_worker,
+             reason: "machine recreated"
            ),
          _ <- log(harness, "[upgrade] re-establishing mothership pairing…"),
          :ok <- GBrain.AgentControl.ensure_paired(harness) do
@@ -603,39 +547,6 @@ defmodule GBrain.Harnesses do
     recreate_machine(harness)
   end
 
-  @doc """
-  In-place repair: re-stamp the brain's `endpoint_url` from the
-  adapter's *current* configuration.
-  """
-  @spec repair_endpoint(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
-  def repair_endpoint(%Harness{} = harness) do
-    adapter = MachineAdapter.adapter()
-
-    case current_machine(harness) do
-      nil ->
-        {:error, :no_machine}
-
-      %Machine{} = machine ->
-        name = Machines.adapter_name(machine)
-
-        with {:ok, %{host: _, port: _} = endpoint} <-
-               adapter.endpoint_for(name, adapter.per_call_opts()),
-             {:ok, updated} <- Machines.store_endpoint_url(machine, endpoint),
-             {:ok, _row} <-
-               GBrain.Harnesses.Lifecycle.log_event(harness, :repair_worker,
-                 reason:
-                   "endpoint repaired: was #{machine.endpoint_url || "(nil)"}, now ws://#{endpoint.host}:#{endpoint.port}",
-                 metadata: %{
-                   "from_endpoint" => machine.endpoint_url,
-                   "to_endpoint" => "ws://#{endpoint.host}:#{endpoint.port}"
-                 }
-               ),
-             :ok <- GBrain.AgentControl.ensure_paired(harness, timeout_ms: 30_000) do
-          {:ok, updated}
-        end
-    end
-  end
-
   # ── Notes ───────────────────────────────────────────────────────
 
   @spec list_notes(Harness.t()) :: {:ok, [map()]} | {:error, term()}
@@ -655,23 +566,9 @@ defmodule GBrain.Harnesses do
   """
   @spec destroy_machine(Harness.t()) :: :ok | {:error, term()}
   def destroy_machine(%Harness{} = harness) do
-    adapter = MachineAdapter.adapter()
-    tenant_opts = adapter.per_call_opts()
-
     case current_machine(harness) do
-      nil ->
-        :ok
-
-      %Machine{} = machine ->
-        machine = Repo.preload(machine, :fly_detail)
-        name = Machines.adapter_name(machine)
-
-        with {external_id, volume_id} <- machine_external_ids(machine, name),
-             :ok <- maybe_destroy_machine(adapter, external_id, tenant_opts),
-             :ok <- maybe_destroy_volume(adapter, volume_id, tenant_opts),
-             {:ok, _} <- Repo.delete(machine) do
-          :ok
-        end
+      nil -> :ok
+      %Machine{} = machine -> Machines.destroy(machine)
     end
   end
 
@@ -727,11 +624,9 @@ defmodule GBrain.Harnesses do
       %Machine{external_id: nil} ->
         {:missing, %{reason: :no_external_id}}
 
-      %Machine{external_id: external_id} ->
-        adapter = MachineAdapter.adapter()
-
+      %Machine{} = machine ->
         try do
-          case adapter.inspect_machine(external_id, adapter.per_call_opts()) do
+          case Machines.snapshot(machine) do
             {:ok, snapshot} -> classify_compute_health(snapshot, now)
             {:error, reason} -> {:error, reason}
           end
@@ -878,19 +773,12 @@ defmodule GBrain.Harnesses do
   defdelegate auth_token(harness), to: GBrain.AgentControl
 
   @doc """
-  Compare live Fly state against the machines DB and return a list of
-  drift findings.
+  Compare live provider state against the machines DB and return a list
+  of drift findings. Thin facade over `Machines.audit_drift/0`.
   """
   @spec audit_tenant_drift() ::
-          {:ok, :not_applicable | MachineAdapter.drift()} | {:error, term()}
-  def audit_tenant_drift do
-    known_machine_ids =
-      Machine
-      |> select([m], m.id)
-      |> Repo.all()
-
-    MachineAdapter.adapter().audit_drift(known_machine_ids)
-  end
+          {:ok, :not_applicable | GBrain.Infra.MachineAdapter.drift()} | {:error, term()}
+  defdelegate audit_tenant_drift(), to: Machines, as: :audit_drift
 
   # ── Internals ───────────────────────────────────────────────────
 
@@ -921,30 +809,6 @@ defmodule GBrain.Harnesses do
       {:ok, harness}
     end
   end
-
-  defp upsert_adapter_details(%Machine{id: machine_id}, :fly, %{
-         machine_external_id: external_id,
-         volume_id: volume_id,
-         endpoint: endpoint
-       }) do
-    app_name = GBrain.Infra.Adapters.Fly.Safety.app_name!()
-    private_host = endpoint && Map.get(endpoint, :host)
-
-    attrs = %{
-      machine_id: machine_id,
-      app_name: app_name,
-      fly_machine_id: external_id,
-      volume_id: volume_id,
-      private_host: private_host
-    }
-
-    case Machines.upsert_fly_detail(attrs) do
-      {:ok, _} -> :ok
-      {:error, changeset} -> {:error, changeset}
-    end
-  end
-
-  defp upsert_adapter_details(%Machine{}, :docker, _), do: :ok
 
   # Labels every adapter-managed resource gets stamped with so we can
   # find what we own (vs. unrelated containers/volumes) and which
@@ -1005,61 +869,10 @@ defmodule GBrain.Harnesses do
     end
   end
 
-  defp machine_external_ids(%Machine{adapter: :fly, fly_detail: %FlyDetail{} = detail}, _),
-    do: {detail.fly_machine_id, detail.volume_id}
-
-  defp machine_external_ids(
-         %Machine{adapter: :docker, external_id: external_id},
-         _name
-       )
-       when is_binary(external_id) and external_id != "" do
-    {external_id, external_id}
-  end
-
-  defp machine_external_ids(%Machine{adapter: :docker}, name) do
-    derived = "gbrain-" <> name
-    {derived, derived}
-  end
-
-  defp machine_external_ids(_, _), do: {nil, nil}
-
-  defp maybe_destroy_machine(_adapter, nil, _opts), do: :ok
-
-  defp maybe_destroy_machine(adapter, external_id, opts) do
-    case adapter.destroy_machine(external_id, opts) do
-      :ok -> :ok
-      {:error, _} = err -> err
-    end
-  end
-
-  defp maybe_destroy_volume(_adapter, nil, _opts), do: :ok
-
-  defp maybe_destroy_volume(adapter, volume_id, opts) do
-    case adapter.destroy_volume(volume_id, opts) do
-      :ok -> :ok
-      {:error, _} = err -> err
-    end
-  end
-
-  defp adapter_kind(GBrain.Infra.Adapters.Docker), do: :docker
-  defp adapter_kind(GBrain.Infra.Adapters.Fly), do: :fly
-  defp adapter_kind(_), do: :docker
-
   defp plan_for(%Harness{}) do
     case GBrain.Plans.get("starter") do
       nil -> raise "starter plan missing — priv/plans/starter/plan.md should be present"
       plan -> plan
     end
-  end
-
-  defp plan_opts(plan) do
-    %{
-      machine: [
-        image: plan.docker.image,
-        size: plan.fly.size,
-        memory_mb: plan.fly.memory_mb
-      ],
-      volume: [size_gb: plan.fly.volume_gb]
-    }
   end
 end
