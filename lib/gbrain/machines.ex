@@ -177,18 +177,19 @@ defmodule GBrain.Machines do
   end
 
   @doc """
-  Resolve a Harness/Memory to its OpenClaw notes-plugin endpoint
-  (host + port). The plugin listens on a different port (18790)
-  than the agent gateway; the adapter's `endpoint/3` maps that to a
-  reachable host:port.
+  Resolve `(machine, internal_port)` to a reachable `%{host:, port:}`
+  via the configured adapter. The single network primitive on the
+  compute facade — callers pass whichever internal port their workload
+  listens on (gateway, plugin, future sidecar) and the adapter does
+  its own mapping (Fly: app-wide flycast; Docker: hash-derived host
+  port). Knowledge of which port hosts which workload stays with that
+  workload's module, not in this facade.
   """
-  @spec notes_endpoint(Harness.t() | Memory.t()) ::
+  @spec endpoint(Machine.t(), pos_integer()) ::
           {:ok, %{host: String.t(), port: integer()}} | {:error, term()}
-  def notes_endpoint(owner) do
-    with {:ok, %Machine{} = machine} <- endpoint(owner) do
-      adapter = MachineAdapter.adapter()
-      adapter.endpoint(adapter_name(machine), adapter_opts_for(machine), 18_790)
-    end
+  def endpoint(%Machine{} = machine, internal_port) when is_integer(internal_port) do
+    adapter = MachineAdapter.adapter()
+    adapter.endpoint(adapter_name(machine), adapter_opts_for(machine), internal_port)
   end
 
   @doc """

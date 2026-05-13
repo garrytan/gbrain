@@ -15,9 +15,14 @@ defmodule GBrain.OpenClaw.Cron do
 
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.JWT
 
   @path "/gbrain/cron"
+
+  # /cron rides the same plugin listener as /notes — see
+  # `GBrain.OpenClaw.Notes.@notes_port`.
+  @notes_port 18_790
 
   defp http_client do
     # Same pool/transport layer as the notes client — runtime-resolved
@@ -46,20 +51,12 @@ defmodule GBrain.OpenClaw.Cron do
     end
   end
 
+  # /cron rides the same plain-HTTP listener as /notes. See
+  # `GBrain.OpenClaw.Notes.base_url/1` for the scheme rationale.
   defp url_for(%Harness{} = harness) do
-    with {:ok, %{host: host, port: port}} <- Machines.notes_endpoint(harness) do
-      scheme = scheme_for(harness)
-      {:ok, "#{scheme}://#{host}:#{port}#{@path}"}
-    end
-  end
-
-  # /cron and /notes share one HTTP server inside the brain — we own
-  # it (the openclaw-to-gbrain-host plugin spins up the listener) so
-  # we control keepAliveTimeout. Notes endpoint = the right port.
-  defp scheme_for(%Harness{} = harness) do
-    case Machines.endpoint(harness) do
-      {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
-      _ -> "http"
+    with {:ok, %Machine{} = machine} <- Machines.endpoint(harness),
+         {:ok, %{host: host, port: port}} <- Machines.endpoint(machine, @notes_port) do
+      {:ok, "http://#{host}:#{port}#{@path}"}
     end
   end
 end

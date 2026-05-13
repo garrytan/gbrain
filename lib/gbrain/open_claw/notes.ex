@@ -21,10 +21,17 @@ defmodule GBrain.OpenClaw.Notes do
 
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines
+  alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.JWT
 
   @list_path "/gbrain/notes"
   @list_default_limit 500
+
+  # The openclaw-to-gbrain-host plugin's HTTP listener. Owned by this
+  # module — `Machines` is platform-agnostic and doesn't know which
+  # plugin listens on which port. Adapters map this internal port to
+  # a reachable host:port via `Machines.endpoint/2`.
+  @notes_port 18_790
 
   # Resolved at call time (not compile time) so tests can swap in a
   # stub client that returns canned responses without recompiling.
@@ -107,21 +114,15 @@ defmodule GBrain.OpenClaw.Notes do
     end
   end
 
-  # The brain's notes-server base URL. The MachineAdapter computes
-  # the host:port (each adapter knows its own port-mapping
-  # convention — Docker host-port-map, Fly direct 6PN port). We just
-  # decide http vs https from the gateway endpoint's scheme.
+  # The brain's notes-server base URL. The adapter computes the
+  # host:port (Docker host-port-map, Fly direct 6PN port). Scheme is
+  # always plain HTTP — the notes plugin uses `http.createServer`, no
+  # TLS in the listener. On Fly we cross 6PN (inter-tenant private
+  # network, unencrypted by design); on Docker we cross loopback.
   defp base_url(%Harness{} = harness) do
-    with {:ok, %{host: host, port: port}} <- Machines.notes_endpoint(harness) do
-      scheme = scheme_for(harness)
-      {:ok, "#{scheme}://#{host}:#{port}"}
-    end
-  end
-
-  defp scheme_for(%Harness{} = harness) do
-    case Machines.endpoint(harness) do
-      {:ok, %{endpoint_url: "wss://" <> _}} -> "https"
-      _ -> "http"
+    with {:ok, %Machine{} = machine} <- Machines.endpoint(harness),
+         {:ok, %{host: host, port: port}} <- Machines.endpoint(machine, @notes_port) do
+      {:ok, "http://#{host}:#{port}"}
     end
   end
 

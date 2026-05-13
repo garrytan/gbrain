@@ -776,10 +776,6 @@ defmodule GBrain.Harnesses do
   @spec endpoint(Harness.t()) :: {:ok, Machine.t()} | {:error, term()}
   defdelegate endpoint(harness), to: Machines
 
-  @spec notes_endpoint(Harness.t()) ::
-          {:ok, %{host: String.t(), port: integer()}} | {:error, term()}
-  defdelegate notes_endpoint(harness), to: Machines
-
   @spec auth_token(Harness.t()) :: {:ok, String.t()} | {:error, :no_credentials}
   defdelegate auth_token(harness), to: GBrain.AgentControl
 
