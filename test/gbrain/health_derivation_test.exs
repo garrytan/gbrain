@@ -110,13 +110,28 @@ defmodule GBrain.HealthDerivationTest do
                HealthDerivation.derive(%{l1: :unknown, l2: :unknown})
     end
 
-    test "L1 :unknown + L2 :ok → hold previous status, machine layer flag" do
-      assert %{status: :healthy, layer: :machine} =
+    test "L1 :unknown + L2 :ok → :healthy regardless of prev status" do
+      # A responding app is sufficient signal. Some machines have no
+      # platform check configured (legacy fly machine bodies without
+      # `services.checks`) so L1 is permanently :unknown — refusing to
+      # call them healthy means they stay :unknown forever even though
+      # their workload is fine.
+      assert %{status: :healthy, layer: nil} =
                HealthDerivation.derive(%{
                  l1: :unknown,
                  l2: :ok,
                  prev_status: :healthy
                })
+
+      assert %{status: :healthy, layer: nil} =
+               HealthDerivation.derive(%{
+                 l1: :unknown,
+                 l2: :ok,
+                 prev_status: :unknown
+               })
+
+      assert %{status: :healthy, layer: nil} =
+               HealthDerivation.derive(%{l1: :unknown, l2: :ok})
     end
   end
 

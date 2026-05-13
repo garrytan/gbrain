@@ -85,12 +85,19 @@ defmodule GBrain.HealthDerivation do
           }
         end
 
-      # L1 unknown but L2 ok — partial signal. Hold previous if any.
+      # L1 unknown but L2 ok — app is clearly responding. Some
+      # machines (legacy harnesses created before we added
+      # `services.checks` to their Fly config) will *always* have
+      # L1 = :unknown because the platform has no check defined.
+      # Treating that as :healthy means the app-level signal wins
+      # when the platform-level one is absent. A platform check
+      # *failing* (`:unhealthy`) is still :degraded — that
+      # asymmetry is intentional.
       input.l1 == :unknown and input.l2 == :ok ->
         %{
-          status: input.prev_status || :unknown,
-          reason: "machine probe unavailable; app responding",
-          layer: :machine
+          status: :healthy,
+          reason: "app responding; no platform check configured",
+          layer: nil
         }
 
       # Catch-all — ambiguous, hold previous if known.
