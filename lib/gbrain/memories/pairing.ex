@@ -111,18 +111,24 @@ defmodule GBrain.Memories.Pairing do
   #   ║  <14 hex chars>                                      ║
   #
   # 64 hex chars total, split 50 + 14. Concatenate.
+  #
+  # The serve.log accumulates one banner per container restart. Each
+  # restart invalidates earlier tokens, so we always want the LAST
+  # banner (most recent boot). `Regex.scan` returns every match
+  # left-to-right; we take the tail.
   @doc false
   def extract_bootstrap_token(log) do
-    case Regex.run(~r/Admin Token.*?\n.*?║\s+([0-9a-f]+)\s+║.*?\n.*?║\s+([0-9a-f]+)\s+║/s, log) do
-      [_, part1, part2] ->
+    case Regex.scan(~r/Admin Token.*?\n.*?║\s+([0-9a-f]+)\s+║.*?\n.*?║\s+([0-9a-f]+)\s+║/s, log) do
+      [] ->
+        {:error, :bootstrap_token_not_found}
+
+      matches ->
+        [_, part1, part2] = List.last(matches)
         token = part1 <> part2
 
         if String.length(token) == 64,
           do: {:ok, token},
           else: {:error, {:bad_token_length, byte_size(token)}}
-
-      _ ->
-        {:error, :bootstrap_token_not_found}
     end
   end
 

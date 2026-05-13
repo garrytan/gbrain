@@ -312,5 +312,30 @@ defmodule GBrain.MemoriesTest do
       assert {:error, :bootstrap_token_not_found} =
                GBrain.Memories.Pairing.extract_bootstrap_token("nothing here")
     end
+
+    test "returns the LAST banner when serve.log accumulated multiple restarts" do
+      # gbrain prints a fresh banner on every container start; each new
+      # boot invalidates earlier tokens. A brain that's restarted before
+      # the mothership got around to pairing has a log with N banners,
+      # and only the last one's token is valid.
+      log = """
+      ╠══════════════════════════════════════════════════════╣
+      ║  Admin Token (paste into /admin login):              ║
+      ║  0000000000000000000000000000000000000000000000aaaa  ║
+      ║  00000000000000                                      ║
+      ╚══════════════════════════════════════════════════════╝
+      [...later restart...]
+      ╠══════════════════════════════════════════════════════╣
+      ║  Admin Token (paste into /admin login):              ║
+      ║  f52053534f05d502771a56c2d834dfd6d835520fe82bfaac76  ║
+      ║  d455c53fdc11c8                                      ║
+      ╚══════════════════════════════════════════════════════╝
+      """
+
+      assert {:ok, token} = GBrain.Memories.Pairing.extract_bootstrap_token(log)
+
+      assert token ==
+               "f52053534f05d502771a56c2d834dfd6d835520fe82bfaac76d455c53fdc11c8"
+    end
   end
 end
