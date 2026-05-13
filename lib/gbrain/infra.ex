@@ -7,6 +7,11 @@ defmodule GBrain.Infra do
   """
 
   use Boundary,
-    deps: [],
+    # The Fly adapter (and its GraphQL companion) is the layer that
+    # actually drives HTTP against the Fly Machines + GraphQL APIs.
+    # Req is in deps so the adapter can construct calls; application
+    # contexts can't see Req because they go through Machines.http_*,
+    # never through GBrain.Infra directly.
+    deps: [Req],
     exports: [GBrain, MachineAdapter, Adapters.Fly.Safety]
 end

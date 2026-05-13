@@ -22,7 +22,12 @@ defmodule GBrainWeb do
   # compile warning — flipped to an error in CI via `--warnings-as-errors`.
   # `Endpoint` and `Telemetry` are exported so `GBrain.Application` can
   # start them in its supervision tree.
-  use Boundary, deps: [GBrain], exports: [Endpoint, Telemetry]
+  #
+  # `Req` is in deps because the inference proxy + Stripe webhook
+  # handlers drive their own HTTP. The MemoryProxy plug, which proxies
+  # tenant traffic, does NOT — it routes through `Machines.http_*`
+  # like every other tenant call.
+  use Boundary, deps: [GBrain, Req], exports: [Endpoint, Telemetry]
 
   def static_paths, do: ~w(assets branding fonts images favicon.ico robots.txt)
 

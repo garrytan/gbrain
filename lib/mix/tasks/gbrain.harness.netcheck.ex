@@ -32,7 +32,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Netcheck do
   """
 
   use Mix.Task
-  use Boundary, top_level?: true, deps: [GBrain]
+  use Boundary, top_level?: true, deps: [GBrain, Req]
 
   @shortdoc "Probe the network path to a brain's gateway"
 

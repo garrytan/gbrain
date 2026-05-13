@@ -10,8 +10,15 @@ defmodule GBrain do
   # Boundary: the contexts. GBrainWeb gets access to these; anything not
   # in `exports` can't be used from outside. GBrain.Infra is a nested
   # child boundary so web cannot reach into it directly.
+  #
+  # `Req` is listed in `deps` because `GBrain.Machines.http_*` (and a
+  # handful of OAuth + billing modules at the parent level) drive HTTP
+  # against external services directly. Application contexts under
+  # `GBrain.Memories.*` / `GBrain.Harnesses.*` carve sub-boundaries
+  # without `Req` in their deps so they can ONLY consume HTTP through
+  # the `Machines.http_*` facade.
   use Boundary,
-    deps: [],
+    deps: [Req],
     exports: [
       Abilities,
       Accounts,

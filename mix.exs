@@ -10,6 +10,17 @@ defmodule GBrain.MixProject do
       start_permanent: Mix.env() == :prod,
       aliases: aliases(),
       deps: deps(),
+      boundary: [
+        default: [
+          # Make :boundary check tenant-runtime HTTP at compile time:
+          # any module that pattern-matches on Req.Response or calls
+          # Req.<verb> must list Req in its boundary deps. Application
+          # contexts (Memories, Harnesses) deliberately don't list it
+          # — they have to go through Machines.http_* / Machines.exec
+          # for tenant traffic. Compile fails on direct Req use.
+          check: [apps: [{:req, :runtime}]]
+        ]
+      ],
       compilers: [:phoenix_live_view, :boundary] ++ Mix.compilers(),
       listeners: [Phoenix.CodeReloader],
       releases: releases(),

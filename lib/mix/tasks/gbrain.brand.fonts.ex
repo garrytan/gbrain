@@ -23,7 +23,7 @@ defmodule Mix.Tasks.Gbrain.Brand.Fonts do
   """
 
   use Mix.Task
-  use Boundary, top_level?: true, deps: []
+  use Boundary, top_level?: true, deps: [Req]
 
   @shortdoc "Fetches self-hosted WOFF2s + writes @font-face block"
 

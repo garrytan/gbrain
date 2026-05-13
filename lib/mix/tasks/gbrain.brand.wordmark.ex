@@ -28,7 +28,7 @@ defmodule Mix.Tasks.Gbrain.Brand.Wordmark do
   """
 
   use Mix.Task
-  use Boundary, top_level?: true, deps: []
+  use Boundary, top_level?: true, deps: [Req]
 
   @shortdoc "Regenerates the wordmark SVG/PNG assets"
 
