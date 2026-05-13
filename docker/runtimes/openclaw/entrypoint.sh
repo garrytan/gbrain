@@ -123,8 +123,8 @@ echo "$current_config" | jq \
             "apiKey": $anthropic_key,
             "api": "anthropic-messages",
             "models": [
-              {"id": "claude-haiku-4-5-20251001"},
-              {"id": "claude-sonnet-4-6"}
+              {"name": "claude-haiku-4-5-20251001"},
+              {"name": "claude-sonnet-4-6"}
             ]
           }
         })
