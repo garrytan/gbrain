@@ -149,6 +149,30 @@ jobs:
           fetch-depth: 0
       - run: .github/scripts/secret-scan.sh
 
+  facade-boundary:
+    name: facade boundary (no Req in app contexts)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: No direct Req.get/post/request/stream in app contexts
+        run: |
+          set -e
+          # Application contexts must consume only GBrain.Machines for
+          # tenant HTTP. Direct Req.<verb> calls in these files are the
+          # smell the Phase 3 facade refactor was meant to eliminate.
+          # `:boundary` blocks GBrain.Infra imports at compile time, but
+          # Req is a top-level dep so it has to be a grep gate.
+          # Match `Req.<verb>(` so docstring comments referencing
+          # Req.get/1 (with a slash, not a call) don't trigger the gate.
+          if grep -nE 'Req\.(get|post|request|stream|put|delete|patch|head)\(' \
+               lib/gbrain/memories.ex \
+               lib/gbrain/memories/pairing.ex \
+               lib/gbrain/harnesses.ex \
+               lib/gbrain_web/plugs/memory_proxy.ex; then
+            echo "::error::Direct Req call in an application context — route through GBrain.Machines.http_*"
+            exit 1
+          fi
+
   migrations:
     name: migrations (reversibility)
     runs-on: ubuntu-latest

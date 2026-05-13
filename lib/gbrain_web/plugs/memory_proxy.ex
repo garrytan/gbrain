@@ -248,7 +248,7 @@ defmodule GBrainWeb.Plugs.MemoryProxy do
   # `endpoint` event so the client POSTs back to OUR /messages route,
   # register the session, then stream subsequent bytes verbatim.
   #
-  # We can't use `Req.request(into: …)` directly here — that call is
+  # We can't use a synchronous Req streaming call directly here — that
   # synchronous, so the request process can't interleave heartbeats
   # while waiting for upstream chunks. Instead we spawn a linked
   # reader process that does the HTTP call and forwards chunks via
