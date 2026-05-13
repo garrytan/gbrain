@@ -22,6 +22,11 @@ defmodule GBrain.Harnesses do
   alias GBrain.Orgs.Org
   alias GBrain.Infra.MachineAdapter
 
+  # OpenClaw gateway's HTTP server listens on 18789 inside the container.
+  # Notes plugin listens on 18790. Adapters map these onto reachable
+  # host:ports via Machines.http_*.
+  @gateway_port 18_789
+
   # ── Harnesses ───────────────────────────────────────────────────
 
   @spec create(Org.t(), map(), keyword()) ::
@@ -144,21 +149,9 @@ defmodule GBrain.Harnesses do
   def app_health(%Harness{}, %Machine{external_id: nil}), do: :unknown
 
   def app_health(%Harness{}, %Machine{external_id: ext} = machine) when is_binary(ext) do
-    # Derive URL + per-call options fresh from the adapter. Reading
-    # `machine.endpoint_url` directly bakes in whatever DNS form the
-    # adapter stamped at provision time — which for Fly was the
-    # bogus `<name>.<app>.flycast` until we pivoted to
-    # `<app>.flycast` + the `fly-force-instance-id` header. Going
-    # through `TenantHTTP.for_machine/2` keeps every tenant Req
-    # call honest.
-    case GBrain.Net.TenantHTTP.for_machine(machine, :gateway) do
-      {:ok, base_url, http_opts} ->
-        Req.get([url: "#{base_url}/healthz", retry: false, receive_timeout: 5_000] ++ http_opts)
-        |> classify_health_response()
-
-      {:error, _} ->
-        :unreachable
-    end
+    machine
+    |> Machines.http_get(@gateway_port, "/healthz", retry: false, receive_timeout: 5_000)
+    |> classify_health_response()
   end
 
   def app_health(%Harness{}, %Machine{}), do: :unknown

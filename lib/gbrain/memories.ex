@@ -28,6 +28,11 @@ defmodule GBrain.Memories do
   alias GBrain.Repo
   alias GBrain.Infra.MachineAdapter
 
+  # Upstream gbrain's HTTP server listens on 18789 inside the container —
+  # both the OAuth /token surface and the /mcp endpoint. Adapters map
+  # this internal port onto a reachable host:port via Machines.http_*.
+  @gateway_port 18_789
+
   # ── Memories ─────────────────────────────────────────────────────
 
   @spec create(Org.t(), map()) :: {:ok, Memory.t()} | {:error, Ecto.Changeset.t()}
@@ -621,15 +626,10 @@ defmodule GBrain.Memories do
   def app_health(%Memory{}, nil), do: :unknown
   def app_health(%Memory{}, %Machine{external_id: nil}), do: :unknown
 
-  def app_health(%Memory{} = memory, %Machine{}) do
-    case machine_base_url(memory) do
-      {:ok, base_url, http_opts} ->
-        Req.get([url: "#{base_url}/health", retry: false, receive_timeout: 5_000] ++ http_opts)
-        |> classify_health_response()
-
-      {:error, _} ->
-        :unreachable
-    end
+  def app_health(%Memory{}, %Machine{} = machine) do
+    machine
+    |> Machines.http_get(@gateway_port, "/health", retry: false, receive_timeout: 5_000)
+    |> classify_health_response()
   end
 
   @doc """
