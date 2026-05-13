@@ -1,4 +1,15 @@
 defmodule GBrain.Harnesses do
+  use Boundary,
+    # Application context. Allowed to call into the parent `GBrain`
+    # context (Machines, Repo, Plans, AgentControl, …) and into
+    # `GBrain.OpenClaw` (notes/cron/skills) but NOT into
+    # `GBrain.Infra` — compute lives behind `GBrain.Machines`. Any
+    # call from `GBrain.Harnesses.*` to `GBrain.Infra.*` fails
+    # `mix compile --warnings-as-errors`; refactor through
+    # `Machines.http_*`, `Machines.exec`, `Machines.provision`, etc.
+    deps: [GBrain, GBrain.OpenClaw],
+    exports: [Harness, Entitlement, Events, Lifecycle, AdminBus]
+
   @moduledoc """
   Harnesses: the runtime instance owned by an org. A harness has at most one
   Stripe subscription (via `Harnesses.Entitlement`) and at most one

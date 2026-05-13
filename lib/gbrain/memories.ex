@@ -1,4 +1,14 @@
 defmodule GBrain.Memories do
+  use Boundary,
+    # Application context. Allowed to call into the parent `GBrain`
+    # context (Machines, Repo, Plans, AgentControl, …) but NOT into
+    # `GBrain.Infra` — compute lives behind `GBrain.Machines`. Any
+    # call from `GBrain.Memories.*` to `GBrain.Infra.*` fails
+    # `mix compile --warnings-as-errors`; refactor through
+    # `Machines.http_*`, `Machines.exec`, `Machines.provision`, etc.
+    deps: [GBrain],
+    exports: [Memory, Entitlement, ExternalClient, MCPSessions, Pairing, TokenCache]
+
   @moduledoc """
   Memories: the hosted-gbrain product surface. Customer label is
   "Brain" — every Memory is one tenant's gbrain instance running

@@ -221,8 +221,10 @@ defmodule GBrain.Harnesses.LogStreamer do
   defp fly_machine_id(%Machine{}), do: nil
 
   defp fetch_fly_status(%Harness{}, fly_machine_id) do
-    adapter = GBrain.Infra.MachineAdapter.adapter()
-    adapter.get_status(fly_machine_id, adapter.per_call_opts())
+    case GBrain.Machines.get_by_external_id(fly_machine_id) do
+      nil -> {:error, :no_machine}
+      machine -> GBrain.Machines.get_status(machine)
+    end
   end
 
   defp map_fly_state(:started), do: :running
