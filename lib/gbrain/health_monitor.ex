@@ -53,7 +53,6 @@ defmodule GBrain.HealthMonitor do
 
   alias GBrain.{Harnesses, HealthDerivation, Machines, Memories}
   alias GBrain.Machines.Machine
-  alias GBrain.Infra.MachineAdapter
 
   # Fastest probe cadence. Unreachable / starting / degraded machines
   # get this. Healthy ones effectively coalesce 6 ticks into one work
@@ -283,11 +282,6 @@ defmodule GBrain.HealthMonitor do
 
   defp tick_one({kind, owner, machine}) do
     started = System.monotonic_time(:millisecond)
-    adapter = MachineAdapter.adapter()
-    # Per-machine opts: routes the L1 Fly check to the machine's
-    # actual app (`gbrain-machines-<target>` for new rows, legacy
-    # `gbrain-tenant-<target>-N` for pre-shared-app harnesses).
-    tenant_opts = Machines.adapter_opts_for(machine)
 
     # `Task.async` + `Task.yield` instead of `Task.await` so a slow
     # probe returns `nil` (we treat as `:unknown`) instead of exiting
@@ -295,7 +289,7 @@ defmodule GBrain.HealthMonitor do
     # task synchronously without leaking it.
     l1_task =
       Task.async(fn ->
-        case adapter.machine_health(machine.external_id, tenant_opts) do
+        case Machines.machine_health(machine) do
           {:ok, status} -> status
           {:error, _} -> :unknown
         end

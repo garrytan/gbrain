@@ -41,7 +41,6 @@ defmodule GBrain.Fleet.Recovery do
   alias GBrain.{Harnesses, Machines}
   alias GBrain.Fleet.BlastRadius
   alias GBrain.Machines.Machine
-  alias GBrain.Infra.MachineAdapter
   alias GBrain.Harnesses.Harness
   alias GBrain.Memories.Memory
 
@@ -248,11 +247,8 @@ defmodule GBrain.Fleet.Recovery do
 
   defp execute_action(:restart, %Machine{external_id: nil}), do: {:error, :no_external_id}
 
-  defp execute_action(:restart, %Machine{external_id: external_id}) do
-    adapter = MachineAdapter.adapter()
-    opts = adapter.per_call_opts()
-
-    case adapter.restart_machine(external_id, opts) do
+  defp execute_action(:restart, %Machine{} = machine) do
+    case Machines.restart(machine) do
       :ok -> :ok
       {:error, reason} -> {:error, reason}
     end
