@@ -13,6 +13,19 @@ defmodule GBrain.Application do
 
   @impl true
   def start(_type, _args) do
+    # Boot-time secret hygiene. `check_boot_env!` raises if a
+    # high-stakes secret shape (Anthropic, OpenAI, Fly, Stripe, Google
+    # OAuth) appears in OS env outside the legitimate transient slots —
+    # refuse to boot in a leaky state. `drop_boot_secrets` then clears
+    # the legitimate slots (FLY_ACCESS_TOKEN, CREDENTIALS_KEY, ...) now
+    # that config/runtime.exs has copied them into Application config:
+    # this keeps them out of /proc/<pid>/environ and out of child
+    # processes that inherit our env. See `GBrain.Secrets` + the
+    # `:tenant_env_allowlist` on `GBrain.Machines` for the full
+    # defense-in-depth picture.
+    GBrain.Secrets.check_boot_env!()
+    GBrain.Secrets.drop_boot_secrets()
+
     # Sentry's :logger handler catches anything logged at :error or
     # above (Oban worker crashes, GenServer terminates, raw
     # Logger.error calls) and forwards it as a Sentry event. Gated to

@@ -60,6 +60,7 @@ defmodule GBrain do
       Channels,
       Content,
       Credentials,
+      Secrets,
       Cron.Humanize,
       Customers,
       Docs.Brain,
