@@ -81,6 +81,7 @@ defmodule GBrain do
       Targets.CLI,
       Vault,
       Waitlist,
+      Wipe,
       Waitlist.Entry,
       Workers.DeleteHarness,
       Workers.DeleteMemory,
