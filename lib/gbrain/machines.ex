@@ -39,6 +39,41 @@ defmodule GBrain.Machines do
   @spec adapter_name(Machine.t()) :: String.t()
   def adapter_name(%Machine{id: id}) when is_integer(id), do: "gbrain-machine-#{id}"
 
+  @doc """
+  Adapter `per_call_opts` to use when talking to *this specific*
+  machine — as opposed to the global "current target's shared app"
+  opts. On Fly, threads the machine's actual `app_name` (from
+  `machine_fly_details`) so legacy per-tenant-app machines route
+  to the right Fly app. Falls back to `adapter.per_call_opts()`
+  when no fly_detail row exists (Docker dev, brand-new machines
+  before fly_detail is stamped, future adapters).
+
+  Single source of truth for "how do I reach this machine" — used
+  by both the HealthMonitor L1 probe (`adapter.machine_health`)
+  and `TenantHTTP.for_machine/2` (L2 HTTP probes, MCP, OAuth).
+  """
+  @spec adapter_opts_for(Machine.t()) :: keyword()
+  def adapter_opts_for(%Machine{} = machine) do
+    adapter = GBrain.Infra.MachineAdapter.adapter()
+
+    case machine_app_name(machine) do
+      app when is_binary(app) and app != "" -> [app_name: app]
+      _ -> adapter.per_call_opts()
+    end
+  end
+
+  defp machine_app_name(%Machine{fly_detail: %{app_name: name}}) when is_binary(name),
+    do: name
+
+  defp machine_app_name(%Machine{id: id}) when is_integer(id) do
+    case Repo.get_by(GBrain.Machines.FlyDetail, machine_id: id) do
+      %GBrain.Machines.FlyDetail{app_name: name} when is_binary(name) -> name
+      _ -> nil
+    end
+  end
+
+  defp machine_app_name(_), do: nil
+
   @spec create(map()) :: {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
   def create(attrs) do
     attrs

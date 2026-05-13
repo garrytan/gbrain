@@ -284,7 +284,10 @@ defmodule GBrain.HealthMonitor do
   defp tick_one({kind, owner, machine}) do
     started = System.monotonic_time(:millisecond)
     adapter = MachineAdapter.adapter()
-    tenant_opts = adapter.per_call_opts()
+    # Per-machine opts: routes the L1 Fly check to the machine's
+    # actual app (`gbrain-machines-<target>` for new rows, legacy
+    # `gbrain-tenant-<target>-N` for pre-shared-app harnesses).
+    tenant_opts = Machines.adapter_opts_for(machine)
 
     # `Task.async` + `Task.yield` instead of `Task.await` so a slow
     # probe returns `nil` (we treat as `:unknown`) instead of exiting
