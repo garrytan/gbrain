@@ -30,7 +30,9 @@ defmodule GBrain.Memories.Pairing do
   alias GBrain.Memories.Memory
   alias GBrain.Machines.Machine
   alias GBrain.Repo
-  alias GBrain.Infra.MachineAdapter
+
+  # Upstream gbrain's HTTP server listens on 18789 inside the container.
+  @gateway_port 18_789
 
   @poll_attempts 30
   @poll_delay_ms 1_000
@@ -53,16 +55,13 @@ defmodule GBrain.Memories.Pairing do
   end
 
   defp run(%Memory{} = memory, %Machine{} = machine) do
-    adapter = MachineAdapter.adapter()
-
-    with {:ok, base_url, http_opts} <- GBrain.Net.TenantHTTP.for_machine(machine, :gateway),
-         :ok <- wait_for_health(base_url, http_opts),
-         {:ok, bootstrap_token} <- read_bootstrap_token(adapter, machine),
-         {:ok, magic_url} <- issue_magic_link(base_url, http_opts, bootstrap_token),
+    with :ok <- wait_for_health(machine),
+         {:ok, bootstrap_token} <- read_bootstrap_token(machine),
+         {:ok, magic_url} <- issue_magic_link(machine, bootstrap_token),
          {:ok, nonce} <- extract_magic_link_nonce(magic_url),
-         {:ok, cookie} <- consume_magic_link(base_url, http_opts, nonce),
+         {:ok, cookie} <- consume_magic_link(machine, nonce),
          {:ok, %{client_id: cid, client_secret: csec}} <-
-           register_client(base_url, http_opts, cookie),
+           register_client(machine, cookie),
          {:ok, _memory} <- persist_credentials(memory, cid, csec) do
       Logger.info("[memories.pairing] memory ##{memory.id} paired")
       :ok
@@ -76,32 +75,30 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  defp wait_for_health(base_url, http_opts, attempts \\ @poll_attempts)
+  defp wait_for_health(machine, attempts \\ @poll_attempts)
 
-  defp wait_for_health(_base_url, _http_opts, 0), do: {:error, :health_timeout}
+  defp wait_for_health(_machine, 0), do: {:error, :health_timeout}
 
-  defp wait_for_health(base_url, http_opts, attempts) do
-    case Req.get([url: "#{base_url}/health", retry: false, receive_timeout: 2_000] ++ http_opts) do
+  defp wait_for_health(%Machine{} = machine, attempts) do
+    case Machines.http_get(machine, @gateway_port, "/health",
+           retry: false,
+           receive_timeout: 2_000
+         ) do
       {:ok, %Req.Response{status: 200}} ->
         :ok
 
       _ ->
         Process.sleep(@poll_delay_ms)
-        wait_for_health(base_url, http_opts, attempts - 1)
+        wait_for_health(machine, attempts - 1)
     end
   end
 
-  defp read_bootstrap_token(adapter, %Machine{external_id: external_id})
-       when is_binary(external_id) do
-    tenant_opts = adapter.per_call_opts()
-
-    case adapter.exec(external_id, ["cat", "/data/.gbrain/serve.log"], tenant_opts) do
+  defp read_bootstrap_token(%Machine{} = machine) do
+    case Machines.exec(machine, ["cat", "/data/.gbrain/serve.log"]) do
       {:ok, log} -> __MODULE__.extract_bootstrap_token(log)
       err -> err
     end
   end
-
-  defp read_bootstrap_token(_adapter, _machine), do: {:error, :no_external_id}
 
   # Upstream banner shape (see garrytan/gbrain
   # /src/commands/serve-http.ts:993-994):
@@ -132,12 +129,12 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  defp issue_magic_link(base_url, http_opts, bootstrap_token) do
-    opts =
-      merge_headers(http_opts, [{"authorization", "Bearer #{bootstrap_token}"}]) ++
-        [url: "#{base_url}/admin/api/issue-magic-link", json: %{}, receive_timeout: 5_000]
-
-    case Req.post(opts) do
+  defp issue_magic_link(%Machine{} = machine, bootstrap_token) do
+    case Machines.http_post(machine, @gateway_port, "/admin/api/issue-magic-link",
+           headers: [{"authorization", "Bearer #{bootstrap_token}"}],
+           json: %{},
+           receive_timeout: 5_000
+         ) do
       {:ok, %Req.Response{status: 200, body: %{"url" => url}}} ->
         {:ok, url}
 
@@ -149,16 +146,11 @@ defmodule GBrain.Memories.Pairing do
     end
   end
 
-  defp consume_magic_link(base_url, http_opts, nonce) do
-    opts =
-      http_opts ++
-        [
-          url: "#{base_url}/admin/auth/#{nonce}",
-          redirect: false,
-          receive_timeout: 5_000
-        ]
-
-    case Req.get(opts) do
+  defp consume_magic_link(%Machine{} = machine, nonce) do
+    case Machines.http_get(machine, @gateway_port, "/admin/auth/#{nonce}",
+           redirect: false,
+           receive_timeout: 5_000
+         ) do
       {:ok, %Req.Response{status: 302, headers: headers}} ->
         case extract_cookie(headers, "gbrain_admin") do
           nil -> {:error, :no_admin_cookie}
@@ -200,16 +192,12 @@ defmodule GBrain.Memories.Pairing do
 
   defp get_set_cookies(_), do: []
 
-  defp register_client(base_url, http_opts, cookie) do
-    opts =
-      merge_headers(http_opts, [{"cookie", cookie}]) ++
-        [
-          url: "#{base_url}/admin/api/register-client",
-          json: %{name: "mothership", scopes: "read write"},
-          receive_timeout: 5_000
-        ]
-
-    case Req.post(opts) do
+  defp register_client(%Machine{} = machine, cookie) do
+    case Machines.http_post(machine, @gateway_port, "/admin/api/register-client",
+           headers: [{"cookie", cookie}],
+           json: %{name: "mothership", scopes: "read write"},
+           receive_timeout: 5_000
+         ) do
       {:ok,
        %Req.Response{
          status: 200,
@@ -223,14 +211,6 @@ defmodule GBrain.Memories.Pairing do
       {:error, reason} ->
         {:error, {:register_client_request, reason}}
     end
-  end
-
-  # Merge per-call headers into the base http_opts. The base may already
-  # have `:headers` (e.g., `fly-force-instance-id`); we concatenate the
-  # extras so both land on the wire.
-  defp merge_headers(http_opts, extra) do
-    base = Keyword.get(http_opts, :headers, [])
-    Keyword.put(http_opts, :headers, base ++ extra)
   end
 
   defp persist_credentials(%Memory{} = memory, client_id, client_secret) do
