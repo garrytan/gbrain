@@ -444,29 +444,42 @@ defmodule GBrain.Memories do
 
   # Normalize an MCP tool-call result into {:ok, payload} | {:error, …}.
   #
-  # Upstream gbrain's MCP tools can return three shapes inside a
-  # successful JSON-RPC envelope:
+  # Upstream gbrain's MCP tools return one of:
   #
-  #   1. `%{"content" => [%{"text" => "<json>"} | _]}` — the canonical
-  #      MCP success envelope. Decode the inner JSON and return its
-  #      content as {:ok, …}.
+  #   1. `%{"content" => [%{"text" => "<json>"} | _], "isError" => true}`
+  #      — the tool ran but reported a structured failure (embedding
+  #      endpoint unreachable, page conflict, etc.). The decoded
+  #      content carries `error` + `message` fields. Surface as
+  #      {:error, {:tool_error, %{error, message}}} so LiveViews can
+  #      flash an actually-useful message. Critical: the pre-fix code
+  #      decoded the content unconditionally, returning the error
+  #      envelope as {:ok, %{"error" => ...}} — every caller treated
+  #      it as success and the upload UI silently flashed "Saved" on
+  #      a no-op write. Watch for `isError` FIRST, then decode.
   #
-  #   2. `%{"error" => message, ...}` — the tool ran but reported a
-  #      structured failure (embedding endpoint unreachable, page
-  #      conflict, etc.). Surface as {:error, {:tool_error, …}} so
-  #      LiveViews can flash an actually-useful message instead of
-  #      silently flashing "Saved" on a no-op. This was the
-  #      embeddings outage failure shape; pre-fix the result fell into
-  #      the catch-all `{:ok, result}` branch and got reported as
-  #      success.
+  #   2. `%{"content" => [%{"text" => "<json>"} | _]}` (no isError) —
+  #      the canonical success envelope. Decode the inner JSON.
   #
-  #   3. Anything else — pass through as {:ok, payload} for callers
-  #      that know what to do with it (most are list_pages/search).
+  #   3. Anything else — pass through. Some tools return a list or a
+  #      bare map; callers that know what to do with it can match.
+  defp decode_tool_result({:ok, %{"isError" => true, "content" => [%{"text" => json} | _]}}) do
+    parsed =
+      case Jason.decode(json) do
+        {:ok, %{} = body} ->
+          %{error: Map.get(body, "error"), message: Map.get(body, "message")}
+
+        _ ->
+          %{error: "unknown", message: json}
+      end
+
+    {:error, {:tool_error, parsed}}
+  end
+
+  defp decode_tool_result({:ok, %{"isError" => true} = body}),
+    do: {:error, {:tool_error, %{error: Map.get(body, "error"), message: inspect(body)}}}
+
   defp decode_tool_result({:ok, %{"content" => [%{"text" => json} | _]}}),
     do: Jason.decode(json)
-
-  defp decode_tool_result({:ok, %{"error" => err} = body}),
-    do: {:error, {:tool_error, %{error: err, message: Map.get(body, "message")}}}
 
   defp decode_tool_result({:ok, list}) when is_list(list), do: {:ok, list}
   defp decode_tool_result({:ok, result}), do: {:ok, result}
