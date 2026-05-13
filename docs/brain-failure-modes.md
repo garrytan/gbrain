@@ -77,7 +77,39 @@ bootstrap-token → magic-link → cookie → `register-client` flow,
 persists `internal_client_id` + `internal_client_secret_enc` on the
 Memory row.)
 
-*No entries yet.*
+### Pairing's HTTP calls didn't use the dual-stack helper
+
+- **Layer:** pairing / network
+- **Symptom:** Brand-new brain on staging stays unpaired. UI shows
+  status pill **Degraded**, banner "Some agents may have trouble
+  reaching this brain right now", `Couldn't load pages: :not_paired`,
+  uploads fail with `failed: :not_paired`. The notes page
+  (`/workspace/brains/:id/notes`) renders but is non-functional.
+- **Evidence:** `mix gbrain.brain.info BRAIN=<id>` shows
+  `internal_client_id: nil`. The machine itself is fine — L1 healthy,
+  upstream gbrain serving `/health` 200. ProvisionMemory's last error
+  is `{:health_timeout, ...}` or `{:magic_link_request, %Mint.TransportError{reason: :nxdomain}}`
+  — the mothership couldn't even open a TCP socket to the brain.
+- **Cause:** `Memories.Pairing` used `Req.get`/`Req.post` directly
+  without `connect_options: GBrain.Net.TenantHTTP.connect_options(base_url)`.
+  On Fly the brain's base URL is a `.flycast` host which only has
+  AAAA records; Req falls through Finch → `:gen_tcp.connect/3`
+  defaulting to `:inet` (IPv4) → `:nxdomain`. Same root cause as the
+  earlier L2 health-probe failure (`3bc75f9`); same fix had to be
+  applied at four more call sites in `pairing.ex`.
+- **Fix:** every `Req.{get,post}` in `Memories.Pairing` now passes
+  `connect_options: GBrain.Net.TenantHTTP.connect_options(base_url)`
+  — `wait_for_health`, `issue_magic_link`, `consume_magic_link`,
+  `register_client`. Existing brains stuck in `:not_paired` can be
+  recovered by re-running pairing against the live machine
+  (`GBrain.Memories.Pairing.ensure_paired(memory)`) — the machine
+  itself didn't need to be rebuilt.
+- **Legibility:** ⚠️ — the failure was named (`:not_paired` flowed
+  to the UI), but pointing at "DNS, IPv6, transport" required
+  cross-referencing the earlier health-probe incident. Pattern-level
+  defense: a Credo / test that fails when a `Req.` call inside
+  `GBrain.Memories.*`, `GBrain.Harnesses.*`, or `GBrain.OpenClaw.*`
+  lacks `TenantHTTP.connect_options(...)`. Backlog.
 
 ---
 

@@ -90,7 +90,12 @@ defmodule GBrain.Memories.Pairing do
   defp wait_for_health(_base_url, 0), do: {:error, :health_timeout}
 
   defp wait_for_health(base_url, attempts) do
-    case Req.get(url: "#{base_url}/health", retry: false, receive_timeout: 2_000) do
+    case Req.get(
+           url: "#{base_url}/health",
+           retry: false,
+           receive_timeout: 2_000,
+           connect_options: GBrain.Net.TenantHTTP.connect_options(base_url)
+         ) do
       {:ok, %Req.Response{status: 200}} ->
         :ok
 
@@ -140,7 +145,8 @@ defmodule GBrain.Memories.Pairing do
            url: "#{base_url}/admin/api/issue-magic-link",
            headers: [{"authorization", "Bearer #{bootstrap_token}"}],
            json: %{},
-           receive_timeout: 5_000
+           receive_timeout: 5_000,
+           connect_options: GBrain.Net.TenantHTTP.connect_options(base_url)
          ) do
       {:ok, %Req.Response{status: 200, body: %{"url" => url}}} ->
         {:ok, url}
@@ -154,7 +160,12 @@ defmodule GBrain.Memories.Pairing do
   end
 
   defp consume_magic_link(base_url, nonce) do
-    case Req.get(url: "#{base_url}/admin/auth/#{nonce}", redirect: false, receive_timeout: 5_000) do
+    case Req.get(
+           url: "#{base_url}/admin/auth/#{nonce}",
+           redirect: false,
+           receive_timeout: 5_000,
+           connect_options: GBrain.Net.TenantHTTP.connect_options(base_url)
+         ) do
       {:ok, %Req.Response{status: 302, headers: headers}} ->
         case extract_cookie(headers, "gbrain_admin") do
           nil -> {:error, :no_admin_cookie}
@@ -201,7 +212,8 @@ defmodule GBrain.Memories.Pairing do
            url: "#{base_url}/admin/api/register-client",
            headers: [{"cookie", cookie}],
            json: %{name: "mothership", scopes: "read write"},
-           receive_timeout: 5_000
+           receive_timeout: 5_000,
+           connect_options: GBrain.Net.TenantHTTP.connect_options(base_url)
          ) do
       {:ok,
        %Req.Response{
