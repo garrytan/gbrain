@@ -65,8 +65,14 @@ entry.
 
 (initial Brain bring-up: volume → machine → start → pair)
 
-*No entries yet. Populated when something breaks during the Phase 1
-walkthrough on staging.*
+### Bootstrap-token banner: first match vs latest match
+
+- **Layer:** pairing
+- **Symptom:** Brain machine boots cleanly (L1 + L2 healthy) but pairing fails with `{:magic_link_failed, 401, %{"error" => "Invalid bootstrap token"}}`. Pairing retries forever, brain stays `:not_paired`.
+- **Evidence:** `mix gbrain.brain.exec BRAIN=<id> cat /data/.gbrain/serve.log` shows multiple "Admin Token" banners — one per container restart. The mothership extracted the *first* (oldest) token; upstream gbrain invalidates earlier tokens on every restart.
+- **Cause:** `Memories.Pairing.extract_bootstrap_token/1` used `Regex.run` which returns the first match. A brain that restarts before pairing (e.g., volume init triggers a re-exec, or staging gets redeployed) accumulates N banners; only the last token is valid.
+- **Fix:** `Regex.scan` + `List.last` — always pick the freshest banner. Unit-tested with a multi-banner fixture.
+- **Legibility:** ✅ now — test pins the regression. Would have been caught earlier by a "what if the log has N entries" test from the start.
 
 ---
 
@@ -356,7 +362,33 @@ read/write the brain via `Memories.mcp_call/3`.)
 (public ingress to the brain, mothership ↔ brain over 6PN in
 staging/prod, host loopback in dev.)
 
-*No entries yet.*
+### Bogus `<machine-name>.<app>.flycast` DNS form
+
+- **Layer:** adapter / network
+- **Symptom:** Every mothership→brain HTTP call (pairing, L2 probe, MCP, OAuth) gets `:nxdomain` before the first byte. Brain UI shows persistent `Degraded`. `mix gbrain.brain.info` shows `app_health: :unreachable`.
+- **Evidence:** `:inet.gethostbyname(~c"gbrain-machine-47.gbrain-machines-staging.flycast", :inet6)` returns `{:error, :nxdomain}` from inside the mothership. `<app>.flycast` (without the per-machine prefix) DOES resolve.
+- **Cause:** The Fly adapter constructed per-machine flycast URLs as `<machine-name>.<app>.flycast`. Fly does not allocate that DNS form. Per-machine routing through flycast is done via the `fly-force-instance-id` HTTP header against `<app>.flycast`, not via DNS.
+- **Fix (interim):** Use `<app>.flycast` + `fly-force-instance-id` header (the route the adapter took today).
+- **Fix (canonical):** [The Machines-as-facade refactor](../docs/architecture.md#per-tenant-fly-app) moves to one Fly app per tenant — `<app>.flycast` resolves to the single machine in that app; no per-instance header needed at all.
+- **Legibility:** ⚠️ — silent for days because the symptom (`:unreachable`) looked like a generic network failure, not a wrong-DNS bug. A deploy-time smoke that resolves the first tenant's flycast hostname would have caught it on day one.
+
+### Per-machine app routing for legacy tenants
+
+- **Layer:** adapter
+- **Symptom:** After a Fly adapter rewrite, a subset of tenants becomes silently unreachable. UI shows `:unreachable` / `:degraded`; the workload itself is fine.
+- **Evidence:** `machine_fly_details.app_name` for the unreachable rows points at an older app-naming convention than the one the current adapter constructs URLs for. `fly apps list` confirms the legacy apps still exist with their machines running.
+- **Cause:** Adapter naming/routing convention changed in code without (a) a migration to move existing tenants to the new convention or (b) dual-shape support in the adapter for old + new.
+- **Fix:** Either migrate the rows + Fly resources to the new shape, or have the adapter honor `machine_fly_details.app_name` per row. Per the refactor, we standardized on one Fly app per tenant and wiped legacy rows on staging (production never carried any).
+- **Legibility:** ❌ — totally invisible until a user opened the workspace and noticed `Unreachable` pills. Worth a periodic reconciliation job: every `entitlement` row with a `subscription_id` should have a machine the mothership can reach.
+
+### HealthDerivation refused L2-only `:healthy`
+
+- **Layer:** health derivation
+- **Symptom:** Legacy machines whose workload responds 200 on `/health` (L2 OK) but whose platform has no L1 check configured stay at `:unknown` forever. UI shows `:unreachable`.
+- **Evidence:** `health_status: :unknown`, `last_l1: "unknown"`, `last_l2: "ok"`, `consecutive_failures: 7000+` from days of broken-wire probes accumulating.
+- **Cause:** `HealthDerivation.derive/1` for `l1: :unknown, l2: :ok` held the previous status (which was `:unknown` for those rows). The L2 success couldn't break the cycle.
+- **Fix:** Treat `l1: :unknown, l2: :ok` as `:healthy`. Asymmetric on purpose: L1 *failing* (`:unhealthy`) is still `:degraded`; only *missing* L1 signal is treated as benign. Test pinned.
+- **Legibility:** ✅ now — the derivation table has a test per cell. Would have been caught earlier by a (4 × 4 × 5) property test enumerating every `(prev × l1 × l2)` combo.
 
 ---
 

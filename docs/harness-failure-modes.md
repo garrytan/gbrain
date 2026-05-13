@@ -865,6 +865,28 @@ self-documenting.
 - Email to `:admin_emails` on quarantine event (one per row).
 - New classifiers ship with a corresponding entry in this doc.
 
+## Network
+
+(mothership ↔ harness over 6PN in staging/prod, host loopback in dev.)
+
+### Bogus `<machine-name>.<app>.flycast` DNS form
+
+- **Layer:** adapter / network
+- **Symptom:** Every mothership→harness HTTP call (L2 `/healthz` probe) gets `:nxdomain`. Harness UI shows `Unreachable` indefinitely. Pairing over WS may also fail depending on the path the WS client takes.
+- **Evidence:** `:inet.gethostbyname(~c"gbrain-machine-N.gbrain-machines-staging.flycast", :inet6)` returns `{:error, :nxdomain}` from inside the mothership. `<app>.flycast` (without per-machine prefix) DOES resolve.
+- **Cause:** Same as the brain side — adapter constructed per-machine flycast URLs as `<machine-name>.<app>.flycast`. Fly does not allocate that DNS form. See [docs/brain-failure-modes.md](brain-failure-modes.md) for the full write-up.
+- **Fix (canonical):** Per the [Machines-as-facade refactor](architecture.md#per-tenant-fly-app), one Fly app per tenant — `<app>.flycast` resolves to the single machine in that app; no per-instance gymnastics needed at all.
+- **Legibility:** ⚠️ — silent for days because the symptom (`:unreachable`) looked like a generic network failure. A deploy-time smoke that does a real DNS lookup against the first tenant's flycast hostname would have caught it on day one.
+
+### Per-machine app routing for legacy tenants
+
+- **Layer:** adapter
+- **Symptom:** After a Fly adapter rewrite, a subset of harnesses go silently unreachable. UI shows `:unreachable`; the workload itself is fine.
+- **Evidence:** `machine_fly_details.app_name` points at an older app-naming convention than the one the current adapter constructs URLs for. `fly apps list` confirms the legacy apps still exist with their machines running.
+- **Cause:** Adapter naming/routing convention changed in code without (a) a migration to move existing tenants to the new convention or (b) dual-shape support in the adapter.
+- **Fix:** Wiped legacy rows on staging (production never carried any) as part of the Machines-as-facade refactor; new convention is one Fly app per tenant (`gbrain-app-<machines.id>`) going forward.
+- **Legibility:** ❌ — invisible until a user opened the workspace and noticed `Unreachable` pills. Worth a periodic reconciliation: every `harness_entitlements` row with a `subscription_id` should have a machine the mothership can reach. Alert if not.
+
 ## Related
 
 - [`docs/runbooks/harness-runtime-invariants.md`](runbooks/harness-runtime-invariants.md)

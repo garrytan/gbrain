@@ -215,26 +215,78 @@ Every harness at any moment is one `(adapter, agent)` combo. These two axes are 
 
 | Axis | What it is | Today's values | Determines |
 |---|---|---|---|
-| **Adapter** | Compute substrate — where the workload runs | `:docker` (dev), `:fly` (prod) | How the mothership *addresses* the runtime. Lifecycle primitives: `create_machine`, `destroy_machine`, `exec`. Adapter-specific extras live in `machine_<adapter>_details` tables (only `machine_fly_details` today). |
+| **Adapter** | Compute substrate — where the workload runs | `:docker` (dev), `:fly` (prod) | How the mothership *addresses* the runtime. Hidden behind `GBrain.Machines`. Adapter-specific extras live in `machine_<adapter>_details` tables (only `machine_fly_details` today). |
 | **Agent** | Software running inside that runtime | `:openclaw` (today; future: `:hermes`, …) | What protocol the mothership *speaks* once connected. What auth shape the agent expects. What state lives in the harness's volume. Agent-specific tables on the mothership side (e.g. `openclaw_messages`, `openclaw_credentials`). |
 
 The adapter axis lives on `machines`; the agent axis lives on `harnesses.agent`. The agent is on the harness (not the machine) because it's persistent across machine recreates: same volume + new container = same agent. Per-agent state never goes into a polymorphic `agent_*` table with a `:type` column — separate tables per agent, per the rule in CLAUDE.md.
 
-**Connecting** = use the adapter to get a URL (`machines.endpoint_url`). **Operating** = use the agent's protocol client over that URL. Mothership combines them at the call site through a thin `AgentControl.client_for/1` dispatch — one clause today (`:openclaw → OpenClaw.WSClient`); adding hermes later is a new clause, new tables, new modules — purely additive, no refactor.
+**Connecting** = `Machines.http_get/http_post/…` (the facade resolves the address). **Operating** = use the agent's protocol client. Application code never assembles URLs, never sees headers or transport opts — that's the facade's job.
 
 See [docs/plans/harness-control-channel.md](plans/harness-control-channel.md) for the full Phase 2 protocol/transport/auth design that lives on top of this split.
 
-## Adapter pattern
+## Compute facade and the adapter
 
-`GBrain.Infra.MachineAdapter` is a behaviour. Implementations:
+`GBrain.Machines` is the **only thing application code touches** for compute. The premise: *compute provisioning is its own thing — "give me a server I can run shit on" — and brain/harness are applications you install on the server.* Applications never import `GBrain.Infra.*` or construct tenant URLs.
 
-- `GBrain.Infra.Adapters.Docker` — local dev. Shells out to `docker`.
-- `GBrain.Infra.Adapters.Fly` — staging/prod. HTTP against Fly Machines API via Req.
-- `GBrain.Infra.Adapters.Stub` — test support. Records calls in an Agent.
+```
+Application contexts (Memories, Harnesses)
+                  │  Machines.{provision, destroy, http_get, http_post, exec, …}
+                  ▼
+GBrain.Machines (pure compute facade)
+                  │  adapter callbacks
+                  ▼
+MachineAdapter (Docker | Fly | Stub)
+```
 
-Harnesses.provision/1 derives a string `name` from `harness.id` (`b<id>`) and hands it to whichever adapter is configured (`config :gbrain, :machine_adapter`). Adapters never know about Brain schemas; they get a string.
+### Facade public API
 
-Per-adapter detail rows hold provider-specific metadata. Today only `machine_fly_details` exists. Adding a new adapter (say Hetzner) means a new behaviour implementation plus optionally a new `machine_<x>_details` table.
+| Group | Functions |
+|---|---|
+| Lifecycle | `provision(spec)`, `destroy(machine)`, `start(machine)`, `stop(machine)`, `restart(machine)` |
+| HTTP | `http_get(machine, port, path, opts)`, `http_post(machine, port, path, opts)`, `http_request(machine, port, opts)`, `http_stream(machine, port, opts, chunk_fn)` |
+| Ops | `exec(machine, cmd)`, `get_status(machine)`, `machine_health(machine)` |
+| Lookup | `get(id)`, `current_machine_for(owner)`, `get_health(machine)`, `list_runnable()`, … |
+
+`spec` is platform-agnostic: `%{image, size, memory_mb, volume_gb, env, health_check_path}`. No `:app_name`, no `:fly_*`, no Docker-only fields.
+
+Example — same code on dev (Docker) and staging (Fly):
+
+```elixir
+def app_health(%Memory{} = memory) do
+  case current_machine(memory) do
+    %Machine{} = m -> Machines.http_get(m, 18789, "/health") |> classify_health_response()
+    nil -> :unknown
+  end
+end
+```
+
+### Adapter behaviour (small surface)
+
+Implementations: `GBrain.Infra.Adapters.{Docker, Fly, Stub}`. Each implements:
+
+- `create_machine(spec)` — ensures whatever platform resources are needed. Returns `{:ok, %{id, endpoint: %{host, port}}}`.
+- `destroy_machine(machine)` — tears everything down.
+- `start_machine / stop_machine / restart_machine`.
+- `endpoint(machine, port)` — the only network primitive. Maps `(machine, internal_port)` to a reachable `{host, port}`.
+- `exec(machine, cmd)`, `get_status(machine)`, `machine_health(machine)`.
+
+That's the entire callback set. If you find yourself wanting `per_call_opts/0`, `instance_headers/2`, `endpoint_for/2 + notes_endpoint_for/2`, or `ensure_app/0`, the abstraction is leaking — push it into `Machines` instead.
+
+Per-adapter detail rows hold provider-specific metadata. Today only `machine_fly_details` exists. Adding a new adapter means a new behaviour implementation plus optionally a new `machine_<x>_details` table.
+
+### Per-tenant Fly app
+
+On Fly, each tenant gets its own Fly app — `gbrain-app-<machines.id>` — with exactly one machine inside, named `gbrain-machine-<machines.id>`. App-wide flycast (`<app>.flycast`) resolves to that one machine; no `fly-force-instance-id` header gymnastics. Matches [Fly's per-tenant blueprint](https://fly.io/docs/blueprints/per-user-dev-environments/): separate flycast IP per tenant, separate 6PN network namespace, separate secrets, separate deploy lifecycle.
+
+`fly apps list` shows `gbrain-app-47`; `fly machine list --app gbrain-app-47` shows `gbrain-machine-47`. Names match Fly's terminology — readers know which Fly resource is which from the name alone.
+
+Safety (the `Infra.Adapters.Fly.Safety` module) enforces the naming via `@valid_app_re = ~r/^gbrain-app-\d+$/` and a control-plane blocklist (`gbrain`, `gbrain-staging`, `gbrain-production`, `gbrain-staging-runtime`, …). Cross-target isolation comes from Fly org scoping (staging and production live in different Fly orgs; staging tokens can't authenticate against the production org).
+
+### Docker dev
+
+Docker has no "app" concept — each tenant is a single container named `gbrain-machine-<machines.id>` with its own volume mounted at `/data` and a unique loopback host port per internal port. `Machines.http_get(machine, 18789, "/health")` resolves to `http://127.0.0.1:<host-port>/health`. Application code is unchanged.
+
+The asymmetry between *container reaching mothership* (`host.docker.internal:4300`) and *mothership reaching container* (`127.0.0.1:<host-port>`) is hidden inside the Docker adapter's `endpoint/2`.
 
 ## Stripe billing
 
@@ -251,11 +303,17 @@ We treat anything that lives on Stripe as Stripe's source of truth. Local rows h
 `:boundary` (Hex package) checks at compile time that:
 
 ```
-GBrainWeb  ──→  GBrain  ──→  GBrain.Infra
- (web)         (contexts)    (adapters)
+GBrainWeb  ──→  GBrain (Memories, Harnesses, …)  ──→  GBrain.Machines  ──→  GBrain.Infra
+ (web)         (application contexts)               (compute facade)      (Fly | Docker)
 ```
 
-Web never reaches into Infra directly. If a controller wants to provision a machine, it goes through `Brains.enqueue_provision/1`, not `Workers.ProvisionHarness.new/1`. See [CLAUDE.md](../CLAUDE.md#architecture-boundaries) for the rules and how to handle a boundary warning.
+Two boundary rules backed by compile-time enforcement:
+
+1. **Web never reaches into Infra.** If a controller wants to provision a machine, it goes through `Memories.provision/1` (which goes through `Machines.provision/1`), not `Workers.ProvisionMemory.new/1` directly.
+
+2. **Application contexts never reach into Infra or `Req`.** `Memories`, `Harnesses`, and friends go through `GBrain.Machines` for every compute operation. `:boundary` blocks the `MachineAdapter` import; a one-line CI grep gate (`Req.` in `lib/gbrain/memories/`, `lib/gbrain/harnesses/`, `lib/gbrain_web/plugs/memory_proxy.ex` → red build) blocks the back door.
+
+See [CLAUDE.md](../CLAUDE.md#architecture-boundaries) for the full rules and how to handle a boundary warning.
 
 ## Key modules
 
@@ -269,8 +327,9 @@ Web never reaches into Infra directly. If a controller wants to provision a mach
 | `GBrain.Brains` | Brain CRUD + entitlement + provision/destroy |
 | `GBrain.Brains.{Brain, Entitlement, Machine, MachineFlyDetail}` | Schemas |
 | `GBrain.Workers.ProvisionHarness` | Oban job calling `Harnesses.provision/1` post-checkout |
-| `GBrain.Infra.MachineAdapter` | Behaviour: create_volume, create_machine, start/stop/destroy, exec |
-| `GBrain.Infra.Adapters.{Docker, Fly, Stub}` | Adapter implementations |
+| `GBrain.Machines` | Compute facade — `provision/destroy/start/stop/restart`, `http_get/http_post/http_request/http_stream`, `exec/get_status/machine_health`. Only thing application contexts touch for compute. |
+| `GBrain.Infra.MachineAdapter` | Behaviour. Lifecycle (`create/destroy/start/stop/restart_machine`) + one network primitive (`endpoint(machine, port)`) + ops (`exec`, `get_status`, `machine_health`). Called only by `Machines`. |
+| `GBrain.Infra.Adapters.{Docker, Fly, Stub}` | Adapter implementations. Fly = one app per tenant (`gbrain-app-<id>`). |
 | `GBrain.Billing.Stripe` | Checkout session creation, Price find-or-create, session retrieval |
 | `GBrain.Credentials` | Encrypted credentials per env (see below) |
 
@@ -288,7 +347,8 @@ Editing: `mix credentials.edit ENV=<target>` decrypts to tmp, opens `$EDITOR`, v
 ## Layer rules
 
 - **LiveViews and controllers are thin.** They handle events and render. Business logic lives in context modules (`Harnesses`, `Orgs`, `Customers`, `Plans`).
-- **Contexts are the public API.** Controllers, LiveViews, and Oban jobs call `Brains.*`, `Orgs.*`, etc. — never Ecto's `Repo` directly from the web layer.
+- **Contexts are the public API.** Controllers, LiveViews, and Oban jobs call `Harnesses.*`, `Memories.*`, `Orgs.*`, etc. — never Ecto's `Repo` directly from the web layer.
+- **Applications use the Machines facade for compute.** `Memories` and `Harnesses` go through `GBrain.Machines.*` for `provision/destroy/exec/http_get/http_post/…`. They never import `MachineAdapter`, never construct tenant URLs, never import `Req` for tenant HTTP calls.
 - **Infra modules are stateless.** `Infra.Adapters.*` are just wrappers. No caching, no state, no side effects beyond the HTTP/CLI call.
 - **Workers don't own business logic.** Oban jobs orchestrate context calls. If a worker is doing real logic, extract it to the context.
 - **Idempotency everywhere.** Every Oban job, every webhook handler, every external API call must be safe to repeat.
