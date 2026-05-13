@@ -23,7 +23,7 @@ defmodule GBrain.HealthMonitor do
       probe — that's how the status pill flips off `:provisioning`.
 
     * For each due machine, in parallel (max 16 concurrent):
-      - L1 probe via the configured `MachineAdapter.machine_health/2`
+      - L1 probe via `Machines.machine_health/1`
       - L2 probe via the runtime's `app_health/1` (Memories or Harnesses)
       - Combine via `HealthDerivation.derive/1`
       - Update `machine_health` row (always — cheap fields like

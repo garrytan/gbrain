@@ -43,7 +43,6 @@ defmodule GBrain do
       Memories.MCPSessions,
       Memories.Pairing,
       Memories.TokenCache,
-      Net.TenantHTTP,
       HealthDerivation,
       HealthMonitor,
       Inference,

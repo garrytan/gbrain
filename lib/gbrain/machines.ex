@@ -49,8 +49,8 @@ defmodule GBrain.Machines do
   before fly_detail is stamped, future adapters).
 
   Single source of truth for "how do I reach this machine" — used
-  by both the HealthMonitor L1 probe (`adapter.machine_health`)
-  and `TenantHTTP.for_machine/2` (L2 HTTP probes, MCP, OAuth).
+  by `Machines.http_*` (L2 HTTP probes, MCP, OAuth) and the L1
+  adapter probe (`Machines.machine_health/1`).
   """
   @spec adapter_opts_for(Machine.t()) :: keyword()
   def adapter_opts_for(%Machine{} = machine) do
@@ -784,13 +784,34 @@ defmodule GBrain.Machines do
     adapter.machine_health(id, adapter_opts_for(machine))
   end
 
+  @typedoc """
+  Compute-layer snapshot of a machine — what `snapshot/1` returns and
+  what `Harnesses.classify_compute_health/2` consumes. Mirrors
+  `GBrain.Infra.MachineAdapter.machine_snapshot/0`.
+  """
+  @type machine_snapshot :: %{
+          required(:state) => :started | :stopped | :failed | :missing,
+          required(:restart_count) => non_neg_integer(),
+          required(:events) => [map()],
+          optional(:image_ref) => String.t() | nil,
+          optional(:exit_code) => integer() | nil,
+          optional(:oom_killed) => boolean()
+        }
+
+  @typedoc "Cross-fleet drift report — mirrors MachineAdapter.drift/0."
+  @type drift :: %{
+          orphans: [String.t()],
+          missing: [%{name: String.t(), machine_id: integer() | nil}],
+          unknown: [String.t()]
+        }
+
   @doc """
   Operator-grade compute-layer snapshot for a machine — restart count,
   recent state-change events, exit code, image ref. Wraps the existing
   `adapter.inspect_machine/2`. Used by `Harnesses.compute_health/2` to
   diagnose crash-loops and stopped machines in the UI.
   """
-  @spec snapshot(Machine.t()) :: {:ok, map()} | {:error, term()}
+  @spec snapshot(Machine.t()) :: {:ok, machine_snapshot()} | {:error, term()}
   def snapshot(%Machine{external_id: nil}), do: {:error, :no_external_id}
 
   def snapshot(%Machine{external_id: id} = machine) when is_binary(id) do
@@ -804,7 +825,7 @@ defmodule GBrain.Machines do
   Returns `{:ok, :not_applicable}` for adapters with no provider-side
   inventory (Docker).
   """
-  @spec audit_drift() :: {:ok, :not_applicable | MachineAdapter.drift()} | {:error, term()}
+  @spec audit_drift() :: {:ok, :not_applicable | drift()} | {:error, term()}
   def audit_drift do
     known_machine_ids =
       Machine

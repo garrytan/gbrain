@@ -9,8 +9,8 @@ defmodule GBrain.Harnesses do
   (`gbrain-machine-<id>`) so naming is stable across compute layers
   and never collides with Memory machines.
 
-  This context is one of two places (the other is `GBrain.Memories`)
-  that talks to `MachineAdapter` from outside the Infra namespace.
+  Application contexts speak only to `GBrain.Machines` for compute —
+  this context never imports the adapter behaviour directly.
   """
 
   import Ecto.Query
@@ -642,7 +642,7 @@ defmodule GBrain.Harnesses do
   Pure classifier over an adapter snapshot. Exposed so tests can
   exercise every branch without standing up a fake adapter.
   """
-  @spec classify_compute_health(MachineAdapter.machine_snapshot(), DateTime.t()) ::
+  @spec classify_compute_health(Machines.machine_snapshot(), DateTime.t()) ::
           compute_health()
   def classify_compute_health(%{state: :missing}, _now) do
     {:missing, %{reason: :machine_not_in_provider}}
@@ -777,7 +777,7 @@ defmodule GBrain.Harnesses do
   of drift findings. Thin facade over `Machines.audit_drift/0`.
   """
   @spec audit_tenant_drift() ::
-          {:ok, :not_applicable | GBrain.Infra.MachineAdapter.drift()} | {:error, term()}
+          {:ok, :not_applicable | Machines.drift()} | {:error, term()}
   defdelegate audit_tenant_drift(), to: Machines, as: :audit_drift
 
   # ── Internals ───────────────────────────────────────────────────
