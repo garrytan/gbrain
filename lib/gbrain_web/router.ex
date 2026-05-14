@@ -199,8 +199,20 @@ defmodule GBrainWeb.Router do
   scope "/inference", GBrainWeb do
     pipe_through :api
 
+    # SDKs split on whether they include `/v1` in the configured base URL
+    # or append it themselves. @ai-sdk/openai appends `/embeddings` to
+    # whatever baseURL it's given; @anthropic-ai/sdk likewise appends
+    # `/messages`. Default Anthropic/OpenAI URLs both end in `/v1` (e.g.
+    # `https://api.openai.com/v1`), so a tenant configured with
+    # `OPENAI_BASE_URL=…/inference/openai` (no `/v1`) hits `…/embeddings`
+    # — which used to 404 because we only matched the `/v1/embeddings`
+    # path. Match both shapes so neither convention breaks: the
+    # /v1-prefixed routes match SDKs that include /v1 in baseURL; the
+    # bare routes match SDKs that don't.
     post "/anthropic/v1/messages", InferenceController, :anthropic_messages
+    post "/anthropic/messages", InferenceController, :anthropic_messages
     post "/openai/v1/embeddings", InferenceController, :openai_embeddings
+    post "/openai/embeddings", InferenceController, :openai_embeddings
   end
 
   # ── Admin (operator tools) ─────────────────────────────────────
