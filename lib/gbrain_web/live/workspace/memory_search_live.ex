@@ -3,7 +3,7 @@ defmodule GBrainWeb.Workspace.MemorySearchLive do
   Search inside a brain. Single hybrid search box (vector + keyword +
   backlink-boosted via upstream's `search` MCP tool). Results land as a
   ranked list with snippet, click-through to the page-detail view at
-  `/brains/:id/pages/:slug`.
+  `/brains/:id/records/:slug`.
 
   Query lives in `?q=` so results are linkable; submit-to-search keeps
   load off the upstream brain (no per-keystroke probes).
@@ -183,7 +183,7 @@ defmodule GBrainWeb.Workspace.MemorySearchLive do
               <ul class="divide-y divide-base-content/10 border-y border-base-content/10">
                 <li :for={result <- @results} class="py-4">
                   <.link
-                    patch={~p"/workspace/brains/#{@memory.id}/pages/#{Path.split(result.slug)}"}
+                    patch={~p"/workspace/brains/#{@memory.id}/records/#{Path.split(result.slug)}"}
                     class="block group"
                   >
                     <div class="flex items-baseline justify-between gap-4">

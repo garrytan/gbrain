@@ -62,8 +62,18 @@ defmodule GBrainWeb.Workspace.MemorySidebar.Components do
 
   defp nav_for(%{memory: memory, user: user}) do
     base = [
-      %{section: :notes, label: "Pages", navigate: ~p"/workspace/brains/#{memory.id}/pages"},
-      %{section: :facts, label: "Facts", navigate: ~p"/workspace/brains/#{memory.id}/facts"},
+      %{section: :lately, label: "Lately", navigate: ~p"/workspace/brains/#{memory.id}"},
+      %{section: :people, label: "People", navigate: ~p"/workspace/brains/#{memory.id}/people"},
+      %{
+        section: :records,
+        label: "Records",
+        navigate: ~p"/workspace/brains/#{memory.id}/records"
+      },
+      %{
+        section: :timeline,
+        label: "Timeline",
+        navigate: ~p"/workspace/brains/#{memory.id}/timeline"
+      },
       %{
         section: :connections,
         label: "Access",

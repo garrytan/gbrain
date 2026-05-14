@@ -137,7 +137,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
   @impl true
   def handle_params(params, _uri, socket) do
     # The router uses `*slug` so `params["slug"]` is a list of unencoded
-    # path segments — e.g. ["inbox", "foo"] for /pages/inbox/foo. Join
+    # path segments — e.g. ["inbox", "foo"] for /records/inbox/foo. Join
     # back to upstream's slash-separated slug form.
     case params["slug"] do
       segments when is_list(segments) and segments != [] ->
@@ -360,14 +360,14 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} memory={@memory} status={@status} section={:notes} />
+      <.sidebar user={@user} memory={@memory} status={@status} section={:records} />
 
       <main id="main-content" class="flex-1 min-w-0 overflow-hidden flex flex-col">
         <.mobile_brain_topbar
           user={@user}
           memory={@memory}
           status={@status}
-          section={:notes}
+          section={:records}
         />
 
         <%!-- Status banner: only when not :running. Customer-facing
@@ -503,7 +503,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
           <ul>
             <li :for={page <- group.pages}>
               <.link
-                patch={~p"/workspace/brains/#{@memory.id}/pages/#{Path.split(page.slug)}"}
+                patch={~p"/workspace/brains/#{@memory.id}/records/#{Path.split(page.slug)}"}
                 class={[
                   "block px-2 py-1.5 rounded transition-colors hover:bg-base-content/5",
                   @selected && @selected.slug == page.slug && "bg-base-content/10"
@@ -597,7 +597,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       <ul class="mt-3 flex flex-wrap gap-2">
         <li :for={target <- @links}>
           <.link
-            patch={~p"/workspace/brains/#{@memory.id}/pages/#{Path.split(target)}"}
+            patch={~p"/workspace/brains/#{@memory.id}/records/#{Path.split(target)}"}
             class="inline-flex items-center px-2.5 py-1 rounded-full bg-base-content/5 hover:bg-base-content/10 text-xs transition-colors"
           >
             {target}
@@ -637,7 +637,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       <ul class="mt-3 divide-y divide-base-content/10 border-y border-base-content/10">
         <li :for={page <- @recent} class="py-3">
           <.link
-            patch={~p"/workspace/brains/#{@memory.id}/pages/#{Path.split(page.slug)}"}
+            patch={~p"/workspace/brains/#{@memory.id}/records/#{Path.split(page.slug)}"}
             class="flex items-baseline justify-between gap-4 group"
           >
             <div class="min-w-0">
@@ -799,7 +799,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       <ul class="mt-3 divide-y divide-base-content/10 border-y border-base-content/10">
         <li :for={bl <- @backlinks} class="py-3">
           <.link
-            patch={~p"/workspace/brains/#{@memory.id}/pages/#{Path.split(bl.slug)}"}
+            patch={~p"/workspace/brains/#{@memory.id}/records/#{Path.split(bl.slug)}"}
             class="block group"
           >
             <div class="text-sm font-medium group-hover:text-primary transition-colors">

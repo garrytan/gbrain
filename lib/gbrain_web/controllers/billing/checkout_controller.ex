@@ -124,12 +124,12 @@ defmodule GBrainWeb.Billing.CheckoutController do
       conn
       |> delete_session(:pending_memory)
       |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/workspace/brains/#{memory.id}/pages")
+      |> redirect(to: ~p"/workspace/brains/#{memory.id}")
     else
       {:already_provisioned, memory, _org} ->
         conn
         |> delete_session(:pending_memory)
-        |> redirect(to: ~p"/workspace/brains/#{memory.id}/pages")
+        |> redirect(to: ~p"/workspace/brains/#{memory.id}")
 
       {:error, :unauthorized} ->
         conn

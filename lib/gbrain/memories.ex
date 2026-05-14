@@ -610,16 +610,37 @@ defmodule GBrain.Memories do
           where_parts
       end
 
+    # The lead-fact subquery embeds the most-notable-then-most-recent fact
+    # for each entity inline. Lets the People + Entities index render in
+    # one shellout instead of N+1. Notability ordering: high → medium → low,
+    # then valid_from desc.
     sql = """
     SELECT row_to_json(t) FROM (
-      SELECT entity_slug,
-             COUNT(*)::int AS fact_count,
-             MAX(notability) FILTER (WHERE notability = 'high') AS has_high,
-             MAX(valid_from) AS last_seen
-      FROM facts
-      WHERE #{Enum.join(where_parts, " AND ")}
-      GROUP BY entity_slug
-      ORDER BY fact_count DESC, last_seen DESC
+      SELECT
+        e.entity_slug,
+        e.fact_count,
+        e.last_seen,
+        (SELECT row_to_json(f) FROM (
+          SELECT id, fact, notability, kind, valid_from, source
+          FROM facts
+          WHERE entity_slug = e.entity_slug AND expired_at IS NULL
+          ORDER BY CASE notability
+                     WHEN 'high' THEN 0
+                     WHEN 'medium' THEN 1
+                     ELSE 2
+                   END,
+                   valid_from DESC
+          LIMIT 1
+        ) f) AS lead_fact
+      FROM (
+        SELECT entity_slug,
+               COUNT(*)::int AS fact_count,
+               MAX(valid_from) AS last_seen
+        FROM facts
+        WHERE #{Enum.join(where_parts, " AND ")}
+        GROUP BY entity_slug
+      ) e
+      ORDER BY e.fact_count DESC, e.last_seen DESC
       LIMIT #{limit}
     ) t
     """
