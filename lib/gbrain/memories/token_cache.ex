@@ -1,17 +1,24 @@
 defmodule GBrain.Memories.TokenCache do
   @moduledoc """
-  Per-external-client cache of upstream OAuth access tokens.
+  Cache of upstream OAuth access tokens, keyed by an opaque term.
 
-  The MCP proxy exchanges each `memory_external_clients` row for a
-  short-lived upstream access token before forwarding a frame. Without
-  caching, every `tools/list` and `tools/call` round-trips through the
-  brain's `/token` endpoint first — at agent-loop frequencies, that's
-  hundreds of synchronous HTTP calls per user action.
+  Two callers hit gbrain's `/token` endpoint:
 
-  This cache stores `{access_token, expires_at}` per external client
-  id. Cached tokens are returned if there is still
-  `@safety_margin_seconds` of life on them; otherwise the cache misses
-  and the caller refreshes.
+    * **External path** (`MemoryProxy` → `access_token_for/2`) —
+      exchanges a `memory_external_clients` row for a short-lived
+      upstream token before forwarding each MCP frame. Keys by
+      `external_client.id` (integer).
+    * **Internal path** (`Memories.mcp_call/3` → `mint_access_token/2`)
+      — uses the per-memory `internal_client_id`/`internal_client_secret_enc`
+      pair the mothership minted during pairing. Keys by
+      `{:internal, memory_id}` (tuple).
+
+  Without caching, every `tools/list` / `tools/call` / `put_page` /
+  `list_pages` round-trips through `/token` first. At agent-loop or
+  batch-ingest frequencies that's hundreds of synchronous HTTP calls
+  per user action — *and* gbrain's `/token` rate-limits aggressively
+  (429 after a small burst, 15-min cooldown). The cache makes batch
+  ingestion possible: one exchange per memory per token TTL.
 
   ETS-only, process-local. No cross-node coordination — if the brain
   rotates its OAuth keys the next mothership process to miss the cache
@@ -27,16 +34,23 @@ defmodule GBrain.Memories.TokenCache do
   # so we don't hand out a token that upstream will reject mid-request.
   @safety_margin_seconds 30
 
+  @typedoc """
+  Cache key. Integers for backward compatibility (external-client id);
+  arbitrary terms (e.g. `{:internal, memory_id}`) for the internal
+  `mcp_call` path.
+  """
+  @type key :: term()
+
   # ── Public API ────────────────────────────────────────────────────
 
   def start_link(_opts) do
     GenServer.start_link(__MODULE__, :ok, name: __MODULE__)
   end
 
-  @spec get(integer()) :: {:ok, String.t()} | :miss
-  def get(external_client_id) when is_integer(external_client_id) do
-    case :ets.lookup(@table, external_client_id) do
-      [{^external_client_id, token, expires_at}] ->
+  @spec get(key()) :: {:ok, String.t()} | :miss
+  def get(key) do
+    case :ets.lookup(@table, key) do
+      [{^key, token, expires_at}] ->
         now = System.system_time(:second)
 
         if now < expires_at - @safety_margin_seconds do
@@ -50,17 +64,17 @@ defmodule GBrain.Memories.TokenCache do
     end
   end
 
-  @spec put(integer(), String.t(), integer()) :: :ok
-  def put(external_client_id, token, expires_in)
-      when is_integer(external_client_id) and is_binary(token) and is_integer(expires_in) do
+  @spec put(key(), String.t(), integer()) :: :ok
+  def put(key, token, expires_in)
+      when is_binary(token) and is_integer(expires_in) do
     expires_at = System.system_time(:second) + expires_in
-    :ets.insert(@table, {external_client_id, token, expires_at})
+    :ets.insert(@table, {key, token, expires_at})
     :ok
   end
 
-  @spec invalidate(integer()) :: :ok
-  def invalidate(external_client_id) when is_integer(external_client_id) do
-    :ets.delete(@table, external_client_id)
+  @spec invalidate(key()) :: :ok
+  def invalidate(key) do
+    :ets.delete(@table, key)
     :ok
   end
 

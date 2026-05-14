@@ -649,27 +649,31 @@ defmodule GBrain.Memories do
     end
   end
 
+  # Internal-path access-token resolution. Routes through `TokenCache`
+  # keyed by `{:internal, memory.id}` so batch operations (bulk ingest,
+  # multi-tool agent loops) reuse one upstream token until it expires
+  # instead of hammering gbrain's rate-limited `/token` endpoint on
+  # every call.
   defp mint_access_token(%Machine{} = machine, %Memory{
+         id: memory_id,
          internal_client_id: client_id,
          internal_client_secret_enc: client_secret
        }) do
-    case Machines.http_post(machine, @brain_serve_port, "/token",
-           form: [
-             grant_type: "client_credentials",
-             client_id: client_id,
-             client_secret: client_secret,
-             scope: "read write"
-           ],
-           receive_timeout: 5_000
-         ) do
-      {:ok, %Req.Response{status: 200, body: %{"access_token" => token}}} ->
+    cache_key = {:internal, memory_id}
+
+    case TokenCache.get(cache_key) do
+      {:ok, token} ->
         {:ok, token}
 
-      {:ok, %Req.Response{status: status, body: body}} ->
-        {:error, {:token_exchange_failed, status, body}}
+      :miss ->
+        case token_exchange(machine, client_id, client_secret) do
+          {:ok, {token, expires_in}} ->
+            TokenCache.put(cache_key, token, expires_in)
+            {:ok, token}
 
-      {:error, reason} ->
-        {:error, {:token_exchange_request, reason}}
+          err ->
+            err
+        end
     end
   end
 
