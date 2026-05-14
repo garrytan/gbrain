@@ -38,7 +38,7 @@ RUN curl -fsSL https://bun.sh/install | bash
 # lands. See docs/brain-failure-modes.md (MCP section) for the
 # failure shape this unblocks.
 ARG GBRAIN_REPO=https://github.com/bradgessler/gbrain.git
-ARG GBRAIN_SHA=bb015e4acd62c3a8fd892b922a71ea10fbe39a08
+ARG GBRAIN_SHA=b8e43d2ad8027aed45b54d86afefbaa327ce8595
 RUN git clone "${GBRAIN_REPO}" /opt/gbrain \
     && git -C /opt/gbrain checkout ${GBRAIN_SHA} \
     && cd /opt/gbrain \
