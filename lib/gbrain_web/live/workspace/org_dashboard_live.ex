@@ -167,7 +167,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   defp memory_card(assigns) do
     ~H"""
     <.link
-      navigate={~p"/workspace/brains/#{@memory.id}/notes"}
+      navigate={~p"/workspace/brains/#{@memory.id}/pages"}
       class="group flex flex-col h-56 p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all"
     >
       <div class="flex-1">

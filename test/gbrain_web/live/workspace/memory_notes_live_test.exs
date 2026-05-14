@@ -218,7 +218,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLiveTest do
       memory = memory_fixture(org, %{name: "Empty Brain"})
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/pages")
 
       # Either the empty-state copy renders, or the status banner does
       # for an unprovisioned brain — both are acceptable end states. We
@@ -232,7 +232,7 @@ defmodule GBrainWeb.Workspace.MemoryNotesLiveTest do
       memory = memory_fixture(stranger_org)
 
       assert {:error, {:redirect, %{to: to}}} =
-               live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/notes")
+               live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/pages")
 
       # Either / (no orgs) or /workspace (orgs but not this one) — both
       # are valid bounce destinations.

@@ -69,8 +69,8 @@ mix gbrain.brain.info BRAIN=<id>
 
 This is the new one-click flow.
 
-1. Open the brain's **Connections** page
-   (`/workspace/brains/<brain-id>/connections`).
+1. Open the brain's **Access** page
+   (`/workspace/brains/<brain-id>/access`).
 2. In **New connection**, name it something like
    "Research harness" and click **Create connection**.
 3. The full-page credentials view appears. Scroll past the
@@ -113,14 +113,14 @@ docker exec gbrain-h<M> openclaw mcp list
 3. The agent should call `put_page` then `get_page` against the
    `brain-<brain-id>` MCP server and respond with the content.
 
-While the agent is acting, refresh the brain's Connections page —
+While the agent is acting, refresh the brain's Access page —
 the connection row shows a green **Connected** badge (count > 0) for
 the duration of the openclaw SSE session.
 
 ### 7. Verify on the brain side
 
-1. Open the brain's **Notes** page
-   (`/workspace/brains/<brain-id>/notes`).
+1. Open the brain's **Pages** view
+   (`/workspace/brains/<brain-id>/pages`).
 2. There should be a page titled `smoke` (probably under `inbox/`)
    with the content the agent wrote.
 

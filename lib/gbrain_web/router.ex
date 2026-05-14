@@ -147,10 +147,10 @@ defmodule GBrainWeb.Router do
 
       live "/brains", MemoryLive, :index
       live "/brains/:memory_id", MemoryNotesLive, :show
-      live "/brains/:memory_id/notes", MemoryNotesLive, :show
-      live "/brains/:memory_id/notes/*slug", MemoryNotesLive, :show
+      live "/brains/:memory_id/pages", MemoryNotesLive, :show
+      live "/brains/:memory_id/pages/*slug", MemoryNotesLive, :show
       live "/brains/:memory_id/search", MemorySearchLive, :show
-      live "/brains/:memory_id/connections", MemoryConnectionsLive, :show
+      live "/brains/:memory_id/access", MemoryConnectionsLive, :show
       live "/brains/:memory_id/settings", MemorySettingsLive, :show
       live "/brains/:memory_id/confirmation", MemoryConfirmationLive, :show
       live "/harnesses/:harness_id/schedule", HarnessScheduleLive, :show

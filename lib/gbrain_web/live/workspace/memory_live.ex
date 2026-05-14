@@ -68,7 +68,7 @@ defmodule GBrainWeb.Workspace.MemoryLive do
       >
         <li :for={memory <- @memories} class="">
           <.link
-            navigate={~p"/workspace/brains/#{memory.id}/notes"}
+            navigate={~p"/workspace/brains/#{memory.id}/pages"}
             class="flex items-center justify-between px-5 py-4 hover:bg-base-content/5"
           >
             <div>

@@ -44,9 +44,9 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLiveTest do
       memory: memory
     } do
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/access")
 
-      assert html =~ "Connections"
+      assert html =~ "Access"
       assert html =~ "New connection"
       assert html =~ "Create connection"
       assert html =~ "Active connections"
@@ -61,7 +61,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLiveTest do
       _ec = insert_external_client!(memory, "My Claude Desktop")
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/access")
 
       assert html =~ "My Claude Desktop"
       assert html =~ "Revoke"
@@ -75,7 +75,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLiveTest do
       _ec = insert_external_client!(memory, "Bot A")
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/access")
 
       html =
         view
@@ -102,7 +102,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLiveTest do
       _ec = insert_external_client!(memory, "Toggle bot")
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/access")
 
       html =
         view
@@ -122,7 +122,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLiveTest do
       _ec = insert_external_client!(memory, "Toggle bot")
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/access")
 
       _ = view |> element("button[phx-click=disable]") |> render_click()
 
@@ -141,7 +141,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLiveTest do
       ec = insert_external_client!(memory, "Live bot")
 
       {:ok, view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/connections")
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/access")
 
       refute html =~ "Connected"
 

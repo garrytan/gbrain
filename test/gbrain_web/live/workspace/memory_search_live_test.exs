@@ -91,11 +91,17 @@ defmodule GBrainWeb.Workspace.MemorySearchLiveTest do
       assert to in ["/", "/workspace"]
     end
 
-    test "Search appears in the sidebar nav", %{conn: conn, user: user, memory: memory} do
+    test "search route still loads (no longer reachable from sidebar nav)", %{
+      conn: conn,
+      user: user,
+      memory: memory
+    } do
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/notes")
+        live(session_as(conn, user), ~p"/workspace/brains/#{memory.id}/search")
 
-      assert html =~ ~s|/workspace/brains/#{memory.id}/search|
+      # The sidebar no longer carries a Search nav item — search lives as
+      # a form on the Pages view that GETs into this LiveView.
+      refute html =~ ~r|<a [^>]*navigate[^>]*"/workspace/brains/#{memory.id}/search"|
     end
   end
 end

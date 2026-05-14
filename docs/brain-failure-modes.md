@@ -89,8 +89,8 @@ Memory row.)
 - **Symptom:** Brand-new brain on staging stays unpaired. UI shows
   status pill **Degraded**, banner "Some agents may have trouble
   reaching this brain right now", `Couldn't load pages: :not_paired`,
-  uploads fail with `failed: :not_paired`. The notes page
-  (`/workspace/brains/:id/notes`) renders but is non-functional.
+  uploads fail with `failed: :not_paired`. The pages view
+  (`/workspace/brains/:id/pages`) renders but is non-functional.
 - **Evidence:** `mix gbrain.brain.info BRAIN=<id>` shows
   `internal_client_id: nil`. The machine itself is fine — L1 healthy,
   upstream gbrain serving `/health` 200. ProvisionMemory's last error
@@ -128,9 +128,9 @@ runtime's `/mcp`.)
 
 ### Plug.Static InvalidPathError on slugs containing `/`
 
-- **Layer:** web / proxy-adjacent (notes-page render after MCP write)
+- **Layer:** web / proxy-adjacent (pages view render after MCP write)
 - **Evidence:** full-page navigation to
-  `/workspace/brains/:id/notes/inbox%2F<slug>` raises
+  `/workspace/brains/:id/pages/inbox%2F<slug>` raises
   `Plug.Static.InvalidPathError`. LiveView in-place patches don't
   trigger it; only a fresh HTTP request (refresh, direct URL load,
   socket reconnect that falls through to HTTP).

@@ -1,7 +1,7 @@
 defmodule GBrainWeb.Workspace.MemorySidebar.Components do
   @moduledoc """
   Memory-specific wrapper around `SubjectSidebar.Components`. Builds
-  the brain's nav config (Notes / Connections / Settings) and passes
+  the brain's nav config (Pages / Access / Settings) and passes
   through to the shared shell. The visual + a11y + mobile-menu
   machinery lives in `SubjectSidebar`.
   """
@@ -17,7 +17,7 @@ defmodule GBrainWeb.Workspace.MemorySidebar.Components do
 
   attr :section, :atom,
     required: true,
-    doc: "current page — :notes | :search | :connections | :settings"
+    doc: "current page — :notes | :search | :connections | :settings (legacy atoms preserved internally; UI labels are Pages / Access / Settings)"
 
   def sidebar(assigns) do
     assigns = assign(assigns, :nav, nav_for(assigns))
@@ -61,12 +61,11 @@ defmodule GBrainWeb.Workspace.MemorySidebar.Components do
 
   defp nav_for(%{memory: memory, user: user}) do
     base = [
-      %{section: :notes, label: "Notes", navigate: ~p"/workspace/brains/#{memory.id}/notes"},
-      %{section: :search, label: "Search", navigate: ~p"/workspace/brains/#{memory.id}/search"},
+      %{section: :notes, label: "Pages", navigate: ~p"/workspace/brains/#{memory.id}/pages"},
       %{
         section: :connections,
-        label: "Connections",
-        navigate: ~p"/workspace/brains/#{memory.id}/connections"
+        label: "Access",
+        navigate: ~p"/workspace/brains/#{memory.id}/access"
       }
     ]
 

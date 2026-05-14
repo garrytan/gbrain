@@ -1,11 +1,13 @@
 defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   @moduledoc """
-  Connections page for a brain — create, list, revoke per-agent MCP
-  connections. After a connection is created the page becomes a full
-  dedicated view with everything needed to wire the connection into
-  an agent (name, token, MCP URL, sample config, password-manager save,
-  download). The raw token is shown exactly once; after "Done" the page
-  returns to the list, which only shows metadata.
+  Access page for a brain — mint, list, revoke per-agent MCP credentials.
+  A "connection" in the literal HTTP/WS sense isn't what we store; we
+  store the credential (id + token + MCP URL) that lets an agent open a
+  connection. After a credential is minted the page becomes a full
+  dedicated view with everything needed to wire it into an agent (name,
+  token, MCP URL, sample config, password-manager save, download). The
+  raw token is shown exactly once; after "Done" the page returns to the
+  list, which only shows metadata.
   """
 
   use GBrainWeb, :live_view
@@ -47,7 +49,7 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
 
         {:ok,
          socket
-         |> assign(:page_title, "#{memory.name} — Connections")
+         |> assign(:page_title, "#{memory.name} — Access")
          |> assign(:user, user)
          |> assign(:memory, memory)
          |> assign(:org, org)
@@ -322,11 +324,11 @@ defmodule GBrainWeb.Workspace.MemoryConnectionsLive do
   defp connections_list(assigns) do
     ~H"""
     <div class="max-w-3xl mx-auto px-6 sm:px-8 py-12 md:py-16">
-      <.page_header title="Connections">
+      <.page_header title="Access">
         <:subtitle>
           Let other agents — Claude Desktop, ChatGPT, your own claw — read and
-          write this brain over MCP. Each connection gets its own token; revoke
-          any of them at any time without affecting the others.
+          write this brain over MCP. Mint a token per agent; revoke any of them
+          at any time without affecting the others.
         </:subtitle>
       </.page_header>
 
