@@ -167,6 +167,93 @@ The alarm is *signal*. Treat it like a Sev1 page.
 4. Add the regression test that prevents this exact gap from reopening.
 5. File a `harness-failure-modes.md` or `brain-failure-modes.md` entry depending on which side the leak came from.
 
+## Future hardening (deferred — not launch-blocking)
+
+The current five-layer defense is sufficient for an early customer base. As tenant count grows into thousands, the threat model shifts and some additional hardening becomes worthwhile. Capturing the conversation so we don't have to re-derive it later.
+
+### Why we're deferring
+
+Today's risks are all **bounded** by per-tenant caps + auto-shutoff. A worst-case exfil of a `gbi_*` per-tenant token via prompt injection: attacker burns that tenant's monthly cap, we notice, we rotate. Financial blast radius matches the cap value — typically tens of dollars before auto-shutoff fires. Acceptable when N is small.
+
+What changes at scale:
+
+- **Compromise base rate** — with thousands of tenants, the probability that *at least one* container is compromised at any moment approaches 1. Mitigations need to assume hostile-tenant-inside-the-org as a baseline.
+- **IP table churn** — Fly recycles 6PN addresses as machines come and go. Stale `machine_fly_details.private_ip` rows become a real mischarge surface.
+- **Cross-tenant pivots via 6PN** — every tenant can reach every other tenant's flycast hostname. Today gated by per-tenant secrets; at scale, the chance one of those secrets is weak/leaked goes up.
+- **Provider quota walls** — single Google/Anthropic project caps run out at fleet scale; sharding across multiple accounts becomes necessary.
+
+### The hardened architecture (when we get there)
+
+**1. Inference proxy moves to flycast-only.**
+
+```
+gbrain-staging-mothership.flycast/inference/anthropic/...
+                                  /openai/...
+                                  /cohere/...    ← future
+                                  /voyage/...    ← future
+                                  /google/...    ← future
+```
+
+IPv6 private network, only resolvable from inside our Fly org. No public attacker can reach it. Tenant SDKs stamp `ANTHROPIC_BASE_URL=http://gbrain-staging-mothership.flycast/inference/anthropic` (etc.).
+
+**2. Source-IP-based tenant identification, no bearer.**
+
+Proxy reads `conn.remote_ip` (TCP socket peer, not headers — `X-Forwarded-For` is untrusted on flycast), looks up `machine_fly_details.private_ip → machine.id → tenant`, charges that tenant's cap. Tenant env stamps `ANTHROPIC_API_KEY=unused` purely to satisfy the SDK's required-string constraint; value is meaningless.
+
+Net: a leaked credential becomes useless. Prompt-injection exfil dumps `ANTHROPIC_API_KEY=unused` and the attacker has nothing.
+
+**3. Instant tenant revocation via `machines.status` or a `tenant_blocked` column.**
+
+Proxy fail-closes on blocked tenants without needing a credential to revoke. Flip the column → next request rejected.
+
+**4. Multi-instance provider routing — transparent.**
+
+When one provider account's rate limit / quota is insufficient for fleet load:
+
+- Tenant always calls `/google/v1/models` (clean spec-aligned path).
+- Mothership picks an upstream instance via `tenant_inference_assignment` (sticky per tenant) or round-robin (load balance).
+- Tenants never see "instance 1 vs instance 2." Adding capacity, rebalancing, retiring an instance — none of it changes tenant config.
+- Optional `X-Inference-Instance: <id>` response header for our own debugging.
+
+**5. Customer BYOK (bring-your-own-key) — orthogonal axis.**
+
+When a customer wants to use their own provider key (compliance, billing, quota separation):
+
+- Encrypted on a `tenant_provider_credentials` row.
+- Proxy picks "shared pool" vs "this tenant's key" based on tenant config.
+- Same route surface as the shared-pool path — `/google/v1/models` looks identical from the SDK.
+- Charges flow to the customer's account, not ours.
+
+**6. Cross-tenant network isolation (Fly per-user dev environment pattern).**
+
+Per [Fly's blueprint](https://fly.io/docs/blueprints/per-user-dev-environments/), each tenant in its own /48 with no inter-tenant routing. Eliminates the "tenant A can scan tenant B's flycast" attack class entirely. Bigger lift; valuable when we have a real reason to assume in-org attackers.
+
+**7. Short-TTL token rotation (optional, if we ever go back to credentials).**
+
+If a future axis requires a credential the tenant holds (e.g., per-tenant signature for an upstream that doesn't support IP-based auth), the credential lives in tmpfs (`/run/gbrain/inference-token`), rotates hourly via the existing gateway control channel, and never enters env. We explicitly walked away from this for today's design because flycast + source-IP makes the credential unnecessary.
+
+### Migration shape (when we get there)
+
+| Step | Touches | Risk |
+|---|---|---|
+| Add flycast service to mothership fly.toml; bind `/inference/*` to flycast listener only | `targets/<target>/fly.toml`, `lib/gbrain_web/router.ex` (route scoping by host) | Low — `/inference/*` is the only path moving |
+| Update `Memories.build_env/2` + `Harnesses.build_env/2` to stamp flycast URL + `unused` key | Two functions, allow-list unchanged | Low — env stamp |
+| Source-IP resolver in proxy | New plug, indexes `machine_fly_details.private_ip` | Low — additive |
+| Drop bearer auth from `/inference/*` route | Inference proxy plug | Low — happens together with source-IP cutover |
+| Add `tenant_blocked` column + UI flip | `Machines` schema, admin UI | Low |
+| Recreate tenants to pick up new env | `mix gbrain.fleet.upgrade` triggered by image bump or env-only sweep | Same as any tenant recreate |
+
+Rough size: 1–1.5 days, all reversible. Want to land it the first time we onboard a customer with strict compliance needs, or when our public inference endpoint sees its first scan attempt — whichever comes first.
+
+### What stays public regardless
+
+- The workspace UI (`gbrain-staging.fly.dev/workspace/*`) — humans browse it.
+- `/brains/:id/mcp` — external MCP clients (Claude Desktop, ChatGPT, Cursor) on user laptops hit it from anywhere. Stays token-gated by `memory_external_clients`.
+
+These are different surfaces with different threat models. The flycast move is specifically for the inference proxy, where both ends live in our Fly org.
+
+---
+
 ## Related
 
 - `lib/gbrain/secrets.ex` — pattern library, boot check, drop_boot_secrets, redact
