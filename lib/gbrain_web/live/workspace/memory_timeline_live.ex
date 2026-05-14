@@ -126,6 +126,17 @@ defmodule GBrainWeb.Workspace.MemoryTimelineLive do
             </:subtitle>
           </.page_header>
 
+          <%!-- One quiet pointer to the structure doc. Same shape on
+                People + Lately so users learn the affordance once. --%>
+          <p :if={!@active_entity} class="mt-4 text-xs text-base-content/50">
+            <.link
+              navigate={~p"/docs/brain/reading-a-brain"}
+              class="underline underline-offset-4 decoration-base-content/20 hover:decoration-base-content/55 hover:text-base-content/80"
+            >
+              How a brain is organized
+            </.link>
+          </p>
+
           <%!-- Active entity chip with a "clear" affordance, when filtered. --%>
           <div
             :if={@active_entity}
@@ -160,51 +171,63 @@ defmodule GBrainWeb.Workspace.MemoryTimelineLive do
               <.empty_state active_entity={@active_entity} />
             <% true -> %>
               <div class="mt-14 grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_6rem] gap-x-12">
-                <ol class="space-y-16 min-w-0">
-                  <li :for={year_block <- @years} id={"year-#{year_block.year}"}>
-                    <h2 class="display text-3xl tracking-tight">
+                <div class="min-w-0">
+                  <%!-- One DaisyUI vertical timeline per year. The
+                        per-year split keeps the year heading flowing
+                        with the same column rhythm as Lately's day
+                        groups, and the connector breaks visibly
+                        between years.
+                        timeline-snap-icon: anchor the dot to the top
+                        of the row (next to the date eyebrow), not the
+                        middle of the body.
+                        timeline-compact: collapse to single-sided so
+                        all content lives in timeline-end.
+                        --%>
+                  <section
+                    :for={year_block <- @years}
+                    id={"year-#{year_block.year}"}
+                    class="mb-14"
+                  >
+                    <h2 class="display text-3xl tracking-tight mb-3">
                       {year_block.year}
                     </h2>
-
-                    <ol class="mt-6 space-y-9 border-l border-base-content/15 pl-6">
-                      <li
-                        :for={fact <- year_block.entries}
-                        class="relative"
-                      >
-                        <%!-- Dot on the rule, vertically aligned with
-                              the date eyebrow below. --%>
-                        <span
-                          class="absolute -left-[1.65rem] top-2 w-2 h-2 rounded-full bg-base-content/40"
-                          aria-hidden="true"
-                        >
-                        </span>
-
-                        <p class="text-xs tracking-[0.18em] uppercase text-base-content/55">
-                          {fmt_date_compact(fact["valid_from"])}
-                        </p>
-
-                        <p class="mt-1 text-base leading-relaxed text-base-content/90">
-                          {fact["fact"]}
-                        </p>
-
-                        <p
-                          :if={
-                            fact["entity_slug"] &&
-                              fact["entity_slug"] != @active_entity
-                          }
-                          class="mt-1.5 text-xs text-base-content/55"
-                        >
-                          <.link
-                            patch={"?entity=" <> URI.encode(fact["entity_slug"])}
-                            class="underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70 text-base-content/75 hover:text-base-content"
+                    <ul class="timeline timeline-vertical timeline-snap-icon timeline-compact">
+                      <li :for={fact <- year_block.entries}>
+                        <hr class="bg-base-content/15" />
+                        <div class="timeline-middle">
+                          <span
+                            class="block w-2 h-2 rounded-full bg-base-content/45"
+                            aria-hidden="true"
                           >
-                            {entity_display_name(fact["entity_slug"])}
-                          </.link>
-                        </p>
+                          </span>
+                        </div>
+                        <div class="timeline-end pb-6 pl-3 sm:pl-4">
+                          <p class="text-xs tracking-[0.18em] uppercase text-base-content/55 leading-snug">
+                            {fmt_date_compact(fact["valid_from"])}
+                          </p>
+                          <p class="mt-1 text-base leading-relaxed text-base-content/90">
+                            {fact["fact"]}
+                          </p>
+                          <p
+                            :if={
+                              fact["entity_slug"] &&
+                                fact["entity_slug"] != @active_entity
+                            }
+                            class="mt-1.5 text-xs text-base-content/55"
+                          >
+                            <.link
+                              patch={"?entity=" <> URI.encode(fact["entity_slug"])}
+                              class="underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70 text-base-content/75 hover:text-base-content"
+                            >
+                              {entity_display_name(fact["entity_slug"])}
+                            </.link>
+                          </p>
+                        </div>
+                        <hr class="bg-base-content/15" />
                       </li>
-                    </ol>
-                  </li>
-                </ol>
+                    </ul>
+                  </section>
+                </div>
 
                 <%!-- Year-jumper sticky aside. Only renders when there's
                       more than one year on screen. --%>

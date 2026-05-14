@@ -5,8 +5,13 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
   Reads recent facts (the LLM-extracted statements that are the highest-
   signal output of brain processing) and groups them by day. Headlines
   read the fact body itself; the page it came from sits in the
-  attribution beneath. Inverts the page-first card grids: a brain isn't
-  a list of files, it's a record of what those files said.
+  attribution beneath.
+
+  Supports `?notability=high|medium|low` and `?kind=event|commitment|...`
+  via the one-word label column on each row — clicking "passing" or
+  "event" filters the feed to that vocabulary and surfaces a one-line
+  prose explanation of what the label means. The deeper definitions
+  live at /docs/brain/reading-a-brain.
   """
 
   use GBrainWeb, :live_view
@@ -20,6 +25,9 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
   # without scrolling forever. When we paginate this surface, this
   # becomes the page size, not the cap.
   @default_limit 80
+
+  @notability_keys ~w(high medium low)
+  @kind_keys ~w(fact event commitment belief preference)
 
   @impl true
   def mount(%{"memory_id" => memory_id}, _session, socket) do
@@ -35,12 +43,30 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
          |> assign(:memory, memory)
          |> assign(:org, org)
          |> assign(:status, Memories.derive_status(memory))
-         |> load_feed()}
+         |> assign(:active_notability, nil)
+         |> assign(:active_kind, nil)}
     end
   end
 
+  @impl true
+  def handle_params(params, _uri, socket) do
+    notability = if params["notability"] in @notability_keys, do: params["notability"], else: nil
+    kind = if params["kind"] in @kind_keys, do: params["kind"], else: nil
+
+    {:noreply,
+     socket
+     |> assign(:active_notability, notability)
+     |> assign(:active_kind, kind)
+     |> load_feed()}
+  end
+
   defp load_feed(socket) do
-    case Memories.list_facts(socket.assigns.memory, limit: @default_limit, order: :newest) do
+    opts =
+      [limit: @default_limit, order: :newest]
+      |> maybe_put(:notability, atomize(socket.assigns.active_notability))
+      |> maybe_put(:kind, atomize(socket.assigns.active_kind))
+
+    case Memories.list_facts(socket.assigns.memory, opts) do
       {:ok, facts} ->
         socket
         |> assign(:days, group_by_day(facts))
@@ -55,10 +81,12 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
     end
   end
 
-  # Group facts by calendar day in the local-ish UTC bucket. Within a
-  # day, preserve the source ordering (already valid_from desc from
-  # the query). Returns a list of %{label, date, facts} ordered newest
-  # day first.
+  defp maybe_put(opts, _key, nil), do: opts
+  defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
+
+  defp atomize(nil), do: nil
+  defp atomize(value) when is_binary(value), do: String.to_existing_atom(value)
+
   defp group_by_day(facts) do
     facts
     |> Enum.group_by(&day_key/1)
@@ -109,13 +137,55 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
         />
 
         <div class="max-w-3xl mx-auto px-6 sm:px-10 pt-12 pb-24">
-          <.page_header eyebrow={@memory.name} title="Lately">
+          <.page_header
+            eyebrow={lately_eyebrow(@active_notability, @active_kind)}
+            title={lately_title(@active_notability, @active_kind)}
+          >
             <:subtitle>
-              What this brain has been learning. The latest extractions
-              up top, oldest at the bottom. Click any source to read the
-              record it came from.
+              <%= if filtered?(@active_notability, @active_kind) do %>
+                {filter_explanation(@active_notability, @active_kind)}
+              <% else %>
+                What this brain has been learning. The latest extractions
+                up top, oldest at the bottom.
+              <% end %>
             </:subtitle>
           </.page_header>
+
+          <%!-- Unfiltered: a single quiet pointer to the docs. Same
+                shape used on People + Timeline. --%>
+          <p
+            :if={!filtered?(@active_notability, @active_kind)}
+            class="mt-4 text-xs text-base-content/50"
+          >
+            <.link
+              navigate={~p"/docs/brain/reading-a-brain"}
+              class="underline underline-offset-4 decoration-base-content/20 hover:decoration-base-content/55 hover:text-base-content/80"
+            >
+              How a brain is organized
+            </.link>
+          </p>
+
+          <%!-- Filter row, only when filtered. Shows "what's on the feed
+                right now" plus a quiet Clear link and an even quieter
+                deeper-reading link. No icons, no popovers. --%>
+          <div
+            :if={filtered?(@active_notability, @active_kind)}
+            class="mt-6 flex flex-wrap items-baseline gap-x-5 gap-y-2 text-sm text-base-content/65"
+          >
+            <.link
+              navigate={~p"/workspace/brains/#{@memory.id}"}
+              class="underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70 text-base-content/75 hover:text-base-content"
+            >
+              ← Back to everything
+            </.link>
+            <span class="text-base-content/35">·</span>
+            <.link
+              navigate={~p"/docs/brain/reading-a-brain"}
+              class="underline underline-offset-4 decoration-base-content/20 hover:decoration-base-content/60 text-base-content/55 hover:text-base-content/85"
+            >
+              How a brain is organized
+            </.link>
+          </div>
 
           <div
             :if={@load_error}
@@ -129,7 +199,7 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
             <% @load_error -> %>
               <%!-- already rendered --%>
             <% @days == [] -> %>
-              <.empty_state />
+              <.empty_state active_notability={@active_notability} active_kind={@active_kind} />
             <% true -> %>
               <section class="mt-14 space-y-14">
                 <article :for={day <- @days}>
@@ -141,20 +211,35 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
                       :for={fact <- day.facts}
                       class="grid grid-cols-[4.5rem_minmax(0,1fr)] sm:grid-cols-[6rem_minmax(0,1fr)] gap-5 sm:gap-8"
                     >
-                      <%!-- Word in place of icon: "noted" / "central"
-                            / "passing". One word, lowercase, the same
-                            tracking as eyebrows elsewhere. --%>
-                      <span class="text-[11px] sm:text-xs tracking-[0.18em] uppercase pt-1 text-base-content/55 leading-snug">
+                      <%!-- Kind word in the left column. Becomes a link
+                            to a filter view that explains what the label
+                            means. No tooltip, no icon — the word itself
+                            is the affordance. --%>
+                      <.link
+                        patch={kind_filter_path(@memory, fact)}
+                        class={[
+                          "text-[11px] sm:text-xs tracking-[0.18em] uppercase pt-1 leading-snug",
+                          "underline underline-offset-4 decoration-transparent",
+                          "hover:decoration-base-content/40",
+                          "transition-colors",
+                          kind_active?(fact, @active_notability, @active_kind) && "text-base-content",
+                          !kind_active?(fact, @active_notability, @active_kind) &&
+                            "text-base-content/55 hover:text-base-content"
+                        ]}
+                      >
                         {kind_word(fact)}
-                      </span>
+                      </.link>
                       <div class="min-w-0">
                         <p class="text-base leading-relaxed text-base-content/90">
                           {fact["fact"]}
                         </p>
-                        <p class="mt-2 text-xs text-base-content/55 leading-relaxed">
+                        <p
+                          :if={fact["entity_slug"] || fact["source_session"]}
+                          class="mt-2 text-xs text-base-content/55 leading-relaxed"
+                        >
                           <.link
                             :if={fact["entity_slug"]}
-                            navigate={person_or_entity_path(@memory, fact["entity_slug"])}
+                            navigate={entity_path(@memory, fact["entity_slug"])}
                             class="mr-3 underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70 text-base-content/75 hover:text-base-content"
                           >
                             {entity_display_name(fact["entity_slug"])}
@@ -175,23 +260,92 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
     """
   end
 
+  attr :active_notability, :any, required: true
+  attr :active_kind, :any, required: true
+
   defp empty_state(assigns) do
     ~H"""
     <section class="mt-16 max-w-prose">
       <p class="display text-2xl tracking-tight">
-        Nothing yet.
+        <%= cond do %>
+          <% @active_notability || @active_kind -> %>
+            Nothing here yet.
+          <% true -> %>
+            Nothing yet.
+        <% end %>
       </p>
       <p class="mt-3 text-base-content/65 leading-relaxed">
-        Once a meeting or document gets written into this brain, the
-        statements pulled from it will show up here. Conversational
-        sources (meetings, transcripts, notes) produce the most.
-        Concept stubs and short pages produce nothing.
+        <%= cond do %>
+          <% @active_notability || @active_kind -> %>
+            The brain hasn't extracted anything matching this label yet.
+            Try going
+            <.link
+              navigate={"/workspace/brains/" <> "#{assigns[:memory] && assigns.memory.id || ""}"}
+              class="underline underline-offset-4 decoration-base-content/30"
+            >
+              back to everything
+            </.link>
+            and skimming the full feed.
+          <% true -> %>
+            Once a meeting or document gets written into this brain, the
+            statements pulled from it will show up here. Conversational
+            sources (meetings, transcripts, notes) produce the most.
+            Concept stubs and short pages produce nothing.
+        <% end %>
       </p>
     </section>
     """
   end
 
   # ─── View helpers ────────────────────────────────────────────────
+
+  defp filtered?(nil, nil), do: false
+  defp filtered?(_, _), do: true
+
+  defp lately_eyebrow(nil, nil), do: nil
+
+  defp lately_eyebrow(_, _), do: "Lately"
+
+  defp lately_title(nil, nil), do: "Lately"
+  defp lately_title("high", _), do: "The central facts"
+  defp lately_title("low", _), do: "Passing mentions"
+  defp lately_title("medium", _), do: "What's been noted"
+  defp lately_title(_, "event"), do: "Events"
+  defp lately_title(_, "commitment"), do: "Commitments"
+  defp lately_title(_, "belief"), do: "Beliefs"
+  defp lately_title(_, "preference"), do: "Preferences"
+  defp lately_title(_, "fact"), do: "Standing facts"
+  defp lately_title(_, _), do: "Lately"
+
+  # One-line plain-prose explanation, surfaced beneath the title when
+  # filtered. Doesn't include the docs link — that lives in the filter
+  # row beneath.
+  defp filter_explanation("high", _),
+    do:
+      "Load-bearing claims the brain pulled from its documents. Vote totals, major decisions, structural figures."
+
+  defp filter_explanation("low", _),
+    do:
+      "Aside-level mentions. Side comments, introductions, procedural notes. Still on record for completeness."
+
+  defp filter_explanation("medium", _),
+    do:
+      "Things worth recording but not headline material. Most of what the brain learns lands here."
+
+  defp filter_explanation(_, "event"),
+    do: "Things that happened on a specific date. Votes, statements, decisions."
+
+  defp filter_explanation(_, "commitment"),
+    do: "Promises and obligations someone made on the record."
+
+  defp filter_explanation(_, "belief"), do: "What someone holds to be true."
+  defp filter_explanation(_, "preference"), do: "What someone wants to happen."
+
+  defp filter_explanation(_, "fact"),
+    do: "Standing claims about the world that aren't bound to a specific moment."
+
+  defp filter_explanation(_, _),
+    do: "What this brain has been learning."
 
   # Lowercase one-word category for the left column. We use the fact's
   # notability when it carries signal, and fall back to the kind. The
@@ -204,15 +358,39 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
   defp kind_word(%{"kind" => "preference"}), do: "preference"
   defp kind_word(_), do: "noted"
 
-  # Entity click-throughs all land on Timeline with the entity filter
-  # applied, since person-detail and entity-detail screens are a later
-  # iteration. Timeline-with-entity is a real "everything about X" view
-  # and works for people, orgs, places identically.
-  defp person_or_entity_path(memory, slug) when is_binary(slug) do
+  # Where clicking the label takes you. Notability words filter by
+  # notability; kind words filter by kind. The label is the URL.
+  defp kind_filter_path(memory, %{"notability" => "high"}),
+    do: ~p"/workspace/brains/#{memory.id}?notability=high"
+
+  defp kind_filter_path(memory, %{"notability" => "low"}),
+    do: ~p"/workspace/brains/#{memory.id}?notability=low"
+
+  defp kind_filter_path(memory, %{"kind" => k})
+       when k in ~w(event commitment belief preference) do
+    base = ~p"/workspace/brains/#{memory.id}"
+    base <> "?kind=" <> k
+  end
+
+  defp kind_filter_path(memory, _),
+    do: ~p"/workspace/brains/#{memory.id}?notability=medium"
+
+  # Whether the row's label matches the currently-active filter — so we
+  # can darken the link for the active words instead of the muted color.
+  defp kind_active?(%{"notability" => "high"}, "high", _), do: true
+  defp kind_active?(%{"notability" => "low"}, "low", _), do: true
+
+  defp kind_active?(%{"kind" => k}, _, k) when k in ~w(event commitment belief preference),
+    do: true
+
+  defp kind_active?(_, "medium", _), do: false
+  defp kind_active?(_, _, _), do: false
+
+  defp entity_path(memory, slug) when is_binary(slug) do
     "/workspace/brains/#{memory.id}/timeline?entity=#{URI.encode(slug)}"
   end
 
-  defp person_or_entity_path(memory, _), do: "/workspace/brains/#{memory.id}"
+  defp entity_path(memory, _), do: "/workspace/brains/#{memory.id}"
 
   # `people-matt-mahan` → `Matt Mahan`
   # `city-of-san-jose`  → `City of San Jose`

@@ -539,6 +539,15 @@ defmodule GBrain.Memories do
           where_parts
       end
 
+    where_parts =
+      case Keyword.get(opts, :kind) do
+        k when k in [:fact, :event, :commitment, :belief, :preference] ->
+          [~s(kind = #{psql_lit(Atom.to_string(k))}) | where_parts]
+
+        _ ->
+          where_parts
+      end
+
     order_clause =
       case Keyword.get(opts, :order, :newest) do
         :notability ->

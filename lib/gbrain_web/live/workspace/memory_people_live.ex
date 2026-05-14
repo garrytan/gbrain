@@ -94,6 +94,17 @@ defmodule GBrainWeb.Workspace.MemoryPeopleLive do
             </:subtitle>
           </.page_header>
 
+          <%!-- One quiet pointer to the structure doc. No icon, no
+                tooltip, no chip. Just prose underline. --%>
+          <p class="mt-4 text-xs text-base-content/50">
+            <.link
+              navigate={~p"/docs/brain/reading-a-brain"}
+              class="underline underline-offset-4 decoration-base-content/20 hover:decoration-base-content/55 hover:text-base-content/80"
+            >
+              How a brain is organized
+            </.link>
+          </p>
+
           <div
             :if={@load_error}
             role="status"
