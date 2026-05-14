@@ -20,37 +20,43 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       assert {:error, {:redirect, %{to: "/"}}} = live(conn, ~p"/workspace/orgs/#{org.id}")
     end
 
-    test "non-member is redirected", %{conn: conn} do
+    test "non-member sees the not-found page (no org-name leak)", %{conn: conn} do
       other_user = user_fixture()
       org = org_fixture(name: "Acme")
 
-      assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, other_user), ~p"/workspace/orgs/#{org.id}")
+      {:ok, _view, html} = live(session_as(conn, other_user), ~p"/workspace/orgs/#{org.id}")
+      assert html =~ "find that workspace"
+      # Same copy as "doesn't exist" — non-members never learn that
+      # the org exists at all.
+      refute html =~ "Acme"
     end
 
-    test "missing org redirects with a flash", %{conn: conn} do
+    test "missing org renders the not-found page in place", %{conn: conn} do
       user = user_fixture()
 
-      assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, user), ~p"/workspace/orgs/999999")
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/999999")
+      assert html =~ "find that workspace"
     end
 
-    test "invalid org id redirects", %{conn: conn} do
+    test "invalid org id renders the not-found page in place", %{conn: conn} do
       user = user_fixture()
 
-      assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, user), ~p"/workspace/orgs/not-an-id")
+      {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/not-an-id")
+      assert html =~ "find that workspace"
     end
 
-    test "member of org A can't view org B", %{conn: conn} do
+    test "member of org A can't view org B (same copy, no presence leak)", %{conn: conn} do
       member_a = user_fixture()
       _org_a = org_fixture(creator: member_a)
 
       payor_b = user_fixture()
       org_b = org_fixture(creator: payor_b, name: "Other Co")
 
-      assert {:error, {:redirect, %{to: "/workspace"}}} =
-               live(session_as(conn, member_a), ~p"/workspace/orgs/#{org_b.id}")
+      {:ok, _view, html} = live(session_as(conn, member_a), ~p"/workspace/orgs/#{org_b.id}")
+      # Same copy as the "doesn't exist" case — never reveals that
+      # org_b is real and the user just isn't in it.
+      assert html =~ "find that workspace"
+      refute html =~ "Other Co"
     end
   end
 
