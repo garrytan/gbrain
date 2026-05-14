@@ -1,12 +1,53 @@
-# Plan — Merge brain + harness into one runtime, mothership owns ingestion
+# Plan — Bundle OpenClaw + GBrain into the Brain runtime, mothership owns the public API
 
 ## Goal
 
-Collapse the dual-runtime split (`gbrain-runtime-gbrain` + `gbrain-runtime-openclaw`) into a single image that hosts openclaw + gbrain + Postgres together on one volume. Move ingestion to a mothership-owned Elixir API so we stop carrying upstream gbrain fork patches.
+The Brain (`GBrain.Memory`) runtime becomes "OpenClaw with GBrain inside" — the exact shape Garry ships and runs upstream — packaged into one Dockerfile. Mothership puts an API above it. The Harness (`GBrain.Harness`) product stays distinct in the UI + schema; it's just another consumer of the mothership API, alongside Claude Desktop and any other external MCP client.
 
 ## Why now
 
-We're shipping. The current path depends on upstream gbrain changes that need to land in `garrytan/gbrain` (inline-mode `put_page`, `source_markdown_slug` for DB-only brains, etc.) and Garry can't merge them on our schedule. Owning the ingestion API ourselves cuts the dependency. We can keep using gbrain as a library + CLI internally without needing its HTTP / MCP / OAuth surface, which is where every fork patch we've made lives.
+We're shipping. Two things hurt today:
+
+1. **Upstream pace.** Inline-mode `put_page`, `source_markdown_slug` for DB-only brains, and other patches need to land in `garrytan/gbrain` and Garry can't merge them on our schedule. Owning the API surface ourselves cuts the dependency.
+2. **Implicit cross-machine coupling.** OpenClaw integrates with gbrain through the `openclaw-to-gbrain-host` plugin; in today's split that plugin reaches gbrain over MCP across the network from one runtime to another. Garry's own setup runs gbrain *inside* openclaw — same process, library-level integration. We mirror that. The Brain image now ships the way Garry ships, no clever composition on our side.
+
+## Shape
+
+```
+[ External clients ]                    Claude Desktop, ChatGPT, openclaw, etc.
+[ GBrain.Harness ]                      Agent product, MCP client like any other
+        │
+        │  MCP over HTTPS
+        ▼
+[ Mothership (Elixir) ]                 /brains/:id/mcp, /sse, file uploads,
+                                        workspace UI. Implements protocols.
+        │
+        │  HTTP over <app>.flycast (private; shared-secret auth)
+        ▼
+[ Brain runtime image (one container) ]
+   supervisord
+     ├── postgres
+     ├── openclaw            ← Garry's shape
+     └── gbrain (library)    ← runs inside openclaw's process, as upstream
+
+   /data volume:  postgres, gbrain markdown, uploaded files, claw state
+```
+
+The Harness consumes the same mothership MCP every other external client does. No special wire between the Harness and a Brain.
+
+## What is and isn't changing
+
+| | Today | After |
+|---|---|---|
+| `GBrain.Memory` schema | A row | Same row |
+| `GBrain.Harness` schema | A row | Same row |
+| Memory's runtime image | `gbrain-runtime-gbrain` (postgres + `gbrain serve --http`) | new combined image (postgres + openclaw + gbrain bundled as upstream ships) |
+| Harness's runtime image | `gbrain-runtime-openclaw` | unchanged here; might collapse to the combined image later |
+| External MCP at `/brains/:id/mcp` | Mothership proxies to brain's `gbrain serve` | Mothership *implements* MCP; calls into the brain runtime over flycast |
+| Harness → Brain communication | (no wire today; Harness has its own gbrain via openclaw) | Harness's openclaw points at mothership's public MCP for any brain it wants to read/write |
+| Mothership↔brain protocol | Public HTTP MCP + OAuth pairing | Openclaw's gateway protocol over private flycast; shared-secret auth |
+| Workspace UI (Lately/People/…) | Unchanged | Unchanged |
+| Fork patches (`bradgessler/gbrain`) | Carrying inline-mode + SSE patches | Reverted to clean upstream |
 
 ## Target architecture
 
@@ -125,38 +166,7 @@ Validates: no fork dependency, no upstream HTTP MCP surface in the runtime image
 - Settings page CTA for uploading.
 - Failure modes doc: what to do when pandoc bails on a corrupt file.
 
-## Open questions
-
-### Q1 (decide before Phase 1): Harness internal API shape
-
-The mothership needs to call the harness for every data-plane operation (put_page, list_pages, search, recall, list_facts, upload_file ingest, exec). Three real options:
-
-**A. Keep `gbrain serve --http`, private-only.**
-- gbrain's existing HTTP MCP surface stays, but bound to flycast (no public IP).
-- Mothership connects via `<app>.flycast:18789/mcp`.
-- Auth: shared secret in env, not OAuth.
-- **Pros:** zero new code inside the harness — gbrain already speaks this. Reuses upstream's MCP tool set.
-- **Cons:** still depends on upstream's HTTP MCP surface working correctly. Doesn't help us if Garry changes MCP semantics. Keeps OAuth-style endpoints around even if we don't use them.
-
-**B. Custom openclaw plugin.**
-- A small Bun/TS plugin runs inside the claw-gateway process; exposes endpoints like `POST /mothership/put_page`, etc.
-- Calls gbrain functions directly as a library (same Node process; no shell-out).
-- Auth: shared secret.
-- **Pros:** we own the API surface; can add operations claw + gbrain share state on. Single process inside the harness.
-- **Cons:** writing a non-trivial claw plugin. Plugin needs to expose HTTP — openclaw's plugin model may or may not support that directly (worth checking before committing).
-
-**C. Standalone Bun script alongside claw.**
-- A new program in supervisord — `mothership-bridge` — that runs a Bun HTTP server.
-- Calls gbrain functions via the gbrain CLI (subprocess per call) or as a library.
-- Auth: shared secret.
-- **Pros:** cleanest separation. Mothership-bridge code lives in our repo as a sibling of claw, not as a plugin inside claw. Easy to reason about.
-- **Cons:** a third process. Each CLI exec has subprocess overhead (~50ms+ per call).
-
-My read: **C is the safest first cut.** The bridge is a 100-line Bun script we write and own. Plugin-as-bridge (B) reuses the claw process but couples our internal API lifecycle to claw's plugin loader; if upstream changes the plugin contract, we churn. A keeps gbrain's HTTP serve as a real dependency, which is the thing we're trying to escape.
-
-Pick one and I'll write Phase 1 against it. Default if unspecified: **C**.
-
-### Other questions (deferred to impl time)
+## Open questions (deferred to impl time)
 
 - **Schema collapse.** Do we eventually merge `Memory` and `Harness` into one schema? Not in this plan — the SKUs stay distinct because their pricing and feature set differ. The merge becomes a refactor later if duplication hurts.
 - **Plugin list to keep on claw.** TBD during Phase 2. Default: keep `web_fetch`, `subagent`, drop everything specific to ingestion shapes we'll do mothership-side.
