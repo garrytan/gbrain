@@ -17,7 +17,8 @@ defmodule GBrainWeb.Workspace.MemorySidebar.Components do
 
   attr :section, :atom,
     required: true,
-    doc: "current page — :notes | :search | :connections | :settings (legacy atoms preserved internally; UI labels are Pages / Access / Settings)"
+    doc:
+      "current page — :notes | :search | :connections | :settings (legacy atoms preserved internally; UI labels are Pages / Access / Settings)"
 
   def sidebar(assigns) do
     assigns = assign(assigns, :nav, nav_for(assigns))
@@ -62,6 +63,7 @@ defmodule GBrainWeb.Workspace.MemorySidebar.Components do
   defp nav_for(%{memory: memory, user: user}) do
     base = [
       %{section: :notes, label: "Pages", navigate: ~p"/workspace/brains/#{memory.id}/pages"},
+      %{section: :facts, label: "Facts", navigate: ~p"/workspace/brains/#{memory.id}/facts"},
       %{
         section: :connections,
         label: "Access",

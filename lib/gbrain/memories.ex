@@ -497,6 +497,173 @@ defmodule GBrain.Memories do
     memory |> mcp_call("put_page", %{slug: slug, content: content}) |> decode_tool_result()
   end
 
+  @doc """
+  Read facts from the brain's internal `facts` table, bypassing the MCP
+  `recall` tool's `visibility=world` filter (upstream gates remote
+  callers to world-only as a prompt-injection defense; our mothership
+  is the trusted writer and wants its own private facts visible).
+
+  Goes direct to the brain's Postgres over `Machines.exec` + `psql`,
+  formatted as one JSON object per row via `row_to_json`. Cheaper than
+  a per-call MCP round trip for batch reads; tradeoff is a shell exec
+  per query, so callers should batch and not paginate aggressively.
+
+  ## Options
+
+    * `:limit` — max rows (default 200, hard cap 1000)
+    * `:entity_slug` — filter to facts about one entity
+    * `:notability` — `:high | :medium | :low` filter
+    * `:order` — `:newest` (default; valid_from desc) or `:notability` (high → low, then newest)
+  """
+  @spec list_facts(Memory.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_facts(%Memory{} = memory, opts \\ []) do
+    limit = opts |> Keyword.get(:limit, 200) |> min(1000) |> max(1)
+
+    where_parts = ["expired_at IS NULL"]
+
+    where_parts =
+      case Keyword.get(opts, :entity_slug) do
+        slug when is_binary(slug) and slug != "" ->
+          [~s(entity_slug = #{psql_lit(slug)}) | where_parts]
+
+        _ ->
+          where_parts
+      end
+
+    where_parts =
+      case Keyword.get(opts, :notability) do
+        n when n in [:high, :medium, :low] ->
+          [~s(notability = #{psql_lit(Atom.to_string(n))}) | where_parts]
+
+        _ ->
+          where_parts
+      end
+
+    order_clause =
+      case Keyword.get(opts, :order, :newest) do
+        :notability ->
+          ~s(CASE notability WHEN 'high' THEN 0 WHEN 'medium' THEN 1 ELSE 2 END, valid_from DESC)
+
+        _ ->
+          "valid_from DESC"
+      end
+
+    sql = """
+    SELECT row_to_json(t) FROM (
+      SELECT id, entity_slug, kind, notability, fact, valid_from,
+             source, source_session, source_markdown_slug, confidence
+      FROM facts
+      WHERE #{Enum.join(where_parts, " AND ")}
+      ORDER BY #{order_clause}
+      LIMIT #{limit}
+    ) t
+    """
+
+    case exec(memory, [
+           "/usr/lib/postgresql/16/bin/psql",
+           "-h",
+           "127.0.0.1",
+           "-U",
+           "gbrain",
+           "-d",
+           "gbrain",
+           "-tAc",
+           sql
+         ]) do
+      {:ok, output} ->
+        rows =
+          output
+          |> String.split("\n", trim: true)
+          |> Enum.flat_map(fn line ->
+            case Jason.decode(line) do
+              {:ok, row} when is_map(row) -> [row]
+              _ -> []
+            end
+          end)
+
+        {:ok, rows}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  @doc """
+  Roll-up of every distinct entity referenced by at least one fact in
+  the brain, with a fact count + most-recent-fact lookup per entity.
+
+  Uses the same direct-Postgres path as `list_facts/2`. Filter by
+  `prefix` to scope to e.g. `"people-"` for a People index.
+  """
+  @spec list_entities(Memory.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_entities(%Memory{} = memory, opts \\ []) do
+    limit = opts |> Keyword.get(:limit, 200) |> min(1000) |> max(1)
+
+    where_parts = ["expired_at IS NULL", "entity_slug IS NOT NULL"]
+
+    where_parts =
+      case Keyword.get(opts, :prefix) do
+        p when is_binary(p) and p != "" ->
+          [~s(entity_slug LIKE #{psql_lit(p <> "%")}) | where_parts]
+
+        _ ->
+          where_parts
+      end
+
+    sql = """
+    SELECT row_to_json(t) FROM (
+      SELECT entity_slug,
+             COUNT(*)::int AS fact_count,
+             MAX(notability) FILTER (WHERE notability = 'high') AS has_high,
+             MAX(valid_from) AS last_seen
+      FROM facts
+      WHERE #{Enum.join(where_parts, " AND ")}
+      GROUP BY entity_slug
+      ORDER BY fact_count DESC, last_seen DESC
+      LIMIT #{limit}
+    ) t
+    """
+
+    case exec(memory, [
+           "/usr/lib/postgresql/16/bin/psql",
+           "-h",
+           "127.0.0.1",
+           "-U",
+           "gbrain",
+           "-d",
+           "gbrain",
+           "-tAc",
+           sql
+         ]) do
+      {:ok, output} ->
+        rows =
+          output
+          |> String.split("\n", trim: true)
+          |> Enum.flat_map(fn line ->
+            case Jason.decode(line) do
+              {:ok, row} when is_map(row) -> [row]
+              _ -> []
+            end
+          end)
+
+        {:ok, rows}
+
+      {:error, reason} ->
+        {:error, reason}
+    end
+  end
+
+  # Escape a value for inline SQL substitution. We control the
+  # call sites (no user input flows directly into list_facts/list_entities
+  # today), but inline substitution is still hostile shape — escape
+  # quotes properly. If we ever take a fact filter from a query
+  # string, swap this for parameterized queries via a small DB-side
+  # function.
+  defp psql_lit(value) when is_binary(value) do
+    escaped = String.replace(value, "'", "''")
+    "'#{escaped}'"
+  end
+
   # Normalize an MCP tool-call result into {:ok, payload} | {:error, …}.
   #
   # Upstream gbrain's MCP tools return one of:
