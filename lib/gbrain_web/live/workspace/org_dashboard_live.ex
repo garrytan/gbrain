@@ -36,17 +36,26 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> put_flash(:error, "Sign in to view this org.")
          |> redirect(to: ~p"/")}
 
-      is_nil(org) ->
-        {:ok,
-         socket
-         |> put_flash(:error, "Org not found.")
-         |> redirect(to: ~p"/workspace")}
+      # Two failure modes look identical to the user so we don't leak
+      # whether an org with this id actually exists. Same copy, same
+      # listing. Render in-place — redirecting away (as we used to)
+      # is a silent error: the user clicks a URL and finds themselves
+      # somewhere they didn't ask for. Telling them what happened in
+      # prose is the move.
+      is_nil(org) or not Orgs.member?(org, user) ->
+        org_summaries =
+          user
+          |> Orgs.list_for_user()
+          |> Enum.map(fn %{org: o} ->
+            %{org: o, brain_count: length(Harnesses.list_for_org(o))}
+          end)
 
-      not Orgs.member?(org, user) ->
         {:ok,
          socket
-         |> put_flash(:error, "You don't have access to that org.")
-         |> redirect(to: ~p"/workspace")}
+         |> assign(:mode, :not_found)
+         |> assign(:page_title, "Workspace not found")
+         |> assign(:user, user)
+         |> assign(:org_summaries, org_summaries)}
 
       true ->
         # Preload :machine on every brain so the cards render derived
@@ -71,6 +80,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
         {:ok,
          socket
+         |> assign(:mode, :found)
          |> assign(:page_title, org.name)
          |> assign(:user, user)
          |> assign(:org, org)
@@ -95,6 +105,75 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   # ── Render ──────────────────────────────────────────────────────
 
   @impl true
+  def render(%{mode: :not_found} = assigns) do
+    ~H"""
+    <div class="min-h-dvh flex flex-col">
+      <Layout.header current_user={@user} />
+
+      <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
+        <.page_header eyebrow="Workspace" title="We couldn't find that workspace">
+          <:subtitle>
+            Either it doesn't exist or you aren't a member. If you were
+            expecting to land somewhere specific, double-check the URL,
+            or pick one of the workspaces below.
+          </:subtitle>
+        </.page_header>
+
+        <%!-- The user's actual orgs, listed inline. Same shape as the
+              HomeLive picker so we teach a single affordance for "pick
+              a workspace." Inline rather than extracted: this is the
+              second copy, not the third. --%>
+        <section :if={@org_summaries != []} class="mt-10">
+          <h2 class="text-xs tracking-[0.2em] uppercase opacity-60">
+            Workspaces you belong to
+          </h2>
+          <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <li :for={s <- @org_summaries}>
+              <.link
+                navigate={~p"/workspace/orgs/#{s.org.id}"}
+                class="group flex flex-col h-32 p-5 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all"
+              >
+                <p class="display text-xl tracking-tight leading-tight group-hover:text-primary transition-colors break-words">
+                  {s.org.name}
+                </p>
+                <p class="mt-auto text-sm text-base-content/55">
+                  <%= cond do %>
+                    <% s.brain_count == 0 -> %>
+                      No brains yet.
+                    <% s.brain_count == 1 -> %>
+                      1 brain.
+                    <% true -> %>
+                      {s.brain_count} brains.
+                  <% end %>
+                </p>
+              </.link>
+            </li>
+          </ul>
+        </section>
+
+        <section
+          :if={@org_summaries == []}
+          class="mt-10 rounded-lg border border-base-content/10 p-8 max-w-prose"
+        >
+          <p class="text-base-content/75 leading-relaxed">
+            You aren't a member of any workspaces yet. If a teammate
+            sent you an invite link, follow it to request access.
+            Otherwise, sign in normally creates a personal workspace.
+          </p>
+          <p class="mt-4">
+            <.link
+              navigate={~p"/home"}
+              class="underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70"
+            >
+              Back to home
+            </.link>
+          </p>
+        </section>
+      </main>
+    </div>
+    """
+  end
+
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
