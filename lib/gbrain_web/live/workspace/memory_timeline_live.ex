@@ -215,8 +215,12 @@ defmodule GBrainWeb.Workspace.MemoryTimelineLive do
                             }
                             class="mt-1.5 text-xs text-base-content/55"
                           >
+                            <%!-- People go to the profile screen.
+                                  Other entities (orgs, places, concepts)
+                                  narrow Timeline since they have no
+                                  profile destination yet. --%>
                             <.link
-                              patch={"?entity=" <> URI.encode(fact["entity_slug"])}
+                              navigate={entity_link(@memory, fact["entity_slug"])}
                               class="underline underline-offset-4 decoration-base-content/30 hover:decoration-base-content/70 text-base-content/75 hover:text-base-content"
                             >
                               {entity_display_name(fact["entity_slug"])}
@@ -277,6 +281,14 @@ defmodule GBrainWeb.Workspace.MemoryTimelineLive do
   end
 
   # ─── View helpers ────────────────────────────────────────────────
+
+  defp entity_link(memory, "people-" <> _ = slug),
+    do: "/workspace/brains/#{memory.id}/people/#{slug}"
+
+  defp entity_link(memory, slug) when is_binary(slug),
+    do: "/workspace/brains/#{memory.id}/timeline?entity=#{URI.encode(slug)}"
+
+  defp entity_link(memory, _), do: "/workspace/brains/#{memory.id}/timeline"
 
   defp timeline_eyebrow(memory, nil), do: memory.name
   defp timeline_eyebrow(memory, _entity), do: "#{memory.name} · Timeline"

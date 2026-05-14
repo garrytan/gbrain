@@ -121,12 +121,13 @@ defmodule GBrainWeb.Workspace.MemoryPeopleLive do
             <% true -> %>
               <section class="mt-14 grid grid-cols-1 md:grid-cols-2 gap-x-12 gap-y-12">
                 <article :for={person <- @people} class="break-inside-avoid">
-                  <%!-- Detail page comes in the next iteration. For now
-                        the name is a static heading; the lead fact below
-                        carries the click-through to the timeline anchored
-                        on this entity. --%>
                   <h2 class="display text-2xl tracking-tight leading-tight">
-                    {person.name}
+                    <.link
+                      navigate={~p"/workspace/brains/#{@memory.id}/people/#{person.slug}"}
+                      class="hover:underline underline-offset-4 decoration-base-content/40 transition-colors"
+                    >
+                      {person.name}
+                    </.link>
                   </h2>
 
                   <blockquote

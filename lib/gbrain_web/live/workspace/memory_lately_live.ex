@@ -386,6 +386,13 @@ defmodule GBrainWeb.Workspace.MemoryLatelyLive do
   defp kind_active?(_, "medium", _), do: false
   defp kind_active?(_, _, _), do: false
 
+  # People get a dedicated profile screen. Non-people entities (orgs,
+  # places, concepts) don't yet, so they land on Timeline scoped to
+  # the entity — same data, just no profile chrome.
+  defp entity_path(memory, "people-" <> _ = slug) do
+    "/workspace/brains/#{memory.id}/people/#{slug}"
+  end
+
   defp entity_path(memory, slug) when is_binary(slug) do
     "/workspace/brains/#{memory.id}/timeline?entity=#{URI.encode(slug)}"
   end
