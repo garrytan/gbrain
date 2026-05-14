@@ -7,7 +7,7 @@ stripe:
   price_cents: 1000
 
 docker:
-  image: registry.fly.io/gbrain-runtime-gbrain:ca51df4e96092c0e2f4750debd6635284e8b88a7
+  image: registry.fly.io/gbrain-runtime-gbrain:32e965559d7da54bb53f5cc3b2110bbb309ec61f
 
 fly:
   size: shared-cpu-1x
