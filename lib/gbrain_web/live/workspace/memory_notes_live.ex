@@ -239,6 +239,8 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
       {:ok, page} ->
         body = Map.get(page, "compiled_truth") || Map.get(page, "content") || ""
         rendered = render_markdown(body)
+        timeline = Map.get(page, "timeline", "") || ""
+        timeline_rendered = if timeline == "", do: nil, else: render_markdown(timeline)
 
         # Outgoing links: prefer whatever `get_page` returns under common
         # field names, fall back to parsing wiki-style [[links]] from the body.
@@ -257,7 +259,22 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
           end
 
         assign(socket,
-          selected: %{slug: slug, title: Map.get(page, "title", slug), body: body},
+          selected: %{
+            slug: slug,
+            title: Map.get(page, "title", slug),
+            body: body,
+            # Surface the structured gbrain page shape — page type
+            # (one of `meeting`, `person`, `concept`, …), tags, the
+            # arbitrary YAML frontmatter map, and the timeline section
+            # (append-only evidence trail, split from compiled_truth at
+            # the `<!-- timeline -->` sentinel on the upstream parse).
+            # See garrytan/gbrain docs/GBRAIN_V0.md → "The knowledge
+            # model" + src/core/markdown.ts splitBody/3.
+            type: Map.get(page, "type"),
+            tags: Map.get(page, "tags", []) || [],
+            frontmatter: Map.get(page, "frontmatter", %{}) || %{},
+            timeline_rendered: timeline_rendered
+          },
           rendered: rendered,
           outgoing_links: outgoing,
           backlinks: backlinks
@@ -387,11 +404,39 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
 
             <article class="overflow-y-auto px-6 sm:px-10 py-10">
               <%= if @selected do %>
-                <header class="mb-2">
+                <header class="mb-4">
                   <p class="text-xs text-base-content/55 truncate">{@selected.slug}</p>
                   <h1 class="display text-3xl tracking-tight mt-1">{@selected.title}</h1>
+                  <div
+                    :if={@selected.type || @selected.tags != []}
+                    class="mt-2 flex flex-wrap items-center gap-1.5"
+                  >
+                    <span
+                      :if={@selected.type}
+                      class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-base-content/10 text-base-content/80"
+                    >
+                      {@selected.type}
+                    </span>
+                    <span
+                      :for={tag <- @selected.tags}
+                      class="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-base-content/5 text-base-content/65"
+                    >
+                      #{tag}
+                    </span>
+                  </div>
                 </header>
+
+                <.frontmatter_panel
+                  :if={map_size(@selected.frontmatter) > 0}
+                  frontmatter={@selected.frontmatter}
+                />
+
                 <div class="chat-prose prose max-w-none">{@rendered}</div>
+
+                <.timeline_panel
+                  :if={@selected.timeline_rendered}
+                  rendered={@selected.timeline_rendered}
+                />
 
                 <.outgoing_links_panel
                   :if={@outgoing_links != []}
@@ -472,6 +517,68 @@ defmodule GBrainWeb.Workspace.MemoryNotesLive do
         </section>
       </nav>
     </aside>
+    """
+  end
+
+  # Render the page's YAML frontmatter as a key→value list. Shows the
+  # structured metadata gbrain parsed off the page (date, body, status,
+  # source URLs, custom keys) without us hard-coding which keys to
+  # display. Keys are sorted for stable order across renders; values
+  # render as plain text (URLs auto-link via the prose stylesheet
+  # downstream, but we keep this surface intentionally austere — the
+  # body is the content, this is the metadata).
+  attr :frontmatter, :map, required: true
+
+  defp frontmatter_panel(assigns) do
+    ~H"""
+    <section class="mb-8" aria-labelledby="frontmatter">
+      <h2
+        id="frontmatter"
+        class="sr-only"
+      >
+        Page metadata
+      </h2>
+      <dl class="grid grid-cols-[max-content_1fr] gap-x-4 gap-y-1.5 text-sm border-l-2 border-base-content/15 pl-4">
+        <%= for {key, value} <- Enum.sort(@frontmatter) do %>
+          <dt class="text-base-content/55 tracking-tight">{key}</dt>
+          <dd class="text-base-content/85 break-words">{format_frontmatter_value(value)}</dd>
+        <% end %>
+      </dl>
+    </section>
+    """
+  end
+
+  # Coerce frontmatter values into a displayable string. YAML decoding
+  # surfaces strings, numbers, booleans, lists, and nested maps; the
+  # display is intentionally lossy (a deep object collapses to inspect
+  # form) — the page body is the source of truth, this surface is for
+  # scannable metadata.
+  defp format_frontmatter_value(v) when is_binary(v), do: v
+  defp format_frontmatter_value(v) when is_number(v) or is_boolean(v), do: to_string(v)
+
+  defp format_frontmatter_value(v) when is_list(v),
+    do: Enum.map_join(v, ", ", &format_frontmatter_value/1)
+
+  defp format_frontmatter_value(nil), do: "—"
+  defp format_frontmatter_value(other), do: inspect(other)
+
+  # Timeline section — the append-only evidence trail upstream gbrain
+  # splits off at the `<!-- timeline -->` sentinel. Rendered separately
+  # from compiled_truth so the visual hierarchy reflects the model:
+  # current best understanding above, history below.
+  attr :rendered, :any, required: true
+
+  defp timeline_panel(assigns) do
+    ~H"""
+    <section class="mt-10 pt-6 border-t border-base-content/10" aria-labelledby="timeline-heading">
+      <h2
+        id="timeline-heading"
+        class="text-xs uppercase tracking-wider text-base-content/55 font-medium mb-3"
+      >
+        Timeline
+      </h2>
+      <div class="chat-prose prose max-w-none text-sm">{@rendered}</div>
+    </section>
     """
   end
 
