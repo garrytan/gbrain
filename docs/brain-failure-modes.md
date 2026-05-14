@@ -320,6 +320,19 @@ sampling, etc. Spec: <https://modelcontextprotocol.io>.)
 single-tenant Postgres + pgvector, all under supervisord. Volume at
 `/data`.)
 
+### No queue worker — pages land but never get enriched
+
+- **Layer:** runtime / image (supervisord)
+- **Symptom:** Pages written via MCP `put_page` appear in the brain (visible in the workspace notes UI, retrievable by `get_page`), but `facts`, `takes`, and `outgoing_links` are always empty. Storage-tier fields (`chunks`, embeddings, `tags`) are populated correctly.
+- **Evidence:** `get_page <slug>` over MCP returns `facts: []` and no body-derived `outgoing_links` regardless of how long ago the page was written. `gbrain jobs stats` (run via `mix gbrain.brain.exec BRAIN=<id> -- gbrain jobs stats`) shows a growing backlog in the `default` queue, with `claimed: 0` and a non-zero `available` count of `extract_facts` jobs sitting forever.
+- **Cause:** the `gbrain-runtime-gbrain` image started `gbrain serve --http` but no Minions queue worker, so `put_page`'s intelligence-tier work (facts extraction, embed audits) accumulates in the queue with nothing to drain it. Storage-tier work (parse + chunk + embed + tag reconcile) runs inline inside `importFromContent` so it appears to "just work" — masking the missing-worker symptom until somebody looks for facts.
+- **Fix:** add a `[program:jobs-worker]` block to `docker/runtimes/gbrain/supervisord.conf` running `gbrain jobs work --max-rss 2048` under `user=gbrain`, `priority=20` (start after `gbrain-serve`). Re-build + push the runtime image; bump `priv/plans/brain-starter/plan.md` `docker.image:` to the new sha; recreate existing brains via `Memories.recreate_machine/1`.
+- **Why not the full `gbrain autopilot` daemon:** autopilot submits an `autopilot-cycle` job every interval whose sync phase calls `git pull` against the brain dir. Our hosted brains have no git remote (markdown lives only in Postgres, ingested via MCP), so sync would fail hard every cycle. The worker alone covers the queued-on-put_page cases. Periodic full-cycle extract over older pages is a future addition via the mothership submitting `autopilot-cycle` jobs with `pull: false`.
+- **Caveat (not fixed by this entry):** auto-link / auto-timeline derivation from page body is *permanently skipped* by upstream gbrain for remote (MCP) callers as a prompt-injection defense (`operations.ts: put_page`). Pages get facts, embeddings, and frontmatter-declared links — but body-prose `outgoing_links` only appear when an autopilot-cycle's extract phase runs against the page. Tracked as a separate item.
+- **Legibility:** ⚠️ — symptom is silent (pages look fine; only enrichment fields are empty). No mothership-side warning fires; no UI indicator. The `gbrain jobs stats` introspection exists but you have to know to look. Improvement: surface "intelligence-tier backlog" on the brain detail page, or fail the runtime healthcheck when the queue stalls.
+
+---
+
 ### Health monitor flaps healthy ↔ degraded on a ~30s cycle
 
 - **Layer:** runtime / mothership-side health monitor
