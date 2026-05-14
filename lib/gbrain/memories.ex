@@ -273,6 +273,55 @@ defmodule GBrain.Memories do
     end
   end
 
+  @doc """
+  Recreate the memory's container against the current runtime image
+  while preserving its volume. Used to roll a new image onto an
+  existing brain — chat history, agent memory, Postgres data, and
+  the upstream gbrain OAuth pairing all live on the volume and
+  survive intact.
+
+  Mirrors `Harnesses.recreate_machine/1`. CAS-free because brain
+  upgrades today are operator-triggered one-offs (mix task on the
+  staging mothership); if we ever wire this into a fleet upgrade
+  worker, add a `:upgrading` claim transition like the harness side.
+  """
+  @spec recreate_machine(Memory.t()) :: {:ok, Machine.t()} | {:error, term()}
+  def recreate_machine(%Memory{} = memory) do
+    adapter_kind = Machines.adapter_kind()
+    plan = plan_for(memory)
+
+    case current_machine(memory) do
+      nil ->
+        {:error, :no_machine}
+
+      %Machine{status: status} when status not in [:running, :degraded, :stopped] ->
+        {:error, {:bad_status, status}}
+
+      %Machine{} = machine ->
+        Logger.info("[memories] recreating ##{memory.id} on #{plan.docker.image}")
+
+        spec = build_spec(memory, machine, plan, adapter_kind)
+
+        with {:ok, machine} <- transition_machine(machine, :upgrading),
+             {:ok, machine} <- Machines.recreate(machine, spec),
+             {:ok, machine} <- transition_machine(machine, :running),
+             :ok <- GBrain.Memories.Pairing.ensure_paired(memory) do
+          Logger.info("[memories] memory ##{memory.id} recreated, running")
+          {:ok, machine}
+        else
+          {:error, reason} = err ->
+            Logger.error("[memories] recreating ##{memory.id} failed: #{inspect(reason)}")
+
+            case current_machine(memory) do
+              %Machine{} = m -> _ = transition_machine(m, :degraded)
+              _ -> :ok
+            end
+
+            err
+        end
+    end
+  end
+
   defp transition_machine(%Machine{} = machine, target) do
     machine
     |> Machine.transition_changeset(target)
