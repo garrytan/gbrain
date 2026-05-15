@@ -16,7 +16,7 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
   use GBrainWeb, :live_view
 
   alias GBrain.Harnesses
-  alias GBrainWeb.Workspace.HarnessAccess
+  alias GBrainWeb.Workspace.{HarnessAccess, LoadError}
   import GBrainWeb.Workspace.HarnessSidebar.Components
 
   @impl true
@@ -27,7 +27,10 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
 
       {:ok, harness, org} ->
         if connected?(socket) and harness.machine_id do
-          Phoenix.PubSub.subscribe(GBrain.PubSub, GBrain.Machines.health_topic(harness.machine_id))
+          Phoenix.PubSub.subscribe(
+            GBrain.PubSub,
+            GBrain.Machines.health_topic(harness.machine_id)
+          )
         end
 
         {:ok,
@@ -175,10 +178,12 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
         |> assign(:load_error, nil)
 
       {:error, reason} ->
+        msg = LoadError.report(reason, socket.assigns.harness, :records)
+
         socket
         |> assign(:pages, [])
         |> assign(:groups, [])
-        |> assign(:load_error, inspect(reason))
+        |> assign(:load_error, msg)
     end
   end
 
@@ -822,7 +827,7 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
             They'll show up here, organized by type, as content gets added.
           </p>
           <p :if={@load_error} class="mt-3 text-error text-xs">
-            Couldn't load pages: {@load_error}
+            {@load_error}
           </p>
         </header>
 

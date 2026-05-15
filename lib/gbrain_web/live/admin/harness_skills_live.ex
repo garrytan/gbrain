@@ -223,13 +223,5 @@ defmodule GBrainWeb.Admin.HarnessSkillsLive do
   defp error_message({:rpc_error, _}, _),
     do: "Couldn't reach this brain right now. Try again in a moment."
 
-  defp error_message(reason, _) do
-    require Logger
-
-    Logger.warning(
-      "[admin.brain_skills] unmapped skills error reaching the UI: #{inspect(reason)} — add an error_message/2 clause"
-    )
-
-    "Couldn't load skills right now. Try again in a moment."
-  end
+  defp error_message(reason, _), do: GBrainWeb.Workspace.LoadError.report(reason, nil, :skills)
 end

@@ -19,7 +19,7 @@ defmodule GBrainWeb.Workspace.HarnessNotesLive do
   use GBrainWeb, :live_view
 
   alias GBrain.Harnesses
-  alias GBrainWeb.Workspace.HarnessAccess
+  alias GBrainWeb.Workspace.{HarnessAccess, LoadError}
   import GBrainWeb.Workspace.HarnessSidebar.Components
   import GBrainWeb.Workspace.UI
 
@@ -101,11 +101,26 @@ defmodule GBrainWeb.Workspace.HarnessNotesLive do
         |> assign(:load_error, nil)
 
       {:error, reason} ->
+        msg = error_message(reason, socket.assigns.harness)
+
         socket
         |> assign(:notes, [])
-        |> assign(:load_error, reason)
+        |> assign(:load_error, msg)
     end
   end
+
+  # Two known-good reasons get a user-friendly explanation without
+  # involving Sentry — they're intentional UX states, not system
+  # failures. Anything else is unexpected: report and use the generic
+  # fallback so we never leak a raw reason to the UI.
+  defp error_message(:no_machine, _harness),
+    do: "This brain hasn't been provisioned yet."
+
+  defp error_message(:no_external_id, _harness),
+    do: "Agent isn't running yet — wait for provisioning to finish, then refresh."
+
+  defp error_message(reason, harness),
+    do: LoadError.report(reason, harness, :notes)
 
   defp load_note(socket, path) do
     case Harnesses.read_note(socket.assigns.harness, path) do
@@ -532,16 +547,8 @@ defmodule GBrainWeb.Workspace.HarnessNotesLive do
     ~H"""
     <div class="p-4 rounded-lg border border-warning/30 bg-warning/5 text-sm">
       <p class="font-medium">Couldn't load notes.</p>
-      <p class="opacity-70 mt-1">{error_message(@reason, @status)}</p>
+      <p class="opacity-70 mt-1">{@reason}</p>
     </div>
     """
   end
-
-  defp error_message(:no_machine, _),
-    do: "This brain hasn't been provisioned yet."
-
-  defp error_message(:no_external_id, _),
-    do: "Agent isn't running yet — wait for provisioning to finish, then refresh."
-
-  defp error_message(reason, _), do: "Couldn't reach the brain: #{inspect(reason)}"
 end

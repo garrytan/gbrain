@@ -12,7 +12,7 @@ defmodule GBrainWeb.Workspace.HarnessPersonLive do
   use GBrainWeb, :live_view
 
   alias GBrain.Harnesses
-  alias GBrainWeb.Workspace.HarnessAccess
+  alias GBrainWeb.Workspace.{HarnessAccess, LoadError}
   import GBrainWeb.Workspace.HarnessSidebar.Components
   import GBrainWeb.Workspace.UI
 
@@ -61,10 +61,12 @@ defmodule GBrainWeb.Workspace.HarnessPersonLive do
         |> assign(:load_error, nil)
 
       {:error, reason} ->
+        msg = LoadError.report(reason, socket.assigns.harness, :person)
+
         socket
         |> assign(:facts, [])
         |> assign(:fact_count, 0)
-        |> assign(:load_error, inspect(reason))
+        |> assign(:load_error, msg)
     end
   end
 
@@ -110,7 +112,7 @@ defmodule GBrainWeb.Workspace.HarnessPersonLive do
             role="status"
             class="mt-8 rounded border border-error/25 bg-error/5 px-4 py-3 text-sm text-base-content/85"
           >
-            Could not load this person's record: {@load_error}
+            {@load_error}
           </div>
 
           <%= cond do %>

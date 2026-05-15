@@ -17,7 +17,7 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLive do
 
   alias GBrain.Harnesses
   alias GBrain.Cron.Humanize
-  alias GBrainWeb.Workspace.HarnessAccess
+  alias GBrainWeb.Workspace.{HarnessAccess, LoadError}
   import GBrainWeb.Workspace.HarnessSidebar.Components
 
   @impl true
@@ -240,13 +240,5 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLive do
   defp error_message({:rpc_error, _}, _),
     do: "Couldn't reach this brain right now. Try again in a moment."
 
-  defp error_message(reason, _) do
-    require Logger
-
-    Logger.warning(
-      "[brain_schedule] unmapped schedule error reaching the UI: #{inspect(reason)} — add an error_message/2 clause"
-    )
-
-    "Couldn't load the schedule right now. Try again in a moment."
-  end
+  defp error_message(reason, _), do: LoadError.report(reason, nil, :schedule)
 end
