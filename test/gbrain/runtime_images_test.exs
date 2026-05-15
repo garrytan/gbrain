@@ -41,6 +41,50 @@ defmodule GBrain.RuntimeImagesTest do
     end
   end
 
+  # ── Structural-properties gate ─────────────────────────────────
+  # Every runtime image declares a HEALTHCHECK (per
+  # `CLAUDE.md` → "Every runtime image declares a HEALTHCHECK").
+  # `Adapters.Docker.machine_health/2` and the Fly `services.checks`
+  # block both rely on this. Without it, machines boot as
+  # `health = :unknown` forever and the mothership monitor warns on
+  # every probe. Closes the aspirational CLAUDE.md note about a CI
+  # grep gate.
+  describe "every runtime Dockerfile" do
+    setup do
+      {:ok, runtimes: RuntimeImages.list()}
+    end
+
+    test "declares a HEALTHCHECK directive", %{runtimes: runtimes} do
+      for runtime <- runtimes do
+        contents = File.read!(runtime.dockerfile)
+
+        assert contents =~ ~r/^HEALTHCHECK\s/m,
+               "#{runtime.id}'s Dockerfile is missing a HEALTHCHECK. " <>
+                 "See docs/healthcheck.md for the contract."
+      end
+    end
+
+    test "declares /data as a VOLUME (customer-data persistence)", %{runtimes: runtimes} do
+      # /data is where the agent + brain write everything we
+      # promise to keep across container restarts (gbrain pglite,
+      # openclaw config, MCP registrations, anthropic auth). Without
+      # a `VOLUME /data` directive, `docker run` without an explicit
+      # mount would put the data in the writable container layer —
+      # gone the moment the container is recreated. Fly explicitly
+      # mounts a named volume regardless, but the directive is the
+      # documented persistence intent at Dockerfile-read time and
+      # is the safety net for any non-Fly docker run.
+      for runtime <- runtimes do
+        contents = File.read!(runtime.dockerfile)
+
+        assert contents =~ ~r/^VOLUME\s+.*\/data\b/m,
+               "#{runtime.id}'s Dockerfile must declare `VOLUME /data` — " <>
+                 "the agent + brain write their state there and we lose " <>
+                 "customer data on container recreate without it."
+      end
+    end
+  end
+
   describe "image naming" do
     test "local_image is gbrain-runtime-<id>" do
       assert RuntimeImages.local_image("openclaw") == "gbrain-runtime-openclaw"

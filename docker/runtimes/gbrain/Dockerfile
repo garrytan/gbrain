@@ -64,6 +64,12 @@ ENV HOME=/data
 ENV GBRAIN_HOME=/data
 WORKDIR /data
 
+# Customer-data persistence. The Postgres data dir AND the gbrain
+# markdown both live under /data so a single volume snapshot is a
+# complete backup. Documented intent at Dockerfile-read time; the
+# Fly adapter explicitly creates a named volume regardless.
+VOLUME /data
+
 COPY docker/runtimes/gbrain/entrypoint.sh /usr/local/bin/entrypoint.sh
 COPY docker/runtimes/gbrain/supervisord.conf /etc/supervisor/conf.d/services.conf
 RUN chmod +x /usr/local/bin/entrypoint.sh

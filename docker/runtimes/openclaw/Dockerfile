@@ -63,6 +63,20 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 ENV HOME=/data
 WORKDIR /data
 
+# Customer-data persistence. Declared late so the directive
+# applies after the gbrain user has chowned the directory above.
+# Fly mounts a named volume here (lib/gbrain/infra/adapters/fly.ex
+# explicitly creates one per tenant app); the directive is the
+# documented intent + the safety net for any non-Fly `docker run`
+# without an explicit mount.
+#
+# Everything we promise to keep across container restarts writes
+# here:
+#   /data/.gbrain/   — pglite brain + any markdown gbrain writes
+#   /data/.openclaw/ — openclaw config, MCP registrations, anthropic auth
+#   /data/AGENTS.md  — bootstrapped agent instructions
+VOLUME /data
+
 # L1 healthcheck (per docs/healthcheck.md). Probes the openclaw
 # gateway's /healthz endpoint every 15s after a 30s boot grace. Three
 # consecutive failures flip Docker's `.State.Health.Status` to
