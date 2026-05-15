@@ -2,7 +2,7 @@
 -- PostgreSQL database dump
 --
 
-\restrict KNDy5ASp2UkMnh664pnfwFG159vfkoNwh0XKcEcO7VYY9l0kBXC0VTNyvjULdTp
+\restrict naFtPfSOTqGg41h4iaNViJLkxtVWNfoLgcPchOq2rr5W7tHBA5Rb2z9NRKlX2Yd
 
 -- Dumped from database version 17.9 (Homebrew)
 -- Dumped by pg_dump version 17.9 (Homebrew)
@@ -54,6 +54,85 @@ SET default_tablespace = '';
 SET default_table_access_method = heap;
 
 --
+-- Name: chatgpt_clients; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chatgpt_clients (
+    id bigint NOT NULL,
+    client_id character varying(255) NOT NULL,
+    client_name character varying(255) NOT NULL,
+    redirect_uris character varying(255)[] DEFAULT ARRAY[]::character varying[] NOT NULL,
+    last_used_at timestamp without time zone,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: chatgpt_clients_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.chatgpt_clients_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: chatgpt_clients_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.chatgpt_clients_id_seq OWNED BY public.chatgpt_clients.id;
+
+
+--
+-- Name: chatgpt_grants; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.chatgpt_grants (
+    id bigint NOT NULL,
+    memory_id bigint NOT NULL,
+    user_id bigint NOT NULL,
+    client_id bigint NOT NULL,
+    code_hash bytea,
+    code_challenge character varying(255),
+    code_challenge_method character varying(255),
+    code_redirect_uri character varying(255),
+    code_expires_at timestamp without time zone,
+    code_consumed_at timestamp without time zone,
+    token_hash bytea,
+    token_expires_at timestamp without time zone,
+    upstream_client_id character varying(255),
+    upstream_client_secret_enc bytea,
+    last_used_at timestamp without time zone,
+    revoked_at timestamp without time zone,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: chatgpt_grants_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.chatgpt_grants_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: chatgpt_grants_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.chatgpt_grants_id_seq OWNED BY public.chatgpt_grants.id;
+
+
+--
 -- Name: customers; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -94,7 +173,9 @@ CREATE TABLE public.harness_entitlements (
     harness_id bigint NOT NULL,
     stripe_subscription_id character varying(255),
     inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
+    updated_at timestamp without time zone NOT NULL,
+    inference_shutoff_at timestamp without time zone,
+    inference_shutoff_reason character varying(255)
 );
 
 
@@ -203,7 +284,11 @@ CREATE TABLE public.harnesses (
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     agent character varying(255) DEFAULT 'openclaw'::character varying NOT NULL,
-    machine_id bigint
+    machine_id bigint,
+    inference_token_hash bytea,
+    inference_token_enc bytea,
+    previous_inference_token_hash bytea,
+    previous_inference_token_expires_at timestamp without time zone
 );
 
 
@@ -224,6 +309,48 @@ CREATE SEQUENCE public.harnesses_id_seq
 --
 
 ALTER SEQUENCE public.harnesses_id_seq OWNED BY public.harnesses.id;
+
+
+--
+-- Name: inference_usage; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.inference_usage (
+    id bigint NOT NULL,
+    consumer_type character varying(255) NOT NULL,
+    consumer_id integer NOT NULL,
+    provider character varying(255) NOT NULL,
+    model character varying(255) NOT NULL,
+    endpoint character varying(255) NOT NULL,
+    input_tokens integer,
+    output_tokens integer,
+    cache_read_input_tokens integer,
+    cache_creation_input_tokens integer,
+    duration_ms integer NOT NULL,
+    status character varying(255) NOT NULL,
+    upstream_status integer,
+    idempotency_key character varying(255),
+    inserted_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: inference_usage_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.inference_usage_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: inference_usage_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.inference_usage_id_seq OWNED BY public.inference_usage.id;
 
 
 --
@@ -260,6 +387,42 @@ CREATE SEQUENCE public.machine_fly_details_id_seq
 --
 
 ALTER SEQUENCE public.machine_fly_details_id_seq OWNED BY public.machine_fly_details.id;
+
+
+--
+-- Name: machine_recovery_attempts; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.machine_recovery_attempts (
+    id bigint NOT NULL,
+    machine_id bigint NOT NULL,
+    attempt_count integer NOT NULL,
+    action character varying(255) NOT NULL,
+    started_at timestamp without time zone NOT NULL,
+    finished_at timestamp without time zone,
+    result character varying(255),
+    reason text,
+    inserted_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: machine_recovery_attempts_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.machine_recovery_attempts_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: machine_recovery_attempts_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.machine_recovery_attempts_id_seq OWNED BY public.machine_recovery_attempts.id;
 
 
 --
@@ -309,7 +472,8 @@ CREATE TABLE public.machines (
     inserted_at timestamp without time zone NOT NULL,
     updated_at timestamp without time zone NOT NULL,
     external_id character varying(255),
-    endpoint_url character varying(255)
+    endpoint_url character varying(255),
+    image_ref character varying(255)
 );
 
 
@@ -330,111 +494,6 @@ CREATE SEQUENCE public.machines_id_seq
 --
 
 ALTER SEQUENCE public.machines_id_seq OWNED BY public.machines.id;
-
-
---
--- Name: memories; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.memories (
-    id bigint NOT NULL,
-    org_id bigint NOT NULL,
-    name character varying(255) NOT NULL,
-    runtime character varying(255) DEFAULT 'gbrain'::character varying NOT NULL,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL,
-    machine_id bigint,
-    internal_client_id character varying(255),
-    internal_client_secret_enc bytea
-);
-
-
---
--- Name: memories_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.memories_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: memories_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.memories_id_seq OWNED BY public.memories.id;
-
-
---
--- Name: memory_entitlements; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.memory_entitlements (
-    id bigint NOT NULL,
-    memory_id bigint NOT NULL,
-    stripe_subscription_id character varying(255),
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: memory_entitlements_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.memory_entitlements_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: memory_entitlements_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.memory_entitlements_id_seq OWNED BY public.memory_entitlements.id;
-
-
---
--- Name: memory_external_clients; Type: TABLE; Schema: public; Owner: -
---
-
-CREATE TABLE public.memory_external_clients (
-    id bigint NOT NULL,
-    memory_id bigint NOT NULL,
-    name character varying(255) NOT NULL,
-    our_token_hash bytea NOT NULL,
-    upstream_client_id character varying(255) NOT NULL,
-    upstream_client_secret_enc bytea NOT NULL,
-    revoked_at timestamp without time zone,
-    last_used_at timestamp without time zone,
-    inserted_at timestamp without time zone NOT NULL,
-    updated_at timestamp without time zone NOT NULL
-);
-
-
---
--- Name: memory_external_clients_id_seq; Type: SEQUENCE; Schema: public; Owner: -
---
-
-CREATE SEQUENCE public.memory_external_clients_id_seq
-    START WITH 1
-    INCREMENT BY 1
-    NO MINVALUE
-    NO MAXVALUE
-    CACHE 1;
-
-
---
--- Name: memory_external_clients_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
---
-
-ALTER SEQUENCE public.memory_external_clients_id_seq OWNED BY public.memory_external_clients.id;
 
 
 --
@@ -863,6 +922,20 @@ ALTER SEQUENCE public.waitlist_entries_id_seq OWNED BY public.waitlist_entries.i
 
 
 --
+-- Name: chatgpt_clients id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chatgpt_clients ALTER COLUMN id SET DEFAULT nextval('public.chatgpt_clients_id_seq'::regclass);
+
+
+--
+-- Name: chatgpt_grants id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chatgpt_grants ALTER COLUMN id SET DEFAULT nextval('public.chatgpt_grants_id_seq'::regclass);
+
+
+--
 -- Name: customers id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -881,6 +954,13 @@ ALTER TABLE ONLY public.harness_entitlements ALTER COLUMN id SET DEFAULT nextval
 --
 
 ALTER TABLE ONLY public.harnesses ALTER COLUMN id SET DEFAULT nextval('public.harnesses_id_seq'::regclass);
+
+
+--
+-- Name: inference_usage id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.inference_usage ALTER COLUMN id SET DEFAULT nextval('public.inference_usage_id_seq'::regclass);
 
 
 --
@@ -905,6 +985,13 @@ ALTER TABLE ONLY public.machine_health_transitions ALTER COLUMN id SET DEFAULT n
 
 
 --
+-- Name: machine_recovery_attempts id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.machine_recovery_attempts ALTER COLUMN id SET DEFAULT nextval('public.machine_recovery_attempts_id_seq'::regclass);
+
+
+--
 -- Name: machine_transitions id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -916,27 +1003,6 @@ ALTER TABLE ONLY public.machine_transitions ALTER COLUMN id SET DEFAULT nextval(
 --
 
 ALTER TABLE ONLY public.machines ALTER COLUMN id SET DEFAULT nextval('public.machines_id_seq'::regclass);
-
-
---
--- Name: memories id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memories ALTER COLUMN id SET DEFAULT nextval('public.memories_id_seq'::regclass);
-
-
---
--- Name: memory_entitlements id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memory_entitlements ALTER COLUMN id SET DEFAULT nextval('public.memory_entitlements_id_seq'::regclass);
-
-
---
--- Name: memory_external_clients id; Type: DEFAULT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memory_external_clients ALTER COLUMN id SET DEFAULT nextval('public.memory_external_clients_id_seq'::regclass);
 
 
 --
@@ -1017,6 +1083,22 @@ ALTER TABLE ONLY public.waitlist_entries ALTER COLUMN id SET DEFAULT nextval('pu
 
 
 --
+-- Name: chatgpt_clients chatgpt_clients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chatgpt_clients
+    ADD CONSTRAINT chatgpt_clients_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: chatgpt_grants chatgpt_grants_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chatgpt_grants
+    ADD CONSTRAINT chatgpt_grants_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: customers customers_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1057,11 +1139,27 @@ ALTER TABLE ONLY public.harnesses
 
 
 --
+-- Name: inference_usage inference_usage_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.inference_usage
+    ADD CONSTRAINT inference_usage_pkey PRIMARY KEY (id);
+
+
+--
 -- Name: machine_fly_details machine_fly_details_pkey; Type: CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.machine_fly_details
     ADD CONSTRAINT machine_fly_details_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: machine_recovery_attempts machine_recovery_attempts_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.machine_recovery_attempts
+    ADD CONSTRAINT machine_recovery_attempts_pkey PRIMARY KEY (id);
 
 
 --
@@ -1078,30 +1176,6 @@ ALTER TABLE ONLY public.machine_transitions
 
 ALTER TABLE ONLY public.machines
     ADD CONSTRAINT machines_pkey PRIMARY KEY (id);
-
-
---
--- Name: memories memories_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memories
-    ADD CONSTRAINT memories_pkey PRIMARY KEY (id);
-
-
---
--- Name: memory_entitlements memory_entitlements_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memory_entitlements
-    ADD CONSTRAINT memory_entitlements_pkey PRIMARY KEY (id);
-
-
---
--- Name: memory_external_clients memory_external_clients_pkey; Type: CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memory_external_clients
-    ADD CONSTRAINT memory_external_clients_pkey PRIMARY KEY (id);
 
 
 --
@@ -1217,6 +1291,41 @@ ALTER TABLE ONLY public.waitlist_entries
 
 
 --
+-- Name: chatgpt_clients_client_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chatgpt_clients_client_id_index ON public.chatgpt_clients USING btree (client_id);
+
+
+--
+-- Name: chatgpt_grants_code_hash_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chatgpt_grants_code_hash_index ON public.chatgpt_grants USING btree (code_hash) WHERE (code_hash IS NOT NULL);
+
+
+--
+-- Name: chatgpt_grants_memory_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chatgpt_grants_memory_id_index ON public.chatgpt_grants USING btree (memory_id);
+
+
+--
+-- Name: chatgpt_grants_token_hash_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX chatgpt_grants_token_hash_index ON public.chatgpt_grants USING btree (token_hash) WHERE (token_hash IS NOT NULL);
+
+
+--
+-- Name: chatgpt_grants_user_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX chatgpt_grants_user_id_index ON public.chatgpt_grants USING btree (user_id);
+
+
+--
 -- Name: customers_stripe_customer_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
@@ -1235,6 +1344,13 @@ CREATE UNIQUE INDEX customers_user_id_index ON public.customers USING btree (use
 --
 
 CREATE UNIQUE INDEX harness_entitlements_harness_id_index ON public.harness_entitlements USING btree (harness_id);
+
+
+--
+-- Name: harness_entitlements_inference_shutoff_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX harness_entitlements_inference_shutoff_at_index ON public.harness_entitlements USING btree (inference_shutoff_at) WHERE (inference_shutoff_at IS NOT NULL);
 
 
 --
@@ -1266,10 +1382,45 @@ CREATE INDEX harness_health_transitions_machine_id_at_index ON public.machine_he
 
 
 --
+-- Name: harnesses_inference_token_hash_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX harnesses_inference_token_hash_index ON public.harnesses USING btree (inference_token_hash) WHERE (inference_token_hash IS NOT NULL);
+
+
+--
 -- Name: harnesses_machine_id_index; Type: INDEX; Schema: public; Owner: -
 --
 
 CREATE INDEX harnesses_machine_id_index ON public.harnesses USING btree (machine_id);
+
+
+--
+-- Name: harnesses_previous_inference_token_hash_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX harnesses_previous_inference_token_hash_index ON public.harnesses USING btree (previous_inference_token_hash) WHERE (previous_inference_token_hash IS NOT NULL);
+
+
+--
+-- Name: inference_usage_consumer_type_consumer_id_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX inference_usage_consumer_type_consumer_id_inserted_at_index ON public.inference_usage USING btree (consumer_type, consumer_id, inserted_at);
+
+
+--
+-- Name: inference_usage_idempotency_unique; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX inference_usage_idempotency_unique ON public.inference_usage USING btree (consumer_type, consumer_id, idempotency_key) WHERE (idempotency_key IS NOT NULL);
+
+
+--
+-- Name: inference_usage_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX inference_usage_inserted_at_index ON public.inference_usage USING btree (inserted_at);
 
 
 --
@@ -1284,6 +1435,20 @@ CREATE UNIQUE INDEX machine_fly_details_fly_machine_id_index ON public.machine_f
 --
 
 CREATE UNIQUE INDEX machine_fly_details_machine_id_index ON public.machine_fly_details USING btree (machine_id);
+
+
+--
+-- Name: machine_recovery_attempts_in_flight_idx; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX machine_recovery_attempts_in_flight_idx ON public.machine_recovery_attempts USING btree (machine_id) WHERE (finished_at IS NULL);
+
+
+--
+-- Name: machine_recovery_attempts_machine_id_started_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX machine_recovery_attempts_machine_id_started_at_index ON public.machine_recovery_attempts USING btree (machine_id, started_at);
 
 
 --
@@ -1305,48 +1470,6 @@ CREATE INDEX machines_external_id_index ON public.machines USING btree (external
 --
 
 CREATE INDEX machines_status_index ON public.machines USING btree (status);
-
-
---
--- Name: memories_machine_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX memories_machine_id_index ON public.memories USING btree (machine_id);
-
-
---
--- Name: memories_org_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX memories_org_id_index ON public.memories USING btree (org_id);
-
-
---
--- Name: memory_entitlements_memory_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX memory_entitlements_memory_id_index ON public.memory_entitlements USING btree (memory_id);
-
-
---
--- Name: memory_entitlements_stripe_subscription_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX memory_entitlements_stripe_subscription_id_index ON public.memory_entitlements USING btree (stripe_subscription_id);
-
-
---
--- Name: memory_external_clients_memory_id_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE INDEX memory_external_clients_memory_id_index ON public.memory_external_clients USING btree (memory_id);
-
-
---
--- Name: memory_external_clients_our_token_hash_index; Type: INDEX; Schema: public; Owner: -
---
-
-CREATE UNIQUE INDEX memory_external_clients_our_token_hash_index ON public.memory_external_clients USING btree (our_token_hash);
 
 
 --
@@ -1490,6 +1613,22 @@ CREATE UNIQUE INDEX waitlist_entries_user_id_index ON public.waitlist_entries US
 
 
 --
+-- Name: chatgpt_grants chatgpt_grants_client_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chatgpt_grants
+    ADD CONSTRAINT chatgpt_grants_client_id_fkey FOREIGN KEY (client_id) REFERENCES public.chatgpt_clients(id) ON DELETE CASCADE;
+
+
+--
+-- Name: chatgpt_grants chatgpt_grants_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.chatgpt_grants
+    ADD CONSTRAINT chatgpt_grants_user_id_fkey FOREIGN KEY (user_id) REFERENCES public.users(id) ON DELETE CASCADE;
+
+
+--
 -- Name: customers customers_user_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -1546,43 +1685,19 @@ ALTER TABLE ONLY public.machine_fly_details
 
 
 --
+-- Name: machine_recovery_attempts machine_recovery_attempts_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.machine_recovery_attempts
+    ADD CONSTRAINT machine_recovery_attempts_machine_id_fkey FOREIGN KEY (machine_id) REFERENCES public.machines(id) ON DELETE CASCADE;
+
+
+--
 -- Name: machine_transitions machine_transitions_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
 ALTER TABLE ONLY public.machine_transitions
     ADD CONSTRAINT machine_transitions_machine_id_fkey FOREIGN KEY (machine_id) REFERENCES public.machines(id) ON DELETE CASCADE;
-
-
---
--- Name: memories memories_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memories
-    ADD CONSTRAINT memories_machine_id_fkey FOREIGN KEY (machine_id) REFERENCES public.machines(id) ON DELETE SET NULL;
-
-
---
--- Name: memories memories_org_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memories
-    ADD CONSTRAINT memories_org_id_fkey FOREIGN KEY (org_id) REFERENCES public.orgs(id) ON DELETE CASCADE;
-
-
---
--- Name: memory_entitlements memory_entitlements_memory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memory_entitlements
-    ADD CONSTRAINT memory_entitlements_memory_id_fkey FOREIGN KEY (memory_id) REFERENCES public.memories(id) ON DELETE CASCADE;
-
-
---
--- Name: memory_external_clients memory_external_clients_memory_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
---
-
-ALTER TABLE ONLY public.memory_external_clients
-    ADD CONSTRAINT memory_external_clients_memory_id_fkey FOREIGN KEY (memory_id) REFERENCES public.memories(id) ON DELETE CASCADE;
 
 
 --
@@ -1717,7 +1832,7 @@ ALTER TABLE ONLY public.waitlist_entries
 -- PostgreSQL database dump complete
 --
 
-\unrestrict KNDy5ASp2UkMnh664pnfwFG159vfkoNwh0XKcEcO7VYY9l0kBXC0VTNyvjULdTp
+\unrestrict naFtPfSOTqGg41h4iaNViJLkxtVWNfoLgcPchOq2rr5W7tHBA5Rb2z9NRKlX2Yd
 
 INSERT INTO public."schema_migrations" (version) VALUES (20260416045111);
 INSERT INTO public."schema_migrations" (version) VALUES (20260416045114);
@@ -1758,3 +1873,16 @@ INSERT INTO public."schema_migrations" (version) VALUES (20260509140000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260509150000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260509160000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260509170000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260511012927);
+INSERT INTO public."schema_migrations" (version) VALUES (20260511012928);
+INSERT INTO public."schema_migrations" (version) VALUES (20260511012929);
+INSERT INTO public."schema_migrations" (version) VALUES (20260511103757);
+INSERT INTO public."schema_migrations" (version) VALUES (20260511104327);
+INSERT INTO public."schema_migrations" (version) VALUES (20260512090902);
+INSERT INTO public."schema_migrations" (version) VALUES (20260512225056);
+INSERT INTO public."schema_migrations" (version) VALUES (20260512225920);
+INSERT INTO public."schema_migrations" (version) VALUES (20260514213000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260514233542);
+INSERT INTO public."schema_migrations" (version) VALUES (20260515090000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260515090649);
+INSERT INTO public."schema_migrations" (version) VALUES (20260515092951);
