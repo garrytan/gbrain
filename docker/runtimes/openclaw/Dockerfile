@@ -127,7 +127,22 @@ WORKDIR /data
 # If a future feature lets users install plugins or skills at runtime,
 # make sure those land under `$HOME/.openclaw/plugins/` or
 # `$HOME/.gbrain/skills/` (i.e., on the volume) — not under /opt.
+
+# The actual mount: one Fly volume per tenant lands here via the API
+# (see lib/gbrain/infra/adapters/fly.ex create_machine/2).
 VOLUME /data
+
+# The two sub-paths below are NOT separate volumes — they live inside
+# /data above. They're declared as VOLUME purely as scannable signal:
+# any reader (human or LLM) skimming this Dockerfile sees the two
+# load-bearing state roots without having to read the comment block.
+#
+# Both follow the standard Unix dotfile convention: each CLI writes
+# under $HOME/.<toolname>/, and ENV HOME=/data (below) anchors $HOME
+# to the volume. Without HOME=/data, these would land in /root or
+# /home/gbrain and vanish on container restart.
+VOLUME /data/.gbrain
+VOLUME /data/.openclaw
 
 # L1 healthcheck (per docs/healthcheck.md). Probes the openclaw
 # gateway's /healthz endpoint every 15s after a 30s boot grace. Three
