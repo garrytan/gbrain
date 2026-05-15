@@ -12,7 +12,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Accounts, Orgs}
+  alias GBrain.{Accounts, Customers, Orgs}
   alias GBrainWeb.Workspace.Layout
   import GBrainWeb.Workspace.UI
 
@@ -34,6 +34,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
     |> assign(:errors, %{})
     |> assign(:identities, Accounts.list_oauth_identities(user.id, :google))
     |> assign(:memberships, Orgs.list_for_user(user))
+    |> assign(:has_billing?, Customers.get_for_user(user) != nil)
     |> assign(:current_user_is_admin?, admin_for_current_org?(socket, user))
   end
 
@@ -187,6 +188,22 @@ defmodule GBrainWeb.Workspace.AccountLive do
           <p :if={length(@identities) <= 1} class="mt-3 text-sm text-base-content/55">
             Your last identity can't be disconnected — you'd lose sign-in. Add another first.
           </p>
+        </section>
+
+        <%!-- Billing ------------------------------------------------- --%>
+        <section :if={@has_billing?} class="mt-16 pt-8 border-t border-base-content/10">
+          <h2 class="display text-lg">Billing</h2>
+          <p class="mt-2 text-sm text-base-content/65 max-w-prose">
+            Manage your subscription, payment method, and invoices through Stripe. Plan
+            changes and cancellations happen there.
+          </p>
+          <.link
+            href={~p"/billing/portal"}
+            method="get"
+            class="mt-4 inline-flex items-center gap-1 text-sm font-medium hover:text-primary transition-colors"
+          >
+            Open billing portal →
+          </.link>
         </section>
 
         <%!-- Session ------------------------------------------------- --%>

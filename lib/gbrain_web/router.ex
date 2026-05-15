@@ -117,6 +117,7 @@ defmodule GBrainWeb.Router do
     get "/checkout/harness", CheckoutController, :harness
     get "/checkout/abilities/:ability_id", CheckoutController, :ability
     get "/checkout/success", CheckoutController, :success
+    get "/billing/portal", PortalController, :show
   end
 
   # ── Workspace (user's signed-in space) ────────────────────────

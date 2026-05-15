@@ -91,7 +91,7 @@ defmodule GBrain.Billing.Stripe do
 
   @doc """
   Cancel a Stripe subscription immediately. Used when an org-admin
-  destroys the brain it pays for — billing must stop before we tear
+  destroys the harness it pays for — billing must stop before we tear
   down the compute it was paying for.
 
   Returns `{:ok, sub}` (Stripe's deleted-subscription payload),
@@ -110,6 +110,28 @@ defmodule GBrain.Billing.Stripe do
 
       {:error, _} = err ->
         err
+    end
+  end
+
+  @doc """
+  Create a Stripe Customer Portal session for an existing customer.
+  Returns `{:ok, %{url: "https://billing.stripe.com/..."}}` — redirect
+  the user there to manage plans + payment methods + cancellations.
+  Stripe handles the rest; we don't model plan changes in-app.
+  """
+  @spec create_billing_portal_session(String.t(), keyword()) ::
+          {:ok, %{url: String.t()}} | {:error, term()}
+  def create_billing_portal_session(customer_id, opts \\ []) when is_binary(customer_id) do
+    return_url = Keyword.fetch!(opts, :return_url)
+
+    body = %{
+      "customer" => customer_id,
+      "return_url" => return_url
+    }
+
+    case post("/billing_portal/sessions", body) do
+      {:ok, %{"url" => url}} -> {:ok, %{url: url}}
+      {:error, _} = err -> err
     end
   end
 
