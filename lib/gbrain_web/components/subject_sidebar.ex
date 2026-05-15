@@ -139,13 +139,17 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
       </div>
     </div>
 
+    <%!--
+      Mobile topbar CSS still rendered inline (per-prefix selectors) —
+      browsers re-apply <style> tags on LiveView DOM diffs, so this
+      stays here. The companion JS lives in `assets/js/app.js` because
+      <script> tags inserted via LV diffs DON'T re-execute, which would
+      break the toggle when the user navigates from a page without the
+      topbar (e.g., org dashboard → chat).
+    --%>
     <style>
       <%= mobile_topbar_css(@menu_id_prefix) %>
     </style>
-
-    <script>
-      <%= mobile_topbar_js(@menu_id_prefix) |> Phoenix.HTML.raw() %>
-    </script>
     """
   end
 
@@ -226,68 +230,6 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
     .#{prefix}-menu-btn .#{prefix}-menu-label--close { opacity: 0; transform: translateY(4px); }
     .#{prefix}-menu-btn[aria-expanded="true"] .#{prefix}-menu-label--menu { opacity: 0; transform: translateY(-4px); }
     .#{prefix}-menu-btn[aria-expanded="true"] .#{prefix}-menu-label--close { opacity: 1; transform: translateY(0); }
-    """
-  end
-
-  # Idempotent global helper. The same script is emitted on every
-  # subject page; the `__gbrainSidebarBound` guard ensures we only
-  # bind once per document. Multiple sidebars (different prefixes)
-  # share the same toggle/escape machinery — disambiguated only by
-  # the DOM IDs they pass in.
-  defp mobile_topbar_js(_prefix) do
-    """
-    (function () {
-      if (window.__gbrainSidebarBound) return;
-      window.__gbrainSidebarBound = true;
-
-      var lastFocused = null;
-
-      function getEls(prefix) {
-        return {
-          overlay: document.getElementById(prefix + '-menu-overlay'),
-          toggle:  document.getElementById(prefix + '-menu-toggle')
-        };
-      }
-
-      function setOpen(prefix, open) {
-        var els = getEls(prefix);
-        if (!els.overlay || !els.toggle) return;
-        if (open) {
-          lastFocused = document.activeElement;
-          els.overlay.hidden = false;
-          els.toggle.setAttribute('aria-expanded', 'true');
-          document.body.style.overflow = 'hidden';
-        } else {
-          els.overlay.hidden = true;
-          els.toggle.setAttribute('aria-expanded', 'false');
-          document.body.style.overflow = '';
-          if (lastFocused && typeof lastFocused.focus === 'function') {
-            lastFocused.focus();
-          }
-        }
-      }
-
-      window.gbrainSidebar = {
-        toggle: function (prefix) {
-          var overlay = document.getElementById(prefix + '-menu-overlay');
-          if (!overlay) return;
-          setOpen(prefix, overlay.hidden);
-        }
-      };
-
-      document.addEventListener('keydown', function (e) {
-        if (e.key !== 'Escape') return;
-        // Close the first open subject menu we find.
-        var overlays = document.querySelectorAll('[id$="-menu-overlay"]');
-        for (var i = 0; i < overlays.length; i++) {
-          if (!overlays[i].hidden) {
-            var prefix = overlays[i].id.replace(/-menu-overlay$/, '');
-            setOpen(prefix, false);
-            return;
-          }
-        }
-      });
-    })();
     """
   end
 end

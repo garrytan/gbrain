@@ -346,6 +346,66 @@ topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
+// Mobile subject-sidebar toggle (Lately/People/Records/Timeline/Chat/etc).
+// Lives in app.js — not as an inline <script> in the component — so it's
+// available regardless of how the page was reached: hard load OR LiveView
+// push_navigate from a page that doesn't include the topbar. The inline
+// version silently no-op'd on LV navs because browsers don't execute
+// dynamically-inserted <script> tags from diff patches.
+//
+// The component still renders the button + overlay markup; this just
+// owns the toggle/close/Escape wiring.
+;(function () {
+  if (window.__gbrainSidebarBound) return
+  window.__gbrainSidebarBound = true
+
+  let lastFocused = null
+
+  function getEls(prefix) {
+    return {
+      overlay: document.getElementById(prefix + "-menu-overlay"),
+      toggle: document.getElementById(prefix + "-menu-toggle"),
+    }
+  }
+
+  function setOpen(prefix, open) {
+    const { overlay, toggle } = getEls(prefix)
+    if (!overlay || !toggle) return
+    if (open) {
+      lastFocused = document.activeElement
+      overlay.hidden = false
+      toggle.setAttribute("aria-expanded", "true")
+      document.body.style.overflow = "hidden"
+    } else {
+      overlay.hidden = true
+      toggle.setAttribute("aria-expanded", "false")
+      document.body.style.overflow = ""
+      if (lastFocused && typeof lastFocused.focus === "function") lastFocused.focus()
+    }
+  }
+
+  window.gbrainSidebar = {
+    toggle(prefix) {
+      const overlay = document.getElementById(prefix + "-menu-overlay")
+      if (!overlay) return
+      setOpen(prefix, overlay.hidden)
+    },
+  }
+
+  document.addEventListener("keydown", e => {
+    if (e.key !== "Escape") return
+    // Close the first open subject menu we find.
+    const overlays = document.querySelectorAll('[id$="-menu-overlay"]')
+    for (let i = 0; i < overlays.length; i++) {
+      if (!overlays[i].hidden) {
+        const prefix = overlays[i].id.replace(/-menu-overlay$/, "")
+        setOpen(prefix, false)
+        return
+      }
+    }
+  })
+})()
+
 // connect if there are any LiveViews on the page
 liveSocket.connect()
 
