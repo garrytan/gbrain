@@ -1,0 +1,77 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-baseline justify-between">
+    <p class="display text-2xl tracking-tight">Dev · Articles</p>
+    <.link navigate="/dev" class="text-sm opacity-60 hover:opacity-100">
+      ← /dev
+    </.link>
+  </header>
+
+  <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-10 pb-16">
+    <p class="text-xs tracking-[0.2em] uppercase opacity-60">Local development only</p>
+    <h1 class="display text-4xl tracking-tight mt-1">Articles</h1>
+    <p class="mt-3 text-sm text-base-content/65 max-w-prose">
+      Edit posts under <span class="font-mono">priv/content/articles/</span>.
+      Saves write to disk and trigger a Sitepress recompile on the next request.
+    </p>
+
+    <div class="mt-8">
+      <.link
+        navigate="/dev/articles/new"
+        class="btn btn-primary rounded-full px-5 min-h-[44px]"
+      >
+        + New post
+      </.link>
+    </div>
+
+    <section :if={@published != []} class="mt-12">
+      <h2 class="display text-2xl tracking-tight">Published</h2>
+      <ul class="mt-4 border-t border-base-300/60">
+        <li :for={p <- @published}>
+          <.link
+            navigate={"/dev/articles/#{p.slug}/edit"}
+            class="group flex items-baseline justify-between gap-4 py-3 border-b border-base-300/60 hover:border-base-content/40 transition-colors"
+          >
+            <span class="flex-1">
+              <span class="display text-base group-hover:text-primary transition-colors">
+                {p.title || p.slug}
+              </span>
+              <span class="block text-xs opacity-60 mt-0.5 font-mono">
+                {p.slug}.md
+              </span>
+            </span>
+            <span class="text-xs opacity-60 whitespace-nowrap">{p.published_at}</span>
+          </.link>
+        </li>
+      </ul>
+    </section>
+
+    <section :if={@drafts != []} class="mt-12">
+      <h2 class="display text-2xl tracking-tight">Drafts</h2>
+      <p class="text-sm opacity-60 mt-1">
+        No <span class="font-mono">published_at</span>, hidden from /articles and RSS.
+      </p>
+      <ul class="mt-4 border-t border-base-300/60">
+        <li :for={p <- @drafts}>
+          <.link
+            navigate={"/dev/articles/#{p.slug}/edit"}
+            class="group flex items-baseline justify-between gap-4 py-3 border-b border-base-300/60 hover:border-base-content/40 transition-colors"
+          >
+            <span class="flex-1">
+              <span class="display text-base group-hover:text-primary transition-colors">
+                {p.title || p.slug}
+              </span>
+              <span class="block text-xs opacity-60 mt-0.5 font-mono">
+                {p.slug}.md
+              </span>
+            </span>
+            <span class="text-xs opacity-60">draft</span>
+          </.link>
+        </li>
+      </ul>
+    </section>
+
+    <p :if={@published == [] and @drafts == []} class="mt-12 text-sm text-base-content/60">
+      No articles yet. Start with <span class="font-mono">+ New post</span>.
+    </p>
+  </main>
+</div>
