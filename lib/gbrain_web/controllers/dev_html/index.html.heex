@@ -99,6 +99,23 @@
       </form>
     </section>
 
+    <%!-- Articles editor — create + edit markdown posts on disk. --%>
+    <section class="mt-16">
+      <p class="display text-lg">Articles</p>
+      <p class="mt-1 text-sm text-base-content/55">
+        Edit posts under <span class="font-mono">priv/content/articles/</span>
+        — drafts, published, RSS, the works.
+      </p>
+      <%!-- Plain string href: /dev/articles is dev-routes-gated, so ~p
+           would warn in non-dev compiles. --%>
+      <.link
+        href="/dev/articles"
+        class="mt-4 inline-block text-sm tracking-tight opacity-90 hover:opacity-100 min-h-[44px] px-3 py-2 border border-base-content/15 rounded-md"
+      >
+        Open articles editor →
+      </.link>
+    </section>
+
     <%!-- Docs — every markdown file under the repo root and docs/.
          Grouped by where they live (top-level, docs/, runbooks, plans). --%>
     <section :if={@docs != []} class="mt-16">

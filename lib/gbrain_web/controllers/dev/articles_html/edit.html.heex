@@ -1,0 +1,108 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-baseline justify-between">
+    <p class="display text-2xl tracking-tight">Edit article</p>
+    <div class="flex items-center gap-4 text-sm">
+      <a
+        href={public_url(@slug)}
+        target="_blank"
+        rel="noopener"
+        class="opacity-60 hover:opacity-100"
+        title="Open the live article in a new tab"
+      >
+        Preview ↗
+      </a>
+      <.link navigate="/dev/articles" class="opacity-60 hover:opacity-100">
+        ← all articles
+      </.link>
+    </div>
+  </header>
+
+  <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-10 pb-16">
+    <p class="text-xs tracking-[0.2em] uppercase opacity-60 font-mono">
+      {@slug}.md
+    </p>
+
+    <form action={"/dev/articles/#{@slug}"} method="post" class="mt-3 space-y-6">
+      <input type="hidden" name="_csrf_token" value={get_csrf_token()} />
+      <input type="hidden" name="_method" value="patch" />
+
+      <div>
+        <label for="article_title" class="block text-sm font-medium">Title</label>
+        <input
+          type="text"
+          id="article_title"
+          name="article[title]"
+          value={@form.title}
+          required
+          class="mt-1 w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-base min-h-[44px]"
+        />
+        <p :if={@errors[:title]} class="mt-1 text-xs text-error">{@errors[:title]}</p>
+      </div>
+
+      <div>
+        <label for="article_subtitle" class="block text-sm font-medium">Subtitle</label>
+        <input
+          type="text"
+          id="article_subtitle"
+          name="article[subtitle]"
+          value={@form.subtitle}
+          class="mt-1 w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-base min-h-[44px]"
+        />
+      </div>
+
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-6">
+        <div>
+          <label for="article_author" class="block text-sm font-medium">Author</label>
+          <input
+            type="text"
+            id="article_author"
+            name="article[author]"
+            value={@form.author}
+            class="mt-1 w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-base min-h-[44px]"
+          />
+        </div>
+
+        <div>
+          <label for="article_published_at" class="block text-sm font-medium">
+            Publish date <span class="opacity-60 font-normal">(empty = draft)</span>
+          </label>
+          <input
+            type="date"
+            id="article_published_at"
+            name="article[published_at]"
+            value={@form.published_at}
+            class="mt-1 w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-base min-h-[44px]"
+          />
+          <p :if={@errors[:published_at]} class="mt-1 text-xs text-error">
+            {@errors[:published_at]}
+          </p>
+        </div>
+      </div>
+
+      <div>
+        <label for="article_body" class="block text-sm font-medium">Body (markdown)</label>
+        <textarea
+          id="article_body"
+          name="article[body]"
+          rows="28"
+          class="mt-1 w-full px-3 py-2 rounded-md bg-base-200/60 border border-base-content/10 text-sm font-mono leading-relaxed"
+        ><%= @form.body %></textarea>
+      </div>
+
+      <div class="flex items-center gap-3">
+        <button
+          type="submit"
+          class="btn btn-primary rounded-full px-5 min-h-[44px]"
+        >
+          Save
+        </button>
+        <.link
+          navigate="/dev/articles"
+          class="text-sm opacity-70 hover:opacity-100"
+        >
+          Cancel
+        </.link>
+      </div>
+    </form>
+  </main>
+</div>

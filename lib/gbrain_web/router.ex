@@ -72,6 +72,13 @@ defmodule GBrainWeb.Router do
     # (`/docs/brain/setup.md`) lookups; the controller dispatches.
     get "/docs/:section", DocsController, :section
     get "/docs/:section/*path", DocsController, :show
+
+    # Blog. `GBrain.Articles` Sitepress site under `priv/content/articles/`.
+    # `/articles.rss` is matched before `/articles/:slug` so the literal
+    # route wins over the path-segment capture.
+    get "/articles", ArticlesController, :index
+    get "/articles.rss", ArticlesController, :rss
+    get "/articles/:slug", ArticlesController, :show
   end
 
   # Marketing pages we don't want adversaries / press seeing
@@ -259,6 +266,15 @@ defmodule GBrainWeb.Router do
       post "/toolbar/toggle", DevController, :toggle_toolbar
       get "/docs/*path", DevController, :show_doc
       get "/users.json", DevController, :users_json
+
+      # Articles editor. Reads + writes priv/content/articles/*.md.
+      # `new` is matched before `:slug` so the literal segment wins.
+      get "/articles", Dev.ArticlesController, :index
+      get "/articles/new", Dev.ArticlesController, :new
+      post "/articles", Dev.ArticlesController, :create
+      get "/articles/:slug/edit", Dev.ArticlesController, :edit
+      patch "/articles/:slug", Dev.ArticlesController, :update
+      put "/articles/:slug", Dev.ArticlesController, :update
     end
 
     scope "/dev" do

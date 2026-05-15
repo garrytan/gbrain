@@ -21,6 +21,7 @@ defmodule GBrain do
     deps: [Req],
     exports: [
       Abilities,
+      Articles,
       Accounts,
       Accounts.EmailSignIn,
       Accounts.User,
