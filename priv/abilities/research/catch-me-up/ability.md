@@ -5,8 +5,6 @@ tagline: Back from vacation. Joining the thread. Taking over the beat. Start her
 ornament: "◑"
 time_to_first_value: minutes
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The briefing you wish someone had written for you

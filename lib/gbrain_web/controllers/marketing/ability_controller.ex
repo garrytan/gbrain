@@ -7,7 +7,7 @@ defmodule GBrainWeb.Marketing.AbilityController do
 
   use GBrainWeb, :controller
 
-  alias GBrain.{Channels, Abilities}
+  alias GBrain.Abilities
 
   def show(conn, %{"id" => id}) do
     case Abilities.get(id) do
@@ -17,12 +17,7 @@ defmodule GBrainWeb.Marketing.AbilityController do
         |> redirect(to: ~p"/")
 
       ability ->
-        render(conn, :show,
-          ability: ability,
-          required:
-            Enum.map(ability.required_channels, &Channels.get/1) |> Enum.reject(&is_nil/1),
-          page_title: ability.title
-        )
+        render(conn, :show, ability: ability, page_title: ability.title)
     end
   end
 end

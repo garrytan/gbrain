@@ -4,9 +4,6 @@ subtitle: Quiet by default. Loud when it counts.
 tagline: A filter for the messages that shouldn't wait.
 ornament: "☉"
 time_to_first_value: a few days
-required_channels:
-  - gmail
-  - slack
 ---
 
 # The opposite of a notification

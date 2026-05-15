@@ -5,8 +5,6 @@ tagline: What's on this week's agenda, in two paragraphs, in their inbox.
 ornament: "▣"
 time_to_first_value: this week's agenda cycle
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The meeting desk your newsroom didn't know it could afford

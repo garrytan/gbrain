@@ -30,10 +30,7 @@ defmodule GBrain.Abilities do
       `slug`).
   """
 
-  alias GBrain.Channels
   alias GBrain.Abilities.Loader
-
-  @type channel_id :: String.t()
 
   @type t :: %{
           id: String.t(),
@@ -43,7 +40,6 @@ defmodule GBrain.Abilities do
           tagline: String.t(),
           ornament: String.t(),
           time_to_first_value: String.t(),
-          required_channels: [channel_id()],
           body_md: String.t(),
           body_html: String.t(),
           source_path: Path.t()
@@ -179,45 +175,4 @@ defmodule GBrain.Abilities do
 
   def get(id) when is_binary(id),
     do: Enum.find(@abilities, &(&1.id == id))
-
-  @doc """
-  Split abilities into `{ready, needs_connections}` given a tenant's
-  connected channels map. An ability is "ready" when every channel it
-  needs is connected (or it has no requirements).
-  """
-  @spec split_by_readiness(map()) :: {[t()], [t()]}
-  @spec split_by_readiness([t()], map()) :: {[t()], [t()]}
-  def split_by_readiness(connected) when is_map(connected),
-    do: split_by_readiness(all(), connected)
-
-  def split_by_readiness(abilities, connected) when is_list(abilities) do
-    Enum.split_with(abilities, &ready?(&1, connected))
-  end
-
-  @doc "True iff every required channel is connected."
-  @spec ready?(t(), map()) :: boolean()
-  def ready?(%{required_channels: required}, connected) do
-    Enum.all?(required, &Channels.connected?(connected, &1))
-  end
-
-  @doc "Channels still needed to unlock this ability."
-  @spec missing_channels(t(), map()) :: [channel_id()]
-  def missing_channels(%{required_channels: required}, connected) do
-    Enum.reject(required, &Channels.connected?(connected, &1))
-  end
-
-  @doc """
-  The single best "start here" ability given a user's connections:
-    * a ready ability (in showcase order) if anything has its channels met;
-    * otherwise the nearly-ready ability with the fewest missing channels.
-  """
-  @spec primary_next_step(map()) :: t()
-  def primary_next_step(connected) when is_map(connected) do
-    {ready, needs} = split_by_readiness(all(), connected)
-
-    case ready do
-      [r | _] -> r
-      [] -> Enum.min_by(needs, &length(missing_channels(&1, connected)))
-    end
-  end
 end

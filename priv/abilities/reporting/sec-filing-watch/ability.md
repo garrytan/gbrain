@@ -5,8 +5,6 @@ tagline: Know the filing before the wire story runs on it.
 ornament: "§"
 time_to_first_value: the next filing on your watchlist
 audience: team
-required_channels:
-  - email_out
 ---
 
 # EDGAR, read for you

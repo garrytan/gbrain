@@ -5,8 +5,6 @@ tagline: Know what's being said, before a reporter calls.
 ornament: "❝"
 time_to_first_value: the next mention
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The press clipping service you had in 2005

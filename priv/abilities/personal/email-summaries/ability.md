@@ -4,8 +4,6 @@ subtitle: Three sentences. What it says. What it wants. What you owe.
 tagline: The actual point, without the throat-clearing.
 ornament: "⁂"
 time_to_first_value: instant
-required_channels:
-  - gmail
 ---
 
 # Stop reading emails twice

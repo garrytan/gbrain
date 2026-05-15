@@ -5,8 +5,6 @@ tagline: The rulemaking you actually need to read, pulled from the firehose.
 ornament: "❖"
 time_to_first_value: this week's Federal Register
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The regulatory desk your GC doesn't have

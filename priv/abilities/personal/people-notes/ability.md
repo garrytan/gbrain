@@ -4,9 +4,6 @@ subtitle: Never forget a name, a birthday, or what you promised someone.
 tagline: Your inbox and calendar, read between the lines.
 ornament: "❧"
 time_to_first_value: a few minutes
-required_channels:
-  - gmail
-  - calendar
 ---
 
 # Your agent, quietly taking notes

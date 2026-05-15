@@ -4,8 +4,6 @@ subtitle: The thread you keep losing — followed, for you.
 tagline: One person, one topic, one page — pieced together from everywhere.
 ornament: "✧"
 time_to_first_value: instant
-required_channels:
-  - gmail
 ---
 
 # The one thread you keep losing

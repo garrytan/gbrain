@@ -30,9 +30,6 @@ defmodule GBrain.Abilities.LoaderTest do
         tagline: Your inbox, read between the lines.
         ornament: "❧"
         time_to_first_value: a few minutes
-        required_channels:
-          - gmail
-          - calendar
         ---
 
         # Your brain, quietly taking notes
@@ -48,26 +45,10 @@ defmodule GBrain.Abilities.LoaderTest do
       assert ability.tagline == "Your inbox, read between the lines."
       assert ability.ornament == "❧"
       assert ability.time_to_first_value == "a few minutes"
-      assert ability.required_channels == ["gmail", "calendar"]
       assert ability.body_md =~ "quietly taking notes"
       assert ability.body_html =~ "<h1>"
       assert ability.body_html =~ "Long form body"
       assert ability.source_path == path
-    end
-
-    test "handles inline list syntax for required_channels" do
-      path =
-        write_ability("inline", """
-        ---
-        title: Inline
-        required_channels: [gmail, slack]
-        ---
-
-        Body.
-        """)
-
-      ability = Loader.parse!(path)
-      assert ability.required_channels == ["gmail", "slack"]
     end
 
     test "tagline defaults to subtitle when absent" do
@@ -97,20 +78,6 @@ defmodule GBrain.Abilities.LoaderTest do
 
       ability = Loader.parse!(path)
       assert ability.ornament != ""
-    end
-
-    test "required_channels defaults to []" do
-      path =
-        write_ability("no_deps", """
-        ---
-        title: Zero Deps
-        ---
-
-        Body.
-        """)
-
-      ability = Loader.parse!(path)
-      assert ability.required_channels == []
     end
 
     test "derives id from the parent folder name" do

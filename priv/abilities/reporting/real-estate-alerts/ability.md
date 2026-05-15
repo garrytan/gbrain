@@ -5,8 +5,6 @@ tagline: Know what's on the agenda before anyone else hears about it.
 ornament: "◭"
 time_to_first_value: the next planning cycle
 audience: team
-required_channels:
-  - email_out
 ---
 
 # Stay ahead of planning and zoning

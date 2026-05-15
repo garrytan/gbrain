@@ -5,8 +5,6 @@ tagline: A new RFP lands somewhere public. Your sales team sees it before the de
 ornament: "⌘"
 time_to_first_value: the next procurement cycle
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The procurement desk your BD team would hire, if they could

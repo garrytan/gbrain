@@ -4,9 +4,6 @@ subtitle: A one-page brief, ten minutes before each call.
 tagline: Walk in knowing what you said last time — and what you promised.
 ornament: "◈"
 time_to_first_value: your next meeting
-required_channels:
-  - gmail
-  - calendar
 ---
 
 # Never walk in cold again

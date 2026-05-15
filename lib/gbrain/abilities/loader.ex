@@ -53,7 +53,6 @@ defmodule GBrain.Abilities.Loader do
       tagline: string(meta, "tagline", string(meta, "subtitle", "")),
       ornament: string(meta, "ornament", "✦"),
       time_to_first_value: string(meta, "time_to_first_value", ""),
-      required_channels: list(meta, "required_channels", []),
       body_md: body_md,
       body_html: render_html(body_md),
       source_path: path
@@ -194,14 +193,6 @@ defmodule GBrain.Abilities.Loader do
       nil -> default
       "" -> default
       v when is_binary(v) -> v
-      _ -> default
-    end
-  end
-
-  defp list(meta, key, default) do
-    case Map.get(meta, key) do
-      nil -> default
-      v when is_list(v) -> v
       _ -> default
     end
   end

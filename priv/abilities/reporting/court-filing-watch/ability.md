@@ -5,8 +5,6 @@ tagline: The filing, the argument, and the two pages your litigator cares about 
 ornament: "⚖"
 time_to_first_value: the next filing on your watchlist
 audience: team
-required_channels:
-  - email_out
 ---
 
 # Dockets, read for you

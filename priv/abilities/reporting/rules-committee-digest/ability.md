@@ -5,8 +5,6 @@ tagline: The Rules Committee, rewritten for readers — by 3pm Monday.
 ornament: "◉"
 time_to_first_value: next Monday
 audience: team
-required_channels:
-  - email_out
 ---
 
 # What your editorial team would write — if they had three hours every Monday

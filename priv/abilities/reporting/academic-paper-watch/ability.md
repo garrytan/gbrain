@@ -5,8 +5,6 @@ tagline: Stay current in the research, without subscribing to ten newsletters.
 ornament: "¶"
 time_to_first_value: next Monday's digest
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The literature review your team keeps meaning to do

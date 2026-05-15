@@ -5,8 +5,6 @@ tagline: The product brief your team would write, if they had a spare Friday.
 ornament: "◇"
 time_to_first_value: the first crawl
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The opposite of "we didn't see that coming"

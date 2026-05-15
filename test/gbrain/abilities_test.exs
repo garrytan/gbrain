@@ -15,8 +15,6 @@ defmodule GBrain.AbilitiesTest do
         assert is_binary(a.title) and a.title != ""
         assert is_binary(a.subtitle)
         assert is_binary(a.tagline) and a.tagline != ""
-        assert is_list(a.required_channels)
-        assert Enum.all?(a.required_channels, &is_binary/1)
         assert is_binary(a.time_to_first_value)
         assert is_binary(a.ornament)
         assert is_binary(a.body_md) and a.body_md != ""
@@ -206,61 +204,6 @@ defmodule GBrain.AbilitiesTest do
 
     test "returns nil for unknown ids" do
       assert Abilities.get("definitely-not-an-ability-zzz") == nil
-    end
-  end
-
-  describe "ready?/2 and split_by_readiness/2" do
-    test "an ability with no required channels is always ready" do
-      ability = Abilities.get("ask-anything")
-      assert Abilities.ready?(ability, %{})
-    end
-
-    test "an ability is not ready if any required channel is missing" do
-      ability = Abilities.get("people-notes")
-      refute Abilities.ready?(ability, %{})
-      refute Abilities.ready?(ability, %{"gmail" => %{"connected" => true}})
-
-      assert Abilities.ready?(ability, %{
-               "gmail" => %{"connected" => true},
-               "calendar" => %{"connected" => true}
-             })
-    end
-
-    test "split_by_readiness puts the no-deps ability in the ready bucket" do
-      {ready, _needs} = Abilities.split_by_readiness(%{})
-      assert Enum.any?(ready, &(&1.id == "ask-anything"))
-    end
-  end
-
-  describe "missing_channels/2" do
-    test "returns the required channels that are not connected" do
-      a = Abilities.get("people-notes")
-      assert Abilities.missing_channels(a, %{}) == ["gmail", "calendar"]
-
-      assert Abilities.missing_channels(a, %{"gmail" => %{"connected" => true}}) == ["calendar"]
-    end
-  end
-
-  describe "primary_next_step/1" do
-    test "prefers a ready ability over a nearly-ready one" do
-      # With no connections, ask-anything (zero deps) is ready — we should
-      # pick a *meatier* one first since showcase order is intentional.
-      # But when nothing's connected, the first nearly-ready showcase ability
-      # wins over ask-anything only if it needs *zero* channels. Our showcase
-      # list puts people-notes first; with empty connections, ask-anything
-      # and weekly-digest are the only zero-dep abilities. Showcase ordering
-      # determines which ready ability comes back.
-      primary = Abilities.primary_next_step(%{})
-      assert primary.required_channels == [] or primary.id != nil
-    end
-
-    test "picks the nearly-ready ability with fewest missing channels when nothing is ready" do
-      # If we pretend every zero-dep ability doesn't exist by connecting
-      # nothing, the ready bucket still contains them. So instead: assert
-      # that when gmail is connected, email-summaries (1 dep) is ready.
-      connected = %{"gmail" => %{"connected" => true}}
-      primary = Abilities.primary_next_step(connected)
-      assert Abilities.ready?(primary, connected)
     end
   end
 end

@@ -4,7 +4,6 @@ subtitle: The beginnings of a second memory, in chat form.
 tagline: A chat window into everything your agent knows — about your life.
 ornament: "✺"
 time_to_first_value: right now
-required_channels: []
 ---
 
 # The front door to your agent

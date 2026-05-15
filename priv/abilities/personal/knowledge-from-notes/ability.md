@@ -4,8 +4,6 @@ subtitle: Every .md, every PDF, every half-finished Doc — one memory.
 tagline: The notes you've kept, finally findable by what they're about.
 ornament: "❦"
 time_to_first_value: after first upload
-required_channels:
-  - files
 ---
 
 # The thing you almost remember writing

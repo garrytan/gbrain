@@ -5,8 +5,6 @@ tagline: The deep research your team would do — if anyone had the afternoon.
 ornament: "✺"
 time_to_first_value: within the hour
 audience: team
-required_channels:
-  - email_out
 ---
 
 # Not a scheduled report. A research task, on demand.

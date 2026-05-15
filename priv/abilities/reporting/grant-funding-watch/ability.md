@@ -5,8 +5,6 @@ tagline: The funding you would've missed, in time to actually apply.
 ornament: "✼"
 time_to_first_value: this week's cycle
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The development desk your nonprofit can't staff

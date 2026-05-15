@@ -5,8 +5,6 @@ tagline: Know who gave to whom — the week it was filed.
 ornament: "◎"
 time_to_first_value: the next filing window
 audience: team
-required_channels:
-  - email_out
 ---
 
 # The campaign finance desk that never sleeps

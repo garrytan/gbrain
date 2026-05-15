@@ -22,7 +22,9 @@ defmodule GBrain do
     exports: [
       Abilities,
       Accounts,
+      Accounts.EmailSignIn,
       Accounts.User,
+      Mailer,
       AgentControl,
       Harnesses,
       Harnesses.AdminBus,
@@ -57,7 +59,6 @@ defmodule GBrain do
       Inference.Reports,
       Inference.Usage,
       Inference.Pricing,
-      Channels,
       Content,
       Credentials,
       Secrets,

@@ -4,7 +4,6 @@ subtitle: The week, distilled. Monday morning, in your inbox.
 tagline: Seven days of noise, one page of signal.
 ornament: "✦"
 time_to_first_value: one week
-required_channels: []
 ---
 
 # Your week, in your own words
