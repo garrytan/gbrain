@@ -1,8 +1,9 @@
 # Environment secrets — never commit. Per-target operator tokens live
 # here, namespaced as <UPPER_TARGET>_FLY_ACCESS_TOKEN. See .envrc.example
-# and `./gb setup <target>`.
+# and `./gb setup <target>`. Glob covers .envrc, .envrc.backup-*,
+# .envrc.local, anything matching the prefix.
 .envrc
-.envrc.backup-*
+.envrc.*
 
 # Old per-target dotenv pattern (.production.env, etc., or a root `.env`)
 # was replaced by namespaced vars in `.envrc`. Catch-alls in case anyone
