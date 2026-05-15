@@ -47,7 +47,7 @@ defmodule GBrain.OpenClaw do
     # whole rule; refactor the call to go through `Harnesses.*`
     # instead.
     deps: [GBrain],
-    exports: [Credential, Cron, JWT, Message, Notes, Pairing, PendingRegistry]
+    exports: [Credential, Cron, GBrainCall, JWT, Message, Notes, Pairing, PendingRegistry]
 
   import Ecto.Query
 

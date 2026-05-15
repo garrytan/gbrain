@@ -570,6 +570,163 @@ defmodule GBrain.Harnesses do
     GBrain.OpenClaw.Notes.read(harness, path)
   end
 
+  # ── Brain content (pages / facts / entities / search) ──────────
+  #
+  # Thin wrappers over `GBrain.OpenClaw.GBrainCall` — the in-harness
+  # MCP-tool passthrough. The brain-browser LiveViews (Lately /
+  # People / Records / Timeline / Search) speak this surface; this
+  # context boundary keeps them off of `GBrain.OpenClaw.*` directly.
+  #
+  # Shape preserved from the prior `GBrain.Memories.*` calls so the
+  # LiveView migration is mostly find-and-replace.
+
+  @doc """
+  List pages in the harness's brain. `opts` forwarded as MCP args:
+  `:limit`, `:type`, `:tag`, `:updated_after`, `:sort`.
+  """
+  @spec list_pages(Harness.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_pages(%Harness{} = harness, opts \\ []) do
+    args = opts |> Map.new() |> stringify_keys()
+
+    case GBrain.OpenClaw.GBrainCall.call(harness, "list_pages", args) do
+      {:ok, %{"pages" => pages}} when is_list(pages) -> {:ok, pages}
+      {:ok, pages} when is_list(pages) -> {:ok, pages}
+      {:ok, _other} -> {:ok, []}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc "Get one page by slug. Returns the full page map."
+  @spec get_page(Harness.t(), String.t()) :: {:ok, map()} | {:error, term()}
+  def get_page(%Harness{} = harness, slug) when is_binary(slug) do
+    GBrain.OpenClaw.GBrainCall.call(harness, "get_page", %{"slug" => slug})
+  end
+
+  @doc """
+  Write/update a page. `content` is the full markdown body (frontmatter
+  included). The agent's chunking + embedding + link extraction
+  happens upstream.
+  """
+  @spec put_page(Harness.t(), String.t(), String.t()) :: {:ok, term()} | {:error, term()}
+  def put_page(%Harness{} = harness, slug, content)
+      when is_binary(slug) and is_binary(content) do
+    GBrain.OpenClaw.GBrainCall.call(harness, "put_page", %{
+      "slug" => slug,
+      "content" => content
+    })
+  end
+
+  @doc """
+  Hybrid search across the harness's brain. Returns the upstream
+  search results — typically `[%{"slug" => ..., "title" => ...,
+  "score" => ..., "snippet" => ...}, ...]`.
+  """
+  @spec search(Harness.t(), String.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def search(%Harness{} = harness, query, opts \\ []) when is_binary(query) do
+    args = opts |> Map.new() |> Map.put("query", query) |> stringify_keys()
+
+    case GBrain.OpenClaw.GBrainCall.call(harness, "search", args) do
+      {:ok, %{"results" => results}} when is_list(results) -> {:ok, results}
+      {:ok, results} when is_list(results) -> {:ok, results}
+      {:ok, _other} -> {:ok, []}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Read facts from the brain's per-source hot memory. Wraps the `recall`
+  MCP tool. `opts` forwarded as MCP args: `:entity` (entity slug),
+  `:since`, `:limit`, `:include_expired`, `:grep`.
+
+  Returns a flat list of fact maps (the `recall` tool wraps them under
+  `{"facts": [...]}` — this unwraps).
+  """
+  @spec list_facts(Harness.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_facts(%Harness{} = harness, opts \\ []) do
+    args = opts |> Map.new() |> stringify_keys()
+
+    case GBrain.OpenClaw.GBrainCall.call(harness, "recall", args) do
+      {:ok, %{"facts" => facts}} when is_list(facts) -> {:ok, facts}
+      {:ok, facts} when is_list(facts) -> {:ok, facts}
+      {:ok, _other} -> {:ok, []}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Roll-up of every entity referenced by at least one fact, with a
+  fact count + most-recent lead fact per entity. Derived from
+  `list_facts/2` results in Elixir (gbrain's recall tool doesn't
+  group by entity natively).
+
+  Options:
+    * `:prefix` — entity-slug prefix filter (e.g. `"people-"`).
+    * `:limit` — cap on entities returned.
+  """
+  @spec list_entities(Harness.t(), keyword()) :: {:ok, [map()]} | {:error, term()}
+  def list_entities(%Harness{} = harness, opts \\ []) do
+    limit = opts |> Keyword.get(:limit, 200) |> min(1000) |> max(1)
+    prefix = Keyword.get(opts, :prefix)
+
+    # Fetch a generous batch of facts and aggregate. Pglite recall
+    # tops out around a few thousand facts in a healthy brain — pull
+    # 2000, group, slice.
+    fetch_opts = [limit: 2000]
+
+    with {:ok, facts} <- list_facts(harness, fetch_opts) do
+      entities =
+        facts
+        |> Enum.filter(&entity_match?(&1, prefix))
+        |> Enum.group_by(& &1["entity_slug"])
+        |> Enum.map(&summarize_entity/1)
+        |> Enum.sort_by(&{-Map.get(&1, :fact_count, 0), &1.entity_slug})
+        |> Enum.take(limit)
+
+      {:ok, entities}
+    end
+  end
+
+  defp entity_match?(%{"entity_slug" => slug}, nil) when is_binary(slug), do: true
+
+  defp entity_match?(%{"entity_slug" => slug}, prefix)
+       when is_binary(slug) and is_binary(prefix) do
+    String.starts_with?(slug, prefix)
+  end
+
+  defp entity_match?(_, _), do: false
+
+  defp summarize_entity({entity_slug, facts}) do
+    lead =
+      facts
+      |> Enum.sort_by(&{notability_rank(&1["notability"]), &1["valid_from"]}, :desc)
+      |> List.first()
+
+    last_seen =
+      facts
+      |> Enum.map(& &1["valid_from"])
+      |> Enum.filter(&is_binary/1)
+      |> Enum.max(fn -> nil end)
+
+    %{
+      entity_slug: entity_slug,
+      fact_count: length(facts),
+      last_seen: last_seen,
+      lead_fact: lead
+    }
+  end
+
+  defp notability_rank("high"), do: 3
+  defp notability_rank("medium"), do: 2
+  defp notability_rank("low"), do: 1
+  defp notability_rank(_), do: 0
+
+  defp stringify_keys(map) when is_map(map) do
+    for {k, v} <- map, into: %{} do
+      key = if is_atom(k), do: Atom.to_string(k), else: to_string(k)
+      {key, v}
+    end
+  end
+
   @doc """
   Tear down a brain's machine + volume via the adapter and delete the
   machine row. Brain row stays — destruction at that level is a

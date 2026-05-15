@@ -127,6 +127,66 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
     end)
   end
 
+  @doc """
+  Stage the response body for `POST /gbrain/call/<tool>` against
+  `harness_id`. The body is the raw map the plugin would return —
+  e.g., `%{"facts" => [...], "total" => 2}` for `recall`.
+  """
+  @spec put_gbrain_call(integer(), String.t(), map()) :: :ok
+  def put_gbrain_call(harness_id, tool, body)
+      when is_integer(harness_id) and is_binary(tool) and is_map(body) do
+    update_state(fn state ->
+      calls = get_in(state, [:gbrain_calls, harness_id]) || %{}
+      put_in(state, [:gbrain_calls, harness_id], Map.put(calls, tool, body))
+    end)
+  end
+
+  @doc false
+  def post(url, opts) do
+    %URI{path: path, port: port} = URI.parse(url)
+    harness_id = (port || 0) - @port_offset
+    state = read_state()
+
+    cond do
+      String.starts_with?(path || "", "/gbrain/call/") ->
+        tool = String.slice(path, byte_size("/gbrain/call/")..-1//1)
+
+        case get_in(state, [:gbrain_calls, harness_id, tool]) do
+          nil ->
+            # No stub for this tool — return a generic 502 so failure
+            # modes look real-shaped to the caller.
+            {:ok, %{status: 502, body: %{"error" => "gbrain_call_failed", "reason" => "no stub"}}}
+
+          body ->
+            # `opts[:json]` is the args map the caller sent; record it
+            # so tests can assert what got called with what.
+            record_call(harness_id, tool, Keyword.get(opts, :json))
+            {:ok, %{status: 200, body: body}}
+        end
+
+      true ->
+        {:ok, %{status: 404, body: %{"error" => "not_found"}}}
+    end
+  end
+
+  @doc """
+  Inspect the calls made against `put_gbrain_call`-stubbed routes for
+  `harness_id`. Returns a list of `{tool, args}` tuples in invocation
+  order. Useful for asserting Harnesses.* passed the right args.
+  """
+  @spec gbrain_calls(integer()) :: [{String.t(), term()}]
+  def gbrain_calls(harness_id) when is_integer(harness_id) do
+    state = read_state()
+    Enum.reverse(get_in(state, [:gbrain_call_log, harness_id]) || [])
+  end
+
+  defp record_call(harness_id, tool, args) do
+    update_state(fn state ->
+      log = get_in(state, [:gbrain_call_log, harness_id]) || []
+      put_in(state, [:gbrain_call_log, harness_id], [{tool, args} | log])
+    end)
+  end
+
   # ── NimbleOwnership glue ──────────────────────────────────────────
 
   @doc false
@@ -141,7 +201,15 @@ defmodule GBrain.OpenClaw.Notes.StubClient do
     %{id: __MODULE__, start: {__MODULE__, :start_link, [opts]}}
   end
 
-  defp empty_state, do: %{lists: %{}, reads: %{}, crons: %{}, statuses: %{}}
+  defp empty_state,
+    do: %{
+      lists: %{},
+      reads: %{},
+      crons: %{},
+      statuses: %{},
+      gbrain_calls: %{},
+      gbrain_call_log: %{}
+    }
 
   # Find or claim ownership for the calling test, then mutate its state.
   defp update_state(fun) when is_function(fun, 1) do

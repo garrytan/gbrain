@@ -27,11 +27,29 @@ defmodule GBrain.OpenClaw.Notes.ReqClient do
   """
   @spec get(String.t(), keyword()) ::
           {:ok, %{status: integer(), body: term()}} | {:error, term()}
-  def get(url, opts) do
+  def get(url, opts), do: request(:get, url, "", opts)
+
+  @doc """
+  POST a JSON body to a URL with the JWT in the Authorization header.
+
+  Options:
+    * `:jwt` — required. The bearer token to attach.
+    * `:json` — required. Map to JSON-encode as the request body.
+    * `:timeout_ms` — receive timeout. Default 10s.
+  """
+  @spec post(String.t(), keyword()) ::
+          {:ok, %{status: integer(), body: term()}} | {:error, term()}
+  def post(url, opts) do
+    body = opts |> Keyword.fetch!(:json) |> Jason.encode!()
+    headers = [{"content-type", "application/json"}]
+    request(:post, url, body, opts, headers)
+  end
+
+  defp request(method, url, body, opts, extra_headers \\ []) do
     jwt = Keyword.fetch!(opts, :jwt)
     recv_timeout = Keyword.get(opts, :timeout_ms, @recv_timeout_ms)
 
-    headers = [{"authorization", "Bearer #{jwt}"}]
+    headers = [{"authorization", "Bearer #{jwt}"} | extra_headers]
 
     # `pool: :default` keeps the TCP connection alive between calls
     # via hackney's built-in connection pool. The first call to a brain
@@ -47,7 +65,7 @@ defmodule GBrain.OpenClaw.Notes.ReqClient do
       with_body: true
     ]
 
-    case :hackney.request(:get, url, headers, "", hackney_opts) do
+    case :hackney.request(method, url, headers, body, hackney_opts) do
       {:ok, status, resp_headers, body} ->
         {:ok, %{status: status, body: decode_body(resp_headers, body)}}
 
