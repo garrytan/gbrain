@@ -52,6 +52,13 @@ defmodule GBrainWeb.Endpoint do
     cookie_key: "request_logger"
 
   plug Plug.RequestId
+
+  # Behind Fly's edge proxy `conn.remote_ip` is Fly's address; the
+  # real client IP comes in via the `Fly-Client-IP` header. Run this
+  # before anything that reads `remote_ip` (Plug.Telemetry, our rate
+  # limiter, audit logs). No-op outside deployed targets.
+  plug GBrainWeb.Plugs.RemoteIp
+
   plug Plug.Telemetry, event_prefix: [:phoenix, :endpoint]
 
   # 301 anything that isn't the canonical host (gbrain-production.fly.dev,
