@@ -1,216 +1,259 @@
-# Plan — Brain → Harness merge
+# Plan — Collapse Memory into Harness
 
-Collapse `GBrain.Memory` into `GBrain.Harness`. After this lands there is
-one product (Harness), one runtime image (OpenClaw + gbrain bundled),
-one workspace URL space (`/workspace/harnesses/:harness_id/*`), and
-**no external-agent MCP surface** (deferred — when we want Claude
-Desktop / Cursor / ChatGPT, we revive the parked
-`experiment/claude-desktop-oauth` branch).
+**One product: Harness.** Harness is OpenClaw with gbrain installed
+inside it (already true in `docker/runtimes/openclaw/` — gbrain init's
+in pglite mode on first boot and registers as a stdio MCP server).
+Delete every trace of `GBrain.Memory` as a separate product —
+schemas, LiveViews, routes, plans, runtime image, mix tasks, the
+external-agent MCP proxy, all of it.
 
-Supersedes `docs/plans/brain-runtime-merge.md`, which was the prior
-shape (Brain stays distinct, Harness is one of many MCP clients).
-That framing's dead.
+This supersedes every prior framing:
 
-## Why now
+- The earlier "bundle a new harness image with Postgres + gbrain serve
+  --http" idea (reverted in 41a3851).
+- `brain-runtime-merge.md` (Brain stays distinct, Harness is one of
+  many MCP clients). Dead.
+- The earlier draft of this doc that called for porting brain UI
+  surfaces (Lately/People/Records/Timeline) to Harness. The agent has
+  gbrain over MCP and the chat UI is the surface — we don't need
+  parallel non-chat browsing views in V1.
 
-A Harness today is OpenClaw with no durable knowledge layer. A Brain
-today is gbrain with no agent on top. They're the two halves of one
-product. Splitting them was a useful framing for billing + provisioning
-exploration, but every shipped feature has needed both, every test
-exercise touches both, and the "attach this brain to that harness"
-ceremony is overhead we don't get value from. Garry ships gbrain
-*inside* openclaw upstream — we mirror that.
+## What the harness is
 
-The cutover is cheap right now: zero production data, staging is
-wipable.
+- OpenClaw gateway on port 18789, warm process for chat.
+- gbrain installed at `/opt/gbrain`, initialized at first boot in
+  pglite mode at `/data/.gbrain/brain.pglite`.
+- gbrain registered as openclaw's stdio MCP server
+  (`openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}'`).
+  The agent reads + writes the brain through MCP.
+- `openclaw-to-gbrain-host` plugin on port 18790 serves
+  `/gbrain/notes` (read-only markdown listing + content) and
+  `/gbrain/cron` (cron job listing) over HTTP+JWT for the workspace
+  UI (Notes tab + Schedule tab).
+- All durable state under `/data` (volume): pglite db, markdown
+  notes, openclaw config, anthropic auth.
 
-## End state
+The UI surfaces on `/workspace/harnesses/:harness_id/*` are:
+**Chat · Notes · Schedule · Settings**. That's it for V1.
 
-- **One schema**: `harnesses`, `harness_entitlements`. No `memories`,
-  `memory_*`, `memory_external_clients`, `memory_*_machines`. The
-  unified `machines` table stays unchanged — only the Memory-side
-  companion tables drop.
-- **One runtime**: `gbrain-runtime-harness:<sha>` running supervisord
-  over **postgres + openclaw + gbrain serve --http** in one container.
-  Volume holds postgres data, gbrain markdown, openclaw state, all
-  under `/data`.
-- **One URL space**: every workspace surface under
-  `/workspace/harnesses/:harness_id/*`. The current Memory pages
-  (Lately / People / Records / Timeline) move over verbatim. Schedule
-  stays. **Skills is revived** at `/workspace/harnesses/:id/skills`
-  (currently admin-only at `/admin/harnesses/:id/skills`).
-- **No external MCP proxy**. Drop `MemoryProxy` plug + controller +
-  `/brains/:id/mcp` routes + `memory_external_clients` table + the
-  whole "mint a token for Claude Desktop" surface. If/when we add
-  external agents, revive the parked OAuth branch (which already has
-  the right shape) on top of Harness.
-- **Customer-facing label stays "Brain"**. End users read "your Brain
-  thinks about X" — the internal `Harness` module name is just our
-  word for the unified runtime.
-- **Plan upgrades = Stripe Customer Portal link**. One outbound link
-  in the workspace; Stripe handles plan changes. No in-app upgrade
-  UI.
+## What gets deleted
 
-## Port layout (the one architectural decision)
+| Concept | Files |
+|---|---|
+| `GBrain.Memory` context | `lib/gbrain/memories.ex`, `lib/gbrain/memories/` (all of it) |
+| Memory workers | `lib/gbrain/workers/{provision,delete}_memory.ex` |
+| Memory LiveViews | `lib/gbrain_web/live/workspace/memory_*.ex` (12 files) |
+| Memory sidebar | `lib/gbrain_web/components/memory_sidebar.ex` |
+| External MCP proxy | `lib/gbrain_web/plugs/memory_proxy.ex` + `/brains/:id/{mcp,sse,messages}` routes |
+| Brain workspace routes | `/workspace/brains/*` (everything under it) |
+| Brain billing flow | `/checkout/brain` controller action + the `~p"/checkout/brain"` link |
+| Brain plan tier | `priv/plans/brain-starter/` |
+| Brain runtime image | `docker/runtimes/gbrain/` |
+| Brain mix tasks | `lib/mix/tasks/gbrain.brain.*` (info / exec / ssh / tail / probe / delete / upgrade / inference.* / smoke.brain_harness) |
+| Brain DB tables | `memories`, `memory_entitlements`, `memory_external_clients`, `memory_mcp_sessions` (if persisted) |
+| Brain boundary exports | `Memories.*` entries in `lib/gbrain.ex` |
+| Brain customer docs | `priv/content/docs/brain/*` is **kept** — that's customer-facing branding under the `/docs/brain/` URL. Reflag if the wording becomes wrong. |
+| Brain workspace UI plan | `docs/plans/brain-workspace-structure.md` (proposed UI for a product that no longer exists) |
+| Brain failure-modes doc | `docs/brain-failure-modes.md` — fold any still-relevant entries into `harness-failure-modes.md`, then delete |
 
-Inside the bundled image, three HTTP servers want listeners:
+## What stays the same
 
-| Service | Port | Notes |
-|---|---|---|
-| openclaw gateway | **18789** | Unchanged. Existing `Harnesses.@harness_gateway_port`. |
-| openclaw-to-gbrain-host plugin | **18790** | Unchanged. Pinned in `packages/openclaw-to-gbrain-host/README.md`. |
-| gbrain serve --http | **18791** | **Moves from 18789** (today's Brain runtime port). |
-
-The mothership talks to gbrain over `gbrain-app-<id>.flycast:18791`
-(Fly) or `127.0.0.1:<docker-mapped>` (dev). The openclaw inside the
-container talks to gbrain at `http://127.0.0.1:18791/mcp` —
-configured at first-boot via `openclaw mcp add gbrain ...` driven by
-the existing `attach_mcp_server` helper.
+- `docker/runtimes/openclaw/` — unchanged. Already does the right
+  thing.
+- `Harnesses.*` context — gains nothing new in V1. The chat, notes,
+  schedule, and settings surfaces already work against it.
+- `Machines` facade — unchanged.
+- `harnesses` schema — unchanged. Drop `internal_client_id` and
+  `internal_client_secret_enc` if they exist (the reverted pairing
+  fields). Run `git log -p lib/gbrain/harnesses/harness.ex` against
+  the worktree to confirm they didn't get committed back in.
 
 ## Phase order
 
-Each phase = one commit (unless explicitly multiple). Atomic, reversible
-except where called out.
+Atomic commits, callers-first so each commit compiles + tests pass.
 
-### Phase 0 — Plan + bundled image scaffold
+### Phase 0 — Plan + worktree hygiene
 
-1. **This plan doc.**
-2. **Bundled image scaffold**: `docker/runtimes/harness/Dockerfile`
-   merges the openclaw + gbrain image layers. `supervisord.conf`
-   runs postgres + openclaw gateway + gbrain serve (18791) +
-   openclaw-to-gbrain-host plugin. Compiles + builds locally with
-   `mix gbrain.runtime.build harness`. Nothing in the rest of the
-   app references it yet — dead code until Phase 7.
+1. This plan doc (current commit).
+2. **Rebase worktree onto current main.** The worktree branched off
+   before five unrelated commits landed (gbrain.io rename,
+   email-signin, channels removal, Fly-Client-IP, plan doc). Rebase
+   collapses the duplicate plan-doc commit and the reverted
+   scaffolding chain.
 
-### Phase 1 — Schema: pairing fields onto Harness
+### Phase 1 — Drop the external MCP surface
 
-3. **Migration** adds `internal_client_id :string`,
-   `internal_client_secret_enc :binary` to `harnesses`. Same shape
-   the Memory schema had. Reversible.
+3. Delete `/brains/:id/mcp`, `/brains/:id/sse`, `/brains/:id/messages`
+   routes from the router (`lib/gbrain_web/router.ex`).
+4. Delete `lib/gbrain_web/plugs/memory_proxy.ex` +
+   `lib/gbrain_web/cache_body_reader.ex` (if only used by the proxy).
+5. Delete `lib/gbrain/memories/external_client.ex` and
+   `lib/gbrain/memories/mcp_sessions.ex`.
+6. Drop their tests.
 
-### Phase 2 — Port Pairing + TokenCache to Harnesses
+### Phase 2 — Drop /workspace/brains/\* routes + LiveViews
 
-4. **`Harnesses.Pairing`** (mirror of `Memories.Pairing`) — runs on
-   harness first-boot, mints upstream OAuth client_credentials
-   against the bundled gbrain on 18791, writes them onto the
-   Harness row.
-5. **`Harnesses.TokenCache`** (mirror of `Memories.TokenCache`) —
-   caches the exchanged upstream access tokens. Key tuple becomes
-   `{:internal, harness.id}`. Memory equivalents stay until Phase 6
-   cutover. **`MCPSessions` is NOT ported** — it tracked SSE
-   sessions for external agents; without that surface, it's dead.
+7. Delete `/workspace/brains/*` live routes from the router.
+8. Delete `lib/gbrain_web/live/workspace/memory_*_live.ex` (12 files)
+   + `memory_access.ex` + `memory_sidebar.ex`.
+9. Drop their tests.
 
-### Phase 3 — Mothership queries gbrain through Harnesses
+### Phase 3 — Drop billing + plan tier
 
-6. **`Harnesses.mcp_call/3`** + the query helpers the new LVs need
-   (`list_pages`, `search`, `list_facts`, `list_entities`,
-   `get_page`, `put_page`, etc.) — passthroughs that hit gbrain at
-   `:18791` using the Harness's pairing creds. Copy of the Memory
-   shape; deliberately not extracted into a shared module yet
-   (Memory dies in Phase 6).
+10. Delete `Billing.CheckoutController.brain` action + its template
+    + the route.
+11. Delete `priv/plans/brain-starter/`.
+12. Drop `~p"/checkout/brain"` references (org dashboard, marketing,
+    docs).
 
-### Phase 4 — UI move: Lately / People / Records / Timeline / Skills
+### Phase 4 — Drop workers + tasks
 
-7. **LiveViews ported**: `HarnessLatelyLive`, `HarnessPeopleLive`,
-   `HarnessPersonLive`, `HarnessRecordsLive`, `HarnessTimelineLive`,
-   `HarnessSkillsLive` (from the admin version). Each reads from a
-   Harness using the new query helpers.
-8. **Sidebar extended**: `harness_sidebar.ex` `nav_for/1` gets the
-   new sections in order — Chat · Lately · People · Records ·
-   Timeline · Notes · Schedule · Skills · Settings.
-9. **Router**: new `/workspace/harnesses/:harness_id/*` routes added
-   alongside existing `/workspace/brains/*`. **Both work** during
-   the transition; old goes away in Phase 5.
+13. Delete `lib/gbrain/workers/provision_memory.ex` +
+    `lib/gbrain/workers/delete_memory.ex`.
+14. Delete every `lib/mix/tasks/gbrain.brain.*.ex`. (The operator
+    accesses the harness via `mix gbrain.harness.*` going forward —
+    add a thin set of equivalents if any are missing.)
+15. Delete `lib/mix/tasks/gbrain.smoke.brain_harness.ex` (or rename
+    + retarget at harness-only).
 
-### Phase 5 — URL break: drop /workspace/brains/\*
+### Phase 5 — Drop context module
 
-10. **Delete `/workspace/brains/*` routes** + every
-    `memory_*_live.ex` LiveView + `memory_sidebar.ex` + their
-    tests. Grep gate: `grep -rn 'MemoryLive\|MemoryLatelyLive\|...' lib/ test/`
-    returns zero.
+16. Delete `lib/gbrain/memories.ex` + everything under
+    `lib/gbrain/memories/`. Scrub `Memories.*` boundary exports from
+    `lib/gbrain.ex`.
+17. Drop `Memories`-related calls in `lib/gbrain/wipe.ex`,
+    `lib/gbrain/health_monitor.ex`, `lib/gbrain/fleet*`,
+    `lib/gbrain/inference*`, `lib/gbrain/infra/adapters/fly.ex`,
+    `lib/gbrain/plans.ex`. Each is small — Memory was the duplicate
+    half of every "machine + entitlement" path.
 
-### Phase 6 — Drop external MCP surface
+### Phase 6 — Drop schemas + DB tables (irreversible migration)
 
-11. **Delete the external proxy**: `MemoryProxy` plug,
-    `MemoryProxyController`, `/brains/:id/{mcp,sse,messages}` routes,
-    `Memories.ExternalClient` schema + `memory_external_clients` table,
-    `Memories.MCPSessions`. Grep gate: `grep -rn '/brains/' lib/ test/`
-    returns zero (only `priv/content/docs/brain/*` survives — that's
-    customer-facing branding, not API).
+18. Irreversible migration (raise `Ecto.MigrationError "irreversible: …"`
+    in `down/0` per `CLAUDE.md`): drops `memories`,
+    `memory_entitlements`, and any remaining `memory_*` tables.
+19. Drop `harnesses.internal_client_id` +
+    `harnesses.internal_client_secret_enc` if they're still on the
+    schema (revert chain may have left them off — verify).
 
-### Phase 7 — Plan consolidation + image rename
+### Phase 7 — Drop the runtime image
 
-12. **One plan tier**: drop `priv/plans/brain-starter/`. The
-    `harness-starter` plan's `docker.image:` bumps to
-    `registry.fly.io/gbrain-runtime-harness:<sha>`. `mix gbrain.runtime.publish`
-    learns the `harness` runtime name.
-13. **Drop /checkout/brain** routes + `Billing.CheckoutController.brain`
-    actions + `~p"/checkout/brain"` link in the org dashboard.
+20. Delete `docker/runtimes/gbrain/`. The HEALTHCHECK + VOLUME
+    runtime-image tests (`test/gbrain/runtime_images_test.exs`) auto-
+    scope to whatever runtimes exist; no test churn needed.
+21. Drop `mix gbrain.runtime.build` / `.publish` flags that
+    reference `gbrain`, if any.
 
-### Phase 8 — Cutover wipe + Memories module delete
+### Phase 8 — Plan docs + failure-modes cleanup
 
-14. **Migration** (irreversible — per `CLAUDE.md` raise
-    `Ecto.MigrationError "irreversible: …"` in `down/0`): drops
-    `memories`, `memory_entitlements`, `memory_external_clients` (if
-    not already gone), and any remaining Memory companion tables.
-15. **Delete `GBrain.Memories`**: every file under
-    `lib/gbrain/memories/`, `lib/gbrain/workers/{delete,provision}_memory.ex`,
-    every `mix gbrain.brain.*` task, every `Memories.*` boundary
-    export in `lib/gbrain.ex`. Operator runs `./gb staging mix gbrain.wipe -- --reconcile`
-    after deploy.
+22. Delete `docs/plans/brain-workspace-structure.md`,
+    `docs/plans/brain-runtime-merge.md`.
+23. Fold any still-relevant brain failure-modes into
+    `docs/harness-failure-modes.md`, delete
+    `docs/brain-failure-modes.md`.
+24. Update `CLAUDE.md`: the Terminology table loses the "Brain (UI) /
+    Memory (code)" row. Key modules table loses every `Memories.*`
+    entry. The Stack / Web layer / Compute layer sections lose Memory
+    references. The Catalog layout, Operating remote targets, and
+    Guardrails sections are unchanged.
 
 ### Phase 9 — Stripe Customer Portal link
 
-16. **In-workspace link**: tile or button in the org dashboard /
-    harness settings that goes to `https://billing.stripe.com/...`
-    (Customer Portal URL generated server-side via
-    `Stripe.BillingPortal.Session.create/1`). One controller action,
-    one button. Plan changes + payment-method updates + cancellation
-    all happen on Stripe's side.
+25. Workspace settings: button linking to a server-generated
+    `Stripe.BillingPortal.Session.create/1` URL. One controller
+    action, one button. Plan changes + payment-method updates +
+    cancellation all happen on Stripe's side.
+
+### Phase 10 — Staging deploy + iterate
+
+26. Build + publish the openclaw runtime image (it's unchanged but
+    confirm the publish path works).
+27. Deploy mothership to staging. Run `./gb staging mix gbrain.wipe --reconcile`
+    (or whatever the harness equivalent is post-Phase 4).
+28. Smoke-test via workspace UI: sign up, create org, pay, provision
+    harness, chat with it, drop a note (markdown upload), confirm it
+    persists across a manual machine restart.
+29. Iterate on whatever breaks. Doc each failure in
+    `docs/harness-failure-modes.md` while it's fresh.
 
 ## Out of scope
 
 - **External agent connection (Claude Desktop, ChatGPT, Cursor).**
-  Parked on `experiment/claude-desktop-oauth`. Bring it back when
-  we have a customer asking for it.
-- **Group chat UI.** Today's `HarnessChatLive` (single human ↔
-  agent) stays as is. Multi-human group chat is a future feature.
-- **Data migration.** Staging is wipable; the cutover is destructive.
-- **Production deploy.** Staging only.
+  Parked on `experiment/claude-desktop-oauth`. Bring it back if a
+  customer asks. The deletion of the external MCP proxy in Phase 1
+  doesn't preclude reviving it — the parked branch builds the OAuth
+  pairing dance on Harness directly anyway.
+- **Brain-content browsing UIs (Lately / People / Records / Timeline).**
+  The chat with the agent is the surface; agents have MCP access to
+  the brain. If a user wants to browse facts/entities without
+  chatting, that's a future feature.
+- **Group chat UI.** Today's `HarnessChatLive` (single human ↔ agent)
+  stays as is.
+- **Customer-data migration.** Staging is wipable; production has no
+  data.
 
-## Open questions
+## Critical invariants the cutover must preserve
 
-1. **OpenClaw plugin port-pinning.** The `openclaw-to-gbrain-host`
-   plugin's README says port 18790 — verify it's configurable via
-   env if we ever need to move it. Not blocking for V1.
-2. **`Harnesses.@harness_gateway_port` becomes a function** that
-   returns 18789 in V1 (and might return different ports for
-   different runtime kinds if we ever have more than one). Defer
-   making it a function until we need it.
-3. **`Harnesses.Pairing` lifecycle** — does it run on every boot
-   (idempotent re-pair if creds are missing) or only on first
-   provision? Memory's version runs on first boot only; the
-   creds persist on the volume. Mirror that.
+- **Compile gates.** `mix compile --warnings-as-errors` stays green
+  after each commit.
+- **Boundary rules.** `lib/gbrain.ex` boundary declaration drops
+  `Memories.*` from `exports:` — and no module that imported
+  `GBrain.Memories` survives the cutover.
+- **Migration reversibility.** Every migration before Phase 6 is
+  reversible. Phase 6's drop is explicitly marked irreversible per
+  `CLAUDE.md`.
+- **Test coverage.** Every deleted LiveView's test file gets deleted
+  with it. No orphan tests. `mix test` stays green.
+- **`mix migrations.check`** stays green: every pre-Phase-6 migration
+  rolls back; Phase 6 raises the documented `irreversible:` error
+  rather than crashing.
+- **Secret-scan + boundary gates** in CI keep passing.
 
-## Critical files for implementation
+## Files to write
 
-- `lib/gbrain/harnesses.ex` — gains the query passthroughs + pairing
-  call
-- `lib/gbrain/harnesses/harness.ex` — gains `internal_client_id` +
-  `internal_client_secret_enc`
-- `lib/gbrain_web/router.ex` — new harness routes, old brain routes
-  dropped
-- `docker/runtimes/harness/Dockerfile` — the new image
-- `priv/repo/migrations/<ts>_add_harness_pairing_creds.exs` — Phase 1
-- `priv/repo/migrations/<ts>_drop_memory_tables.exs` — Phase 8
-  (irreversible)
-- `lib/gbrain.ex` — boundary exports get scrubbed of `Memories.*`,
-  gain `Harnesses.{Pairing,TokenCache}`
+- `priv/repo/migrations/<ts>_drop_memory_tables.exs` (Phase 6,
+  irreversible).
+- `lib/gbrain_web/controllers/workspace/billing_portal_controller.ex`
+  (Phase 9). One action.
+
+## Files to delete (rough order, callers first)
+
+```
+lib/gbrain_web/router.ex                     # routes (edit, not delete)
+lib/gbrain_web/plugs/memory_proxy.ex
+lib/gbrain_web/cache_body_reader.ex          # if proxy-only
+lib/gbrain_web/live/workspace/memory_*.ex    # 12 LiveViews + access + sidebar
+lib/gbrain_web/components/memory_sidebar.ex
+lib/gbrain_web/controllers/billing/checkout_controller.ex   # edit: drop brain action
+priv/plans/brain-starter/
+lib/gbrain/workers/provision_memory.ex
+lib/gbrain/workers/delete_memory.ex
+lib/mix/tasks/gbrain.brain.*.ex
+lib/mix/tasks/gbrain.smoke.brain_harness.ex
+lib/gbrain/memories.ex
+lib/gbrain/memories/
+lib/gbrain.ex                                # edit: drop Memories.* exports
+lib/gbrain/wipe.ex                           # edit
+lib/gbrain/health_monitor.ex                 # edit
+lib/gbrain/fleet*.ex                         # edit
+lib/gbrain/inference*.ex                     # edit
+lib/gbrain/infra/adapters/fly.ex             # edit
+lib/gbrain/plans.ex                          # edit
+docker/runtimes/gbrain/
+docs/plans/brain-workspace-structure.md
+docs/plans/brain-runtime-merge.md
+docs/brain-failure-modes.md                  # after folding into harness-failure-modes.md
+CLAUDE.md                                    # edit
+```
 
 ## Sequencing note for the human
 
-`lib/gbrain.ex` and `lib/gbrain_web/router.ex` are also touched by
-the in-flight **email-signin** work in the working tree. When this
-merge lands those files, conflicts are likely. Strategy: either
-land email-signin first then start this merge (cleanest), or rebase
-email-signin's working tree over this merge's commits as we go.
+This worktree is 5 commits behind current main and carries a revert
+chain (e849cfd / fc9d5f5 / 026b6f3 / 41a3851) from the earlier
+bundled-image direction. Rebase onto current main and drop the
+revert chain via `rebase --interactive` before starting Phase 1.
+
+The keeper commit on this branch worth preserving across the rebase
+is **623921d** (HEALTHCHECK + VOLUME /data structural tests on
+runtime Dockerfiles). Everything else either duplicates main or is a
+reverted dead end.
