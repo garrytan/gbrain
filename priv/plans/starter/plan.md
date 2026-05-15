@@ -10,9 +10,9 @@ docker:
   image: registry.fly.io/gbrain-runtime-openclaw:latest
 
 fly:
-  size: shared-cpu-4x
-  memory_mb: 8192
-  volume_gb: 1
+  size: shared-cpu-1x
+  memory_mb: 6144
+  volume_gb: 10
 ---
 
 # An agent that keeps up
@@ -20,5 +20,4 @@ fly:
 Good for one person who wants their agent reading email and calendar,
 keeping notes on people, and surfacing what matters before meetings.
 
-Runs on an 8 GB machine — enough for steady daily use without
-worrying about limits.
+Steady daily use without worrying about limits.

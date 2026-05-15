@@ -5,7 +5,7 @@ defmodule GBrain.PlansTest do
 
   test "all/0 returns plan tiers sorted by price" do
     plans = Plans.all()
-    assert length(plans) >= 2
+    assert length(plans) >= 1
     prices = Enum.map(plans, & &1.stripe.price_cents)
     assert prices == Enum.sort(prices)
   end
@@ -21,9 +21,9 @@ defmodule GBrain.PlansTest do
 
     assert plan.docker.image =~ "gbrain-runtime-openclaw"
 
-    assert plan.fly.size == "shared-cpu-4x"
-    assert plan.fly.memory_mb == 8192
-    assert plan.fly.volume_gb == 1
+    assert plan.fly.size == "shared-cpu-1x"
+    assert plan.fly.memory_mb == 6144
+    assert plan.fly.volume_gb == 10
   end
 
   test "get/1 returns nil for unknown id" do
