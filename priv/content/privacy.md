@@ -28,7 +28,7 @@ This page is the controller-facing description of how we handle personal data. C
 
 We collect three categories of data:
 
-- **Account data**. The email address Google asserts at sign-in, the workspace name and slug you choose, the org-membership role of each user, billing identifiers (Stripe customer id), and a minimal audit log of administrative actions (who signed in, when a brain was provisioned, when a token was refreshed).
+- **Account data**. The email address Google asserts at sign-in, the workspace name and URL identifier you choose, the role of each user in the workspace, billing identifiers (Stripe customer id), and an audit log of administrative actions (who signed in, when a brain was created, when an OAuth token was refreshed).
 
 - **Customer data**. Everything your brains ingest from sources you connect (Gmail messages, calendar events, public web pages an ability crawls), plus the notes, summaries, and intermediate state your brains write while operating. Customer data lives on your brain's compute as described in section 4, not in our control plane.
 
@@ -47,7 +47,7 @@ We don't sell, rent, or syndicate customer data or personal data to anyone.
 
 **Customer data** lives on the dedicated compute we provision for each brain. Each brain has its own compute and its own encrypted storage volume, sized to the brain's plan tier. No two brains share storage. Storage is encrypted at rest by the platform. All processing happens in the United States.
 
-**Account data** lives in our control plane: a managed Postgres database, encrypted at rest, in the same country. OAuth tokens for connected sources get a second layer of encryption at the application layer (AES-GCM) before they're written.
+**Account data** lives in our control plane in a managed database, encrypted at rest, in the same country. OAuth tokens for connected sources get a second layer of encryption at the application layer (AES-GCM) before they're written.
 
 **Operational telemetry** lives in our compute provider's logging and metrics systems, plus our own log aggregation. Retention is in section 6.
 
@@ -121,7 +121,7 @@ If we receive a subpoena, court order, or other legal demand for your data, we w
 - Push back on requests that look overbroad.
 - Produce only what we actually have. We don't retain customer email or document inboxes; we have account records, workspace metadata, audit logs, and the customer data on the relevant brain's storage at the time of the request.
 
-We publish a brief transparency note in the engineering log when we receive (and respond to) such requests, with identifying details redacted, unless law prohibits.
+Where law allows, we will summarize legal requests received and our response in a public transparency note, with identifying details redacted.
 
 ## 12. Children's data
 
@@ -129,9 +129,7 @@ The service is not intended for individuals under 18. We don't knowingly collect
 
 ## 13. Changes to this page
 
-This page lives in our public git repository. Every change is a public commit. Material changes (where we collect new categories of data, change the subprocessor list, change retention periods) get email notice to workspace admins at least 30 days before they take effect, except for changes required by law or to prevent immediate harm.
-
-The `Updated` date at the top moves with each change.
+We maintain a public change history for this page. Material changes (new categories of data we collect, changes to the subprocessor list, changes to retention periods) get email notice to workspace admins at least 30 days before they take effect, except for changes required by law or to prevent immediate harm. The `Updated` date at the top moves with each change.
 
 ## 14. Contact
 

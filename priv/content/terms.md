@@ -10,7 +10,7 @@ Customers who need a signed MSA, a DPA, or other contractual language can reach 
 
 ## 1. The service
 
-gbrain.io provides hosted **brains**: agents that read documents, watch sources you connect, and write notes and summaries for your team. Each brain runs on its own dedicated compute that we provision and operate. The architecture is described in [Security](/trust/security); what we process is described in [Privacy](/trust/privacy).
+gbrain.io provides hosted **brains**: an AI-driven service that reads documents, watches sources you connect, and writes notes and summaries for your team. Each brain runs on its own dedicated compute that we provision and operate. The architecture is described in [Security](/trust/security); what we process is described in [Privacy](/trust/privacy).
 
 We may add, change, or remove features. We won't degrade core functionality you're paying for without notice; we will iterate on what's around it.
 
@@ -18,7 +18,7 @@ We may add, change, or remove features. We won't degrade core functionality you'
 
 Sign-in is via Google OAuth. Each user account is identified by the email address Google asserts. You're responsible for the security of the Google account you use to sign in.
 
-A **workspace** (also called an "organization") is the billing and membership unit. One user is the **payor** for each workspace; that user's billing relationship covers the workspace's agents. Other users join the workspace as **admins** or **members**. Admins can create and delete agents; members can use them. Removing a member from a workspace doesn't delete agents the workspace owns.
+A **workspace** (also called an "organization") is the billing and membership unit. One user is the **payor** for each workspace; that user's billing relationship covers the workspace's brains. Other users join the workspace as **admins** or **members**. Admins can create and delete brains; members can use them. Removing a member from a workspace doesn't delete brains the workspace owns.
 
 You're responsible for who you invite into your workspace and what they do there. We don't review invites.
 
@@ -93,7 +93,7 @@ We don't control those services. If one of them changes its API, raises its pric
 
 ## 11. Disclaimers
 
-The service is provided "as is" and "as available." Agents read from public and connected sources and summarize them; their summaries can be incomplete or wrong. You should treat agent output as a starting point for your own judgment, not as authoritative.
+The service is provided "as is" and "as available." Brains read from public and connected sources and summarize them, and their summaries can be incomplete or wrong. You should treat their output as a starting point for your own judgment, not as authoritative.
 
 To the extent the law allows, we disclaim implied warranties of merchantability, fitness for a particular purpose, non-infringement, and quiet enjoyment.
 
@@ -121,7 +121,7 @@ On termination, your access ends, your brains are destroyed on the timeline in [
 
 We may revise these terms. Material revisions get notified by email at least 30 days before they take effect, and the `Updated` date at the top of this page changes. Continued use of the service after a material change takes effect counts as acceptance.
 
-Every revision lives in our public git repository as a commit; the diff is the audit trail.
+We maintain a public change history for this page.
 
 ## 16. Governing law
 
