@@ -89,7 +89,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
           section={:settings}
         />
 
-        <div class="max-w-2xl mx-auto px-6 sm:px-8 py-12 md:py-16">
+        <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
           <.page_header title="Settings">
             <:subtitle>Manage this agent.</:subtitle>
           </.page_header>

@@ -286,41 +286,36 @@ defmodule GBrainWeb.Workspace.HarnessNotesLive do
 
       <%= cond do %>
         <% @load_error -> %>
-          <main
-            id="main-content"
-            class="flex-1 min-w-0 overflow-y-auto px-8 py-10"
-          >
-            <.page_header eyebrow={@harness.name} title="Notes">
-              <:subtitle>
-                Pages your brain has written, filed under gbrain's
-                canonical layout.
-              </:subtitle>
-            </.page_header>
-            <div class="mt-8 max-w-2xl">
-              <.error_panel reason={@load_error} status={@status} />
+          <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
+            <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
+              <.page_header eyebrow={@harness.name} title="Notes">
+                <:subtitle>
+                  Pages your brain has written, filed under gbrain's
+                  canonical layout.
+                </:subtitle>
+              </.page_header>
+              <div class="mt-8">
+                <.error_panel reason={@load_error} status={@status} />
+              </div>
             </div>
           </main>
         <% @notes == [] -> %>
-          <main
-            id="main-content"
-            class="flex-1 min-w-0 overflow-y-auto px-8 py-10"
-          >
-            <.page_header eyebrow={@harness.name} title="Notes">
-              <:subtitle>
-                Pages your brain has written, filed under gbrain's
-                canonical layout.
-              </:subtitle>
-            </.page_header>
-            <div class="mt-8 max-w-2xl">
-              <.empty_state />
+          <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
+            <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
+              <.page_header eyebrow={@harness.name} title="Notes">
+                <:subtitle>
+                  Pages your brain has written, filed under gbrain's
+                  canonical layout.
+                </:subtitle>
+              </.page_header>
+              <div class="mt-8">
+                <.empty_state />
+              </div>
             </div>
           </main>
         <% true -> %>
-          <main
-            id="main-content"
-            class="flex-1 min-w-0 overflow-y-auto px-8 sm:px-12 py-10"
-          >
-            <article class="mx-auto max-w-3xl">
+          <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
+            <article class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
               <.note_view selected={@selected} rendered={@rendered} />
             </article>
           </main>

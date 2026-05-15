@@ -138,7 +138,7 @@ defmodule GBrainWeb.Workspace.HarnessLatelyLive do
           section={:lately}
         />
 
-        <div class="max-w-3xl mx-auto px-6 sm:px-10 pt-12 pb-24">
+        <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
           <.page_header
             eyebrow={lately_eyebrow(@active_notability, @active_kind)}
             title={lately_title(@active_notability, @active_kind)}

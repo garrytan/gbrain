@@ -88,7 +88,7 @@ defmodule GBrainWeb.Workspace.HarnessPeopleLive do
           section={:people}
         />
 
-        <div class="max-w-5xl mx-auto px-6 sm:px-10 pt-12 pb-24">
+        <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
           <.page_header eyebrow={@harness.name} title={people_title(@people)}>
             <:subtitle>
               Every person mentioned across this brain, with the most

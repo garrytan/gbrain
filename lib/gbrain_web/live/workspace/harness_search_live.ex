@@ -23,7 +23,10 @@ defmodule GBrainWeb.Workspace.HarnessSearchLive do
 
       {:ok, harness, org} ->
         if connected?(socket) and harness.machine_id do
-          Phoenix.PubSub.subscribe(GBrain.PubSub, GBrain.Machines.health_topic(harness.machine_id))
+          Phoenix.PubSub.subscribe(
+            GBrain.PubSub,
+            GBrain.Machines.health_topic(harness.machine_id)
+          )
         end
 
         {:ok,
@@ -130,7 +133,7 @@ defmodule GBrainWeb.Workspace.HarnessSearchLive do
           section={:search}
         />
 
-        <div class="max-w-3xl mx-auto px-6 sm:px-8 py-12 md:py-16">
+        <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
           <header class="mb-8">
             <h1 class="display text-3xl tracking-tight">Search</h1>
             <p class="mt-2 text-base-content/65 text-sm">

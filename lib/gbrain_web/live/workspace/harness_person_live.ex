@@ -86,7 +86,7 @@ defmodule GBrainWeb.Workspace.HarnessPersonLive do
           section={:people}
         />
 
-        <div class="max-w-3xl mx-auto px-6 sm:px-10 pt-12 pb-24">
+        <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
           <%!-- Eyebrow doubles as breadcrumb back to People. --%>
           <.page_header
             eyebrow={"#{@harness.name} · People"}

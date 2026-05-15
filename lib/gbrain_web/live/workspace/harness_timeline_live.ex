@@ -112,7 +112,7 @@ defmodule GBrainWeb.Workspace.HarnessTimelineLive do
           section={:timeline}
         />
 
-        <div class="max-w-5xl mx-auto px-6 sm:px-10 pt-12 pb-24">
+        <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
           <.page_header
             eyebrow={timeline_eyebrow(@harness, @active_entity)}
             title={timeline_title(@active_entity)}

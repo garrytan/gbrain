@@ -81,7 +81,7 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLive do
           status={@status}
           section={:schedule}
         />
-        <div class="max-w-3xl mx-auto px-6 sm:px-8 py-10">
+        <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
           <div class="flex items-baseline justify-between mb-6">
             <div>
               <h1 class="display text-3xl tracking-tight">Schedule</h1>
