@@ -1,14 +1,13 @@
 defmodule GBrain.Machines.Machine do
   @moduledoc """
-  Compute backing a Harness or a Memory: a Docker container in dev,
-  a Fly Machine in staging/prod. One global `machines` table — the
-  application that wants to run on the machine carries a
-  `machine_id` foreign key (Harness, Memory, or some future kind).
+  Compute backing a Harness: a Docker container in dev, a Fly Machine
+  in staging/prod. One global `machines` table — the application that
+  wants to run on the machine carries a `machine_id` foreign key
+  (Harness today, future kinds later).
 
   The schema is pure infra: adapter, status, external_id, endpoint_url,
-  last_healthy_at. App-specific concerns (OAuth pairing for Memory,
-  agent runtime selection for Harness) live on the application row,
-  not here.
+  last_healthy_at. App-specific concerns (agent runtime selection for
+  Harness) live on the application row, not here.
 
   Companions still keyed off `machine_id`:
 

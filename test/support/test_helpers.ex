@@ -5,7 +5,6 @@ defmodule GBrain.TestHelpers do
   alias GBrain.Accounts.User
   alias GBrain.Orgs.{Org, Membership}
   alias GBrain.Harnesses.Harness
-  alias GBrain.Memories.Memory
   alias GBrain.Machines.Machine
 
   @doc "Create a User with a unique email."
@@ -67,26 +66,9 @@ defmodule GBrain.TestHelpers do
     harness
   end
 
-  @doc "Create a Memory in the given org."
-  def memory_fixture(org, attrs \\ %{}) do
-    attrs = Map.new(attrs)
-
-    base = %{
-      "org_id" => org.id,
-      "name" => Map.get(attrs, :name, "Test Brain")
-    }
-
-    {:ok, memory} =
-      base
-      |> Memory.create_changeset()
-      |> Repo.insert()
-
-    memory
-  end
-
   @doc """
   Create a Machine row directly. Adapter defaults to `:docker`. Use
-  `attach_machine/2` to point a Harness or Memory at the result.
+  `attach_machine/2` to point a Harness at the result.
   """
   def machine_fixture(attrs \\ %{}) do
     attrs = Map.new(attrs)
@@ -104,22 +86,16 @@ defmodule GBrain.TestHelpers do
   end
 
   @doc """
-  Attach a fresh machine row to the given harness/memory and return
-  `{owner, machine}`. Convenient one-liner for "I need a Harness with
-  a running machine."
+  Attach a fresh machine row to the given harness and return
+  `{harness, machine}`. Convenient one-liner for "I need a Harness
+  with a running machine."
   """
-  def with_machine(owner, attrs \\ %{}) do
+  def with_machine(%Harness{} = harness, attrs \\ %{}) do
     machine = machine_fixture(attrs)
 
-    {:ok, owner} =
-      case owner do
-        %Harness{} = h ->
-          h |> Harness.attach_machine_changeset(machine.id) |> Repo.update()
+    {:ok, harness} =
+      harness |> Harness.attach_machine_changeset(machine.id) |> Repo.update()
 
-        %Memory{} = m ->
-          m |> Memory.attach_machine_changeset(machine.id) |> Repo.update()
-      end
-
-    {owner, machine}
+    {harness, machine}
   end
 end

@@ -33,7 +33,7 @@ defmodule Mix.Tasks.Gbrain.Wipe do
   use Mix.Task
   use Boundary, top_level?: true, deps: [GBrain]
 
-  @shortdoc "Wipe every brain + harness for the current target"
+  @shortdoc "Wipe every harness for the current target"
 
   @impl Mix.Task
   def run(args) do
@@ -43,13 +43,11 @@ defmodule Mix.Tasks.Gbrain.Wipe do
     reconcile? = "--reconcile" in args
     skip_stripe? = "--skip-stripe" in args
 
-    brains = GBrain.Memories.list_all_with_runtime()
     harnesses = GBrain.Harnesses.list_all_with_runtime()
-    count = length(brains) + length(harnesses)
+    count = length(harnesses)
 
     Mix.shell().info("")
     Mix.shell().info(IO.ANSI.bright() <> "Wipe plan (target=#{target})" <> IO.ANSI.reset())
-    Mix.shell().info("  Brains:    #{length(brains)}")
     Mix.shell().info("  Harnesses: #{length(harnesses)}")
 
     if count == 0 and not reconcile? do

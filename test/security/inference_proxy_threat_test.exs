@@ -12,16 +12,16 @@ defmodule GBrainWeb.Plugs.InferenceProxy.ThreatTest do
   import ExUnit.CaptureLog
 
   alias GBrain.Inference
-  alias GBrain.Memories.Entitlement, as: MemoryEntitlement
+  alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
   alias GBrain.Repo
 
   setup do
     org = org_fixture()
-    memory = memory_fixture(org)
-    {:ok, _ent} = MemoryEntitlement.changeset(%{memory_id: memory.id}) |> Repo.insert()
-    {:ok, token} = Inference.mint_token({:memory, memory.id})
+    harness = harness_fixture(org)
+    {:ok, _ent} = HarnessEntitlement.changeset(%{harness_id: harness.id}) |> Repo.insert()
+    {:ok, token} = Inference.mint_token({:harness, harness.id})
 
-    %{memory: memory, token: token}
+    %{harness: harness, token: token}
   end
 
   describe "credential redaction" do
@@ -74,29 +74,29 @@ defmodule GBrainWeb.Plugs.InferenceProxy.ThreatTest do
 
   describe "cross-consumer / cross-direction protections" do
     test "consumer identity is derived from token, not from any client-supplied header",
-         %{conn: conn, memory: memory, token: token} do
+         %{conn: conn, harness: _harness, token: token} do
       other_org = org_fixture()
-      other_memory = memory_fixture(other_org)
+      other_harness = harness_fixture(other_org)
 
       {:ok, _other_ent} =
-        MemoryEntitlement.changeset(%{memory_id: other_memory.id}) |> Repo.insert()
+        HarnessEntitlement.changeset(%{harness_id: other_harness.id}) |> Repo.insert()
 
-      :ok = Inference.shutoff({:memory, other_memory.id}, "they're naughty")
+      :ok = Inference.shutoff({:harness, other_harness.id}, "they're naughty")
 
       # Try to spoof the consumer id via various headers. Should be
-      # ignored — we identify by token only, so this brain (memory)
-      # is NOT mistakenly gated against `other_memory`'s shutoff.
+      # ignored — we identify by token only, so this harness is NOT
+      # mistakenly gated against `other_harness`'s shutoff.
       conn =
         conn
         |> put_req_header("x-api-key", token)
-        |> put_req_header("x-consumer-id", "#{other_memory.id}")
-        |> put_req_header("x-brain-id", "#{other_memory.id}")
+        |> put_req_header("x-consumer-id", "#{other_harness.id}")
+        |> put_req_header("x-harness-id", "#{other_harness.id}")
         |> put_req_header("x-tier", "premium")
         |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
 
-      # If we'd accepted the spoof and gated against other_memory's
+      # If we'd accepted the spoof and gated against other_harness's
       # shutoff, we'd see 429. We expect anything BUT 429 (status comes
-      # from the real consumer's check; other_memory's shutoff is
+      # from the real consumer's check; other_harness's shutoff is
       # irrelevant).
       refute conn.status == 429
     end

@@ -1,8 +1,7 @@
 defmodule GBrain.Inference do
   @moduledoc """
   Per-consumer inference tokens + usage accounting for the mothership
-  proxy. A "consumer" is either a Memory (`{:memory, id}`) or a
-  Harness (`{:harness, id}`).
+  proxy. A "consumer" is a Harness (`{:harness, id}`).
 
   ## Token lifecycle
 
@@ -26,8 +25,6 @@ defmodule GBrain.Inference do
   """
 
   alias GBrain.Repo
-  alias GBrain.Memories.Memory
-  alias GBrain.Memories.Entitlement, as: MemoryEntitlement
   alias GBrain.Harnesses.Harness
   alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
   alias GBrain.Inference.{Pricing, Usage}
@@ -38,10 +35,9 @@ defmodule GBrain.Inference do
 
   @rotation_window_seconds 60
   @token_byte_length 32
-  @memory_prefix "gbi_m_"
   @harness_prefix "gbi_h_"
 
-  @type consumer_kind :: :memory | :harness
+  @type consumer_kind :: :harness
   @type consumer :: {consumer_kind(), integer()}
 
   # === Token lifecycle ===========================================
@@ -52,13 +48,12 @@ defmodule GBrain.Inference do
   VM (env var); we only retain the SHA-256 hash.
   """
   @spec mint_token(consumer()) :: {:ok, String.t()} | {:error, term()}
-  def mint_token({:memory, id}), do: do_mint(Memory, :memory, id)
-  def mint_token({:harness, id}), do: do_mint(Harness, :harness, id)
+  def mint_token({:harness, id}), do: do_mint(id)
 
-  defp do_mint(schema, kind, id) do
-    {plaintext, hash} = generate_token(kind)
+  defp do_mint(id) do
+    {plaintext, hash} = generate_token()
 
-    schema
+    Harness
     |> Repo.get!(id)
     |> Ecto.Changeset.change(%{
       inference_token_hash: hash,
@@ -80,16 +75,6 @@ defmodule GBrain.Inference do
   to inject as an env var — safe to call on every restart.
   """
   @spec ensure_token(consumer()) :: {:ok, String.t()} | {:error, term()}
-  def ensure_token({:memory, id}) do
-    case Repo.get!(Memory, id) do
-      %{inference_token_enc: plaintext} when is_binary(plaintext) and plaintext != "" ->
-        {:ok, plaintext}
-
-      _ ->
-        mint_token({:memory, id})
-    end
-  end
-
   def ensure_token({:harness, id}) do
     case Repo.get!(Harness, id) do
       %{inference_token_enc: plaintext} when is_binary(plaintext) and plaintext != "" ->
@@ -106,12 +91,11 @@ defmodule GBrain.Inference do
   during the rotation window.
   """
   @spec rotate_token(consumer()) :: {:ok, String.t()} | {:error, term()}
-  def rotate_token({:memory, id}), do: do_rotate(Memory, :memory, id)
-  def rotate_token({:harness, id}), do: do_rotate(Harness, :harness, id)
+  def rotate_token({:harness, id}), do: do_rotate(id)
 
-  defp do_rotate(schema, kind, id) do
-    row = Repo.get!(schema, id)
-    {plaintext, new_hash} = generate_token(kind)
+  defp do_rotate(id) do
+    row = Repo.get!(Harness, id)
+    {plaintext, new_hash} = generate_token()
 
     expires_at =
       DateTime.utc_now()
@@ -137,11 +121,10 @@ defmodule GBrain.Inference do
   401. Idempotent.
   """
   @spec revoke_token(consumer()) :: :ok
-  def revoke_token({:memory, id}), do: do_revoke(Memory, id)
-  def revoke_token({:harness, id}), do: do_revoke(Harness, id)
+  def revoke_token({:harness, id}), do: do_revoke(id)
 
-  defp do_revoke(schema, id) do
-    schema
+  defp do_revoke(id) do
+    Harness
     |> Repo.get!(id)
     |> Ecto.Changeset.change(%{
       inference_token_hash: nil,
@@ -155,27 +138,20 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  SHA-256 lookup of a consumer token. Routes to a single table by
-  parsing the token's prefix (`gbi_m_…` → memories, `gbi_h_…` → harnesses),
-  so the hot path is one DB query, not two. Checks current hash;
-  on miss, checks the previous hash within its expiry window. Returns
-  `{:memory|:harness, id}` or nil.
+  SHA-256 lookup of a consumer token. Checks current hash; on miss,
+  checks the previous hash within its expiry window. Returns
+  `{:harness, id}` or nil. Token prefix (`gbi_h_…`) is required.
   """
   @spec find_consumer_by_token(String.t()) :: consumer() | nil
-  def find_consumer_by_token(@memory_prefix <> _ = token),
-    do: find_in_schema(Memory, :memory, token)
-
-  def find_consumer_by_token(@harness_prefix <> _ = token),
-    do: find_in_schema(Harness, :harness, token)
-
+  def find_consumer_by_token(@harness_prefix <> _ = token), do: find_harness(token)
   def find_consumer_by_token(_), do: nil
 
-  defp find_in_schema(schema, kind, token) do
+  defp find_harness(token) do
     hash = :crypto.hash(:sha256, token)
     now = DateTime.utc_now()
 
     query =
-      from(r in schema,
+      from(r in Harness,
         where:
           r.inference_token_hash == ^hash or
             (r.previous_inference_token_hash == ^hash and
@@ -186,19 +162,13 @@ defmodule GBrain.Inference do
 
     case Repo.one(query) do
       nil -> nil
-      id -> {kind, id}
+      id -> {:harness, id}
     end
   end
 
-  defp generate_token(kind) do
-    prefix =
-      case kind do
-        :memory -> @memory_prefix
-        :harness -> @harness_prefix
-      end
-
+  defp generate_token do
     bytes = :crypto.strong_rand_bytes(@token_byte_length)
-    plaintext = prefix <> Base.url_encode64(bytes, padding: false)
+    plaintext = @harness_prefix <> Base.url_encode64(bytes, padding: false)
     hash = :crypto.hash(:sha256, plaintext)
     {plaintext, hash}
   end
@@ -324,7 +294,6 @@ defmodule GBrain.Inference do
     })
   end
 
-  defp get_entitlement({:memory, id}), do: Repo.get_by(MemoryEntitlement, memory_id: id)
   defp get_entitlement({:harness, id}), do: Repo.get_by(HarnessEntitlement, harness_id: id)
 
   defp update_entitlement(consumer, attrs) do

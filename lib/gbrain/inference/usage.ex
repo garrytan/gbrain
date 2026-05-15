@@ -1,8 +1,8 @@
 defmodule GBrain.Inference.Usage do
   @moduledoc """
-  One row per provider call, across both consumer kinds (Memory or
-  Harness). The `(consumer_type, consumer_id)` pair tags the
-  consumer; provider/model/endpoint identify the call shape.
+  One row per provider call. The `(consumer_type, consumer_id)` pair
+  tags the consumer (today: always `harness`); provider/model/endpoint
+  identify the call shape.
 
   `cost_cents` is intentionally absent — costs are computed on read
   by joining `inference_pricing` (see `GBrain.Inference.spend_cents/2`).
@@ -13,7 +13,7 @@ defmodule GBrain.Inference.Usage do
 
   @type t :: %__MODULE__{}
 
-  @consumer_types ~w(memory harness)
+  @consumer_types ~w(harness)
   @statuses ~w(ok upstream_error model_denied shutoff)
 
   schema "inference_usage" do

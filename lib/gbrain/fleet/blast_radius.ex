@@ -32,7 +32,6 @@ defmodule GBrain.Fleet.BlastRadius do
   alias GBrain.Repo
   alias GBrain.Machines.{Machine, RecoveryAttempt}
   alias GBrain.Harnesses.Harness
-  alias GBrain.Memories.Memory
 
   # ── Config readers ────────────────────────────────────────────────
 
@@ -99,7 +98,7 @@ defmodule GBrain.Fleet.BlastRadius do
 
   @doc """
   Is the org under its rolling-hour recovery-attempt budget? Counts
-  across both Harness and Memory machines owned by that org.
+  across all Harness machines owned by that org.
   """
   @spec can_recover_org?(integer()) :: boolean()
   def can_recover_org?(org_id) when is_integer(org_id) do
@@ -122,20 +121,10 @@ defmodule GBrain.Fleet.BlastRadius do
   end
 
   defp org_machine_ids(org_id) do
-    harness_ids =
-      from(h in Harness,
-        where: h.org_id == ^org_id and not is_nil(h.machine_id),
-        select: h.machine_id
-      )
-      |> Repo.all()
-
-    memory_ids =
-      from(m in Memory,
-        where: m.org_id == ^org_id and not is_nil(m.machine_id),
-        select: m.machine_id
-      )
-      |> Repo.all()
-
-    harness_ids ++ memory_ids
+    from(h in Harness,
+      where: h.org_id == ^org_id and not is_nil(h.machine_id),
+      select: h.machine_id
+    )
+    |> Repo.all()
   end
 end

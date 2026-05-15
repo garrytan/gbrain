@@ -4,43 +4,34 @@ defmodule GBrain.InferenceTest do
   alias GBrain.Inference
   alias GBrain.Inference.Usage
   alias GBrain.Repo
-  alias GBrain.Memories.Memory
-  alias GBrain.Memories.Entitlement, as: MemoryEntitlement
+  alias GBrain.Harnesses.Harness
   alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
 
   import GBrain.TestHelpers
 
   setup do
     org = org_fixture()
-    memory = memory_fixture(org)
-
-    {:ok, mem_ent} =
-      MemoryEntitlement.changeset(%{memory_id: memory.id}) |> Repo.insert()
-
     harness = harness_fixture(org)
 
-    {:ok, harn_ent} =
+    {:ok, ent} =
       HarnessEntitlement.changeset(%{harness_id: harness.id}) |> Repo.insert()
 
-    {:ok, memory: memory, harness: harness, mem_ent: mem_ent, harn_ent: harn_ent}
+    {:ok, harness: harness, ent: ent}
   end
 
   describe "mint_token/1" do
-    test "issues a unique token, persists only the hash, returns plaintext once", %{memory: m} do
-      {:ok, token} = Inference.mint_token({:memory, m.id})
+    test "issues a unique token, persists only the hash, returns plaintext once", %{
+      harness: h
+    } do
+      {:ok, token} = Inference.mint_token({:harness, h.id})
 
       assert is_binary(token)
       # Prefix encodes consumer kind so find_consumer_by_token can
       # route to the right table in a single query.
-      assert String.starts_with?(token, "gbi_m_")
-
-      reloaded = Repo.get!(Memory, m.id)
-      assert reloaded.inference_token_hash == :crypto.hash(:sha256, token)
-    end
-
-    test "harness tokens use the harness prefix", %{harness: h} do
-      {:ok, token} = Inference.mint_token({:harness, h.id})
       assert String.starts_with?(token, "gbi_h_")
+
+      reloaded = Repo.get!(Harness, h.id)
+      assert reloaded.inference_token_hash == :crypto.hash(:sha256, token)
     end
 
     test "find_consumer_by_token rejects tokens with unknown prefixes", _ do
@@ -49,46 +40,25 @@ defmodule GBrain.InferenceTest do
       assert Inference.find_consumer_by_token("") == nil
     end
 
-    test "different consumers get different tokens", %{memory: m, harness: h} do
-      {:ok, m_token} = Inference.mint_token({:memory, m.id})
-      {:ok, h_token} = Inference.mint_token({:harness, h.id})
-
-      assert m_token != h_token
-    end
-
-    test "re-minting replaces the existing token", %{memory: m} do
-      {:ok, t1} = Inference.mint_token({:memory, m.id})
-      {:ok, t2} = Inference.mint_token({:memory, m.id})
+    test "re-minting replaces the existing token", %{harness: h} do
+      {:ok, t1} = Inference.mint_token({:harness, h.id})
+      {:ok, t2} = Inference.mint_token({:harness, h.id})
 
       assert t1 != t2
       assert Inference.find_consumer_by_token(t1) == nil
-      assert Inference.find_consumer_by_token(t2) == {:memory, m.id}
+      assert Inference.find_consumer_by_token(t2) == {:harness, h.id}
     end
   end
 
   describe "ensure_token/1 — idempotent variant for provisioning" do
-    test "mints on first call, returns the same plaintext on subsequent calls", %{memory: m} do
-      {:ok, t1} = Inference.ensure_token({:memory, m.id})
-      {:ok, t2} = Inference.ensure_token({:memory, m.id})
-      {:ok, t3} = Inference.ensure_token({:memory, m.id})
+    test "mints on first call, returns the same plaintext on subsequent calls", %{harness: h} do
+      {:ok, t1} = Inference.ensure_token({:harness, h.id})
+      {:ok, t2} = Inference.ensure_token({:harness, h.id})
+      {:ok, t3} = Inference.ensure_token({:harness, h.id})
 
       assert t1 == t2
       assert t2 == t3
-      assert Inference.find_consumer_by_token(t1) == {:memory, m.id}
-    end
-
-    test "if the row has no token, it mints; with one, it returns existing", %{
-      memory: m,
-      harness: h
-    } do
-      # Memory: no token yet → mint.
-      {:ok, m_token} = Inference.ensure_token({:memory, m.id})
-      assert Inference.find_consumer_by_token(m_token) == {:memory, m.id}
-
-      # Harness: same story, separate token.
-      {:ok, h_token} = Inference.ensure_token({:harness, h.id})
-      assert Inference.find_consumer_by_token(h_token) == {:harness, h.id}
-      assert m_token != h_token
+      assert Inference.find_consumer_by_token(t1) == {:harness, h.id}
     end
   end
 
@@ -98,29 +68,26 @@ defmodule GBrain.InferenceTest do
       assert Inference.find_consumer_by_token("") == nil
     end
 
-    test "returns the consumer for the current token", %{memory: m, harness: h} do
-      {:ok, m_token} = Inference.mint_token({:memory, m.id})
-      {:ok, h_token} = Inference.mint_token({:harness, h.id})
-
-      assert Inference.find_consumer_by_token(m_token) == {:memory, m.id}
-      assert Inference.find_consumer_by_token(h_token) == {:harness, h.id}
+    test "returns the consumer for the current token", %{harness: h} do
+      {:ok, token} = Inference.mint_token({:harness, h.id})
+      assert Inference.find_consumer_by_token(token) == {:harness, h.id}
     end
 
-    test "accepts the previous token within the rotation window", %{memory: m} do
-      {:ok, old} = Inference.mint_token({:memory, m.id})
-      {:ok, new} = Inference.rotate_token({:memory, m.id})
+    test "accepts the previous token within the rotation window", %{harness: h} do
+      {:ok, old} = Inference.mint_token({:harness, h.id})
+      {:ok, new} = Inference.rotate_token({:harness, h.id})
 
-      assert Inference.find_consumer_by_token(old) == {:memory, m.id}
-      assert Inference.find_consumer_by_token(new) == {:memory, m.id}
+      assert Inference.find_consumer_by_token(old) == {:harness, h.id}
+      assert Inference.find_consumer_by_token(new) == {:harness, h.id}
       assert old != new
     end
 
-    test "rejects the previous token after expiry", %{memory: m} do
-      {:ok, old} = Inference.mint_token({:memory, m.id})
-      {:ok, _new} = Inference.rotate_token({:memory, m.id})
+    test "rejects the previous token after expiry", %{harness: h} do
+      {:ok, old} = Inference.mint_token({:harness, h.id})
+      {:ok, _new} = Inference.rotate_token({:harness, h.id})
 
       # Force the previous-token expiry into the past.
-      Repo.get!(Memory, m.id)
+      Repo.get!(Harness, h.id)
       |> Ecto.Changeset.change(%{
         previous_inference_token_expires_at: DateTime.add(DateTime.utc_now(), -60, :second)
       })
@@ -131,27 +98,27 @@ defmodule GBrain.InferenceTest do
   end
 
   describe "revoke_token/1" do
-    test "nulls both current and previous hashes; subsequent lookups fail", %{memory: m} do
-      {:ok, old} = Inference.mint_token({:memory, m.id})
-      {:ok, new} = Inference.rotate_token({:memory, m.id})
+    test "nulls both current and previous hashes; subsequent lookups fail", %{harness: h} do
+      {:ok, old} = Inference.mint_token({:harness, h.id})
+      {:ok, new} = Inference.rotate_token({:harness, h.id})
 
-      :ok = Inference.revoke_token({:memory, m.id})
+      :ok = Inference.revoke_token({:harness, h.id})
 
       assert Inference.find_consumer_by_token(old) == nil
       assert Inference.find_consumer_by_token(new) == nil
     end
 
-    test "idempotent — revoking twice is fine", %{memory: m} do
-      {:ok, _} = Inference.mint_token({:memory, m.id})
-      assert Inference.revoke_token({:memory, m.id}) == :ok
-      assert Inference.revoke_token({:memory, m.id}) == :ok
+    test "idempotent — revoking twice is fine", %{harness: h} do
+      {:ok, _} = Inference.mint_token({:harness, h.id})
+      assert Inference.revoke_token({:harness, h.id}) == :ok
+      assert Inference.revoke_token({:harness, h.id}) == :ok
     end
   end
 
   describe "record_call/2" do
-    test "inserts a usage row tagged with the consumer", %{memory: m} do
+    test "inserts a usage row tagged with the consumer", %{harness: h} do
       {:ok, row} =
-        Inference.record_call({:memory, m.id}, %{
+        Inference.record_call({:harness, h.id}, %{
           provider: "anthropic",
           model: "claude-haiku-4-5",
           endpoint: "messages",
@@ -161,14 +128,14 @@ defmodule GBrain.InferenceTest do
           output_tokens: 50
         })
 
-      assert row.consumer_type == "memory"
-      assert row.consumer_id == m.id
+      assert row.consumer_type == "harness"
+      assert row.consumer_id == h.id
       assert row.provider == "anthropic"
       assert row.input_tokens == 100
       assert row.output_tokens == 50
     end
 
-    test "Idempotency-Key collapses duplicates for the same consumer", %{memory: m} do
+    test "Idempotency-Key collapses duplicates for the same consumer", %{harness: h} do
       attrs = %{
         provider: "anthropic",
         model: "claude-haiku-4-5",
@@ -180,14 +147,17 @@ defmodule GBrain.InferenceTest do
         idempotency_key: "abc-123"
       }
 
-      {:ok, row1} = Inference.record_call({:memory, m.id}, attrs)
-      {:ok, row2} = Inference.record_call({:memory, m.id}, attrs)
+      {:ok, row1} = Inference.record_call({:harness, h.id}, attrs)
+      {:ok, row2} = Inference.record_call({:harness, h.id}, attrs)
 
       assert row1.id == row2.id
       assert Repo.aggregate(Usage, :count) == 1
     end
 
-    test "Idempotency-Key does NOT collapse across consumers", %{memory: m, harness: h} do
+    test "Idempotency-Key does NOT collapse across consumers", %{harness: h} do
+      org = org_fixture()
+      other = harness_fixture(org)
+
       attrs = %{
         provider: "anthropic",
         model: "claude-haiku-4-5",
@@ -197,16 +167,16 @@ defmodule GBrain.InferenceTest do
         idempotency_key: "shared-key"
       }
 
-      {:ok, m_row} = Inference.record_call({:memory, m.id}, attrs)
-      {:ok, h_row} = Inference.record_call({:harness, h.id}, attrs)
+      {:ok, row_a} = Inference.record_call({:harness, h.id}, attrs)
+      {:ok, row_b} = Inference.record_call({:harness, other.id}, attrs)
 
-      refute m_row.id == h_row.id
+      refute row_a.id == row_b.id
       assert Repo.aggregate(Usage, :count) == 2
     end
   end
 
   describe "spend_cents/2 + shutoff?/1" do
-    test "sums cost across calls; ignores non-ok rows", %{memory: m} do
+    test "sums cost across calls; ignores non-ok rows", %{harness: h} do
       base = %{
         provider: "anthropic",
         model: "claude-haiku-4-5-20251001",
@@ -217,55 +187,55 @@ defmodule GBrain.InferenceTest do
         output_tokens: 500_000
       }
 
-      {:ok, _} = Inference.record_call({:memory, m.id}, base)
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "upstream_error"))
+      {:ok, _} = Inference.record_call({:harness, h.id}, base)
+      {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :status, "upstream_error"))
 
       # One ok call: 1M × 100c/M (input) + 500K × 500c/M (output) = 100 + 250 = 350 cents
-      assert Inference.spend_cents({:memory, m.id}, ~U[2026-01-01 00:00:00Z]) == 350
+      assert Inference.spend_cents({:harness, h.id}, ~U[2026-01-01 00:00:00Z]) == 350
     end
 
-    test "shutoff? false by default", %{memory: m} do
-      refute Inference.shutoff?({:memory, m.id})
+    test "shutoff? false by default", %{harness: h} do
+      refute Inference.shutoff?({:harness, h.id})
     end
 
-    test "shutoff? true after shutoff/2; false after clear_shutoff/1", %{memory: m} do
-      :ok = Inference.shutoff({:memory, m.id}, "smoke test")
-      assert Inference.shutoff?({:memory, m.id})
+    test "shutoff? true after shutoff/2; false after clear_shutoff/1", %{harness: h} do
+      :ok = Inference.shutoff({:harness, h.id}, "smoke test")
+      assert Inference.shutoff?({:harness, h.id})
 
-      :ok = Inference.clear_shutoff({:memory, m.id})
-      refute Inference.shutoff?({:memory, m.id})
+      :ok = Inference.clear_shutoff({:harness, h.id})
+      refute Inference.shutoff?({:harness, h.id})
     end
 
     test "shutoff? false when consumer has no entitlement", _ do
       org = org_fixture()
-      orphan = memory_fixture(org)
-      refute Inference.shutoff?({:memory, orphan.id})
+      orphan = harness_fixture(org)
+      refute Inference.shutoff?({:harness, orphan.id})
     end
   end
 
   describe "entitlement-mutating operations on a consumer with no entitlement" do
-    # Consumer that has a memory row but no MemoryEntitlement row —
-    # mimics a half-provisioned brain. The operator surface must NOT
+    # Consumer that has a harness row but no HarnessEntitlement row —
+    # mimics a half-provisioned harness. The operator surface must NOT
     # silently no-op on shutoff: that would give a false sense of
     # containment when the cap protection isn't actually wired up.
     setup do
       org = org_fixture()
-      orphan = memory_fixture(org)
+      orphan = harness_fixture(org)
       %{orphan: orphan}
     end
 
     test "shutoff returns {:error, :no_entitlement} instead of silently succeeding",
          %{orphan: orphan} do
-      assert {:error, :no_entitlement} = Inference.shutoff({:memory, orphan.id}, "test")
+      assert {:error, :no_entitlement} = Inference.shutoff({:harness, orphan.id}, "test")
     end
 
     test "clear_shutoff returns {:error, :no_entitlement}", %{orphan: orphan} do
-      assert {:error, :no_entitlement} = Inference.clear_shutoff({:memory, orphan.id})
+      assert {:error, :no_entitlement} = Inference.clear_shutoff({:harness, orphan.id})
     end
 
     test "shutoff? still returns false (mid-provision is not 'shut off')",
          %{orphan: orphan} do
-      refute Inference.shutoff?({:memory, orphan.id})
+      refute Inference.shutoff?({:harness, orphan.id})
     end
   end
 end

@@ -1,7 +1,7 @@
 defmodule GBrain.Inference.ReportsTest do
   @moduledoc """
   Pins the SQL aggregations that back the operator surface
-  (`mix gbrain.{brain,harness}.inference.usage` + `mix gbrain.inference.hot`).
+  (`mix gbrain.harness.inference.usage` + `mix gbrain.inference.hot`).
   Costs come from hardcoded `GBrain.Inference.Pricing` — these tests
   use the real rates so they also pin "this model is priced" as a side
   effect.
@@ -10,7 +10,6 @@ defmodule GBrain.Inference.ReportsTest do
 
   alias GBrain.Inference
   alias GBrain.Inference.Reports
-  alias GBrain.Memories.Entitlement, as: MemoryEntitlement
   alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
   alias GBrain.Repo
 
@@ -24,16 +23,14 @@ defmodule GBrain.Inference.ReportsTest do
 
   setup do
     org = org_fixture()
-    memory = memory_fixture(org)
-    {:ok, _} = MemoryEntitlement.changeset(%{memory_id: memory.id}) |> Repo.insert()
     harness = harness_fixture(org)
     {:ok, _} = HarnessEntitlement.changeset(%{harness_id: harness.id}) |> Repo.insert()
 
-    %{memory: memory, harness: harness}
+    %{harness: harness}
   end
 
   describe "summary/2 — per-consumer breakdown" do
-    test "sums calls + tokens + cost; groups by model", %{memory: m} do
+    test "sums calls + tokens + cost; groups by model", %{harness: h} do
       base = %{
         provider: "anthropic",
         endpoint: "messages",
@@ -43,11 +40,11 @@ defmodule GBrain.Inference.ReportsTest do
         output_tokens: 500_000
       }
 
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :model, @haiku))
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :model, @haiku))
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :model, @sonnet))
+      {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :model, @haiku))
+      {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :model, @haiku))
+      {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :model, @sonnet))
 
-      summary = Reports.summary({:memory, m.id}, ~U[2026-01-01 00:00:00Z])
+      summary = Reports.summary({:harness, h.id}, ~U[2026-01-01 00:00:00Z])
 
       assert summary.calls == 3
       assert summary.input_tokens == 3_000_000
@@ -63,7 +60,7 @@ defmodule GBrain.Inference.ReportsTest do
       assert sonnet.model == @sonnet and sonnet.calls == 1 and sonnet.cost_cents == 1050
     end
 
-    test "ignores non-ok rows (shutoff, model_denied, upstream_error)", %{memory: m} do
+    test "ignores non-ok rows (shutoff, model_denied, upstream_error)", %{harness: h} do
       base = %{
         provider: "anthropic",
         model: @haiku,
@@ -73,17 +70,17 @@ defmodule GBrain.Inference.ReportsTest do
         output_tokens: 0
       }
 
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "ok"))
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "shutoff"))
-      {:ok, _} = Inference.record_call({:memory, m.id}, Map.put(base, :status, "upstream_error"))
+      {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :status, "ok"))
+      {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :status, "shutoff"))
+      {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :status, "upstream_error"))
 
-      summary = Reports.summary({:memory, m.id}, ~U[2026-01-01 00:00:00Z])
+      summary = Reports.summary({:harness, h.id}, ~U[2026-01-01 00:00:00Z])
       assert summary.calls == 1
       assert summary.cost_cents == 100
     end
 
-    test "returns zeros + empty by_model when no calls", %{memory: m} do
-      summary = Reports.summary({:memory, m.id}, ~U[2026-01-01 00:00:00Z])
+    test "returns zeros + empty by_model when no calls", %{harness: h} do
+      summary = Reports.summary({:harness, h.id}, ~U[2026-01-01 00:00:00Z])
 
       assert summary.calls == 0
       assert summary.input_tokens == 0
@@ -92,9 +89,9 @@ defmodule GBrain.Inference.ReportsTest do
       assert summary.by_model == []
     end
 
-    test "unknown model → cost is 0 (fail-open; we log but don't block)", %{memory: m} do
+    test "unknown model → cost is 0 (fail-open; we log but don't block)", %{harness: h} do
       {:ok, _} =
-        Inference.record_call({:memory, m.id}, %{
+        Inference.record_call({:harness, h.id}, %{
           provider: "anthropic",
           model: "claude-imaginary-2099",
           endpoint: "messages",
@@ -104,7 +101,7 @@ defmodule GBrain.Inference.ReportsTest do
           output_tokens: 500_000
         })
 
-      summary = Reports.summary({:memory, m.id}, ~U[2026-01-01 00:00:00Z])
+      summary = Reports.summary({:harness, h.id}, ~U[2026-01-01 00:00:00Z])
       assert summary.calls == 1
       assert summary.input_tokens == 1_000_000
       # Unknown model: Pricing.rate returns nil → cost_cents returns 0.
@@ -115,7 +112,13 @@ defmodule GBrain.Inference.ReportsTest do
   end
 
   describe "hot/2 — fleet-wide top spenders" do
-    test "sorts consumers by cost desc; covers both consumer kinds", %{memory: m, harness: h} do
+    test "sorts consumers by cost desc", %{harness: h} do
+      org = org_fixture()
+      other = harness_fixture(org)
+
+      {:ok, _} =
+        HarnessEntitlement.changeset(%{harness_id: other.id}) |> Repo.insert()
+
       base = %{
         provider: "anthropic",
         model: @haiku,
@@ -124,17 +127,17 @@ defmodule GBrain.Inference.ReportsTest do
         status: "ok"
       }
 
-      # Memory: 5M input × 100c/M = 500 cents
-      {:ok, _} =
-        Inference.record_call(
-          {:memory, m.id},
-          Map.merge(base, %{input_tokens: 5_000_000, output_tokens: 0})
-        )
-
-      # Harness: 1M input × 100c/M = 100 cents
+      # h: 5M input × 100c/M = 500 cents
       {:ok, _} =
         Inference.record_call(
           {:harness, h.id},
+          Map.merge(base, %{input_tokens: 5_000_000, output_tokens: 0})
+        )
+
+      # other: 1M input × 100c/M = 100 cents
+      {:ok, _} =
+        Inference.record_call(
+          {:harness, other.id},
           Map.merge(base, %{input_tokens: 1_000_000, output_tokens: 0})
         )
 
@@ -142,15 +145,15 @@ defmodule GBrain.Inference.ReportsTest do
 
       assert length(rows) == 2
       assert [first, second] = rows
-      assert first.consumer_type == "memory" and first.consumer_id == m.id
+      assert first.consumer_type == "harness" and first.consumer_id == h.id
       assert first.cost_cents == 500
-      assert second.consumer_type == "harness" and second.consumer_id == h.id
+      assert second.consumer_type == "harness" and second.consumer_id == other.id
       assert second.cost_cents == 100
     end
 
-    test "limit caps the row count", %{memory: m} do
+    test "limit caps the row count", %{harness: h} do
       {:ok, _} =
-        Inference.record_call({:memory, m.id}, %{
+        Inference.record_call({:harness, h.id}, %{
           provider: "anthropic",
           model: @haiku,
           endpoint: "messages",

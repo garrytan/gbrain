@@ -4,7 +4,7 @@ defmodule GBrain.Machines do
   plus its companions (`machine_health`, `machine_health_transitions`,
   `machine_fly_details`, `machine_transitions`). Applications point at
   a machine via their own `machine_id` foreign key — Harness today,
-  Memory today, future kinds tomorrow.
+  future kinds tomorrow.
 
   This context is the only place that reads/writes machine rows from
   outside the Infra adapter. Lifecycle (Harnesses.Lifecycle) writes
@@ -17,7 +17,6 @@ defmodule GBrain.Machines do
   alias GBrain.Repo
   alias GBrain.Machines.{Machine, Health, HealthTransition, FlyDetail, RecoveryAttempt}
   alias GBrain.Harnesses.Harness
-  alias GBrain.Memories.Memory
   alias GBrain.Infra.MachineAdapter
 
   # ── Machine rows ────────────────────────────────────────────────
@@ -139,13 +138,12 @@ defmodule GBrain.Machines do
   end
 
   @doc """
-  The machine an application currently points at, or nil. Accepts a
-  Harness or a Memory; both carry a `machine_id`. If the passed
+  The machine a harness currently points at, or nil. If the passed
   struct has `machine_id: nil` we refetch from the DB before giving
   up — callers often hold the pre-provision struct and we don't want
   every lookup to silently return nil for stale references.
   """
-  @spec current_machine_for(Harness.t() | Memory.t()) :: Machine.t() | nil
+  @spec current_machine_for(Harness.t()) :: Machine.t() | nil
   def current_machine_for(%Harness{machine_id: id}) when is_integer(id), do: Repo.get(Machine, id)
 
   def current_machine_for(%Harness{id: id}) do
@@ -155,21 +153,12 @@ defmodule GBrain.Machines do
     end
   end
 
-  def current_machine_for(%Memory{machine_id: id}) when is_integer(id), do: Repo.get(Machine, id)
-
-  def current_machine_for(%Memory{id: id}) do
-    case Repo.get(Memory, id) do
-      %Memory{machine_id: m_id} when is_integer(m_id) -> Repo.get(Machine, m_id)
-      _ -> nil
-    end
-  end
-
   @doc """
   Run a shell command inside a machine's container. Operator escape
   hatch and the single entry point cycle-bound submodules (pairing,
-  log streamer, lifecycle) use to talk to a brain's container. Lives
-  here, not on `Harnesses` / `Memories`, so callers can reach it
-  without forming a back-edge into those contexts.
+  log streamer, lifecycle) use to talk to a harness's container. Lives
+  here, not on `Harnesses`, so callers can reach it without forming a
+  back-edge into that context.
   """
   @spec exec(Machine.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
   def exec(%Machine{external_id: nil}, _cmd), do: {:error, :no_external_id}
@@ -220,12 +209,12 @@ defmodule GBrain.Machines do
   end
 
   @doc """
-  Resolve a Harness/Memory to its Machine if-and-only-if the machine
-  has an `endpoint_url` set (i.e., the runtime is reachable). Used by
-  the gateway-protocol layer (OpenClaw) so it doesn't have to go
-  through the Harnesses/Memories context just to look up a machine.
+  Resolve a Harness to its Machine if-and-only-if the machine has an
+  `endpoint_url` set (i.e., the runtime is reachable). Used by the
+  gateway-protocol layer (OpenClaw) so it doesn't have to go through
+  the Harnesses context just to look up a machine.
   """
-  @spec endpoint(Harness.t() | Memory.t()) ::
+  @spec endpoint(Harness.t()) ::
           {:ok, Machine.t()} | {:error, :no_machine | :no_endpoint_url}
   def endpoint(owner) do
     case current_machine_for(owner) do
@@ -253,36 +242,22 @@ defmodule GBrain.Machines do
 
   @doc """
   List every machine that should be probed by `HealthMonitor`. Joins
-  to both Harness and Memory so the monitor can dispatch the right
-  L2 probe per kind. Returns `[{:harness | :memory, owner_struct,
-  machine_struct}]`. Machines that no application points at are
-  skipped (we'd have nothing to probe with on the L2 side).
+  to Harness so the monitor can dispatch the L2 probe. Returns
+  `[{:harness, harness, machine}]`. Machines that no harness points
+  at are skipped (we'd have nothing to probe with on the L2 side).
   """
-  @spec list_runnable() :: [{:harness | :memory, Harness.t() | Memory.t(), Machine.t()}]
+  @spec list_runnable() :: [{:harness, Harness.t(), Machine.t()}]
   def list_runnable do
     runnable_statuses = [:running, :degraded, :upgrading]
 
-    harness_jobs =
-      from(m in Machine,
-        join: h in Harness,
-        on: h.machine_id == m.id,
-        where: m.status in ^runnable_statuses and not is_nil(m.external_id),
-        select: {h, m}
-      )
-      |> Repo.all()
-      |> Enum.map(fn {h, m} -> {:harness, h, m} end)
-
-    memory_jobs =
-      from(m in Machine,
-        join: mem in Memory,
-        on: mem.machine_id == m.id,
-        where: m.status in ^runnable_statuses and not is_nil(m.external_id),
-        select: {mem, m}
-      )
-      |> Repo.all()
-      |> Enum.map(fn {mem, m} -> {:memory, mem, m} end)
-
-    harness_jobs ++ memory_jobs
+    from(m in Machine,
+      join: h in Harness,
+      on: h.machine_id == m.id,
+      where: m.status in ^runnable_statuses and not is_nil(m.external_id),
+      select: {h, m}
+    )
+    |> Repo.all()
+    |> Enum.map(fn {h, m} -> {:harness, h, m} end)
   end
 
   # ── Health ──────────────────────────────────────────────────────
@@ -474,7 +449,7 @@ defmodule GBrain.Machines do
   # ── HTTP facade ─────────────────────────────────────────────────
   #
   # The four functions below are the *only* way application contexts
-  # (`Memories`, `Harnesses`, …) talk HTTP to a tenant runtime.
+  # (`Harnesses`, …) talk HTTP to a tenant runtime.
   # Applications never construct URLs, never see flycast hostnames,
   # never thread `connect_options` or instance-routing headers. They
   # call `Machines.http_get(machine, port, path)` and get back a
@@ -622,9 +597,9 @@ defmodule GBrain.Machines do
   #
   # `Machines.provision/1` is the larger of the bunch — it builds a
   # fresh machine row, calls the adapter to create the underlying
-  # volume + container, stamps the response back on the row. Today's
-  # `Memories.provision/1` and `Harnesses.provision/1` will reduce to
-  # `Machines.provision(spec)` in Phase 3 of the facade refactor.
+  # volume + container, stamps the response back on the row.
+  # `Harnesses.provision/1` will reduce to `Machines.provision(spec)`
+  # in Phase 3 of the facade refactor.
 
   @typedoc """
   Platform-agnostic spec for `provision/1`. The adapter is free to

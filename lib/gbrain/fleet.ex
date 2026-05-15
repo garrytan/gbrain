@@ -18,16 +18,14 @@ defmodule GBrain.Fleet do
   explicit.
   """
 
-  alias GBrain.{Harnesses, Memories, Plans}
+  alias GBrain.{Harnesses, Plans}
   alias GBrain.Fleet.Drift
-  alias GBrain.Harnesses.Harness
-  alias GBrain.Memories.Memory
 
   @doc """
-  Drift report across the fleet. For every Harness and Memory with
-  a running machine, returns:
+  Drift report across the fleet. For every Harness with a running
+  machine, returns:
 
-      [%{kind: :harness | :memory,
+      [%{kind: :harness,
          owner_id: integer(),
          owner_name: String.t(),
          machine_id: integer(),
@@ -37,43 +35,37 @@ defmodule GBrain.Fleet do
 
   Looks up `running` from the machine's stored adapter snapshot (the
   `image_ref` written at provision time / on subsequent adapter
-  refreshes). Looks up `expected` from the owner's resolved plan.
+  refreshes). Looks up `expected` from the harness's resolved plan.
 
-  Reads the DB only — no adapter round-trip. Phase 4 will re-inspect
-  via the adapter when it's about to reconcile, since by then we
-  need a fresh answer anyway.
+  Reads the DB only — no adapter round-trip. Reconciliation paths
+  re-inspect via the adapter when they need a fresh answer.
   """
   @spec fleet_drift_status() :: [map()]
   def fleet_drift_status do
-    harnesses = Harnesses.list_all_with_runtime()
-    memories = Memories.list_all_with_runtime()
-
-    Enum.concat(
-      Enum.map(harnesses, &drift_row(:harness, &1)),
-      Enum.map(memories, &drift_row(:memory, &1))
-    )
+    Harnesses.list_all_with_runtime()
+    |> Enum.map(&drift_row/1)
   end
 
-  defp drift_row(kind, %{machine: nil} = owner) do
+  defp drift_row(%{machine: nil} = owner) do
     %{
-      kind: kind,
+      kind: :harness,
       owner_id: owner.id,
       owner_name: Map.get(owner, :name) || "—",
       machine_id: nil,
       drift: :unknown,
       running: nil,
-      expected: expected_image(kind, owner)
+      expected: expected_image()
     }
   end
 
-  defp drift_row(kind, owner) do
+  defp drift_row(owner) do
     machine = owner.machine
-    expected = expected_image(kind, owner)
+    expected = expected_image()
     running = running_image_for(machine)
     {status, detail} = Drift.describe(running, expected)
 
     %{
-      kind: kind,
+      kind: :harness,
       owner_id: owner.id,
       owner_name: Map.get(owner, :name) || "—",
       machine_id: machine.id,
@@ -94,11 +86,8 @@ defmodule GBrain.Fleet do
       get_in(machine, [Access.key(:fly_detail), Access.key(:image_ref)])
   end
 
-  defp expected_image(:harness, %Harness{}), do: lookup_plan_image("starter")
-  defp expected_image(:memory, %Memory{}), do: lookup_plan_image("brain-starter")
-
-  defp lookup_plan_image(plan_id) do
-    case Plans.get(plan_id) do
+  defp expected_image do
+    case Plans.get("starter") do
       %{docker: %{image: image}} when is_binary(image) -> image
       _ -> nil
     end

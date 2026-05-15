@@ -24,9 +24,6 @@ defmodule GBrain.Fleet.Upgrades do
     * Background / cancelable execution. Today the orchestrator is
       synchronous; an operator runs `mix gbrain.fleet.upgrade` and
       watches. Phase 6's admin UI will wrap it.
-    * Reconciliation for Memories — still gated on Memories getting
-      its own `recreate_machine/1`. Drifted memories will surface
-      in the report but skip during execution with a clear reason.
   """
 
   alias GBrain.{Fleet, Harnesses, Machines}
@@ -74,8 +71,7 @@ defmodule GBrain.Fleet.Upgrades do
   @doc """
   The drifted machines that this upgrade *can* actually act on:
   everything in `fleet_drift_status` with `drift: :drifted` AND a
-  recreate path available for its kind. Memories are filtered out
-  today because `Memories.recreate_machine/1` doesn't exist yet.
+  recreate path available for its kind.
   """
   @spec actionable_drift() :: [map()]
   def actionable_drift do

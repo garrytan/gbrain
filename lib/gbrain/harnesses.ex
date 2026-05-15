@@ -17,8 +17,7 @@ defmodule GBrain.Harnesses do
 
   Harnesses are addressed by integer primary key (no slugs). Adapters
   receive a string `name` derived from the unified `machines.id`
-  (`gbrain-machine-<id>`) so naming is stable across compute layers
-  and never collides with Memory machines.
+  (`gbrain-machine-<id>`) so naming is stable across compute layers.
 
   Application contexts speak only to `GBrain.Machines` for compute —
   this context never imports the adapter behaviour directly.

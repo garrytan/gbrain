@@ -24,17 +24,13 @@ defmodule GBrain.HealthMonitor do
 
     * For each due machine, in parallel (max 16 concurrent):
       - L1 probe via `Machines.machine_health/1`
-      - L2 probe via the runtime's `app_health/1` (Memories or Harnesses)
+      - L2 probe via `Harnesses.app_health/1`
       - Combine via `HealthDerivation.derive/1`
       - Update `machine_health` row (always — cheap fields like
         last_probed_at + consecutive_failures)
       - On status change: write `machine_health_transitions` row +
         broadcast on `Phoenix.PubSub` topic `machine_health:<machine_id>`
       - Log a structured `[:gbrain, :health, :probe]` telemetry event
-
-  Both Harnesses and Memories run through the same machine probe
-  loop; the `kind` carried alongside picks which app-level
-  `app_health/1` to call.
 
   Why adaptive cadence is the right primitive: fleet management is
   the product. An unreachable machine sitting unprobed for 30s burns
@@ -51,7 +47,7 @@ defmodule GBrain.HealthMonitor do
   use GenServer
   require Logger
 
-  alias GBrain.{Harnesses, HealthDerivation, Machines, Memories}
+  alias GBrain.{Harnesses, HealthDerivation, Machines}
   alias GBrain.Machines.Machine
 
   # Fastest probe cadence. Unreachable / starting / degraded machines
@@ -81,10 +77,6 @@ defmodule GBrain.HealthMonitor do
   Used by the provision workers on completion so the UI doesn't have
   to wait a full tick before the status pill flips off `:provisioning`.
   """
-  def probe_now({:memory, memory_id}) when is_integer(memory_id) do
-    GenServer.cast(__MODULE__, {:probe_now, {:memory, memory_id}})
-  end
-
   def probe_now({:harness, harness_id}) when is_integer(harness_id) do
     GenServer.cast(__MODULE__, {:probe_now, {:harness, harness_id}})
   end
@@ -96,21 +88,6 @@ defmodule GBrain.HealthMonitor do
   end
 
   @impl true
-  def handle_cast({:probe_now, {:memory, memory_id}}, state) do
-    case Memories.get(memory_id) do
-      nil ->
-        :ok
-
-      memory ->
-        case Memories.current_machine(memory) do
-          nil -> :ok
-          machine -> safe_tick_one({:memory, memory, machine})
-        end
-    end
-
-    {:noreply, state}
-  end
-
   def handle_cast({:probe_now, {:harness, harness_id}}, state) do
     case Harnesses.get(harness_id) do
       nil ->
@@ -384,9 +361,6 @@ defmodule GBrain.HealthMonitor do
     :ok
   end
 
-  # Memories don't have a Lifecycle module today; their machine status
-  # gets driven through the provision/recreate flow only. If/when a
-  # Memories.Lifecycle lands, mirror the harness clause above.
   def maybe_recover_lifecycle(_kind, _owner, _machine, _derived), do: :ok
 
   defp await_with_timeout(task) do
@@ -397,7 +371,6 @@ defmodule GBrain.HealthMonitor do
     end
   end
 
-  defp probe_app_health(:memory, memory, machine), do: Memories.app_health(memory, machine)
   defp probe_app_health(:harness, harness, machine), do: Harnesses.app_health(harness, machine)
 
   defp record_transition(kind, owner, machine, prev_status, derived, l1, l2, consecutive_failures) do

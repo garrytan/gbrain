@@ -42,7 +42,6 @@ defmodule GBrain.Fleet.Recovery do
   alias GBrain.Fleet.BlastRadius
   alias GBrain.Machines.Machine
   alias GBrain.Harnesses.Harness
-  alias GBrain.Memories.Memory
 
   @tick_interval :timer.seconds(10)
 
@@ -195,7 +194,6 @@ defmodule GBrain.Fleet.Recovery do
   defp org_budget_available?(%Machine{} = machine) do
     case owner_for(machine) do
       {:harness, %Harness{org_id: org_id}} -> BlastRadius.can_recover_org?(org_id)
-      {:memory, %Memory{org_id: org_id}} -> BlastRadius.can_recover_org?(org_id)
       :no_owner -> true
     end
   end
@@ -262,18 +260,6 @@ defmodule GBrain.Fleet.Recovery do
           {:error, reason} -> {:error, reason}
         end
 
-      {:memory, %Memory{}} ->
-        # `Memories.recreate_machine/1` doesn't exist yet (Memory's
-        # provision path is one-shot today; recreating would need its
-        # own implementation that re-uses the existing volume).
-        # Recovery for a Memory currently bottoms out at :restart;
-        # this attempt records the gap and the ladder moves to the
-        # next step (which will record the same thing again — fine,
-        # we want it visible in the audit trail). When Memories gets
-        # a recreate path, swap this clause for the same shape as
-        # the Harness branch.
-        {:error, :memories_recreate_not_implemented}
-
       :no_owner ->
         {:error, :no_owner}
     end
@@ -284,22 +270,13 @@ defmodule GBrain.Fleet.Recovery do
   defp execute_action(:escalate, _machine), do: :ok
 
   # `Machine` doesn't carry a back-pointer to its owner; we resolve by
-  # asking each kind whether it claims this machine. Cheap — both
-  # queries are indexed.
+  # asking the harness table whether it claims this machine. Cheap —
+  # indexed lookup.
   defp owner_for(%Machine{id: machine_id}) do
-    cond do
-      h = harness_for_machine_id(machine_id) -> {:harness, h}
-      m = memory_for_machine_id(machine_id) -> {:memory, m}
-      true -> :no_owner
+    case GBrain.Repo.get_by(Harness, machine_id: machine_id) do
+      %Harness{} = h -> {:harness, h}
+      nil -> :no_owner
     end
-  end
-
-  defp harness_for_machine_id(machine_id) do
-    GBrain.Repo.get_by(Harness, machine_id: machine_id)
-  end
-
-  defp memory_for_machine_id(machine_id) do
-    GBrain.Repo.get_by(Memory, machine_id: machine_id)
   end
 
   defp broadcast(%Machine{id: id}, payload) do

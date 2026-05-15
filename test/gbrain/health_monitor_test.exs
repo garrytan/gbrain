@@ -58,21 +58,6 @@ defmodule GBrain.HealthMonitorTest do
 
       assert %Machine{status: :degraded} = Machines.current_machine_for(harness)
     end
-
-    test "no-op for :memory kind (Memories has no Lifecycle module yet)" do
-      memory = memory_fixture(org_fixture())
-      {memory, machine} = with_machine(memory, %{status: :degraded})
-
-      assert :ok =
-               HealthMonitor.maybe_recover_lifecycle(
-                 :memory,
-                 memory,
-                 machine,
-                 %{status: :healthy}
-               )
-
-      assert %Machine{status: :degraded} = Machines.current_machine_for(memory)
-    end
   end
 
   describe "interval_seconds_for/1 — per-status probe cadence" do

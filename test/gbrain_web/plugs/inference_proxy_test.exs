@@ -13,16 +13,16 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
 
   alias GBrain.Inference
   alias GBrain.Inference.Usage
-  alias GBrain.Memories.Entitlement, as: MemoryEntitlement
+  alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
   alias GBrain.Repo
 
   setup do
     org = org_fixture()
-    memory = memory_fixture(org)
-    {:ok, _ent} = MemoryEntitlement.changeset(%{memory_id: memory.id}) |> Repo.insert()
-    {:ok, token} = Inference.mint_token({:memory, memory.id})
+    harness = harness_fixture(org)
+    {:ok, _ent} = HarnessEntitlement.changeset(%{harness_id: harness.id}) |> Repo.insert()
+    {:ok, token} = Inference.mint_token({:harness, harness.id})
 
-    %{memory: memory, token: token}
+    %{harness: harness, token: token}
   end
 
   describe "auth bailouts" do
@@ -59,8 +59,8 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
       assert conn.status == 401
     end
 
-    test "revoked token → 401", %{conn: conn, memory: memory, token: token} do
-      :ok = Inference.revoke_token({:memory, memory.id})
+    test "revoked token → 401", %{conn: conn, harness: harness, token: token} do
+      :ok = Inference.revoke_token({:harness, harness.id})
 
       conn =
         conn
@@ -106,10 +106,10 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
   describe "shutoff bailout" do
     test "shutoff → 429 + a usage row tagged shutoff", %{
       conn: conn,
-      memory: memory,
+      harness: harness,
       token: token
     } do
-      :ok = Inference.shutoff({:memory, memory.id}, "smoke test")
+      :ok = Inference.shutoff({:harness, harness.id}, "smoke test")
 
       conn =
         conn
@@ -122,7 +122,7 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
       row =
         Repo.one(
           from(u in Usage,
-            where: u.consumer_type == "memory" and u.consumer_id == ^memory.id,
+            where: u.consumer_type == "harness" and u.consumer_id == ^harness.id,
             order_by: [desc: u.inserted_at],
             limit: 1
           )
@@ -132,8 +132,8 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
     end
 
     test "429 response includes Retry-After (RFC 6585)",
-         %{conn: conn, memory: memory, token: token} do
-      :ok = Inference.shutoff({:memory, memory.id}, "smoke test")
+         %{conn: conn, harness: harness, token: token} do
+      :ok = Inference.shutoff({:harness, harness.id}, "smoke test")
 
       conn =
         conn

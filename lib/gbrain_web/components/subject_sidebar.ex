@@ -1,8 +1,7 @@
 defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   @moduledoc """
   Shared left-rail shell for any "subject-scoped" workspace page —
-  agents (Harness) and brains (Memory) today, future product units
-  tomorrow. Renders:
+  Harness today, future product units tomorrow. Renders:
 
     * subject name (linking back to `/workspace`)
     * status pill (atom routed through `HarnessComponents.status_pill/1`)
@@ -13,10 +12,9 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   Plus a companion mobile topbar that opens the same content
   full-viewport.
 
-  Per-product wrappers (`HarnessSidebar.Components`,
-  `MemorySidebar.Components`) collapse into thin helpers that pass
-  the right nav config — the visual + a11y machinery only lives
-  here.
+  Per-product wrappers (`HarnessSidebar.Components`) collapse into
+  thin helpers that pass the right nav config — the visual + a11y
+  machinery only lives here.
   """
 
   use Phoenix.Component
@@ -35,7 +33,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
 
   attr :subject, :map,
     required: true,
-    doc: "struct with :id and :name (Harness or Memory)"
+    doc: "struct with :id and :name (Harness)"
 
   attr :back_path, :string, required: true, doc: "where the subject-name link goes"
   attr :back_title, :string, required: true, doc: "title= attr for the back link"
