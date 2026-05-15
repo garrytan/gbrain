@@ -219,7 +219,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # panel — even though `Harnesses.log_persistent/2` already writes each
   # provision-flow milestone to the machine_transitions timeline. We
   # project those rows back into the same `{at, msg}` shape the
-  # in-memory log uses, so refreshes come up populated and live events
+  # in-harness log uses, so refreshes come up populated and live events
   # continue to prepend over the seed.
   defp persisted_log(harness) do
     harness

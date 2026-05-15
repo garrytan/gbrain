@@ -154,6 +154,13 @@ defmodule GBrainWeb.Router do
            :show
 
       live "/harnesses/:harness_id/chat", HarnessChatLive, :show
+      live "/harnesses/:harness_id/lately", HarnessLatelyLive, :show
+      live "/harnesses/:harness_id/people", HarnessPeopleLive, :show
+      live "/harnesses/:harness_id/people/:slug", HarnessPersonLive, :show
+      live "/harnesses/:harness_id/records", HarnessRecordsLive, :show
+      live "/harnesses/:harness_id/records/*slug", HarnessRecordsLive, :show
+      live "/harnesses/:harness_id/timeline", HarnessTimelineLive, :show
+      live "/harnesses/:harness_id/search", HarnessSearchLive, :show
       live "/harnesses/:harness_id/notes", HarnessNotesLive, :show
       live "/harnesses/:harness_id/notes/*path", HarnessNotesLive, :show
       live "/harnesses/:harness_id/schedule", HarnessScheduleLive, :show

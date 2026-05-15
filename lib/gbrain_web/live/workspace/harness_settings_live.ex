@@ -144,7 +144,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
             navigate={~p"/workspace/harnesses/#{@harness.id}/confirmation?intent=destroy"}
           >
             Destroying this agent permanently erases its chat history and
-            memory, cancels its Stripe subscription, and removes its
+            harness, cancels its Stripe subscription, and removes its
             compute. Other agents in this org are unaffected.
           </.danger_zone>
         </div>

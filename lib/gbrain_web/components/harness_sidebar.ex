@@ -17,7 +17,8 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
 
   attr :section, :atom,
     required: true,
-    doc: "current page — :chat | :notes | :schedule | :settings"
+    doc:
+      "current page — :chat | :lately | :people | :records | :timeline | :search | :notes | :schedule | :settings"
 
   def sidebar(assigns) do
     assigns = assign(assigns, :nav, nav_for(assigns))
@@ -62,7 +63,32 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   defp nav_for(%{harness: harness, user: user}) do
     base = [
       %{section: :chat, label: "Chat", navigate: ~p"/workspace/harnesses/#{harness.id}/chat"},
-      %{section: :notes, label: "Notes", navigate: ~p"/workspace/harnesses/#{harness.id}/notes"},
+      %{
+        section: :lately,
+        label: "Lately",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/lately"
+      },
+      %{
+        section: :people,
+        label: "People",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/people"
+      },
+      %{
+        section: :records,
+        label: "Records",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/records"
+      },
+      %{
+        section: :timeline,
+        label: "Timeline",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/timeline"
+      },
+      %{
+        section: :search,
+        label: "Search",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/search"
+      },
+      %{section: :notes, label: "Files", navigate: ~p"/workspace/harnesses/#{harness.id}/notes"},
       %{
         section: :schedule,
         label: "Schedule",

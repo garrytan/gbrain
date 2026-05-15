@@ -728,6 +728,37 @@ defmodule GBrain.Harnesses do
   end
 
   @doc """
+  Derive a brain-side slug for an uploaded file. Drop the extension,
+  lowercase, kebab-case, prefix with `inbox/` so uploads land in a
+  predictable directory the agent can review.
+  """
+  @spec slug_for_upload(String.t()) :: String.t()
+  def slug_for_upload(filename) when is_binary(filename) do
+    base =
+      filename
+      |> Path.basename()
+      |> Path.rootname()
+      |> String.downcase()
+      |> String.replace(~r/[^a-z0-9]+/, "-")
+      |> String.trim("-")
+
+    "inbox/" <> if(base == "", do: "untitled", else: base)
+  end
+
+  @doc """
+  Incoming backlinks for a page — pages that link TO `slug`.
+
+  gbrain's MCP surface doesn't expose a `get_backlinks` tool in the
+  current version. Returns `{:ok, []}` as a graceful no-op so the
+  Records UI renders without a "feature unavailable" carve-out.
+  When upstream adds the tool, swap this for a `GBrainCall.call/4`.
+  """
+  @spec get_backlinks(Harness.t(), String.t()) :: {:ok, [map()]} | {:error, term()}
+  def get_backlinks(%Harness{} = _harness, slug) when is_binary(slug) do
+    {:ok, []}
+  end
+
+  @doc """
   Tear down a brain's machine + volume via the adapter and delete the
   machine row. Brain row stays — destruction at that level is a
   separate org-side decision.
