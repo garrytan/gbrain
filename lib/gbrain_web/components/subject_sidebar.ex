@@ -172,7 +172,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
 
   defp sidebar_inner(assigns) do
     ~H"""
-    <div class="px-6 pt-8">
+    <div class="px-6 pt-8 pb-6">
       <.link
         navigate={@back_path}
         title={@back_title}
@@ -180,10 +180,10 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
       >
         {@subject.name}
       </.link>
-      <.status_pill status={@status} class="mt-1 text-[11px]" />
+      <.status_pill status={@status} class="mt-2" />
     </div>
 
-    <nav class="px-3 mt-6 flex-1 min-h-0 flex flex-col gap-2 text-sm">
+    <nav class="px-3 flex-1 min-h-0 flex flex-col gap-7 overflow-y-auto text-sm pb-4">
       <.nav_entry :for={entry <- @nav} entry={entry} section={@section} />
     </nav>
 
@@ -195,7 +195,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
       <p class="text-sm leading-tight truncate text-base-content/80">
         {@user.name || @user.email}
       </p>
-      <p :if={@user.name} class="text-[11px] text-base-content/50 truncate mt-0.5">
+      <p :if={@user.name} class="text-sm text-base-content/50 truncate mt-0.5">
         {@user.email}
       </p>
     </.link>
@@ -204,6 +204,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
 
   attr :navigate, :string, required: true
   attr :active?, :boolean, required: true
+  attr :variant, :atom, default: :default, values: [:default, :muted]
   slot :inner_block, required: true
 
   defp nav_link(assigns) do
@@ -211,11 +212,12 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
     <.link
       navigate={@navigate}
       class={[
-        "px-3 py-1.5 rounded transition-colors",
-        if(@active?,
-          do: "bg-base-content/5 text-base-content",
-          else: "text-base-content/60 hover:text-base-content hover:bg-base-content/5"
-        )
+        "px-3 py-1.5 rounded-md transition-colors leading-snug",
+        cond do
+          @active? -> "bg-base-content/10 text-base-content"
+          @variant == :muted -> "text-base-content/50 hover:text-base-content hover:bg-base-content/5"
+          true -> "text-base-content/75 hover:text-base-content hover:bg-base-content/5"
+        end
       ]}
     >
       {render_slot(@inner_block)}
@@ -224,27 +226,32 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   end
 
   # Discriminator: presence of `:items` means group, otherwise bare
-  # item. Groups render a small uppercase label divider above their
-  # items so the eye can land on the section quickly.
+  # item. Groups render a small uppercase label above their items —
+  # tight rhythm (no gap between label and first item, tiny gap
+  # between items, generous gap between groups via the nav-level
+  # `gap-7`).
   attr :entry, :map, required: true
   attr :section, :any, required: true
 
   defp nav_entry(%{entry: %{items: _}} = assigns) do
     ~H"""
-    <div class="flex flex-col gap-0.5">
+    <div>
       <p
         :if={@entry[:label]}
-        class="px-3 pt-1 text-sm uppercase tracking-wider text-base-content/40"
+        class="px-3 mb-2 text-sm uppercase tracking-[0.18em] text-base-content/40 font-medium"
       >
         {@entry.label}
       </p>
-      <.nav_link
-        :for={item <- @entry.items}
-        navigate={item.navigate}
-        active?={@section == item.section}
-      >
-        {item.label}
-      </.nav_link>
+      <div class="flex flex-col">
+        <.nav_link
+          :for={item <- @entry.items}
+          navigate={item.navigate}
+          active?={@section == item.section}
+          variant={item[:variant] || :default}
+        >
+          {item.label}
+        </.nav_link>
+      </div>
     </div>
     """
   end

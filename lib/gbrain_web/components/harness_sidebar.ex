@@ -88,12 +88,6 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   end
 
   defp chat_items(harness) do
-    new_chat = %{
-      section: :new_chat,
-      label: "+ New chat",
-      navigate: ~p"/workspace/harnesses/#{harness.id}/chats/new"
-    }
-
     existing =
       harness
       |> Chats.list()
@@ -105,7 +99,18 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
         }
       end)
 
-    [new_chat | existing]
+    # New chat goes at the *end* of the list — that's where a user
+    # who's scanning their threads finishes reading, and it reads
+    # like the natural "what's next" affordance. Rendered with the
+    # :muted variant so it's clearly an action, not a chat thread.
+    new_chat = %{
+      section: :new_chat,
+      label: "+ New chat",
+      navigate: ~p"/workspace/harnesses/#{harness.id}/chats/new",
+      variant: :muted
+    }
+
+    existing ++ [new_chat]
   end
 
   defp chat_label(%{name: name}) when is_binary(name) and name != "", do: name
