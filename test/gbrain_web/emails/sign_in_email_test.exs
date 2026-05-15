@@ -9,7 +9,7 @@ defmodule GBrainWeb.Emails.SignInEmailTest do
     test "sets to, from, and subject" do
       email = SignInEmail.build("brad@example.com", @link)
 
-      assert email.subject == "Sign in to GBrain"
+      assert email.subject == "Sign in to gbrain"
       assert [{_, "brad@example.com"}] = email.to
 
       # from is pulled from application config; in test we just assert

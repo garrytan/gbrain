@@ -55,7 +55,7 @@ defmodule GBrainWeb.Auth.EmailControllerTest do
       assert redirected_to(conn) == ~p"/auth/email/sent"
 
       assert_email_sent(fn email ->
-        assert email.subject == "Sign in to GBrain"
+        assert email.subject == "Sign in to gbrain"
         assert {_, "brad@example.com"} = hd(email.to)
         assert email.text_body =~ "/auth/email/claim/"
         true

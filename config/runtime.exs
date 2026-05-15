@@ -203,7 +203,7 @@ if is_binary(resend["api_key"]) and resend["api_key"] != "" do
 end
 
 config :gbrain, :mail,
-  from_name: resend["from_name"] || "GBrain",
+  from_name: resend["from_name"] || "gbrain",
   from_address: resend["from_address"] || "noreply@gbrain.io"
 
 # Swoosh uses Finch as its HTTP client for API-based adapters (Resend,
