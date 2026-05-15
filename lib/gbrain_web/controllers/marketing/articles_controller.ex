@@ -24,6 +24,11 @@ defmodule GBrainWeb.Marketing.ArticlesController do
   def index(conn, _params) do
     conn
     |> assign(:page_title, "Articles")
+    |> assign(:og_title, "Articles · gbrain")
+    |> assign(
+      :og_description,
+      "Updates, ideas, and product notes from the team building gbrain."
+    )
     |> assign(:articles, GBrain.Articles.published())
     |> put_view(GBrainWeb.Marketing.ArticlesHTML)
     |> render(:index)
@@ -66,8 +71,36 @@ defmodule GBrainWeb.Marketing.ArticlesController do
     conn
     |> put_view(GBrainWeb.Marketing.ArticlesHTML)
     |> assign(:page_title, article.title || "Article")
+    |> assign(:og_title, article.title || "Article")
+    |> assign(:og_type, "article")
+    |> assign(:og_description, article_description(article))
+    |> assign(:article_published_at, article.published_at)
+    |> assign(:article_author, article.author)
     |> assign(:article, article)
     |> render(:show)
+  end
+
+  # Description for OG / Twitter / <meta name="description">. Subtitle is
+  # already the dek the author wrote — use it verbatim when present.
+  # Otherwise build an excerpt from the rendered body, stripped of HTML
+  # and clamped so the social preview doesn't truncate mid-word.
+  defp article_description(%Page{subtitle: s}) when is_binary(s) and s != "", do: s
+
+  defp article_description(%Page{body_html: html}) do
+    text =
+      (html || "")
+      |> String.replace(~r/<[^>]+>/, " ")
+      |> String.replace(~r/\s+/, " ")
+      |> String.trim()
+
+    if String.length(text) <= 200 do
+      text
+    else
+      text
+      |> String.slice(0, 197)
+      |> String.replace(~r/\s+\S*\z/, "")
+      |> Kernel.<>("…")
+    end
   end
 
   defp serve_raw_markdown(conn, %Page{body_md: body_md, source_path: src}) do

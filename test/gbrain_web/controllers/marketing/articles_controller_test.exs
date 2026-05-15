@@ -43,6 +43,31 @@ defmodule GBrainWeb.Marketing.ArticlesControllerTest do
       end
     end
 
+    test "renders article-shaped OG + Twitter meta tags", %{conn: conn} do
+      [%Page{} = a | _] = GBrain.Articles.published()
+      resp = get(conn, "/articles/" <> a.slug)
+      body = resp.resp_body
+
+      assert resp.status == 200
+      assert body =~ ~s(property="og:type" content="article")
+      assert body =~ ~s(property="og:title" content=") <> a.title
+      assert body =~ ~s(property="og:site_name" content="gbrain")
+
+      if a.published_at not in [nil, ""] do
+        assert body =~ ~s(property="article:published_time" content=") <> a.published_at
+      end
+
+      if a.author not in [nil, ""] do
+        assert body =~ ~s(property="article:author" content=") <> a.author
+      end
+
+      # Description shows up in all three places (meta description,
+      # og:description, twitter:description) when an article sets one.
+      assert body =~ ~s(name="description" content=")
+      assert body =~ ~s(property="og:description" content=")
+      assert body =~ ~s(name="twitter:description" content=")
+    end
+
     test "missing slug returns 404", %{conn: conn} do
       resp = get(conn, "/articles/this-does-not-exist")
       assert resp.status == 404

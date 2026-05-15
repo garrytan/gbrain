@@ -35,6 +35,42 @@
     <meta name="twitter:card" content="summary_large_image" />
 
     <%!--
+      Per-page OpenGraph + Twitter metadata. Pages opt-in by setting
+      `@og_title` / `@og_description` / `@og_type` (default "website";
+      articles set "article") / `@og_url` (defaults to the current
+      URL). Article-specific tags (`article:published_time`,
+      `article:author`) only render when the assigns are set.
+      Falls through to the page title + a default site name when a
+      page doesn't set anything, so we never emit an empty social
+      card.
+    --%>
+    <meta property="og:site_name" content="gbrain" />
+    <meta
+      property="og:title"
+      content={assigns[:og_title] || assigns[:page_title] || "gbrain"}
+    />
+    <meta
+      property="og:url"
+      content={assigns[:og_url] || GBrainWeb.Endpoint.url() <> @conn.request_path}
+    />
+    <meta property="og:type" content={assigns[:og_type] || "website"} />
+    <meta
+      name="twitter:title"
+      content={assigns[:og_title] || assigns[:page_title] || "gbrain"}
+    />
+    <%= if desc = assigns[:og_description] do %>
+      <meta name="description" content={desc} />
+      <meta property="og:description" content={desc} />
+      <meta name="twitter:description" content={desc} />
+    <% end %>
+    <%= if pub = assigns[:article_published_at] do %>
+      <meta property="article:published_time" content={pub} />
+    <% end %>
+    <%= if author = assigns[:article_author] do %>
+      <meta property="article:author" content={author} />
+    <% end %>
+
+    <%!--
       Self-hosted fonts. The @font-face declarations live in
       assets/css/_fonts.css and ship inside the bundled app.css;
       these preloads warm the cache for the two faces used in the
