@@ -47,7 +47,7 @@ We don't sell, rent, or syndicate customer data or personal data to anyone.
 
 **Customer data** lives on the dedicated compute we provision for each brain. Each brain has its own compute and its own encrypted storage volume, sized to the brain's plan tier. No two brains share storage. Storage is encrypted at rest by the platform. All processing happens in the United States.
 
-**Account data** lives in our control plane: a managed Postgres database, encrypted at rest, in the same country. OAuth tokens for connected sources get a second layer of encryption at the application layer (AES-GCM with a per-target master key) before they're written.
+**Account data** lives in our control plane: a managed Postgres database, encrypted at rest, in the same country. OAuth tokens for connected sources get a second layer of encryption at the application layer (AES-GCM) before they're written.
 
 **Operational telemetry** lives in our compute provider's logging and metrics systems, plus our own log aggregation. Retention is in section 6.
 
