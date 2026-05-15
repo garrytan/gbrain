@@ -32,11 +32,14 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
   end
 
   describe "GET / with the waitlist gate active" do
-    test "anonymous visitor sees the bare waitlist landing", %{conn: conn} do
+    test "anonymous visitor sees the bare waitlist landing with inline sign-in", %{conn: conn} do
       activate_waitlist()
       response = get(conn, "/")
       body = html_response(response, 200)
-      assert body =~ "Sign in to join"
+      # Inline sign-in options are right on the landing — no extra click through /sign-in.
+      assert body =~ "Continue with Google"
+      assert body =~ ~s(action="/auth/email")
+      assert body =~ "Email me a sign-in link"
       # The bare landing must NOT leak full marketing detail
       refute body =~ "Three things"
     end
@@ -69,7 +72,8 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       body = html_response(response, 200)
       # Full marketing landing copy
       assert body =~ "Three things"
-      refute body =~ "Sign in to join"
+      # The waitlist-landing inline form must NOT appear when the gate is off.
+      refute body =~ "Email me a sign-in link"
     end
   end
 
@@ -101,7 +105,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       response = conn |> signed_in(user) |> get("/home")
       body = html_response(response, 200)
       assert body =~ "Three things"
-      refute body =~ "Sign in to join"
+      refute body =~ "Email me a sign-in link"
     end
   end
 end
