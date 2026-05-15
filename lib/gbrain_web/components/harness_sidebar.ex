@@ -70,6 +70,11 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
         section: :schedule,
         label: "Schedule",
         navigate: ~p"/workspace/harnesses/#{harness.id}/schedule"
+      },
+      %{
+        section: :skills,
+        label: "Skills",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/skills"
       }
     ]
 

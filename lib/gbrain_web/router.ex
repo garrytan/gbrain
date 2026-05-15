@@ -191,6 +191,7 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/timeline", HarnessTimelineLive, :show
       live "/harnesses/:harness_id/search", HarnessSearchLive, :show
       live "/harnesses/:harness_id/schedule", HarnessScheduleLive, :show
+      live "/harnesses/:harness_id/skills", HarnessSkillsLive, :show
       live "/harnesses/:harness_id/settings", HarnessSettingsLive, :show
       live "/harnesses/:harness_id/confirmation", HarnessConfirmationLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
