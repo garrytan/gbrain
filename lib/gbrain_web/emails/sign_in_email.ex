@@ -15,7 +15,7 @@ defmodule GBrainWeb.Emails.SignInEmail do
     expires_minutes = Keyword.get(opts, :expires_minutes, 15)
     from_cfg = Application.get_env(:gbrain, :mail, [])
     from_name = Keyword.get(from_cfg, :from_name, "GBrain")
-    from_address = Keyword.get(from_cfg, :from_address, "noreply@gbrain.xyz")
+    from_address = Keyword.get(from_cfg, :from_address, "noreply@gbrain.io")
 
     new()
     |> to(to_email)

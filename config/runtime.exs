@@ -204,7 +204,7 @@ end
 
 config :gbrain, :mail,
   from_name: resend["from_name"] || "GBrain",
-  from_address: resend["from_address"] || "noreply@gbrain.xyz"
+  from_address: resend["from_address"] || "noreply@gbrain.io"
 
 # Swoosh uses Finch as its HTTP client for API-based adapters (Resend,
 # Postmark, …). Tell it which named pool to use; the pool itself is
