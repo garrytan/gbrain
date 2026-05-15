@@ -1,0 +1,77 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-baseline justify-between">
+    <.link
+      navigate={~p"/"}
+      class="text-sm opacity-60 hover:opacity-100 transition-opacity"
+    >
+      ← gbrain.io
+    </.link>
+    <a
+      href={~p"/articles.rss"}
+      class="text-xs opacity-60 hover:opacity-100 transition-opacity"
+      title="RSS feed"
+    >
+      RSS
+    </a>
+  </header>
+
+  <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-16 pb-24">
+    <div class="rise rise-1 mb-16">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">Articles</p>
+      <h1 class="display text-4xl md:text-5xl mt-3 leading-[1.05] tracking-tight">
+        Notes from the team <span class="display-italic">building gbrain.</span>
+      </h1>
+      <p class="mt-6 text-lg text-base-content/70 leading-relaxed">
+        Product updates, ideas about agents, and the occasional behind-the-scenes
+        from running hosted AI for small teams.
+      </p>
+    </div>
+
+    <ul :if={@articles != []} class="border-t border-base-300/60">
+      <li
+        :for={{a, i} <- Enum.with_index(@articles)}
+        class={"rise rise-#{rem(i, 4) + 2}"}
+      >
+        <.link
+          navigate={article_url(a)}
+          class="group block py-8 border-b border-base-300/60 hover:border-base-content/40 transition-colors"
+        >
+          <p class="text-xs tracking-[0.2em] uppercase opacity-60">
+            {format_date(a.published_at)}
+            <%= if a.author not in [nil, ""] do %>
+              · {a.author}
+            <% end %>
+          </p>
+          <h2 class="display text-2xl md:text-3xl mt-2 leading-tight group-hover:text-primary transition-colors">
+            {a.title || a.slug}
+          </h2>
+          <p
+            :if={a.subtitle not in [nil, ""]}
+            class="mt-3 text-base text-base-content/70 leading-relaxed"
+          >
+            {a.subtitle}
+          </p>
+        </.link>
+      </li>
+    </ul>
+
+    <p
+      :if={@articles == []}
+      class="text-base text-base-content/60 border-t border-base-300/60 pt-12"
+    >
+      Nothing here yet. The first post is coming soon.
+    </p>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50 flex items-center justify-between gap-4 flex-wrap">
+    <span>
+      Subscribe via <a href={~p"/articles.rss"} class="underline hover:text-base-content">RSS</a>.
+    </span>
+    <.link
+      navigate={~p"/trust"}
+      class="opacity-80 hover:opacity-100 hover:text-base-content transition-opacity"
+    >
+      Terms, privacy, security
+    </.link>
+  </footer>
+</div>

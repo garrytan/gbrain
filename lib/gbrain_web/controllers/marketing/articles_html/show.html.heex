@@ -1,0 +1,57 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8 flex items-baseline justify-between">
+    <.link
+      navigate={~p"/articles"}
+      class="text-sm opacity-60 hover:opacity-100 transition-opacity"
+    >
+      ← Articles
+    </.link>
+    <a
+      href={raw_md_url(@article)}
+      class="text-xs opacity-60 hover:opacity-100 transition-opacity"
+      title="View raw markdown source"
+    >
+      View as Markdown
+    </a>
+  </header>
+
+  <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-24">
+    <article>
+      <div class="rise rise-1">
+        <p class="text-xs tracking-[0.2em] uppercase opacity-60">
+          <%= if @article.published_at not in [nil, ""] do %>
+            {format_date(@article.published_at)}
+          <% end %>
+          <%= if @article.author not in [nil, ""] do %>
+            · {@article.author}
+          <% end %>
+        </p>
+        <h1 class="display text-3xl md:text-5xl mt-3 leading-[1.05] tracking-tight">
+          {@article.title}
+        </h1>
+        <p
+          :if={@article.subtitle not in [nil, ""]}
+          class="mt-5 text-lg md:text-xl text-base-content/70 leading-relaxed"
+        >
+          {@article.subtitle}
+        </p>
+      </div>
+
+      <section class="prose mt-12 rise rise-2">
+        {Phoenix.HTML.raw(@article.body_html)}
+      </section>
+    </article>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50 flex items-center justify-between gap-4 flex-wrap">
+    <.link
+      navigate={~p"/articles"}
+      class="opacity-80 hover:opacity-100 hover:text-base-content transition-opacity"
+    >
+      More articles →
+    </.link>
+    <a href={~p"/articles.rss"} class="opacity-80 hover:opacity-100 transition-opacity">
+      Subscribe via RSS
+    </a>
+  </footer>
+</div>
