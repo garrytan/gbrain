@@ -11,9 +11,9 @@ defmodule GBrain.Fleet.Drift do
 
   Image refs come in three common shapes:
 
-    1. `registry.fly.io/gbrain-runtime-gbrain:f91a320` — tag-pinned
-    2. `registry.fly.io/gbrain-runtime-gbrain:latest` — tag-floating
-    3. `registry.fly.io/gbrain-runtime-gbrain@sha256:abcd…` — digest-pinned
+    1. `registry.fly.io/gbrain-runtime-openclaw:f91a320` — tag-pinned
+    2. `registry.fly.io/gbrain-runtime-openclaw:latest` — tag-floating
+    3. `registry.fly.io/gbrain-runtime-openclaw@sha256:abcd…` — digest-pinned
 
   For phase 3 we compare exact strings (after a `String.trim/1`).
   False positives on the digest-vs-tag case are acceptable — the

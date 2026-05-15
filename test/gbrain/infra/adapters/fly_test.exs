@@ -126,7 +126,7 @@ defmodule GBrain.Infra.Adapters.FlyTest do
 
   describe "build_create_machine_body/2 — health checks" do
     @opts [
-      image: "registry.fly.io/gbrain-runtime-gbrain:latest",
+      image: "registry.fly.io/gbrain-runtime-openclaw:latest",
       size: "shared-cpu-1x",
       memory_mb: 1024
     ]

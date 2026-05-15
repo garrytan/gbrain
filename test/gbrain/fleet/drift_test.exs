@@ -12,14 +12,14 @@ defmodule GBrain.Fleet.DriftTest do
 
   describe "compare/2" do
     test "exact match → aligned" do
-      ref = "registry.fly.io/gbrain-runtime-gbrain:f91a320"
+      ref = "registry.fly.io/gbrain-runtime-openclaw:f91a320"
       assert Drift.compare(ref, ref) == :aligned
     end
 
     test "different tags on the same repo → drifted" do
       assert Drift.compare(
-               "registry.fly.io/gbrain-runtime-gbrain:f91a320",
-               "registry.fly.io/gbrain-runtime-gbrain:abc1234"
+               "registry.fly.io/gbrain-runtime-openclaw:f91a320",
+               "registry.fly.io/gbrain-runtime-openclaw:abc1234"
              ) == :drifted
     end
 
@@ -28,8 +28,8 @@ defmodule GBrain.Fleet.DriftTest do
       # looking at the admin row decides whether to act. Phase 4
       # reconciliation does a registry lookup when it matters.
       assert Drift.compare(
-               "registry.fly.io/gbrain-runtime-gbrain@sha256:abcd",
-               "registry.fly.io/gbrain-runtime-gbrain:f91a320"
+               "registry.fly.io/gbrain-runtime-openclaw@sha256:abcd",
+               "registry.fly.io/gbrain-runtime-openclaw:f91a320"
              ) == :drifted
     end
 
