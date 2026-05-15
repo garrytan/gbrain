@@ -39,6 +39,7 @@
 
 import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
 import { promises as fs, type Stats } from "node:fs";
+import { spawn } from "node:child_process";
 import path from "node:path";
 
 import { verifyAuthHeader } from "./auth.js";
@@ -61,7 +62,18 @@ export interface NotesServerConfig {
   logger?: Pick<Console, "log" | "warn" | "error">;
   /** Max files to return from the index. Defaults to 500. */
   listLimit?: number;
+  /**
+   * Override the gbrain MCP-call runner. Production uses
+   * `spawn("gbrain", ["call", tool, argsJson])`; tests inject a fake
+   * to avoid needing a real gbrain binary on PATH.
+   */
+  gbrainRunner?: GbrainRunner;
 }
+
+export type GbrainRunner = (
+  tool: string,
+  args: unknown,
+) => Promise<GbrainCallResult>;
 
 export interface NotesServer {
   /** Stop the HTTP server. Idempotent. */
@@ -79,6 +91,7 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
   const port = cfg.port ?? DEFAULT_PORT;
   const host = cfg.host ?? "::";
   const listLimit = cfg.listLimit ?? DEFAULT_LIST_LIMIT;
+  const gbrainRunner = cfg.gbrainRunner ?? defaultGbrainRunner;
 
   const server = createServer(async (req, res) => {
     try {
@@ -88,6 +101,7 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
         notesRoot: cfg.notesRoot,
         listLimit,
         log,
+        gbrainRunner,
       });
     } catch (err) {
       log.error(`${TAG} unhandled error`, err);
@@ -134,6 +148,7 @@ interface HandlerCtx {
   notesRoot: string;
   listLimit: number;
   log: Pick<Console, "log" | "warn" | "error">;
+  gbrainRunner: GbrainRunner;
 }
 
 async function handleRequest(
@@ -141,14 +156,11 @@ async function handleRequest(
   res: ServerResponse,
   ctx: HandlerCtx,
 ): Promise<void> {
-  if (req.method !== "GET") {
-    return respondJson(res, 405, { error: "method_not_allowed" });
-  }
-
+  const method = req.method ?? "";
   const url = req.url ?? "/";
   // Strip query string for path matching + JWT req-binding. The JWT's
-  // `req` claim is "GET /gbrain/notes" or "GET /gbrain/notes/<path>"
-  // — the query string is not part of the bound request.
+  // `req` claim is "<METHOD> <PATH>" — query string is not part of
+  // the bound request.
   const [pathOnly, queryString] = url.split("?", 2);
   const safePath = pathOnly ?? "/";
 
@@ -158,11 +170,25 @@ async function handleRequest(
   const authResult = verifyAuthHeader(req.headers.authorization, {
     secret: ctx.authToken,
     harnessId: ctx.harnessId,
-    method: "GET",
+    method,
     pathOnly: safePath,
   });
   if (!authResult.ok) {
     return respondJson(res, authResult.status, { error: authResult.reason });
+  }
+
+  // Generic gbrain MCP-tool passthrough — POST /gbrain/call/<tool>
+  // with a JSON body containing the tool's arguments. Mothership uses
+  // this to read pages/facts/entities for the brain-browser surfaces.
+  // Allowlisted at the plugin level so a leaked JWT can't invoke
+  // destructive tools (delete_page, forget_fact, etc.).
+  if (method === "POST" && safePath.startsWith("/gbrain/call/")) {
+    const tool = safePath.slice("/gbrain/call/".length);
+    return await respondMcpCall(req, res, ctx, tool);
+  }
+
+  if (method !== "GET") {
+    return respondJson(res, 405, { error: "method_not_allowed" });
   }
 
   if (safePath === "/gbrain/notes" || safePath === "/gbrain/notes/") {
@@ -182,6 +208,163 @@ async function handleRequest(
   }
 
   respondJson(res, 404, { error: "not_found" });
+}
+
+// MCP-tool allowlist. Adding a tool here = mothership can invoke it
+// via `Harnesses.gbrain_call(harness, tool, args)`. Keep this list
+// narrow — every entry is implicit grant of remote authority. NEVER
+// list destructive tools (delete_page, forget_fact, purge_*). Adding
+// one is a security-review event.
+const ALLOWED_TOOLS = new Set([
+  "list_pages",
+  "get_page",
+  "search",
+  "recall",
+  "put_page",
+  "list_links",
+  "stats",
+]);
+const SAFE_TOOL_NAME = /^[a-z_][a-z0-9_]*$/;
+const MAX_BODY_BYTES = 64 * 1024;
+
+async function respondMcpCall(
+  req: IncomingMessage,
+  res: ServerResponse,
+  ctx: HandlerCtx,
+  tool: string,
+): Promise<void> {
+  if (!SAFE_TOOL_NAME.test(tool)) {
+    return respondJson(res, 400, { error: "invalid_tool_name" });
+  }
+
+  if (!ALLOWED_TOOLS.has(tool)) {
+    return respondJson(res, 403, { error: "tool_not_allowed", tool });
+  }
+
+  const body = await readJsonBody(req);
+  if (body.error) {
+    return respondJson(res, body.status, { error: body.error });
+  }
+
+  const args = body.value ?? {};
+
+  try {
+    const result = await ctx.gbrainRunner(tool, args);
+    res.statusCode = 200;
+    res.setHeader("content-type", "application/json; charset=utf-8");
+    // gbrain's stdout is the canonical JSON result — pass it through
+    // verbatim instead of re-encoding (preserves number precision,
+    // key ordering, etc.).
+    res.end(result.stdout);
+  } catch (err) {
+    ctx.log.error(`${TAG} gbrain call ${tool} failed`, err);
+    const message = err instanceof Error ? err.message : String(err);
+    respondJson(res, 502, { error: "gbrain_call_failed", reason: message });
+  }
+}
+
+export interface GbrainCallResult {
+  stdout: string;
+}
+
+/**
+ * Production runner: spawn `gbrain call <tool> '<json>'` against the
+ * container's gbrain CLI. HOME=/data is required so gbrain finds its
+ * pglite at /data/.gbrain/brain.pglite (set by the runtime entrypoint).
+ * Validates the output is parseable JSON before returning so a
+ * malformed stdout (banner noise prepended, etc.) surfaces as a 502
+ * instead of corrupting the response stream.
+ */
+const defaultGbrainRunner: GbrainRunner = (tool, args) => {
+  return new Promise<GbrainCallResult>((resolve, reject) => {
+    const argsJson = JSON.stringify(args);
+
+    const child = spawn("gbrain", ["call", tool, argsJson], {
+      env: { ...process.env, HOME: "/data" },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+
+    let stdout = "";
+    let stderr = "";
+    let truncated = false;
+
+    child.stdout.on("data", (chunk: Buffer) => {
+      stdout += chunk.toString("utf8");
+      if (stdout.length > 4 * 1024 * 1024) {
+        truncated = true;
+        child.kill("SIGTERM");
+      }
+    });
+
+    child.stderr.on("data", (chunk: Buffer) => {
+      stderr += chunk.toString("utf8");
+    });
+
+    child.on("error", (err) => reject(err));
+
+    child.on("close", (code) => {
+      if (truncated) {
+        return reject(new Error("gbrain stdout exceeded 4MB cap"));
+      }
+      if (code !== 0) {
+        return reject(
+          new Error(
+            `gbrain exited with code ${code}: ${stderr.trim().slice(0, 500)}`,
+          ),
+        );
+      }
+      try {
+        JSON.parse(stdout);
+      } catch {
+        return reject(
+          new Error(
+            `gbrain stdout was not valid JSON (first 200 chars: ${stdout.slice(0, 200)})`,
+          ),
+        );
+      }
+      resolve({ stdout });
+    });
+  });
+};
+
+interface ReadJsonResult {
+  error?: string;
+  status?: 400 | 413;
+  value?: unknown;
+}
+
+async function readJsonBody(req: IncomingMessage): Promise<ReadJsonResult> {
+  return new Promise((resolve) => {
+    let raw = "";
+    let tooLarge = false;
+
+    req.on("data", (chunk: Buffer) => {
+      if (tooLarge) return;
+      raw += chunk.toString("utf8");
+      if (raw.length > MAX_BODY_BYTES) {
+        tooLarge = true;
+      }
+    });
+
+    req.on("end", () => {
+      if (tooLarge) {
+        return resolve({ error: "body_too_large", status: 413 });
+      }
+      const trimmed = raw.trim();
+      if (trimmed === "") {
+        return resolve({ value: {} });
+      }
+      try {
+        resolve({ value: JSON.parse(trimmed) });
+      } catch {
+        resolve({ error: "invalid_json", status: 400 });
+      }
+    });
+
+    req.on("error", () => {
+      resolve({ error: "request_aborted", status: 400 });
+    });
+  });
 }
 
 async function respondCron(res: ServerResponse, ctx: HandlerCtx): Promise<void> {
