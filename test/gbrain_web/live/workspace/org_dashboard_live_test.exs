@@ -69,15 +69,13 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       assert html =~ "Acme Inc"
     end
 
-    test "shows Launch tiles for both agents and brains when the org has neither", %{conn: conn} do
+    test "shows the Launch Agent tile when the org has no harnesses", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
 
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
       assert html =~ "Launch Agent"
-      assert html =~ "Launch Brain"
       assert html =~ ~s|href="/checkout/harness"|
-      assert html =~ ~s|href="/checkout/brain"|
     end
 
     test "lists brains and links each to its chat page", %{conn: conn} do

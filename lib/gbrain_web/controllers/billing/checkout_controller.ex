@@ -9,10 +9,6 @@ defmodule GBrainWeb.Billing.CheckoutController do
         Provision a blank agent (Harness). Linked from the org
         dashboard's "Launch Agent" tile.
 
-      GET /checkout/brain                   → brain/2
-        Provision a blank brain (Memory). Linked from the org
-        dashboard's "Launch Brain" tile.
-
       GET /checkout/abilities/:ability_id   → ability/2
         Provision an agent pre-loaded with the named ability. Linked
         from /abilities/:id "Start" button.
@@ -20,16 +16,13 @@ defmodule GBrainWeb.Billing.CheckoutController do
       GET /checkout/success                 → success/2
         Stripe redirects here on agent (harness) payment success.
 
-      GET /checkout/brain/success           → brain_success/2
-        Stripe redirects here on brain (memory) payment success.
-
   Anonymous visits to any start action bounce through OAuth, which
   redirects back to the same URL after sign-in.
   """
 
   use GBrainWeb, :controller
 
-  alias GBrain.{Abilities, Accounts, Harnesses, Memories, Customers, Orgs, Plans, Billing.Stripe}
+  alias GBrain.{Abilities, Accounts, Harnesses, Customers, Orgs, Plans, Billing.Stripe}
 
   # ── Harness (agent) flow ─────────────────────────────────────────
 
@@ -99,54 +92,6 @@ defmodule GBrainWeb.Billing.CheckoutController do
     conn |> put_flash(:error, "Missing checkout session.") |> redirect(to: ~p"/")
   end
 
-  # ── Brain (memory) flow ──────────────────────────────────────────
-
-  def brain(conn, _params) do
-    case conn.assigns[:current_user] do
-      nil ->
-        conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/checkout/brain"}")
-
-      user ->
-        begin_memory(conn, user)
-    end
-  end
-
-  def brain_success(conn, %{"session_id" => session_id}) do
-    pending = get_session(conn, :pending_memory) || %{}
-    current_user = conn.assigns[:current_user]
-
-    with {:ok, session} <- Stripe.retrieve_checkout_session(session_id),
-         "paid" <- session["payment_status"],
-         :ok <- authorize_session_for(current_user, session),
-         {:ok, memory, _entitlement, _org} <- finalize_memory(session, pending) do
-      {:ok, _job} = GBrain.Workers.ProvisionMemory.enqueue(memory)
-
-      conn
-      |> delete_session(:pending_memory)
-      |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/workspace/brains/#{memory.id}")
-    else
-      {:already_provisioned, memory, _org} ->
-        conn
-        |> delete_session(:pending_memory)
-        |> redirect(to: ~p"/workspace/brains/#{memory.id}")
-
-      {:error, :unauthorized} ->
-        conn
-        |> put_flash(:error, "That checkout session belongs to a different account.")
-        |> redirect(to: ~p"/")
-
-      _ ->
-        conn
-        |> put_flash(:error, "Something went wrong verifying your payment.")
-        |> redirect(to: ~p"/")
-    end
-  end
-
-  def brain_success(conn, _params) do
-    conn |> put_flash(:error, "Missing checkout session.") |> redirect(to: ~p"/")
-  end
-
   @doc false
   # The success URL carries the Stripe session_id in the query string
   # — meaning anyone who lands on it (link forwarded, browser history
@@ -184,23 +129,6 @@ defmodule GBrainWeb.Billing.CheckoutController do
     )
   end
 
-  defp begin_memory(conn, user) do
-    {:ok, org} = Orgs.ensure_default_for(user)
-    plan = memory_plan()
-
-    pending = %{
-      "org_id" => org.id,
-      "name" => derive_memory_name(user),
-      "plan_id" => plan.id
-    }
-
-    conn
-    |> put_session(:pending_memory, pending)
-    |> begin_checkout(plan, user, org,
-      success_path: ~p"/checkout/brain/success?session_id={CHECKOUT_SESSION_ID}"
-    )
-  end
-
   defp maybe_put_ability(pending, nil), do: pending
   defp maybe_put_ability(pending, %{id: id}), do: Map.put(pending, "ability_id", id)
 
@@ -232,22 +160,11 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   # The plan that drives harness provisioning. Hardcoded id so a future
   # cheaper plan in `priv/plans/` can't accidentally become the default.
-  # See `Memories.plan_for/1` + `Harnesses.plan_for/1` for the
-  # provision-side equivalents.
+  # See `Harnesses.plan_for/1` for the provision-side equivalent.
   defp harness_plan do
     case Plans.get("starter") do
       nil -> raise "starter plan missing — priv/plans/starter/plan.md should be present"
       plan -> plan
-    end
-  end
-
-  defp memory_plan do
-    case Plans.get("brain-starter") do
-      nil ->
-        raise "brain-starter plan missing — priv/plans/brain-starter/plan.md should be present"
-
-      plan ->
-        plan
     end
   end
 
@@ -258,11 +175,6 @@ defmodule GBrainWeb.Billing.CheckoutController do
   defp derive_harness_name(user) do
     first = first_name(user) || "My"
     "#{first}'s agent"
-  end
-
-  defp derive_memory_name(user) do
-    first = first_name(user) || "My"
-    "#{first}'s brain"
   end
 
   defp first_name(%{name: name}) when is_binary(name) do
@@ -314,42 +226,11 @@ defmodule GBrainWeb.Billing.CheckoutController do
     end
   end
 
-  defp finalize_memory(session, pending) do
-    subscription_id = extract_subscription_id(session)
-    customer_id = session["customer"]
-
-    case Memories.get_memory_by_subscription(subscription_id) do
-      %GBrain.Memories.Memory{} = existing ->
-        org = Orgs.get(existing.org_id)
-        {:already_provisioned, existing, org}
-
-      nil ->
-        with {:ok, {user_id, _org_id_from_ref, _plan_id}} <-
-               parse_client_ref(session["client_reference_id"]),
-             user when not is_nil(user) <- Accounts.get_user(user_id),
-             {:ok, _customer} <-
-               if(customer_id, do: Customers.ensure_for_user(user, customer_id), else: {:ok, nil}),
-             %{} = pending <- pending,
-             org_id <- Map.get(pending, "org_id"),
-             org when not is_nil(org) <- org_id && GBrain.Repo.get(GBrain.Orgs.Org, org_id),
-             {:ok, memory} <- create_memory(org, pending),
-             {:ok, entitlement} <- Memories.record_entitlement(memory, subscription_id) do
-          {:ok, memory, entitlement, org}
-        end
-    end
-  end
-
   defp create_harness(org, %{"name" => name}, opts) do
     Harnesses.create(org, %{"name" => name}, opts)
   end
 
   defp create_harness(_, _, _), do: {:error, :missing_harness_attrs}
-
-  defp create_memory(org, %{"name" => name}) do
-    Memories.create(org, %{"name" => name})
-  end
-
-  defp create_memory(_, _), do: {:error, :missing_memory_attrs}
 
   defp parse_client_ref(ref) when is_binary(ref) do
     case String.split(ref, ":", parts: 3) do

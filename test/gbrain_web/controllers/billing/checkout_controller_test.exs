@@ -22,22 +22,6 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
     end
   end
 
-  describe "GET /checkout/brain — blank brain" do
-    test "anonymous visit bounces to /sign-in preserving the return URL", %{conn: conn} do
-      conn = get(conn, ~p"/checkout/brain")
-      assert redirected_to(conn) =~ "/sign-in"
-      assert redirected_to(conn) =~ "checkout%2Fbrain"
-    end
-
-    test "signed-in user proceeds toward checkout (no error)", %{conn: conn} do
-      user = user_fixture()
-      conn = conn |> session_as(user) |> get(~p"/checkout/brain")
-      assert conn.status in [302, 303]
-      flash_error = Phoenix.Flash.get(conn.assigns.flash, :error) || ""
-      refute flash_error =~ "plan missing"
-    end
-  end
-
   describe "GET /checkout/abilities/:ability_id — ability-driven agent" do
     test "anonymous visit bounces to /sign-in with the ability preserved", %{conn: conn} do
       conn = get(conn, ~p"/checkout/abilities/people-notes")
@@ -55,14 +39,6 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
   describe "GET /checkout/success without a session_id" do
     test "redirects home with a flash", %{conn: conn} do
       conn = get(conn, ~p"/checkout/success")
-      assert redirected_to(conn) == "/"
-      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Missing"
-    end
-  end
-
-  describe "GET /checkout/brain/success without a session_id" do
-    test "redirects home with a flash", %{conn: conn} do
-      conn = get(conn, ~p"/checkout/brain/success")
       assert redirected_to(conn) == "/"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Missing"
     end

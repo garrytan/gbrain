@@ -13,7 +13,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Harnesses, Memories, Orgs}
+  alias GBrain.{Harnesses, Orgs}
   alias GBrainWeb.Workspace.Layout
 
   import GBrainWeb.HarnessComponents, only: [status_pill: 1]
@@ -58,25 +58,13 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> assign(:org_summaries, org_summaries)}
 
       true ->
-        # Preload :machine on every brain so the cards render derived
-        # status without a per-card query. Tens of brains per org is
+        # Preload :machine on every harness so the cards render derived
+        # status without a per-card query. Tens of harnesses per org is
         # the expected ceiling; revisit if it grows past a screen.
         harnesses =
           org
           |> Harnesses.list_for_org()
           |> Enum.map(&Harnesses.with_runtime/1)
-
-        memories = Memories.list_for_org(org)
-
-        memory_status = Map.new(memories, fn m -> {m.id, Memories.derive_status(m)} end)
-
-        if connected?(socket) do
-          Enum.each(memories, fn m ->
-            if m.machine_id do
-              Phoenix.PubSub.subscribe(GBrain.PubSub, GBrain.Machines.health_topic(m.machine_id))
-            end
-          end)
-        end
 
         {:ok,
          socket
@@ -85,21 +73,8 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> assign(:user, user)
          |> assign(:org, org)
          |> assign(:is_admin, Orgs.admin?(org, user))
-         |> assign(:harnesses, harnesses)
-         |> assign(:memories, memories)
-         |> assign(:memory_status, memory_status)}
+         |> assign(:harnesses, harnesses)}
     end
-  end
-
-  @impl true
-  def handle_info({:health_change, _derived}, socket) do
-    # Re-derive every brain's status on any change. Tens of brains is
-    # the expected ceiling and the broadcast payload doesn't carry
-    # memory_id — refresh-everything is correct + simple.
-    memory_status =
-      Map.new(socket.assigns.memories, fn m -> {m.id, Memories.derive_status(m)} end)
-
-    {:noreply, assign(socket, :memory_status, memory_status)}
   end
 
   # ── Render ──────────────────────────────────────────────────────
@@ -198,18 +173,6 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
             </li>
           </ul>
         </div>
-
-        <div class="mt-10">
-          <h2 class="display text-xl tracking-tight">Brains</h2>
-          <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
-            <li :for={m <- @memories}>
-              <.memory_card memory={m} status={@memory_status[m.id] || :no_machine} />
-            </li>
-            <li>
-              <.new_memory_tile />
-            </li>
-          </ul>
-        </div>
       </main>
     </div>
     """
@@ -240,31 +203,6 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
     """
   end
 
-  attr :memory, :map, required: true
-  attr :status, :atom, default: :no_machine
-
-  defp memory_card(assigns) do
-    ~H"""
-    <.link
-      navigate={~p"/workspace/brains/#{@memory.id}"}
-      class="group flex flex-col h-56 p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all"
-    >
-      <div class="flex-1">
-        <div class="w-12 h-12 rounded-full bg-secondary/15 text-secondary flex items-center justify-center display text-xl">
-          {String.first(@memory.name)}
-        </div>
-        <p class="display text-2xl mt-4 leading-tight group-hover:text-secondary transition-colors break-words">
-          {@memory.name}
-        </p>
-      </div>
-      <div class="flex items-center justify-between text-xs">
-        <span class="text-base-content/55">Brain · markdown + MCP</span>
-        <.status_pill status={@status} />
-      </div>
-    </.link>
-    """
-  end
-
   defp new_harness_tile(assigns) do
     ~H"""
     <.link
@@ -279,25 +217,6 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
       </p>
       <p class="mt-1 text-xs text-base-content/45">
         Pick a plan and spin one up.
-      </p>
-    </.link>
-    """
-  end
-
-  defp new_memory_tile(assigns) do
-    ~H"""
-    <.link
-      href={~p"/checkout/brain"}
-      class="group flex flex-col items-center justify-center text-center h-56 p-6 rounded-2xl border border-dashed border-base-content/15 hover:border-base-content/40 hover:bg-base-200/30 transition-all"
-    >
-      <div class="w-12 h-12 rounded-full border border-base-content/20 group-hover:border-secondary/60 text-base-content/50 group-hover:text-secondary flex items-center justify-center text-2xl leading-none transition-colors">
-        +
-      </div>
-      <p class="display text-xl mt-4 text-base-content/65 group-hover:text-base-content transition-colors">
-        Launch Brain
-      </p>
-      <p class="mt-1 text-xs text-base-content/45">
-        Markdown + search, plug in any agent over MCP.
       </p>
     </.link>
     """

@@ -115,10 +115,8 @@ defmodule GBrainWeb.Router do
     pipe_through :browser
 
     get "/checkout/harness", CheckoutController, :harness
-    get "/checkout/brain", CheckoutController, :brain
     get "/checkout/abilities/:ability_id", CheckoutController, :ability
     get "/checkout/success", CheckoutController, :success
-    get "/checkout/brain/success", CheckoutController, :brain_success
   end
 
   # ── Workspace (user's signed-in space) ────────────────────────
@@ -157,18 +155,6 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/chat", HarnessChatLive, :show
       live "/harnesses/:harness_id/notes", HarnessNotesLive, :show
       live "/harnesses/:harness_id/notes/*path", HarnessNotesLive, :show
-
-      live "/brains", MemoryLive, :index
-      live "/brains/:memory_id", MemoryLatelyLive, :show
-      live "/brains/:memory_id/records", MemoryNotesLive, :show
-      live "/brains/:memory_id/records/*slug", MemoryNotesLive, :show
-      live "/brains/:memory_id/people", MemoryPeopleLive, :show
-      live "/brains/:memory_id/people/:slug", MemoryPersonLive, :show
-      live "/brains/:memory_id/timeline", MemoryTimelineLive, :show
-      live "/brains/:memory_id/search", MemorySearchLive, :show
-      live "/brains/:memory_id/access", MemoryConnectionsLive, :show
-      live "/brains/:memory_id/settings", MemorySettingsLive, :show
-      live "/brains/:memory_id/confirmation", MemoryConfirmationLive, :show
       live "/harnesses/:harness_id/schedule", HarnessScheduleLive, :show
       live "/harnesses/:harness_id/settings", HarnessSettingsLive, :show
       live "/harnesses/:harness_id/confirmation", HarnessConfirmationLive, :show
