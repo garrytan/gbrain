@@ -158,6 +158,25 @@ class Api::McpControllerTest < ActionDispatch::IntegrationTest
     assert_includes content_text, "No posts found"
   end
 
+  # Production repro: under Puma + HTTP/2 + Fly's edge, request body_stream
+  # doesn't always respond to :rewind. When Ahoy (or anything else) reads
+  # request.params, Rails' raw_post drains rack.input but reset_stream
+  # falls through the no-rewind branch, leaving env["rack.input"] at EOF.
+  # The mcp gem then reads "" and returns {"error":"Invalid JSON"}.
+  # The controller must be resilient: rebuild rack.input from raw_post.
+  test "MCP transport still gets the body when rack.input is drained without rewind" do
+    Api::McpController.prepend_before_action(only: :handle) do
+      request.env["rack.input"].read # drain without rewinding (simulates prod)
+    end
+    inserted_cb = Api::McpController._process_action_callbacks.send(:chain).first
+
+    result = mcp_call("tools/list", token: TOOLS_KEY)
+
+    assert result.key?("tools"), response.body
+  ensure
+    Api::McpController._process_action_callbacks.delete(inserted_cb) if inserted_cb
+  end
+
   # ─────────────────────────────────────────────────────────
   # Content serialization (annotations:null bug)
   # ─────────────────────────────────────────────────────────

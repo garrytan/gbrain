@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.18.1] - 2026-05-15
+
+### Fixed
+- **MCP endpoint returns valid responses again.** External agents calling `POST /api/mcp` with `Content-Type: application/json` were getting `{"error":"Invalid JSON"}` from production. Ahoy's auto-attached `track_ahoy_visit` before_action was reading `request.params`, which under Puma + HTTP/2 + Fly's edge proxy drains `rack.input` without rewinding (Rails' `reset_stream` no-rewind branch — the body_stream there doesn't respond to `rewind`). The MCP gem then read an empty body and threw. Two-part fix: skip Ahoy on `Api::McpController` (machine-to-machine traffic isn't a "visit" anyway, and the auto-attach was creating garbage rows in `ahoy_visits`), plus defensive `env["rack.input"] = StringIO.new(request.raw_post)` in `#handle` so any future middleware that drains the body without rewinding can't break MCP. Reproduced in production via `curl -X POST .../api/mcp` and disproven via `Content-Type: text/plain` (which bypasses Rails JSON param parsing and returned 200).
+- Added a regression test that fails red without the fix — drains `rack.input` in a before_action without rewinding, exercising the exact production failure mode.
+
 ## [1.34.18.0] - 2026-05-14
 
 ### Changed

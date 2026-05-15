@@ -20,11 +20,27 @@
 class Api::McpController < ActionController::API
   include ActionController::Live
 
+  # Ahoy auto-attaches its visit-tracking before_action to every controller
+  # (including ActionController::API). Two reasons to skip it here: machine-to-machine
+  # MCP traffic isn't a "visit," and Ahoy's request.params read drains rack.input
+  # under Puma + HTTP/2 where body_stream doesn't respond_to?(:rewind), breaking
+  # the gem's request.body.read downstream.
+  skip_before_action :track_ahoy_visit, raise: false
+  skip_around_action :set_ahoy_request_store, raise: false
+
   before_action :authenticate!
   before_action :check_rate_limit!
 
   # The MCP transport handles POST (requests), GET (SSE streams), and DELETE (session cleanup).
   def handle
+    # Defensive: the mcp gem calls Rack::Request#body.read on env["rack.input"].
+    # If any upstream code (Ahoy, instrumentation, custom logger) read the body
+    # without rewinding, the gem sees "" and returns "Invalid JSON". Rebuild
+    # rack.input from Rails' cached raw_post so the gem always reads a full body.
+    if request.content_length.to_i > 0
+      request.env["rack.input"] = StringIO.new(request.raw_post)
+    end
+
     # Per-request server with user-specific context (thread-safe, no shared state)
     server = Gl::McpServerFactory.build_for_request(user: @current_user, scopes: @scopes)
     transport = MCP::Server::Transports::StreamableHTTPTransport.new(server, stateless: true)

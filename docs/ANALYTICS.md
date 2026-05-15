@@ -63,6 +63,15 @@ If `Current.newsroom` is nil at write time, the visit is dropped and a Sentry wa
 
 Untagged visits would inflate site-wide totals without contributing to any newsroom's funnel — worse than nothing because they hide bugs in the outlet resolver. The Sentry signal makes the problem visible.
 
+### 4. Skip Ahoy on machine-to-machine API controllers
+
+`Api::McpController` (and any future `ActionController::API` controllers serving machine-to-machine traffic) calls `skip_before_action :track_ahoy_visit, raise: false` plus `skip_around_action :set_ahoy_request_store, raise: false`. Reasons:
+
+- MCP calls aren't "visits" — they're agent traffic, not page views. Tracking them creates garbage rows in `ahoy_visits` that pollute funnel analytics.
+- Ahoy's `VisitProperties#initialize` reads `request.params`, which triggers Rails' JSON param parser and drains `rack.input`. Under Puma + HTTP/2 + Fly's edge, the body stream doesn't respond to `:rewind`, so any downstream code that re-reads the body gets empty bytes. This broke `POST /api/mcp` in production (the `mcp` gem reads `request.body.read` after the transport boundary; it was getting `""` and returning `{"error":"Invalid JSON"}`). See v1.34.18.1.
+
+When adding new machine-to-machine API controllers, do the same skip. If you're building a user-facing API where visit tracking IS desired, leave Ahoy on but make sure no downstream code re-reads `rack.input` (or rebuild it from `request.raw_post` in the action).
+
 ## Funnel snapshots
 
 `FunnelSnapshot` is a hourly per-(date, newsroom_id) rollup powering the admin dashboard. Pre-Ahoy, the dashboard queried PostHog live and timed out on 30-day ranges. Now it's a denormalized SUM.
