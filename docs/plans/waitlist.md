@@ -426,7 +426,7 @@ Approving sets `status = :approved`, `approved_at = now()`,
 >
 > Hi $name,
 >
-> You're approved. Sign in at https://gbrain.xyz/ and you'll be
+> You're approved. Sign in at https://gbrain.io/ and you'll be
 > able to set up your first brain.
 >
 > — The gbrain team

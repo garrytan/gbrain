@@ -3,7 +3,7 @@ defmodule GBrainWeb.Emails.SignInEmailTest do
 
   alias GBrainWeb.Emails.SignInEmail
 
-  @link "https://gbrain.xyz/auth/email/claim/abcDEF-12345"
+  @link "https://gbrain.io/auth/email/claim/abcDEF-12345"
 
   describe "build/3" do
     test "sets to, from, and subject" do
