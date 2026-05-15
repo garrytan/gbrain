@@ -1,13 +1,13 @@
-defmodule GBrain.OpenClawTest do
+defmodule GBrain.Harnesses.OpenClawTest do
   use GBrain.DataCase, async: false
 
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses.{Chats, Harness}
+  alias GBrain.Harnesses.{Chats, Harness, Messages}
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw
-  alias GBrain.OpenClaw.Credential
-  alias GBrain.OpenClaw.Message
+  alias GBrain.Harnesses.OpenClaw
+  alias GBrain.Harnesses.OpenClaw.Credential
+  alias GBrain.Harnesses.Message
   alias GBrain.Repo
 
   defp chat_for(harness), do: Chats.default(harness)
@@ -72,7 +72,7 @@ defmodule GBrain.OpenClawTest do
   describe "pending?/1 (refresh-resilient thinking indicator)" do
     test "is false before anything is sent" do
       harness = harness_fixture(org_fixture())
-      refute OpenClaw.pending?(harness)
+      refute Messages.pending?(harness)
     end
 
     test "flips to true while the assistant task is in flight, then back to false" do
@@ -85,7 +85,7 @@ defmodule GBrain.OpenClawTest do
       # Trigger the async assistant call. The Stub adapter has no agent
       # bound in this process, so the task will quickly fail and clear
       # the pending flag in its `after` block.
-      assert {:ok, _msg} = OpenClaw.send_message(harness, chat_for(harness), user, "ping")
+      assert {:ok, _msg} = Messages.send(harness, chat_for(harness), user, "ping")
 
       # The mark_pending happens synchronously inside send_message before
       # the task is spawned, so this should observe the true state at
@@ -94,7 +94,7 @@ defmodule GBrain.OpenClawTest do
       assert_receive {:harness_event, :pending, true}, 500
       assert_receive {:harness_event, :pending, false}, 1500
 
-      refute OpenClaw.pending?(harness)
+      refute Messages.pending?(harness)
     end
   end
 
@@ -104,7 +104,7 @@ defmodule GBrain.OpenClawTest do
       :ok = GBrain.Harnesses.subscribe(harness)
 
       assert {:ok, %Message{role: :system, content: "Brain reset by Brad"}} =
-               OpenClaw.system_message(harness, chat_for(harness), "Brain reset by Brad")
+               Messages.system(harness, chat_for(harness), "Brain reset by Brad")
 
       assert_receive {:harness_event, :message, %Message{role: :system}}, 500
     end
@@ -116,7 +116,7 @@ defmodule GBrain.OpenClawTest do
       harness = harness_fixture(org_fixture(creator: user))
       {harness, _machine} = running_machine!(harness)
 
-      assert {:error, :empty} = OpenClaw.send_message(harness, chat_for(harness), user, "   ")
+      assert {:error, :empty} = Messages.send(harness, chat_for(harness), user, "   ")
       assert Repo.aggregate(Message, :count, :id) == 0
     end
 
@@ -124,7 +124,7 @@ defmodule GBrain.OpenClawTest do
       user = user_fixture()
       harness = harness_fixture(org_fixture(creator: user))
 
-      assert {:error, :no_machine} = OpenClaw.send_message(harness, chat_for(harness), user, "hi")
+      assert {:error, :no_machine} = Messages.send(harness, chat_for(harness), user, "hi")
     end
 
     test "rejects when the machine has no external_id (pre-backfill)" do
@@ -132,7 +132,7 @@ defmodule GBrain.OpenClawTest do
       harness = harness_fixture(org_fixture(creator: user))
       {harness, _machine} = running_machine!(harness, external_id: nil)
 
-      assert {:error, :no_machine} = OpenClaw.send_message(harness, chat_for(harness), user, "hi")
+      assert {:error, :no_machine} = Messages.send(harness, chat_for(harness), user, "hi")
     end
 
     test "persists the user message and broadcasts it on the brain topic" do
@@ -143,7 +143,7 @@ defmodule GBrain.OpenClawTest do
       :ok = GBrain.Harnesses.subscribe(harness)
 
       assert {:ok, %Message{role: :user, content: "Hello"}} =
-               OpenClaw.send_message(harness, chat_for(harness), user, "Hello")
+               Messages.send(harness, chat_for(harness), user, "Hello")
 
       assert_receive {:harness_event, :message, %Message{role: :user, content: "Hello"}}, 500
     end
@@ -240,7 +240,7 @@ defmodule GBrain.OpenClawTest do
       with_fake_ws(FakeWS.SkillsOK)
 
       {result, calls} =
-        GBrain.OpenClaw.Pairing.Stub.with_recording(fn ->
+        GBrain.Harnesses.OpenClaw.Pairing.Stub.with_recording(fn ->
           GBrain.Harnesses.list_skills(harness)
         end)
 
@@ -288,7 +288,7 @@ defmodule GBrain.OpenClawTest do
     # product" violation — keep this test set alongside the function.
 
     test "strings pass through unchanged" do
-      assert OpenClaw.humanize_chat_error("Anthropic rate limit exceeded") ==
+      assert Messages.humanize_error("Anthropic rate limit exceeded") ==
                "Anthropic rate limit exceeded"
     end
 
@@ -298,7 +298,7 @@ defmodule GBrain.OpenClawTest do
       # that puts "HTTP 401 authentication_error: invalid x-api-key" in
       # front of a customer is a "polish is the product" violation.
       humanized =
-        OpenClaw.humanize_chat_error("HTTP 401 authentication_error: invalid x-api-key")
+        Messages.humanize_error("HTTP 401 authentication_error: invalid x-api-key")
 
       refute humanized =~ "HTTP 401"
       refute humanized =~ "authentication_error"
@@ -307,13 +307,13 @@ defmodule GBrain.OpenClawTest do
     end
 
     test "no_provider_key wire reason gets rewritten" do
-      humanized = OpenClaw.humanize_chat_error("no_provider_key")
+      humanized = Messages.humanize_error("no_provider_key")
       refute humanized =~ "no_provider_key"
       assert humanized =~ ~r/configured|operator/i
     end
 
     test "raw HTTP 429 wire shape gets rewritten" do
-      humanized = OpenClaw.humanize_chat_error("HTTP 429 too many requests")
+      humanized = Messages.humanize_error("HTTP 429 too many requests")
       refute humanized =~ "HTTP 429"
       assert humanized =~ ~r/rate.?limit/i
     end
@@ -328,7 +328,7 @@ defmodule GBrain.OpenClawTest do
             :empty_reply,
             :empty
           ] do
-        text = OpenClaw.humanize_chat_error(reason)
+        text = Messages.humanize_error(reason)
         assert is_binary(text)
         # No raw atom in the output.
         refute text =~ ":#{reason}"
@@ -338,14 +338,14 @@ defmodule GBrain.OpenClawTest do
     end
 
     test "agent_error tuples surface the upstream summary verbatim" do
-      assert OpenClaw.humanize_chat_error({:agent_error, "Tool call failed: read_file"}) ==
+      assert Messages.humanize_error({:agent_error, "Tool call failed: read_file"}) ==
                "Tool call failed: read_file"
     end
 
     test "rpc / approve / unexpected tuples render generic prose, never the inner reason" do
-      reason_a = OpenClaw.humanize_chat_error({:rpc_error, %{code: 503}})
-      reason_b = OpenClaw.humanize_chat_error({:approve_failed, :stale_request_id})
-      reason_c = OpenClaw.humanize_chat_error({:unexpected_agent_payload, %{}})
+      reason_a = Messages.humanize_error({:rpc_error, %{code: 503}})
+      reason_b = Messages.humanize_error({:approve_failed, :stale_request_id})
+      reason_c = Messages.humanize_error({:unexpected_agent_payload, %{}})
 
       for text <- [reason_a, reason_b, reason_c] do
         assert is_binary(text)
@@ -358,12 +358,12 @@ defmodule GBrain.OpenClawTest do
     test "unknown shapes get a generic message and log a warning so we add a clause" do
       log =
         ExUnit.CaptureLog.capture_log(fn ->
-          assert OpenClaw.humanize_chat_error(:never_seen_before_xyz) ==
+          assert Messages.humanize_error(:never_seen_before_xyz) ==
                    "Something went wrong reaching this brain. Try again in a moment."
         end)
 
       assert log =~ "unmapped chat error"
-      assert log =~ "humanize_chat_error/1 clause"
+      assert log =~ "humanize_error/1 clause"
     end
   end
 end

@@ -1,13 +1,13 @@
-defmodule GBrain.OpenClaw.CronTest do
+defmodule GBrain.Harnesses.OpenClaw.CronTest do
   use GBrain.DataCase, async: true
 
   import GBrain.TestHelpers
 
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.Cron
-  alias GBrain.OpenClaw.Credential
-  alias GBrain.OpenClaw.Notes.StubClient
+  alias GBrain.Harnesses.OpenClaw.Cron
+  alias GBrain.Harnesses.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Notes.StubClient
   alias GBrain.Repo
 
   defp running_harness! do

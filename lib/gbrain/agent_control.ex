@@ -21,7 +21,7 @@ defmodule GBrain.AgentControl do
   """
 
   alias GBrain.Harnesses.Harness
-  alias GBrain.OpenClaw.Credential, as: OpenClawCredential
+  alias GBrain.Harnesses.OpenClaw.Credential, as: OpenClawCredential
   alias GBrain.Repo
 
   @doc """
@@ -67,7 +67,7 @@ defmodule GBrain.AgentControl do
 
   Different agents may need different bootstrap dances; this is the
   one function that hides that. For openclaw it's the WS handshake +
-  approve loop in `GBrain.OpenClaw.Pairing`.
+  approve loop in `GBrain.Harnesses.OpenClaw.Pairing`.
 
   The implementation module is pluggable per-agent via app config —
   test config overrides openclaw to a no-op so the test suite doesn't
@@ -80,5 +80,5 @@ defmodule GBrain.AgentControl do
   end
 
   defp pairing_module(:openclaw),
-    do: Application.get_env(:gbrain, :openclaw_pairing_module, GBrain.OpenClaw.Pairing)
+    do: Application.get_env(:gbrain, :openclaw_pairing_module, GBrain.Harnesses.OpenClaw.Pairing)
 end

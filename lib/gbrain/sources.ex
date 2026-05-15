@@ -16,7 +16,7 @@ defmodule GBrain.Sources do
 
   ## Boundary
 
-  Sub-boundary like `GBrain.OpenClaw`: depends on the parent `GBrain`
+  Sub-boundary like `GBrain.Harnesses.OpenClaw`: depends on the parent `GBrain`
   context (Repo, etc.) but **not** on `GBrain.Infra`. The two
   external-systems concerns are separate — compute vs. content.
 

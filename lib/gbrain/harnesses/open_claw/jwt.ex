@@ -1,4 +1,4 @@
-defmodule GBrain.OpenClaw.JWT do
+defmodule GBrain.Harnesses.OpenClaw.JWT do
   @moduledoc """
   Per-request JWT for the mothership ↔ brain HTTP path.
 
@@ -38,7 +38,7 @@ defmodule GBrain.OpenClaw.JWT do
   Mint a JWT for an HTTP call from the mothership to a brain's
   in-container server.
 
-      iex> GBrain.OpenClaw.JWT.mint(harness, "GET", "/gbrain/notes/foo.md")
+      iex> GBrain.Harnesses.OpenClaw.JWT.mint(harness, "GET", "/gbrain/notes/foo.md")
       {:ok, "eyJhbGciOi..."}
 
   Options:

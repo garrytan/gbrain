@@ -373,7 +373,7 @@ A Harness is two orthogonal axes (also enforced by `:boundary`, see
 - **Compute** — Docker locally, Fly Machine on staging/prod. Hidden
   behind `GBrain.Machines` + `GBrain.Infra.MachineAdapter`.
 - **Agent protocol** — OpenClaw today, Hermes tomorrow. Hidden
-  behind `GBrain.OpenClaw` / future `GBrain.Hermes`, dispatched
+  behind `GBrain.Harnesses.OpenClaw` / future `GBrain.Harnesses.Hermes`, dispatched
   through `GBrain.AgentControl.client_for/1`.
 
 Tools that touch a Harness go through `Harnesses.*` context functions
@@ -384,11 +384,11 @@ to the right adapter, threads tenant safety opts, and logs to the
 activity bus. If the function you need doesn't exist on `Harnesses`,
 add it; don't bypass.
 
-The `:boundary` rule that backs this: `GBrain.OpenClaw` lists
-`deps: [GBrain]` but **not** `GBrain.Infra`, so any direct call
-from the protocol layer into a compute adapter fails
-`mix compile --warnings-as-errors`. Same rule will apply to
-`GBrain.Hermes` when it lands.
+The `:boundary` rule that backs this: `GBrain.Harnesses.OpenClaw.*`
+lives inside the `GBrain.Harnesses` boundary, whose `deps:` exclude
+`GBrain.Infra`. Any direct call from the protocol layer into a
+compute adapter fails `mix compile --warnings-as-errors`. Same rule
+will apply to `GBrain.Harnesses.Hermes` when it lands as a sibling.
 
 ## Web layer: three sections
 
@@ -479,7 +479,7 @@ Rules:
 - **Web never touches Infra.** Controllers and LiveViews import from `GBrain.*` contexts (`Harnesses`, `Accounts`, `Billing`, …). They never call `GBrain.Infra.MachineAdapter`, `GBrain.Infra.GBrain`, etc. directly.
 - **Application contexts never touch Infra.** `Harnesses` and friends go through `GBrain.Machines` for every compute operation. They never import `MachineAdapter`, never construct tenant URLs, never import `Req` for tenant calls. Enforced by `:boundary` plus a one-line CI grep gate (`Req.` in `lib/gbrain/harnesses/` → red build).
 - **Infra never calls back into contexts.** `Infra.*` is leaf-level — it talks to Fly, Docker, Google, and returns plain data. If `Infra` code needs something from a context, it's a smell: the call probably belongs in the context, wrapping an Infra primitive.
-- **Gateway-protocol layers (OpenClaw, Hermes) never touch Infra either.** `GBrain.OpenClaw.*` and (when it lands) `GBrain.Hermes.*` speak a JSONRPC/WS protocol to the running agent inside a harness's container. They don't care whether that container is a Docker container, a Fly Machine, or a stub — the compute adapter is hidden behind `GBrain.Machines`. Anything that needs to `exec`, `get_status`, etc. inside a harness goes through `Machines.*`. Each gateway-protocol layer is its own `:boundary` sub-boundary with `deps: [GBrain]` (parent context) but **not** `[GBrain.Infra]`, so direct calls into the adapter fail `mix compile --warnings-as-errors`. When you add `GBrain.Hermes`, give it the same boundary declaration as `GBrain.OpenClaw`.
+- **Gateway-protocol layers (OpenClaw, Hermes) never touch Infra either.** `GBrain.Harnesses.OpenClaw.*` and (when it lands) `GBrain.Harnesses.Hermes.*` speak a JSONRPC/WS protocol to the running agent inside a harness's container. They don't care whether that container is a Docker container, a Fly Machine, or a stub — the compute adapter is hidden behind `GBrain.Machines`. Anything that needs to `exec`, `get_status`, etc. inside a harness goes through `Machines.*`. These protocol modules live inside the `GBrain.Harnesses` boundary, which already excludes `GBrain.Infra` from its `deps:` — so direct calls into the adapter fail `mix compile --warnings-as-errors`. Mothership → into OpenClaw is the direction; OpenClaw never reaches back into compute.
 - **Only `exports:` in a boundary declaration are reachable from outside.** Internal helper modules under `GBrain.*` or `GBrain.Infra.*` stay private by default. Adding a new public context module = add it to the `exports:` list in `lib/gbrain.ex`.
 
 ### When you see a boundary warning
@@ -499,7 +499,7 @@ Example — `Harnesses.provision/1`, `Harnesses.destroy_machine/1`, `Harnesses.e
 
 When you want "module A must not call into module B," the answer is **always** `:boundary`. **Don't write a CI grep, don't write a custom Mix task, don't write an architecture-doc-only rule that nothing enforces.** `:boundary` runs at `mix compile` time, fails the build via `--warnings-as-errors`, and shows the offending file/line in the message. A grep approximates that; `:boundary` does it for real.
 
-Recipe — adding a sub-boundary inside an existing one (e.g., the `GBrain.OpenClaw` rule that protocol layers don't touch `GBrain.Infra`):
+Recipe — adding a sub-boundary inside an existing one (e.g., `GBrain.Sources` keeps source-adapter code from reaching into the application contexts directly):
 
 1. **Pick the namespace.** A sub-boundary owns everything under `GBrain.<Subname>.*`. It's declared on the parent module (`lib/gbrain/<subname>.ex`).
 2. **Add the declaration.** In that file, alongside `defmodule GBrain.<Subname>`:

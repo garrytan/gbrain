@@ -6,8 +6,8 @@ defmodule GBrainWeb.Workspace.HarnessScheduleLiveTest do
 
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.Credential
-  alias GBrain.OpenClaw.Notes.StubClient
+  alias GBrain.Harnesses.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Notes.StubClient
   alias GBrain.Repo
 
   defp session_as(conn, user) do

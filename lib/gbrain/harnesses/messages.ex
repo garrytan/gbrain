@@ -1,0 +1,328 @@
+defmodule GBrain.Harnesses.Messages do
+  @moduledoc """
+  Mothership-side chat application state for a harness.
+
+  Persists user + assistant + system messages, broadcasts them on
+  the harness PubSub topic, kicks the async assistant call into
+  `GBrain.Harnesses.OpenClaw`, and exposes a refresh-resilient
+  pending indicator backed by `GBrain.Harnesses.PendingRegistry`.
+
+  This module is the application layer over the raw protocol. The
+  wire — `OpenClaw.chat/3` — is pure transport; everything mothership
+  needs to track about who-said-what-when lives here.
+  """
+
+  import Ecto.Query
+
+  alias GBrain.Accounts.User
+  alias GBrain.Harnesses.{Chat, Chats, Events, Harness, Message, OpenClaw, PendingRegistry}
+  alias GBrain.Machines
+  alias GBrain.Repo
+
+  @doc """
+  Persist a user message in a specific chat thread, broadcast to
+  subscribers, kick off the async call to OpenClaw, and persist +
+  broadcast the assistant reply when it lands. Multi-player: every
+  subscriber to the harness topic receives both messages.
+
+  Returns the inserted user-message. The chat's `last_active_at` is
+  bumped so the sidebar floats it to the top. If the chat had no
+  name, callers (the LiveView) trigger auto-title separately via
+  `GBrain.Harnesses.Chats.auto_title_async/2`.
+  """
+  @spec send(Harness.t(), Chat.t(), User.t(), String.t()) ::
+          {:ok, Message.t()} | {:error, term()}
+  def send(%Harness{} = harness, %Chat{} = chat, %User{} = user, content)
+      when is_binary(content) do
+    content = String.trim(content)
+
+    cond do
+      content == "" ->
+        {:error, :empty}
+
+      is_nil(external_machine_id(harness)) ->
+        {:error, :no_machine}
+
+      true ->
+        case create_user_message(harness, chat, user, content) do
+          {:ok, msg} ->
+            _ = Chats.touch(chat)
+            Events.broadcast_message(harness, msg)
+
+            GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
+              kind: :chat_user_message,
+              source: :open_claw,
+              summary: "#{user.name || user.email}: #{preview(content)}",
+              detail: %{user_id: user.id, chat_id: chat.id, content: content}
+            })
+
+            ask_assistant_async(harness, chat, content)
+            {:ok, msg}
+
+          {:error, _} = err ->
+            err
+        end
+    end
+  end
+
+  @doc "Recent messages for a chat thread, oldest first."
+  @spec list(Chat.t(), keyword()) :: [Message.t()]
+  def list(%Chat{id: chat_id}, opts \\ []) do
+    limit = Keyword.get(opts, :limit, 200)
+
+    from(m in Message,
+      where: m.chat_id == ^chat_id,
+      order_by: [asc: m.id],
+      limit: ^limit,
+      preload: :user
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  Insert a Slack-style system message into a chat thread and
+  broadcast it. Use for chat-stream metadata: errors, lifecycle
+  events, "X joined", etc. — anything that is *not* the agent talking
+  but belongs visually inline with the conversation.
+  """
+  @spec system(Harness.t(), Chat.t(), String.t()) :: {:ok, Message.t()} | {:error, term()}
+  def system(%Harness{} = harness, %Chat{} = chat, content) when is_binary(content) do
+    case %{harness_id: harness.id, chat_id: chat.id, content: content}
+         |> Message.system_changeset()
+         |> Repo.insert() do
+      {:ok, msg} ->
+        Events.broadcast_message(harness, msg)
+        {:ok, msg}
+
+      err ->
+        err
+    end
+  end
+
+  @doc """
+  Whether this harness currently has an outstanding assistant request.
+  Used by the chat LiveView so the "thinking…" indicator survives
+  refreshes and renders for any newly-joined teammate too.
+  """
+  @spec pending?(Harness.t() | integer()) :: boolean()
+  def pending?(%Harness{id: id}), do: pending?(id)
+  def pending?(harness_id) when is_integer(harness_id), do: PendingRegistry.pending?(harness_id)
+
+  @doc """
+  Map an internal chat error reason (atom, tuple, or string) to
+  user-facing prose. Strings from upstream pass through unchanged.
+
+  Public so it can be unit-tested directly — every clause renders to
+  the chat UI, so each one is a copy decision worth pinning down.
+  Adding an internal error reason that bubbles up through `safe_chat`
+  but doesn't have a clause here gets a `Logger.warning` and renders
+  as the generic fallback; if you see that warning, add a clause.
+  """
+  @spec humanize_error(term()) :: String.t()
+  def humanize_error(reason) when is_binary(reason) do
+    cond do
+      # Raw upstream auth error surfaced from openclaw — the provider
+      # rejected our key. Match the literal wire shape
+      # (`HTTP 401 authentication_error: invalid x-api-key`); a
+      # already-humanized message that happens to mention "401" won't
+      # match because we require both the HTTP-prefix AND the
+      # authentication_error tag.
+      Regex.match?(~r/\bHTTP 40[13]\b.*authentication_error/, reason) ->
+        "The AI provider rejected our credentials. An operator needs " <>
+          "to rotate the configured API key — chat will work again once that's done."
+
+      # Inference proxy 502 with no_provider_key reason.
+      Regex.match?(~r/no_provider_key/, reason) ->
+        "The AI provider isn't configured for this environment yet. " <>
+          "An operator needs to set the provider API key."
+
+      # Raw upstream 429 wire shape. Already-humanized prose with
+      # "rate limit" passes through.
+      Regex.match?(~r/\bHTTP 429\b/, reason) ->
+        "The AI provider is rate-limiting us right now. Try again in a moment."
+
+      true ->
+        reason
+    end
+  end
+
+  def humanize_error(:gateway_readiness_timeout) do
+    "The brain didn't answer in time. It may still be starting up — try again in a moment."
+  end
+
+  def humanize_error(:pairing_timeout) do
+    "This brain hasn't finished pairing yet. Give it another minute, then try again."
+  end
+
+  def humanize_error(:no_machine) do
+    "This brain hasn't been set up yet."
+  end
+
+  def humanize_error(:no_endpoint_url) do
+    "This brain isn't reachable yet — its setup is still in progress."
+  end
+
+  def humanize_error(:no_credential) do
+    "This brain hasn't been paired yet. Reload in a moment."
+  end
+
+  def humanize_error(:empty_reply) do
+    "The brain replied with nothing. Try rephrasing the question."
+  end
+
+  def humanize_error(:empty) do
+    "The brain replied with nothing. Try rephrasing the question."
+  end
+
+  def humanize_error({:agent_error, summary}) when is_binary(summary), do: summary
+
+  def humanize_error({:rpc_error, _}) do
+    "Couldn't reach this brain right now. Try again in a moment."
+  end
+
+  def humanize_error({:approve_failed, _}) do
+    "Pairing this brain failed. Reload to retry."
+  end
+
+  def humanize_error({:unexpected_agent_payload, _}) do
+    "The brain replied with something unexpected. Try again."
+  end
+
+  def humanize_error(other) do
+    require Logger
+
+    Logger.warning(
+      "[messages] unmapped chat error reaching the UI: #{inspect(other)} — add a humanize_error/1 clause"
+    )
+
+    "Something went wrong reaching this brain. Try again in a moment."
+  end
+
+  # ── Internals ───────────────────────────────────────────────────
+
+  defp preview(content) when is_binary(content) do
+    case String.length(content) do
+      n when n <= 80 -> content
+      _ -> String.slice(content, 0, 77) <> "…"
+    end
+  end
+
+  defp create_user_message(harness, chat, user, content) do
+    case %{
+           harness_id: harness.id,
+           chat_id: chat.id,
+           user_id: user.id,
+           content: content
+         }
+         |> Message.user_changeset()
+         |> Repo.insert() do
+      {:ok, msg} -> {:ok, Repo.preload(msg, :user)}
+      err -> err
+    end
+  end
+
+  defp create_assistant_message(harness, chat, content) do
+    %{harness_id: harness.id, chat_id: chat.id, content: content}
+    |> Message.assistant_changeset()
+    |> Repo.insert()
+  end
+
+  defp ask_assistant_async(%Harness{} = harness, %Chat{} = chat, prompt) do
+    PendingRegistry.mark_pending(harness.id)
+    Events.broadcast_pending(harness, true)
+
+    Task.Supervisor.start_child(GBrain.ChatTaskSupervisor, fn ->
+      try do
+        case safe_chat(harness, chat, prompt) do
+          {:ok, reply} ->
+            case create_assistant_message(harness, chat, reply) do
+              {:ok, msg} -> Events.broadcast_message(harness, msg)
+              _ -> :ok
+            end
+
+            GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
+              kind: :chat_assistant_reply,
+              source: :open_claw,
+              summary: "brain replied (#{String.length(reply)} chars)",
+              detail: %{chat_id: chat.id, preview: preview(reply)}
+            })
+
+          {:error, summary} ->
+            # The agent failed — render this as a system message so it's
+            # never confused for the brain talking. The UI shows it as
+            # subtle inline metadata, like Slack's "X left the channel."
+            _ = system(harness, chat, summary)
+
+            GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
+              kind: :chat_error,
+              source: :open_claw,
+              summary: summary,
+              detail: %{chat_id: chat.id, prompt_preview: preview(prompt)}
+            })
+        end
+      after
+        PendingRegistry.mark_done(harness.id)
+        Events.broadcast_pending(harness, false)
+      end
+    end)
+  end
+
+  # Wraps OpenClaw.chat/3 so the spawned task gets a single tagged
+  # result and never has to think about exceptions in the adapter
+  # layer.
+  defp safe_chat(harness, %Chat{openclaw_session_id: sid}, prompt) do
+    case OpenClaw.chat(harness, prompt, session_id: sid) do
+      {:ok, output} ->
+        {:ok, output}
+
+      {:error, reason} ->
+        _ = maybe_mark_degraded(harness, reason)
+        {:error, humanize_error(reason)}
+    end
+  rescue
+    e ->
+      require Logger
+
+      Logger.warning(
+        "[messages] chat exception for harness=#{harness.id}: #{Exception.message(e)}"
+      )
+
+      {:error, "Something went wrong reaching this brain. Try again in a moment."}
+  end
+
+  # When chat fails because the gateway itself can't be reached in time
+  # (readiness probe budget expired, pairing budget expired), flip a
+  # currently-running machine to `:degraded` so the sidebar stops
+  # claiming "Running." A later presence/health report from a recovered
+  # gateway will move it back to `:running` via the agent_channel
+  # writer — this is one-way, cosmetic, and safe to trigger here.
+  #
+  # Tightly scoped on purpose:
+  #
+  #   * Only on signals that mean "the gateway is wedged" — readiness
+  #     and pairing timeouts. NOT `:no_endpoint_url` / `:no_credential`,
+  #     which mean "provisioning hasn't finished," and `:rpc_error` /
+  #     agent-side errors, which are per-turn, not per-brain.
+  #   * Only if currently `:running`. If the machine is already
+  #     `:provisioning` / `:pending` / `:degraded` / `:upgrading`, the
+  #     existing status reflects reality — don't trample.
+  defp maybe_mark_degraded(harness, reason)
+       when reason in [:gateway_readiness_timeout, :pairing_timeout] do
+    case Machines.current_machine_for(harness) do
+      %GBrain.Machines.Machine{status: :running} ->
+        GBrain.Harnesses.Lifecycle.mark_degraded(harness, reason: "chat: #{inspect(reason)}")
+
+      _ ->
+        :ok
+    end
+  end
+
+  defp maybe_mark_degraded(_brain, _reason), do: :ok
+
+  defp external_machine_id(%Harness{} = harness) do
+    case Machines.current_machine_for(harness) do
+      %{external_id: id} when is_binary(id) -> id
+      _ -> nil
+    end
+  end
+end

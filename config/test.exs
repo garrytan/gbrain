@@ -22,8 +22,8 @@ config :gbrain, :provision_sleep, fn _ -> :ok end
 # The Stub machine adapter doesn't run a real openclaw gateway —
 # substitute a no-op pairing so provision/recreate tests don't hang
 # waiting for a WS connection that's never coming.
-config :gbrain, :openclaw_pairing_module, GBrain.OpenClaw.Pairing.Stub
-config :gbrain, :openclaw_notes_http_client, GBrain.OpenClaw.Notes.StubClient
+config :gbrain, :openclaw_pairing_module, GBrain.Harnesses.OpenClaw.Pairing.Stub
+config :gbrain, :openclaw_notes_http_client, GBrain.Harnesses.OpenClaw.Notes.StubClient
 
 # Configure your database
 #

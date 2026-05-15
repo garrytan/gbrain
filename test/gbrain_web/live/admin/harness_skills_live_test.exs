@@ -6,7 +6,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
 
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Credential
   alias GBrain.Repo
 
   setup do

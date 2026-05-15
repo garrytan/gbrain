@@ -1,4 +1,4 @@
-defmodule GBrain.OpenClaw.Message do
+defmodule GBrain.Harnesses.Message do
   @moduledoc """
   A row in a brain's chat stream. The OpenClaw gateway keeps the
   authoritative transcript on disk inside the container; this table

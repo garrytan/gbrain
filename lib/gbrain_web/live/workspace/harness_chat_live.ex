@@ -22,7 +22,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   alias GBrain.{Harnesses, RateLimit}
   alias GBrain.Harnesses.{Chats, Harness, Lifecycle}
-  alias GBrain.OpenClaw.Message, as: OpenClawMessage
+  alias GBrain.Harnesses.Message
   alias GBrainWeb.Workspace.HarnessAccess
   import GBrainWeb.Workspace.HarnessSidebar.Components
   import GBrainWeb.HarnessComponents, only: [status_kind: 1, status_alert_class: 1]
@@ -351,13 +351,13 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   end
 
   defp ensure_user_loaded(
-         %OpenClawMessage{role: :user, user: %Ecto.Association.NotLoaded{}} = msg
+         %Message{role: :user, user: %Ecto.Association.NotLoaded{}} = msg
        ),
        do: GBrain.Repo.preload(msg, :user)
 
   defp ensure_user_loaded(msg), do: msg
 
-  defp append_unique(msgs, %OpenClawMessage{id: id} = msg) do
+  defp append_unique(msgs, %Message{id: id} = msg) do
     if Enum.any?(msgs, &(&1.id == id)), do: msgs, else: msgs ++ [msg]
   end
 
@@ -397,12 +397,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     end
   end
 
-  defp message_author(%OpenClawMessage{role: :assistant}, harness), do: harness.name
+  defp message_author(%Message{role: :assistant}, harness), do: harness.name
 
-  defp message_author(%OpenClawMessage{user: %{name: name}}, _harness) when is_binary(name),
+  defp message_author(%Message{user: %{name: name}}, _harness) when is_binary(name),
     do: name
 
-  defp message_author(%OpenClawMessage{user: %{email: email}}, _harness), do: email
+  defp message_author(%Message{user: %{email: email}}, _harness), do: email
   defp message_author(_, _harness), do: "Someone"
 
   defp format_time(%DateTime{} = dt),

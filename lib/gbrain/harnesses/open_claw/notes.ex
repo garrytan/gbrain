@@ -1,4 +1,4 @@
-defmodule GBrain.OpenClaw.Notes do
+defmodule GBrain.Harnesses.OpenClaw.Notes do
   @moduledoc """
   HTTP client for a brain's in-container notes server.
 
@@ -6,7 +6,7 @@ defmodule GBrain.OpenClaw.Notes do
   openclaw-to-gbrain-host plugin) that exposes the markdown notes
   Claw has written to disk. This module is the mothership-side
   client: list + read, both authenticated with a per-request JWT
-  minted via `GBrain.OpenClaw.JWT`.
+  minted via `GBrain.Harnesses.OpenClaw.JWT`.
 
   Why HTTP and not openclaw-style WS-RPC: notes are file content,
   and HTTP is the canonical "fetch bytes by URL" transport — Range
@@ -22,7 +22,7 @@ defmodule GBrain.OpenClaw.Notes do
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.JWT
+  alias GBrain.Harnesses.OpenClaw.JWT
 
   @list_path "/gbrain/notes"
   @list_default_limit 500
@@ -38,7 +38,7 @@ defmodule GBrain.OpenClaw.Notes do
   # The Application.get_env lookup is an ETS read — negligible
   # overhead per call vs. the HTTP itself.
   defp http_client do
-    Application.get_env(:gbrain, :openclaw_notes_http_client, GBrain.OpenClaw.Notes.ReqClient)
+    Application.get_env(:gbrain, :openclaw_notes_http_client, GBrain.Harnesses.OpenClaw.Notes.ReqClient)
   end
 
   @doc """

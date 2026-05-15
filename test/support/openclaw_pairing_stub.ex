@@ -1,7 +1,7 @@
-defmodule GBrain.OpenClaw.Pairing.Stub do
+defmodule GBrain.Harnesses.OpenClaw.Pairing.Stub do
   @moduledoc """
   Test-only no-op pairing. The Stub machine adapter doesn't run a real
-  openclaw gateway, so the real `GBrain.OpenClaw.Pairing` would block
+  openclaw gateway, so the real `GBrain.Harnesses.OpenClaw.Pairing` would block
   for `timeout_ms` waiting for a connection that's never coming. This
   stub returns `:ok` immediately — provision/recreate tests can then
   assert on the real lifecycle work without thinking about the WS

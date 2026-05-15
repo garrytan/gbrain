@@ -1,8 +1,8 @@
-defmodule GBrain.OpenClaw.PairingTest do
+defmodule GBrain.Harnesses.OpenClaw.PairingTest do
   use GBrain.DataCase, async: true
 
-  alias GBrain.OpenClaw.Pairing
-  alias GBrain.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Pairing
+  alias GBrain.Harnesses.OpenClaw.Credential
   alias GBrain.{Harnesses, Machines}
   alias GBrain.Machines.Machine
 

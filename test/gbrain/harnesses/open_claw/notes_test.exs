@@ -1,12 +1,12 @@
-defmodule GBrain.OpenClaw.NotesTest do
+defmodule GBrain.Harnesses.OpenClaw.NotesTest do
   use GBrain.DataCase, async: false
 
   import GBrain.TestHelpers
 
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.Credential
-  alias GBrain.OpenClaw.Notes
+  alias GBrain.Harnesses.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Notes
   alias GBrain.Repo
 
   # The Notes module reads its HTTP client from compile-time config.

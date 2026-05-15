@@ -1,4 +1,4 @@
-defmodule GBrain.OpenClaw.Pairing do
+defmodule GBrain.Harnesses.OpenClaw.Pairing do
   @moduledoc """
   In-band pairing for the mothership ↔ openclaw gateway WS channel.
 
@@ -26,7 +26,7 @@ defmodule GBrain.OpenClaw.Pairing do
   alias GBrain.Harnesses.{Events, Harness}
   alias GBrain.Machines
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Credential
 
   @default_timeout_ms 90_000
   @poll_interval_ms 2_000
@@ -129,7 +129,7 @@ defmodule GBrain.OpenClaw.Pairing do
   # to a brain's container. Pairing is a gateway-protocol concern; it
   # has no business knowing whether the underlying compute is Fly,
   # Docker, or a stub. The compute adapter is hidden behind the
-  # `Brains` context — see the boundary rule on `GBrain.OpenClaw`.
+  # `Brains` context — see the boundary rule on `GBrain.Harnesses.OpenClaw`.
   defp default_readiness(%Harness{}, %Machine{external_id: external_id} = machine)
        when is_binary(external_id) do
     case Machines.exec(machine, ["openclaw", "gateway", "health"]) do

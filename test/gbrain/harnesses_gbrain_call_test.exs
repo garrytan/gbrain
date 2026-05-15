@@ -6,8 +6,8 @@ defmodule GBrain.HarnessesGBrainCallTest do
   alias GBrain.Harnesses
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.Credential
-  alias GBrain.OpenClaw.Notes.StubClient
+  alias GBrain.Harnesses.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Notes.StubClient
   alias GBrain.Repo
 
   # Same fixture shape as `notes_test.exs` — harness + running machine

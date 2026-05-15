@@ -1,4 +1,4 @@
-defmodule GBrain.OpenClaw.Credential do
+defmodule GBrain.Harnesses.OpenClaw.Credential do
   @moduledoc """
   Per-brain auth state for the openclaw gateway. The mothership reads
   this row, decrypts `auth_token`, and sends it as

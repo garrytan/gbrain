@@ -1,14 +1,33 @@
 defmodule GBrain.Harnesses do
   use Boundary,
     # Application context. Allowed to call into the parent `GBrain`
-    # context (Machines, Repo, Plans, AgentControl, …) and into
-    # `GBrain.OpenClaw` (notes/cron/skills) but NOT into
+    # context (Machines, Repo, Plans, AgentControl, …) but NOT into
     # `GBrain.Infra` — compute lives behind `GBrain.Machines`. Any
     # call from `GBrain.Harnesses.*` to `GBrain.Infra.*` fails
     # `mix compile --warnings-as-errors`; refactor through
     # `Machines.http_*`, `Machines.exec`, `Machines.provision`, etc.
-    deps: [GBrain, GBrain.OpenClaw],
-    exports: [Chat, Chats, Harness, Entitlement, Events, Lifecycle, AdminBus]
+    #
+    # The protocol layer for talking into a harness's openclaw runtime
+    # lives inside this boundary as `GBrain.Harnesses.OpenClaw.*` —
+    # mothership reaches into OpenClaw, never the other way around. A
+    # future Hermes runtime would slot in as `GBrain.Harnesses.Hermes.*`
+    # under the same boundary.
+    deps: [GBrain],
+    exports: [
+      Chat,
+      Chats,
+      Entitlement,
+      Events,
+      Harness,
+      Lifecycle,
+      AdminBus,
+      Message,
+      Messages,
+      PendingRegistry,
+      OpenClaw,
+      OpenClaw.Credential,
+      OpenClaw.Pairing
+    ]
 
   @moduledoc """
   Harnesses: the runtime instance owned by an org. A harness has at most one
@@ -28,11 +47,11 @@ defmodule GBrain.Harnesses do
   alias GBrain.Harnesses.{Harness, Entitlement, Events}
   alias GBrain.Machines
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.Credential, as: OpenClawCredential
+  alias GBrain.Harnesses.OpenClaw.Credential, as: OpenClawCredential
   alias GBrain.Orgs.Org
 
   # OpenClaw gateway's HTTP server inside the harness container. The
-  # notes plugin lives on 18790 and is owned by `GBrain.OpenClaw.Notes`
+  # notes plugin lives on 18790 and is owned by `GBrain.Harnesses.OpenClaw.Notes`
   # (not this module). Adapters map both onto reachable host:ports via
   # `Machines.http_*`.
   @harness_gateway_port 18_789
@@ -228,13 +247,13 @@ defmodule GBrain.Harnesses do
   end
 
   # ── Chat ────────────────────────────────────────────────────────
-  # Persistence + agent transport live in `GBrain.OpenClaw` so the
+  # Persistence + agent transport live in `GBrain.Harnesses.OpenClaw` so the
   # per-agent rule holds. Brains exposes thin delegates so the LiveView
   # has one context to import.
 
-  defdelegate send_message(harness, chat, user, content), to: GBrain.OpenClaw
-  def list_messages(chat, opts \\ []), do: GBrain.OpenClaw.list_messages(chat, opts)
-  defdelegate thinking?(harness), to: GBrain.OpenClaw, as: :pending?
+  defdelegate send_message(harness, chat, user, content), to: GBrain.Harnesses.Messages, as: :send
+  def list_messages(chat, opts \\ []), do: GBrain.Harnesses.Messages.list(chat, opts)
+  defdelegate thinking?(harness), to: GBrain.Harnesses.Messages, as: :pending?
 
   @doc """
   Provision a brain by creating a Machine via the configured adapter,
@@ -562,20 +581,20 @@ defmodule GBrain.Harnesses do
 
   @spec list_notes(Harness.t()) :: {:ok, [map()]} | {:error, term()}
   def list_notes(%Harness{} = harness) do
-    GBrain.OpenClaw.Notes.list(harness)
+    GBrain.Harnesses.OpenClaw.Notes.list(harness)
   end
 
   @spec read_note(Harness.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
   def read_note(%Harness{} = harness, path) when is_binary(path) do
-    GBrain.OpenClaw.Notes.read(harness, path)
+    GBrain.Harnesses.OpenClaw.Notes.read(harness, path)
   end
 
   # ── Brain content (pages / facts / entities / search) ──────────
   #
-  # Thin wrappers over `GBrain.OpenClaw.GBrainCall` — the in-harness
+  # Thin wrappers over `GBrain.Harnesses.OpenClaw.GBrainCall` — the in-harness
   # MCP-tool passthrough. The brain-browser LiveViews (Lately /
   # People / Records / Timeline / Search) speak this surface; this
-  # context boundary keeps them off of `GBrain.OpenClaw.*` directly.
+  # context boundary keeps them off of `GBrain.Harnesses.OpenClaw.*` directly.
   #
   # Shape preserved from the prior `GBrain.Memories.*` calls so the
   # LiveView migration is mostly find-and-replace.
@@ -588,7 +607,7 @@ defmodule GBrain.Harnesses do
   def list_pages(%Harness{} = harness, opts \\ []) do
     args = opts |> Map.new() |> stringify_keys()
 
-    case GBrain.OpenClaw.GBrainCall.call(harness, "list_pages", args) do
+    case GBrain.Harnesses.OpenClaw.GBrainCall.call(harness, "list_pages", args) do
       {:ok, %{"pages" => pages}} when is_list(pages) -> {:ok, pages}
       {:ok, pages} when is_list(pages) -> {:ok, pages}
       {:ok, _other} -> {:ok, []}
@@ -599,7 +618,7 @@ defmodule GBrain.Harnesses do
   @doc "Get one page by slug. Returns the full page map."
   @spec get_page(Harness.t(), String.t()) :: {:ok, map()} | {:error, term()}
   def get_page(%Harness{} = harness, slug) when is_binary(slug) do
-    GBrain.OpenClaw.GBrainCall.call(harness, "get_page", %{"slug" => slug})
+    GBrain.Harnesses.OpenClaw.GBrainCall.call(harness, "get_page", %{"slug" => slug})
   end
 
   @doc """
@@ -610,7 +629,7 @@ defmodule GBrain.Harnesses do
   @spec put_page(Harness.t(), String.t(), String.t()) :: {:ok, term()} | {:error, term()}
   def put_page(%Harness{} = harness, slug, content)
       when is_binary(slug) and is_binary(content) do
-    GBrain.OpenClaw.GBrainCall.call(harness, "put_page", %{
+    GBrain.Harnesses.OpenClaw.GBrainCall.call(harness, "put_page", %{
       "slug" => slug,
       "content" => content
     })
@@ -625,7 +644,7 @@ defmodule GBrain.Harnesses do
   def search(%Harness{} = harness, query, opts \\ []) when is_binary(query) do
     args = opts |> Map.new() |> Map.put("query", query) |> stringify_keys()
 
-    case GBrain.OpenClaw.GBrainCall.call(harness, "search", args) do
+    case GBrain.Harnesses.OpenClaw.GBrainCall.call(harness, "search", args) do
       {:ok, %{"results" => results}} when is_list(results) -> {:ok, results}
       {:ok, results} when is_list(results) -> {:ok, results}
       {:ok, _other} -> {:ok, []}
@@ -645,7 +664,7 @@ defmodule GBrain.Harnesses do
   def list_facts(%Harness{} = harness, opts \\ []) do
     args = opts |> Map.new() |> stringify_keys()
 
-    case GBrain.OpenClaw.GBrainCall.call(harness, "recall", args) do
+    case GBrain.Harnesses.OpenClaw.GBrainCall.call(harness, "recall", args) do
       {:ok, %{"facts" => facts}} when is_list(facts) -> {:ok, facts}
       {:ok, facts} when is_list(facts) -> {:ok, facts}
       {:ok, _other} -> {:ok, []}
@@ -954,7 +973,7 @@ defmodule GBrain.Harnesses do
 
   @spec list_schedules(Harness.t()) :: {:ok, map()} | {:error, term()}
   def list_schedules(%Harness{} = harness) do
-    GBrain.OpenClaw.Cron.list(harness)
+    GBrain.Harnesses.OpenClaw.Cron.list(harness)
   end
 
   # Thin facades over `Machines` / `AgentControl` for external callers

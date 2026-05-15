@@ -1,6 +1,6 @@
-defmodule GBrain.OpenClaw.Notes.StubClient do
+defmodule GBrain.Harnesses.OpenClaw.Notes.StubClient do
   @moduledoc """
-  Test fake for `GBrain.OpenClaw.Notes`'s HTTP client. Designed so the
+  Test fake for `GBrain.Harnesses.OpenClaw.Notes`'s HTTP client. Designed so the
   cross-process state-sharing race CANNOT happen, regardless of how many
   async tests run concurrently.
 

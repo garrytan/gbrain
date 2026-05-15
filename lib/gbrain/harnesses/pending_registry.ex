@@ -1,4 +1,4 @@
-defmodule GBrain.OpenClaw.PendingRegistry do
+defmodule GBrain.Harnesses.PendingRegistry do
   @moduledoc """
   Tracks which brains have an outstanding assistant request in flight.
 

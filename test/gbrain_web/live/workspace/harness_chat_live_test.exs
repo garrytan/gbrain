@@ -8,7 +8,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   alias GBrain.Machines
   alias GBrain.Harnesses.{Chats, Harness}
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.Message
+  alias GBrain.Harnesses.Message
   alias GBrain.Repo
   alias Oban.Job
 
@@ -264,7 +264,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
 
       # Simulate "the agent is currently thinking" — registry is the
       # source of truth that survives refresh.
-      :ok = GBrain.OpenClaw.PendingRegistry.mark_pending(harness.id)
+      :ok = GBrain.Harnesses.PendingRegistry.mark_pending(harness.id)
 
       try do
         {:ok, _view, html} =
@@ -273,7 +273,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
         assert html =~ "thinking…"
         assert html =~ "animate-bounce"
       after
-        GBrain.OpenClaw.PendingRegistry.mark_done(harness.id)
+        GBrain.Harnesses.PendingRegistry.mark_done(harness.id)
       end
     end
 

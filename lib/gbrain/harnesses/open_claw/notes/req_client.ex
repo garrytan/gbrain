@@ -1,6 +1,6 @@
-defmodule GBrain.OpenClaw.Notes.ReqClient do
+defmodule GBrain.Harnesses.OpenClaw.Notes.ReqClient do
   @moduledoc """
-  Default HTTP client for `GBrain.OpenClaw.Notes`. Wraps `:hackney`
+  Default HTTP client for `GBrain.Harnesses.OpenClaw.Notes`. Wraps `:hackney`
   so Fly's `.flycast` / `.internal` AAAA-only DNS resolves naturally
   — we pass `:inet6` in `connect_options` and let hackney's resolver
   do the lookup. (Mint defaults to IPv4-first, which `:nxdomain`s on

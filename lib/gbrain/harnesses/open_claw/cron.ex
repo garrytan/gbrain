@@ -1,9 +1,9 @@
-defmodule GBrain.OpenClaw.Cron do
+defmodule GBrain.Harnesses.OpenClaw.Cron do
   @moduledoc """
   HTTP+JWT client for a brain's cron schedule. Same pattern as
-  `GBrain.OpenClaw.Notes`: hit a route on the brain's openclaw
+  `GBrain.Harnesses.OpenClaw.Notes`: hit a route on the brain's openclaw
   gateway, signed with a per-request HS256 JWT minted via
-  `GBrain.OpenClaw.JWT`. Replaces the `cron.list` WS-RPC.
+  `GBrain.Harnesses.OpenClaw.JWT`. Replaces the `cron.list` WS-RPC.
 
   Why HTTP and not the existing WS dance: the WS path requires a
   fresh handshake per call (Ed25519 device identity + scope auth),
@@ -16,18 +16,18 @@ defmodule GBrain.OpenClaw.Cron do
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.JWT
+  alias GBrain.Harnesses.OpenClaw.JWT
 
   @path "/gbrain/cron"
 
   # /cron rides the same plugin listener as /notes — see
-  # `GBrain.OpenClaw.Notes.@notes_port`.
+  # `GBrain.Harnesses.OpenClaw.Notes.@notes_port`.
   @notes_port 18_790
 
   defp http_client do
     # Same pool/transport layer as the notes client — runtime-resolved
     # so tests substitute a stub by setting the same Application env.
-    Application.get_env(:gbrain, :openclaw_notes_http_client, GBrain.OpenClaw.Notes.ReqClient)
+    Application.get_env(:gbrain, :openclaw_notes_http_client, GBrain.Harnesses.OpenClaw.Notes.ReqClient)
   end
 
   @doc """
@@ -52,7 +52,7 @@ defmodule GBrain.OpenClaw.Cron do
   end
 
   # /cron rides the same plain-HTTP listener as /notes. See
-  # `GBrain.OpenClaw.Notes.base_url/1` for the scheme rationale.
+  # `GBrain.Harnesses.OpenClaw.Notes.base_url/1` for the scheme rationale.
   defp url_for(%Harness{} = harness) do
     with {:ok, %Machine{} = machine} <- Machines.endpoint(harness),
          {:ok, %{host: host, port: port}} <- Machines.endpoint(machine, @notes_port) do

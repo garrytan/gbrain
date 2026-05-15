@@ -53,7 +53,7 @@ defmodule GBrain.BrainRuntimeContractTest do
   @moduletag :integration
 
   alias GBrain.Infra.Adapters.Docker
-  alias GBrain.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Credential
 
   @pair_timeout_ms 120_000
   @readiness_poll_ms 1_500

@@ -387,7 +387,7 @@ defmodule GBrain.HarnessesTest do
         {:ok, _} = Harnesses.provision(harness)
       end)
 
-      cred = GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: harness.id)
+      cred = GBrain.Repo.get_by(GBrain.Harnesses.OpenClaw.Credential, harness_id: harness.id)
       assert cred
       assert is_binary(cred.auth_token)
       # Cloak round-trips on read, so what we get back is plaintext-shaped.
@@ -410,7 +410,7 @@ defmodule GBrain.HarnessesTest do
           [harness.id]
         )
 
-      cred = GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: harness.id)
+      cred = GBrain.Repo.get_by(GBrain.Harnesses.OpenClaw.Credential, harness_id: harness.id)
 
       # The bytes on disk must NOT match the plaintext we get back through
       # the schema. If these match, encryption isn't happening.
@@ -457,12 +457,12 @@ defmodule GBrain.HarnessesTest do
         {:ok, _} = Harnesses.provision(harness)
 
         token_before =
-          GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: harness.id).auth_token
+          GBrain.Repo.get_by(GBrain.Harnesses.OpenClaw.Credential, harness_id: harness.id).auth_token
 
         {:ok, _} = Harnesses.recreate_machine(harness)
 
         token_after =
-          GBrain.Repo.get_by(GBrain.OpenClaw.Credential, harness_id: harness.id).auth_token
+          GBrain.Repo.get_by(GBrain.Harnesses.OpenClaw.Credential, harness_id: harness.id).auth_token
 
         assert token_before == token_after
       end)
@@ -489,7 +489,7 @@ defmodule GBrain.HarnessesTest do
 
       harness = GBrain.Repo.reload!(harness)
       cred = GBrain.AgentControl.credentials_for(harness)
-      assert %GBrain.OpenClaw.Credential{} = cred
+      assert %GBrain.Harnesses.OpenClaw.Credential{} = cred
       assert cred.harness_id == harness.id
     end
   end

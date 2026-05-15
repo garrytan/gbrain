@@ -1,4 +1,4 @@
-defmodule GBrain.OpenClaw.GBrainCall do
+defmodule GBrain.Harnesses.OpenClaw.GBrainCall do
   @moduledoc """
   HTTP client for the harness's gbrain MCP-tool passthrough.
 
@@ -9,7 +9,7 @@ defmodule GBrain.OpenClaw.GBrainCall do
   the brain-browser UI surfaces — Lately / People / Records / Timeline
   / Search.
 
-  Same JWT-auth shape as `GBrain.OpenClaw.Notes`: a per-request HS256
+  Same JWT-auth shape as `GBrain.Harnesses.OpenClaw.Notes`: a per-request HS256
   token signed with the harness's shared secret, with the `req` claim
   request-bound to "POST /gbrain/call/<tool>".
 
@@ -26,7 +26,7 @@ defmodule GBrain.OpenClaw.GBrainCall do
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines
   alias GBrain.Machines.Machine
-  alias GBrain.OpenClaw.JWT
+  alias GBrain.Harnesses.OpenClaw.JWT
 
   # The openclaw-to-gbrain-host plugin's HTTP listener.
   @plugin_port 18_790
@@ -35,7 +35,7 @@ defmodule GBrain.OpenClaw.GBrainCall do
     Application.get_env(
       :gbrain,
       :openclaw_notes_http_client,
-      GBrain.OpenClaw.Notes.ReqClient
+      GBrain.Harnesses.OpenClaw.Notes.ReqClient
     )
   end
 

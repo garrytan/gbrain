@@ -1,4 +1,4 @@
-defmodule GBrain.OpenClaw.PairingIntegrationTest do
+defmodule GBrain.Harnesses.OpenClaw.PairingIntegrationTest do
   use GBrain.DataCase, async: false
 
   @moduledoc """
@@ -23,7 +23,7 @@ defmodule GBrain.OpenClaw.PairingIntegrationTest do
   alias GBrain.Harnesses.Harness
   alias GBrain.Machines.Machine
   alias GBrain.Infra.Adapters.Docker
-  alias GBrain.OpenClaw.{Credential, Pairing}
+  alias GBrain.Harnesses.OpenClaw.{Credential, Pairing}
 
   import GBrain.TestHelpers
 

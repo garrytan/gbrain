@@ -1,10 +1,10 @@
-defmodule GBrain.OpenClaw.JWTTest do
+defmodule GBrain.Harnesses.OpenClaw.JWTTest do
   use GBrain.DataCase, async: true
 
   import GBrain.TestHelpers
 
-  alias GBrain.OpenClaw.Credential
-  alias GBrain.OpenClaw.JWT
+  alias GBrain.Harnesses.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.JWT
   alias GBrain.Repo
 
   setup do
