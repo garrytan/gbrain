@@ -22,7 +22,7 @@ defmodule GBrain.PlansTest do
     assert plan.docker.image =~ "gbrain-runtime-openclaw"
 
     assert plan.fly.size == "shared-cpu-1x"
-    assert plan.fly.memory_mb == 6144
+    assert plan.fly.memory_mb == 2048
     assert plan.fly.volume_gb == 10
   end
 

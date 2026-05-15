@@ -11,7 +11,7 @@ docker:
 
 fly:
   size: shared-cpu-1x
-  memory_mb: 6144
+  memory_mb: 2048
   volume_gb: 10
 ---
 
