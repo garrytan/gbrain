@@ -725,6 +725,56 @@ count(*) > N` makes the pattern visible.
 - **Legibility:** ⚠️ — `mix gbrain.harness.info` is the source of
   truth, but the UI doesn't always match it.
 
+### Raw gbrain stderr leaks into a brain-browser page
+
+- **Layer:** web / mothership (UI rendering)
+- **Evidence:** a workspace page (`/people`, `/lately`, `/timeline`,
+  `/records`, etc.) shows a verbatim error like `Could not load
+  people: {:gbrain_failed, "gbrain exited with code 1: [ai.gateway]
+  recipe \"google\" declares an embedding touchpoint without
+  max_batch_tokens; …PGLite failed to initialize its WASM runtime
+  …Aborted()"}`.
+- **Cause:** the brain-browser LiveViews caught `{:error, reason}`
+  from `Harnesses.list_*` and assigned `inspect(reason)` to
+  `load_error`, then rendered it in a styled box. Worse, the path
+  didn't `Logger.error` so Sentry never saw it.
+- **Fix:** `GBrainWeb.Workspace.LoadError.report/3` — logs at
+  `:error` (Sentry's logger handler picks it up), redacts
+  credential-shaped substrings via `GBrain.Secrets.redact/1`, and
+  returns a fixed generic string for the UI. Every `load_error`
+  call site routes through it.
+- **Legibility:** ✅ now — operators get a Sentry event with
+  harness id + surface tag; users see a single calm
+  "Couldn't reach this brain right now. Try again in a moment."
+
+### PGLite WASM init failure inside a harness's gbrain
+
+- **Layer:** runtime / gbrain
+- **Evidence:** every `gbrain <cmd>` that needs the DB returns
+  `exit 1` with `PGLite failed to initialize its WASM runtime`;
+  `gbrain doctor` still passes (filesystem checks only when DB
+  unreachable); the on-disk `/data/.gbrain/brain.pglite/` directory
+  looks healthy (Postgres data layout with `PG_VERSION`, `base/`,
+  etc.).
+- **Cause:** upstream gbrain (observed at version `0.35.0.0` on
+  Debian 13 / Node 22) — the error message points at the macOS
+  WASM bug but we're on Linux, so the trigger is different. May be
+  collateral damage from the earlier `[ai.gateway] recipe "google"
+  declares an embedding touchpoint without max_batch_tokens` config
+  validation error that aborts startup before PGLite finishes
+  initializing.
+- **Fix (operator):** reprovision the harness from the workspace
+  Settings page — the Postgres data dir gets re-created with a
+  current gbrain CLI invocation. No mothership-side code change.
+- **Fix (upstream):** track the missing `max_batch_tokens` field in
+  the embedded `google` recipe + the WASM init path that fails
+  ungracefully after a config validation abort. Mothership's job is
+  to surface the failure (now done) — fixing PGLite is a gbrain
+  upstream PR.
+- **Legibility:** ⚠️ — the user-visible symptom is opaque ("Couldn't
+  reach this brain") but Sentry captures the full stderr now. To
+  reproduce locally: `HARNESS=N mix gbrain.harness.exec gbrain stats`.
+
 ---
 
 ## Tooling / external deps

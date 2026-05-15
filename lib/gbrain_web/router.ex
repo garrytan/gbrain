@@ -118,8 +118,11 @@ defmodule GBrainWeb.Router do
     delete "/session", SessionController, :sign_out
   end
 
+  # Throttled — each /checkout/* request calls Stripe's API, which has
+  # its own rate limits we don't want to burn through. /billing/portal
+  # also hits Stripe. 60 req/min/IP is far above any human's pace.
   scope "/", GBrainWeb.Billing do
-    pipe_through :browser
+    pipe_through [:browser, :public_throttle]
 
     get "/checkout/harness", CheckoutController, :harness
     get "/checkout/abilities/:ability_id", CheckoutController, :ability
