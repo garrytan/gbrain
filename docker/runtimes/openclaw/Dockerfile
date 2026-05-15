@@ -63,18 +63,60 @@ RUN chmod +x /usr/local/bin/entrypoint.sh
 ENV HOME=/data
 WORKDIR /data
 
-# Customer-data persistence. Declared late so the directive
-# applies after the gbrain user has chowned the directory above.
-# Fly mounts a named volume here (lib/gbrain/infra/adapters/fly.ex
-# explicitly creates one per tenant app); the directive is the
-# documented intent + the safety net for any non-Fly `docker run`
-# without an explicit mount.
+# Customer-data persistence. Declared late so the directive applies
+# after the gbrain user has chowned the directory above. Fly mounts a
+# named volume here (`lib/gbrain/infra/adapters/fly.ex` creates one per
+# tenant app); this directive is the documented intent + the safety
+# net for any non-Fly `docker run` without an explicit mount.
 #
-# Everything we promise to keep across container restarts writes
-# here:
-#   /data/.gbrain/   — pglite brain + any markdown gbrain writes
-#   /data/.openclaw/ — openclaw config, MCP registrations, anthropic auth
-#   /data/AGENTS.md  — bootstrapped agent instructions
+# The contract we make with `HOME=/data + VOLUME /data` is:
+# **everything written under `$HOME` survives container restarts and
+# image redeploys.** Code lives in the image (under `/opt/`, baked at
+# build); state lives on the volume (under `/data/`). The split lets
+# us roll runtime images forward without touching customer data, and
+# lets us scale a volume without rebaking an image.
+#
+# State directories the runtime writes (all under /data via HOME):
+#
+#   .gbrain/
+#     brain.pglite/   — PGLite brain (Postgres data dir)
+#     config.json     — engine choice + DB path
+#     preferences.json
+#     migrations/     — schema migration state
+#
+#   .openclaw/
+#     openclaw.json     — gateway + provider config + plugin allow-list
+#     openclaw.json.bak.* — config rotation backups
+#     agents/main/sessions/  — chat transcripts (the agent's memory)
+#     agents/main/agent/auth-profiles.json — provider auth
+#     identity/         — device identity (needed to re-pair with mothership)
+#     devices/          — paired-devices registry
+#     cron/             — scheduled jobs
+#     flows/            — autopilot flow state
+#     subagents/        — running subagent state
+#     tasks/            — task queue
+#     canvas/           — openclaw canvas state
+#     workspace/        — workspace metadata
+#     exec-approvals.json — accepted exec scopes
+#     logs/             — openclaw process logs (also in stdout)
+#
+#   AGENTS.md           — workspace bootstrap (regenerating costs an LLM call)
+#   ingests/, watches/  — gbrain ingest queue + file watchers
+#   bin/                — gbrain-installed CLI binaries (if any)
+#   .bun/, .npm/, .codex/ — package-manager caches (warm-cache only)
+#   bootstrap-agents-md.log — one-time bootstrap output, useful for debug
+#
+# **What's NOT on the volume (image-baked, lost on rebuild):**
+#
+#   /opt/gbrain/                   — gbrain source + bundled skills
+#   /opt/gbrain-recipes/           — hosted-mode recipes
+#   /opt/openclaw-plugins/         — our HTTP plugin (notes/cron/gbrain-call)
+#   /usr/local/bin/{openclaw,gbrain,gbrain-email-collector}
+#
+# These are versioned with the runtime image and redeployed together.
+# If a future feature lets users install plugins or skills at runtime,
+# make sure those land under `$HOME/.openclaw/plugins/` or
+# `$HOME/.gbrain/skills/` (i.e., on the volume) — not under /opt.
 VOLUME /data
 
 # L1 healthcheck (per docs/healthcheck.md). Probes the openclaw
