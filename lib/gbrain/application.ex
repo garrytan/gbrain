@@ -112,17 +112,17 @@ defmodule GBrain.Application do
   #
   # Only started when the Phoenix server is actually running (i.e.,
   # when `phx.server` is the launch task). One-off `mix run -e ...`
-  # invocations and mix tasks (`mix gbrain.brain.info` etc.) boot the
-  # OTP application but don't serve traffic — they should NOT start
-  # their own HealthMonitor. Multiple monitors against the same DB
-  # race each other writing health rows, which manifests as the UI
+  # invocations and mix tasks (`mix gbrain.harness.info` etc.) boot
+  # the OTP application but don't serve traffic — they should NOT
+  # start their own HealthMonitor. Multiple monitors against the same
+  # DB race each other writing health rows, which manifests as the UI
   # flapping between healthy and degraded as different probes win
-  # different ticks. (Captured in docs/brain-failure-modes.md.)
+  # different ticks. (Captured in docs/harness-failure-modes.md.)
   defp health_monitor_child do
     # `Phoenix.Endpoint.server?/2` returns true only when the Phoenix
     # server is actually serving — i.e., `mix phx.server` was the
     # launcher (or `PHX_SERVER=true` in a release). It's false for
-    # bare `mix run -e ...`, bare `mix gbrain.brain.info`, or
+    # bare `mix run -e ...`, bare `mix gbrain.harness.info`, or
     # `MIX_ENV=test`. Use that as the single source of truth.
     if Phoenix.Endpoint.server?(:gbrain, GBrainWeb.Endpoint),
       do: [GBrain.HealthMonitor, GBrain.Fleet.Recovery],

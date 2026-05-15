@@ -87,10 +87,8 @@ defmodule GBrain do
       Wipe,
       Waitlist.Entry,
       Workers.DeleteHarness,
-      Workers.DeleteMemory,
       Workers.DeleteOrg,
       Workers.ProvisionHarness,
-      Workers.ProvisionMemory,
       Billing.Stripe,
       OAuth.Google
     ]

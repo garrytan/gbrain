@@ -3,7 +3,7 @@ defmodule GBrain.Machines.HealthTransition do
   Append-only history of `machine_health.status` changes. One row per
   transition, never per probe. Used during incident retrospectives
   ("when did this machine last go bad?") and in
-  `mix gbrain.brain.info` to show recent state churn.
+  `mix gbrain.harness.info` to show recent state churn.
 
   Per-tick probe details go to logs, not this table — see
   `docs/healthcheck.md` for why.
