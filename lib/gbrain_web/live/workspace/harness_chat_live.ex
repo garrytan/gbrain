@@ -350,10 +350,8 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     end)
   end
 
-  defp ensure_user_loaded(
-         %Message{role: :user, user: %Ecto.Association.NotLoaded{}} = msg
-       ),
-       do: GBrain.Repo.preload(msg, :user)
+  defp ensure_user_loaded(%Message{role: :user, user: %Ecto.Association.NotLoaded{}} = msg),
+    do: GBrain.Repo.preload(msg, :user)
 
   defp ensure_user_loaded(msg), do: msg
 
@@ -408,15 +406,13 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   defp format_time(%DateTime{} = dt),
     do: dt |> DateTime.to_time() |> Time.truncate(:second) |> Time.to_iso8601()
 
-  # The agent emits markdown — bold, lists, fenced code. Earmark with
-  # `escape: true` (default) escapes inline HTML in the source so a
-  # prompt-injected `<script>` becomes text, not a tag.
-  defp render_markdown(content) when is_binary(content) do
-    case Earmark.as_html(content, compact_output: true) do
-      {:ok, html, _} -> Phoenix.HTML.raw(html)
-      {:error, html, _} -> Phoenix.HTML.raw(html)
-    end
-  end
+  # The agent emits markdown — bold, lists, fenced code. Routed through
+  # SafeMarkdown which renders via Earmark and then sanitizes the
+  # HTML — strips <script>, javascript:/data: URL schemes, on* event
+  # handlers, framing tags. Anyone can post in chat, including the
+  # agent itself, so the next viewer must not inherit untrusted HTML.
+  defp render_markdown(content) when is_binary(content),
+    do: GBrainWeb.Workspace.SafeMarkdown.render(content)
 
   # ── Worker-error display helpers ────────────────────────────────
 

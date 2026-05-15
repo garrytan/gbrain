@@ -135,16 +135,11 @@ defmodule GBrainWeb.Workspace.HarnessNotesLive do
     end
   end
 
-  # Earmark with `compact_output` and `escape: true` (the default) is
-  # safe enough for in-container content the agent wrote — but the
-  # recipe is the trust boundary, not the renderer. Treat this like any
-  # rendered-markdown context: don't loosen `escape:` without a reason.
-  defp render_markdown(body) do
-    case Earmark.as_html(body, compact_output: true) do
-      {:ok, html, _} -> Phoenix.HTML.raw(html)
-      {:error, html, _} -> Phoenix.HTML.raw(html)
-    end
-  end
+  # Same trust boundary as the chat + records surfaces: a brain's
+  # content may include anything the agent or a user typed, so the
+  # rendered HTML flows through SafeMarkdown's sanitizer (strips
+  # <script>, javascript:/data: URLs, on* handlers, framing tags).
+  defp render_markdown(body), do: GBrainWeb.Workspace.SafeMarkdown.render(body)
 
   # ── Tree builder ───────────────────────────────────────────────────
 

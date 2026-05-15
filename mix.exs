@@ -178,6 +178,12 @@ defmodule GBrain.MixProject do
       {:oban, "~> 2.18"},
       {:cloak_ecto, "~> 1.3"},
       {:earmark, "~> 1.4"},
+      # Earmark passes raw HTML through (including <script>, javascript:
+      # URLs, on* attribute handlers). Anything we render via
+      # Earmark + Phoenix.HTML.raw — user-typed chat messages, agent
+      # replies, customer-uploaded notes/records — flows through this
+      # sanitizer first. See GBrainWeb.Workspace.SafeMarkdown.
+      {:html_sanitize_ex, "~> 1.4"},
       {:yaml_elixir, "~> 2.11"},
       # Time zone database for DateTime.from_naive/2 with named zones —
       # required by GBrain.Sources.Adapters.* to localize portal-native

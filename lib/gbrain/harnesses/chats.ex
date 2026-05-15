@@ -66,12 +66,17 @@ defmodule GBrain.Harnesses.Chats do
   """
   @spec create(Harness.t(), map()) :: {:ok, Chat.t()} | {:error, Ecto.Changeset.t()}
   def create(%Harness{id: harness_id}, attrs \\ %{}) do
+    # `harness_id` is the harness this caller authorized against —
+    # always wins over any inbound key with that name (defense in
+    # depth against future call sites that pipe raw params here).
+    # Same for the auto-minted session id when no explicit one is
+    # passed in.
     attrs =
       attrs
       |> Map.new(fn {k, v} -> {to_string(k), v} end)
-      |> Map.put_new("harness_id", harness_id)
       |> Map.put_new("openclaw_session_id", new_session_id(harness_id))
       |> Map.put_new("last_active_at", now())
+      |> Map.put("harness_id", harness_id)
 
     Chat.create_changeset(attrs) |> Repo.insert()
   end

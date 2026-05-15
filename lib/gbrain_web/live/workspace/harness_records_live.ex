@@ -322,12 +322,8 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
 
   def extract_wiki_links(_), do: []
 
-  defp render_markdown(body) when is_binary(body) do
-    case Earmark.as_html(body, compact_output: true) do
-      {:ok, html, _} -> Phoenix.HTML.raw(html)
-      {:error, html, _} -> Phoenix.HTML.raw(html)
-    end
-  end
+  defp render_markdown(body) when is_binary(body),
+    do: GBrainWeb.Workspace.SafeMarkdown.render(body)
 
   defp render_markdown(_), do: ""
 
