@@ -76,35 +76,45 @@ WORKDIR /data
 # us roll runtime images forward without touching customer data, and
 # lets us scale a volume without rebaking an image.
 #
-# State directories the runtime writes (all under /data via HOME):
+# State directories the runtime writes (all under /data via HOME).
+# Audited 2026-05-15 against a live fresh-provision harness; if you
+# add a new write location, update this inventory too.
 #
-#   .gbrain/
-#     brain.pglite/   — PGLite brain (Postgres data dir)
-#     config.json     — engine choice + DB path
-#     preferences.json
-#     migrations/     — schema migration state
+#   /data/.gbrain/                   — brain
+#     brain.pglite/                  — PGLite data dir (Postgres-in-WASM)
+#     brain.pglite.broken.<ts>/      — rotated-aside corrupt copies (from
+#                                      the auto-recovery path)
+#     config.json                    — engine choice + DB path
 #
-#   .openclaw/
-#     openclaw.json     — gateway + provider config + plugin allow-list
-#     openclaw.json.bak.* — config rotation backups
-#     agents/main/sessions/  — chat transcripts (the agent's memory)
+#   /data/.openclaw/                 — agent state
+#     openclaw.json                  — gateway + provider config +
+#                                      plugin allow-list + MCP servers
+#     openclaw.json.bak[.N]          — config rotation backups
+#     openclaw.json.clobbered.<iso>  — manual-edit safety copies
+#     agents/main/sessions/          — chat transcripts (agent memory)
 #     agents/main/agent/auth-profiles.json — provider auth
-#     identity/         — device identity (needed to re-pair with mothership)
-#     devices/          — paired-devices registry
-#     cron/             — scheduled jobs
-#     flows/            — autopilot flow state
-#     subagents/        — running subagent state
-#     tasks/            — task queue
-#     canvas/           — openclaw canvas state
-#     workspace/        — workspace metadata
-#     exec-approvals.json — accepted exec scopes
-#     logs/             — openclaw process logs (also in stdout)
+#     identity/                      — device identity (needed to re-pair
+#                                      with mothership across restarts)
+#     devices/                       — paired-devices registry
+#     canvas/                        — openclaw canvas state
+#     tasks/                         — task queue
+#     workspace/                     — workspace metadata
+#     logs/                          — gateway process logs (also stdout)
+#     exec-approvals.json            — accepted exec scopes
+#     update-check.json              — openclaw self-update bookkeeping
 #
-#   AGENTS.md           — workspace bootstrap (regenerating costs an LLM call)
-#   ingests/, watches/  — gbrain ingest queue + file watchers
-#   bin/                — gbrain-installed CLI binaries (if any)
-#   .bun/, .npm/, .codex/ — package-manager caches (warm-cache only)
-#   bootstrap-agents-md.log — one-time bootstrap output, useful for debug
+#   /data/AGENTS.md                  — workspace bootstrap (regenerating
+#                                      costs an LLM call; preserve it)
+#   /data/bootstrap-agents-md.log    — one-shot AGENTS.md bootstrap log,
+#                                      useful for postmortems
+#
+#   /data/.bun/, /data/.npm/, /data/.codex/
+#                                    — package-manager caches. Warm-only;
+#                                      losing them costs a re-download
+#                                      next install. Not load-bearing.
+#
+#   /data/lost+found/                — ext4 filesystem artifact, not user
+#                                      data. Owned by the volume itself.
 #
 # **What's NOT on the volume (image-baked, lost on rebuild):**
 #
