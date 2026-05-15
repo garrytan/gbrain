@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.18.0] - 2026-05-14
+
+### Changed
+- **gstack is now installed globally instead of vendored.** Every developer's `~/.claude/skills/gstack/` is the source of truth — the 142K-line vendored copy is gone from the repo, and absolute-path SKILL.md symlinks (which created phantom dirty files on every fresh worktree) are gone with it.
+- `bin/setup-workspace` Step 3b now clones gstack into `~/.claude/skills/gstack` (if missing) and runs `./setup --team`, so any new workspace auto-installs gstack without manual setup.
+- `CLAUDE.md` gstack section now points at the global install and notes the enforcement hook.
+- `.gitignore` consolidates the gstack ignore rules; `.claude/skills/gstack/` is fully ignored to prevent re-vendoring.
+
+### Added
+- `.claude/hooks/check-gstack.sh` — PreToolUse hook (registered in `.claude/settings.json`) that blocks every `Skill` tool call when `~/.claude/skills/gstack/bin` is missing, printing the install command to stderr. No more silent failures on un-bootstrapped machines.
+
+### Fixed
+- `bin/setup-workspace` now cleans up a partial gstack clone before retrying. A failed mid-flight `git clone` used to leave `~/.claude/skills/gstack/` non-empty, making every subsequent run fail with "destination path already exists." Now the workspace re-bootstraps cleanly. Also guards on unset `$HOME`.
+- `docs/MCP.md` and `.claude/skills/qa-screenshot/SKILL.md` no longer reference the now-deleted vendored `$_ROOT/.claude/skills/gstack/browse/dist/browse` path. Both use the global path directly.
+
 ## [1.34.17.5] - 2026-05-13
 
 ### Added

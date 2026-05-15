@@ -347,8 +347,7 @@ Skills can pop pages in a headed browser for visual verification.
 ```markdown
 Detect GStack browser:
 \`\`\`bash
-_ROOT=$(git rev-parse --show-toplevel 2>/dev/null)
-B="$_ROOT/.claude/skills/gstack/browse/dist/browse"
+B=~/.claude/skills/gstack/browse/dist/browse
 [ -x "$B" ] && echo "BROWSE_READY" || echo "NO_BROWSE"
 \`\`\`
 ```

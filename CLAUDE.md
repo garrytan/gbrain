@@ -302,7 +302,12 @@ At session start, if `.context/LONG_MODE` exists, read [docs/LONG_MODE.md](docs/
 
 **Dev login (local only):** The dev toolbar at the top of every page has a dropdown to switch users. To log in as admin via `/browse`, POST to `/dev/login` with `role=admin&email=<admin_email>`. Example: `$B goto http://localhost:${CONDUCTOR_PORT:-3000}`, then use `snapshot -i` to find the admin dropdown and select an admin user — it auto-submits on change. Quick-role buttons (Member, Unapproved, 1-Star, Blocked) are also available. Routes: `POST /dev/login` (params: `role`, `email`), `DELETE /dev/logout`.
 
-**If gstack skills aren't working**, run `cd .claude/skills/gstack && ./setup` to build the binary and register skills.
+**gstack is installed globally at `~/.claude/skills/gstack` — never vendored in this repo.** `bin/setup-workspace` clones and runs `./setup --team` automatically. `.claude/hooks/check-gstack.sh` blocks Skill tool calls if it's missing. To install manually:
+```bash
+git clone --depth 1 https://github.com/garrytan/gstack.git ~/.claude/skills/gstack
+cd ~/.claude/skills/gstack && ./setup --team
+```
+To upgrade: `/gstack-upgrade`. If skills aren't loading, restart your AI tool after install.
 
 ## CLI Tools (`bin/gl`)
 

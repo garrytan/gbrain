@@ -196,13 +196,32 @@ echo "▶ Step 3: Installing node dependencies"
 npm install --silent
 echo ""
 
-# ─── Step 3b: gstack (vendored Claude Code skills) ───────────
-echo "▶ Step 3b: Setting up gstack"
-if [ -f .claude/skills/gstack/setup ]; then
-  (cd .claude/skills/gstack && ./setup)
-  echo "  gstack ready"
+# ─── Step 3b: gstack (global install, team mode) ─────────────
+# gstack lives at ~/.claude/skills/gstack — never vendored in this repo.
+# .claude/hooks/check-gstack.sh enforces this at session start.
+echo "▶ Step 3b: Ensuring gstack is installed globally"
+if [ -z "$HOME" ]; then
+  echo "  WARNING: \$HOME is unset — skipping gstack install"
 else
-  echo "  SKIPPED: .claude/skills/gstack/setup not found"
+  GSTACK_DIR="$HOME/.claude/skills/gstack"
+  if [ ! -d "$GSTACK_DIR/bin" ]; then
+    # Clean up partial-clone state so `git clone` doesn't error on a non-empty target.
+    if [ -d "$GSTACK_DIR" ] && [ "$GSTACK_DIR" != "/" ] && [ "$GSTACK_DIR" != "$HOME" ]; then
+      echo "  Removing partial clone at $GSTACK_DIR"
+      rm -rf "$GSTACK_DIR"
+    fi
+    echo "  Cloning gstack to $GSTACK_DIR"
+    if ! git clone --single-branch --depth 1 https://github.com/garrytan/gstack.git "$GSTACK_DIR"; then
+      echo "  ERROR: gstack clone failed; cleaning up so the next run can retry"
+      rm -rf "$GSTACK_DIR" 2>/dev/null || true
+    fi
+  fi
+  if [ -x "$GSTACK_DIR/setup" ]; then
+    (cd "$GSTACK_DIR" && ./setup --team)
+    echo "  gstack ready (global, team mode)"
+  else
+    echo "  WARNING: $GSTACK_DIR/setup not found or not executable"
+  fi
 fi
 echo ""
 
