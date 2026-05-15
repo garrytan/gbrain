@@ -622,20 +622,6 @@ defmodule GBrain.Harnesses do
   end
 
   @doc """
-  Write/update a page. `content` is the full markdown body (frontmatter
-  included). The agent's chunking + embedding + link extraction
-  happens upstream.
-  """
-  @spec put_page(Harness.t(), String.t(), String.t()) :: {:ok, term()} | {:error, term()}
-  def put_page(%Harness{} = harness, slug, content)
-      when is_binary(slug) and is_binary(content) do
-    GBrain.Harnesses.OpenClaw.GBrainCall.call(harness, "put_page", %{
-      "slug" => slug,
-      "content" => content
-    })
-  end
-
-  @doc """
   Hybrid search across the harness's brain. Returns the upstream
   search results — typically `[%{"slug" => ..., "title" => ...,
   "score" => ..., "snippet" => ...}, ...]`.
@@ -744,24 +730,6 @@ defmodule GBrain.Harnesses do
       key = if is_atom(k), do: Atom.to_string(k), else: to_string(k)
       {key, v}
     end
-  end
-
-  @doc """
-  Derive a brain-side slug for an uploaded file. Drop the extension,
-  lowercase, kebab-case, prefix with `inbox/` so uploads land in a
-  predictable directory the agent can review.
-  """
-  @spec slug_for_upload(String.t()) :: String.t()
-  def slug_for_upload(filename) when is_binary(filename) do
-    base =
-      filename
-      |> Path.basename()
-      |> Path.rootname()
-      |> String.downcase()
-      |> String.replace(~r/[^a-z0-9]+/, "-")
-      |> String.trim("-")
-
-    "inbox/" <> if(base == "", do: "untitled", else: base)
   end
 
   @doc """

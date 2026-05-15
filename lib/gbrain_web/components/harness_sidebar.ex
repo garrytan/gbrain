@@ -2,9 +2,9 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   @moduledoc """
   Harness-specific wrapper around `SubjectSidebar.Components`. Builds
   the harness's grouped nav config — Chats (multi-chat list + "+ New
-  chat") and Brain (Lately/People/Records/Timeline/Search/Files) —
-  plus the bare Schedule and Settings entries below. The visual +
-  a11y + mobile-menu machinery lives in `SubjectSidebar`.
+  chat") and Brain (Lately/People/Records/Timeline/Search) — plus
+  the bare Schedule and Settings entries below. The visual + a11y +
+  mobile-menu machinery lives in `SubjectSidebar`.
   """
 
   use Phoenix.Component
@@ -142,8 +142,7 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
         section: :search,
         label: "Search",
         navigate: ~p"/workspace/harnesses/#{harness.id}/search"
-      },
-      %{section: :notes, label: "Files", navigate: ~p"/workspace/harnesses/#{harness.id}/notes"}
+      }
     ]
   end
 

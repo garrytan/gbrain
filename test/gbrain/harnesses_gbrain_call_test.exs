@@ -93,7 +93,7 @@ defmodule GBrain.HarnessesGBrainCallTest do
     end
   end
 
-  describe "get_page/2 + put_page/3" do
+  describe "get_page/2" do
     test "get_page passes slug through" do
       h = ready_harness()
 
@@ -108,19 +108,6 @@ defmodule GBrain.HarnessesGBrainCallTest do
       assert page["compiled_truth"] == "# Jamison\n"
 
       assert [{"get_page", %{"slug" => "people/jamison"}}] = StubClient.gbrain_calls(h.machine_id)
-    end
-
-    test "put_page sends slug + content" do
-      h = ready_harness()
-
-      StubClient.put_gbrain_call(h.machine_id, "put_page", %{"ok" => true})
-
-      assert {:ok, %{"ok" => true}} =
-               Harnesses.put_page(h, "scratch/test", "# Hello\n\nbody")
-
-      assert [{"put_page", args}] = StubClient.gbrain_calls(h.machine_id)
-      assert args["slug"] == "scratch/test"
-      assert args["content"] == "# Hello\n\nbody"
     end
   end
 

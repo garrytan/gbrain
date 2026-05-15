@@ -43,19 +43,7 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
          |> assign(:rendered, nil)
          |> assign(:outgoing_links, [])
          |> assign(:backlinks, [])
-         |> assign(:upload_results, [])
          |> assign(:status, Harnesses.derive_status(harness))
-         |> allow_upload(:files,
-           accept: ~w(.md .markdown .txt),
-           # Cap matches the brain runtime's postgres pool size
-           # (DEFAULT_POOL_SIZE_FALLBACK = 10 upstream). Beyond that the
-           # brain serializes at the pool, locking other ops; better to
-           # surface a clear "too many files" rejection in the UI.
-           max_entries: 10,
-           max_file_size: 5_000_000,
-           auto_upload: true,
-           progress: &handle_progress/3
-         )
          |> load_pages()}
     end
   end
@@ -64,78 +52,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
   def handle_info({:health_change, _derived}, socket) do
     {:noreply, assign(socket, :status, Harnesses.derive_status(socket.assigns.harness))}
   end
-
-  @impl true
-  def handle_event("validate_upload", _params, socket) do
-    # Phx LiveView calls this on every drop / file pick; presence-only —
-    # the upload entries are already on the socket.
-    {:noreply, socket}
-  end
-
-  def handle_event("cancel_upload", %{"ref" => ref}, socket) do
-    {:noreply, cancel_upload(socket, :files, ref)}
-  end
-
-  # Fires for every progress tick. When an entry hits 100% we consume
-  # it on the spot — no intermediate "Save" button. Drop = saved.
-  defp handle_progress(:files, entry, socket) do
-    if entry.done? do
-      harness = socket.assigns.harness
-
-      result =
-        consume_uploaded_entry(socket, entry, fn %{path: path} ->
-          name = entry.client_name
-          slug = Harnesses.slug_for_upload(name)
-
-          outcome =
-            case File.read(path) do
-              {:ok, bytes} ->
-                case Harnesses.put_page(harness, slug, bytes) do
-                  {:ok, _} -> %{name: name, slug: slug, status: :ok}
-                  {:error, reason} -> %{name: name, slug: nil, status: {:error, reason}}
-                end
-
-              {:error, reason} ->
-                %{name: name, slug: nil, status: {:error, {:read_failed, reason}}}
-            end
-
-          {:ok, outcome}
-        end)
-
-      socket =
-        socket
-        |> update(:upload_results, &[result | &1])
-        |> load_pages()
-        |> put_flash(
-          (match?(%{status: :ok}, result) && :info) || :error,
-          flash_message(result)
-        )
-
-      {:noreply, socket}
-    else
-      {:noreply, socket}
-    end
-  end
-
-  defp flash_message(%{status: :ok, name: name, slug: slug}),
-    do: "Saved #{name} → #{slug}"
-
-  defp flash_message(%{status: {:error, {:tool_error, %{message: msg}}}, name: name})
-       when is_binary(msg),
-       do: "Failed to save #{name}: #{msg}"
-
-  defp flash_message(%{status: {:error, {:tool_error, %{error: err}}}, name: name})
-       when is_binary(err),
-       do: "Failed to save #{name}: #{err}"
-
-  defp flash_message(%{status: {:error, {:mcp_http_error, status, _}}, name: name}),
-    do: "Failed to save #{name}: brain returned HTTP #{status}"
-
-  defp flash_message(%{status: {:error, {:mcp_request_failed, _}}, name: name}),
-    do: "Failed to save #{name}: couldn't reach the brain"
-
-  defp flash_message(%{status: {:error, _}, name: name}),
-    do: "Failed to save #{name}"
 
   @impl true
   def handle_params(params, _uri, socket) do
@@ -388,12 +304,7 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
         </div>
 
         <%= if @pages == [] do %>
-          <.empty_state
-            harness={@harness}
-            load_error={@load_error}
-            uploads={@uploads}
-            upload_results={@upload_results}
-          />
+          <.empty_state harness={@harness} load_error={@load_error} />
         <% else %>
           <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[20rem_minmax(0,1fr)] divide-x divide-base-content/10">
             <.directory_sidebar
@@ -451,12 +362,7 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
                   backlinks={@backlinks}
                 />
               <% else %>
-                <.recent_landing
-                  harness={@harness}
-                  pages={@pages}
-                  uploads={@uploads}
-                  upload_results={@upload_results}
-                />
+                <.recent_landing harness={@harness} pages={@pages} />
               <% end %>
             </article>
           </div>
@@ -611,8 +517,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
 
   attr :harness, :map, required: true
   attr :pages, :list, required: true
-  attr :uploads, :map, required: true
-  attr :upload_results, :list, required: true
 
   defp recent_landing(assigns) do
     # Pages come in upstream-sorted by updated_at desc (list_pages
@@ -625,8 +529,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
       <p class="text-sm text-base-content/55">Brain</p>
       <h1 class="display text-3xl tracking-tight mt-1">{@harness.name}</h1>
     </header>
-
-    <.upload_panel harness={@harness} uploads={@uploads} upload_results={@upload_results} compact />
 
     <section :if={@recent != []} aria-labelledby="recent-updates" class="mt-12">
       <h2
@@ -658,126 +560,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
   end
 
   attr :harness, :map, required: true
-  attr :uploads, :map, required: true
-  attr :upload_results, :list, default: []
-  attr :compact, :boolean, default: false
-
-  defp upload_panel(assigns) do
-    ~H"""
-    <section aria-labelledby="upload-heading">
-      <h2
-        :if={!@compact}
-        id="upload-heading"
-        class="display text-2xl tracking-tight"
-      >
-        Upload to the brain
-      </h2>
-      <h2
-        :if={@compact}
-        id="upload-heading"
-        class="text-xs uppercase tracking-wider text-base-content/55 font-medium"
-      >
-        Add to this brain
-      </h2>
-      <p :if={!@compact} class="mt-2 text-base-content/65 text-sm">
-        Drop markdown or text files here. They land in this brain's
-        <code class="text-xs">inbox/</code>
-        for you (or a connected agent) to triage and enrich later.
-      </p>
-
-      <form
-        id="brain-upload-form"
-        phx-change="validate_upload"
-        class={["mt-4", @compact && "mt-2"]}
-      >
-        <label
-          for={@uploads.files.ref}
-          phx-drop-target={@uploads.files.ref}
-          class={[
-            "flex flex-col items-center justify-center text-center",
-            "border-2 border-dashed border-base-content/20 rounded-lg",
-            "px-6 py-8 cursor-pointer",
-            "hover:border-base-content/40 hover:bg-base-content/[0.02] transition-colors"
-          ]}
-        >
-          <.live_file_input upload={@uploads.files} class="sr-only" />
-          <p class="text-sm font-medium">Drop files or click to choose</p>
-          <p class="text-xs text-base-content/55 mt-1">
-            <code class="text-xs">.md</code> · <code class="text-xs">.txt</code> · up to 5MB each
-          </p>
-        </label>
-
-        <%!-- In-flight entries (queued + uploading + errored) --%>
-        <ul :if={@uploads.files.entries != []} class="mt-3 space-y-2">
-          <li
-            :for={entry <- @uploads.files.entries}
-            class="flex items-center justify-between gap-3 text-sm"
-          >
-            <div class="min-w-0 flex-1">
-              <div class="truncate">{entry.client_name}</div>
-              <div
-                class="h-1 mt-1 rounded bg-base-content/10 overflow-hidden"
-                role="progressbar"
-                aria-valuenow={entry.progress}
-              >
-                <div class="h-full bg-base-content/60" style={"width: #{entry.progress}%"}></div>
-              </div>
-              <p
-                :for={err <- upload_errors(@uploads.files, entry)}
-                class="text-xs text-error mt-1"
-              >
-                {error_to_string(err)}
-              </p>
-            </div>
-            <button
-              type="button"
-              phx-click="cancel_upload"
-              phx-value-ref={entry.ref}
-              class="text-xs text-base-content/55 hover:text-error transition-colors"
-              aria-label={"Cancel upload of #{entry.client_name}"}
-            >
-              Cancel
-            </button>
-          </li>
-        </ul>
-
-        <%!-- Results from the last save (success / per-file error) --%>
-        <ul :if={@upload_results != []} class="mt-3 space-y-1 text-xs">
-          <li
-            :for={r <- @upload_results}
-            class={[
-              "flex items-center gap-2",
-              match?(%{status: :ok}, r) && "text-base-content/65",
-              match?(%{status: {:error, _}}, r) && "text-error"
-            ]}
-          >
-            <span class="font-medium">{r.name}</span>
-            <span :if={match?(%{status: :ok}, r)}>→ {r.slug}</span>
-            <span :if={match?(%{status: {:error, _}}, r)}>
-              failed: {format_upload_error(r.status)}
-            </span>
-          </li>
-        </ul>
-      </form>
-    </section>
-    """
-  end
-
-  defp error_to_string(:too_large), do: "File is too large (5MB max)."
-  defp error_to_string(:too_many_files), do: "Too many files at once (20 max)."
-
-  defp error_to_string(:not_accepted),
-    do: "We can't ingest that file type — try .md or .txt."
-
-  defp error_to_string(other), do: to_string(other)
-
-  defp format_upload_error({:error, {:read_failed, reason}}),
-    do: "couldn't read file (#{inspect(reason)})"
-
-  defp format_upload_error({:error, reason}), do: inspect(reason)
-  defp format_upload_error(_), do: "unknown error"
-
-  attr :harness, :map, required: true
   attr :backlinks, :list, required: true
 
   defp backlinks_panel(assigns) do
@@ -807,8 +589,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
   end
 
   attr :harness, :map, required: true
-  attr :uploads, :map, required: true
-  attr :upload_results, :list, default: []
   attr :load_error, :string, default: nil
 
   defp empty_state(assigns) do
@@ -826,12 +606,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
             {@load_error}
           </p>
         </header>
-
-        <.upload_panel
-          harness={@harness}
-          uploads={@uploads}
-          upload_results={@upload_results}
-        />
       </div>
     </div>
     """

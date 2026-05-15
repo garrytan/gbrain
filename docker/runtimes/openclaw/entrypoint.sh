@@ -58,6 +58,21 @@ else
   echo "[entrypoint] brain already initialized"
 fi
 
+# PGLite is Postgres-in-WASM. The synthetic "postmaster.pid" it writes
+# can't be cleaned up if the Node host crashes (OOM, SIGKILL, abrupt
+# container exit) — there's no real OS process to attach a shutdown
+# hook to. Subsequent `gbrain` invocations then refuse to open PGLite
+# with a misleading "WASM Aborted()" error.
+#
+# Single-tenant container ⇒ no other PGLite holder can exist at boot.
+# Removing this file before supervisord starts is always safe and
+# unwedges the data dir.
+pid_file="$HOME/.gbrain/brain.pglite/postmaster.pid"
+if [ -f "$pid_file" ]; then
+  echo "[entrypoint] removing stale PGLite postmaster.pid"
+  rm -f "$pid_file"
+fi
+
 auth_file="$HOME/.openclaw/agents/main/agent/auth-profiles.json"
 
 if [ -n "${ANTHROPIC_API_KEY:-}" ]; then
