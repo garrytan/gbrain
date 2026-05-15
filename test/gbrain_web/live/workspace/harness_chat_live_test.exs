@@ -6,7 +6,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   import GBrain.TestHelpers
 
   alias GBrain.Machines
-  alias GBrain.Harnesses.Harness
+  alias GBrain.Harnesses.{Chats, Harness}
   alias GBrain.Machines.Machine
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
@@ -62,7 +62,9 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
     org = org_fixture(creator: user, name: "Acme Inc")
     harness = harness_fixture(org, name: "Brad's brain")
 
-    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+    {:ok, _view, html} =
+      live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
     assert html =~ "Brad&#39;s brain"
   end
 
@@ -71,7 +73,9 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
     org = org_fixture(creator: user)
     harness = harness_fixture(org)
 
-    {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+    {:ok, _view, html} =
+      live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
     assert html =~ "Not yet provisioned"
   end
 
@@ -81,14 +85,14 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
     harness = harness_fixture(org)
 
     assert {:error, {:redirect, %{to: "/workspace"}}} =
-             live(session_as(conn, other), ~p"/workspace/harnesses/#{harness.id}/chat")
+             live(session_as(conn, other), ~p"/workspace/harnesses/#{harness.id}/chats")
   end
 
   test "missing harness redirects to workspace", %{conn: conn} do
     user = user_fixture()
 
     assert {:error, {:redirect, %{to: "/workspace"}}} =
-             live(session_as(conn, user), ~p"/workspace/harnesses/9999999/chat")
+             live(session_as(conn, user), ~p"/workspace/harnesses/9999999/chats")
   end
 
   test "anonymous visit redirects home", %{conn: conn} do
@@ -96,7 +100,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
     harness = harness_fixture(org)
 
     assert {:error, {:redirect, %{to: "/"}}} =
-             live(conn, ~p"/workspace/harnesses/#{harness.id}/chat")
+             live(conn, ~p"/workspace/harnesses/#{harness.id}/chats")
   end
 
   describe "chat (running brain)" do
@@ -107,7 +111,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "No messages yet"
       assert html =~ ~s(name="chat[content]")
@@ -121,7 +125,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       html =
         view
@@ -150,7 +154,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       # Burn through the budget (20 per minute).
       for i <- 1..20 do
@@ -186,12 +190,17 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: harness.id, user_id: user.id, content: "earlier note"}
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: user.id,
+          content: "earlier note"
+        }
         |> Message.user_changeset()
         |> Repo.insert()
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "earlier note"
       assert html =~ "Brad"
@@ -204,12 +213,16 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: harness.id, content: "Some **bold** and `code` and:\n\n- one\n- two"}
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          content: "Some **bold** and `code` and:\n\n- one\n- two"
+        }
         |> Message.assistant_changeset()
         |> Repo.insert()
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "<strong>bold</strong>"
       # Earmark renders inline code with class="inline"; match permissively
@@ -225,12 +238,17 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: harness.id, user_id: user.id, content: "I love **markdown**"}
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: user.id,
+          content: "I love **markdown**"
+        }
         |> Message.user_changeset()
         |> Repo.insert()
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       # Asterisks should appear literally, NOT rendered as <strong>
       assert html =~ "I love **markdown**"
@@ -250,7 +268,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
 
       try do
         {:ok, _view, html} =
-          live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+          live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
         assert html =~ "thinking…"
         assert html =~ "animate-bounce"
@@ -266,7 +284,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       refute html =~ "thinking…"
     end
@@ -279,7 +297,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ ~s(phx-hook="ChatScroll")
       assert html =~ ~s(id="chat-thread")
@@ -293,7 +311,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       refute html =~ "Your brains"
       refute html =~ "Delete agent"
@@ -306,7 +324,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "<aside"
       assert html =~ "Brad&#39;s brain"
@@ -336,7 +354,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness, health: :unreachable)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "Unreachable"
       refute html =~ ">Running<"
@@ -351,7 +369,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness, health: :degraded)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "Degraded"
       refute html =~ ">Running<"
@@ -364,7 +382,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       # Brain name is the "exit" affordance: clicking it lands you back
       # on /workspace (the brain list). The user footer at the bottom
@@ -379,7 +397,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       refute html =~ ~s(name="brain[name]")
       refute html =~ ~s(phx-submit="rename")
@@ -392,7 +410,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ ~s(<textarea)
       assert html =~ ~s(name="chat[content]")
@@ -407,12 +425,16 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: harness.id, content: "Gateway closed unexpectedly"}
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          content: "Gateway closed unexpectedly"
+        }
         |> Message.system_changeset()
         |> Repo.insert()
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       # Text shows up.
       assert html =~ "Gateway closed unexpectedly"
@@ -439,21 +461,32 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness)
 
       {:ok, _} =
-        %{harness_id: harness.id, user_id: me.id, content: "from me"}
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: me.id,
+          content: "from me"
+        }
         |> Message.user_changeset()
         |> Repo.insert()
 
       {:ok, _} =
-        %{harness_id: harness.id, user_id: teammate.id, content: "from teammate"}
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: teammate.id,
+          content: "from teammate"
+        }
         |> Message.user_changeset()
         |> Repo.insert()
 
       {:ok, _} =
-        %{harness_id: harness.id, content: "from the brain"}
+        %{harness_id: harness.id, chat_id: Chats.default(harness).id, content: "from the brain"}
         |> Message.assistant_changeset()
         |> Repo.insert()
 
-      {:ok, _view, html} = live(session_as(conn, me), ~p"/workspace/harnesses/#{harness.id}/chat")
+      {:ok, _view, html} =
+        live(session_as(conn, me), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       # All three messages render with their author name + content.
       assert html =~ "from me"
@@ -500,7 +533,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _ = insert_failed_provision_job!(harness, [%{"error" => "image pull failed"}])
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "Provisioning failed"
       assert html =~ "Try again"
@@ -516,7 +549,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _ = insert_failed_provision_job!(harness, [%{"error" => "an entirely unfamiliar error"}])
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       # Falls through to the catch-all copy when no `diagnose/1` clause
       # matches the worker error. Covers the `<%= else %>` branch in
@@ -535,7 +568,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       |> Repo.insert!()
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       # Worker still in flight — show the generic "isn't ready yet"
       # pane, NOT the failure copy.
@@ -561,7 +594,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness, health: :unreachable)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "Agent isn&#39;t responding right now"
       refute html =~ "Re-check"
@@ -576,7 +609,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness, health: :degraded)
 
       {:ok, _view, html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "Agent is reporting trouble"
     end
@@ -593,7 +626,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       _machine = running_machine!(harness, health: :unreachable)
 
       {:ok, view, _html} =
-        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       # Send the event directly — covers the recheck_compute handler.
       assert render_hook(view, "recheck_compute") =~ "isn&#39;t responding"
@@ -625,7 +658,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       assert Enum.any?(timeline, &(&1.reason == "Volume ready (vol_xyz)"))
 
       {:ok, _lv, html} =
-        live(session_as(conn, user), "/workspace/harnesses/#{harness.id}/chat")
+        live(session_as(conn, user), "/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "Setup details"
       assert html =~ "Creating volume"

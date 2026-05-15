@@ -21,7 +21,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   use GBrainWeb, :live_view
 
   alias GBrain.{Harnesses, RateLimit}
-  alias GBrain.Harnesses.{Harness, Lifecycle}
+  alias GBrain.Harnesses.{Chats, Harness, Lifecycle}
   alias GBrain.OpenClaw.Message, as: OpenClawMessage
   alias GBrainWeb.Workspace.HarnessAccess
   import GBrainWeb.Workspace.HarnessSidebar.Components
@@ -38,7 +38,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   @max_log_lines 500
 
   @impl true
-  def mount(%{"harness_id" => harness_id}, _session, socket) do
+  def mount(%{"harness_id" => harness_id} = params, _session, socket) do
     user = socket.assigns[:current_user]
 
     case HarnessAccess.authorize(user, harness_id) do
@@ -46,32 +46,68 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
         {:ok, socket |> put_flash(:error, msg) |> redirect(to: path)}
 
       {:ok, harness, org} ->
-        if connected?(socket) do
-          :ok = Harnesses.subscribe(harness)
-          :ok = subscribe_health(harness)
-          schedule_poll()
-        end
-
         harness = Harnesses.with_runtime(harness)
-        messages = Harnesses.list_messages(harness)
 
-        {:ok,
-         socket
-         |> assign(:page_title, harness.name)
-         |> assign(:user, user)
-         |> assign(:harness, harness)
-         |> assign(:org, org)
-         |> assign(:status, Harnesses.derive_status(harness))
-         |> assign(:agent_present?, agent_present?(harness))
-         |> assign(:provision_job, Harnesses.last_provision_job(harness))
-         |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
-         |> assign(:messages, messages)
-         |> assign(:awaiting_reply?, Harnesses.thinking?(harness))
-         |> assign(:log, persisted_log(harness))
-         |> assign(:compute_health, nil)
-         |> assign(:compute_health_at, nil)
-         |> maybe_refresh_compute_health()}
+        case resolve_chat(harness, params["chat_id"]) do
+          {:redirect, target} ->
+            {:ok, push_navigate(socket, to: target)}
+
+          {:ok, chat} ->
+            if connected?(socket) do
+              :ok = Harnesses.subscribe(harness)
+              :ok = subscribe_health(harness)
+              schedule_poll()
+            end
+
+            messages = Harnesses.list_messages(chat)
+
+            {:ok,
+             socket
+             |> assign(:page_title, chat_title(chat, harness))
+             |> assign(:user, user)
+             |> assign(:harness, harness)
+             |> assign(:chat, chat)
+             |> assign(:chats, Chats.list(harness))
+             |> assign(:org, org)
+             |> assign(:status, Harnesses.derive_status(harness))
+             |> assign(:agent_present?, agent_present?(harness))
+             |> assign(:provision_job, Harnesses.last_provision_job(harness))
+             |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
+             |> assign(:renaming?, false)
+             |> assign(:rename_form, rename_form(chat))
+             |> assign(:messages, messages)
+             |> assign(:awaiting_reply?, Harnesses.thinking?(harness))
+             |> assign(:log, persisted_log(harness))
+             |> assign(:compute_health, nil)
+             |> assign(:compute_health_at, nil)
+             |> maybe_refresh_compute_health()}
+        end
     end
+  end
+
+  # `/chats` (no id) → land on the default chat. `/chats/:id` → look up
+  # that chat; if it doesn't exist (deleted in another tab), fall through
+  # to the default.
+  defp resolve_chat(harness, nil), do: {:ok, Chats.default(harness)}
+
+  defp resolve_chat(harness, chat_id) do
+    case Chats.get(harness, chat_id) do
+      nil ->
+        default = Chats.default(harness)
+        {:redirect, "/workspace/harnesses/#{harness.id}/chats/#{default.id}"}
+
+      chat ->
+        {:ok, chat}
+    end
+  end
+
+  defp chat_title(%{name: name}, _harness) when is_binary(name) and name != "", do: name
+  defp chat_title(_chat, %{name: name}), do: name
+
+  defp rename_form(chat), do: rename_form_with(chat.name)
+
+  defp rename_form_with(name) do
+    to_form(%{"name" => name || ""}, as: :chat)
   end
 
   # ── Event handlers ──────────────────────────────────────────────
@@ -141,16 +177,82 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   @impl true
   def handle_info({:harness_event, :message, msg}, socket) do
-    msg = ensure_user_loaded(msg)
+    if msg.chat_id != socket.assigns.chat.id do
+      # Cross-chat broadcast (multi-player on another thread). Refresh
+      # the sidebar's last_active_at so it floats, but don't append
+      # into this view's transcript.
+      {:noreply, assign(socket, :chats, Chats.list(socket.assigns.harness))}
+    else
+      msg = ensure_user_loaded(msg)
 
-    socket =
-      socket
-      |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
-      |> then(fn s ->
-        if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
-      end)
+      socket =
+        socket
+        |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
+        |> then(fn s ->
+          if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
+        end)
 
-    {:noreply, socket}
+      {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_info({:chat_renamed, chat_id}, socket) do
+    if chat_id == socket.assigns.chat.id do
+      chat = Chats.get(socket.assigns.harness, chat_id) || socket.assigns.chat
+
+      {:noreply,
+       socket
+       |> assign(:chat, chat)
+       |> assign(:chats, Chats.list(socket.assigns.harness))
+       |> assign(:page_title, chat_title(chat, socket.assigns.harness))}
+    else
+      {:noreply, assign(socket, :chats, Chats.list(socket.assigns.harness))}
+    end
+  end
+
+  @impl true
+  def handle_event("rename_start", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:renaming?, true)
+     |> assign(:rename_form, rename_form(socket.assigns.chat))}
+  end
+
+  @impl true
+  def handle_event("rename_cancel", _params, socket) do
+    {:noreply,
+     socket
+     |> assign(:renaming?, false)
+     |> assign(:rename_form, rename_form(socket.assigns.chat))}
+  end
+
+  @impl true
+  def handle_event("rename_validate", %{"chat" => %{"name" => name}}, socket) do
+    {:noreply, assign(socket, :rename_form, rename_form_with(name))}
+  end
+
+  @impl true
+  def handle_event("rename_save", %{"chat" => %{"name" => name}}, socket) do
+    case Chats.rename(socket.assigns.chat, name) do
+      {:ok, chat} ->
+        Phoenix.PubSub.broadcast(
+          GBrain.PubSub,
+          GBrain.Harnesses.Events.topic(chat.harness_id),
+          {:chat_renamed, chat.id}
+        )
+
+        {:noreply,
+         socket
+         |> assign(:chat, chat)
+         |> assign(:chats, Chats.list(socket.assigns.harness))
+         |> assign(:page_title, chat_title(chat, socket.assigns.harness))
+         |> assign(:renaming?, false)
+         |> assign(:rename_form, rename_form(chat))}
+
+      {:error, _cs} ->
+        {:noreply, put_flash(socket, :error, "Couldn't rename the chat.")}
+    end
   end
 
   @impl true
@@ -180,8 +282,11 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
          )}
 
       :ok ->
-        case Harnesses.send_message(socket.assigns.harness, user, content) do
+        case Harnesses.send_message(socket.assigns.harness, socket.assigns.chat, user, content) do
           {:ok, msg} ->
+            chat = socket.assigns.chat
+            _ = maybe_auto_title(chat, content)
+
             {:noreply,
              socket
              |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
@@ -203,6 +308,16 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # ── Helpers ─────────────────────────────────────────────────────
 
   defp schedule_poll, do: Process.send_after(self(), :poll, @poll_ms)
+
+  # Fire-and-forget: if this is the chat's first user turn (no name yet),
+  # ask the auto-titler to derive a 2-5 word title and persist it. PubSub
+  # picks up the rename and the sidebar refreshes.
+  defp maybe_auto_title(%{name: name}, _content) when is_binary(name) and name != "", do: :ok
+
+  defp maybe_auto_title(chat, content) do
+    Chats.auto_title_async(chat, content)
+    :ok
+  end
 
   defp append_log(socket, message) do
     timestamped = {DateTime.utc_now(), message}
@@ -466,23 +581,26 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
-      <.sidebar user={@user} harness={@harness} status={@status} section={:chat} />
+      <.sidebar user={@user} harness={@harness} status={@status} section={{:chat, @chat.id}} />
 
       <main id="main-content" class="flex-1 min-w-0 relative flex flex-col">
         <.mobile_brain_topbar
           user={@user}
           harness={@harness}
           status={@status}
-          section={:chat}
+          section={{:chat, @chat.id}}
         />
         <div class="flex-1 min-h-0 relative">
           <%= case status_kind(@status) do %>
             <% :ready -> %>
               <.chat_pane
                 harness={@harness}
+                chat={@chat}
                 messages={@messages}
                 awaiting_reply?={@awaiting_reply?}
                 chat_form={@chat_form}
+                renaming?={@renaming?}
+                rename_form={@rename_form}
               />
             <% :silent -> %>
               <.agent_silent_pane
@@ -506,9 +624,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # with the skills page.
 
   attr :harness, :map, required: true
+  attr :chat, :map, required: true
   attr :messages, :list, required: true
   attr :awaiting_reply?, :boolean, required: true
   attr :chat_form, :map, required: true
+  attr :renaming?, :boolean, required: true
+  attr :rename_form, :map, required: true
 
   defp chat_pane(assigns) do
     ~H"""
@@ -518,11 +639,18 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
       class="absolute inset-0 overflow-y-auto px-6 pt-8"
     >
       <div class="max-w-3xl mx-auto">
+        <.chat_header
+          chat={@chat}
+          harness={@harness}
+          renaming?={@renaming?}
+          rename_form={@rename_form}
+        />
+
         <ul :if={@messages != []} class="space-y-10">
           <.message :for={msg <- @messages} msg={msg} harness={@harness} />
         </ul>
 
-        <div :if={@messages == []} class="text-center text-base-content/50 py-20">
+        <div :if={@messages == []} class="text-center text-base-content/50 py-16">
           No messages yet. Say something to your brain.
         </div>
 
@@ -534,6 +662,68 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     </div>
 
     <.composer chat_form={@chat_form} />
+    """
+  end
+
+  attr :chat, :map, required: true
+  attr :harness, :map, required: true
+  attr :renaming?, :boolean, required: true
+  attr :rename_form, :map, required: true
+
+  defp chat_header(assigns) do
+    ~H"""
+    <div class="mb-8 flex items-baseline gap-4">
+      <%= if @renaming? do %>
+        <.form
+          for={@rename_form}
+          phx-submit="rename_save"
+          phx-change="rename_validate"
+          class="flex-1 flex items-baseline gap-3"
+        >
+          <label for="chat-name" class="sr-only">Chat name</label>
+          <input
+            id="chat-name"
+            type="text"
+            name="chat[name]"
+            value={@rename_form[:name].value}
+            autofocus
+            maxlength="200"
+            placeholder="Name this chat"
+            class="display text-2xl tracking-tight flex-1 bg-transparent border-b border-base-content/30 focus:border-base-content/70 outline-none py-1"
+          />
+          <button
+            type="submit"
+            class="text-sm text-base-content/70 hover:text-base-content"
+          >
+            Save
+          </button>
+          <button
+            type="button"
+            phx-click="rename_cancel"
+            class="text-sm text-base-content/50 hover:text-base-content/80"
+          >
+            Cancel
+          </button>
+        </.form>
+      <% else %>
+        <h1 class="display text-2xl tracking-tight flex-1 truncate">
+          {chat_title(@chat, @harness)}
+        </h1>
+        <button
+          type="button"
+          phx-click="rename_start"
+          class="text-sm text-base-content/60 hover:text-base-content"
+        >
+          Rename
+        </button>
+        <.link
+          navigate={~p"/workspace/harnesses/#{@harness.id}/chats/#{@chat.id}/confirmation"}
+          class="text-sm text-base-content/60 hover:text-base-content"
+        >
+          Delete
+        </.link>
+      <% end %>
+    </div>
     """
   end
 

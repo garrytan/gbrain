@@ -8,7 +8,7 @@ defmodule GBrain.Harnesses do
     # `mix compile --warnings-as-errors`; refactor through
     # `Machines.http_*`, `Machines.exec`, `Machines.provision`, etc.
     deps: [GBrain, GBrain.OpenClaw],
-    exports: [Harness, Entitlement, Events, Lifecycle, AdminBus]
+    exports: [Chat, Chats, Harness, Entitlement, Events, Lifecycle, AdminBus]
 
   @moduledoc """
   Harnesses: the runtime instance owned by an org. A harness has at most one
@@ -232,8 +232,8 @@ defmodule GBrain.Harnesses do
   # per-agent rule holds. Brains exposes thin delegates so the LiveView
   # has one context to import.
 
-  defdelegate send_message(harness, user, content), to: GBrain.OpenClaw
-  def list_messages(harness, opts \\ []), do: GBrain.OpenClaw.list_messages(harness, opts)
+  defdelegate send_message(harness, chat, user, content), to: GBrain.OpenClaw
+  def list_messages(chat, opts \\ []), do: GBrain.OpenClaw.list_messages(chat, opts)
   defdelegate thinking?(harness), to: GBrain.OpenClaw, as: :pending?
 
   @doc """

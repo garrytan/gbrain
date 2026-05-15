@@ -185,7 +185,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   defp harness_card(assigns) do
     ~H"""
     <.link
-      navigate={~p"/workspace/harnesses/#{@harness.id}/chat"}
+      navigate={~p"/workspace/harnesses/#{@harness.id}/chats"}
       class="group flex flex-col h-56 p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all"
     >
       <div class="flex-1">

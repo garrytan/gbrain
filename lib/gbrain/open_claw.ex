@@ -54,7 +54,7 @@ defmodule GBrain.OpenClaw do
   alias GBrain.Repo
   alias GBrain.Accounts.User
   alias GBrain.AgentControl
-  alias GBrain.Harnesses.{Events, Harness}
+  alias GBrain.Harnesses.{Chat, Events, Harness}
   alias GBrain.Machines
   alias GBrain.OpenClaw.Message
   alias GBrain.OpenClaw.PendingRegistry
@@ -82,8 +82,10 @@ defmodule GBrain.OpenClaw do
   ## Options (all optional)
 
     * `:agent` — agent id (default `"main"`).
-    * `:session_id` — gateway session key. Default `"brain-<id>"` so
-      multiple turns hit the same conversation.
+    * `:session_id` — gateway session key. Required if not passing a
+      `%Chat{}`; for ad-hoc calls, fall back to `"brain-<harness.id>"`
+      so a fresh harness still works before the migration backfills
+      its Main chat row.
     * `:thinking` — `"off"|"minimal"|"low"|"medium"|"high"|"xhigh"`.
       Default `"minimal"`.
     * `:timeout_seconds` — server-side per-run timeout. Default 600
@@ -172,14 +174,21 @@ defmodule GBrain.OpenClaw do
   # ── Multi-player chat persistence ───────────────────────────────
 
   @doc """
-  Persist a user message, broadcast to subscribers, kick off the
-  async call to OpenClaw, and persist+broadcast the assistant reply
-  when it lands. Multi-player: every subscriber to the brain's topic
-  receives both messages in real time.
+  Persist a user message in a specific chat thread, broadcast to
+  subscribers, kick off the async call to OpenClaw, and persist +
+  broadcast the assistant reply when it lands. Multi-player: every
+  subscriber to the harness topic receives both messages.
+
+  Returns the inserted user-message. The chat's `last_active_at` is
+  bumped so the sidebar floats it to the top. If the chat had no
+  name, the caller is responsible for triggering auto-title — that
+  lives at the application layer (`Harnesses.Chats.AutoTitler`) so
+  the OpenClaw boundary stays minimal.
   """
-  @spec send_message(Harness.t(), User.t(), String.t()) ::
+  @spec send_message(Harness.t(), Chat.t(), User.t(), String.t()) ::
           {:ok, Message.t()} | {:error, term()}
-  def send_message(%Harness{} = harness, %User{} = user, content) when is_binary(content) do
+  def send_message(%Harness{} = harness, %Chat{} = chat, %User{} = user, content)
+      when is_binary(content) do
     content = String.trim(content)
 
     cond do
@@ -190,18 +199,19 @@ defmodule GBrain.OpenClaw do
         {:error, :no_machine}
 
       true ->
-        case create_user_message(harness, user, content) do
+        case create_user_message(harness, chat, user, content) do
           {:ok, msg} ->
+            _ = GBrain.Harnesses.Chats.touch(chat)
             broadcast_message(harness, msg)
 
             GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
               kind: :chat_user_message,
               source: :open_claw,
               summary: "#{user.name || user.email}: #{preview(content)}",
-              detail: %{user_id: user.id, content: content}
+              detail: %{user_id: user.id, chat_id: chat.id, content: content}
             })
 
-            ask_assistant_async(harness, content)
+            ask_assistant_async(harness, chat, content)
             {:ok, msg}
 
           {:error, _} = err ->
@@ -217,13 +227,13 @@ defmodule GBrain.OpenClaw do
     end
   end
 
-  @doc "Recent messages for a brain, oldest first."
-  @spec list_messages(Harness.t(), keyword()) :: [Message.t()]
-  def list_messages(%Harness{id: harness_id}, opts \\ []) do
+  @doc "Recent messages for a chat thread, oldest first."
+  @spec list_messages(Chat.t(), keyword()) :: [Message.t()]
+  def list_messages(%Chat{id: chat_id}, opts \\ []) do
     limit = Keyword.get(opts, :limit, 200)
 
     from(m in Message,
-      where: m.harness_id == ^harness_id,
+      where: m.chat_id == ^chat_id,
       order_by: [asc: m.id],
       limit: ^limit,
       preload: :user
@@ -231,8 +241,13 @@ defmodule GBrain.OpenClaw do
     |> Repo.all()
   end
 
-  defp create_user_message(harness, user, content) do
-    case %{harness_id: harness.id, user_id: user.id, content: content}
+  defp create_user_message(harness, chat, user, content) do
+    case %{
+           harness_id: harness.id,
+           chat_id: chat.id,
+           user_id: user.id,
+           content: content
+         }
          |> Message.user_changeset()
          |> Repo.insert() do
       {:ok, msg} -> {:ok, Repo.preload(msg, :user)}
@@ -240,21 +255,23 @@ defmodule GBrain.OpenClaw do
     end
   end
 
-  defp create_assistant_message(harness, content) do
-    %{harness_id: harness.id, content: content}
+  defp create_assistant_message(harness, chat, content) do
+    %{harness_id: harness.id, chat_id: chat.id, content: content}
     |> Message.assistant_changeset()
     |> Repo.insert()
   end
 
   @doc """
-  Insert a Slack-style system message into the chat thread for a brain
-  and broadcast it. Use for chat-stream metadata: errors, lifecycle
+  Insert a Slack-style system message into a chat thread and
+  broadcast it. Use for chat-stream metadata: errors, lifecycle
   events, "X joined", etc. — anything that is *not* the agent talking
   but belongs visually inline with the conversation.
   """
-  @spec system_message(Harness.t(), String.t()) :: {:ok, Message.t()} | {:error, term()}
-  def system_message(%Harness{} = harness, content) when is_binary(content) do
-    case %{harness_id: harness.id, content: content}
+  @spec system_message(Harness.t(), Chat.t(), String.t()) ::
+          {:ok, Message.t()} | {:error, term()}
+  def system_message(%Harness{} = harness, %Chat{} = chat, content)
+      when is_binary(content) do
+    case %{harness_id: harness.id, chat_id: chat.id, content: content}
          |> Message.system_changeset()
          |> Repo.insert() do
       {:ok, msg} ->
@@ -266,15 +283,15 @@ defmodule GBrain.OpenClaw do
     end
   end
 
-  defp ask_assistant_async(%Harness{} = harness, prompt) do
+  defp ask_assistant_async(%Harness{} = harness, %Chat{} = chat, prompt) do
     PendingRegistry.mark_pending(harness.id)
     broadcast_pending(harness, true)
 
     Task.Supervisor.start_child(GBrain.ChatTaskSupervisor, fn ->
       try do
-        case safe_chat(harness, prompt) do
+        case safe_chat(harness, chat, prompt) do
           {:ok, reply} ->
-            case create_assistant_message(harness, reply) do
+            case create_assistant_message(harness, chat, reply) do
               {:ok, msg} -> broadcast_message(harness, msg)
               _ -> :ok
             end
@@ -283,20 +300,20 @@ defmodule GBrain.OpenClaw do
               kind: :chat_assistant_reply,
               source: :open_claw,
               summary: "brain replied (#{String.length(reply)} chars)",
-              detail: %{preview: preview(reply)}
+              detail: %{chat_id: chat.id, preview: preview(reply)}
             })
 
           {:error, summary} ->
             # The agent failed — render this as a system message so it's
             # never confused for the brain talking. The UI shows it as
             # subtle inline metadata, like Slack's "X left the channel."
-            _ = system_message(harness, summary)
+            _ = system_message(harness, chat, summary)
 
             GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
               kind: :chat_error,
               source: :open_claw,
               summary: summary,
-              detail: %{prompt_preview: preview(prompt)}
+              detail: %{chat_id: chat.id, prompt_preview: preview(prompt)}
             })
         end
       after
@@ -308,8 +325,8 @@ defmodule GBrain.OpenClaw do
 
   # Wraps chat/3 so the spawned task gets a single tagged result and
   # never has to think about exceptions in the adapter layer.
-  defp safe_chat(harness, prompt) do
-    case chat(harness, prompt) do
+  defp safe_chat(harness, %Chat{openclaw_session_id: sid}, prompt) do
+    case chat(harness, prompt, session_id: sid) do
       {:ok, output} ->
         {:ok, output}
 
@@ -472,15 +489,6 @@ defmodule GBrain.OpenClaw do
     Phoenix.PubSub.broadcast(@pubsub, Events.topic(harness), {:harness_event, :message, msg})
     :ok
   end
-
-  # ── Session id ──────────────────────────────────────────────────
-
-  @doc """
-  The session id we use for a brain. Stable across calls; the
-  gateway uses this as the key for its persistent transcript.
-  """
-  @spec session_id(Harness.t()) :: String.t()
-  def session_id(%Harness{id: id}), do: "brain-#{id}"
 
   # ── Internals ───────────────────────────────────────────────────
 

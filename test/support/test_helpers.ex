@@ -63,6 +63,15 @@ defmodule GBrain.TestHelpers do
       |> Harness.create_changeset()
       |> Repo.insert()
 
+    # Mirror the production migration: every harness gets a Main chat
+    # row pointing at the legacy session_id. Tests that need additional
+    # chats can call `GBrain.Harnesses.Chats.create/2` directly.
+    {:ok, _chat} =
+      GBrain.Harnesses.Chats.create(harness, %{
+        name: "Main",
+        openclaw_session_id: "brain-#{harness.id}"
+      })
+
     harness
   end
 

@@ -24,10 +24,18 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
 
   @typedoc """
   Nav item shape: an atom-keyed map. `:section` is matched against
-  the page's current section to mark the active link; `:label` is
-  the visible string; `:navigate` is the LiveView push-navigate URL.
+  the page's current section to mark the active link (equality, so
+  tuples like `{:chat, 42}` work too); `:label` is the visible
+  string; `:navigate` is the LiveView push-navigate URL.
   """
-  @type nav_item :: %{section: atom(), label: String.t(), navigate: String.t()}
+  @type nav_item :: %{section: term(), label: String.t(), navigate: String.t()}
+
+  @typedoc """
+  A group of nav items rendered under a small uppercase label.
+  Discriminator vs `nav_item`: presence of `:items` means group.
+  `:label` may be nil to render an unlabeled cluster (rare).
+  """
+  @type nav_group :: %{label: String.t() | nil, items: [nav_item()]}
 
   attr :user, :map, required: true
 
@@ -38,11 +46,12 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   attr :back_path, :string, required: true, doc: "where the subject-name link goes"
   attr :back_title, :string, required: true, doc: "title= attr for the back link"
   attr :status, :atom, required: true
-  attr :section, :atom, required: true
+  attr :section, :any, required: true
 
   attr :nav, :list,
     required: true,
-    doc: "list of %{section:, label:, navigate:} maps"
+    doc:
+      "mixed list: either a %{section:, label:, navigate:} item or a %{label:, items: [...]} group"
 
   attr :menu_id_prefix, :string,
     default: "subject",
@@ -74,7 +83,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   attr :back_path, :string, required: true
   attr :back_title, :string, required: true
   attr :status, :atom, required: true
-  attr :section, :atom, required: true
+  attr :section, :any, required: true
   attr :nav, :list, required: true
 
   attr :menu_id_prefix, :string,
@@ -158,7 +167,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   attr :back_path, :string, required: true
   attr :back_title, :string, required: true
   attr :status, :atom, required: true
-  attr :section, :atom, required: true
+  attr :section, :any, required: true
   attr :nav, :list, required: true
 
   defp sidebar_inner(assigns) do
@@ -174,14 +183,8 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
       <.status_pill status={@status} class="mt-1 text-[11px]" />
     </div>
 
-    <nav class="px-3 mt-6 flex-1 min-h-0 flex flex-col gap-0.5 text-sm">
-      <.nav_link
-        :for={item <- @nav}
-        navigate={item.navigate}
-        active?={@section == item.section}
-      >
-        {item.label}
-      </.nav_link>
+    <nav class="px-3 mt-6 flex-1 min-h-0 flex flex-col gap-2 text-sm">
+      <.nav_entry :for={entry <- @nav} entry={entry} section={@section} />
     </nav>
 
     <.link
@@ -217,6 +220,40 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
     >
       {render_slot(@inner_block)}
     </.link>
+    """
+  end
+
+  # Discriminator: presence of `:items` means group, otherwise bare
+  # item. Groups render a small uppercase label divider above their
+  # items so the eye can land on the section quickly.
+  attr :entry, :map, required: true
+  attr :section, :any, required: true
+
+  defp nav_entry(%{entry: %{items: _}} = assigns) do
+    ~H"""
+    <div class="flex flex-col gap-0.5">
+      <p
+        :if={@entry[:label]}
+        class="px-3 pt-1 text-sm uppercase tracking-wider text-base-content/40"
+      >
+        {@entry.label}
+      </p>
+      <.nav_link
+        :for={item <- @entry.items}
+        navigate={item.navigate}
+        active?={@section == item.section}
+      >
+        {item.label}
+      </.nav_link>
+    </div>
+    """
+  end
+
+  defp nav_entry(assigns) do
+    ~H"""
+    <.nav_link navigate={@entry.navigate} active?={@section == @entry.section}>
+      {@entry.label}
+    </.nav_link>
     """
   end
 

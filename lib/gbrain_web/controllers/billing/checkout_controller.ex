@@ -69,12 +69,12 @@ defmodule GBrainWeb.Billing.CheckoutController do
       conn
       |> delete_session(:pending_harness)
       |> put_flash(:info, "Your agent is provisioning. Refresh in a minute.")
-      |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chat")
+      |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chats")
     else
       {:already_provisioned, harness, _org} ->
         conn
         |> delete_session(:pending_harness)
-        |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chat")
+        |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chats")
 
       {:error, :unauthorized} ->
         conn

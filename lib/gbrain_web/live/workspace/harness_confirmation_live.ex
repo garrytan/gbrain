@@ -234,7 +234,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
         {:noreply,
          socket
          |> put_flash(:info, "Reprovisioning #{harness.name}. Watch the details panel.")
-         |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chat")}
+         |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chats")}
 
       {:error, reason} ->
         require Logger
@@ -246,7 +246,7 @@ defmodule GBrainWeb.Workspace.HarnessConfirmationLive do
         {:noreply,
          socket
          |> put_flash(:error, "Couldn't reprovision right now. Try again in a moment.")
-         |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chat")}
+         |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chats")}
     end
   end
 

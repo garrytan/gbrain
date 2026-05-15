@@ -28,6 +28,8 @@ defmodule GBrain do
       AgentControl,
       Harnesses,
       Harnesses.AdminBus,
+      Harnesses.Chat,
+      Harnesses.Chats,
       Harnesses.Events,
       Harnesses.Harness,
       Harnesses.Entitlement,

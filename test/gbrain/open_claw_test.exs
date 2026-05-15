@@ -3,12 +3,14 @@ defmodule GBrain.OpenClawTest do
 
   import GBrain.TestHelpers
 
-  alias GBrain.Harnesses.Harness
+  alias GBrain.Harnesses.{Chats, Harness}
   alias GBrain.Machines.Machine
   alias GBrain.OpenClaw
   alias GBrain.OpenClaw.Credential
   alias GBrain.OpenClaw.Message
   alias GBrain.Repo
+
+  defp chat_for(harness), do: Chats.default(harness)
 
   defp running_machine!(harness, attrs \\ []) do
     {:ok, machine} =
@@ -83,7 +85,7 @@ defmodule GBrain.OpenClawTest do
       # Trigger the async assistant call. The Stub adapter has no agent
       # bound in this process, so the task will quickly fail and clear
       # the pending flag in its `after` block.
-      assert {:ok, _msg} = OpenClaw.send_message(harness, user, "ping")
+      assert {:ok, _msg} = OpenClaw.send_message(harness, chat_for(harness), user, "ping")
 
       # The mark_pending happens synchronously inside send_message before
       # the task is spawned, so this should observe the true state at
@@ -102,7 +104,7 @@ defmodule GBrain.OpenClawTest do
       :ok = GBrain.Harnesses.subscribe(harness)
 
       assert {:ok, %Message{role: :system, content: "Brain reset by Brad"}} =
-               OpenClaw.system_message(harness, "Brain reset by Brad")
+               OpenClaw.system_message(harness, chat_for(harness), "Brain reset by Brad")
 
       assert_receive {:harness_event, :message, %Message{role: :system}}, 500
     end
@@ -114,7 +116,7 @@ defmodule GBrain.OpenClawTest do
       harness = harness_fixture(org_fixture(creator: user))
       {harness, _machine} = running_machine!(harness)
 
-      assert {:error, :empty} = OpenClaw.send_message(harness, user, "   ")
+      assert {:error, :empty} = OpenClaw.send_message(harness, chat_for(harness), user, "   ")
       assert Repo.aggregate(Message, :count, :id) == 0
     end
 
@@ -122,7 +124,7 @@ defmodule GBrain.OpenClawTest do
       user = user_fixture()
       harness = harness_fixture(org_fixture(creator: user))
 
-      assert {:error, :no_machine} = OpenClaw.send_message(harness, user, "hi")
+      assert {:error, :no_machine} = OpenClaw.send_message(harness, chat_for(harness), user, "hi")
     end
 
     test "rejects when the machine has no external_id (pre-backfill)" do
@@ -130,7 +132,7 @@ defmodule GBrain.OpenClawTest do
       harness = harness_fixture(org_fixture(creator: user))
       {harness, _machine} = running_machine!(harness, external_id: nil)
 
-      assert {:error, :no_machine} = OpenClaw.send_message(harness, user, "hi")
+      assert {:error, :no_machine} = OpenClaw.send_message(harness, chat_for(harness), user, "hi")
     end
 
     test "persists the user message and broadcasts it on the brain topic" do
@@ -141,7 +143,7 @@ defmodule GBrain.OpenClawTest do
       :ok = GBrain.Harnesses.subscribe(harness)
 
       assert {:ok, %Message{role: :user, content: "Hello"}} =
-               OpenClaw.send_message(harness, user, "Hello")
+               OpenClaw.send_message(harness, chat_for(harness), user, "Hello")
 
       assert_receive {:harness_event, :message, %Message{role: :user, content: "Hello"}}, 500
     end
@@ -177,7 +179,7 @@ defmodule GBrain.OpenClawTest do
 
       assert_received {:ws_call, _url, "tok-test-" <> _, "agent", params, opts}
       assert params["message"] == "what's up?"
-      assert params["sessionId"] == OpenClaw.session_id(harness)
+      assert params["sessionId"] == "brain-#{harness.id}"
       assert params["agentId"] == "main"
       assert is_binary(params["idempotencyKey"]) and byte_size(params["idempotencyKey"]) > 0
       assert opts[:expect_final] == true

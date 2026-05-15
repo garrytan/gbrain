@@ -86,7 +86,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLiveTest do
       {:ok, _view, html} = live(session_as(conn, user), ~p"/workspace/orgs/#{org.id}")
 
       assert html =~ "Brad&#39;s brain"
-      assert html =~ ~s|href="/workspace/harnesses/#{harness.id}/chat"|
+      assert html =~ ~s|href="/workspace/harnesses/#{harness.id}/chats"|
       # Grid still exposes the "+ New brain" tile.
       assert html =~ "Launch Agent"
     end

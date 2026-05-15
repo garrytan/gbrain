@@ -1,24 +1,26 @@
 defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   @moduledoc """
-  Harness-specific wrapper around `SubjectSidebar.Components`.
-  Builds the agent's nav config (Chat / Notes / Schedule / Settings)
-  and passes through to the shared shell. The visual + a11y +
-  mobile-menu machinery lives in `SubjectSidebar`.
+  Harness-specific wrapper around `SubjectSidebar.Components`. Builds
+  the harness's grouped nav config — Chats (multi-chat list + "+ New
+  chat") and Brain (Lately/People/Records/Timeline/Search/Files) —
+  plus the bare Schedule and Settings entries below. The visual +
+  a11y + mobile-menu machinery lives in `SubjectSidebar`.
   """
 
   use Phoenix.Component
   use GBrainWeb, :verified_routes
 
+  alias GBrain.Harnesses.Chats
   alias GBrainWeb.Workspace.SubjectSidebar.Components, as: SubjectSidebar
 
   attr :user, :map, required: true
   attr :harness, :map, required: true
   attr :status, :atom, required: true
 
-  attr :section, :atom,
+  attr :section, :any,
     required: true,
     doc:
-      "current page — :chat | :lately | :people | :records | :timeline | :search | :notes | :schedule | :settings"
+      "current page section — atom like :lately for Brain pages or `{:chat, chat_id}` for an open chat"
 
   def sidebar(assigns) do
     assigns = assign(assigns, :nav, nav_for(assigns))
@@ -40,7 +42,7 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   attr :user, :map, required: true
   attr :harness, :map, required: true
   attr :status, :atom, required: true
-  attr :section, :atom, required: true
+  attr :section, :any, required: true
 
   def mobile_brain_topbar(assigns) do
     assigns = assign(assigns, :nav, nav_for(assigns))
@@ -61,8 +63,56 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   end
 
   defp nav_for(%{harness: harness, user: user}) do
-    base = [
-      %{section: :chat, label: "Chat", navigate: ~p"/workspace/harnesses/#{harness.id}/chat"},
+    nav = [
+      %{label: "Chats", items: chat_items(harness)},
+      %{label: "Brain", items: brain_items(harness)},
+      %{
+        section: :schedule,
+        label: "Schedule",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/schedule"
+      }
+    ]
+
+    if show_settings?(user, harness) do
+      nav ++
+        [
+          %{
+            section: :settings,
+            label: "Settings",
+            navigate: ~p"/workspace/harnesses/#{harness.id}/settings"
+          }
+        ]
+    else
+      nav
+    end
+  end
+
+  defp chat_items(harness) do
+    new_chat = %{
+      section: :new_chat,
+      label: "+ New chat",
+      navigate: ~p"/workspace/harnesses/#{harness.id}/chats/new"
+    }
+
+    existing =
+      harness
+      |> Chats.list()
+      |> Enum.map(fn chat ->
+        %{
+          section: {:chat, chat.id},
+          label: chat_label(chat),
+          navigate: ~p"/workspace/harnesses/#{harness.id}/chats/#{chat.id}"
+        }
+      end)
+
+    [new_chat | existing]
+  end
+
+  defp chat_label(%{name: name}) when is_binary(name) and name != "", do: name
+  defp chat_label(_chat), do: "New chat"
+
+  defp brain_items(harness) do
+    [
       %{
         section: :lately,
         label: "Lately",
@@ -88,26 +138,8 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
         label: "Search",
         navigate: ~p"/workspace/harnesses/#{harness.id}/search"
       },
-      %{section: :notes, label: "Files", navigate: ~p"/workspace/harnesses/#{harness.id}/notes"},
-      %{
-        section: :schedule,
-        label: "Schedule",
-        navigate: ~p"/workspace/harnesses/#{harness.id}/schedule"
-      }
+      %{section: :notes, label: "Files", navigate: ~p"/workspace/harnesses/#{harness.id}/notes"}
     ]
-
-    if show_settings?(user, harness) do
-      base ++
-        [
-          %{
-            section: :settings,
-            label: "Settings",
-            navigate: ~p"/workspace/harnesses/#{harness.id}/settings"
-          }
-        ]
-    else
-      base
-    end
   end
 
   # Settings is admin-only because the only thing on the page right now

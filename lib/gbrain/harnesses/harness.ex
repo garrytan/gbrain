@@ -22,6 +22,7 @@ defmodule GBrain.Harnesses.Harness do
 
     belongs_to :org, GBrain.Orgs.Org
     has_one :entitlement, GBrain.Harnesses.Entitlement
+    has_many :chats, GBrain.Harnesses.Chat
     belongs_to :machine, GBrain.Machines.Machine
 
     timestamps(type: :utc_datetime_usec)

@@ -138,6 +138,19 @@ defmodule GBrainWeb.Router do
     post "/join/:token", JoinController, :create
   end
 
+  # Legacy + non-live chat actions (create new chat, delete existing).
+  # POST/DELETE on a LiveView route requires a controller, and the
+  # legacy `/chat` URL is kept around as a 301 to the default chat so
+  # bookmarks resolve.
+  scope "/workspace", GBrainWeb.Workspace do
+    pipe_through [:browser, :gated]
+
+    get "/harnesses/:harness_id/chat", HarnessChatController, :legacy_redirect
+    get "/harnesses/:harness_id/chats/new", HarnessChatController, :create
+    post "/harnesses/:harness_id/chats", HarnessChatController, :create
+    delete "/harnesses/:harness_id/chats/:chat_id", HarnessChatController, :delete
+  end
+
   scope "/workspace", GBrainWeb.Workspace do
     pipe_through [:browser, :gated]
 
@@ -153,7 +166,13 @@ defmodule GBrainWeb.Router do
            AccountIdentityConfirmationLive,
            :show
 
-      live "/harnesses/:harness_id/chat", HarnessChatLive, :show
+      live "/harnesses/:harness_id/chats", HarnessChatLive, :show
+      live "/harnesses/:harness_id/chats/:chat_id", HarnessChatLive, :show
+
+      live "/harnesses/:harness_id/chats/:chat_id/confirmation",
+           HarnessChatConfirmationLive,
+           :show
+
       live "/harnesses/:harness_id/lately", HarnessLatelyLive, :show
       live "/harnesses/:harness_id/people", HarnessPeopleLive, :show
       live "/harnesses/:harness_id/people/:slug", HarnessPersonLive, :show
