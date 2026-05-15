@@ -17,7 +17,7 @@ kill_timeout = "5s"
   release_command = "/app/bin/migrate"
 
 [env]
-  PHX_HOST = "gbrain-staging.fly.dev"
+  PHX_HOST = "gbrain.lol"
   PORT = "8080"
   PHX_SERVER = "true"
 
