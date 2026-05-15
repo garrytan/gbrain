@@ -1,0 +1,32 @@
+<div class="min-h-dvh flex flex-col bg-base-100 text-base-content">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link href={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-md mx-auto w-full px-6 py-16">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">500</p>
+      <h1 class="display text-4xl md:text-5xl mt-3 leading-[1.05] tracking-tight">
+        Something on our end gave out.
+      </h1>
+
+      <p class="mt-6 text-base text-base-content/70 leading-relaxed">
+        We've been notified and are looking into it. Try the page again in a moment.
+      </p>
+
+      <div class="mt-10 flex flex-wrap items-center gap-3">
+        <.link
+          href={~p"/"}
+          class="btn btn-primary btn-lg rounded-full"
+        >
+          Back to gbrain
+        </.link>
+      </div>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>

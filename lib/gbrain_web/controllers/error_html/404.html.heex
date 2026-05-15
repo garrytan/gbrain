@@ -1,0 +1,39 @@
+<div class="min-h-dvh flex flex-col bg-base-100 text-base-content">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link href={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-md mx-auto w-full px-6 py-16">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">404</p>
+      <h1 class="display text-4xl md:text-5xl mt-3 leading-[1.05] tracking-tight">
+        We couldn't find that page.
+      </h1>
+
+      <p class="mt-6 text-base text-base-content/70 leading-relaxed">
+        The link may be old, mistyped, or pointing at something only signed-in members can see.
+        Try signing in and reloading — most addresses inside a workspace need an account.
+      </p>
+
+      <div class="mt-10 flex flex-wrap items-center gap-3">
+        <.link
+          href={~p"/sign-in"}
+          class="btn btn-primary btn-lg rounded-full"
+        >
+          Sign in
+        </.link>
+        <.link
+          href={~p"/"}
+          class="text-sm opacity-70 hover:opacity-100 transition-opacity"
+        >
+          Back to gbrain
+        </.link>
+      </div>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>
