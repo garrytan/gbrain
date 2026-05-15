@@ -1,0 +1,38 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link href={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-md mx-auto w-full px-6 py-16 text-center">
+      <h1 class="display text-4xl leading-[1.1] tracking-tight">
+        Ready to sign in.
+      </h1>
+
+      <p class="mt-6 text-lg text-base-content/70 leading-relaxed">
+        Click the button below to finish signing in.
+      </p>
+
+      <form action={~p"/auth/email/claim/#{@token}"} method="post" class="mt-10">
+        <input
+          type="hidden"
+          name="_csrf_token"
+          value={Plug.CSRFProtection.get_csrf_token()}
+        />
+        <button type="submit" class="btn btn-primary btn-lg rounded-full w-full">
+          Sign me in
+        </button>
+      </form>
+
+      <p class="mt-8 text-xs text-base-content/50 leading-relaxed">
+        For your safety, this final step only works in the browser
+        where you requested the link.
+      </p>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>

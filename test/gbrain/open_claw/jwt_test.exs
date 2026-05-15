@@ -78,7 +78,9 @@ defmodule GBrain.OpenClaw.JWTTest do
 
     test "rejects a token whose req claim doesn't match the actual request", %{harness: harness} do
       assert {:ok, token} = JWT.mint(harness, "GET", "/gbrain/notes/safe.md")
-      assert {:error, :bad_request} = JWT.verify(harness, token, "GET", "/gbrain/notes/secrets.md")
+
+      assert {:error, :bad_request} =
+               JWT.verify(harness, token, "GET", "/gbrain/notes/secrets.md")
     end
 
     test "rejects a token signed with the wrong secret", %{harness: harness} do

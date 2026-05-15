@@ -1,0 +1,48 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link href={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-xl mx-auto w-full px-6 py-16">
+      <h1 class="display text-4xl md:text-5xl leading-[1.1] tracking-tight text-center">
+        Open this link in the browser<br />
+        <span class="display-italic">where you requested it.</span>
+      </h1>
+
+      <p class="mt-6 text-lg text-base-content/70 leading-relaxed text-center">
+        Sign-in links only work in the browser tab they were requested
+        from. That's how we keep them safe from forwarding and
+        phishing.
+      </p>
+
+      <div :if={@url} class="mt-10 rounded-2xl border border-base-300/60 bg-base-200/40 p-5">
+        <label
+          for="link-url"
+          class="block text-sm font-medium text-base-content mb-2"
+        >
+          Copy this URL and paste it into the address bar of the browser you started in:
+        </label>
+        <input
+          id="link-url"
+          type="text"
+          readonly
+          value={@url}
+          class="w-full rounded-lg border border-base-300 bg-base-100 px-3 py-2 font-mono text-sm"
+          onclick="this.select()"
+        />
+      </div>
+
+      <p class="mt-10 text-sm text-base-content/60 text-center">
+        Need a fresh link? <.link href={~p"/sign-in"} class="underline hover:no-underline">
+          Start over here
+        </.link>.
+      </p>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>

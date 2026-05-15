@@ -1,0 +1,31 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link href={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-xl mx-auto w-full px-6 py-16 text-center">
+      <h1 class="display text-4xl md:text-5xl leading-[1.1] tracking-tight">
+        This link won't work.
+      </h1>
+
+      <p class="mt-6 text-lg text-base-content/70 leading-relaxed">
+        {reason_message(@reason)}
+      </p>
+
+      <div class="mt-10">
+        <.link
+          href={~p"/sign-in"}
+          class="btn btn-primary btn-lg rounded-full px-8"
+        >
+          Send a new link
+        </.link>
+      </div>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>

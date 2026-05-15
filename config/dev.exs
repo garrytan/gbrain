@@ -73,6 +73,12 @@ config :gbrain, GBrainWeb.Endpoint,
 # Enable dev routes for dashboard and mailbox
 config :gbrain, dev_routes: true
 
+# In dev, render outgoing mail to the in-process mailbox; the Swoosh
+# preview UI mounts at /dev/mailbox so we can read what we sent without
+# touching a real provider. Swap to Resend at runtime by setting
+# `resend.api_key` in dev credentials.
+config :gbrain, GBrain.Mailer, adapter: Swoosh.Adapters.Local
+
 # Do not include metadata nor timestamps in development logs
 config :logger, :default_formatter, format: "[$level] $message\n"
 

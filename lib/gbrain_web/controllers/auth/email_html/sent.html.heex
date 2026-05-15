@@ -1,0 +1,39 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link href={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-xl mx-auto w-full px-6 py-16 text-center">
+      <h1 class="display text-4xl md:text-5xl leading-[1.1] tracking-tight">
+        Check your inbox.
+      </h1>
+
+      <p :if={@email} class="mt-6 text-lg text-base-content/70 leading-relaxed">
+        We sent a sign-in link to <span class="font-medium text-base-content">{@email}</span>.
+      </p>
+
+      <p :if={!@email} class="mt-6 text-lg text-base-content/70 leading-relaxed">
+        We sent you a sign-in link.
+      </p>
+
+      <div class="mt-8 mx-auto max-w-md text-left rounded-2xl border border-base-300/60 bg-base-200/40 p-5 text-sm leading-relaxed text-base-content/80">
+        <p class="font-medium text-base-content mb-2">One important thing:</p>
+        <p>
+          The link only works in <strong>this browser</strong>. If you
+          opened your email on a phone, come back here and click the
+          link from this tab. The link expires in 15 minutes.
+        </p>
+      </div>
+
+      <p class="mt-10 text-sm text-base-content/60">
+        Didn't get it? <.link href={~p"/sign-in"} class="underline hover:no-underline">Try again</.link>.
+      </p>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>

@@ -156,6 +156,52 @@ defmodule GBrain.Accounts do
 
   defp ensure_verified_email(_), do: {:error, :email_not_verified}
 
+  @doc """
+  Sign-in path for the email magic-link flow. The click is itself
+  proof of email control, so no OAuth identity row is written — we
+  just find-or-create on `users.email`.
+
+  New users land with `name: nil`. The post-sign-in dispatcher
+  (`GBrainWeb.Auth.PostSignIn`) routes nameless users to `/welcome`
+  to collect it before continuing.
+
+  Returns `{:ok, user}` or `{:error, changeset}`.
+  """
+  @spec sign_in_with_verified_email(String.t()) ::
+          {:ok, User.t()} | {:error, Ecto.Changeset.t()}
+  def sign_in_with_verified_email(email) when is_binary(email) and email != "" do
+    normalized = email |> String.trim() |> String.downcase()
+
+    case get_user_by_email(normalized) do
+      %User{} = user ->
+        {:ok, user}
+
+      nil ->
+        # Race: two concurrent claims for a brand-new email both see
+        # nil from get_user_by_email and both try to insert. The
+        # unique index on users.email makes the loser raise a
+        # changeset error. Catch it and re-fetch — the winner created
+        # the row.
+        %User{}
+        |> User.changeset(%{email: normalized})
+        |> Repo.insert()
+        |> case do
+          {:ok, user} ->
+            {:ok, user}
+
+          {:error, changeset} ->
+            if Keyword.has_key?(changeset.errors, :email) do
+              case get_user_by_email(normalized) do
+                %User{} = user -> {:ok, user}
+                nil -> {:error, changeset}
+              end
+            else
+              {:error, changeset}
+            end
+        end
+    end
+  end
+
   # ── OAuth Identities ──────────────────────────────────────────
 
   @doc "Set of provider atoms the user has any identity for."

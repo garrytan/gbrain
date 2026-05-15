@@ -1,0 +1,76 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link href={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-md mx-auto w-full px-6 py-16">
+      <h1 class="display text-4xl leading-[1.1] tracking-tight text-center">
+        Sign in.
+      </h1>
+
+      <p class="mt-4 text-center text-base-content/70 leading-relaxed">
+        Pick how you'd like to sign in.
+      </p>
+
+      <div :if={Phoenix.Flash.get(@flash, :error)} class="mt-6 alert alert-error text-sm">
+        {Phoenix.Flash.get(@flash, :error)}
+      </div>
+
+      <div class="mt-10 space-y-4">
+        <.link
+          href={~p"/auth/google?#{[ability: @ability, return_to: @return_to]}"}
+          class="btn btn-primary btn-lg rounded-full w-full"
+        >
+          Sign in with Google
+        </.link>
+
+        <div class="flex items-center gap-3 text-xs text-base-content/40 uppercase tracking-[0.2em]">
+          <span class="flex-1 h-px bg-base-300/60"></span>
+          <span>or</span>
+          <span class="flex-1 h-px bg-base-300/60"></span>
+        </div>
+
+        <form action={~p"/auth/email"} method="post" class="space-y-3">
+          <input
+            type="hidden"
+            name="_csrf_token"
+            value={Plug.CSRFProtection.get_csrf_token()}
+          />
+          <input type="hidden" name="ability" value={@ability} />
+          <input type="hidden" name="return_to" value={@return_to} />
+
+          <label for="email" class="sr-only">Email address</label>
+          <input
+            id="email"
+            type="email"
+            name="email"
+            required
+            autocomplete="email"
+            spellcheck="false"
+            placeholder="you@work.com"
+            value={@email}
+            class="input input-bordered input-lg w-full rounded-full text-base"
+          />
+
+          <button
+            type="submit"
+            class="btn btn-lg rounded-full w-full bg-base-content text-base-100 hover:bg-base-content/90"
+          >
+            Email me a sign-in link
+          </button>
+        </form>
+      </div>
+
+      <p class="mt-10 text-xs text-base-content/50 text-center leading-relaxed">
+        Email sign-in links only work in this browser. Open the email
+        on the same device you started here.
+      </p>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>

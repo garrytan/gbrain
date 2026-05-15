@@ -187,6 +187,31 @@ config :gbrain, :inference,
   openai_api_key: creds["openai_api_key"] || System.get_env("OPENAI_API_KEY") || "",
   tenant_base_url: inference_tenant_base
 
+# Transactional email — Resend via Finch. When credentials carry a
+# `resend.api_key`, we switch the mailer adapter at runtime; otherwise
+# the build-time default (Local in dev, Test in test, no-op otherwise)
+# stays in effect so a missing key never crashes boot.
+#
+# `from` is the envelope sender on every outgoing message. Must match
+# a verified domain in the Resend dashboard (DNS records published).
+resend = creds["resend"] || %{}
+
+if is_binary(resend["api_key"]) and resend["api_key"] != "" do
+  config :gbrain, GBrain.Mailer,
+    adapter: Swoosh.Adapters.Resend,
+    api_key: resend["api_key"]
+end
+
+config :gbrain, :mail,
+  from_name: resend["from_name"] || "GBrain",
+  from_address: resend["from_address"] || "noreply@gbrain.xyz"
+
+# Swoosh uses Finch as its HTTP client for API-based adapters (Resend,
+# Postmark, …). Tell it which named pool to use; the pool itself is
+# started in GBrain.Application.
+config :swoosh, :api_client, Swoosh.ApiClient.Finch
+config :swoosh, finch_name: GBrain.Finch
+
 # OAuth
 google = creds["google_oauth"] || %{}
 

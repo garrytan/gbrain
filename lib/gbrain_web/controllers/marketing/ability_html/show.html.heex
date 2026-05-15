@@ -31,7 +31,7 @@
       </.link>
       <.link
         :if={is_nil(@current_user)}
-        navigate={~p"/auth/google?ability=#{@ability.id}"}
+        navigate={~p"/sign-in?ability=#{@ability.id}"}
         class="btn btn-primary rounded-full h-12 px-7"
       >
         Sign in to start <span class="display-italic ml-1">→</span>

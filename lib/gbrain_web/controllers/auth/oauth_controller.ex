@@ -16,7 +16,7 @@ defmodule GBrainWeb.Auth.OAuthController do
 
   use GBrainWeb, :controller
 
-  alias GBrain.{Accounts, Orgs}
+  alias GBrain.Accounts
 
   # Google HTTP module is looked up at runtime so tests can swap in a stub
   # without mocking HTTP. Defaults to the real GBrain.OAuth.Google module.
@@ -156,45 +156,17 @@ defmodule GBrainWeb.Auth.OAuthController do
   defp handle_callback(conn, _sign_in, profile, tokens, ability, return_to) do
     case Accounts.sign_in_with_oauth(:google, profile, tokens) do
       {:ok, user} ->
-        # Sign the user in first so a hiccup creating the workspace doesn't
-        # discard a successful OAuth — they keep their session and we recover
-        # the org on the next page load via Plugs.CurrentOrg + ensure_default_for.
-        conn = put_session(conn, :user_id, user.id)
-
-        # Idempotently ensure a waitlist entry exists for this user
-        # and apply any auto-approve policy (e.g. *@overton.xyz).
-        # The waitlist gate (when active) consults the resulting
-        # status on every gated request; off-launch this is a cheap
-        # insert/lookup with no observable effect.
-        #
-        # Best-effort: a transient {:error, _} (e.g., concurrent insert
-        # losing the unique-index race) shouldn't 500 a successful auth.
-        # The /waitlist/status page self-heals on next visit if needed.
-        case GBrain.Waitlist.ensure_entry(user) do
-          {:ok, _} -> :ok
-          {:error, _} -> :ok
-        end
-
-        # Domain-based auto-join: first user from a work domain creates an
-        # org tagged with that domain; subsequent sign-ins from the same
-        # domain auto-join it as members. Public emails get personal orgs.
-        case Orgs.ensure_default_for(user) do
-          {:ok, _org} ->
-            :ok
-
-          {:error, changeset} ->
-            require Logger
-
-            Logger.warning(
-              "Orgs.ensure_default_for failed for user_id=#{user.id}: #{inspect(changeset.errors)}"
-            )
-        end
-
+        # Provider-specific bookkeeping stays here (clearing the OAuth
+        # round-trip session keys, stamping setup-session for ability
+        # flows). Universal post-auth dispatch — session renewal,
+        # user_id, waitlist + default org, name-gate, final redirect —
+        # is owned by GBrainWeb.Auth.PostSignIn so it stays identical
+        # across providers.
         conn
         |> clear_oauth_session()
         |> maybe_create_setup_session(user, ability)
         |> put_flash(:info, "Connected to Google as #{profile.email}.")
-        |> redirect(to: redirect_back(ability, return_to))
+        |> GBrainWeb.Auth.PostSignIn.complete(user, ability: ability, return_to: return_to)
 
       {:error, _changeset} ->
         conn

@@ -36,7 +36,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
   def harness(conn, _params) do
     case conn.assigns[:current_user] do
       nil ->
-        conn |> redirect(to: ~p"/auth/google?return_to=#{~p"/checkout/harness"}")
+        conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/checkout/harness"}")
 
       user ->
         begin_harness(conn, user, _ability = nil)
@@ -48,7 +48,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
     cond do
       is_nil(user) ->
-        conn |> redirect(to: ~p"/auth/google?return_to=#{~p"/checkout/abilities/#{ability_id}"}")
+        conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/checkout/abilities/#{ability_id}"}")
 
       true ->
         case Abilities.get(ability_id) do
@@ -104,7 +104,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
   def brain(conn, _params) do
     case conn.assigns[:current_user] do
       nil ->
-        conn |> redirect(to: ~p"/auth/google?return_to=#{~p"/checkout/brain"}")
+        conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/checkout/brain"}")
 
       user ->
         begin_memory(conn, user)

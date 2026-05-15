@@ -282,4 +282,76 @@ defmodule GBrain.AccountsTest do
       assert session.ability_id == "people-notes"
     end
   end
+
+  describe "sign_in_with_verified_email/1" do
+    test "new email → inserts a user with nil name" do
+      assert {:ok, user} = Accounts.sign_in_with_verified_email("fresh@example.com")
+
+      assert user.email == "fresh@example.com"
+      assert is_nil(user.name)
+    end
+
+    test "normalizes the input email (trim + downcase)" do
+      assert {:ok, user} = Accounts.sign_in_with_verified_email("  HI@Example.COM ")
+      assert user.email == "hi@example.com"
+    end
+
+    test "existing user with the same email is returned, not duplicated" do
+      {:ok, %{id: id} = original} =
+        Accounts.sign_in_with_verified_email("repeat@example.com")
+
+      # Same call again should hit the get-by-email branch.
+      assert {:ok, %{id: ^id}} =
+               Accounts.sign_in_with_verified_email("repeat@example.com")
+
+      assert Accounts.get_user_by_email("repeat@example.com").id == original.id
+      assert Repo.aggregate(GBrain.Accounts.User, :count) == 1
+    end
+
+    test "matches against existing OAuth-created user with the same email" do
+      {:ok, %{id: oauth_id}} = Accounts.sign_in_with_oauth(:google, @profile, @tokens)
+
+      # The OAuth flow set name; email sign-in should resolve to that
+      # same user row, not create a parallel record.
+      assert {:ok, %{id: ^oauth_id, name: "Brad Gessler"}} =
+               Accounts.sign_in_with_verified_email(@profile.email)
+
+      assert Repo.aggregate(GBrain.Accounts.User, :count) == 1
+    end
+
+    test "concurrent inserts for a brand-new email: exactly one wins, both return :ok with the same user" do
+      # Two processes racing through the get-then-insert path. The
+      # unique_constraint on users.email serializes the writes; the
+      # loser's changeset error is rescued and re-fetched.
+      parent = self()
+      email = "race@example.com"
+
+      task1 =
+        Task.async(fn ->
+          Ecto.Adapters.SQL.Sandbox.allow(Repo, parent, self())
+          Accounts.sign_in_with_verified_email(email)
+        end)
+
+      task2 =
+        Task.async(fn ->
+          Ecto.Adapters.SQL.Sandbox.allow(Repo, parent, self())
+          Accounts.sign_in_with_verified_email(email)
+        end)
+
+      results = [Task.await(task1), Task.await(task2)]
+
+      assert Enum.all?(results, &match?({:ok, %GBrain.Accounts.User{}}, &1))
+
+      ids =
+        results
+        |> Enum.map(fn {:ok, u} -> u.id end)
+        |> Enum.uniq()
+
+      # Both calls returned the same User — TOCTOU rescue refetched
+      # the winner's row instead of leaving the loser with a stale
+      # constraint error.
+      assert length(ids) == 1
+      assert Repo.aggregate(GBrain.Accounts.User, :count) == 1
+    end
+  end
 end

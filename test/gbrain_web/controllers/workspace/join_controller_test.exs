@@ -27,7 +27,7 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
       conn = get(conn, ~p"/workspace/join/#{token}")
 
       location = redirected_to(conn)
-      assert location =~ "/auth/google"
+      assert location =~ "/sign-in"
       assert location =~ "return_to=%2Fworkspace%2Fjoin%2F"
     end
 
@@ -141,7 +141,7 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
       {org, token} = invited_org_fixture()
       conn = post(conn, ~p"/workspace/join/#{token}")
 
-      assert redirected_to(conn) =~ "/auth/google"
+      assert redirected_to(conn) =~ "/sign-in"
       assert Orgs.list_pending_requests(org) == []
     end
   end

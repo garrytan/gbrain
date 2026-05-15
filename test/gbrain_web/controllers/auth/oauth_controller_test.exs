@@ -123,6 +123,32 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
       picture: nil
     }
 
+    test "sign_in path with a nameless profile diverts through /welcome", %{conn: conn} do
+      # Google currently always sets `name`, but the dispatch is the
+      # same for both providers: any signed-in user without a name
+      # routes through /welcome before continuing. This is the OAuth
+      # half of the cross-provider unification — the email half is
+      # covered in email_controller_test.exs.
+      nameless = %{@profile_one | name: nil, sub: "sub-nameless", email: "noname@example.com"}
+      stub_google(nameless)
+
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{
+          oauth_state: "s1",
+          oauth_ability: "",
+          oauth_intent: "sign_in"
+        })
+        |> get(~p"/auth/google/callback?code=ok&state=s1")
+
+      assert redirected_to(conn) == "/welcome"
+      assert get_session(conn, :user_id) != nil
+      assert get_session(conn, :post_onboarding_path) == "/"
+
+      user = Accounts.get_user_by_email("noname@example.com")
+      assert is_nil(user.name)
+    end
+
     test "sign_in path creates a user and sets :user_id in session", %{conn: conn} do
       stub_google(@profile_one)
 

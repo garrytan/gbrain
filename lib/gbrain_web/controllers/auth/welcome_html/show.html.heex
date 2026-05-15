@@ -1,0 +1,69 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <.link href={~p"/"} class="display text-2xl tracking-tight">gbrain</.link>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-md mx-auto w-full px-6 py-16">
+      <h1 class="display text-4xl leading-[1.1] tracking-tight text-center">
+        One last thing.
+      </h1>
+
+      <p class="mt-4 text-center text-base-content/70 leading-relaxed">
+        What should we call you?
+      </p>
+
+      <div :if={Phoenix.Flash.get(@flash, :error)} class="mt-6 alert alert-error text-sm">
+        {Phoenix.Flash.get(@flash, :error)}
+      </div>
+
+      <form action={~p"/welcome"} method="post" class="mt-10 space-y-3">
+        <input
+          type="hidden"
+          name="_csrf_token"
+          value={Plug.CSRFProtection.get_csrf_token()}
+        />
+
+        <label for="user_name" class="sr-only">Your name</label>
+        <input
+          id="user_name"
+          type="text"
+          name="user[name]"
+          value={Ecto.Changeset.get_field(@changeset, :name) || ""}
+          required
+          autofocus
+          autocomplete="name"
+          maxlength="80"
+          placeholder="Your name"
+          class={[
+            "input input-bordered input-lg w-full rounded-full text-base",
+            @changeset.action && @changeset.errors[:name] && "input-error"
+          ]}
+        />
+
+        <p
+          :if={@changeset.action && @changeset.errors[:name]}
+          class="text-sm text-error pl-4"
+        >
+          {translate_error(@changeset.errors[:name])}
+        </p>
+
+        <button
+          type="submit"
+          class="btn btn-lg rounded-full w-full bg-base-content text-base-100 hover:bg-base-content/90"
+        >
+          Continue
+        </button>
+      </form>
+
+      <p class="mt-8 text-xs text-base-content/50 text-center leading-relaxed">
+        Signed in as {@user.email}.
+      </p>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>

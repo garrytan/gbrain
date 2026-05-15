@@ -52,6 +52,12 @@ defmodule GBrain.Application do
         {DNSCluster, query: Application.get_env(:gbrain, :dns_cluster_query) || :ignore},
         {Phoenix.PubSub, name: GBrain.PubSub},
 
+        # HTTP pool dedicated to Swoosh's Resend (and any future
+        # API-based mail adapter). Kept separate from the request-path
+        # Req client so mail throughput can't starve user requests and
+        # vice versa. Inert in dev/test where the adapter is Local/Test.
+        {Finch, name: GBrain.Finch},
+
         # ── Per-brain supervision ──────────────────────────────────
         # Everything that talks to a brain instance lives under these
         # supervisors. They're tuned to absorb flap from misbehaving

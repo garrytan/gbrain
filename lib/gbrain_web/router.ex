@@ -93,8 +93,21 @@ defmodule GBrainWeb.Router do
   scope "/", GBrainWeb.Auth do
     pipe_through [:browser, :auth_throttle]
 
+    get "/sign-in", SignInController, :show
+
+    get "/welcome", WelcomeController, :show
+    post "/welcome", WelcomeController, :update
+
     get "/auth/google", OAuthController, :google
     get "/auth/google/callback", OAuthController, :google_callback
+
+    post "/auth/email", EmailController, :request
+    get "/auth/email/sent", EmailController, :sent
+    get "/auth/email/claim/:token", EmailController, :claim
+    post "/auth/email/claim/:token", EmailController, :confirm
+    get "/auth/email/invalid", EmailController, :invalid
+    get "/auth/email/wrong-browser", EmailController, :wrong_browser
+
     delete "/session", SessionController, :sign_out
   end
 
@@ -260,6 +273,7 @@ defmodule GBrainWeb.Router do
       pipe_through :browser
 
       live_dashboard "/dashboard", metrics: GBrainWeb.Telemetry
+      forward "/mailbox", GBrainWeb.Plugs.DevMailbox
     end
   end
 end

@@ -36,7 +36,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       activate_waitlist()
       response = get(conn, "/")
       body = html_response(response, 200)
-      assert body =~ "Sign in with Google to join"
+      assert body =~ "Sign in to join"
       # The bare landing must NOT leak full marketing detail
       refute body =~ "Three things"
     end
@@ -69,7 +69,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       body = html_response(response, 200)
       # Full marketing landing copy
       assert body =~ "Three things"
-      refute body =~ "Sign in with Google to join"
+      refute body =~ "Sign in to join"
     end
   end
 
@@ -101,7 +101,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       response = conn |> signed_in(user) |> get("/home")
       body = html_response(response, 200)
       assert body =~ "Three things"
-      refute body =~ "Sign in with Google to join"
+      refute body =~ "Sign in to join"
     end
   end
 end

@@ -184,6 +184,14 @@ defmodule GBrain.MixProject do
       # timestamps (Legistar's "America/Los_Angeles" etc.) instead of
       # silently UTC-shifting them.
       {:tzdata, "~> 1.1"},
+      # Transactional email. Swoosh.Adapters.Local renders sent mail at
+      # /dev/mailbox in dev; Swoosh.Adapters.Test captures in tests;
+      # Swoosh.Adapters.Resend ships real mail in staging/prod via Finch.
+      # Finch is also a useful general-purpose HTTP pool — we keep one
+      # named pool dedicated to Swoosh so mail throughput can't starve
+      # other callers (and vice versa).
+      {:swoosh, "~> 1.16"},
+      {:finch, "~> 0.18"},
       {:excoveralls, "~> 0.18", only: :test},
       {:stream_data, "~> 1.0", only: :test},
       {:credo, "~> 1.7", only: [:dev, :test], runtime: false},

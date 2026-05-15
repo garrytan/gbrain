@@ -8,9 +8,9 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
   end
 
   describe "GET /checkout/harness — blank agent" do
-    test "anonymous visit bounces to /auth/google", %{conn: conn} do
+    test "anonymous visit bounces to /sign-in", %{conn: conn} do
       conn = get(conn, ~p"/checkout/harness")
-      assert redirected_to(conn) =~ "/auth/google"
+      assert redirected_to(conn) =~ "/sign-in"
     end
 
     test "signed-in user proceeds toward checkout (no error)", %{conn: conn} do
@@ -23,9 +23,9 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
   end
 
   describe "GET /checkout/brain — blank brain" do
-    test "anonymous visit bounces to /auth/google preserving the return URL", %{conn: conn} do
+    test "anonymous visit bounces to /sign-in preserving the return URL", %{conn: conn} do
       conn = get(conn, ~p"/checkout/brain")
-      assert redirected_to(conn) =~ "/auth/google"
+      assert redirected_to(conn) =~ "/sign-in"
       assert redirected_to(conn) =~ "checkout%2Fbrain"
     end
 
@@ -39,9 +39,9 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
   end
 
   describe "GET /checkout/abilities/:ability_id — ability-driven agent" do
-    test "anonymous visit bounces to /auth/google with the ability preserved", %{conn: conn} do
+    test "anonymous visit bounces to /sign-in with the ability preserved", %{conn: conn} do
       conn = get(conn, ~p"/checkout/abilities/people-notes")
-      assert redirected_to(conn) =~ "/auth/google"
+      assert redirected_to(conn) =~ "/sign-in"
     end
 
     test "unknown ability flashes and redirects home", %{conn: conn} do

@@ -32,8 +32,9 @@ defmodule GBrainWeb.Workspace.JoinController do
         |> redirect(to: ~p"/")
 
       is_nil(user) ->
-        # Anonymous: bounce to Google OAuth with a return-to back here.
-        redirect(conn, to: ~p"/auth/google?return_to=#{join_path(token)}")
+        # Anonymous: bounce to the canonical /sign-in page with a
+        # return-to back here.
+        redirect(conn, to: ~p"/sign-in?return_to=#{join_path(token)}")
 
       Orgs.member?(link.org, user) ->
         conn
@@ -65,7 +66,7 @@ defmodule GBrainWeb.Workspace.JoinController do
         |> redirect(to: ~p"/")
 
       is_nil(user) ->
-        redirect(conn, to: ~p"/auth/google?return_to=#{join_path(token)}")
+        redirect(conn, to: ~p"/sign-in?return_to=#{join_path(token)}")
 
       true ->
         case Orgs.join_via_invite(link, user) do
