@@ -91,7 +91,10 @@ defmodule GBrain.OpenClaw.GBrainCall do
     end
   end
 
-  defp timeout_ms(opts), do: Keyword.get(opts, :timeout_ms, 15_000)
+  # gbrain CLI cold-starts cost on first invocation (schema-probe path),
+  # and the hackney pool's first connection to a tenant adds ~50-150ms.
+  # 30s buys headroom while still surfacing real failures fast.
+  defp timeout_ms(opts), do: Keyword.get(opts, :timeout_ms, 30_000)
 
   defp base_url(%Harness{} = harness) do
     with {:ok, %Machine{} = machine} <- Machines.endpoint(harness),
