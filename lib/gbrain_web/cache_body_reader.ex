@@ -4,11 +4,8 @@ defmodule GBrainWeb.CacheBodyReader do
   body for proxy routes that forward the bytes upstream unchanged:
 
     - `/inference/*` — the inference proxy (Anthropic/OpenAI)
-    - `/brains/:id/mcp` — the Memory MCP proxy (Streamable HTTP)
-    - `/brains/:id/messages` — the Memory MCP proxy (legacy SSE
-      `POST /messages` half)
 
-  Both forward the original JSON bytes verbatim. Re-encoding from
+  Forwards the original JSON bytes verbatim. Re-encoding from
   `body_params` would mean an unnecessary parse + serialize in the hot
   path, change byte-for-byte fidelity, and break any future provider
   that does request signing or byte-comparison caching.
@@ -45,9 +42,7 @@ defmodule GBrainWeb.CacheBodyReader do
   end
 
   defp cached?(path) do
-    String.starts_with?(path, "/inference/") or
-      (String.starts_with?(path, "/brains/") and
-         (String.ends_with?(path, "/mcp") or String.ends_with?(path, "/messages")))
+    String.starts_with?(path, "/inference/")
   end
 
   @doc """

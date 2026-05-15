@@ -24,9 +24,8 @@ defmodule GBrainWeb do
   # start them in its supervision tree.
   #
   # `Req` is in deps because the inference proxy + Stripe webhook
-  # handlers drive their own HTTP. The MemoryProxy plug, which proxies
-  # tenant traffic, does NOT — it routes through `Machines.http_*`
-  # like every other tenant call.
+  # handlers drive their own HTTP. Tenant-bound calls go through
+  # `Machines.http_*`.
   use Boundary, deps: [GBrain, Req], exports: [Endpoint, Telemetry]
 
   def static_paths, do: ~w(assets branding fonts images favicon.ico robots.txt)

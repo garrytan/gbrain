@@ -185,27 +185,6 @@ defmodule GBrainWeb.Router do
     end
   end
 
-  # ── External MCP proxy ─────────────────────────────────────────
-  # Public surface — third-party agents (Claude Desktop, ChatGPT, a
-  # customer's own claw) hit /brains/:id/mcp with a bearer token *we*
-  # issued. The plug handles auth, exchange, and forwarding to the
-  # tenant's hosted gbrain. JSON-only; no session/CSRF/Live machinery.
-  scope "/brains", GBrainWeb do
-    pipe_through :api
-
-    post "/:memory_id/mcp", MemoryProxyController, :mcp
-
-    # Legacy SSE transport — older MCP clients (openclaw's stock SDK,
-    # anything pinned to @modelcontextprotocol/sdk's SSEClientTransport)
-    # open an SSE stream on /sse, then POST JSONRPC frames to /messages
-    # with a sessionId issued by the stream's initial endpoint event.
-    # We pass both halves through to the tenant's gbrain instance,
-    # rewriting the endpoint URL so the client posts back here, not
-    # upstream.
-    get "/:memory_id/sse", MemoryProxyController, :sse
-    post "/:memory_id/messages", MemoryProxyController, :messages
-  end
-
   # ── Inference proxy ────────────────────────────────────────────
   # Mothership-mediated LLM calls. Tenant runtimes (brain, harness)
   # configure their SDKs with `*_BASE_URL` pointing here and present a
