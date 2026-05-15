@@ -75,6 +75,8 @@ defmodule Sitepress.Loader do
       kind: :markdown,
       title: Map.get(frontmatter, "title"),
       subtitle: Map.get(frontmatter, "subtitle"),
+      author: Map.get(frontmatter, "author"),
+      published_at: Map.get(frontmatter, "published_at"),
       updated_at: Map.get(frontmatter, "updated_at"),
       frontmatter: frontmatter,
       body_md: body_md,

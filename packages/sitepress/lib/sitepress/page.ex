@@ -26,6 +26,8 @@ defmodule Sitepress.Page do
           # Markdown-only fields. nil for assets.
           title: String.t() | nil,
           subtitle: String.t() | nil,
+          author: String.t() | nil,
+          published_at: String.t() | nil,
           updated_at: String.t() | nil,
           frontmatter: map() | nil,
           body_md: String.t() | nil,
@@ -45,6 +47,8 @@ defmodule Sitepress.Page do
             kind: nil,
             title: nil,
             subtitle: nil,
+            author: nil,
+            published_at: nil,
             updated_at: nil,
             frontmatter: nil,
             body_md: nil,
