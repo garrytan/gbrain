@@ -109,19 +109,16 @@ docker/
 - **[docs/confirmation.md](docs/confirmation.md)** — The page-based confirmation pattern for destructive actions. `data-confirm` is banned; this is the replacement.
 - **[docs/copy.md](docs/copy.md)** — Marketing voice + punctuation rules. **No em dashes in user-facing copy** is enforceable: `grep -rn "—" lib/gbrain_web/controllers/marketing/*_html/ priv/content/` should return zero hits.
 - **[docs/brand.md](docs/brand.md)** — Brand-asset layout: `priv/static/branding/` (committed artifacts, served at `/branding/*`) vs `priv/brand/` (generators). Inventory of marks, naming convention, how to add a new one. **Start here when adding logos, marks, favicons, or anything else under `/branding/*`.**
-- **[docs/brain-debug.md](docs/brain-debug.md)** — Mix tasks for jacking into a running brain by id (`gbrain.brain.info` / `.ask` / `.exec` / `.tail`). **Start here when a chat hangs, sidebar lies, or you need to see what the gateway thinks.** `mix gbrain.brain.tail BRAIN=<id>` is the agent/CLI face of the same activity feed the `/admin/brains/:id/activity` page shows.
-- **[docs/harness-failure-modes.md](docs/harness-failure-modes.md)** — Living catalog of every failure shape across mothership ↔ machine ↔ claw ↔ pairing ↔ image. Each entry has symptom, layer, evidence, cause, fix, and a legibility mark (✅/⚠️/❌). **Add an entry whenever you hit a new failure shape, before closing the work.** ❌ entries are the design backlog — places where the abstraction is eating the diagnostic instead of surfacing it.
+- **[docs/harness-failure-modes.md](docs/harness-failure-modes.md)** — Living catalog of every failure shape across mothership ↔ machine ↔ claw ↔ image. Each entry has symptom, layer, evidence, cause, fix, and a legibility mark (✅/⚠️/❌). **Add an entry whenever you hit a new failure shape, before closing the work.** ❌ entries are the design backlog — places where the abstraction is eating the diagnostic instead of surfacing it.
 - **Customer-facing brain docs** — Live under `priv/content/docs/brain/*.md`, served at `/docs/brain/*` by `GBrainWeb.Marketing.DocsController` (rendered HTML) and `/docs/brain/<slug>.md` (raw markdown for LLM fetchers). Edit the markdown, recompile catches it via `@external_resource`. Use `Sitepress.Site` under the hood — see below.
-- **[docs/brain-failure-modes.md](docs/brain-failure-modes.md)** — Brain twin of `harness-failure-modes.md`. Living catalog of failure shapes on the Memory side: proxy, pairing, MCP wire, runtime, web. Same entry template, same legibility marks. **Add an entry every time something bites you on the brain path.**
 - **[packages/sitepress/](packages/sitepress/README.md)** — Folder-of-files → navigable site, for Elixir / Phoenix / Plug. Hex-publishable-shape package living in-tree; first consumer is `GBrain.Docs.Brain` at `/docs/brain/*`. `use Sitepress.Site, root: "priv/content/<dir>"` compiles a directory of markdown + binary assets into a struct-backed inventory (`pages/0`, `get/1`, `children/1`, `siblings/1`, `parent/1`). Markdown gets frontmatter parsed + Earmark-rendered at compile time; assets pass through with `MIME.from_path/1`. Read the README before adding a new docs site — the roadmap (EXIF for images, metadata extractors per file kind, traversal helpers, sitemap/feed generation, Phoenix-native plug, relative-link auto-resolution) is the contract for where the package is heading.
 - **[docs/openclaw-protocol.md](docs/openclaw-protocol.md)** — Which OpenClaw protocol version we speak, every JSONRPC method we call (with the wrapper that owns it), and the upgrade procedure. **Read before bumping the OpenClaw runtime image.**
-- **[docs/healthcheck.md](docs/healthcheck.md)** — How we know whether a Harness or Brain is working. Two-layer probes (platform-owned L1 via Docker `HEALTHCHECK` / Fly `services.checks` + mothership-owned L2 via plain HTTP on the framework's anonymous liveness route), pure derivation logic, hysteresis rules, status-atom vocabulary across the four distinct status fields, where state lives, operator surface. **Read before touching anything in `GBrain.HealthMonitor` or `HealthDerivation`. Read also when the status pill in the UI doesn't match what `mix gbrain.brain.info` says.**
-- **[docs/secrets.md](docs/secrets.md)** — Five-layer defense keeping real Anthropic / OpenAI / Fly / Stripe / Google OAuth keys out of tenant containers, forwarded HTTP responses, and Sentry logs. Allow-list on tenant env (`GBrain.Machines`), boot self-check + OS-env cleanup (`GBrain.Secrets`), proxy egress sanitization, code-red `LoggerAlarm`. Threat model + how-tos for adding a new secret, a new tenant env var, a new credential-shape pattern. **Read before editing `GBrain.Machines.@tenant_env_allowlist`, `GBrain.Secrets.@patterns`, `GBrain.Secrets.@boot_carriers`, or any `build_env/2` (Harnesses or Memories). Read also when triaging a `CODE RED: <kind> key leaked into log stream` Sentry event.**
+- **[docs/healthcheck.md](docs/healthcheck.md)** — How we know whether a Harness is working. Two-layer probes (platform-owned L1 via Docker `HEALTHCHECK` / Fly `services.checks` + mothership-owned L2 via plain HTTP on the framework's anonymous liveness route), pure derivation logic, hysteresis rules, status-atom vocabulary across the four distinct status fields, where state lives, operator surface. **Read before touching anything in `GBrain.HealthMonitor` or `HealthDerivation`. Read also when the status pill in the UI doesn't match what `mix gbrain.harness.info` says.**
+- **[docs/secrets.md](docs/secrets.md)** — Five-layer defense keeping real Anthropic / OpenAI / Fly / Stripe / Google OAuth keys out of tenant containers, forwarded HTTP responses, and Sentry logs. Allow-list on tenant env (`GBrain.Machines`), boot self-check + OS-env cleanup (`GBrain.Secrets`), proxy egress sanitization, code-red `LoggerAlarm`. Threat model + how-tos for adding a new secret, a new tenant env var, a new credential-shape pattern. **Read before editing `GBrain.Machines.@tenant_env_allowlist`, `GBrain.Secrets.@patterns`, `GBrain.Secrets.@boot_carriers`, or any `build_env/2`. Read also when triaging a `CODE RED: <kind> key leaked into log stream` Sentry event.**
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, harness lifecycle, adapter pattern, layer rules. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target (staging/production) end-to-end: `mix targets.generate` → fly app → secrets → deploy. **Start here when you've forgotten which `mix targets.*` task to run when.**
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning` or you need to roll a runtime.**
-- **[docs/runbooks/brain-harness-smoke.md](docs/runbooks/brain-harness-smoke.md)** — End-to-end smoke walkthrough: provision a brain + a harness in the workspace UI, attach the brain to the harness with one click, send a chat message that round-trips data through MCP. **Start here to verify the openclaw harness ↔ hosted brain wire is moving data — clickable from the UI, no terminal beyond `mix gbrain.server`.**
-- **[docs/runbooks/harness-runtime-invariants.md](docs/runbooks/harness-runtime-invariants.md)** — Hard-won rules the brain runtime container must satisfy: uid parity for in-container exec, supervisord-as-root + per-program user=gbrain, runuser HOME, volume chown timing, buildx for cross-platform. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.** Includes a symptom→cause table for the common failure shapes.
+- **[docs/runbooks/harness-runtime-invariants.md](docs/runbooks/harness-runtime-invariants.md)** — Hard-won rules the harness runtime container must satisfy: uid parity for in-container exec, supervisord-as-root + per-program user=gbrain, runuser HOME, volume chown timing, buildx for cross-platform. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.** Includes a symptom→cause table for the common failure shapes.
 - **[docs/plans/](docs/plans/)** — Per-project scoping docs. One file per initiative, each describing what we're building, prerequisites, milestone breakdown with tests, open questions. Start here before building anything non-trivial — add a plan, get alignment, then execute.
 
 ## Quick start
@@ -144,8 +141,8 @@ mix gbrain.console   # remsh into gbrain-dev — same BEAM as the web app
 From the console:
 
 ```elixir
-brain = GBrain.Brains.get(2) |> GBrain.Brains.with_runtime()
-GBrain.Brains.last_provision_job(brain)   # last Oban worker run + errors
+harness = GBrain.Harnesses.get(2) |> GBrain.Harnesses.with_runtime()
+GBrain.Harnesses.last_provision_job(harness)   # last Oban worker run + errors
 ```
 
 `Procfile.dev` runs `mix gbrain.server` for `foreman` / `overmind`.
@@ -232,10 +229,9 @@ Everything that lands in a URL — folder names that become slugs, route segment
 
 Every Dockerfile under `docker/runtimes/<id>/` must include a
 `HEALTHCHECK` directive that probes the workload's liveness endpoint
-— `/healthz` for openclaw, `/health` for the gbrain (Memory)
-runtime, whatever the upstream framework exposes. Without it,
-`Adapters.Docker.machine_health/2` returns `:unknown` and the
-monitor logs warnings on every probe.
+— `/healthz` for openclaw, whatever the upstream framework exposes.
+Without it, `Adapters.Docker.machine_health/2` returns `:unknown`
+and the monitor logs warnings on every probe.
 
 The Fly side gets the same treatment via the `services.checks` block
 in `Adapters.Fly.create_machine/2` — every machine config must include
@@ -274,7 +270,7 @@ Tenants run untrusted code (the agent, plugins, fetched docs, prompt-injected pa
 Concrete rules that follow:
 
 - **Never `System.put_env` a real provider/platform key.** `Credentials.export_env/1` used to do this for Anthropic; it's deleted. Don't bring it back. If a child process needs a secret, pass it via the `env:` opt to `System.cmd`.
-- **Never read a real key directly in tenant-facing code paths.** Application contexts (`Harnesses`, `Memories`) stamp a per-tenant minted `gbi_*` token via `GBrain.Inference.ensure_token/1`. Only the inference proxy (and `runtime.exs` at boot) reads the real provider key.
+- **Never read a real key directly in tenant-facing code paths.** Application contexts (`Harnesses`) stamp a per-tenant minted `gbi_*` token via `GBrain.Inference.ensure_token/1`. Only the inference proxy (and `runtime.exs` at boot) reads the real provider key.
 - **Adding a new env var the mothership stamps on a tenant is a security review event.** Edit `@tenant_env_allowlist` in `lib/gbrain/machines.ex` *and* `build_env/2` in the same PR. Contract tests in `test/gbrain/machines_test.exs` enforce that the allow-list never contains a high-stakes mothership-only secret.
 - **Adding a new credential vendor means adding its shape pattern to `GBrain.Secrets.@patterns`.** Without it, neither the boot check nor the fire alarm will recognize the new key shape.
 
@@ -305,7 +301,7 @@ execs whatever you pass:
 ```sh
 ./gb staging                            # subshell with env loaded (yellow prompt)
 ./gb production fly deploy              # one-shot, --config auto-injected
-./gb production mix gbrain.brain.ssh BRAIN=42
+./gb production mix gbrain.harness.ssh HARNESS=42
 ./gb setup staging                      # one-time per dev: mints a Fly token,
                                         # writes to .envrc
 ```
@@ -352,9 +348,9 @@ loaded. Two officially-supported paths:
   you into a colored prompt for repeated invocations.
 
 - **mix tasks** for genuine Elixir work that happens to touch a
-  target — `mix gbrain.brain.ssh` (looks up the brain's tenant app
-  by id, then SSHes), `mix gbrain.brain.tail` (tails the activity
-  bus), `mix gbrain.runtime.publish` (builds + pushes runtime
+  target — `mix gbrain.harness.ssh` (looks up the harness's tenant
+  app by id, then SSHes), `mix gbrain.harness.tail` (tails the
+  activity bus), `mix gbrain.runtime.publish` (builds + pushes runtime
   images), `mix targets.fly_secrets` (reads the encrypted secrets
   file, then pipes to `fly secrets import`). These wrap flyctl
   through `GBrain.Targets.CLI.flyctl!/2`, which loads the
@@ -375,7 +371,7 @@ A Harness is two orthogonal axes (also enforced by `:boundary`, see
 "Architecture boundaries" below):
 
 - **Compute** — Docker locally, Fly Machine on staging/prod. Hidden
-  behind `GBrain.Brains` + `GBrain.Infra.MachineAdapter`.
+  behind `GBrain.Machines` + `GBrain.Infra.MachineAdapter`.
 - **Agent protocol** — OpenClaw today, Hermes tomorrow. Hidden
   behind `GBrain.OpenClaw` / future `GBrain.Hermes`, dispatched
   through `GBrain.AgentControl.client_for/1`.
@@ -425,10 +421,10 @@ The web side of the app is split into three named sections, reflected in routes,
 
 **Read this before changing anything that talks to a tenant runtime.**
 
-Compute provisioning is its own thing: *"give me a server I can run shit on."* Brain and harness are applications you install on that server. The two concerns stay separated by a single layering rule:
+Compute provisioning is its own thing: *"give me a server I can run shit on."* Harness is the application you install on that server. The two concerns stay separated by a single layering rule:
 
 ```
-Memories (brain app) / Harnesses (harness app)
+Harnesses (harness app)
                   │  Machines.{provision, destroy, http_get, http_post, exec, …}
                   ▼
 GBrain.Machines (pure compute facade)
@@ -474,16 +470,16 @@ Module dependencies are enforced at compile time by the [`:boundary`](https://he
 The layering:
 
 ```
-GBrainWeb  ──→  GBrain (Memories, Harnesses, …)  ──→  GBrain.Machines  ──→  GBrain.Infra
- (web)         (application contexts)               (compute facade)      (Fly | Docker)
+GBrainWeb  ──→  GBrain (Harnesses, …)  ──→  GBrain.Machines  ──→  GBrain.Infra
+ (web)         (application contexts)     (compute facade)      (Fly | Docker)
 ```
 
 Rules:
 
-- **Web never touches Infra.** Controllers and LiveViews import from `GBrain.*` contexts (`Tenants`, `Accounts`, `Billing`, …). They never call `GBrain.Infra.MachineAdapter`, `GBrain.Infra.GBrain`, etc. directly.
-- **Application contexts never touch Infra.** `Memories`, `Harnesses`, and their friends go through `GBrain.Machines` for every compute operation. They never import `MachineAdapter`, never construct tenant URLs, never import `Req` for tenant calls. Enforced by `:boundary` plus a one-line CI grep gate (`Req.` in `lib/gbrain/memories/`, `lib/gbrain/harnesses/`, or `lib/gbrain_web/plugs/memory_proxy.ex` → red build).
+- **Web never touches Infra.** Controllers and LiveViews import from `GBrain.*` contexts (`Harnesses`, `Accounts`, `Billing`, …). They never call `GBrain.Infra.MachineAdapter`, `GBrain.Infra.GBrain`, etc. directly.
+- **Application contexts never touch Infra.** `Harnesses` and friends go through `GBrain.Machines` for every compute operation. They never import `MachineAdapter`, never construct tenant URLs, never import `Req` for tenant calls. Enforced by `:boundary` plus a one-line CI grep gate (`Req.` in `lib/gbrain/harnesses/` → red build).
 - **Infra never calls back into contexts.** `Infra.*` is leaf-level — it talks to Fly, Docker, Google, and returns plain data. If `Infra` code needs something from a context, it's a smell: the call probably belongs in the context, wrapping an Infra primitive.
-- **Gateway-protocol layers (OpenClaw, Hermes) never touch Infra either.** `GBrain.OpenClaw.*` and (when it lands) `GBrain.Hermes.*` speak a JSONRPC/WS protocol to the running agent inside a brain's container. They don't care whether that container is a Docker container, a Fly Machine, or a stub — the compute adapter is hidden behind `GBrain.Machines`. Anything that needs to `exec`, `get_status`, etc. inside a brain goes through `Machines.*`. Each gateway-protocol layer is its own `:boundary` sub-boundary with `deps: [GBrain]` (parent context) but **not** `[GBrain.Infra]`, so direct calls into the adapter fail `mix compile --warnings-as-errors`. When you add `GBrain.Hermes`, give it the same boundary declaration as `GBrain.OpenClaw`.
+- **Gateway-protocol layers (OpenClaw, Hermes) never touch Infra either.** `GBrain.OpenClaw.*` and (when it lands) `GBrain.Hermes.*` speak a JSONRPC/WS protocol to the running agent inside a harness's container. They don't care whether that container is a Docker container, a Fly Machine, or a stub — the compute adapter is hidden behind `GBrain.Machines`. Anything that needs to `exec`, `get_status`, etc. inside a harness goes through `Machines.*`. Each gateway-protocol layer is its own `:boundary` sub-boundary with `deps: [GBrain]` (parent context) but **not** `[GBrain.Infra]`, so direct calls into the adapter fail `mix compile --warnings-as-errors`. When you add `GBrain.Hermes`, give it the same boundary declaration as `GBrain.OpenClaw`.
 - **Only `exports:` in a boundary declaration are reachable from outside.** Internal helper modules under `GBrain.*` or `GBrain.Infra.*` stay private by default. Adding a new public context module = add it to the `exports:` list in `lib/gbrain.ex`.
 
 ### When you see a boundary warning
@@ -510,7 +506,7 @@ Recipe — adding a sub-boundary inside an existing one (e.g., the `GBrain.OpenC
 
    ```elixir
    use Boundary,
-     deps: [GBrain],          # parent context (Brains, Repo, …); NOT GBrain.Infra
+     deps: [GBrain],          # parent context (Harnesses, Repo, …); NOT GBrain.Infra
      exports: [Foo, Bar]      # what callers outside the sub-boundary can reach
    ```
 
@@ -594,16 +590,13 @@ Elixir / OTP, Phoenix 1.7 / LiveView, Postgres (control plane), Oban (background
 | `Plans` | Plan-tier catalog loaded from `priv/plans/<id>/plan.md` |
 | `Harnesses` | Runtime instances — create, list, provision, destroy, entitlement linkage |
 | `Harnesses.Harness` / `.Entitlement` | Schemas (Harness points at a `Machines.Machine` via `machine_id`) |
-| `Machines` | Compute facade — the single API application code calls for compute. Lifecycle (`provision/destroy/start/stop/restart`), HTTP (`http_get/http_post/http_request/http_stream`), ops (`exec/get_status/machine_health`). Owns the unified `machines` table plus its companions (`machine_health`, `machine_health_transitions`, `machine_fly_details`, `machine_transitions`). Pointed at by both Harness and Memory via `machine_id`. |
+| `Machines` | Compute facade — the single API application code calls for compute. Lifecycle (`provision/destroy/start/stop/restart`), HTTP (`http_get/http_post/http_request/http_stream`), ops (`exec/get_status/machine_health`). Owns the unified `machines` table plus its companions (`machine_health`, `machine_health_transitions`, `machine_fly_details`, `machine_transitions`). Pointed at by Harness via `machine_id`. |
 | `Machines.Machine` / `.Health` / `.HealthTransition` / `.FlyDetail` / `.Transition` | Schemas |
 | `Workers.ProvisionHarness` | Oban job that calls `Harnesses.provision/1` post-checkout |
 | `Infra.MachineAdapter` | Behaviour: lifecycle (`create_machine`, `destroy_machine`, `start/stop/restart_machine`), single network primitive (`endpoint(machine, port)`), ops (`exec`, `get_status`, `machine_health`). Called only by `Machines`. |
 | `Infra.Adapters.Docker` | Dev adapter — shells out to `docker`. Each tenant is a single container named `gbrain-machine-<machines.id>` with its own volume; per-tenant host-port mapping for network. |
 | `Infra.Adapters.Fly` | Staging/prod adapter — Fly Machines API over Req. **One Fly app per tenant**, named `gbrain-app-<machines.id>`, with exactly one machine inside, named `gbrain-machine-<machines.id>`. App-wide flycast (`<app>.flycast`) resolves to that machine. Per [Fly's per-tenant blueprint](https://fly.io/docs/blueprints/per-user-dev-environments/). |
 | `Billing.Stripe` | Checkout session creation, Price find-or-create from plan catalog |
-| `Memories` | Hosted gbrain instances — create, list, provision, MCP routing. Customer label "Brain." |
-| `Memories.Memory` / `.Entitlement` / `.ExternalClient` / `.Pairing` | Schemas + the OAuth pairing dance (Memory points at a `Machines.Machine` via `machine_id`; OAuth client credentials live on the Memory row itself) |
-| `Workers.ProvisionMemory` | Oban job that calls `Memories.provision/1` post-checkout |
 | `HealthMonitor` | GenServer that ticks every 30s, probes every running machine (L1 + L2), persists transitions, broadcasts on PubSub. Single source of truth for derived health status. |
 | `HealthDerivation` | Pure: combine L1 (machine probe) + L2 (app probe) + history → derived `:healthy / :degraded / :starting / :unreachable / :unknown`. The only place hysteresis rules live. |
 
@@ -613,17 +606,13 @@ The word "brain" is overloaded across this project's neighborhood. Read this bef
 
 | What you'll see | What it means |
 |---|---|
-| `gbrain` (lowercase) | The OSS knowledge layer at [garrytan/gbrain](https://github.com/garrytan/gbrain) — Postgres + pgvector + markdown brain repo + 34 skills + MCP server. The thing we host. |
-| `GBrain` (CamelCase) | Our Elixir namespace + OTP app. The Phoenix mothership that hosts gbrain instances. |
-| `GBrain.Harness` | Our schema for the *hosted unit* — machine + volume + an agent runtime + the gbrain instance running inside. What an org buys. **Was `Brain` before the Phase 1 rename.** |
-| `GBrain.Memory` | A hosted gbrain instance — its own machine + volume, running upstream `gbrain serve --http`. Customer label is **"Brain"**. Used internally by our Harnesses *and* exposed externally so third-party agents (Claude Desktop, ChatGPT, someone's own claw) can plug in over MCP at `https://<host>/brains/<id>/mcp`. Independent product unit — many-to-many with Harnesses at runtime. |
-| `GBrain.Skillify` | Reserved for the upstream Skillify subsystem if/when we expose it. **Doesn't exist yet**; parked. |
-| "your harness" / "harness" (UI copy) | Customer-facing word for the agent runtime hosted unit. |
-| "your brain" / "brain" (UI copy) | Customer-facing word for a `GBrain.Memory` — the markdown + search + MCP product. |
+| `gbrain` (lowercase) | The OSS knowledge layer at [garrytan/gbrain](https://github.com/garrytan/gbrain) — Postgres/pglite + markdown brain repo + skills + MCP server. The thing the harness runs inside. |
+| `GBrain` (CamelCase) | Our Elixir namespace + OTP app. The Phoenix mothership that hosts harnesses. |
+| `GBrain.Harness` | Our schema for the *hosted unit* — machine + volume + the openclaw agent runtime, with gbrain installed inside (pglite mode) and registered as openclaw's stdio MCP server. What an org buys. |
 | `harness.agent` (the runtime field) | Which agent runtime is *inside* a Harness — `:openclaw` today, future `:hermes`. Reads naturally as "this harness's agent." |
-| "agent" (the customer's MCP client) | What the customer brings — Claude Code, Cursor, ChatGPT — and points at a Harness or a Brain over MCP. We don't host this. |
+| "agent" (the customer's MCP client) | What the customer brings — Claude Code, Cursor, etc. — and points at a Harness over MCP. We don't host this. (External MCP surface is parked; revive `experiment/claude-desktop-oauth` if a customer asks for it.) |
 
-The framing: **a Harness wraps an Agent + integrations and a Brain holds the durable knowledge** (notes, people, companies, timeline). Either can be sold standalone; together they form the full hosted experience.
+The framing: **a Harness wraps an Agent + gbrain + integrations** — one product, one runtime image, one workspace URL space (`/workspace/harnesses/:id/*`).
 
 ### Schema/concept dictionary
 
@@ -633,8 +622,7 @@ The framing: **a Harness wraps an Agent + integrations and a Brain holds the dur
 - **Harness** = the runtime instance — what the org creates, names, and uses. Owned by an org. Has at most one `Harnesses.Entitlement` (Stripe subscription pointer) and points at at most one `Machine` via `harnesses.machine_id`. Provisioning happens after Stripe confirms payment.
 - **Plan** = a folder under `priv/plans/<id>/plan.md` — the sellable tier. Frontmatter is split into adapter-namespaced blocks: `stripe:` (lookup_key + price_cents), `docker:` (image), `fly:` (size + memory_mb + volume_gb). `Billing.Stripe` find-or-creates against `stripe.lookup_key`; `Harnesses.provision/1` reads `docker.image` + `fly.*` for the machine config. Adding a tier or rolling an image is a PR.
 - **Ability** = a folder under `priv/abilities/<id>/` — an outcome-driven, packaged unlock (frontmatter + markdown body). Team-research abilities are the current hero set; personal ones are parked.
-- **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). One global `machines` table — pure infra (CPU/memory/volume/network/external_id/status). No FK to any application; the application points at the machine via its own `machine_id` (Harness, Memory, future kinds). Status: `pending → provisioning → running → degraded → stopped → destroyed`. Companions: `machine_fly_details`, `machine_health`, `machine_health_transitions`, `machine_transitions`.
-- **Brain (UI) / Memory (code)** = a hosted gbrain instance. Owned by an org. Has at most one `Memories.Entitlement` (Stripe subscription pointer) and points at at most one `Machine` via `memories.machine_id`. Pairing on first boot mints OAuth `client_credentials` against the upstream gbrain's admin surface; the credentials live on the Memory row itself (`memories.internal_client_id` / `internal_client_secret_enc`) and survive container recreates as long as the volume sticks. The secret is encrypted at rest via `GBrain.Encrypted.Binary`. External traffic comes in at `/brains/:id/mcp` via `GBrainWeb.Plugs.MemoryProxy` — token gated by `memory_external_clients` (one per third-party agent).
+- **Machine** = the actual compute (Docker container in dev, Fly Machine in staging/prod). One global `machines` table — pure infra (CPU/memory/volume/network/external_id/status). No FK to any application; the application points at the machine via its own `machine_id` (Harness today, future kinds later). Status: `pending → provisioning → running → degraded → stopped → destroyed`. Companions: `machine_fly_details`, `machine_health`, `machine_health_transitions`, `machine_transitions`.
 - **Health status (observation) ≠ Machine status (intent).** `machine.status` is what the lifecycle wants the machine to be doing (`:pending → :provisioning → :running → :degraded → :upgrading → :stopped → :destroying → :destroyed`). `health.status` is what the monitor *currently observes* (`:healthy / :degraded / :starting / :unreachable / :unknown`). They overlap on `:degraded` — same word, different field, different meaning. Read both, not just one. Full breakdown in [`docs/healthcheck.md`](docs/healthcheck.md).
 - **Adapter** = an `Infra.MachineAdapter` implementation. The Harness's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata.
 - **Target** = a deploy destination for the mothership — `staging` or `production`. Both build with `MIX_ENV=:prod`; they differ in which credentials they unlock and which Fly resources they touch. Selected at runtime via `GBRAIN_TARGET`; assets live under `targets/<name>/`. Distinct from `MIX_ENV` — that's the build env, "target" is where it deploys.
