@@ -6,9 +6,11 @@ call**, and **how to upgrade** when OpenClaw moves the protocol.
 
 ## What we speak
 
-- **Protocol version: v3** — pinned in
+- **Protocol version: v4** — pinned in
   `packages/openclaw_gateway/lib/openclaw_gateway.ex` as
-  `@protocol_version 3`.
+  `@protocol_version 4`. v4 is what openclaw 2026.5.x ships; the
+  wire shape is otherwise compatible with v3 (response framing,
+  the v2 device-signature payload).
 - **Role: `operator`**.
 - **Scopes: `["operator.read", "operator.write"]`** — we pair with
   both at provision time so any future read OR write method works

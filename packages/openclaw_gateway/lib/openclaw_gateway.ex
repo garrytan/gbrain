@@ -75,7 +75,15 @@ defmodule OpenclawGateway do
 
   require Logger
 
-  @protocol_version 3
+  # Protocol v4 is what openclaw 2026.5.x ships — the gateway rejects
+  # any handshake whose `maxProtocol` is < 4 with "protocol mismatch".
+  # The wire shape we send/receive is otherwise unchanged from v3:
+  # response framing (`{type:"res", ok, payload}`) and the v2
+  # pipe-delimited device-signature payload are both still accepted
+  # in 5.12 (5.x added an optional v3 sig payload that adds platform
+  # + deviceFamily fields, but the gateway tries v3 first then falls
+  # back to v2 verification).
+  @protocol_version 4
   # `client.id` / `client.mode` must be values from openclaw's canonical
   # enums (src/gateway/protocol/client-info.ts). "gateway-client" +
   # "backend" is the long-term identity for a server-side WS client.
@@ -102,7 +110,7 @@ defmodule OpenclawGateway do
   @type call_result :: {:ok, map()} | {:error, term()}
 
   @doc """
-  Open a connection to the gateway at `endpoint_url`, complete the v3
+  Open a connection to the gateway at `endpoint_url`, complete the v4
   handshake authenticated with `auth_token`, call `method` with
   `params`, and return the response payload. Tears down the
   connection regardless of success/failure.
@@ -263,7 +271,7 @@ defmodule OpenclawGateway do
   end
 
   @doc false
-  # Shared by `call/5` and `OpenclawGateway.Subscription`. Runs the v3
+  # Shared by `call/5` and `OpenclawGateway.Subscription`. Runs the v4
   # connect handshake on a freshly-upgraded WS: receive challenge, sign,
   # send connect frame, wait for hello-ok. Returns `:ok` once the
   # connection is authenticated and ready for method calls.
