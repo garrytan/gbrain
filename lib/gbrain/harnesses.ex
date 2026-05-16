@@ -117,26 +117,42 @@ defmodule GBrain.Harnesses do
   from the plan's frontmatter; it's set on insert and on update so
   re-running the success handler (Stripe retries the webhook, or the
   user reloads the success page) reflects the current plan value.
+
+  Options:
+
+    * `:trial_ends_at` — `DateTime.t()` for comp / trial entitlements
+      (no Stripe subscription, but the harness should be cleaned up
+      after that date).
+    * `:byok` — true when the harness's inference should use the
+      customer's own provider API key. Defaults to false (shared key).
   """
-  @spec record_entitlement(Harness.t(), String.t() | nil, integer() | nil) ::
+  @spec record_entitlement(Harness.t(), String.t() | nil, integer() | nil, keyword()) ::
           {:ok, Entitlement.t()} | {:error, Ecto.Changeset.t()}
-  def record_entitlement(%Harness{id: harness_id}, stripe_subscription_id, threshold_cents \\ nil) do
+  def record_entitlement(
+        %Harness{id: harness_id},
+        stripe_subscription_id,
+        threshold_cents \\ nil,
+        opts \\ []
+      ) do
+    attrs = %{
+      harness_id: harness_id,
+      stripe_subscription_id: stripe_subscription_id,
+      threshold_cents: threshold_cents,
+      trial_ends_at: Keyword.get(opts, :trial_ends_at),
+      byok: Keyword.get(opts, :byok, false)
+    }
+
     case Repo.get_by(Entitlement, harness_id: harness_id) do
       nil ->
-        %{
-          harness_id: harness_id,
-          stripe_subscription_id: stripe_subscription_id,
-          threshold_cents: threshold_cents
-        }
+        attrs
         |> Entitlement.changeset()
         |> Repo.insert()
 
       %Entitlement{} = existing ->
         existing
-        |> Entitlement.update_changeset(%{
-          stripe_subscription_id: stripe_subscription_id,
-          threshold_cents: threshold_cents
-        })
+        |> Entitlement.update_changeset(
+          Map.take(attrs, [:stripe_subscription_id, :threshold_cents, :trial_ends_at, :byok])
+        )
         |> Repo.update()
     end
   end

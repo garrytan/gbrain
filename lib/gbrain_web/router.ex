@@ -116,6 +116,17 @@ defmodule GBrainWeb.Router do
     delete "/session", SessionController, :sign_out
   end
 
+  # Per-person comp / trial redemption links. Tokens are 32 bytes of
+  # crypto.strong_rand_bytes so guessing isn't viable; single-use
+  # enforced in `Promos.mark_redeemed/2`. Sits in the auth-throttle
+  # pipeline because the path bounces through /sign-in for anonymous
+  # visitors and we'd rather rate-limit the sign-in side fairly.
+  scope "/", GBrainWeb.Promo do
+    pipe_through [:browser, :auth_throttle]
+
+    get "/promo/:token", PromoController, :redeem
+  end
+
   # Throttled — each /checkout/* request calls Stripe's API, which has
   # its own rate limits we don't want to burn through. /billing/portal
   # also hits Stripe. 60 req/min/IP is far above any human's pace.
