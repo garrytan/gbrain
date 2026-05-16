@@ -1,11 +1,9 @@
 ---
 name: Savant
 description: >
-  The work you'd build a whole research team to do: parallel
-  investigations across dozens of sources, the editorial agenda
-  drafted Sunday night, first drafts in your team's voice ready
-  by Monday standup. The $500K headline that gets shelved every
-  year.
+  Parallel investigations across dozens of sources. The
+  editorial agenda drafted Sunday night. First drafts in your
+  team's voice ready by Monday standup.
 
 stripe:
   lookup_key: plan_savant_1000000

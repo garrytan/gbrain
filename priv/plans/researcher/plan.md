@@ -1,9 +1,9 @@
 ---
 name: Researcher
 description: >
-  The work you'd love a research analyst on staff doing daily:
-  filing watches, deep reads of 200-page documents, dossiers on
-  demand. The $150K+ headcount your team can't justify.
+  Deep reads of 200-page filings. Dossiers on demand. The
+  agendas, filings, and dockets your team should be reading
+  every morning.
 
 stripe:
   lookup_key: plan_researcher_200000

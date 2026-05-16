@@ -1,9 +1,8 @@
 ---
 name: Explorer
 description: >
-  The work you'd love an executive assistant for: reading long
-  emails, prepping you before every meeting, keeping notes on
-  every person. The $80K hire that never quite makes sense.
+  The three-sentence point of any long email. A one-page brief
+  before every meeting. Notes on every person you talk to.
 
 stripe:
   lookup_key: plan_explorer_20000
