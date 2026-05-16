@@ -88,4 +88,25 @@ defmodule GBrain.Plans do
   @doc "The default (cheapest) plan tier."
   @spec default() :: t()
   def default, do: all() |> hd()
+
+  @doc """
+  The resolved Docker image URL for a plan, after applying any
+  target-level `runtime_image_overrides`. Plans hardcode the
+  staging-org image (`registry.fly.io/gbrain-runtime-openclaw:latest`)
+  in frontmatter because that's the only image staging machines can
+  pull. Production runs in a different Fly org with its own private
+  registry, so tenant machines there pull from
+  `registry.fly.io/gbrain-runtime-openclaw-prod:latest` — the
+  override map in `targets/production/manifest.exs` swaps the URL.
+
+  Callers stamping `:image` on a tenant machine spec MUST go through
+  this function, not `plan.docker.image` directly. Otherwise
+  production tenants try to pull from staging's registry and fail
+  authentication.
+  """
+  @spec docker_image(t()) :: String.t()
+  def docker_image(%{docker: %{image: image}}) when is_binary(image) do
+    Application.get_env(:gbrain, :runtime_image_overrides, %{})
+    |> Map.get(image, image)
+  end
 end

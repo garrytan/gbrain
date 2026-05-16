@@ -33,7 +33,7 @@ defmodule GBrain.Target.Manifest do
 
   # Top-level keys accepted in a manifest. Anything else fails
   # validation at boot to catch typos.
-  @allowed_keys [:gates, :waitlist_auto_approve]
+  @allowed_keys [:gates, :waitlist_auto_approve, :runtime_image_overrides]
 
   @doc "Atoms that count as registered gates for this build."
   @spec known_gates() :: [atom()]
@@ -83,10 +83,38 @@ defmodule GBrain.Target.Manifest do
       |> Map.get(:waitlist_auto_approve, [])
       |> validate_auto_approve!()
 
+    overrides =
+      file
+      |> Map.get(:runtime_image_overrides, %{})
+      |> validate_runtime_image_overrides!()
+
     %{
       gates: gates,
-      waitlist_auto_approve: auto_approve
+      waitlist_auto_approve: auto_approve,
+      runtime_image_overrides: overrides
     }
+  end
+
+  defp validate_runtime_image_overrides!(value) when not is_map(value) do
+    raise """
+    Invalid manifest: `:runtime_image_overrides` must be a map of
+    "from-image-url" => "to-image-url" strings. Got: #{inspect(value)}
+    """
+  end
+
+  defp validate_runtime_image_overrides!(map) do
+    Enum.each(map, fn
+      {k, v} when is_binary(k) and is_binary(v) ->
+        :ok
+
+      bad ->
+        raise """
+        Invalid runtime_image_overrides entry: every key and value must
+        be a string image URL. Got: #{inspect(bad)}
+        """
+    end)
+
+    map
   end
 
   # ── resolution ────────────────────────────────────────────────────

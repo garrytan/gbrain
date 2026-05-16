@@ -49,6 +49,7 @@ defmodule GBrain.Harnesses do
   alias GBrain.Machines.Machine
   alias GBrain.Harnesses.OpenClaw.Credential, as: OpenClawCredential
   alias GBrain.Orgs.Org
+  alias GBrain.Plans
 
   # OpenClaw gateway's HTTP server inside the harness container. The
   # brain-content plugin server (POST /gbrain/call/<tool>, GET
@@ -328,7 +329,7 @@ defmodule GBrain.Harnesses do
 
   defp build_spec(%Harness{} = harness, %Machine{} = machine, plan, auth_token) do
     %{
-      image: plan.docker.image,
+      image: Plans.docker_image(plan),
       size: plan.fly.size,
       memory_mb: plan.fly.memory_mb,
       volume_gb: plan.fly.volume_gb,
@@ -445,7 +446,7 @@ defmodule GBrain.Harnesses do
     {:ok, auth_token} = ensure_agent_credentials(harness)
 
     spec = %{
-      image: plan.docker.image,
+      image: Plans.docker_image(plan),
       size: plan.fly.size,
       memory_mb: plan.fly.memory_mb,
       volume_gb: plan.fly.volume_gb,

@@ -107,6 +107,7 @@ if config_env() != :test do
   manifest = GBrain.Target.Manifest.load!(target)
   config :gbrain, :gates, manifest.gates
   config :gbrain, :waitlist_auto_approve, manifest.waitlist_auto_approve
+  config :gbrain, :runtime_image_overrides, manifest.runtime_image_overrides
 end
 
 # Optional override for the /admin allow-list. Comma-separated emails;

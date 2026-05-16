@@ -24,5 +24,16 @@
     "*@overton.xyz",
     "*@garryslist.org",
     "*@ycombinator.org"
-  ]
+  ],
+
+  # Plan files hardcode `registry.fly.io/gbrain-runtime-openclaw:latest`
+  # because that's the canonical (staging-org-owned) registry path.
+  # Production runs in its own Fly org which can't pull from staging's
+  # private registry, so production tenants pull from a parallel
+  # `-prod`-suffixed app in this org's registry. The override below
+  # swaps the URL at machine-spec build time — see `Plans.docker_image/1`.
+  runtime_image_overrides: %{
+    "registry.fly.io/gbrain-runtime-openclaw:latest" =>
+      "registry.fly.io/gbrain-runtime-openclaw-prod:latest"
+  }
 }
