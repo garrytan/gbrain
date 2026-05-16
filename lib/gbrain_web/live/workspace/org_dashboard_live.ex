@@ -13,7 +13,8 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Harnesses, Orgs}
+  alias GBrain.{Customers, Harnesses, Orgs, Plans, Repo}
+  alias GBrain.Harnesses.Entitlement
   alias GBrainWeb.Workspace.Layout
 
   import GBrainWeb.HarnessComponents, only: [status_pill: 1]
@@ -73,7 +74,43 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> assign(:user, user)
          |> assign(:org, org)
          |> assign(:is_admin, Orgs.admin?(org, user))
-         |> assign(:harnesses, harnesses)}
+         |> assign(:harnesses, harnesses)
+         |> assign(:byok_needs_key?, byok_needs_key?(org, harnesses, user))}
+    end
+  end
+
+  # True when at least one harness in this org runs on a BYOK plan AND
+  # the org's payor user has no inference key on file yet. Renders the
+  # "Add your AI provider key to start chatting" banner.
+  #
+  # The check runs as the *current viewing user*, not the payor — but
+  # the banner is for everyone in the org to see, because everyone is
+  # blocked on the key until the payor pastes one. (Acting as the
+  # payor's reminder: any member can ping them.)
+  defp byok_needs_key?(org, harnesses, _viewer) do
+    has_byok_harness? = Enum.any?(harnesses, &byok_harness?/1)
+
+    if has_byok_harness? do
+      case Customers.get_for_user(%GBrain.Accounts.User{id: org.payor_user_id}) do
+        nil -> true
+        %{inference_provider: p} when is_binary(p) and p != "" -> false
+        _ -> true
+      end
+    else
+      false
+    end
+  end
+
+  defp byok_harness?(harness) do
+    case Repo.get_by(Entitlement, harness_id: harness.id) do
+      %Entitlement{plan_id: id} when is_binary(id) ->
+        case Plans.get(id) do
+          %{inference: %{byok: true}} -> true
+          _ -> false
+        end
+
+      _ ->
+        false
     end
   end
 
@@ -161,6 +198,34 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
       <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
         <.page_header eyebrow="Workspace" title={@org.name} />
+
+        <%!--
+          BYOK banner. Lives at the top of the dashboard because no
+          chat in this workspace will work until the payor pastes a
+          key. Page-link, not a JS modal — survives refresh, has a
+          URL anyone can share, degrades without JS.
+        --%>
+        <div :if={@byok_needs_key?} class="mt-8">
+          <.link
+            navigate={~p"/workspace/account#api-key"}
+            class="block rounded-2xl border border-warning/40 bg-warning/10 hover:bg-warning/15 transition-colors p-5"
+          >
+            <p class="text-xs tracking-[0.2em] uppercase opacity-70">
+              Action needed
+            </p>
+            <p class="mt-2 display text-xl tracking-tight">
+              Add your AI provider key to start chatting.
+            </p>
+            <p class="mt-2 text-sm text-base-content/70">
+              One of your brains is on the Bring Your Own Key plan.
+              Paste an Anthropic or OpenAI key on your account and
+              chat starts working.
+            </p>
+            <p class="mt-3 text-sm font-medium">
+              Open account settings →
+            </p>
+          </.link>
+        </div>
 
         <div class="mt-10">
           <h2 class="display text-xl tracking-tight">Agents</h2>

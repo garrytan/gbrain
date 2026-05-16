@@ -28,13 +28,20 @@ defmodule GBrainWeb.Workspace.AccountLive do
   end
 
   defp assign_state(socket, user) do
+    customer = Customers.get_for_user(user)
+
     socket
     |> assign(:user, user)
     |> assign(:name, user.name || "")
     |> assign(:errors, %{})
     |> assign(:identities, Accounts.list_oauth_identities(user.id, :google))
     |> assign(:memberships, Orgs.list_for_user(user))
-    |> assign(:has_billing?, Customers.get_for_user(user) != nil)
+    |> assign(:has_billing?, customer != nil)
+    |> assign(:customer, customer)
+    |> assign(:inference_provider, customer && customer.inference_provider)
+    |> assign(:inference_key_hint, customer && customer.inference_key_hint)
+    |> assign(:inference_form_provider, (customer && customer.inference_provider) || "anthropic")
+    |> assign(:inference_form_error, nil)
     |> assign(:current_user_is_admin?, admin_for_current_org?(socket, user))
   end
 
@@ -67,6 +74,104 @@ defmodule GBrainWeb.Workspace.AccountLive do
         {:noreply, assign(socket, :errors, errors)}
     end
   end
+
+  # ── BYOK key save / clear ──────────────────────────────────────────
+
+  @impl true
+  def handle_event("save-inference-key", %{"inference" => params}, socket) do
+    provider = params["provider"] || "anthropic"
+    raw_key = params["key"] |> to_string() |> String.trim()
+    customer = socket.assigns.customer
+
+    cond do
+      is_nil(customer) ->
+        {:noreply,
+         assign(
+           socket,
+           :inference_form_error,
+           "Add a payment method first — pasting a key here only works after your first paid checkout."
+         )}
+
+      raw_key == "" ->
+        {:noreply, assign(socket, :inference_form_error, "Paste a key to save.")}
+
+      true ->
+        case Customers.set_inference_key(customer, provider, raw_key) do
+          {:ok, updated} ->
+            {:noreply,
+             socket
+             |> assign(:customer, updated)
+             |> assign(:inference_provider, updated.inference_provider)
+             |> assign(:inference_key_hint, updated.inference_key_hint)
+             |> assign(:inference_form_provider, updated.inference_provider)
+             |> assign(:inference_form_error, nil)
+             |> put_flash(:info, "API key saved.")}
+
+          {:error, :invalid_key} ->
+            {:noreply,
+             assign(
+               socket,
+               :inference_form_error,
+               "The provider rejected that key. Check the key and try again."
+             )}
+
+          {:error, {:unknown_provider, _}} ->
+            {:noreply, assign(socket, :inference_form_error, "Unknown provider.")}
+
+          {:error, :empty_key} ->
+            {:noreply, assign(socket, :inference_form_error, "Paste a key to save.")}
+
+          {:error, {:network, _}} ->
+            {:noreply,
+             assign(
+               socket,
+               :inference_form_error,
+               "Couldn't reach the provider to validate the key. Try again in a moment."
+             )}
+
+          {:error, {:provider_http, status}} ->
+            {:noreply,
+             assign(
+               socket,
+               :inference_form_error,
+               "Provider returned HTTP #{status} when validating. Check the key and try again."
+             )}
+
+          {:error, _other} ->
+            {:noreply,
+             assign(
+               socket,
+               :inference_form_error,
+               "Couldn't save the key. Try again in a moment."
+             )}
+        end
+    end
+  end
+
+  @impl true
+  def handle_event("clear-inference-key", _params, socket) do
+    case socket.assigns.customer do
+      nil ->
+        {:noreply, socket}
+
+      customer ->
+        {:ok, updated} = Customers.clear_inference_key(customer)
+
+        {:noreply,
+         socket
+         |> assign(:customer, updated)
+         |> assign(:inference_provider, nil)
+         |> assign(:inference_key_hint, nil)
+         |> assign(:inference_form_provider, "anthropic")
+         |> assign(:inference_form_error, nil)
+         |> put_flash(:info, "API key removed.")}
+    end
+  end
+
+  defp provider_label("anthropic"), do: "Anthropic"
+  defp provider_label("openai"), do: "OpenAI"
+  defp provider_label(other) when is_binary(other), do: String.capitalize(other)
+  defp provider_label(_), do: ""
 
   defp role_label(:admin), do: "Admin"
   defp role_label(:member), do: "Member"
@@ -204,6 +309,107 @@ defmodule GBrainWeb.Workspace.AccountLive do
           >
             Open billing portal →
           </.link>
+        </section>
+
+        <%!-- API keys (BYOK) ----------------------------------------- --%>
+        <section
+          :if={@has_billing?}
+          id="api-key"
+          class="mt-16 pt-8 border-t border-base-content/10 scroll-mt-24"
+        >
+          <h2 class="display text-lg">API key</h2>
+          <p class="mt-2 text-sm text-base-content/65 max-w-prose">
+            Use your own Anthropic or OpenAI key for brains on the
+            Bring Your Own Key plan. We validate the key against the
+            provider and store it encrypted. You can replace or remove
+            it any time.
+          </p>
+
+          <div :if={@inference_provider}>
+            <div class="mt-6 flex items-center justify-between gap-4">
+              <div class="min-w-0">
+                <p class="text-xs tracking-[0.2em] uppercase opacity-60">
+                  {provider_label(@inference_provider)}
+                </p>
+                <p class="mt-2 display text-2xl tracking-tight">
+                  {@inference_key_hint}
+                </p>
+                <p class="mt-1 text-sm text-base-content/55">
+                  Active. Used for every chat sent from your BYOK brains.
+                </p>
+              </div>
+              <button
+                type="button"
+                phx-click="clear-inference-key"
+                class="text-sm text-base-content/55 hover:text-error transition-colors shrink-0"
+              >
+                Remove
+              </button>
+            </div>
+          </div>
+
+          <.form
+            for={%{}}
+            as={:inference}
+            phx-submit="save-inference-key"
+            class="mt-8 space-y-4"
+          >
+            <p
+              :if={@inference_provider}
+              class="text-xs tracking-[0.2em] uppercase opacity-60"
+            >
+              Replace
+            </p>
+
+            <div class="flex flex-col md:flex-row gap-4 md:items-end">
+              <div class="md:w-48">
+                <label
+                  for="inference_provider"
+                  class="block text-xs tracking-[0.2em] uppercase opacity-60"
+                >
+                  Provider
+                </label>
+                <select
+                  id="inference_provider"
+                  name="inference[provider]"
+                  class="mt-2 block w-full bg-transparent border-0 border-b border-base-content/10 focus:border-base-content/60 focus:outline-none focus:ring-0 px-0 py-2 text-base"
+                >
+                  <option value="anthropic" selected={@inference_form_provider == "anthropic"}>
+                    Anthropic
+                  </option>
+                  <option value="openai" selected={@inference_form_provider == "openai"}>
+                    OpenAI
+                  </option>
+                </select>
+              </div>
+
+              <div class="flex-1">
+                <label
+                  for="inference_key"
+                  class="block text-xs tracking-[0.2em] uppercase opacity-60"
+                >
+                  Key
+                </label>
+                <input
+                  id="inference_key"
+                  type="password"
+                  name="inference[key]"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="sk-…"
+                  class="mt-2 block w-full bg-transparent border-0 border-b border-base-content/10 focus:border-base-content/60 focus:outline-none focus:ring-0 px-0 py-2 text-base font-mono"
+                />
+              </div>
+            </div>
+
+            <p :if={@inference_form_error} class="text-sm text-error">
+              {@inference_form_error}
+            </p>
+
+            <div class="flex justify-end">
+              <.primary_button>Save key</.primary_button>
+            </div>
+          </.form>
         </section>
 
         <%!-- Session ------------------------------------------------- --%>
