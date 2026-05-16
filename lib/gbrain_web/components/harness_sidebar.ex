@@ -2,9 +2,17 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   @moduledoc """
   Harness-specific wrapper around `SubjectSidebar.Components`. Builds
   the harness's grouped nav config — Chats (multi-chat list + "+ New
-  chat") and Brain (Lately/People/Records/Timeline/Search) — plus
-  the bare Schedule and Settings entries below. The visual + a11y +
-  mobile-menu machinery lives in `SubjectSidebar`.
+  chat") and Brain (Records) — plus the bare Schedule, Skills, and
+  Settings entries below. The visual + a11y + mobile-menu machinery
+  lives in `SubjectSidebar`.
+
+  Lately / People / Timeline / Search were on the Brain group too,
+  but they read from gbrain's `recall` fact-table, which is only
+  populated by the `extract_facts` phase of `gbrain dream` /
+  `gbrain autopilot`. Until we wire fact extraction into the
+  harness lifecycle, those pages render empty even for brains that
+  have hundreds of pages. Hiding them avoids the dead-link UX.
+  Re-add the items below when extraction is wired.
   """
 
   use Phoenix.Component
@@ -124,29 +132,9 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   defp brain_items(harness) do
     [
       %{
-        section: :lately,
-        label: "Lately",
-        navigate: ~p"/workspace/harnesses/#{harness.id}/lately"
-      },
-      %{
-        section: :people,
-        label: "People",
-        navigate: ~p"/workspace/harnesses/#{harness.id}/people"
-      },
-      %{
         section: :records,
         label: "Records",
         navigate: ~p"/workspace/harnesses/#{harness.id}/records"
-      },
-      %{
-        section: :timeline,
-        label: "Timeline",
-        navigate: ~p"/workspace/harnesses/#{harness.id}/timeline"
-      },
-      %{
-        section: :search,
-        label: "Search",
-        navigate: ~p"/workspace/harnesses/#{harness.id}/search"
       }
     ]
   end
