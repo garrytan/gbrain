@@ -761,6 +761,23 @@ defmodule GBrain.Harnesses do
     end
   end
 
+  @doc """
+  Reconcile the harness's stored `machines.external_id` with whichever
+  machine Fly currently has attached to its volume. Manual ops escape
+  hatch for the stale-FK case (mothership thinks the machine is
+  `mach_A` but Fly destroyed it and the live one is `mach_B` —
+  health monitor sees nothing and the UI shows "agent has no
+  machine"). Wraps `Machines.relink/1`. See that function for the
+  full set of return shapes.
+  """
+  @spec relink(Harness.t()) :: {:ok, term()} | {:error, term()}
+  def relink(%Harness{} = harness) do
+    case current_machine(harness) do
+      nil -> {:error, :no_machine}
+      %Machine{} = machine -> Machines.relink(machine)
+    end
+  end
+
   # ── Derived status ──────────────────────────────────────────────
 
   @doc """

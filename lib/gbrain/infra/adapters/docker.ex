@@ -319,6 +319,9 @@ defmodule GBrain.Infra.Adapters.Docker do
     end
   end
 
+  @impl true
+  def find_machine_for_volume(_volume_id, _opts), do: {:error, :not_supported}
+
   # ---------------------------------------------------------------------
   # Name helpers (public for tests & introspection)
   # ---------------------------------------------------------------------

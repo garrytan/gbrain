@@ -203,4 +203,7 @@ defmodule GBrain.Infra.Adapters.Stub do
 
   @impl true
   def audit_drift(_known_machine_ids), do: {:ok, :not_applicable}
+
+  @impl true
+  def find_machine_for_volume(_volume_id, _opts), do: {:error, :not_supported}
 end

@@ -459,6 +459,47 @@ defmodule GBrain.Infra.Adapters.Fly do
   # ── Read-only helpers ───────────────────────────────────────────
 
   @doc """
+  Ask Fly which machine is currently attached to a given volume. The
+  volume → machine mapping is 1:1 by platform contract (a volume can
+  only be attached to one machine at a time), so this is the right
+  authority when the mothership's stored `external_id` may have
+  drifted — e.g. after a destroy+recreate caused by hardware
+  migration, region failover, or operator action.
+
+  Returns:
+    * `{:ok, machine_id}` — the volume is attached to `machine_id`.
+    * `{:ok, :orphan}` — volume exists but no machine is attached.
+      User-visible "agent has no machine" is the truthful state;
+      caller should not invent a machine.
+    * `{:error, :volume_gone}` — volume itself is gone (404 from Fly).
+    * `{:error, reason}` — transport / API failure.
+  """
+  @impl true
+  def find_machine_for_volume(volume_id, opts)
+      when is_binary(volume_id) and is_list(opts) do
+    app_name = require_app!(opts)
+
+    case get("/apps/#{app_name}/volumes/#{volume_id}") do
+      {:ok, %{"attached_machine" => machine_id}}
+      when is_binary(machine_id) and machine_id != "" ->
+        {:ok, machine_id}
+
+      {:ok, %{"attached_machine_id" => machine_id}}
+      when is_binary(machine_id) and machine_id != "" ->
+        {:ok, machine_id}
+
+      {:ok, _body} ->
+        {:ok, :orphan}
+
+      {:error, %{status: 404}} ->
+        {:error, :volume_gone}
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  @doc """
   List every app in the configured Fly org. Used by the drift janitor.
   """
   @impl true

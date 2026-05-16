@@ -183,6 +183,31 @@ defmodule GBrain.Infra.MachineAdapter do
   """
   @callback list_org_apps() :: {:ok, [map()]} | {:error, term()}
 
+  @doc """
+  Ask the platform which machine is currently attached to a given
+  volume. Used by the FK-reconciliation path when the mothership's
+  stored `external_id` may have drifted (machine destroyed and
+  recreated under the same volume — common after operator action or
+  Fly-side hardware migration).
+
+  The volume → machine attachment is 1:1 by platform contract, so a
+  scalar answer is well-defined.
+
+    * `{:ok, machine_id}` — volume is attached to `machine_id`.
+    * `{:ok, :orphan}` — volume exists, no machine attached.
+    * `{:error, :not_supported}` — adapter has no rotating-id concept
+      (Docker for dev keeps stable container IDs; Stub for tests).
+      Callers treat as "nothing to reconcile here."
+    * `{:error, :volume_gone}` — volume itself has been destroyed.
+    * `{:error, reason}` — transport / API failure.
+
+  `opts` is the adapter's standard tenant-scoping (e.g. Fly takes
+  `app_name`).
+  """
+  @callback find_machine_for_volume(volume_id :: String.t(), opts :: keyword()) ::
+              {:ok, String.t() | :orphan}
+              | {:error, :not_supported | :volume_gone | term()}
+
   @typedoc """
   Result of `audit_drift/1`. `:not_applicable` for adapters that
   have no concept of "list of org apps" (Docker, Stub). Otherwise a

@@ -182,6 +182,65 @@ defmodule GBrain.Machines do
   end
 
   @doc """
+  Reconcile the stored `external_id` with whichever machine Fly
+  currently has attached to this machine's volume. The volume → machine
+  mapping is 1:1 by Fly contract, so it's the authoritative source
+  when the stored FK has drifted — e.g. operator destroy+create,
+  Fly-side hardware migration, region failover.
+
+  Returns one of:
+    * `{:ok, :no_change}` — stored FK already matches reality.
+    * `{:ok, {:relinked, old_id, new_id, machine}}` — FK was stale,
+      now updated to `new_id`.
+    * `{:ok, :orphan}` — volume exists but no machine attached.
+      User-visible "no machine" is the truthful state; reprovision
+      is the next step. FK left alone.
+    * `{:error, :not_supported_in_dev}` — Docker adapter doesn't rotate
+      container ids the way Fly does; no reconciliation needed.
+    * `{:error, :no_fly_detail}` — machine has no `fly_detail` row.
+      Shouldn't happen for a provisioned Fly machine; surface
+      explicitly rather than crash.
+    * `{:error, reason}` — Fly API error.
+
+  Deliberately a no-op for in-flight provisioning / destruction.
+  Reconciling during a reprovision step would race the provisioner's
+  own `store_external_id` call.
+  """
+  @spec relink(Machine.t()) ::
+          {:ok, :no_change | :orphan | {:relinked, String.t(), String.t(), Machine.t()}}
+          | {:error, term()}
+  def relink(%Machine{adapter: :docker}), do: {:error, :not_supported_in_dev}
+
+  def relink(%Machine{status: status}) when status in [:provisioning, :destroying, :destroyed],
+    do: {:error, {:wrong_lifecycle_state, status}}
+
+  def relink(%Machine{adapter: :fly} = machine) do
+    machine = Repo.preload(machine, :fly_detail)
+
+    with %FlyDetail{volume_id: vol} when is_binary(vol) <- machine.fly_detail,
+         adapter = MachineAdapter.adapter(),
+         {:ok, attached} <- adapter.find_machine_for_volume(vol, adapter_opts_for(machine)) do
+      reconcile_external_id(machine, attached)
+    else
+      nil -> {:error, :no_fly_detail}
+      %FlyDetail{volume_id: nil} -> {:error, :no_volume_id}
+      {:error, _} = err -> err
+    end
+  end
+
+  defp reconcile_external_id(_machine, :orphan), do: {:ok, :orphan}
+
+  defp reconcile_external_id(%Machine{external_id: id}, id), do: {:ok, :no_change}
+
+  defp reconcile_external_id(%Machine{external_id: old_id} = machine, new_id)
+       when is_binary(new_id) do
+    case store_external_id(machine, new_id) do
+      {:ok, updated} -> {:ok, {:relinked, old_id, new_id, updated}}
+      {:error, _} = err -> err
+    end
+  end
+
+  @doc """
   Stamp the runtime image the machine was created with. Called from
   the provision flow once the adapter has returned `:ok` from
   `create_machine` — and again from `recreate_machine` once the new
