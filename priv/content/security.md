@@ -1,7 +1,7 @@
 ---
 title: Security
 subtitle: How gbrain.io is built and how it's operated.
-updated_at: 2026-05-16
+updated_at: 2026-05-18
 ---
 
 # At a glance
@@ -18,7 +18,7 @@ Two planes:
 
 - **Control plane.** Handles authentication, workspace management, billing, and brain orchestration. It holds workspace metadata, OAuth tokens (encrypted at the application layer), and audit records. It never holds your team's content.
 
-- **Per-brain compute.** Each brain runs on its own dedicated compute and its own encrypted storage volume, sized to that brain's plan tier. Brains have no public network address. The control plane reaches each brain over a private endpoint that isn't on the public internet. Brains cannot reach each other.
+- **Per-brain compute.** Each brain runs on its own dedicated compute and its own encrypted storage volume, sized to that brain's plan tier. Brains aren't reachable from the public internet on the inbound side; the control plane reaches each brain over a private endpoint. Brains can make outbound calls (notably to the AI provider and to external services their workspace has authorized) but cannot reach each other.
 
 The two planes are decoupled by design. Compromising the control plane does not by itself give an attacker the contents of a brain. Compromising a brain does not give them anything outside that brain.
 
@@ -26,7 +26,7 @@ The two planes are decoupled by design. Compromising the control plane does not 
 
 Each brain runs in a hardware-virtualized environment with its own kernel, memory, and process space, using the same class of isolation that backs serverless products at major cloud providers. Per brain:
 
-- Its own isolated private network. No public address. No inbound internet traffic. Outbound is scoped to what the brain needs (the AI provider, plus any external services its workspace has explicitly approved).
+- Its own isolated private network. Inbound from the public internet is blocked. Outbound is scoped to what the brain needs (the AI provider, plus any external services its workspace has explicitly approved).
 - Its own encrypted storage volume, mounted only inside that brain.
 - Platform-level traffic rules block brain-to-brain communication.
 
@@ -45,7 +45,7 @@ We do **not** offer end-to-end encryption. Your brain reads your team's content 
 
 ## 4. Authentication
 
-- **Sign-in:** Google OAuth only. We don't store passwords. We don't accept password sign-up.
+- **Sign-in:** Google OAuth or email magic link. We don't store passwords, and we don't accept password sign-up. Magic-link tokens are single-use, short-lived, and bound to the browser that requested them.
 - **Session:** signed cookies, secure flag, HTTP-only, SameSite=Lax. CSRF tokens enforced on all state-changing endpoints.
 - **Operator access:** Access to the admin surface is restricted to designated members of our team and isn't reachable by other users.
 - **API keys:** None today. The product surface is the web UI. A read-only programmatic API for customers will have its own authentication model when it is released.
@@ -75,7 +75,6 @@ We do not run a 24/7 on-call rotation today. Production releases are watched dur
 ## 7. Logging and monitoring
 
 - **Application logs.** Logs from our services, retained 30 days. They include request identifiers, durations, status codes, and anonymized user identifiers. They do not include request bodies or response bodies.
-- **Audit log.** Workspace-scoped log of administrative actions (sign-in, brain provisioned, brain destroyed, member added, member removed, OAuth token refreshed). Retained 1 year.
 - **Platform logs.** Compute-provider platform logs and metrics, retained per that provider's terms.
 - **Activity stream.** Each brain emits a stream of what it's doing (requests received, operations performed, notifications sent). This is visible to your workspace's admins through the brain's UI; it isn't transmitted off the brain except to render that UI.
 
@@ -87,7 +86,7 @@ A few classes of risk are intrinsic to LLM-agent systems. We don't pretend they'
 
 - **Supply chain compromise.** Open-source dependencies, system images we build on, and the AI provider itself are all potential vectors. Best-effort mitigations in place: every code change is scanned for known vulnerabilities and leaked credentials before it can be merged, production builds pin every dependency to a specific version verified by cryptographic hash, system images are sourced from upstream-signed releases, and each brain's outbound network is restricted to the small set of endpoints it actually needs. We do not run runtime intrusion detection at this time.
 
-- **AI provider side.** Anything in a prompt your brain constructs travels to the AI provider, and the provider's retention and access policies govern it once it leaves your brain. By default we use Anthropic, whose published policy is the source of truth there. The [Bring your own AI key](#12-bring-your-own-ai-key) option exists for customers who'd rather contract with the provider directly. We don't add a separate retention pipeline of our own.
+- **AI provider side.** Anything in a prompt your brain constructs travels to the AI provider, and the provider's retention and access policies govern it once it leaves your brain. By default we use Anthropic, whose published policy is the source of truth there. If you'd rather contract with the provider directly and supply your own key, see [section 12](#12-bring-your-own-ai-key). We don't add a separate retention pipeline of our own.
 
 ## 9. Vulnerability handling
 
@@ -137,7 +136,7 @@ For customers who require an attestation we don't yet hold, contact [security@ov
 
 ## 12. Bring your own AI key
 
-By default, brains call the AI provider using our key, billed through your gbrain subscription. Customers can opt to provide their own provider key on a per-workspace basis. In that case, the provider bills you directly and the model traffic carries your key, not ours.
+By default, brains call the AI provider using our key, billed through your gbrain subscription. If you need to contract with the AI provider directly and have your brain's traffic carry your own provider key, talk to us at [legal@overton.xyz](mailto:legal@overton.xyz); we'll get you set up.
 
 Self-hosting the AI model isn't supported today.
 

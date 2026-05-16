@@ -1,7 +1,7 @@
 ---
 title: Privacy
 subtitle: What we collect, where it lives, what we do with it.
-updated_at: 2026-05-15
+updated_at: 2026-05-18
 ---
 
 # The short version
@@ -28,7 +28,7 @@ This page is the controller-facing description of how we handle personal data. C
 
 We collect three categories of data:
 
-- **Account data**. The email address Google asserts at sign-in, the workspace name and URL identifier you choose, the role of each user in the workspace, billing identifiers (Stripe customer id), and an audit log of administrative actions (who signed in, when a brain was created, when an OAuth token was refreshed).
+- **Account data**. The email address you sign in with (asserted by Google when you use Google sign-in, or verified by an email magic link when you use that path), the workspace name and URL identifier you choose, the role of each user in the workspace, and billing identifiers (Stripe customer id).
 
 - **Customer data**. Anything you or an AI client you've connected writes to your brain (markdown notes, structured records, metadata) and anything your brain writes in response. Customer data lives on your brain's compute as described in section 4, not in our control plane.
 
@@ -63,6 +63,7 @@ We use the following subprocessors to deliver the service:
 | Anthropic | Default AI provider invoked by brains | US |
 | Stripe | Subscription billing, payment processing | US |
 | Google | OAuth sign-in, plus OAuth scopes a brain uses to access services you've authorized | US |
+| Resend | Email delivery (magic-link sign-in, account notifications) | US |
 
 Adding or changing a subprocessor for material processing of customer personal data triggers email notice to workspace admins at least 30 days before the change takes effect. For emergency replacements (a subprocessor going out of business, for example) we'll notify as soon as practical.
 
@@ -74,11 +75,10 @@ If a customer's policy requires named subprocessor approval, that's negotiable i
 |---|---|
 | Customer data on a brain's compute | Until the brain is deleted, plus a short snapshot retention window for disaster recovery |
 | Account data (workspace, members, billing identifiers) | Until the workspace is deleted, plus 30 days for backup rotation |
-| Audit log entries | 1 year |
 | Operational telemetry (request logs, app logs) | 30 days |
 | Billing records (invoices, payment history) | 7 years (tax law) |
 
-Deleting a brain is a one-way door. The compute is destroyed, the storage volume is destroyed, OAuth tokens for that brain's connected sources are revoked at the provider, and any backup snapshots age out on the platform's schedule. We don't keep a separate "in case" archive.
+Deleting a brain is a one-way door. The compute is destroyed, the storage volume is destroyed, any credentials we held for the brain's connected sources are destroyed with it, and any backup snapshots age out on the platform's schedule. We don't keep a separate "in case" archive. Revoking the connected source's access at the provider itself (cutting Google's OAuth grant, for example) is something you can do at any time from that provider's account-settings page; we don't do it automatically.
 
 Deleting a workspace removes all of its brains and all account data tied to it, subject to the billing-records exception above.
 
@@ -92,9 +92,9 @@ For customers subject to GDPR or UK GDPR who need transfer-mechanism documentati
 
 Workspace admins can:
 
-- Export the workspace's brain configurations and audit log at any time.
 - Delete a brain (and the data on it) at any time.
 - Delete the workspace.
+- Request an export of the workspace's brain contents and configurations at [privacy@overton.xyz](mailto:privacy@overton.xyz); we'll deliver it in a portable format.
 
 Where individuals have rights under GDPR, CCPA, or similar laws (access, rectification, erasure, portability), workspace admins are the appropriate channel for individuals whose data appears in customer data. We support workspace admins in fulfilling those requests.
 
