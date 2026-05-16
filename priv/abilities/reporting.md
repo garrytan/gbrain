@@ -3,6 +3,7 @@ title: Reporting
 subtitle: Standing jobs that run on a schedule and deliver a written brief.
 tagline: The research desk your team would hire — if they could afford a whole one.
 ornament: "⟡"
+image: /branding/abilities/reporting.png
 position: 1
 ---
 

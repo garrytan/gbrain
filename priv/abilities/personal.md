@@ -3,6 +3,7 @@ title: Personal
 subtitle: The personal-assistant abilities your teammates reach for one-on-one.
 tagline: One teammate, their inbox, their calendar, their week — quietly handled.
 ornament: "✦"
+image: /branding/abilities/personal.png
 position: 3
 ---
 

@@ -21,6 +21,7 @@ defmodule GBrainWeb.Marketing.AbilityController do
       ability ->
         render(conn, :show,
           ability: ability,
+          category: Abilities.category(ability.category_id),
           lowest_plan: Plans.default(),
           page_title: ability.title
         )

@@ -3,6 +3,7 @@ title: Writing
 subtitle: Standing tools for drafting, voicing, and shipping written work.
 tagline: The writer's room your team doesn't have time to staff.
 ornament: "✎"
+image: /branding/abilities/writing.png
 position: 4
 ---
 

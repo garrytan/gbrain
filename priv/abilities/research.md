@@ -3,6 +3,7 @@ title: Research
 subtitle: On-demand asks — the deep dive you need exactly when you need it.
 tagline: Not waiting for Monday's digest. Answering the question on your desk right now.
 ornament: "◐"
+image: /branding/abilities/research.png
 position: 2
 ---
 
