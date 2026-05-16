@@ -30,14 +30,13 @@
   <section class="max-w-5xl mx-auto w-full px-6 pt-20 pb-24">
     <div class="max-w-3xl rise rise-1">
       <h1 class="display text-5xl md:text-7xl leading-[1.02] tracking-tight">
-        A gbrain <span class="display-italic">you can turn on.</span>
+        A team brain, <span class="display-italic">up and running in minutes</span>
       </h1>
       <p class="mt-8 text-lg md:text-xl text-base-content/70 leading-relaxed max-w-2xl">
-        gbrain is the open-source knowledge layer for AI agents.
-        Setting one up yourself is about 90 minutes of standing up a
-        server, configuring the database, and wiring a chat UI. We
-        do that. You sign in, get a brain, and use it from your
-        browser.
+        Reads the documents you don't have time for. Drafts the briefs
+        you keep putting off. Watches the sources your work depends
+        on. One brain, multiplayer, on call. Everything your team
+        wants a smart assistant to do, already set up.
       </p>
       <div class="mt-10 rise rise-2">
         <.link
@@ -54,15 +53,19 @@
         >
           Open your workspace
         </.link>
+        <p class="mt-4 text-sm text-base-content/60">
+          A full agent in minutes. No servers to set up, no config
+          files, no terminal.
+        </p>
       </div>
     </div>
   </section>
 
   <section class="max-w-5xl mx-auto w-full px-6 pb-24">
     <div class="rise rise-2 mb-12">
-      <p class="text-xs tracking-[0.2em] uppercase opacity-60">What you get</p>
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">What your agent does for you</p>
       <h2 class="display text-3xl md:text-4xl mt-3 leading-tight">
-        Hosted gbrain, <span class="display-italic">none of the setup.</span>
+        Three things <span class="display-italic">we make one-click easy.</span>
       </h2>
     </div>
 
@@ -70,39 +73,79 @@
       <div class="rise rise-2">
         <div class="ornament text-3xl opacity-60 mb-4">◐</div>
         <h3 class="display text-2xl leading-tight">
-          Your knowledge, <span class="display-italic">written down.</span>
+          Reads the documents <span class="display-italic">you don't have time for.</span>
         </h3>
         <p class="mt-3 text-base text-base-content/70 leading-relaxed">
-          Markdown notes, full-text search, and vector embeddings:
-          the gbrain knowledge layer, already running. Backups,
-          encryption, and isolation handled for you.
+          A 90-page staff report, a stack of contracts, a board packet,
+          a year of meeting minutes. It reads, it extracts, it hands
+          you the paragraph that changes the decision, cited back to
+          the page.
         </p>
       </div>
 
       <div class="rise rise-3">
         <div class="ornament text-3xl opacity-60 mb-4">✎</div>
         <h3 class="display text-2xl leading-tight">
-          Talk to it <span class="display-italic">from a browser.</span>
+          Drafts the briefs <span class="display-italic">you keep putting off.</span>
         </h3>
         <p class="mt-3 text-base text-base-content/70 leading-relaxed">
-          A chat UI in your workspace, ready the moment your brain is
-          provisioned. No client to install, no API keys to mint.
-          Sign in, start asking.
+          The memo, the first reply, the weekly roundup, the summary
+          of last quarter's numbers. In your team's voice, using your
+          team's knowledge. You edit. You don't start from a blank
+          page.
         </p>
       </div>
 
       <div class="rise rise-4">
         <div class="ornament text-3xl opacity-60 mb-4">⟡</div>
         <h3 class="display text-2xl leading-tight">
-          Plug in <span class="display-italic">any agent.</span>
+          Watches the sources <span class="display-italic">your work depends on.</span>
         </h3>
         <p class="mt-3 text-base text-base-content/70 leading-relaxed">
-          Your brain speaks the Model Context Protocol. Connect Claude
-          Desktop, Cursor, or any MCP-compatible client and have it
-          read from and write to the same brain.
+          City hall, the SEC, court dockets, your competitors. Whoever
+          shipped this week, whatever was filed this morning. Runs in
+          the background, reports to your team on your cadence. Pick
+          from the standing jobs below.
         </p>
       </div>
     </div>
+  </section>
+
+  <section
+    :for={{category, abilities} <- @ability_groups}
+    class="max-w-5xl mx-auto w-full px-6 pb-24"
+  >
+    <div class="rise rise-2 mb-10">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">{category.title}</p>
+      <h2 class="display text-3xl md:text-4xl mt-3 leading-tight">
+        {category.subtitle}
+      </h2>
+    </div>
+
+    <ul class="grid md:grid-cols-2 gap-x-10 border-t border-base-300/60">
+      <li
+        :for={{r, i} <- Enum.with_index(abilities)}
+        class={"rise rise-#{rem(i, 4) + 2} h-full"}
+      >
+        <.link
+          navigate={~p"/abilities/#{r.id}"}
+          class="group flex items-start gap-3 h-full py-5 border-b border-base-300/60 hover:border-base-content/40 transition-colors"
+        >
+          <span class="ornament text-lg opacity-50 group-hover:opacity-100 transition-opacity pt-1">
+            {r.ornament}
+          </span>
+          <div class="flex-1">
+            <h3 class="display text-xl leading-snug group-hover:text-primary transition-colors">
+              {r.title}
+            </h3>
+            <p class="text-sm text-base-content/60 mt-1">{r.tagline}</p>
+          </div>
+          <span class="opacity-0 group-hover:opacity-100 transition-opacity text-sm text-primary self-center">
+            →
+          </span>
+        </.link>
+      </li>
+    </ul>
   </section>
 
   <footer class="max-w-5xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50 flex items-center justify-between gap-4 flex-wrap">

@@ -87,6 +87,7 @@ defmodule GBrainWeb.Marketing.HomeController do
   defp render_landing(conn) do
     render(conn, :index,
       current_user: conn.assigns[:current_user],
+      ability_groups: GBrain.Abilities.team_by_category(),
       page_title: "gbrain"
     )
   end
