@@ -75,15 +75,18 @@ defmodule OpenclawGateway do
 
   require Logger
 
-  # Protocol v4 is what openclaw 2026.5.x ships — the gateway rejects
-  # any handshake whose `maxProtocol` is < 4 with "protocol mismatch".
-  # The wire shape we send/receive is otherwise unchanged from v3:
-  # response framing (`{type:"res", ok, payload}`) and the v2
-  # pipe-delimited device-signature payload are both still accepted
-  # in 5.12 (5.x added an optional v3 sig payload that adds platform
-  # + deviceFamily fields, but the gateway tries v3 first then falls
-  # back to v2 verification).
-  @protocol_version 4
+  # Protocol range we negotiate. openclaw 2026.4.x speaks v3 only;
+  # 2026.5.x speaks v4 only and rejects v3-only handshakes with
+  # `INVALID_REQUEST protocol mismatch`. Advertising a *range* —
+  # `minProtocol: 3, maxProtocol: 4` — lets the same mothership talk
+  # to both during the runtime image roll-forward, without per-tenant
+  # version pinning. The wire shape we send/receive is identical at
+  # v3 and v4 (response framing `{type:"res", ok, payload}` and the
+  # v2 pipe-delimited device-signature payload are both unchanged).
+  # 5.x's plugin-sdk types show this same range explicitly in its
+  # connect-frame examples.
+  @min_protocol_version 3
+  @max_protocol_version 4
   # `client.id` / `client.mode` must be values from openclaw's canonical
   # enums (src/gateway/protocol/client-info.ts). "gateway-client" +
   # "backend" is the long-term identity for a server-side WS client.
@@ -466,8 +469,8 @@ defmodule OpenclawGateway do
       id: id,
       method: "connect",
       params: %{
-        minProtocol: @protocol_version,
-        maxProtocol: @protocol_version,
+        minProtocol: @min_protocol_version,
+        maxProtocol: @max_protocol_version,
         client: %{
           id: @client_id,
           version: app_version(),

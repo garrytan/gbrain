@@ -6,11 +6,14 @@ call**, and **how to upgrade** when OpenClaw moves the protocol.
 
 ## What we speak
 
-- **Protocol version: v4** — pinned in
+- **Protocol versions accepted: v3 + v4.** We advertise
+  `minProtocol: 3, maxProtocol: 4` so the same mothership talks to
+  both openclaw 2026.4.x (v3) and 2026.5.x (v4) gateways during
+  runtime image roll-forward. Pinned in
   `packages/openclaw_gateway/lib/openclaw_gateway.ex` as
-  `@protocol_version 4`. v4 is what openclaw 2026.5.x ships; the
-  wire shape is otherwise compatible with v3 (response framing,
-  the v2 device-signature payload).
+  `@min_protocol_version` / `@max_protocol_version`. The wire shape
+  is identical at v3 and v4 (response framing `{type:"res", ok,
+  payload}` and the v2 pipe-delimited device-signature payload).
 - **Role: `operator`**.
 - **Scopes: `["operator.read", "operator.write"]`** — we pair with
   both at provision time so any future read OR write method works
