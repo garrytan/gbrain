@@ -259,10 +259,10 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  True if the consumer has been manually shut off. The proxy uses
-  this as the only gate before forwarding — there's no auto-cap. If
-  abuse happens, operators see it via `mix gbrain.inference.hot` and
-  shut the offender off manually.
+  True if the consumer has been shut off — either manually by an
+  operator, or automatically by `maybe_auto_shutoff/1` after spend
+  crossed the per-entitlement threshold. The proxy uses this as the
+  only gate before forwarding.
   """
   @spec shutoff?(consumer()) :: boolean()
   def shutoff?(consumer) do
@@ -292,6 +292,99 @@ defmodule GBrain.Inference do
       inference_shutoff_at: nil,
       inference_shutoff_reason: nil
     })
+  end
+
+  # === Auto-shutoff ==============================================
+
+  @doc """
+  Called after every successfully-recorded inference call. Checks
+  whether this consumer's month-to-date spend has crossed the
+  entitlement's threshold; if so, trips the breaker and returns the
+  trip details so the caller (the proxy) can dispatch an operator
+  alert. Idempotent — once shut off, the next call's `shutoff?` guard
+  short-circuits before this ever runs.
+
+  Threshold resolution:
+
+    1. Read `entitlement.threshold_cents`. Nil → fall back to the
+       system-wide floor at `config :gbrain, :inference,
+       :max_threshold_cents` (defaults to 100_000 = $1000).
+    2. Clamp to that same floor either way, so a fat-fingered plan
+       value can't accidentally widen the cap past the safety floor.
+
+  Returns `:ok` if nothing tripped, or `{:tripped, %{spend_cents,
+  threshold_cents, window_started_at}}` on a fresh trip. The caller
+  owns the side-effect (email staff, page oncall, whatever). This
+  module stays in the data layer.
+
+  Read failures / entitlement-update failures are logged but never
+  raised — bookkeeping must not break the proxy.
+  """
+  @spec maybe_auto_shutoff(consumer()) ::
+          :ok
+          | {:tripped,
+             %{
+               spend_cents: integer(),
+               threshold_cents: integer(),
+               window_started_at: DateTime.t()
+             }}
+  def maybe_auto_shutoff(consumer) do
+    case get_entitlement(consumer) do
+      nil -> :ok
+      %{inference_shutoff_at: %DateTime{}} -> :ok
+      ent -> check_and_trip(consumer, ent)
+    end
+  rescue
+    err ->
+      require Logger
+
+      Logger.error(
+        "[inference] maybe_auto_shutoff failed (consumer=#{inspect(consumer)}): " <>
+          Exception.format(:error, err, __STACKTRACE__)
+      )
+
+      :ok
+  end
+
+  defp check_and_trip(consumer, ent) do
+    threshold = effective_threshold_cents(ent.threshold_cents)
+    window_start = month_start()
+    spend = spend_cents(consumer, window_start)
+
+    if spend >= threshold do
+      reason =
+        "auto: $#{div(spend, 100)}.#{rem(spend, 100) |> Integer.to_string() |> String.pad_leading(2, "0")} " <>
+          "exceeded monthly threshold $#{div(threshold, 100)}"
+
+      :ok = shutoff(consumer, reason)
+
+      {:tripped,
+       %{
+         spend_cents: spend,
+         threshold_cents: threshold,
+         window_started_at: window_start
+       }}
+    else
+      :ok
+    end
+  end
+
+  @doc false
+  @spec effective_threshold_cents(integer() | nil) :: integer()
+  def effective_threshold_cents(nil), do: configured_floor()
+
+  def effective_threshold_cents(plan_value) when is_integer(plan_value),
+    do: min(plan_value, configured_floor())
+
+  defp configured_floor do
+    Application.get_env(:gbrain, :inference, [])
+    |> Keyword.get(:max_threshold_cents, 100_000)
+  end
+
+  defp month_start do
+    %{year: y, month: m} = DateTime.utc_now()
+    {:ok, dt} = DateTime.new(Date.new!(y, m, 1), ~T[00:00:00.000000], "Etc/UTC")
+    dt
   end
 
   defp get_entitlement({:harness, id}), do: Repo.get_by(HarnessEntitlement, harness_id: id)

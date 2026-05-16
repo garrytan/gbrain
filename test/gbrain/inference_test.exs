@@ -213,6 +213,106 @@ defmodule GBrain.InferenceTest do
     end
   end
 
+  describe "effective_threshold_cents/1" do
+    setup do
+      prior = Application.get_env(:gbrain, :inference, [])
+      on_exit(fn -> Application.put_env(:gbrain, :inference, prior) end)
+      :ok
+    end
+
+    test "nil plan value → falls back to system floor" do
+      Application.put_env(:gbrain, :inference, max_threshold_cents: 50_000)
+      assert Inference.effective_threshold_cents(nil) == 50_000
+    end
+
+    test "plan value below floor → plan value wins (no widening)" do
+      Application.put_env(:gbrain, :inference, max_threshold_cents: 50_000)
+      assert Inference.effective_threshold_cents(10_000) == 10_000
+    end
+
+    test "plan value above floor → floor wins (fat-finger guard)" do
+      Application.put_env(:gbrain, :inference, max_threshold_cents: 50_000)
+      assert Inference.effective_threshold_cents(1_000_000) == 50_000
+    end
+
+    test "defaults to 100_000 when no config is set" do
+      Application.delete_env(:gbrain, :inference)
+      assert Inference.effective_threshold_cents(nil) == 100_000
+    end
+  end
+
+  describe "maybe_auto_shutoff/1" do
+    setup do
+      prior = Application.get_env(:gbrain, :inference, [])
+
+      on_exit(fn ->
+        Application.put_env(:gbrain, :inference, prior)
+      end)
+
+      :ok
+    end
+
+    defp record_ok(harness_id, input, output) do
+      Inference.record_call({:harness, harness_id}, %{
+        provider: "anthropic",
+        model: "claude-haiku-4-5-20251001",
+        endpoint: "messages",
+        duration_ms: 100,
+        status: "ok",
+        input_tokens: input,
+        output_tokens: output
+      })
+    end
+
+    test "no trip when spend < threshold", %{harness: h, ent: ent} do
+      ent |> Ecto.Changeset.change(threshold_cents: 1000) |> Repo.update!()
+
+      # 1M input × 100c/M = 100 cents, well below 1000-cent threshold
+      {:ok, _} = record_ok(h.id, 1_000_000, 0)
+
+      assert Inference.maybe_auto_shutoff({:harness, h.id}) == :ok
+      refute Inference.shutoff?({:harness, h.id})
+    end
+
+    test "trips and returns details when spend ≥ threshold", %{harness: h, ent: ent} do
+      ent |> Ecto.Changeset.change(threshold_cents: 100) |> Repo.update!()
+
+      # 1M input × 100c/M = 100 cents, equal to threshold
+      {:ok, _} = record_ok(h.id, 1_000_000, 0)
+
+      assert {:tripped, info} = Inference.maybe_auto_shutoff({:harness, h.id})
+      assert info.spend_cents == 100
+      assert info.threshold_cents == 100
+      assert %DateTime{} = info.window_started_at
+      assert Inference.shutoff?({:harness, h.id})
+    end
+
+    test "second call after a trip is a no-op (idempotent)", %{harness: h, ent: ent} do
+      ent |> Ecto.Changeset.change(threshold_cents: 100) |> Repo.update!()
+      {:ok, _} = record_ok(h.id, 1_000_000, 0)
+      assert {:tripped, _} = Inference.maybe_auto_shutoff({:harness, h.id})
+
+      # Already shut off — next invocation returns :ok without a second
+      # trip event (so the caller doesn't fire a second email).
+      assert Inference.maybe_auto_shutoff({:harness, h.id}) == :ok
+    end
+
+    test "no entitlement → :ok (half-provisioned harness path)", _ do
+      org = org_fixture()
+      orphan = harness_fixture(org)
+      assert Inference.maybe_auto_shutoff({:harness, orphan.id}) == :ok
+    end
+
+    test "nil entitlement threshold falls back to config floor", %{harness: h, ent: _ent} do
+      # Threshold left nil on the entitlement; config floor at 50 cents.
+      Application.put_env(:gbrain, :inference, max_threshold_cents: 50)
+      {:ok, _} = record_ok(h.id, 1_000_000, 0)
+
+      assert {:tripped, info} = Inference.maybe_auto_shutoff({:harness, h.id})
+      assert info.threshold_cents == 50
+    end
+  end
+
   describe "entitlement-mutating operations on a consumer with no entitlement" do
     # Consumer that has a harness row but no HarnessEntitlement row —
     # mimics a half-provisioned harness. The operator surface must NOT
