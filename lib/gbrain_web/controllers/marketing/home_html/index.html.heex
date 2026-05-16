@@ -139,23 +139,9 @@
     </div>
 
     <%!--
-      Title: huge, anchored at top of the spread, full width before
-      any illustration enters the page.
-    --%>
-    <header class="mb-12 md:mb-14">
-      <h3
-        id={"plate-#{category.id}"}
-        class="display text-5xl md:text-7xl leading-[0.92] tracking-tight"
-      >
-        {category.title}<span class="display-italic">.</span>
-      </h3>
-    </header>
-
-    <%!--
-      Lede: the illustration paired with the tagline as a single
-      block. Image always left, tagline always right — consistent
-      reading rhythm across plates. Tagline is treated as a
-      frontispiece pull-quote, set in display italic.
+      Lede: illustration on the left, title + tagline stack on the
+      right, vertically centered against the image. Title sits
+      above the italic tagline.
     --%>
     <div class="flex flex-col md:flex-row md:items-center gap-8 md:gap-12 lg:gap-16 mb-16 md:mb-20">
       <figure
@@ -172,9 +158,17 @@
         />
       </figure>
 
-      <p class="md:flex-1 display text-2xl md:text-3xl leading-[1.28] italic text-base-content/85 max-w-prose">
-        {category.tagline}
-      </p>
+      <div class="md:flex-1">
+        <h3
+          id={"plate-#{category.id}"}
+          class="display text-5xl md:text-7xl leading-[0.92] tracking-tight"
+        >
+          {category.title}<span class="display-italic">.</span>
+        </h3>
+        <p class="mt-5 md:mt-6 display text-xl md:text-2xl leading-[1.3] italic text-base-content/80 max-w-prose">
+          {category.tagline}
+        </p>
+      </div>
     </div>
 
     <%!--
