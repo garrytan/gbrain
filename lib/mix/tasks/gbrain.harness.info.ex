@@ -12,13 +12,23 @@ defmodule Mix.Tasks.Gbrain.Harness.Info do
       last_healthy_at
     * **Derived status** — what `Harnesses.derive_status/1` returns,
       i.e. the truthful pill the UI should be showing
+    * **Brain integration** — mothership-side probes that exercise the
+      data plane the workspace UI depends on: page count via the
+      `list_pages` MCP tool, cron job count via the openclaw cron
+      service. Tells you "does the UI have anything to show" without
+      having to load every workspace page by hand.
     * **Gateway** — `openclaw gateway health` from inside the container
+    * **Cron** — `openclaw cron status` + `openclaw cron list` (the
+      truth source for the Schedule UI; if the agent claims to have
+      scheduled something and this shows zero jobs, the agent
+      hallucinated)
     * **Tasks** — `openclaw tasks list` (most recent few)
     * **Active sessions** — `openclaw sessions --active 30`
 
-  Useful when a chat hangs and you want one command that tells you
-  whether the failure is on the Host side (LiveView, WS) or the
-  brain side (gateway, agent, model provider).
+  Useful when a chat hangs, when the Schedule UI says "no jobs" but
+  the agent insists it scheduled one, or when /pages renders empty —
+  one command tells you whether the failure is on the Host side
+  (LiveView, WS) or the brain side (gateway, agent, model provider).
   """
 
   use Mix.Task
@@ -54,8 +64,12 @@ defmodule Mix.Tasks.Gbrain.Harness.Info do
       {"status", inspect(GBrain.Harnesses.derive_status(harness))}
     ])
 
+    print_section("Brain integration", integration_lines(harness))
+
     if machine && machine.external_id do
       run_remote(harness, "Gateway health", ["openclaw", "gateway", "health"])
+      run_remote(harness, "Cron status", ["openclaw", "cron", "status"])
+      run_remote(harness, "Cron list", ["openclaw", "cron", "list"], lines: 12)
       run_remote(harness, "Tasks", ["openclaw", "tasks", "list"], lines: 8)
       run_remote(harness, "Active sessions (30 min)", ["openclaw", "sessions", "--active", "30"])
     else
@@ -64,6 +78,32 @@ defmodule Mix.Tasks.Gbrain.Harness.Info do
       )
     end
   end
+
+  defp integration_lines(harness) do
+    [
+      {"list_pages", summarize_list(GBrain.Harnesses.list_pages(harness, limit: 200))},
+      {"cron.list", summarize_cron(GBrain.Harnesses.list_schedules(harness))}
+    ]
+  end
+
+  defp summarize_list({:ok, items}) when is_list(items),
+    do: "#{length(items)} #{if length(items) == 1, do: "page", else: "pages"}"
+
+  defp summarize_list({:error, reason}),
+    do: IO.ANSI.red() <> "error: #{inspect(reason)}" <> IO.ANSI.reset()
+
+  defp summarize_cron({:ok, %{"jobs" => jobs, "total" => total}}) when is_list(jobs) do
+    names =
+      jobs
+      |> Enum.map(&Map.get(&1, "name"))
+      |> Enum.reject(&is_nil/1)
+
+    suffix = if names == [], do: "", else: " — " <> Enum.join(names, ", ")
+    "#{total} #{if total == 1, do: "job", else: "jobs"}#{suffix}"
+  end
+
+  defp summarize_cron({:error, reason}),
+    do: IO.ANSI.red() <> "error: #{inspect(reason)}" <> IO.ANSI.reset()
 
   defp compute_lines({tag, details}) do
     base = [
