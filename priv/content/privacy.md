@@ -6,7 +6,7 @@ updated_at: 2026-05-15
 
 # The short version
 
-gbrain.io is operated by **The Overton Window Company, Inc.**, based in San Francisco, California. When your team uses the service, the data flowing in lives on **dedicated compute we run only for your brains**. Not a shared database. Not a machine that runs anyone else's brains. That compute belongs to your workspace until you delete it.
+gbrain.io is operated by **The Overton Window Company, Inc.**, based in San Francisco, California. We host [gbrain](https://github.com/garrytan/gbrain), the open-source knowledge layer for AI agents. Each brain you create lives on **dedicated compute we run only for your brains**. Not a shared database. Not a machine that runs anyone else's brains. That compute belongs to your workspace until you delete it.
 
 We don't read your team's content for product purposes. We don't train AI on it. We don't store it in our own databases. Your team's content stays on your brain's compute. The AI provider that processes prompts on your behalf sees the prompt for that request only, under that provider's published policy. We don't pipe your content anywhere it doesn't have to go.
 
@@ -18,7 +18,7 @@ Like every hosted service, we have operator-level access to the infrastructure w
 
 **"Customer"** means the organization (workspace) that has agreed to the [Terms of service](/trust/terms).
 
-**"Customer data"** means anything your brains ingest, generate, or store on your behalf: content from connected sources, the notes and summaries your brains write, configuration you provide, and audit metadata about brain activity.
+**"Customer data"** means anything written to your brains (by you, by your workspace's members, or by an AI client you've connected) and anything your brains generate in response, along with the configuration you provide and audit metadata about activity in those brains.
 
 **"Personal data"** means information about identifiable individuals. Some customer data may be personal data (an email message addressed to an individual, for example). Where we process personal data on your behalf, we're acting as a **processor** and you're acting as a **controller** in the sense those terms are used in GDPR, CCPA, and similar frameworks.
 
@@ -30,15 +30,15 @@ We collect three categories of data:
 
 - **Account data**. The email address Google asserts at sign-in, the workspace name and URL identifier you choose, the role of each user in the workspace, billing identifiers (Stripe customer id), and an audit log of administrative actions (who signed in, when a brain was created, when an OAuth token was refreshed).
 
-- **Customer data**. Everything your brains ingest from sources you connect (Gmail messages, calendar events, public web pages an ability crawls), plus the notes, summaries, and intermediate state your brains write while operating. Customer data lives on your brain's compute as described in section 4, not in our control plane.
+- **Customer data**. Anything you or an AI client you've connected writes to your brain (markdown notes, structured records, metadata) and anything your brain writes in response. Customer data lives on your brain's compute as described in section 4, not in our control plane.
 
 - **Operational telemetry**. Request logs (HTTP method, path, status, duration, anonymized user id), structured app logs from our own code, and platform-level health metrics from our compute provider. We use this to debug, monitor health, and prevent abuse. We don't try to read into request payloads.
 
 ## 3. How we use data
 
-- **To operate the service.** Authenticating sessions, routing requests to your brains, executing the abilities you've enabled, sending the prompts a brain constructs to the AI provider, returning the response, billing your subscription.
+- **To operate the service.** Authenticating sessions, routing requests to your brains, sending the prompts a brain constructs to the AI provider, returning the response, billing your subscription.
 - **To support you.** Responding to questions, debugging tickets you open, communicating about your account.
-- **To improve the service.** Aggregate, non-identifying patterns (which abilities are used, where errors cluster, how long brain operations take). We do not feed customer data into model training.
+- **To improve the service.** Aggregate, non-identifying patterns (which features are used, where errors cluster, how long brain operations take). We do not feed customer data into model training.
 - **To meet legal obligations.** Tax records, security incident reports, court orders we can't reject.
 
 We don't sell, rent, or syndicate customer data or personal data to anyone.
@@ -62,7 +62,7 @@ We use the following subprocessors to deliver the service:
 | Fly.io | Hosts the control plane and per-brain compute + storage | US |
 | Anthropic | Default AI provider invoked by brains | US |
 | Stripe | Subscription billing, payment processing | US |
-| Google | OAuth sign-in, Gmail / Calendar OAuth scopes when a brain connects them | US |
+| Google | OAuth sign-in, plus OAuth scopes a brain uses to access services you've authorized | US |
 
 Adding or changing a subprocessor for material processing of customer personal data triggers email notice to workspace admins at least 30 days before the change takes effect. For emergency replacements (a subprocessor going out of business, for example) we'll notify as soon as practical.
 

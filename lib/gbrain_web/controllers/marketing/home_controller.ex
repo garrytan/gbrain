@@ -33,7 +33,7 @@ defmodule GBrainWeb.Marketing.HomeController do
 
   use GBrainWeb, :controller
 
-  alias GBrain.{Abilities, Target, Waitlist}
+  alias GBrain.{Target, Waitlist}
   alias GBrainWeb.Admin.Auth
 
   def index(conn, _params) do
@@ -86,7 +86,6 @@ defmodule GBrainWeb.Marketing.HomeController do
 
   defp render_landing(conn) do
     render(conn, :index,
-      ability_groups: Abilities.team_by_category(),
       current_user: conn.assigns[:current_user],
       page_title: "gbrain"
     )

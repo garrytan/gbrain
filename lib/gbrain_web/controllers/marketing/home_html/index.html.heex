@@ -30,22 +30,39 @@
   <section class="max-w-5xl mx-auto w-full px-6 pt-20 pb-24">
     <div class="max-w-3xl rise rise-1">
       <h1 class="display text-5xl md:text-7xl leading-[1.02] tracking-tight">
-        A team brain, <span class="display-italic">up and running in minutes</span>
+        A gbrain <span class="display-italic">you can turn on.</span>
       </h1>
       <p class="mt-8 text-lg md:text-xl text-base-content/70 leading-relaxed max-w-2xl">
-        Reads the documents you don't have time for. Drafts the briefs
-        you keep putting off. Watches the sources your work depends
-        on. One brain, multiplayer, on call. Everything your team
-        wants a smart assistant to do, already set up.
+        gbrain is the open-source knowledge layer for AI agents.
+        Setting one up yourself is about 90 minutes of standing up a
+        server, configuring the database, and wiring a chat UI. We
+        do that. You sign in, get a brain, and use it from your
+        browser.
       </p>
+      <div class="mt-10 rise rise-2">
+        <.link
+          :if={!@current_user}
+          href={~p"/sign-in"}
+          class="btn btn-primary btn-lg rounded-full px-7"
+        >
+          Sign in to get started
+        </.link>
+        <.link
+          :if={@current_user}
+          navigate={~p"/workspace"}
+          class="btn btn-primary btn-lg rounded-full px-7"
+        >
+          Open your workspace
+        </.link>
+      </div>
     </div>
   </section>
 
   <section class="max-w-5xl mx-auto w-full px-6 pb-24">
     <div class="rise rise-2 mb-12">
-      <p class="text-xs tracking-[0.2em] uppercase opacity-60">What your agent does for you</p>
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60">What you get</p>
       <h2 class="display text-3xl md:text-4xl mt-3 leading-tight">
-        Three things <span class="display-italic">we make one-click easy.</span>
+        Hosted gbrain, <span class="display-italic">none of the setup.</span>
       </h2>
     </div>
 
@@ -53,83 +70,43 @@
       <div class="rise rise-2">
         <div class="ornament text-3xl opacity-60 mb-4">◐</div>
         <h3 class="display text-2xl leading-tight">
-          Reads the documents <span class="display-italic">you don't have time for.</span>
+          Your knowledge, <span class="display-italic">written down.</span>
         </h3>
         <p class="mt-3 text-base text-base-content/70 leading-relaxed">
-          A 90-page staff report, a stack of contracts, a board packet,
-          a year of meeting minutes. It reads, it extracts, it hands
-          you the paragraph that changes the decision, cited back to
-          the page.
+          Markdown notes, full-text search, and vector embeddings:
+          the gbrain knowledge layer, already running. Backups,
+          encryption, and isolation handled for you.
         </p>
       </div>
 
       <div class="rise rise-3">
         <div class="ornament text-3xl opacity-60 mb-4">✎</div>
         <h3 class="display text-2xl leading-tight">
-          Drafts the briefs <span class="display-italic">you keep putting off.</span>
+          Talk to it <span class="display-italic">from a browser.</span>
         </h3>
         <p class="mt-3 text-base text-base-content/70 leading-relaxed">
-          The memo, the first reply, the weekly roundup, the summary
-          of last quarter's numbers. In your team's voice, using your
-          team's knowledge. You edit. You don't start from a blank
-          page.
+          A chat UI in your workspace, ready the moment your brain is
+          provisioned. No client to install, no API keys to mint.
+          Sign in, start asking.
         </p>
       </div>
 
       <div class="rise rise-4">
         <div class="ornament text-3xl opacity-60 mb-4">⟡</div>
         <h3 class="display text-2xl leading-tight">
-          Watches the sources <span class="display-italic">your work depends on.</span>
+          Plug in <span class="display-italic">any agent.</span>
         </h3>
         <p class="mt-3 text-base text-base-content/70 leading-relaxed">
-          City hall, the SEC, court dockets, your competitors. Whoever
-          shipped this week, whatever was filed this morning. Runs in
-          the background, reports to your team on your cadence. Pick
-          from the standing jobs below.
+          Your brain speaks the Model Context Protocol. Connect Claude
+          Desktop, Cursor, or any MCP-compatible client and have it
+          read from and write to the same brain.
         </p>
       </div>
     </div>
   </section>
 
-  <section
-    :for={{category, abilities} <- @ability_groups}
-    class="max-w-5xl mx-auto w-full px-6 pb-24"
-  >
-    <div class="rise rise-2 mb-10">
-      <p class="text-xs tracking-[0.2em] uppercase opacity-60">{category.title}</p>
-      <h2 class="display text-3xl md:text-4xl mt-3 leading-tight">
-        {category.subtitle}
-      </h2>
-    </div>
-
-    <ul class="grid md:grid-cols-2 gap-x-10 border-t border-base-300/60">
-      <li
-        :for={{r, i} <- Enum.with_index(abilities)}
-        class={"rise rise-#{rem(i, 4) + 2} h-full"}
-      >
-        <.link
-          navigate={~p"/abilities/#{r.id}"}
-          class="group flex items-start gap-3 h-full py-5 border-b border-base-300/60 hover:border-base-content/40 transition-colors"
-        >
-          <span class="ornament text-lg opacity-50 group-hover:opacity-100 transition-opacity pt-1">
-            {r.ornament}
-          </span>
-          <div class="flex-1">
-            <h3 class="display text-xl leading-snug group-hover:text-primary transition-colors">
-              {r.title}
-            </h3>
-            <p class="text-sm text-base-content/60 mt-1">{r.tagline}</p>
-          </div>
-          <span class="opacity-0 group-hover:opacity-100 transition-opacity text-sm text-primary self-center">
-            →
-          </span>
-        </.link>
-      </li>
-    </ul>
-  </section>
-
   <footer class="max-w-5xl mx-auto w-full px-6 py-8 border-t border-base-300/60 text-sm text-base-content/50 flex items-center justify-between gap-4 flex-wrap">
-    <span>Live the same afternoon. Browser-only. No terminal, no weekend build.</span>
+    <span>Browser-only. No terminal, no weekend build.</span>
     <div class="flex items-center gap-5">
       <.link
         navigate={~p"/articles"}

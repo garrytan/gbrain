@@ -10,7 +10,7 @@ Customers who need a signed MSA, a DPA, or other contractual language can reach 
 
 ## 1. The service
 
-gbrain.io provides hosted **brains**: an AI-driven service that reads documents, watches sources you connect, and writes notes and summaries for your team. Each brain runs on its own dedicated compute that we provision and operate. The architecture is described in [Security](/trust/security); what we process is described in [Privacy](/trust/privacy).
+gbrain.io provides hosted **brains**: a managed deployment of [gbrain](https://github.com/garrytan/gbrain), the open-source knowledge layer for AI agents. A brain holds your notes, supports search and retrieval over them, and is reachable from a browser chat UI and from any client that speaks the Model Context Protocol. Each brain runs on its own dedicated compute that we provision and operate. The architecture is described in [Security](/trust/security); what we process is described in [Privacy](/trust/privacy).
 
 We may add, change, or remove features. We won't degrade core functionality you're paying for without notice; we will iterate on what's around it.
 
@@ -37,7 +37,7 @@ If we have reason to believe a brain is being used for any of the above (notably
 
 ## 4. Customer data
 
-**Customer data** means anything your workspace's brains ingest, generate, or store. The raw content a brain pulls from connected sources, the notes and summaries it writes, the configuration you provide.
+**Customer data** means anything written to your workspace's brains (by you, by another member, or by an AI client you've connected), anything your brains write in response, and the configuration you provide.
 
 **Your customer data is yours.** It sits on the dedicated compute we run for your brain, and it stays there until you delete it. We don't claim a license to it beyond what we need to run the service for you (hosting it on your brain's compute, transmitting it between components inside the service, sending it to the AI provider that processes it on your behalf, returning it to you). We don't train models on it. We don't share it with anyone outside the subprocessor list in [Privacy](/trust/privacy#subprocessors). We don't read it for product purposes.
 
@@ -81,13 +81,13 @@ Material we publish or that anyone can derive from public use of the service isn
 
 We own the platform: the code, the design, the documentation, the trademarks. Using the service doesn't transfer any of that to you.
 
-You own your customer data, as described above. You also own anything you create that's specific to your use of the service (brain configurations, ability customizations, exported reports).
+You own your customer data, as described above. You also own anything you create that's specific to your use of the service (brain configurations, custom workflows, exported data).
 
 If you give us feedback, we can use it to improve the service. We won't claim it as our invention or attribute it to you publicly without permission.
 
 ## 10. Third-party services
 
-The service integrates with third-party services. Some are infrastructure we depend on (the AI provider that processes prompts on your behalf, our payment processor, our sign-in provider, our compute provider), all named in the subprocessor table in [Privacy](/trust/privacy#subprocessors). Others are sources you choose to connect (Google channels, public web sources an ability crawls). Your use of any third-party service is also governed by that service's own terms.
+The service integrates with third-party services. Some are infrastructure we depend on (the AI provider that processes prompts on your behalf, our payment processor, our sign-in provider, our compute provider), all named in the subprocessor table in [Privacy](/trust/privacy#subprocessors). Others are external services you choose to connect to your brain. Your use of any third-party service is also governed by that service's own terms.
 
 We don't control those services. If one of them changes its API, raises its prices, or goes down, we deal with it as best we can but can't guarantee uninterrupted access through us.
 
