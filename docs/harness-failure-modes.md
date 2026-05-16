@@ -747,6 +747,48 @@ count(*) > N` makes the pattern visible.
   harness id + surface tag; users see a single calm
   "Couldn't reach this brain right now. Try again in a moment."
 
+### OpenClaw gateway wedges 30-60s after pair completes
+
+- **Layer:** runtime / openclaw
+- **Evidence:** Fly L1 healthcheck on port 18789 goes "passing" then
+  flips to "failed" within ~30-60s of `device pairing approved`. From
+  inside the container, `curl -m 5 http://127.0.0.1:18789/healthz`
+  connects TCP but never returns a response body (read-side hang).
+  openclaw's own log file shows
+  `Gateway call failed: Error: gateway timeout after 10000ms /
+  Gateway target: ws://127.0.0.1:18789 / Source: local loopback /
+  Bind: lan` — openclaw makes a self-call over loopback and that
+  self-call deadlocks. Once wedged, the gateway never recovers (no
+  supervisord restart triggered because the process is still alive,
+  just unresponsive on its socket).
+- **Cause (suspected):** openclaw `2026.4.15` running with
+  `"gateway": {"bind": "lan", ...}` and our MCP setup
+  (`gbrain serve` as a registered MCP server). The self-deadlock
+  fingerprint suggests the gateway's single Node event loop is
+  blocked waiting on a synchronous response to its own outgoing WS
+  RPC. Reproduces on a fresh harness (45) AND on harnesses that
+  earlier worked briefly (44) — not data-state-dependent.
+- **Repros:** wipe harness, re-provision, wait ~60s, probe healthz
+  from inside container — wedged.
+- **Fix (operator, tonight):** none confirmed. `supervisorctl` can't
+  reach its control socket (we don't expose `unix_http_server` in
+  supervisord.conf) so we can't even restart the gateway in-place.
+  Killing the gateway PID would let supervisord respawn it, buying
+  another ~30-60s of responsive window.
+- **Fix (upstream candidate):** pin to a different `OPENCLAW_VERSION`
+  in `docker/runtimes/openclaw/Dockerfile`. 2026.4.15 is current as
+  of 2026-05-15; either newer (`npm install -g openclaw@latest`) or
+  rollback to a known-good version may dodge the deadlock. ~10-min
+  iteration cycle via Fly remote builder.
+- **Legibility:** ❌ — the user sees "Harness is stopped /
+  Agent is reporting trouble" with no surface to the root cause.
+  The mothership probe correctly identifies "L1=unhealthy /
+  L2=unreachable" but can't distinguish "container crashed" from
+  "gateway alive but socket-deaf." Adding a derived signal for the
+  latter (TCP-connects-but-no-HTTP-response) would help.
+
+---
+
 ### PGLite WASM init failure inside a harness's gbrain
 
 - **Layer:** runtime / gbrain
