@@ -5,7 +5,7 @@ description: >
   investigations across dozens of sources, the editorial agenda
   drafted Sunday night, first drafts in your team's voice ready
   by Monday standup. The $500K headline that gets shelved every
-  year. $10,000/mo: the team's output, no team.
+  year.
 
 stripe:
   lookup_key: plan_savant_1000000
