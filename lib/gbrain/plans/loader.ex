@@ -44,6 +44,7 @@ defmodule GBrain.Plans.Loader do
     inference = require_block!(path, meta, "inference", ~w(threshold_cents))
 
     price_cents = require_integer!(path, stripe, "stripe.price_cents")
+    was_price_cents = optional_integer(stripe, "was_price_cents")
 
     %{
       id: slug,
@@ -52,7 +53,8 @@ defmodule GBrain.Plans.Loader do
       stripe: %{
         lookup_key: require_string!(path, stripe, "stripe.lookup_key"),
         price_cents: price_cents,
-        price_dollars: price_cents |> div(100) |> Integer.to_string()
+        price_dollars: price_cents |> div(100) |> Integer.to_string(),
+        was_price_cents: was_price_cents
       },
       docker: %{
         image: require_string!(path, docker, "docker.image")
@@ -134,6 +136,28 @@ defmodule GBrain.Plans.Loader do
 
       other ->
         raise "plan at #{path}: #{label} expected integer, got #{inspect(other)}"
+    end
+  end
+
+  # Optional integer field. Returns nil when absent so the caller can
+  # treat its presence as a feature flag (e.g. show a strike-through
+  # `was_price_cents` only when the plan file declares one).
+  defp optional_integer(map, key) do
+    case Map.get(map, key) do
+      nil ->
+        nil
+
+      v when is_integer(v) ->
+        v
+
+      v when is_binary(v) ->
+        case Integer.parse(v) do
+          {int, ""} -> int
+          _ -> nil
+        end
+
+      _ ->
+        nil
     end
   end
 

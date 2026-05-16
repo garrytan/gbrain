@@ -3,8 +3,9 @@ name: Researcher
 description: A brain for serious projects. Longer threads, more breadth, more depth.
 
 stripe:
-  lookup_key: plan_researcher_250000
-  price_cents: 250000
+  lookup_key: plan_researcher_200000
+  price_cents: 200000
+  was_price_cents: 250000
 
 docker:
   image: registry.fly.io/gbrain-runtime-openclaw:latest
