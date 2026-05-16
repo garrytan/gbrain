@@ -38,9 +38,11 @@ defmodule GBrain.Branding.ImageGenerator do
   # textarea soft-wraps to its own width. Don't break paragraphs across
   # source lines — that bakes hard wraps into the prompt.
   @default_preamble """
-  A clean ink line drawing in the spirit of a vintage scientific illustration, rendered with the precision of an SVG: deliberate even-weight strokes, crisp outlines, no painted shading, no cross-hatching, no halftones, no fills, no gradients. The image is line work only. Closed shapes are left empty rather than filled. Spot blacks may appear only where the subject genuinely calls for them, never as field shading or background tone.
+  A hand-drawn ink illustration in the spirit of a 19th-century etched plate or naturalist's pen-and-ink sketch. Varied line weights with the nervous, hand-drawn quality of a quick-pen drawing: confident heavier outlines, lighter interior lines, occasional doubled or broken strokes, and small imperfections that read as drawn-by-hand rather than traced or vectorized. The marks should feel etched into a plate, not smoothed by software.
 
-  Drawn directly onto a fully transparent background. No paper, no mat, no border, no rectangle, no vignette, no surrounding fill. Every pixel outside the actual line strokes must be transparent so the host page's background shows through.
+  Selective cross-hatching, parallel hatching, and stippling are welcome to suggest shadow, volume, fabric folds, texture, and atmosphere. Apply this hatching to the subject itself, to give the drawing real depth and texture, but never as a background field, never as a rectangular block of tone, and never across the whole frame. No solid fills. Closed shapes stay open rather than filled black, except for the occasional spot of solid ink where the subject genuinely calls for it (a pupil, a button hole, a small shadowed cavity).
+
+  Drawn directly onto a fully transparent background. No paper, no mat, no border, no rectangle, no vignette, no surrounding wash. Every pixel outside the actual line work and hatching must be transparent so the host page's background shows through. Hatching is allowed on the subject's volume, never used to fill the air around it.
 
   The scene is a single carefully composed tableau, symmetrically arranged in the Wes Anderson manner: deliberate framing, centered subject, balanced negative space, every prop placed on purpose. The characters carry depth. They look like they have lived a whole eccentric life before this frame. Refined, dignified, intelligent. Never cute, never cartoonish, never scary, never grotesque.
 
@@ -48,13 +50,26 @@ defmodule GBrain.Branding.ImageGenerator do
 
   The mood is bright, optimistic, and joyful. The world is curious and capable; the future arrives as something delightful. Subjects are alive with quiet enthusiasm: pursuing a new idea, demonstrating an invention, embarking on a discovery, sharing a small triumph. Mythological creatures or oversized animals are welcome but rendered as charming, dignified collaborators, never as monsters.
 
-  Avoid: skulls, bones, skeletons, death imagery, gothic motifs, occult symbols, horror, dread, melancholy, gloom, sinister or ominous compositions, weaponry, blood, darkness, any background fill, paper texture, sepia wash, vignette, framing rectangle, cross-hatching, dense shading, watercolor wash, pastel fills, photorealism, full color rendering, computer 3D look, text within the image, garish or threatening expressions, contemporary clothing, contemporary technology. 16:9 composition.
+  Avoid: skulls, bones, skeletons, death imagery, gothic motifs, occult symbols, horror, dread, melancholy, gloom, sinister or ominous compositions, weaponry, blood, darkness, any background fill, paper texture, sepia wash, vignette, framing rectangle, painted shading, watercolor wash, pastel fills, photorealism, full color rendering, computer 3D look, vector-clean perfect strokes, text within the image, garish or threatening expressions, contemporary clothing, contemporary technology. 16:9 composition.
   """
 
   @api_url "https://api.openai.com/v1/images/generations"
   @default_model "gpt-image-1"
   @default_size "1536x1024"
   @default_quality "high"
+  @default_ink :dark
+
+  # gpt-image-1's supported sizes. Anything outside this list is
+  # rejected by the API.
+  @sizes [
+    %{key: "1024x1024", label: "Square", ratio: "1:1"},
+    %{key: "1536x1024", label: "Landscape", ratio: "3:2"},
+    %{key: "1024x1536", label: "Portrait", ratio: "2:3"}
+  ]
+
+  # Stamp appended to the preamble when :ink is :light, so the
+  # strokes render in a pale color for placement on dark slides.
+  @light_ink_stamp "Render every line stroke in a pale off-cream color near #F4EFE3, with no dark ink anywhere. The strokes must read clearly on a dark slide background. Every other rule above still applies; only the ink color changes from dark to pale."
   # OpenAI requests can stretch past 60s at quality=high; give it
   # 120s of headroom so we surface the result instead of a Req
   # timeout. The LiveView shows a spinner the whole time.
@@ -67,6 +82,13 @@ defmodule GBrain.Branding.ImageGenerator do
   def default_preamble, do: @default_preamble
 
   @doc """
+  Size presets the workshop's chips render from. Each entry has a
+  `:key` (the API value) and a human label + aspect ratio.
+  """
+  @spec sizes() :: [map()]
+  def sizes, do: @sizes
+
+  @doc """
   Generate an image from a subject prompt.
 
   ## Options
@@ -77,12 +99,15 @@ defmodule GBrain.Branding.ImageGenerator do
     * `:size` — `"1536x1024"` (16:9) by default. Other valid values
       per OpenAI: `"1024x1024"`, `"1024x1536"`.
     * `:quality` — `"low" | "medium" | "high" | "auto"`. Default
-      `"high"` — the engraving aesthetic falls apart below that.
+      `"high"` — the line-art aesthetic falls apart below that.
+    * `:ink` — `:dark` (default) renders strokes in warm dark ink
+      for cream/light pages; `:light` renders strokes in a pale
+      off-cream color for placement on dark slide backgrounds.
     * `:req_options` — extra options merged into the Req request.
       Tests pass `[plug: fake]` here to intercept without HTTP.
 
-  Returns `{:ok, %{bytes, mime, prompt, model, size, quality, took_ms}}`
-  or `{:error, reason}`.
+  Returns `{:ok, %{bytes, mime, prompt, subject, preamble, model,
+  size, quality, ink, took_ms}}` or `{:error, reason}`.
   """
   @spec generate(String.t(), keyword()) ::
           {:ok, map()} | {:error, term()}
@@ -91,6 +116,7 @@ defmodule GBrain.Branding.ImageGenerator do
     model = Keyword.get(opts, :model, @default_model)
     size = Keyword.get(opts, :size, @default_size)
     quality = Keyword.get(opts, :quality, @default_quality)
+    ink = Keyword.get(opts, :ink, @default_ink)
 
     subject = String.trim(subject)
 
@@ -100,7 +126,7 @@ defmodule GBrain.Branding.ImageGenerator do
 
       true ->
         with {:ok, key} <- fetch_api_key(),
-             prompt = compose_prompt(preamble, subject),
+             prompt = compose_prompt(preamble, subject, ink),
              {:ok, started_at} <- {:ok, System.monotonic_time(:millisecond)},
              {:ok, b64} <- call_api(key, prompt, model, size, quality, opts) do
           bytes = Base.decode64!(b64)
@@ -116,15 +142,24 @@ defmodule GBrain.Branding.ImageGenerator do
              model: model,
              size: size,
              quality: quality,
+             ink: ink,
              took_ms: took
            }}
         end
     end
   end
 
-  defp compose_prompt(preamble, subject) do
+  defp compose_prompt(preamble, subject, ink) do
+    base = String.trim(preamble)
+
+    style =
+      case ink do
+        :light -> base <> "\n\n" <> @light_ink_stamp
+        _ -> base
+      end
+
     """
-    #{String.trim(preamble)}
+    #{style}
 
     Subject: #{subject}
     """

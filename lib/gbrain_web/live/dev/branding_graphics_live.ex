@@ -61,23 +61,29 @@ defmodule GBrainWeb.Dev.BrandingGraphicsLive do
      |> assign(:page_title, "Brand workshop")
      |> assign(:preamble, ImageGenerator.default_preamble())
      |> assign(:subject, "")
+     |> assign(:size, "1536x1024")
+     |> assign(:ink, "dark")
      |> assign(:result, AsyncResult.ok(nil))
      |> assign(:history, [])
      |> assign(:elapsed_seconds, 0)}
   end
 
   @impl true
-  def handle_event("form-change", %{"preamble" => preamble, "subject" => subject}, socket) do
+  def handle_event("form-change", params, socket) do
     {:noreply,
      socket
-     |> assign(:preamble, preamble)
-     |> assign(:subject, subject)}
+     |> assign(:preamble, Map.get(params, "preamble", socket.assigns.preamble))
+     |> assign(:subject, Map.get(params, "subject", socket.assigns.subject))
+     |> assign(:size, Map.get(params, "size", socket.assigns.size))
+     |> assign(:ink, Map.get(params, "ink", socket.assigns.ink))}
   end
 
   @impl true
   def handle_event("generate", _params, socket) do
     subject = String.trim(socket.assigns.subject)
     preamble = socket.assigns.preamble
+    size = socket.assigns.size
+    ink = ink_atom(socket.assigns.ink)
 
     cond do
       subject == "" ->
@@ -92,7 +98,7 @@ defmodule GBrainWeb.Dev.BrandingGraphicsLive do
          |> assign(:result, AsyncResult.loading())
          |> assign(:elapsed_seconds, 0)
          |> start_async(:generate, fn ->
-           ImageGenerator.generate(subject, preamble: preamble)
+           ImageGenerator.generate(subject, preamble: preamble, size: size, ink: ink)
          end)}
     end
   end
@@ -101,6 +107,9 @@ defmodule GBrainWeb.Dev.BrandingGraphicsLive do
   def handle_event("reset-preamble", _params, socket) do
     {:noreply, assign(socket, :preamble, ImageGenerator.default_preamble())}
   end
+
+  defp ink_atom("light"), do: :light
+  defp ink_atom(_), do: :dark
 
   @impl true
   def handle_info(:tick, socket) do
@@ -182,6 +191,93 @@ defmodule GBrainWeb.Dev.BrandingGraphicsLive do
                 phx-debounce="200"
               ><%= @subject %></textarea>
             </.field_block>
+
+            <fieldset class="mt-10">
+              <div class="flex items-baseline justify-between gap-3 mb-3">
+                <legend class="text-xs tracking-[0.2em] uppercase opacity-70">Format</legend>
+                <span class="text-xs italic opacity-55">model max is 1536 × 1024</span>
+              </div>
+              <div class="flex flex-wrap gap-2">
+                <label :for={size <- ImageGenerator.sizes()} class="cursor-pointer">
+                  <input
+                    type="radio"
+                    name="size"
+                    value={size.key}
+                    checked={@size == size.key}
+                    class="peer sr-only"
+                  />
+                  <span class={[
+                    "inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full",
+                    "border border-base-content/15 text-xs",
+                    "peer-checked:border-base-content peer-checked:bg-base-content peer-checked:text-base-100",
+                    "peer-focus-visible:ring-2 peer-focus-visible:ring-base-content/40",
+                    "hover:border-base-content/40 transition-colors"
+                  ]}>
+                    <span class="tracking-[0.16em] uppercase">{size.label}</span>
+                    <span class="font-mono opacity-70 text-[11px]">{size.key}</span>
+                  </span>
+                </label>
+              </div>
+              <p class="mt-3 text-xs italic opacity-55 leading-relaxed max-w-prose">
+                For 4K projectors, run the PNG through an upscaler after download. Line art upscales cleanly.
+                <code class="font-mono not-italic text-[12px]">sips -Z 3072 file.png</code>
+                on macOS, or upscayl.org for the prettier path.
+              </p>
+            </fieldset>
+
+            <fieldset class="mt-8">
+              <legend class="text-xs tracking-[0.2em] uppercase opacity-70 mb-3 block">Ink</legend>
+              <div class="flex flex-wrap gap-2">
+                <label class="cursor-pointer">
+                  <input
+                    type="radio"
+                    name="ink"
+                    value="dark"
+                    checked={@ink == "dark"}
+                    class="peer sr-only"
+                  />
+                  <span class={[
+                    "inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full",
+                    "border border-base-content/15 text-xs",
+                    "peer-checked:border-base-content peer-checked:bg-base-content peer-checked:text-base-100",
+                    "peer-focus-visible:ring-2 peer-focus-visible:ring-base-content/40",
+                    "hover:border-base-content/40 transition-colors"
+                  ]}>
+                    <span
+                      aria-hidden="true"
+                      class="h-2.5 w-2.5 rounded-full bg-base-content peer-checked:bg-base-100"
+                    >
+                    </span>
+                    <span class="tracking-[0.16em] uppercase">Dark</span>
+                    <span class="opacity-60 normal-case tracking-normal italic">on cream</span>
+                  </span>
+                </label>
+                <label class="cursor-pointer">
+                  <input
+                    type="radio"
+                    name="ink"
+                    value="light"
+                    checked={@ink == "light"}
+                    class="peer sr-only"
+                  />
+                  <span class={[
+                    "inline-flex items-center gap-2 min-h-[40px] px-4 rounded-full",
+                    "border border-base-content/15 text-xs",
+                    "peer-checked:border-base-content peer-checked:bg-base-content peer-checked:text-base-100",
+                    "peer-focus-visible:ring-2 peer-focus-visible:ring-base-content/40",
+                    "hover:border-base-content/40 transition-colors"
+                  ]}>
+                    <span
+                      aria-hidden="true"
+                      class="h-2.5 w-2.5 rounded-full border border-base-content/60 bg-base-100"
+                    >
+                    </span>
+                    <span class="tracking-[0.16em] uppercase">Light</span>
+                    <span class="opacity-60 normal-case tracking-normal italic">for dark slides</span>
+                  </span>
+                </label>
+              </div>
+            </fieldset>
 
             <div class="mt-10 flex items-center gap-5">
               <button

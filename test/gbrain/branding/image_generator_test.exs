@@ -16,10 +16,11 @@ defmodule GBrain.Branding.ImageGeneratorTest do
     :ok
   end
 
-  test "default_preamble/0 returns the line-art style description" do
+  test "default_preamble/0 returns the etched line-art style description" do
     p = ImageGenerator.default_preamble()
     assert is_binary(p)
-    assert p =~ "line drawing"
+    assert p =~ "hand-drawn"
+    assert p =~ "hatching"
     assert p =~ "transparent background"
     assert p =~ "Wes Anderson"
   end
