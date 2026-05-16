@@ -9,7 +9,7 @@ defmodule GBrainWeb.Marketing.HomeControllerTest do
 
   test "anonymous visitor sees the marketing home", %{conn: conn} do
     html = conn |> get(~p"/") |> html_response(200)
-    assert html =~ "A gbrain"
+    assert html =~ "A team brain"
   end
 
   test "signed-in visitor redirects to /workspace", %{conn: conn} do

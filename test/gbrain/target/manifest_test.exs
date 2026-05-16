@@ -22,11 +22,13 @@ defmodule GBrain.Target.ManifestTest do
 
   describe "load!/2 with file source — gates list" do
     test "returns empty defaults when target is nil", %{opts: opts} do
-      assert Manifest.load!(nil, opts) == %{gates: [], waitlist_auto_approve: []}
+      assert Manifest.load!(nil, opts) ==
+               %{gates: [], waitlist_auto_approve: [], runtime_image_overrides: %{}}
     end
 
     test "returns empty defaults when manifest file doesn't exist", %{opts: opts} do
-      assert Manifest.load!("nonexistent", opts) == %{gates: [], waitlist_auto_approve: []}
+      assert Manifest.load!("nonexistent", opts) ==
+               %{gates: [], waitlist_auto_approve: [], runtime_image_overrides: %{}}
     end
 
     test "returns the gates list when manifest declares one", %{dir: dir, opts: opts} do

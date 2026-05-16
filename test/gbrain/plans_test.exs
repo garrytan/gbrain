@@ -14,7 +14,7 @@ defmodule GBrain.PlansTest do
     plan = Plans.get("explorer")
     assert plan.id == "explorer"
     assert plan.name == "Explorer"
-    assert plan.description =~ "curious"
+    assert plan.description =~ "three-sentence point"
 
     assert plan.stripe.lookup_key == "plan_explorer_20000"
     assert plan.stripe.price_cents == 20000
