@@ -2,8 +2,8 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   @moduledoc """
   Harness-specific wrapper around `SubjectSidebar.Components`. Builds
   the harness's grouped nav config — Chats (multi-chat list + "+ New
-  chat") and Brain (Records) — plus the bare Schedule, Skills, and
-  Settings entries below. The visual + a11y + mobile-menu machinery
+  chat") and Brain (Pages + Schedule + Skills) — plus a bare Settings
+  entry below for admins. The visual + a11y + mobile-menu machinery
   lives in `SubjectSidebar`.
 
   Lately / People / Timeline / Search were on the Brain group too,
@@ -73,17 +73,7 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   defp nav_for(%{harness: harness, user: user}) do
     nav = [
       %{label: "Chats", items: chat_items(harness)},
-      %{label: "Brain", items: brain_items(harness)},
-      %{
-        section: :schedule,
-        label: "Schedule",
-        navigate: ~p"/workspace/harnesses/#{harness.id}/schedule"
-      },
-      %{
-        section: :skills,
-        label: "Skills",
-        navigate: ~p"/workspace/harnesses/#{harness.id}/skills"
-      }
+      %{label: "Brain", items: brain_items(harness)}
     ]
 
     if show_settings?(user, harness) do
@@ -135,6 +125,16 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
         section: :records,
         label: "Pages",
         navigate: ~p"/workspace/harnesses/#{harness.id}/records"
+      },
+      %{
+        section: :schedule,
+        label: "Schedule",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/schedule"
+      },
+      %{
+        section: :skills,
+        label: "Skills",
+        navigate: ~p"/workspace/harnesses/#{harness.id}/skills"
       }
     ]
   end
