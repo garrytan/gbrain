@@ -125,12 +125,12 @@
   <section
     :for={{{category, abilities}, i} <- Enum.with_index(@ability_groups)}
     aria-labelledby={"plate-#{category.id}"}
-    class="max-w-6xl mx-auto w-full px-6 pb-20 md:pb-28"
+    class="max-w-5xl mx-auto w-full px-6 pb-20 md:pb-24"
   >
     <%!-- Decorative rule + ornament between plates --%>
     <div
       :if={i > 0}
-      class="flex items-center justify-center gap-4 pb-16 md:pb-20"
+      class="flex items-center justify-center gap-4 pb-14 md:pb-20"
       aria-hidden="true"
     >
       <span class="paper-rule flex-1 max-w-[8rem]"></span>
@@ -138,53 +138,50 @@
       <span class="paper-rule flex-1 max-w-[8rem]"></span>
     </div>
 
-    <div class="grid md:grid-cols-12 gap-x-12 lg:gap-x-16 gap-y-10 items-start">
+    <div class="grid md:grid-cols-12 gap-x-10 lg:gap-x-12 gap-y-8 items-start">
       <%!--
-        Plate — the framed illustration. Alternates side per row:
-        even-indexed categories sit on the left, odd on the right.
-        md:row-start-1 keeps the catalog beside it on the same row
-        regardless of source order.
+        Plate — the framed illustration. Sits on the left for even
+        rows, right for odd rows. Narrower than before so the
+        catalog gets the visual weight.
       --%>
       <figure class={[
-        "md:col-span-7 group",
-        rem(i, 2) == 1 && "md:col-start-6"
+        "md:col-span-4 max-w-[18rem] md:max-w-none group",
+        rem(i, 2) == 1 && "md:col-start-9"
       ]}>
         <div :if={category.image != ""} class="relative">
-          <%!-- Hairline plate frame: aspect-square inset on cream paper
-                with a subtle inner ring and a paper drop-shadow underneath --%>
-          <div class="aspect-square overflow-hidden rounded-[2px] bg-base-200/30 ring-1 ring-base-content/10 shadow-[0_24px_64px_-32px_rgba(26,22,17,0.45)]">
+          <div class="aspect-square overflow-hidden rounded-[2px] ring-1 ring-base-content/10 shadow-[0_18px_44px_-26px_rgba(26,22,17,0.4)]">
             <img
               src={category.image}
               alt=""
               aria-hidden="true"
               loading={if i == 0, do: "eager", else: "lazy"}
               decoding="async"
-              class="w-full h-full object-cover transition-transform duration-[1200ms] ease-out group-hover:scale-[1.02]"
+              class="w-full h-full object-contain transition-transform duration-[1200ms] ease-out group-hover:scale-[1.02]"
             />
           </div>
           <%!-- Bracket marks at the plate corners; entirely decorative --%>
           <span
             aria-hidden="true"
-            class="absolute -top-2 -left-2 w-5 h-5 border-l border-t border-base-content/30"
+            class="absolute -top-1.5 -left-1.5 w-4 h-4 border-l border-t border-base-content/30"
           >
           </span>
           <span
             aria-hidden="true"
-            class="absolute -top-2 -right-2 w-5 h-5 border-r border-t border-base-content/30"
+            class="absolute -top-1.5 -right-1.5 w-4 h-4 border-r border-t border-base-content/30"
           >
           </span>
           <span
             aria-hidden="true"
-            class="absolute -bottom-2 -left-2 w-5 h-5 border-l border-b border-base-content/30"
+            class="absolute -bottom-1.5 -left-1.5 w-4 h-4 border-l border-b border-base-content/30"
           >
           </span>
           <span
             aria-hidden="true"
-            class="absolute -bottom-2 -right-2 w-5 h-5 border-r border-b border-base-content/30"
+            class="absolute -bottom-1.5 -right-1.5 w-4 h-4 border-r border-b border-base-content/30"
           >
           </span>
         </div>
-        <figcaption class="mt-6 text-[11px] tracking-[0.25em] uppercase opacity-55 text-center">
+        <figcaption class="mt-4 text-[10px] tracking-[0.25em] uppercase opacity-55 text-center">
           Plate {roman(category.position)}<span class="not-italic">.</span>
           <span class="display-italic normal-case tracking-normal text-sm opacity-90 ml-1">
             {category.title}.
@@ -192,11 +189,13 @@
         </figcaption>
       </figure>
 
-      <%!-- Catalog — the abilities list. On md+, mirrors the plate's
-            row. On odd rows it moves to columns 1-5 (left) while the
-            plate moves to columns 6-12 (right). --%>
+      <%!--
+        Catalog — the abilities list. On md+ this gets ~2/3 of the
+        grid (8 of 12 columns). For odd rows we move it to the left
+        and place the plate on the right.
+      --%>
       <div class={[
-        "md:col-span-5",
+        "md:col-span-8",
         rem(i, 2) == 1 && "md:col-start-1 md:row-start-1"
       ]}>
         <p class="text-[10px] tracking-[0.32em] uppercase opacity-50 font-mono">
