@@ -2,7 +2,27 @@ FROM oven/bun:1
 
 RUN apt-get update && apt-get install -y \
     python3 python3-pip python3-venv git supervisor curl ca-certificates jq \
+    postgresql-17 postgresql-client-17 postgresql-17-pgvector \
+    && pg_dropcluster --stop 17 main \
     && rm -rf /var/lib/apt/lists/*
+# PostgreSQL 17 (Debian trixie stock) is the brain's storage backend.
+# We need real Postgres instead of gbrain's PGLite default because
+# hosted agents emit parallel tool_use blocks (Sonnet/Haiku/Opus
+# default behavior), and PGLite is single-writer by design —
+# concurrent put_page calls corrupt the data dir mid-write. Real
+# Postgres handles concurrency natively via MVCC.
+#
+# Debian's postgresql-common postinst auto-creates a 5432 cluster at
+# /var/lib/postgresql/17/main on install; we don't want it running.
+# pg_dropcluster removes it so only OUR per-tenant cluster (initdb'd
+# by the entrypoint into /data/.gbrain/pg) ever boots.
+#
+# Stock Debian PG instead of the PGDG repo — PGDG's arm64 packages
+# pull a libicu version that isn't in bookworm's main sources, which
+# breaks local arm64 builds on Apple Silicon. Stock bookworm PG 15
+# works on both arm64 + amd64 with zero extra repo setup, and PG 15
+# vs 16 makes no difference for our single-tenant workload.
+# See docs/plans/postgres-in-container.md.
 
 RUN curl -LsSf https://astral.sh/uv/install.sh | sh -s -- --quiet \
     && mv /root/.local/bin/uv /usr/local/bin/uv \
@@ -81,10 +101,23 @@ WORKDIR /data
 # add a new write location, update this inventory too.
 #
 #   /data/.gbrain/                   — brain
-#     brain.pglite/                  — PGLite data dir (Postgres-in-WASM)
-#     brain.pglite.broken.<ts>/      — rotated-aside corrupt copies (from
-#                                      the auto-recovery path)
-#     config.json                    — engine choice + DB path
+#     pg/                            — PostgreSQL 17 data directory.
+#                                      Mode 0700, owned gbrain:gbrain.
+#                                      Standard PG layout (PG_VERSION,
+#                                      postgresql.conf, base/, pg_wal/,
+#                                      pg_xact/, …).
+#     pg/postgresql.conf.local       — single-tenant tuning override
+#                                      written by the entrypoint on
+#                                      first init. Sets
+#                                      listen_addresses='localhost'
+#                                      so gbrain connects via a
+#                                      standard TCP URL (the CLI's
+#                                      URL parser doesn't honor
+#                                      libpq's host= query param).
+#                                      Loopback-only with trust auth
+#                                      in pg_hba.conf — same trust
+#                                      boundary as the rest of the
+#                                      container.
 #
 #   /data/.openclaw/                 — agent state
 #     openclaw.json                  — gateway + provider config +

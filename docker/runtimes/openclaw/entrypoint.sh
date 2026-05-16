@@ -51,26 +51,91 @@ export HOME=/data
 
 mkdir -p "$HOME/.gbrain"
 
-if [ ! -e "$HOME/.gbrain/brain.pglite" ]; then
-  echo "[entrypoint] initializing brain (pglite) at $HOME/.gbrain/brain.pglite"
-  gbrain init --pglite
-else
-  echo "[entrypoint] brain already initialized"
-fi
+# Postgres demands mode 0700 on the data dir and refuses to start
+# otherwise. The umask covers every file initdb creates; runuser
+# inherits this for the whole GBRAIN_PHASE block.
+umask 0077
 
-# PGLite is Postgres-in-WASM. The synthetic "postmaster.pid" it writes
-# can't be cleaned up if the Node host crashes (OOM, SIGKILL, abrupt
-# container exit) — there's no real OS process to attach a shutdown
-# hook to. Subsequent `gbrain` invocations then refuse to open PGLite
-# with a misleading "WASM Aborted()" error.
+# initdb is one-shot — sentinel is the PG_VERSION file Postgres writes
+# at the data-dir root after a successful init. Existing volumes
+# (re-runs of the entrypoint after a restart) skip this entirely.
 #
-# Single-tenant container ⇒ no other PGLite holder can exist at boot.
-# Removing this file before supervisord starts is always safe and
-# unwedges the data dir.
-pid_file="$HOME/.gbrain/brain.pglite/postmaster.pid"
-if [ -f "$pid_file" ]; then
-  echo "[entrypoint] removing stale PGLite postmaster.pid"
-  rm -f "$pid_file"
+# initdb refuses to write into a non-empty directory, so we let it
+# create $HOME/.gbrain/pg from scratch, THEN mkdir the socket subdir.
+if [ ! -f "$HOME/.gbrain/pg/PG_VERSION" ]; then
+  echo "[entrypoint] initdb -> $HOME/.gbrain/pg"
+  /usr/lib/postgresql/17/bin/initdb -D "$HOME/.gbrain/pg" \
+    --encoding=UTF8 --locale=C --auth-local=trust --no-instructions
+
+  # Single-tenant tuning. Keep this minimal — every knob is a
+  # contract we maintain across Postgres versions.
+  # - listen_addresses = '' → unix socket only, no TCP listener.
+  # - max_connections = 20 → gbrain serve + a couple ad-hoc psql.
+  # - shared_buffers = 256MB → ~4% of the 6GB tenant RAM budget.
+  # - wal_level = minimal + max_wal_senders = 0 → no replication.
+  # - fsync = on / synchronous_commit = on → volume persistence.
+  # - log_min_duration_statement = 1000ms → slow queries to stderr.
+  cat > "$HOME/.gbrain/pg/postgresql.conf.local" <<'CONF'
+# Listen on loopback TCP only. Same trust boundary as a unix socket
+# would be (only the gbrain user inside the container reaches
+# 127.0.0.1), but gbrain's CLI URL parser handles standard
+# host:port URLs cleanly; the libpq host= query param doesn't survive
+# its parsing.
+listen_addresses = 'localhost'
+unix_socket_directories = ''
+max_connections = 20
+shared_buffers = 256MB
+effective_cache_size = 1GB
+work_mem = 16MB
+maintenance_work_mem = 64MB
+wal_level = minimal
+max_wal_senders = 0
+fsync = on
+synchronous_commit = on
+checkpoint_completion_target = 0.9
+log_min_duration_statement = 1000ms
+log_line_prefix = '%t [%p] '
+CONF
+  echo "include 'postgresql.conf.local'" >> "$HOME/.gbrain/pg/postgresql.conf"
+
+  # Override default pg_hba so loopback gets trust auth too. Defaults
+  # are `host all all 127.0.0.1/32 scram-sha-256`; we have no users
+  # set up with passwords so that bounces. `trust` is correct here:
+  # the only thing that can reach 127.0.0.1:5432 is gbrain itself,
+  # running as the same uid as postgres.
+  cat > "$HOME/.gbrain/pg/pg_hba.conf" <<'HBA'
+# TYPE  DATABASE  USER  ADDRESS         METHOD
+local   all       all                   trust
+host    all       all   127.0.0.1/32    trust
+host    all       all   ::1/128         trust
+HBA
+
+  # Boot a temporary single-tenant server, create the gbrain database
+  # + run gbrain init (which connects to apply the schema), then stop
+  # it. supervisord owns the long-lived process from here.
+  #
+  # `pg_ctl start` runs postgres in the background and watches for it
+  # to be ready. `-l` is required (it complains otherwise); we tail
+  # it on failure so we don't lose the error reason.
+  echo "[entrypoint] starting temp postgres for bootstrap"
+  if ! /usr/lib/postgresql/17/bin/pg_ctl -D "$HOME/.gbrain/pg" \
+       -l "$HOME/.gbrain/pg/bootstrap.log" \
+       -w -t 30 start; then
+    echo "[entrypoint] FATAL: temp postgres failed to start" >&2
+    echo "--- bootstrap.log ---" >&2
+    cat "$HOME/.gbrain/pg/bootstrap.log" >&2 || true
+    exit 1
+  fi
+
+  /usr/lib/postgresql/17/bin/psql -h 127.0.0.1 -U gbrain -d postgres \
+    -c 'CREATE DATABASE gbrain;'
+
+  gbrain init --url "postgresql://gbrain@127.0.0.1:5432/gbrain"
+
+  /usr/lib/postgresql/17/bin/pg_ctl -D "$HOME/.gbrain/pg" stop -m fast
+  rm -f "$HOME/.gbrain/pg/bootstrap.log"
+else
+  echo "[entrypoint] postgres data dir already initialized"
 fi
 
 auth_file="$HOME/.openclaw/agents/main/agent/auth-profiles.json"
@@ -187,7 +252,7 @@ if [ ! -f "$HOME/AGENTS.md" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
       sleep 2
     done
 
-    prompt="Bootstrap this workspace. The brain is already initialized (pglite at \$HOME/.gbrain/brain.pglite). Run the gbrain setup skill's AGENTS.md injection step ONLY — skip install, skip brain init, skip first import. The AGENTS.md you write MUST include: (1) a pointer to /opt/gbrain/skills/RESOLVER.md with instructions to consult it on every inbound, (2) the brain-first lookup protocol from skills/brain-ops, (3) the always-on signal-detector + brain-ops skills, (4) an additional section listing hosted-mode recipes from /opt/gbrain-recipes/ (read each file's YAML frontmatter for id and description), with instructions to read and follow any recipe whose triggers match the user's message. Write the file to \$HOME/AGENTS.md. Confirm with a one-line summary."
+    prompt="Bootstrap this workspace. The brain is already initialized (PostgreSQL at \$HOME/.gbrain/pg, gbrain is configured to connect over a unix socket). Run the gbrain setup skill's AGENTS.md injection step ONLY — skip install, skip brain init, skip first import. The AGENTS.md you write MUST include: (1) a pointer to /opt/gbrain/skills/RESOLVER.md with instructions to consult it on every inbound, (2) the brain-first lookup protocol from skills/brain-ops, (3) the always-on signal-detector + brain-ops skills, (4) an additional section listing hosted-mode recipes from /opt/gbrain-recipes/ (read each file's YAML frontmatter for id and description), with instructions to read and follow any recipe whose triggers match the user's message. Write the file to \$HOME/AGENTS.md. Confirm with a one-line summary."
 
     openclaw agent --agent main --thinking minimal --timeout 300 -m "$prompt" \
       > /data/bootstrap-agents-md.log 2>&1

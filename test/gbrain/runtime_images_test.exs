@@ -66,8 +66,9 @@ defmodule GBrain.RuntimeImagesTest do
 
     test "declares /data as a VOLUME (customer-data persistence)", %{runtimes: runtimes} do
       # /data is where the agent + brain write everything we
-      # promise to keep across container restarts (gbrain pglite,
-      # openclaw config, MCP registrations, anthropic auth). Without
+      # promise to keep across container restarts (gbrain Postgres
+      # data dir, openclaw config, MCP registrations, anthropic auth).
+      # Without
       # a `VOLUME /data` directive, `docker run` without an explicit
       # mount would put the data in the writable container layer —
       # gone the moment the container is recreated. Fly explicitly

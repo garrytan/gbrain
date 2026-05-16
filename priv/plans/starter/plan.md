@@ -10,8 +10,8 @@ docker:
   image: registry.fly.io/gbrain-runtime-openclaw:latest
 
 fly:
-  size: shared-cpu-4x
-  memory_mb: 6144
+  size: shared-cpu-2x
+  memory_mb: 4096
   volume_gb: 10
 ---
 
