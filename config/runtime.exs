@@ -185,7 +185,17 @@ inference_tenant_base =
 config :gbrain, :inference,
   anthropic_api_key: creds["anthropic_api_key"] || System.get_env("ANTHROPIC_API_KEY") || "",
   openai_api_key: creds["openai_api_key"] || System.get_env("OPENAI_API_KEY") || "",
-  tenant_base_url: inference_tenant_base
+  tenant_base_url: inference_tenant_base,
+  # Per-consumer monthly spend ceiling (cents). The plan's
+  # `inference.threshold_cents` is clamped to this floor, so a
+  # fat-finger in plan frontmatter can't widen the cap past the
+  # safety net. Tunable per target via INFERENCE_MAX_THRESHOLD_CENTS.
+  max_threshold_cents:
+    String.to_integer(System.get_env("INFERENCE_MAX_THRESHOLD_CENTS") || "100000"),
+  # Where the threshold-tripped alert email goes. Internal-only — not
+  # a customer-facing address. Override per target via
+  # INFERENCE_ALERT_TO if a different inbox should get paged.
+  alert_to: System.get_env("INFERENCE_ALERT_TO") || "staff@overton.xyz"
 
 # Transactional email — Resend via Finch. When credentials carry a
 # `resend.api_key`, we switch the mailer adapter at runtime; otherwise
