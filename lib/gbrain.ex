@@ -75,7 +75,6 @@ defmodule GBrain do
       Plans,
       RateLimit,
       Repo,
-      Sources,
       RuntimeImages,
       Target,
       Target.Manifest,
