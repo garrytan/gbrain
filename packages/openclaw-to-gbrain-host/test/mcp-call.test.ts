@@ -8,17 +8,14 @@
  * code path; in dev/prod the runner is `spawn("gbrain", …)`.
  */
 
-import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
-import { tmpdir } from "node:os";
-import path from "node:path";
+import { afterEach, describe, expect, test } from "bun:test";
 import jwt from "jsonwebtoken";
 
 import {
-  startNotesServer,
-  type NotesServer,
+  startBrainServer,
+  type BrainServer,
   type GbrainRunner,
-} from "../src/notes.js";
+} from "../src/server.js";
 
 const SECRET = "test-shared-secret";
 const HARNESS_ID = 7;
@@ -26,15 +23,13 @@ const AUD = `brain:${HARNESS_ID}`;
 const ISS = "gbrain-mothership";
 
 interface Fixture {
-  server: NotesServer;
+  server: BrainServer;
   baseUrl: string;
   calls: Array<{ tool: string; args: unknown }>;
   cleanup: () => Promise<void>;
 }
 
 async function startFixture(runner?: GbrainRunner): Promise<Fixture> {
-  const root = await mkdtemp(path.join(tmpdir(), "gbrain-mcp-call-test-"));
-
   const calls: Array<{ tool: string; args: unknown }> = [];
   const recordingRunner: GbrainRunner = async (tool, args) => {
     calls.push({ tool, args });
@@ -43,12 +38,11 @@ async function startFixture(runner?: GbrainRunner): Promise<Fixture> {
       : { stdout: JSON.stringify({ ok: true, tool, args }) };
   };
 
-  const server = startNotesServer({
+  const server = startBrainServer({
     port: 0,
     host: "127.0.0.1",
     authToken: SECRET,
     harnessId: HARNESS_ID,
-    notesRoot: root,
     logger: { log: () => {}, warn: () => {}, error: () => {} },
     gbrainRunner: recordingRunner,
   });
@@ -67,7 +61,6 @@ async function startFixture(runner?: GbrainRunner): Promise<Fixture> {
     calls,
     cleanup: async () => {
       await server.stop();
-      await rm(root, { recursive: true, force: true });
     },
   };
 }

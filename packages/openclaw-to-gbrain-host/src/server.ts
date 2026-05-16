@@ -1,67 +1,63 @@
 /**
- * In-container HTTP server that serves the brain's markdown notes
- * to the GBrain Host.
+ * In-container HTTP server that exposes this brain's content to the
+ * GBrain Host (the central control-plane app). The Host uses this to
+ * power the workspace UI's brain-browser surfaces — People, Records,
+ * Timeline, Lately, Search — and the Schedule view.
  *
- * The Host's `GBrain.OpenClaw.Notes` is the only client. It mints
- * a per-request JWT signed with the same shared secret OpenClaw
- * already uses for the operator-role WS, attaches it as
- * `Authorization: Bearer <jwt>`, and we verify it here.
+ * Two route shapes:
  *
- * Design rationale (full doc: `docs/plans/openclaw-workspace-surfaces.md`
- * in the gbrain repo): notes are file content; HTTP is the canonical
- * transport for "fetch bytes by URL." Range, ETag, content-type,
- * streaming for large files all become free. We bind on port
- * `NOTES_PORT` (default 18790) on every interface — Fly's 6PN
- * isolates traffic between brains via Firecracker microVM
- * boundaries, and the JWT is the per-request auth.
+ *   POST /gbrain/call/<tool>   — generic MCP-tool passthrough (read-only
+ *                                allowlist). Mothership uses this for
+ *                                list_pages / get_page / search / recall /
+ *                                stats / list_links + the put_page write
+ *                                path (allowlisted explicitly).
  *
- * Two routes:
- *   GET /gbrain/notes        → JSON {notes: [{path, bytes, mtime}, …]}
- *   GET /gbrain/notes/<path> → file bytes with Content-Type
- *   GET /gbrain/cron         → JSON {jobs: [...]}
+ *   GET  /gbrain/cron          — list scheduled jobs from openclaw's
+ *                                in-process cron service. Powers the
+ *                                Schedule view in the workspace UI.
  *
- * Everything we own under `/gbrain/*`; openclaw's framework-served
- * `/healthz` stays where openclaw puts it.
+ * Auth: the Host's `GBrain.Harnesses.OpenClaw.JWT` mints a per-request
+ * HS256 token bound to METHOD + PATH using the per-brain shared secret
+ * (`GATEWAY_AUTH_TOKEN`). `src/auth.ts` is the single verifier.
  *
- * Path traversal guard: paths must end in `.md`, must not contain
- * `..`, must not start with `/`, and must match the kebab-only
- * character class. Symlinks escaping the notes root are rejected
- * via realpath comparison.
+ * Design rationale: lives on its own port (default 18790) instead of
+ * piggybacking on the openclaw gateway's HTTP listener so we own the
+ * keep-alive policy (60s — see below). Openclaw's default 5s
+ * keepAliveTimeout would make every cross-page click in the workspace
+ * pay a fresh TCP+TLS handshake; 60s makes returning to the brain feel
+ * instant.
  *
- * STOP if you're about to add PUT, DELETE, MOVE, COPY, or any kind
- * of custom-metadata route. Read the "Tripwire" section in
- * `docs/plans/openclaw-workspace-surfaces.md` first. The rule there
- * is: when this surface needs to grow past read-only fetch, pick an
- * existing protocol that already models the semantic (WebDAV, S3-
- * shaped object API, CRDT-over-WS, JSON-RPC, etc.) rather than
- * inventing a worse subset of one of them here.
+ * Earlier this module also served `/gbrain/notes` (list + read raw
+ * markdown files under `/data/brain/`). That surface backed a Notes
+ * LiveView that was removed when the structured brain views (Records,
+ * People, Timeline) took over — all reads now go through the brain DB
+ * via `POST /gbrain/call/<tool>` instead of the filesystem.
  */
 
-import { createServer, type IncomingMessage, type ServerResponse, type Server } from "node:http";
-import { promises as fs, type Stats } from "node:fs";
+import {
+  createServer,
+  type IncomingMessage,
+  type ServerResponse,
+  type Server,
+} from "node:http";
 import { spawn } from "node:child_process";
-import path from "node:path";
 
 import { verifyAuthHeader } from "./auth.js";
 import { getServices } from "./gateway-services.js";
 
-const TAG = "[openclaw-to-gbrain-host:notes]";
+const TAG = "[openclaw-to-gbrain-host]";
 
-export interface NotesServerConfig {
-  /** Port to bind on. Defaults to 18790. */
+export interface BrainServerConfig {
+  /** Listen port. Default 18790. */
   port?: number;
-  /** Bind address. Defaults to all interfaces. */
+  /** Bind host. Default '::' (dual-stack). */
   host?: string;
-  /** The shared HMAC secret (same as `GATEWAY_AUTH_TOKEN`). */
+  /** Per-brain shared secret used to verify the Host's per-request JWT. */
   authToken: string;
-  /** Harness id this runtime serves. Used for JWT audience check. */
+  /** Integer brain id used as the JWT audience claim. */
   harnessId: number;
-  /** Filesystem root where the agent writes markdown notes. */
-  notesRoot: string;
   /** Logger override (test hook). */
   logger?: Pick<Console, "log" | "warn" | "error">;
-  /** Max files to return from the index. Defaults to 500. */
-  listLimit?: number;
   /**
    * Override the gbrain MCP-call runner. Production uses
    * `spawn("gbrain", ["call", tool, argsJson])`; tests inject a fake
@@ -75,7 +71,7 @@ export type GbrainRunner = (
   args: unknown,
 ) => Promise<GbrainCallResult>;
 
-export interface NotesServer {
+export interface BrainServer {
   /** Stop the HTTP server. Idempotent. */
   stop(): Promise<void>;
   /** Underlying server (test hook for asserting `.address()`). */
@@ -83,14 +79,11 @@ export interface NotesServer {
 }
 
 const DEFAULT_PORT = 18_790;
-const DEFAULT_LIST_LIMIT = 500;
-const SAFE_PATH = /^[A-Za-z0-9_./\-]+$/;
 
-export function startNotesServer(cfg: NotesServerConfig): NotesServer {
+export function startBrainServer(cfg: BrainServerConfig): BrainServer {
   const log = cfg.logger ?? console;
   const port = cfg.port ?? DEFAULT_PORT;
   const host = cfg.host ?? "::";
-  const listLimit = cfg.listLimit ?? DEFAULT_LIST_LIMIT;
   const gbrainRunner = cfg.gbrainRunner ?? defaultGbrainRunner;
 
   const server = createServer(async (req, res) => {
@@ -98,8 +91,6 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
       await handleRequest(req, res, {
         authToken: cfg.authToken,
         harnessId: cfg.harnessId,
-        notesRoot: cfg.notesRoot,
-        listLimit,
         log,
         gbrainRunner,
       });
@@ -113,10 +104,10 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
 
   // Keep the TCP socket alive across requests for 60s of idle. Node's
   // default is 5s — too short for our access pattern (a user clicks
-  // Schedule, reads it, clicks Notes 30s later). Without this bump the
-  // server FINs the socket between page loads and every "next click"
-  // pays a fresh TCP+TLS setup (~50-150ms over flycast). With 60s,
-  // anyone returning within a minute lands at ~10-15ms.
+  // Schedule, reads it, clicks Records 30s later). Without this bump
+  // the server FINs the socket between page loads and every "next
+  // click" pays a fresh TCP+TLS setup (~50-150ms over flycast). With
+  // 60s, anyone returning within a minute lands at ~10-15ms.
   //
   // Node requires `headersTimeout > keepAliveTimeout`; set headers
   // slightly higher so the runtime doesn't warn.
@@ -128,7 +119,21 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
     log.log(`${TAG} listening on`, addr);
   });
 
+  // Tolerate EADDRINUSE without crashing. openclaw's plugin loader
+  // calls `register()` (and thus startBrainServer) from multiple
+  // contexts inside the same Node process — the main warm gateway
+  // and various sub-agent child evaluators that reload plugins on
+  // their own. The first listen wins; subsequent attempts just log
+  // and continue so the rest of the plugin's setup (hooks,
+  // gateway-services capture) still runs.
   server.on("error", (err) => {
+    const code = (err as NodeJS.ErrnoException).code;
+    if (code === "EADDRINUSE") {
+      log.warn(
+        `${TAG} port ${port} already bound by another plugin loader in this process — skipping HTTP listener (existing one keeps serving)`,
+      );
+      return;
+    }
     log.error(`${TAG} server error`, err);
   });
 
@@ -145,8 +150,6 @@ export function startNotesServer(cfg: NotesServerConfig): NotesServer {
 interface HandlerCtx {
   authToken: string;
   harnessId: number;
-  notesRoot: string;
-  listLimit: number;
   log: Pick<Console, "log" | "warn" | "error">;
   gbrainRunner: GbrainRunner;
 }
@@ -161,7 +164,7 @@ async function handleRequest(
   // Strip query string for path matching + JWT req-binding. The JWT's
   // `req` claim is "<METHOD> <PATH>" — query string is not part of
   // the bound request.
-  const [pathOnly, queryString] = url.split("?", 2);
+  const [pathOnly] = url.split("?", 2);
   const safePath = pathOnly ?? "/";
 
   // Verify auth before doing anything else. Single source of truth
@@ -189,18 +192,6 @@ async function handleRequest(
 
   if (method !== "GET") {
     return respondJson(res, 405, { error: "method_not_allowed" });
-  }
-
-  if (safePath === "/gbrain/notes" || safePath === "/gbrain/notes/") {
-    const params = new URLSearchParams(queryString ?? "");
-    const limitParam = params.get("limit");
-    const limit = clampLimit(limitParam, ctx.listLimit);
-    return await respondList(res, ctx, limit);
-  }
-
-  if (safePath.startsWith("/gbrain/notes/")) {
-    const relative = safePath.slice("/gbrain/notes/".length);
-    return await respondShow(res, ctx, relative);
   }
 
   if (safePath === "/gbrain/cron" || safePath === "/gbrain/cron/") {
@@ -270,7 +261,8 @@ export interface GbrainCallResult {
 /**
  * Production runner: spawn `gbrain call <tool> '<json>'` against the
  * container's gbrain CLI. HOME=/data is required so gbrain finds its
- * pglite at /data/.gbrain/brain.pglite (set by the runtime entrypoint).
+ * config at /data/.gbrain/ (set by the runtime entrypoint) — that
+ * config points at the per-tenant Postgres on 127.0.0.1:5432.
  * Validates the output is parseable JSON before returning so a
  * malformed stdout (banner noise prepended, etc.) surfaces as a 502
  * instead of corrupting the response stream.
@@ -380,8 +372,8 @@ async function respondCron(res: ServerResponse, ctx: HandlerCtx): Promise<void> 
   }
 
   try {
-    const jobs = await cron.list({ includeDisabled: true });
-    return respondJson(res, 200, {
+    const jobs = await cron.list();
+    respondJson(res, 200, {
       jobs,
       total: Array.isArray(jobs) ? jobs.length : 0,
       hasMore: false,
@@ -392,140 +384,10 @@ async function respondCron(res: ServerResponse, ctx: HandlerCtx): Promise<void> 
   }
 }
 
-async function respondList(
-  res: ServerResponse,
-  ctx: HandlerCtx,
-  limit: number,
-): Promise<void> {
-  const root = ctx.notesRoot;
-
-  // If the notes root doesn't exist (brain hasn't written anything yet),
-  // return an empty list rather than 500. Distinguishes "no notes" from
-  // "actual error reading the filesystem."
-  let rootStat: Stats;
-  try {
-    rootStat = await fs.stat(root);
-  } catch (err) {
-    if (isErrnoException(err) && err.code === "ENOENT") {
-      return respondJson(res, 200, { notes: [] });
-    }
-    throw err;
-  }
-
-  if (!rootStat.isDirectory()) {
-    return respondJson(res, 200, { notes: [] });
-  }
-
-  const files = await collectMarkdownFiles(root, root, []);
-  files.sort((a, b) => b.mtime - a.mtime);
-  respondJson(res, 200, { notes: files.slice(0, limit) });
-}
-
-interface NoteEntry {
-  path: string;
-  bytes: number;
-  mtime: number;
-}
-
-async function collectMarkdownFiles(
-  root: string,
-  dir: string,
-  acc: NoteEntry[],
-): Promise<NoteEntry[]> {
-  const entries = await fs.readdir(dir, { withFileTypes: true });
-  for (const entry of entries) {
-    const abs = path.join(dir, entry.name);
-    if (entry.isDirectory()) {
-      await collectMarkdownFiles(root, abs, acc);
-    } else if (entry.isFile() && entry.name.endsWith(".md")) {
-      try {
-        const stat = await fs.stat(abs);
-        const relative = path.relative(root, abs);
-        acc.push({
-          path: relative,
-          bytes: stat.size,
-          mtime: stat.mtimeMs,
-        });
-      } catch {
-        // file disappeared mid-walk; skip.
-      }
-    }
-  }
-  return acc;
-}
-
-async function respondShow(
-  res: ServerResponse,
-  ctx: HandlerCtx,
-  relative: string,
-): Promise<void> {
-  if (!isSafePath(relative)) {
-    return respondJson(res, 403, { error: "unsafe_path" });
-  }
-
-  const root = ctx.notesRoot;
-  const target = path.join(root, relative);
-
-  // Realpath check defends against symlinks pointing outside the
-  // notes root. If realpath fails (file doesn't exist), 404.
-  let realTarget: string;
-  let realRoot: string;
-  try {
-    realTarget = await fs.realpath(target);
-    realRoot = await fs.realpath(root);
-  } catch (err) {
-    if (isErrnoException(err) && err.code === "ENOENT") {
-      return respondJson(res, 404, { error: "not_found" });
-    }
-    throw err;
-  }
-
-  // Ensure the resolved file actually lives under the resolved root.
-  // Guards against a symlink in the tree pointing to /etc/passwd or wherever.
-  const rootWithSep = realRoot.endsWith(path.sep) ? realRoot : realRoot + path.sep;
-  if (!realTarget.startsWith(rootWithSep)) {
-    return respondJson(res, 403, { error: "outside_root" });
-  }
-
-  let buf: Buffer;
-  try {
-    buf = await fs.readFile(realTarget);
-  } catch (err) {
-    if (isErrnoException(err) && err.code === "ENOENT") {
-      return respondJson(res, 404, { error: "not_found" });
-    }
-    throw err;
-  }
-
-  res.statusCode = 200;
-  res.setHeader("content-type", "text/markdown; charset=utf-8");
-  res.setHeader("content-length", String(buf.byteLength));
-  res.end(buf);
-}
-
-function isSafePath(p: string): boolean {
-  if (!p.endsWith(".md")) return false;
-  if (p.startsWith("/")) return false;
-  if (p.includes("..")) return false;
-  if (!SAFE_PATH.test(p)) return false;
-  return true;
-}
-
-function clampLimit(raw: string | null, defaultLimit: number): number {
-  if (!raw) return defaultLimit;
-  const n = Number.parseInt(raw, 10);
-  if (!Number.isFinite(n) || n <= 0) return defaultLimit;
-  return Math.min(n, defaultLimit);
-}
-
 function respondJson(res: ServerResponse, status: number, body: unknown): void {
   const payload = JSON.stringify(body);
   res.statusCode = status;
   res.setHeader("content-type", "application/json; charset=utf-8");
   res.setHeader("content-length", String(Buffer.byteLength(payload)));
   res.end(payload);
-}
-
-function isErrnoException(err: unknown): err is NodeJS.ErrnoException {
-  return typeof err === "object" && err !== null && "code" in err;
 }

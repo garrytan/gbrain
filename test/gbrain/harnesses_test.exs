@@ -526,44 +526,4 @@ defmodule GBrain.HarnessesTest do
       assert {"gbrain.harness_id", Integer.to_string(harness.id)} in mach_labels
     end
   end
-
-  describe "notes — read_note/2 path safety" do
-    setup do
-      # Brain with no machine — read_note's path check runs BEFORE any
-      # HTTP call, so unsafe paths return :unsafe_path without ever
-      # touching the network. Safe paths fall through to the URL
-      # builder which returns :no_machine here. That's how we tell
-      # the two apart.
-      {:ok, harness: harness_fixture(org_fixture())}
-    end
-
-    test "rejects path traversal", %{harness: harness} do
-      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "../etc/passwd")
-      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/../../etc/passwd.md")
-    end
-
-    test "rejects absolute paths", %{harness: harness} do
-      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "/etc/passwd.md")
-    end
-
-    test "rejects non-.md suffixes", %{harness: harness} do
-      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x.txt")
-      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x")
-    end
-
-    test "rejects shell metacharacters", %{harness: harness} do
-      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x;rm -rf.md")
-      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x`whoami`.md")
-      assert {:error, :unsafe_path} = Harnesses.read_note(harness, "watches/x$(id).md")
-    end
-
-    test "accepts well-formed kebab-case paths (falls through to transport)", %{harness: harness} do
-      # Safe path passes the check and reaches the URL builder —
-      # for a brain with no machine, that returns :no_machine.
-      # Different error == different code path, which is what
-      # we're asserting.
-      assert {:error, :no_machine} =
-               Harnesses.read_note(harness, "meetings/sf-rules-committee/2026-04-22--abc.md")
-    end
-  end
 end
