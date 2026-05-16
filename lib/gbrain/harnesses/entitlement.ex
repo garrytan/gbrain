@@ -17,6 +17,12 @@ defmodule GBrain.Harnesses.Entitlement do
     # `:gbrain, :inference, :max_threshold_cents`.
     field :threshold_cents, :integer
 
+    # Plan id (folder name under priv/plans/<id>/), stamped at
+    # checkout-success. Read by Harnesses.plan_for/1 to resolve
+    # docker.image, fly.size, and the inference.byok flag.
+    # Nullable for legacy rows; plan_for/1 falls back to "explorer".
+    field :plan_id, :string
+
     belongs_to :harness, GBrain.Harnesses.Harness
 
     timestamps(type: :utc_datetime_usec)
@@ -24,7 +30,7 @@ defmodule GBrain.Harnesses.Entitlement do
 
   def changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:harness_id, :stripe_subscription_id, :threshold_cents])
+    |> cast(attrs, [:harness_id, :stripe_subscription_id, :threshold_cents, :plan_id])
     |> validate_required([:harness_id])
     |> unique_constraint(:harness_id)
     |> unique_constraint(:stripe_subscription_id)
@@ -33,7 +39,7 @@ defmodule GBrain.Harnesses.Entitlement do
 
   def update_changeset(%__MODULE__{} = entitlement, attrs) do
     entitlement
-    |> cast(attrs, [:stripe_subscription_id, :threshold_cents])
+    |> cast(attrs, [:stripe_subscription_id, :threshold_cents, :plan_id])
     |> unique_constraint(:stripe_subscription_id)
   end
 end

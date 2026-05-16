@@ -148,19 +148,29 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # === Shutoff gate ======================================================
 
   defp check_cap(consumer, provider, endpoint, idempotency_key, started_at) do
-    if Inference.shutoff?(consumer) do
-      record!(consumer, %{
-        provider: Atom.to_string(provider),
-        model: "unknown",
-        endpoint: endpoint,
-        duration_ms: elapsed_ms(started_at),
-        status: "shutoff",
-        idempotency_key: idempotency_key
-      })
+    cond do
+      # BYOK consumers don't go through the platform shutoff gate. The
+      # cap was about *our* spend; with BYOK the customer's provider
+      # bills them direct. If their provider rate-limits or cuts them
+      # off, that surfaces as an upstream 401/429, not a platform
+      # shutoff.
+      Inference.byok?(consumer) ->
+        :ok
 
-      {:shutoff, nil}
-    else
-      :ok
+      Inference.shutoff?(consumer) ->
+        record!(consumer, %{
+          provider: Atom.to_string(provider),
+          model: "unknown",
+          endpoint: endpoint,
+          duration_ms: elapsed_ms(started_at),
+          status: "shutoff",
+          idempotency_key: idempotency_key
+        })
+
+        {:shutoff, nil}
+
+      true ->
+        :ok
     end
   end
 
@@ -253,7 +263,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
        ) do
     upstream_url = cfg.upstream_base <> upstream_path
 
-    case build_upstream_headers(conn, cfg, provider) do
+    case build_upstream_headers(conn, cfg, provider, consumer) do
       {:error, :no_api_key} ->
         record!(consumer, %{
           provider: Atom.to_string(provider),
@@ -389,9 +399,10 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # Rewrite client headers for the upstream call: drop the inference
   # token, inject the real provider key, drop hop-by-hop, pass through
   # the provider's configured passthrough headers (anthropic-version,
-  # etc.).
-  defp build_upstream_headers(conn, cfg, provider) do
-    case real_key_for(provider) do
+  # etc.). The provider key is the consumer's BYOK key when one is on
+  # file for the requested provider, else the platform key.
+  defp build_upstream_headers(conn, cfg, provider, consumer) do
+    case real_key_for(provider, consumer) do
       {:ok, real_key} ->
         passthrough =
           conn.req_headers
@@ -417,8 +428,19 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   defp auth_header({:header, name}, key), do: {String.downcase(name), key}
   defp auth_header({:header, name, prefix}, key), do: {String.downcase(name), prefix <> key}
 
-  defp real_key_for(:anthropic), do: fetch_key(:anthropic_api_key)
-  defp real_key_for(:openai), do: fetch_key(:openai_api_key)
+  # The customer's BYOK key wins when present. The proxy doesn't fall
+  # back from a BYOK miss to the platform key — a customer with BYOK
+  # for the wrong provider, or a revoked key, must be told their key
+  # is the problem, not silently absorbed onto our bill.
+  defp real_key_for(provider, consumer) do
+    case Inference.byok_key(consumer, provider) do
+      {:ok, key} -> {:ok, key}
+      :none -> platform_key_for(provider)
+    end
+  end
+
+  defp platform_key_for(:anthropic), do: fetch_key(:anthropic_api_key)
+  defp platform_key_for(:openai), do: fetch_key(:openai_api_key)
 
   defp fetch_key(config_key) do
     case Application.get_env(:gbrain, :inference)[config_key] do

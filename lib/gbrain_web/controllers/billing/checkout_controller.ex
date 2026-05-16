@@ -250,7 +250,10 @@ defmodule GBrainWeb.Billing.CheckoutController do
              org when not is_nil(org) <- org_id && GBrain.Repo.get(GBrain.Orgs.Org, org_id),
              {:ok, harness} <- create_harness(org, pending, acting_user: user),
              {:ok, entitlement} <-
-               Harnesses.record_entitlement(harness, subscription_id, plan_threshold(plan_id)) do
+               Harnesses.record_entitlement(harness, subscription_id,
+                 threshold_cents: plan_threshold(plan_id),
+                 plan_id: plan_id
+               ) do
           {:ok, harness, entitlement, org}
         end
     end

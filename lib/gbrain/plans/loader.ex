@@ -41,7 +41,24 @@ defmodule GBrain.Plans.Loader do
     stripe = require_block!(path, meta, "stripe", ~w(lookup_key price_cents))
     docker = require_block!(path, meta, "docker", ~w(image))
     fly = require_block!(path, meta, "fly", ~w(size memory_mb volume_gb))
-    inference = require_block!(path, meta, "inference", ~w(threshold_cents))
+
+    # The inference block is required but its required *fields* depend
+    # on the BYOK flag: BYOK plans don't accumulate platform spend, so
+    # threshold_cents is meaningless and omitted. Non-BYOK plans must
+    # still declare it.
+    inference =
+      case meta["inference"] do
+        nil -> raise "plan at #{path}: missing required `inference:` block"
+        m when is_map(m) -> m
+        other -> raise "plan at #{path}: `inference:` must be a map, got #{inspect(other)}"
+      end
+
+    byok = boolean(inference, "byok", false)
+
+    unless byok do
+      Map.has_key?(inference, "threshold_cents") ||
+        raise "plan at #{path}: inference.threshold_cents required unless inference.byok is true"
+    end
 
     price_cents = require_integer!(path, stripe, "stripe.price_cents")
 
@@ -64,7 +81,11 @@ defmodule GBrain.Plans.Loader do
         volume_gb: require_integer!(path, fly, "fly.volume_gb")
       },
       inference: %{
-        threshold_cents: require_integer!(path, inference, "inference.threshold_cents")
+        # nil when byok is true — the platform isn't paying, so there's
+        # nothing to throttle.
+        threshold_cents:
+          if(byok, do: nil, else: require_integer!(path, inference, "inference.threshold_cents")),
+        byok: byok
       },
       body_md: body_md,
       body_html: render_html(body_md),
@@ -141,6 +162,13 @@ defmodule GBrain.Plans.Loader do
   defp string(meta, key, default) do
     case Map.get(meta, key) do
       v when is_binary(v) and v != "" -> v
+      _ -> default
+    end
+  end
+
+  defp boolean(meta, key, default) do
+    case Map.get(meta, key) do
+      v when is_boolean(v) -> v
       _ -> default
     end
   end

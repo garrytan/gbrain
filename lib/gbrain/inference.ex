@@ -166,6 +166,56 @@ defmodule GBrain.Inference do
     end
   end
 
+  # === BYOK lookup =================================================
+  #
+  # Resolve the consumer's customer-provided inference key. The proxy
+  # uses this to decide whether to substitute the customer's key for
+  # the platform's. See docs/plans/byok.md.
+
+  @doc """
+  Look up the customer-provided inference key for this consumer.
+  Returns `{:ok, key}` when the consumer's owning user has a key on
+  file AND its provider matches the requested one; otherwise `:none`.
+
+  Resolution chain: `{:harness, id}` → Harness → Org → payor User →
+  Customer → inference_key. Any missing link returns `:none` and the
+  caller falls back to the platform key.
+  """
+  @spec byok_key(consumer(), atom() | String.t()) :: {:ok, String.t()} | :none
+  def byok_key({:harness, harness_id}, provider) do
+    case load_byok_customer(harness_id) do
+      nil -> :none
+      customer -> GBrain.Customers.inference_key(customer, provider)
+    end
+  end
+
+  @doc """
+  True if the consumer has *any* BYOK key on file. Used by the proxy
+  to decide whether to skip the platform shutoff gate (BYOK customers
+  are paying their provider direct; the platform cap doesn't apply).
+  """
+  @spec byok?(consumer()) :: boolean()
+  def byok?({:harness, harness_id}) do
+    case load_byok_customer(harness_id) do
+      %{inference_provider: p} when is_binary(p) and p != "" -> true
+      _ -> false
+    end
+  end
+
+  defp load_byok_customer(harness_id) do
+    query =
+      from(h in Harness,
+        join: o in GBrain.Orgs.Org,
+        on: o.id == h.org_id,
+        join: c in GBrain.Customers.Customer,
+        on: c.user_id == o.payor_user_id,
+        where: h.id == ^harness_id,
+        select: c
+      )
+
+    Repo.one(query)
+  end
+
   defp generate_token do
     bytes = :crypto.strong_rand_bytes(@token_byte_length)
     plaintext = @harness_prefix <> Base.url_encode64(bytes, padding: false)
