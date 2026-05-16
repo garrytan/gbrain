@@ -73,6 +73,11 @@ config :gbrain, GBrainWeb.Endpoint,
 # Enable dev routes for dashboard and mailbox
 config :gbrain, dev_routes: true
 
+# Local dev runs the @overton.xyz gate as a passthrough so we don't
+# have to sign in just to use internal tools like the brand workshop
+# at /branding/graphics. Strict in staging / prod (flag unset).
+config :gbrain, :overton_gate_open?, true
+
 # In dev, render outgoing mail to the in-process mailbox; the Swoosh
 # preview UI mounts at /dev/mailbox so we can read what we sent without
 # touching a real provider. Swap to Resend at runtime by setting

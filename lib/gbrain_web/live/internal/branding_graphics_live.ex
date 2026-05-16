@@ -1,7 +1,7 @@
-defmodule GBrainWeb.Dev.BrandingGraphicsLive do
+defmodule GBrainWeb.Internal.BrandingGraphicsLive do
   @moduledoc """
-  Dev-only workshop at `/branding/graphics` for iterating on the
-  brand sketch style.
+  Internal-only workshop at `/branding/graphics` for iterating on
+  the brand sketch style.
 
   Two text inputs (style preamble + subject prompt), one Generate
   button, an async-rendered image, and a download link. No DB, no
@@ -10,9 +10,11 @@ defmodule GBrainWeb.Dev.BrandingGraphicsLive do
 
   ## Gating
 
-  Mounted only when `:dev_routes` is true (router-level gate). The
-  `mount/3` also calls `GBrainWeb.DevOnly.ensure!/0` as a runtime
-  tripwire.
+  Mounted in every environment but gated to signed-in `@overton.xyz`
+  users via `GBrainWeb.Auth.OvertonOnly`. Anyone else gets a 404
+  from the HTTP pipeline (`:require_overton`). The `live_session`
+  re-checks via the `on_mount/4` hook so sessions that lose
+  standing mid-flight are dropped.
 
   ## Async
 
@@ -54,8 +56,6 @@ defmodule GBrainWeb.Dev.BrandingGraphicsLive do
 
   @impl true
   def mount(_params, _session, socket) do
-    GBrainWeb.DevOnly.ensure!()
-
     {:ok,
      socket
      |> assign(:page_title, "Brand workshop")
