@@ -11,7 +11,7 @@ audience: team
 
 Your team has standing reports running across meetings, filings,
 press, alerts. Most days a few of them find something. The team
-doesn't want to read every report — they want one page that says
+doesn't want to read every report. They want one page that says
 *here's what mattered overnight, in order.*
 
 This ability writes that page.
@@ -19,9 +19,9 @@ This ability writes that page.
 ## What it does
 
 - Pulls findings from every standing report the team is running.
-- Ranks them — what's time-sensitive, what's net-new, what's likely
+- Ranks them: what's time-sensitive, what's net-new, what's likely
   to matter to today's meetings.
-- Writes them into a single brief: top items first, supporting items
+- Writes them into a single brief. Top items first, supporting items
   below, links to the source reports for anyone who wants more.
 - Delivers it on the team's chosen morning, to the chosen list.
 

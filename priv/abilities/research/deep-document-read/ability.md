@@ -1,6 +1,6 @@
 ---
 title: A deep read on a long document
-subtitle: A book, a 200-page filing, a transcript — read carefully, summarized faithfully.
+subtitle: A book, a 200-page filing, a transcript. Read carefully, summarized faithfully.
 tagline: Like sending a senior analyst to read it cover to cover and report back.
 ornament: "◑"
 time_to_first_value: one document
@@ -10,15 +10,14 @@ audience: team
 # The cover-to-cover read your team doesn't have time for
 
 Sometimes the document that matters is long. A book, a court
-opinion, a 200-page environmental review, a quarterly transcript.
-The team needs to know what's in it but nobody on the team has six
-hours.
+opinion, a 200-page review, a quarterly transcript. The team needs
+to know what's in it but nobody on the team has six hours.
 
 This ability does the six hours.
 
 ## What it does
 
-- Takes a document — PDF, EPUB, transcript, scanned text — and reads
+- Takes a document (PDF, EPUB, transcript, scanned text) and reads
   it end to end.
 - Returns a structured summary: thesis, key claims, evidence,
   notable passages, what's surprising, what's missing.
@@ -28,12 +27,11 @@ This ability does the six hours.
 
 ## The reveal
 
-A team drops the city's 180-page draft housing element into the
-brain on Tuesday. Wednesday morning the team has a six-page
-read-down: what the document proposes, the three points the prior
-draft contradicts, the four numbers worth fact-checking, and the
-section that's most likely to draw comment. Every claim points to a
-page number.
+A team drops a 180-page draft document into the brain on Tuesday.
+Wednesday morning the team has a six-page read-down: what the
+document proposes, the three points the prior draft contradicts,
+the four numbers worth checking, and the section that's most likely
+to draw comment. Every claim points to a page number.
 
 ## What it doesn't do
 

@@ -1,6 +1,6 @@
 ---
 title: Article drafts from the sources you've already gathered
-subtitle: Pitch, outline, or full draft — written off what your team already has.
+subtitle: Pitch, outline, or full draft, written off what your team already has.
 tagline: First draft on the page before the meeting, not after it.
 ornament: "✎"
 time_to_first_value: one article
@@ -9,18 +9,17 @@ audience: team
 
 # A first draft that knows what your team knows
 
-Most of the time the slow step isn't writing the article — it's
+Most of the time the slow step isn't writing the article. It's
 staring at a blank page after you've already done the reporting.
 This ability turns the reporting your team has already done into a
 first draft, in the voice your team writes in.
 
 ## What it does
 
-- Takes a brief: *"Draft a 600-word piece on the Planning Commission
-  vote on the Mission corridor, leading with the staff
-  recommendation."*
+- Takes a brief: *"Draft a 600-word piece on this week's planning
+  vote, leading with the staff recommendation."*
 - Reads every relevant source the team has saved or the standing
-  reports have already captured — agendas, filings, transcripts,
+  reports have already captured: agendas, filings, transcripts,
   prior pieces.
 - Returns an outline, a pitch, or a full draft, depending on what was
   asked for.
@@ -29,9 +28,9 @@ first draft, in the voice your team writes in.
 
 ## The reveal
 
-A reporter files at 4pm with a meeting at 7pm. By 4:15 there's a
-draft on the page, with footnotes pointing to the four documents it
-pulled facts from. The reporter spends the next hour editing voice
+A writer files at 4pm with a deadline at 7pm. By 4:15 there's a
+draft on the page, with footnotes pointing to the documents it
+pulled facts from. The writer spends the next hour editing voice
 and tightening the lede, not assembling raw material.
 
 ## What it doesn't do
