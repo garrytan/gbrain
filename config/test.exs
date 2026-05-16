@@ -16,6 +16,7 @@ config :gbrain, Oban, testing: :manual
 config :gbrain, GBrain.Mailer, adapter: Swoosh.Adapters.Test
 config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Stub
 config :gbrain, :google_module, GBrainTest.OAuth.GoogleStub
+config :gbrain, :overton_gate_open?, true
 config :gbrain, :gbrain_health_check, fn _ -> true end
 config :gbrain, :gbrain_sleep, fn _ -> :ok end
 config :gbrain, :provision_sleep, fn _ -> :ok end

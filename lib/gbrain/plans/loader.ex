@@ -49,6 +49,7 @@ defmodule GBrain.Plans.Loader do
       id: slug,
       name: require_string!(path, meta, "name"),
       description: string(meta, "description", ""),
+      image: string(meta, "image", ""),
       stripe: %{
         lookup_key: require_string!(path, stripe, "stripe.lookup_key"),
         price_cents: price_cents,

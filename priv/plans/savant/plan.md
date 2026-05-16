@@ -4,6 +4,7 @@ description: >
   Parallel investigations across dozens of sources. The
   editorial agenda drafted Sunday night. First drafts in your
   team's voice ready by Monday standup.
+image: /branding/plans/savant.png
 
 stripe:
   lookup_key: plan_savant_1000000

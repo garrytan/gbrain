@@ -51,6 +51,14 @@ defmodule GBrainWeb.Router do
     plug GBrainWeb.Admin.Auth
   end
 
+  # Overton-only pipeline: 404s anyone whose email isn't on the
+  # overton.xyz domain. Lets the team use Overton-internal surfaces
+  # (currently the brand workshop) in any environment without
+  # exposing them publicly. See GBrainWeb.Auth.OvertonOnly.
+  pipeline :require_overton do
+    plug GBrainWeb.Auth.OvertonOnly
+  end
+
   # ── Marketing site ─────────────────────────────────────────────
   # Public, anonymous-friendly. Lives at the root.
 
@@ -274,6 +282,18 @@ defmodule GBrainWeb.Router do
 
       live_dashboard "/dashboard", metrics: GBrainWeb.Telemetry
       forward "/mailbox", GBrainWeb.Plugs.DevMailbox
+    end
+  end
+
+  # Brand sketch workshop. Mounted in every environment but gated to
+  # signed-in @overton.xyz users via GBrainWeb.Auth.OvertonOnly so the
+  # team can use it in staging and production. Anyone else gets a 404.
+  scope "/", GBrainWeb.Internal do
+    pipe_through [:browser, :require_overton]
+
+    live_session :branding_workshop,
+      on_mount: [{GBrainWeb.Auth.OvertonOnly, :require_overton}] do
+      live "/branding/graphics", BrandingGraphicsLive, :index
     end
   end
 end

@@ -3,6 +3,7 @@ name: Explorer
 description: >
   The three-sentence point of any long email. A one-page brief
   before every meeting. Notes on every person you talk to.
+image: /branding/plans/explorer.png
 
 stripe:
   lookup_key: plan_explorer_20000
