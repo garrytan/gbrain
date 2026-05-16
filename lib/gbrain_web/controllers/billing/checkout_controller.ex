@@ -26,13 +26,46 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   # ── Harness (agent) flow ─────────────────────────────────────────
 
+  @doc """
+  GET /checkout/harness — render the tier picker. Anonymous visitors
+  get bounced through sign-in and back; signed-in visitors see three
+  plan cards and pick one. Picking a card POSTs to this same path
+  (see `harness_start/2`), which starts Stripe Checkout.
+  """
   def harness(conn, _params) do
     case conn.assigns[:current_user] do
       nil ->
         conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/checkout/harness"}")
 
-      user ->
-        begin_harness(conn, user, _ability = nil)
+      _user ->
+        conn
+        |> assign(:plans, Plans.all())
+        |> assign(:page_title, "New brain")
+        |> put_view(GBrainWeb.Billing.CheckoutHTML)
+        |> render(:harness_picker)
+    end
+  end
+
+  @doc """
+  GET /checkout/harness/:plan_id — start Stripe Checkout for the chosen
+  plan. Validates the plan_id against the catalog (so the URL can't be
+  used to start checkout for an arbitrary id) and hands off to
+  `begin_harness/3`.
+  """
+  def harness_start(conn, %{"plan_id" => plan_id}) when is_binary(plan_id) do
+    user = conn.assigns[:current_user]
+
+    cond do
+      is_nil(user) ->
+        conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/checkout/harness/#{plan_id}"}")
+
+      plan = Plans.get(plan_id) ->
+        begin_harness(conn, user, plan)
+
+      true ->
+        conn
+        |> put_flash(:error, "That plan doesn't exist.")
+        |> redirect(to: ~p"/checkout/harness")
     end
   end
 
@@ -90,17 +123,14 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   # ── Shared start logic ───────────────────────────────────────────
 
-  defp begin_harness(conn, user, ability) do
+  defp begin_harness(conn, user, plan) do
     {:ok, org} = Orgs.ensure_default_for(user)
-    plan = harness_plan()
 
-    pending =
-      %{
-        "org_id" => org.id,
-        "name" => derive_harness_name(user),
-        "plan_id" => plan.id
-      }
-      |> maybe_put_ability(ability)
+    pending = %{
+      "org_id" => org.id,
+      "name" => derive_harness_name(user),
+      "plan_id" => plan.id
+    }
 
     conn
     |> put_session(:pending_harness, pending)
@@ -108,9 +138,6 @@ defmodule GBrainWeb.Billing.CheckoutController do
       success_path: ~p"/checkout/success?session_id={CHECKOUT_SESSION_ID}"
     )
   end
-
-  defp maybe_put_ability(pending, nil), do: pending
-  defp maybe_put_ability(pending, %{id: id}), do: Map.put(pending, "ability_id", id)
 
   defp begin_checkout(conn, plan, user, org, opts) do
     success_path = Keyword.fetch!(opts, :success_path)
@@ -135,16 +162,6 @@ defmodule GBrainWeb.Billing.CheckoutController do
           "Couldn't start checkout. Try again — and if it keeps happening, get in touch."
         )
         |> redirect(to: ~p"/workspace")
-    end
-  end
-
-  # The plan that drives harness provisioning. Hardcoded id so a future
-  # cheaper plan in `priv/plans/` can't accidentally become the default.
-  # See `Harnesses.plan_for/1` for the provision-side equivalent.
-  defp harness_plan do
-    case Plans.get("explorer") do
-      nil -> raise "explorer plan missing: priv/plans/explorer/plan.md should be present"
-      plan -> plan
     end
   end
 

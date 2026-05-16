@@ -7,18 +7,36 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
 
-  describe "GET /checkout/harness — blank agent" do
+  describe "GET /checkout/harness — tier picker" do
     test "anonymous visit bounces to /sign-in", %{conn: conn} do
       conn = get(conn, ~p"/checkout/harness")
       assert redirected_to(conn) =~ "/sign-in"
     end
 
-    test "signed-in user proceeds toward checkout (no error)", %{conn: conn} do
+    test "signed-in user sees a picker with every launch tier", %{conn: conn} do
       user = user_fixture()
       conn = conn |> session_as(user) |> get(~p"/checkout/harness")
-      assert conn.status in [302, 303]
-      flash_error = Phoenix.Flash.get(conn.assigns.flash, :error) || ""
-      refute flash_error =~ "ability"
+      body = html_response(conn, 200)
+
+      for plan <- GBrain.Plans.all() do
+        assert body =~ plan.name,
+               "expected the picker to list the #{plan.name} tier"
+      end
+    end
+  end
+
+  describe "GET /checkout/harness/:plan_id — start checkout" do
+    test "anonymous visit bounces to /sign-in with the plan preserved", %{conn: conn} do
+      conn = get(conn, ~p"/checkout/harness/explorer")
+      assert redirected_to(conn) =~ "/sign-in"
+      assert redirected_to(conn) =~ "explorer"
+    end
+
+    test "unknown plan flashes and returns to the picker", %{conn: conn} do
+      user = user_fixture()
+      conn = conn |> session_as(user) |> get(~p"/checkout/harness/does-not-exist")
+      assert redirected_to(conn) == "/checkout/harness"
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "doesn't exist"
     end
   end
 

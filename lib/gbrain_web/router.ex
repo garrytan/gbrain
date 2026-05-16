@@ -114,6 +114,7 @@ defmodule GBrainWeb.Router do
     pipe_through [:browser, :public_throttle]
 
     get "/checkout/harness", CheckoutController, :harness
+    get "/checkout/harness/:plan_id", CheckoutController, :harness_start
     get "/checkout/success", CheckoutController, :success
     get "/billing/portal", PortalController, :show
   end
