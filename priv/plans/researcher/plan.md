@@ -4,6 +4,7 @@ description: >
   Deep reads of 200-page filings. Dossiers on demand. The
   agendas, filings, and dockets your team should be reading
   every morning.
+image: /branding/plans/researcher.png
 
 stripe:
   lookup_key: plan_researcher_200000

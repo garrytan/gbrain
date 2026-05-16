@@ -26,6 +26,17 @@
             "focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
           ]}
         >
+          <div
+            :if={plan.image != ""}
+            class="aspect-square -mx-2 -mt-2 mb-4 flex items-center justify-center overflow-hidden"
+          >
+            <img
+              src={plan.image}
+              alt=""
+              aria-hidden="true"
+              class="w-full h-full object-contain transition-transform duration-500 group-hover:scale-[1.03]"
+            />
+          </div>
           <h2 class="display text-2xl leading-tight group-hover:text-primary transition-colors">
             {plan.name}
           </h2>
