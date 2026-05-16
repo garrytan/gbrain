@@ -138,96 +138,76 @@
       <span class="paper-rule flex-1 max-w-[8rem]"></span>
     </div>
 
-    <div class="grid md:grid-cols-12 gap-x-10 lg:gap-x-12 gap-y-8 items-start">
-      <%!--
-        Plate — the framed illustration. Sits on the left for even
-        rows, right for odd rows. Narrower than before so the
-        catalog gets the visual weight.
-      --%>
-      <figure class={[
-        "md:col-span-4 max-w-[18rem] md:max-w-none group",
-        rem(i, 2) == 1 && "md:col-start-9"
-      ]}>
-        <div :if={category.image != ""} class="relative">
-          <div class="aspect-square overflow-hidden rounded-[2px] ring-1 ring-base-content/10 shadow-[0_18px_44px_-26px_rgba(26,22,17,0.4)]">
-            <img
-              src={category.image}
-              alt=""
-              aria-hidden="true"
-              loading={if i == 0, do: "eager", else: "lazy"}
-              decoding="async"
-              class="w-full h-full object-contain transition-transform duration-[1200ms] ease-out group-hover:scale-[1.02]"
-            />
-          </div>
-          <%!-- Bracket marks at the plate corners; entirely decorative --%>
-          <span
-            aria-hidden="true"
-            class="absolute -top-1.5 -left-1.5 w-4 h-4 border-l border-t border-base-content/30"
-          >
-          </span>
-          <span
-            aria-hidden="true"
-            class="absolute -top-1.5 -right-1.5 w-4 h-4 border-r border-t border-base-content/30"
-          >
-          </span>
-          <span
-            aria-hidden="true"
-            class="absolute -bottom-1.5 -left-1.5 w-4 h-4 border-l border-b border-base-content/30"
-          >
-          </span>
-          <span
-            aria-hidden="true"
-            class="absolute -bottom-1.5 -right-1.5 w-4 h-4 border-r border-b border-base-content/30"
-          >
-          </span>
-        </div>
-        <figcaption class="mt-4 text-[10px] tracking-[0.25em] uppercase opacity-55 text-center">
-          Plate {roman(category.position)}<span class="not-italic">.</span>
-          <span class="display-italic normal-case tracking-normal text-sm opacity-90 ml-1">
+    <%!--
+      Facing-page plate-book spread. No square frame, no corner
+      brackets. The plate runs free on the cream paper at ~58% of
+      the row; its own vignette becomes the edge. A single vertical
+      hairline divides plate from catalog like the gutter between
+      facing pages of a printed book. Plate and catalog swap sides
+      on odd-indexed rows so the eye walks left/right/left/right
+      down the page. On phones the whole thing stacks linearly.
+    --%>
+    <div class={[
+      "flex flex-col gap-y-10 md:flex-row md:items-stretch md:gap-y-0",
+      rem(i, 2) == 1 && "md:flex-row-reverse"
+    ]}>
+      <figure
+        :if={category.image != ""}
+        class="md:basis-[58%] md:shrink-0 group"
+      >
+        <img
+          src={category.image}
+          alt=""
+          aria-hidden="true"
+          loading={if i == 0, do: "eager", else: "lazy"}
+          decoding="async"
+          class="block w-full h-auto max-w-none transition-transform duration-[1200ms] ease-out group-hover:scale-[1.015]"
+        />
+        <figcaption class="mt-3 text-[10px] tracking-[0.32em] uppercase font-mono opacity-50 text-center">
+          Plate {roman(category.position)}.<span class="display-italic normal-case tracking-normal text-sm opacity-90 ml-2">
             {category.title}.
           </span>
         </figcaption>
       </figure>
 
       <%!--
-        Catalog — the abilities list. On md+ this gets ~2/3 of the
-        grid (8 of 12 columns). For odd rows we move it to the left
-        and place the plate on the right.
+        Catalog side. Vertical hairline on the inner edge to read
+        as the gutter between facing pages — left border on even
+        rows, right border on odd rows. Catalog title carries the
+        load (the plate caption is small museum-label type).
       --%>
       <div class={[
-        "md:col-span-8",
-        rem(i, 2) == 1 && "md:col-start-1 md:row-start-1"
+        "md:flex-1 md:min-w-0",
+        rem(i, 2) == 0 && "md:pl-12 lg:pl-16 md:border-l md:border-base-content/15",
+        rem(i, 2) == 1 && "md:pr-12 lg:pr-16 md:border-r md:border-base-content/15"
       ]}>
         <p class="text-[10px] tracking-[0.32em] uppercase opacity-50 font-mono">
           Plate {roman(category.position)}
         </p>
         <h3
           id={"plate-#{category.id}"}
-          class="display text-4xl md:text-5xl mt-2 leading-[1.0] tracking-tight"
+          class="display text-5xl md:text-6xl mt-2 leading-[0.92] tracking-tight"
         >
           {category.title}<span class="display-italic">.</span>
         </h3>
-        <p class="mt-5 text-base text-base-content/70 leading-relaxed max-w-prose">
+        <p class="mt-5 text-base text-base-content/70 leading-relaxed max-w-md">
           {category.tagline}
         </p>
 
-        <p class="mt-10 text-[10px] tracking-[0.32em] uppercase opacity-50 font-mono">
-          Catalogue
-        </p>
-        <ol class="mt-3 border-t border-base-content/15">
-          <li :for={ability <- abilities}>
+        <ol class="mt-10 border-t border-base-content/20">
+          <li :for={{ability, idx} <- Enum.with_index(abilities)}>
             <.link
               navigate={~p"/abilities/#{ability.id}"}
-              class="group flex items-baseline gap-4 py-4 border-b border-base-content/15 hover:border-base-content/45 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 rounded-sm"
+              class="group grid grid-cols-[2.25rem_1fr_auto] items-baseline gap-x-4 py-5 border-b border-base-content/15 hover:border-base-content/50 transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 rounded-sm"
             >
-              <span class="ornament text-base opacity-45 group-hover:opacity-100 transition-opacity pt-0.5 shrink-0">
-                {ability.ornament}
+              <span class="font-mono text-[11px] tracking-[0.18em] uppercase opacity-35 group-hover:opacity-70 transition-opacity pt-1 text-right tabular-nums">
+                {roman(idx + 1) |> String.downcase()}
               </span>
-              <div class="flex-1 min-w-0">
+              <div class="min-w-0">
                 <h4 class="display text-lg leading-snug group-hover:text-primary transition-colors">
                   {ability.title}
                 </h4>
-                <p class="text-[13px] text-base-content/55 mt-0.5 leading-snug">
+                <p class="text-[13px] text-base-content/55 mt-1 leading-snug">
                   {ability.tagline}
                 </p>
               </div>
