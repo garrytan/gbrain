@@ -12,8 +12,8 @@ defmodule GBrain.Plans.Loader do
   Adapter-namespaced blocks group config by who consumes it:
 
     stripe:
-      lookup_key: plan_starter_20000
-      price_cents: 20000
+      lookup_key: plan_explorer_30000
+      price_cents: 30000
 
     docker:
       image: registry.fly.io/gbrain-runtime-openclaw:abc123def

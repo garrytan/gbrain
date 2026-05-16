@@ -17,12 +17,12 @@ defmodule GBrain.Plans do
   each field — no shared keys, no semantic mangling between platforms:
 
       ---
-      name: Starter
-      description: A starter brain for one or two researchers.
+      name: Explorer
+      description: A brain sized for one person's regular use.
 
       stripe:
-        lookup_key: plan_starter_20000
-        price_cents: 20000
+        lookup_key: plan_explorer_30000
+        price_cents: 30000
 
       docker:
         image: registry.fly.io/gbrain-runtime-openclaw:abc123def

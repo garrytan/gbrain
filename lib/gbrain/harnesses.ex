@@ -1043,8 +1043,8 @@ defmodule GBrain.Harnesses do
   end
 
   defp plan_for(%Harness{}) do
-    case GBrain.Plans.get("starter") do
-      nil -> raise "starter plan missing — priv/plans/starter/plan.md should be present"
+    case GBrain.Plans.get("explorer") do
+      nil -> raise "explorer plan missing: priv/plans/explorer/plan.md should be present"
       plan -> plan
     end
   end
