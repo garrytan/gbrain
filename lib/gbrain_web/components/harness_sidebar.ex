@@ -133,7 +133,7 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
     [
       %{
         section: :records,
-        label: "Records",
+        label: "Pages",
         navigate: ~p"/workspace/harnesses/#{harness.id}/records"
       }
     ]
