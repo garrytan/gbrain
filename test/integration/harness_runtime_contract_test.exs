@@ -351,7 +351,7 @@ defmodule GBrain.BrainRuntimeContractTest do
     end
   end
 
-  defp approve_in_container(container, token, request_id) do
+  defp approve_in_container(container, _token, request_id) do
     {_, 0} =
       System.cmd(
         "docker",
@@ -361,14 +361,9 @@ defmodule GBrain.BrainRuntimeContractTest do
           "gbrain",
           container,
           "openclaw",
-          "gateway",
-          "call",
-          "--token",
-          token,
-          "--json",
-          "--params",
-          Jason.encode!(%{requestId: request_id}),
-          "device.pair.approve"
+          "devices",
+          "approve",
+          request_id
         ],
         stderr_to_stdout: true
       )

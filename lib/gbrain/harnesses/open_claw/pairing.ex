@@ -204,23 +204,30 @@ defmodule GBrain.Harnesses.OpenClaw.Pairing do
   defp default_approve(
          %Harness{},
          %Machine{external_id: external_id} = machine,
-         token,
+         _token,
          request_id
        )
-       when is_binary(external_id) and is_binary(token) do
-    cmd = [
-      "openclaw",
-      "gateway",
-      "call",
-      "--token",
-      token,
-      "--json",
-      "--params",
-      Jason.encode!(%{requestId: request_id}),
-      "device.pair.approve"
-    ]
-
-    case Machines.exec(machine, cmd) do
+       when is_binary(external_id) do
+    # Use the high-level `openclaw devices approve <requestId>` CLI form
+    # rather than the low-level `openclaw gateway call device.pair.approve`.
+    # In 5.x the gateway-call form requires `operator.pairing` scope on
+    # the token; a fresh mothership device only has `operator.read +
+    # operator.write` advertised, so the gateway rejects with
+    # `missing scope: operator.read` (the scope-upgrade flow).
+    #
+    # The high-level CLI knows how to fall back to a local-only approve
+    # when the gateway scope check fails (it prints "Direct scope access
+    # failed; using local fallback. Approved …") and that local fallback
+    # is sufficient — once the device is in the paired table on disk,
+    # the next WS connect from the mothership lands paired.
+    #
+    # 4.x had a different CLI shape (`openclaw device pair approve`,
+    # singular) which we no longer support; v4 mothership only talks to
+    # v3-or-v4 runtimes, and any v3 runtime we have left was provisioned
+    # before the singular CLI was deprecated, so its initial pair is
+    # already in the paired table. The reprovision path always lands on
+    # a 5.x runtime image.
+    case Machines.exec(machine, ["openclaw", "devices", "approve", request_id]) do
       {:ok, _output} -> :ok
       {:error, _} = err -> err
     end
