@@ -364,6 +364,8 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
           idempotency_key: idempotency_key
         })
 
+        maybe_trip_and_alert(consumer)
+
         conn
         |> copy_response_headers(resp.headers)
         |> resp(resp.status, redact_body(response_body(resp.body)))
@@ -552,4 +554,51 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     |> send_resp()
     |> halt()
   end
+
+  # === Auto-trip + alert =================================================
+
+  # After every successful record_call, ask the Inference layer whether
+  # this consumer just crossed its monthly threshold. On a fresh trip,
+  # spawn the alert email (Task.start — failure must not block the
+  # response). Idempotent because the Inference module short-circuits
+  # once the entitlement is already in the shutoff state.
+  defp maybe_trip_and_alert(consumer) do
+    case Inference.maybe_auto_shutoff(consumer) do
+      :ok ->
+        :ok
+
+      {:tripped, info} ->
+        to = Application.get_env(:gbrain, :inference, []) |> Keyword.get(:alert_to)
+
+        if is_binary(to) and to != "" do
+          attrs = %{
+            consumer_label: consumer_label(consumer),
+            spend_cents: info.spend_cents,
+            threshold_cents: info.threshold_cents,
+            window_started_at: info.window_started_at,
+            recovery_recipe: recovery_recipe(consumer)
+          }
+
+          Task.start(fn ->
+            case to
+                 |> GBrainWeb.Emails.ThresholdTrippedEmail.build(attrs)
+                 |> GBrain.Mailer.deliver() do
+              {:ok, _} ->
+                :ok
+
+              {:error, reason} ->
+                Logger.error(
+                  "[inference] threshold-tripped alert delivery failed " <>
+                    "(consumer=#{inspect(consumer)}): #{inspect(reason)}"
+                )
+            end
+          end)
+        end
+
+        :ok
+    end
+  end
+
+  defp consumer_label({:harness, id}), do: "harness ##{id}"
+  defp recovery_recipe({:harness, id}), do: "mix gbrain.harness.inference.usage HARNESS=#{id}"
 end
