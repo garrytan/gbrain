@@ -63,20 +63,19 @@ defmodule GBrainWeb.Promo.PromoController do
 
   defp handle_redemption(conn, user, %PromoLink{} = link) do
     with {:ok, claimed} <- claim(link, user),
-         %{} = plan <- Plans.get(link.plan_id),
+         %{} <- Plans.get(link.plan_id),
          {:ok, org} <- Orgs.ensure_default_for(user),
          {:ok, harness} <- insert_harness(org, user),
          {:ok, _ent} <-
            Harnesses.record_entitlement(
              harness,
              nil,
-             plan.inference.threshold_cents,
-             trial_ends_at: trial_end(claimed.trial_days),
-             byok: claimed.byok
+             claimed.plan_id,
+             trial_ends_at: trial_end(claimed.trial_days)
            ),
          {:ok, _job} <- ProvisionHarness.enqueue(harness) do
       Logger.info(
-        "[promo] redeemed token=#{claimed.token} user=#{user.id} plan=#{claimed.plan_id} byok=#{claimed.byok} harness=#{harness.id}"
+        "[promo] redeemed token=#{claimed.token} user=#{user.id} plan=#{claimed.plan_id} harness=#{harness.id}"
       )
 
       conn

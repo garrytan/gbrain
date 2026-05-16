@@ -1,37 +1,25 @@
 defmodule Mix.Tasks.Gbrain.Promo.Mint do
   @moduledoc """
-  Mint one or more single-use promo URLs. Each URL provisions a BYOK
-  comp harness for the first signed-in user who hits it.
+  Mint one or more single-use promo URLs. Each URL provisions a comp
+  harness entitled to a `priv/plans/<plan_id>/plan.md` tier — the plan
+  itself declares the inference semantics (e.g. the `bring-your-own-key`
+  plan flags `inference.bring_your_own_key: true` so the proxy uses
+  the customer's key instead of the mothership's).
 
-      mix gbrain.promo.mint                              # one Explorer/30d link
+      mix gbrain.promo.mint                          # one bring-your-own-key / 30d link
       mix gbrain.promo.mint COUNT=200 LABEL=hackathon-2026
       mix gbrain.promo.mint COUNT=10 PLAN=researcher TRIAL_DAYS=14
       ./gb production mix gbrain.promo.mint COUNT=200 LABEL=launch-day
 
   Env vars:
 
-    * `COUNT`        (optional, default 1) — how many links to mint
-    * `LABEL`        (optional)            — human note attached to each row;
-                                             helpful for ops (e.g. the
-                                             event name). Not shown to
-                                             the redeemer.
-    * `PLAN`         (optional, default `explorer`) — plan id
-    * `TRIAL_DAYS`   (optional, default 30)         — how many days
-                                                      after redemption
-                                                      the entitlement
-                                                      expires
-    * `BYOK`         (optional, default true)       — set to `false`
-                                                      to mint a non-BYOK
-                                                      link (rare; promo
-                                                      defaults to BYOK
-                                                      so we don't pay
-                                                      for redeemers'
-                                                      inference)
-    * `BASE_URL`     (optional)                     — override the URL
-                                                      prefix in the
-                                                      printed output;
-                                                      defaults to the
-                                                      endpoint's URL
+    * `COUNT`      (optional, default 1)                       — how many links to mint
+    * `LABEL`      (optional)                                  — human note on each row
+    * `PLAN`       (optional, default `bring-your-own-key`)    — plan id slug
+    * `TRIAL_DAYS` (optional, default 30)                      — days after redemption
+                                                                 the entitlement expires
+    * `BASE_URL`   (optional)                                  — override the URL prefix
+                                                                 in the printed output
 
   Output: prints one URL per line, ready to paste into a sheet or
   hand off to the distribution list.
@@ -43,16 +31,17 @@ defmodule Mix.Tasks.Gbrain.Promo.Mint do
   alias GBrain.Plans
   alias GBrain.Promos
 
-  @shortdoc "Mint single-use promo URLs that provision a BYOK comp harness"
+  @shortdoc "Mint single-use promo URLs that provision a comp harness"
+
+  @default_plan_id "bring-your-own-key"
 
   @impl Mix.Task
   def run(_args) do
     Mix.Task.run("app.start")
 
     count = env_int("COUNT", 1)
-    plan_id = System.get_env("PLAN") || "explorer"
+    plan_id = System.get_env("PLAN") || @default_plan_id
     trial_days = env_int("TRIAL_DAYS", 30)
-    byok = env_bool("BYOK", true)
     label = System.get_env("LABEL")
     base_url = base_url()
 
@@ -62,7 +51,7 @@ defmodule Mix.Tasks.Gbrain.Promo.Mint do
 
     Mix.shell().info(
       IO.ANSI.bright() <>
-        "Minting #{count} #{plan_id} promo link(s), #{trial_days}d trial, byok=#{byok}" <>
+        "Minting #{count} #{plan_id} promo link(s), #{trial_days}d trial" <>
         IO.ANSI.reset()
     )
 
@@ -70,7 +59,6 @@ defmodule Mix.Tasks.Gbrain.Promo.Mint do
       attrs = %{
         "plan_id" => plan_id,
         "trial_days" => trial_days,
-        "byok" => byok,
         "label" => label
       }
 
@@ -96,13 +84,6 @@ defmodule Mix.Tasks.Gbrain.Promo.Mint do
           {n, ""} when n >= 0 -> n
           _ -> Mix.raise("#{name} must be a non-negative integer, got #{inspect(raw)}")
         end
-    end
-  end
-
-  defp env_bool(name, default) do
-    case System.get_env(name) do
-      nil -> default
-      raw -> raw |> String.downcase() |> String.trim() |> Kernel.in(~w(1 true t yes y))
     end
   end
 

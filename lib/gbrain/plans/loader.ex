@@ -64,7 +64,8 @@ defmodule GBrain.Plans.Loader do
         volume_gb: require_integer!(path, fly, "fly.volume_gb")
       },
       inference: %{
-        threshold_cents: require_integer!(path, inference, "inference.threshold_cents")
+        threshold_cents: require_integer!(path, inference, "inference.threshold_cents"),
+        bring_your_own_key: boolean(inference, "bring_your_own_key", false)
       },
       body_md: body_md,
       body_html: render_html(body_md),
@@ -141,6 +142,14 @@ defmodule GBrain.Plans.Loader do
   defp string(meta, key, default) do
     case Map.get(meta, key) do
       v when is_binary(v) and v != "" -> v
+      _ -> default
+    end
+  end
+
+  defp boolean(meta, key, default) do
+    case Map.get(meta, key) do
+      true -> true
+      false -> false
       _ -> default
     end
   end

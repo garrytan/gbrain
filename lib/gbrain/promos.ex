@@ -28,13 +28,14 @@ defmodule GBrain.Promos do
 
   @doc """
   Mint a new link for an operator to hand out. Returns the row;
-  caller composes the URL from `link.token`.
+  caller composes the URL from `link.token`. `attrs["plan_id"]`
+  picks which `priv/plans/<plan_id>/plan.md` the redeemer is
+  entitled to (typically `bring-your-own-key` for free distribution).
   """
   @spec mint(map()) :: {:ok, PromoLink.t()} | {:error, Ecto.Changeset.t()}
   def mint(attrs) do
     attrs
     |> Map.put("token", generate_token())
-    |> Map.put_new("byok", true)
     |> PromoLink.create_changeset()
     |> Repo.insert()
   end

@@ -13,15 +13,20 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
       assert redirected_to(conn) =~ "/sign-in"
     end
 
-    test "signed-in user sees a picker with every launch tier", %{conn: conn} do
+    test "signed-in user sees a picker with every sellable tier", %{conn: conn} do
       user = user_fixture()
       conn = conn |> session_as(user) |> get(~p"/checkout/harness")
       body = html_response(conn, 200)
 
-      for plan <- GBrain.Plans.all() do
+      for plan <- GBrain.Plans.sellable() do
         assert body =~ plan.name,
                "expected the picker to list the #{plan.name} tier"
       end
+
+      # Comp / internal tiers (price 0) like bring-your-own-key are
+      # not on the picker — they're only reachable via promo links.
+      refute body =~ "Bring your own key",
+             "comp tiers must not leak into the public picker"
     end
   end
 

@@ -36,18 +36,21 @@ defmodule GBrain.HarnessesTest do
       assert ent2.stripe_subscription_id == "sub_two"
     end
 
-    test "record_entitlement stamps threshold_cents on insert + update" do
+    test "record_entitlement stamps plan_id + derives threshold_cents from the plan" do
       harness = harness_fixture(org_fixture())
+      explorer = GBrain.Plans.get("explorer")
+      researcher = GBrain.Plans.get("researcher")
 
-      assert {:ok, ent1} = Harnesses.record_entitlement(harness, "sub_a", 10_000)
-      assert ent1.threshold_cents == 10_000
+      assert {:ok, ent1} = Harnesses.record_entitlement(harness, "sub_a", "explorer")
+      assert ent1.plan_id == "explorer"
+      assert ent1.threshold_cents == explorer.inference.threshold_cents
 
-      # Subsequent call with a different threshold reflects the new value
-      # (e.g., the user moved to a plan with a different cap and Stripe
-      # replayed the webhook).
-      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_a", 25_000)
+      # Subsequent call with a different plan reflects the new threshold
+      # (e.g., the user moved tiers and Stripe replayed the webhook).
+      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_a", "researcher")
       assert ent2.id == ent1.id
-      assert ent2.threshold_cents == 25_000
+      assert ent2.plan_id == "researcher"
+      assert ent2.threshold_cents == researcher.inference.threshold_cents
     end
 
     test "get_brain_by_subscription resolves through the entitlement" do

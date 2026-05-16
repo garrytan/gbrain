@@ -7,9 +7,11 @@ defmodule GBrain.Promos.PromoLink do
   schema "promo_links" do
     field :token, :string
     field :label, :string
+    # Slug from `priv/plans/<plan_id>/plan.md` — promo redeemers get
+    # entitled to this plan. For trial / hackathon distribution the
+    # plan is typically `bring-your-own-key`, but any plan slug works.
     field :plan_id, :string
     field :trial_days, :integer
-    field :byok, :boolean, default: true
 
     field :redeemed_at, :utc_datetime_usec
 
@@ -22,7 +24,7 @@ defmodule GBrain.Promos.PromoLink do
 
   def create_changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:token, :label, :plan_id, :trial_days, :byok])
+    |> cast(attrs, [:token, :label, :plan_id, :trial_days])
     |> validate_required([:token, :plan_id, :trial_days])
     |> validate_number(:trial_days, greater_than: 0, less_than_or_equal_to: 365)
     |> validate_length(:label, max: 120)

@@ -9,11 +9,11 @@ defmodule GBrain.PromosTest do
   describe "mint/1" do
     test "generates a unique URL-safe token and stores defaults" do
       assert {:ok, %PromoLink{} = link} =
-               Promos.mint(%{"plan_id" => "explorer", "trial_days" => 30})
+               Promos.mint(%{"plan_id" => "bring-your-own-key", "trial_days" => 30})
 
       assert byte_size(link.token) >= 40, "token should be ~43 chars of base64url"
       assert link.token =~ ~r/^[A-Za-z0-9_-]+$/
-      assert link.byok == true
+      assert link.plan_id == "bring-your-own-key"
       assert link.redeemed_at == nil
       assert link.redeemed_by_user_id == nil
     end
