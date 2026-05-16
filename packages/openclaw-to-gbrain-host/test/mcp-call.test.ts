@@ -119,14 +119,14 @@ describe("POST /gbrain/call/:tool — happy path", () => {
   test("treats an empty body as `{}` rather than rejecting", async () => {
     f = await startFixture();
 
-    const token = mint("POST", "/gbrain/call/stats");
-    const res = await fetch(`${f.baseUrl}/gbrain/call/stats`, {
+    const token = mint("POST", "/gbrain/call/recall");
+    const res = await fetch(`${f.baseUrl}/gbrain/call/recall`, {
       method: "POST",
       headers: { authorization: `Bearer ${token}` },
     });
 
     expect(res.status).toBe(200);
-    expect(f.calls[0]).toEqual({ tool: "stats", args: {} });
+    expect(f.calls[0]).toEqual({ tool: "recall", args: {} });
   });
 });
 

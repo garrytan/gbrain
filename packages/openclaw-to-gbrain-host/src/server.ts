@@ -213,7 +213,6 @@ const ALLOWED_TOOLS = new Set([
   "recall",
   "put_page",
   "list_links",
-  "stats",
 ]);
 const SAFE_TOOL_NAME = /^[a-z_][a-z0-9_]*$/;
 const MAX_BODY_BYTES = 64 * 1024;
