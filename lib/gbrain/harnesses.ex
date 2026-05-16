@@ -91,6 +91,18 @@ defmodule GBrain.Harnesses do
     |> Repo.all()
   end
 
+  @doc """
+  The most recently inserted harness in an org, or nil. Used by the
+  promo controller's `redirect_to_user_harness` so a return visitor
+  who just provisioned a brain lands on that brain, not whichever
+  older one happens to sort first by name.
+  """
+  @spec most_recent_for_org(Org.t()) :: Harness.t() | nil
+  def most_recent_for_org(%Org{id: org_id}) do
+    from(h in Harness, where: h.org_id == ^org_id, order_by: [desc: h.inserted_at], limit: 1)
+    |> Repo.one()
+  end
+
   @doc "Harness plus its entitlement, machine, and machine_fly_detail (if any)."
   @spec with_runtime(Harness.t()) :: Harness.t()
   def with_runtime(%Harness{} = harness) do

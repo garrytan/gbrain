@@ -154,13 +154,19 @@ defmodule GBrainWeb.Promo.PromoController do
   defp redirect_to_user_harness(conn, user) do
     {:ok, org} = Orgs.ensure_default_for(user)
 
-    case Harnesses.list_for_org(org) do
-      [%Harness{} = h | _] ->
+    # Most recent harness wins. The promo flow used to pick the
+    # alphabetical-first brain in the org (`Harnesses.list_for_org`
+    # default order), which let a duplicate POST after a BYOK
+    # redemption drop the user into whatever older platform-key
+    # brain happened to sort first — the BYOK gate then saw the
+    # wrong harness and let the user through to chat.
+    case Harnesses.most_recent_for_org(org) do
+      %Harness{} = harness ->
         conn
-        |> put_flash(:info, "You're already set up — picking up where you left off.")
-        |> redirect(to: ~p"/workspace/harnesses/#{h.id}/chats")
+        |> put_flash(:info, "You're already set up. Picking up where you left off.")
+        |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chats")
 
-      _ ->
+      nil ->
         conn
         |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
         |> redirect(to: ~p"/workspace")
