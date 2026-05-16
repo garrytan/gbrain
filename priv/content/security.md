@@ -1,7 +1,7 @@
 ---
 title: Security
 subtitle: How gbrain.io is built and how it's operated.
-updated_at: 2026-05-17
+updated_at: 2026-05-18
 ---
 
 # At a glance
@@ -75,7 +75,6 @@ We do not run a 24/7 on-call rotation today. Production releases are watched dur
 ## 7. Logging and monitoring
 
 - **Application logs.** Logs from our services, retained 30 days. They include request identifiers, durations, status codes, and anonymized user identifiers. They do not include request bodies or response bodies.
-- **Audit log.** Workspace-scoped log of administrative actions (sign-in, brain provisioned, brain destroyed, member added, member removed, OAuth token refreshed). Retained 1 year.
 - **Platform logs.** Compute-provider platform logs and metrics, retained per that provider's terms.
 - **Activity stream.** Each brain emits a stream of what it's doing (requests received, operations performed, notifications sent). This is visible to your workspace's admins through the brain's UI; it isn't transmitted off the brain except to render that UI.
 
@@ -87,7 +86,7 @@ A few classes of risk are intrinsic to LLM-agent systems. We don't pretend they'
 
 - **Supply chain compromise.** Open-source dependencies, system images we build on, and the AI provider itself are all potential vectors. Best-effort mitigations in place: every code change is scanned for known vulnerabilities and leaked credentials before it can be merged, production builds pin every dependency to a specific version verified by cryptographic hash, system images are sourced from upstream-signed releases, and each brain's outbound network is restricted to the small set of endpoints it actually needs. We do not run runtime intrusion detection at this time.
 
-- **AI provider side.** Anything in a prompt your brain constructs travels to the AI provider, and the provider's retention and access policies govern it once it leaves your brain. By default we use Anthropic, whose published policy is the source of truth there. The [Bring your own AI key](#12-bring-your-own-ai-key) option exists for customers who'd rather contract with the provider directly. We don't add a separate retention pipeline of our own.
+- **AI provider side.** Anything in a prompt your brain constructs travels to the AI provider, and the provider's retention and access policies govern it once it leaves your brain. By default we use Anthropic, whose published policy is the source of truth there. If you'd rather contract with the provider directly and supply your own key, see [section 12](#12-bring-your-own-ai-key). We don't add a separate retention pipeline of our own.
 
 ## 9. Vulnerability handling
 
@@ -137,7 +136,7 @@ For customers who require an attestation we don't yet hold, contact [security@ov
 
 ## 12. Bring your own AI key
 
-By default, brains call the AI provider using our key, billed through your gbrain subscription. Customers can opt to provide their own provider key on a per-workspace basis. In that case, the provider bills you directly and the model traffic carries your key, not ours.
+By default, brains call the AI provider using our key, billed through your gbrain subscription. If you need to contract with the AI provider directly and have your brain's traffic carry your own provider key, talk to us at [legal@overton.xyz](mailto:legal@overton.xyz); we'll get you set up.
 
 Self-hosting the AI model isn't supported today.
 

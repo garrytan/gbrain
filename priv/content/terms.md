@@ -1,7 +1,7 @@
 ---
 title: Terms of service
 subtitle: The agreement that governs your use of gbrain.io.
-updated_at: 2026-05-17
+updated_at: 2026-05-18
 ---
 
 These terms govern access to **gbrain.io**, operated by **The Overton Window Company, Inc.** ("we," "us," "Overton"). They apply to anyone who creates an account or uses the service ("you," "Customer," "your organization").
@@ -117,7 +117,7 @@ To the extent the law allows, we disclaim implied warranties of merchantability,
 
 To the extent the law allows, neither party is liable to the other for indirect, incidental, special, consequential, or punitive damages arising out of or relating to this agreement.
 
-Each party's total cumulative liability arising out of or relating to this agreement is capped at the fees you paid us in the twelve months immediately before the event giving rise to the claim. (Or, for free accounts, capped at $100.)
+Each party's total cumulative liability arising out of or relating to this agreement is capped at the fees you paid us in the twelve months immediately before the event giving rise to the claim.
 
 These limits don't apply to fraud, willful misconduct, or anything else that's non-waivable as a matter of law.
 
