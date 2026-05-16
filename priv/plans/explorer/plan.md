@@ -5,7 +5,6 @@ description: A brain for the curious. Read with you, remember what you've shown 
 stripe:
   lookup_key: plan_explorer_20000
   price_cents: 20000
-  was_price_cents: 30000
 
 docker:
   image: registry.fly.io/gbrain-runtime-openclaw:latest

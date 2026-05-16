@@ -5,7 +5,6 @@ description: A brain for the rare polymathic workload. Cross-domain depth, no ce
 stripe:
   lookup_key: plan_savant_1000000
   price_cents: 1000000
-  was_price_cents: 1200000
 
 docker:
   image: registry.fly.io/gbrain-runtime-openclaw:latest

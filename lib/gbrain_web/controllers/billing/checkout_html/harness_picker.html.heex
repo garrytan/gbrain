@@ -30,18 +30,7 @@
             {plan.name}
           </h2>
           <p class="mt-2 display text-xl text-base-content/80">
-            <span
-              :if={plan.stripe.was_price_cents}
-              class="opacity-50 line-through mr-2 font-normal"
-            >{price_display(plan.stripe.was_price_cents)}</span>{price_display(
-              plan.stripe.price_cents
-            )}
-            <span
-              :if={plan.stripe.was_price_cents}
-              class="ml-2 text-xs uppercase tracking-[0.15em] opacity-60 align-middle"
-            >
-              launch
-            </span>
+            {price_display(plan.stripe.price_cents)}
           </p>
           <p class="mt-5 text-base text-base-content/70 leading-relaxed">
             {plan.description}

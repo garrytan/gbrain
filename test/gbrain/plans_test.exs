@@ -18,7 +18,6 @@ defmodule GBrain.PlansTest do
 
     assert plan.stripe.lookup_key == "plan_explorer_20000"
     assert plan.stripe.price_cents == 20000
-    assert plan.stripe.was_price_cents == 30000
 
     assert plan.docker.image =~ "gbrain-runtime-openclaw"
 
