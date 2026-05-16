@@ -626,6 +626,15 @@ The framing: **a Harness wraps an Agent + gbrain + integrations** — one produc
 - **Health status (observation) ≠ Machine status (intent).** `machine.status` is what the lifecycle wants the machine to be doing (`:pending → :provisioning → :running → :degraded → :upgrading → :stopped → :destroying → :destroyed`). `health.status` is what the monitor *currently observes* (`:healthy / :degraded / :starting / :unreachable / :unknown`). They overlap on `:degraded` — same word, different field, different meaning. Read both, not just one. Full breakdown in [`docs/healthcheck.md`](docs/healthcheck.md).
 - **Adapter** = an `Infra.MachineAdapter` implementation. The Harness's `machine.adapter` field records which one was used. Per-adapter detail tables (`machine_fly_details`) hold provider-specific metadata.
 - **Target** = a deploy destination for the mothership — `staging` or `production`. Both build with `MIX_ENV=:prod`; they differ in which credentials they unlock and which Fly resources they touch. Selected at runtime via `GBRAIN_TARGET`; assets live under `targets/<name>/`. Distinct from `MIX_ENV` — that's the build env, "target" is where it deploys.
+
+  **Target → public hostname** (load-bearing; don't confuse them):
+
+  | Target | Public hostname | Fly app | Fly org |
+  |--------|-----------------|---------|---------|
+  | `staging` | `gbrain.lol` | `gbrain-staging` | `gbrain` |
+  | `production` | `gbrain.io` | `gbrain-production` | `gbrain-production` |
+
+  Source of truth: `targets/<target>/fly.toml` → `PHX_HOST`. Domain ownership is also visible via `flyctl certs list --app <fly-app>`. **Staging is `.lol`. Production is `.io`. These are permanent — `.lol` stays on staging, do not "cut it over."**
 - **Work log** = the UI surface that shows the org what its harnesses have been doing — cron fires, crawls, findings, notifications. Read off openclaw's session state; no separate persistence.
 - **Control plane** = our Phoenix app (manages users, orgs, harnesses, billing, auth). Sometimes called the *mothership* in the planning docs.
 - **Mothership** = synonym for control plane in `docs/plans/`.
