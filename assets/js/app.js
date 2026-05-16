@@ -341,8 +341,10 @@ const liveSocket = new LiveSocket("/live", Socket, {
   },
 })
 
-// Show progress bar on live navigation and form submits
-topbar.config({barColors: {0: "#29d"}, shadowColor: "rgba(0, 0, 0, .3)"})
+// Show progress bar on live navigation and form submits. Color is
+// brand sage (see docs/brand.md); topbar.js accepts any browser-valid
+// CSS color string.
+topbar.config({barColors: {0: "oklch(58% 0.072 155)"}, shadowColor: "rgba(0, 0, 0, .3)"})
 window.addEventListener("phx:page-loading-start", _info => topbar.show(300))
 window.addEventListener("phx:page-loading-stop", _info => topbar.hide())
 
