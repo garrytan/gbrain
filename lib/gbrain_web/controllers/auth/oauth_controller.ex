@@ -202,12 +202,12 @@ defmodule GBrainWeb.Auth.OAuthController do
     GBrainWeb.Endpoint.url() <> ~p"/auth/google/callback"
   end
 
-  # return_to wins if set (e.g. /workspace/join/:token); ability flow is
-  # the legacy default; root is the final fallback.
-  defp redirect_back(ability, return_to)
+  # return_to wins if set (e.g. /workspace/join/:token); otherwise we
+  # land at root. The `ability` param is preserved on the function head
+  # for compatibility with callers still threading it, but ability
+  # checkout isn't publicly routed today so we ignore it.
   defp redirect_back(_ability, "/" <> _ = return_to), do: return_to
-  defp redirect_back("", _), do: ~p"/"
-  defp redirect_back(ability, _), do: ~p"/checkout/abilities/#{ability}"
+  defp redirect_back(_ability, _), do: ~p"/"
 
   # Only accept absolute internal paths to avoid open-redirect. Reject
   # protocol-relative ("//evil.com") and any scheme-prefixed value.
@@ -221,11 +221,11 @@ defmodule GBrainWeb.Auth.OAuthController do
 
   defp sanitize_return_to(_), do: nil
 
-  # After a link, bring the user to /account so they can see the new Gmail
-  # land in the list (unless they came from an ability flow, in which case
-  # continue straight to checkout).
-  defp redirect_back_linked(""), do: ~p"/workspace/account"
-  defp redirect_back_linked(ability), do: ~p"/checkout/abilities/#{ability}"
+  # After a link, bring the user to /account so they can see the new
+  # connected service. Ability-driven checkout isn't publicly routed
+  # today, so we always go to /account regardless of any threaded
+  # ability id.
+  defp redirect_back_linked(_ability), do: ~p"/workspace/account"
 
   defp random_state do
     :crypto.strong_rand_bytes(16) |> Base.url_encode64(padding: false)

@@ -115,8 +115,8 @@ defmodule GBrainWeb.Auth.PostSignIn do
     if String.contains?(return_to, ":"), do: ~p"/", else: return_to
   end
 
-  defp destination_path(ability, _) when is_binary(ability) and ability != "",
-    do: ~p"/checkout/abilities/#{ability}"
-
-  defp destination_path(_, _), do: ~p"/"
+  # Abilities aren't routed publicly today; any `ability` carried in
+  # from the OAuth flow is ignored and the user is sent to the
+  # default destination.
+  defp destination_path(_ability, _), do: ~p"/"
 end

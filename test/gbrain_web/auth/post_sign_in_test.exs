@@ -30,12 +30,12 @@ defmodule GBrainWeb.Auth.PostSignInTest do
       assert redirected_to(conn) == "/workspace/account"
     end
 
-    test "named user → ability checkout when return_to absent" do
+    test "named user → root when only an ability is provided (ability checkout isn't routed today)" do
       user = insert_user!(email: "a@b.com", name: "Bob")
 
       conn = PostSignIn.complete(fresh_conn(), user, ability: "people-notes")
 
-      assert redirected_to(conn) =~ "/checkout/abilities/people-notes"
+      assert redirected_to(conn) == ~p"/"
     end
   end
 

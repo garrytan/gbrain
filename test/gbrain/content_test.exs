@@ -7,7 +7,7 @@ defmodule GBrain.ContentTest do
     privacy = Content.get("privacy")
     assert privacy
     assert privacy.title == "Privacy"
-    assert privacy.body_html =~ "Fly Machine"
+    assert privacy.body_html =~ "dedicated compute"
   end
 
   test "loads the trust pages added with /trust/* routes" do
