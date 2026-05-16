@@ -4,6 +4,13 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.18.3] - 2026-05-16
+
+### Added
+- **Thrive LA's full LA city/county slate** on the June 2026 voter guide (skipped in #1027 because the races weren't in election 136): Mayor, City Attorney, Controller, 8 City Council districts, County Assessor, County Sheriff, LAUSD Board District 4, 9 Superior Court judge offices, and 4 LA ballot measures (Prop CB/TC/TT, Measure ER) — each with Thrive LA's endorsed candidate(s) fully formed (party, role_title, bio) and the Thrive LA endorsement attached. Mayor also records Nithya Raman as a Thrive LA `opposed` position.
+- **Thien Ho's CA-06 congressional race** (with incumbent Ami Bera as documented opponent). Researched his endorsers: none are Garry's List partner orgs, so the CA-06 candidacies accurately carry no partner endorsement.
+- Idempotent post-deploy rake `t20260516_161500_voter_guide_la_slate_and_ca06` (transaction-wrapped, dry-run verified: 24 races, 29 people, 29 candidacies, 4 measures). No seed edits, no migrations, mirrors the #1019 CA-14 race-creation pattern.
+
 ## [1.34.18.2] - 2026-05-15
 
 ### Added

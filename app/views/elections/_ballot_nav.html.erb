@@ -22,6 +22,8 @@
       "San Mateo County"
     when /\Aocd-division\/country:us\/state:ca\/(county:santa_clara|place:san_jose|place:sunnyvale|place:cupertino|place:mountain_view|place:palo_alto|place:santa_clara|place:milpitas|place:gilroy|place:morgan_hill)/
       "Santa Clara County"
+    when /\Aocd-division\/country:us\/state:ca\/(county:los_angeles|place:los_angeles)/
+      "Los Angeles County"
     else
       "Other"
     end
@@ -33,6 +35,7 @@
     "San Francisco",
     "San Mateo County",
     "Santa Clara County",
+    "Los Angeles County",
     "Other"
   ]
   race_buckets    = races.map { |r| bucket_label.call(r.ocd_id) }.uniq
