@@ -36,6 +36,20 @@ defmodule GBrain.HarnessesTest do
       assert ent2.stripe_subscription_id == "sub_two"
     end
 
+    test "record_entitlement stamps threshold_cents on insert + update" do
+      harness = harness_fixture(org_fixture())
+
+      assert {:ok, ent1} = Harnesses.record_entitlement(harness, "sub_a", 10_000)
+      assert ent1.threshold_cents == 10_000
+
+      # Subsequent call with a different threshold reflects the new value
+      # (e.g., the user moved to a plan with a different cap and Stripe
+      # replayed the webhook).
+      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_a", 25_000)
+      assert ent2.id == ent1.id
+      assert ent2.threshold_cents == 25_000
+    end
+
     test "get_brain_by_subscription resolves through the entitlement" do
       org = org_fixture()
       harness = harness_fixture(org)

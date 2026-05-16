@@ -109,18 +109,32 @@ defmodule GBrain.Harnesses do
 
   # ── Entitlements ────────────────────────────────────────────────
 
-  @spec record_entitlement(Harness.t(), String.t() | nil) ::
+  @doc """
+  Insert (or update if already present) the harness's entitlement
+  row. `threshold_cents` is the per-month inference spend cap stamped
+  from the plan's frontmatter; it's set on insert and on update so
+  re-running the success handler (Stripe retries the webhook, or the
+  user reloads the success page) reflects the current plan value.
+  """
+  @spec record_entitlement(Harness.t(), String.t() | nil, integer() | nil) ::
           {:ok, Entitlement.t()} | {:error, Ecto.Changeset.t()}
-  def record_entitlement(%Harness{id: harness_id}, stripe_subscription_id) do
+  def record_entitlement(%Harness{id: harness_id}, stripe_subscription_id, threshold_cents \\ nil) do
     case Repo.get_by(Entitlement, harness_id: harness_id) do
       nil ->
-        %{harness_id: harness_id, stripe_subscription_id: stripe_subscription_id}
+        %{
+          harness_id: harness_id,
+          stripe_subscription_id: stripe_subscription_id,
+          threshold_cents: threshold_cents
+        }
         |> Entitlement.changeset()
         |> Repo.insert()
 
       %Entitlement{} = existing ->
         existing
-        |> Entitlement.update_changeset(%{stripe_subscription_id: stripe_subscription_id})
+        |> Entitlement.update_changeset(%{
+          stripe_subscription_id: stripe_subscription_id,
+          threshold_cents: threshold_cents
+        })
         |> Repo.update()
     end
   end

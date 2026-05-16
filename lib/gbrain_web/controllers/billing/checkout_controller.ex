@@ -191,7 +191,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
         {:already_provisioned, existing, org}
 
       nil ->
-        with {:ok, {user_id, _org_id_from_ref, _plan_id}} <-
+        with {:ok, {user_id, _org_id_from_ref, plan_id}} <-
                parse_client_ref(session["client_reference_id"]),
              user when not is_nil(user) <- Accounts.get_user(user_id),
              {:ok, _customer} <-
@@ -200,9 +200,22 @@ defmodule GBrainWeb.Billing.CheckoutController do
              org_id <- Map.get(pending, "org_id"),
              org when not is_nil(org) <- org_id && GBrain.Repo.get(GBrain.Orgs.Org, org_id),
              {:ok, harness} <- create_harness(org, pending, acting_user: user),
-             {:ok, entitlement} <- Harnesses.record_entitlement(harness, subscription_id) do
+             {:ok, entitlement} <-
+               Harnesses.record_entitlement(harness, subscription_id, plan_threshold(plan_id)) do
           {:ok, harness, entitlement, org}
         end
+    end
+  end
+
+  # Resolve `plan.inference.threshold_cents` from the plan id we
+  # parsed out of Stripe's client_reference_id. nil if the plan is
+  # unknown (shouldn't happen in practice — the user just paid for it
+  # — but better than a crash, and the proxy falls back to the
+  # system-wide floor when threshold_cents is nil).
+  defp plan_threshold(plan_id) do
+    case GBrain.Plans.get(plan_id) do
+      %{inference: %{threshold_cents: cents}} -> cents
+      _ -> nil
     end
   end
 
