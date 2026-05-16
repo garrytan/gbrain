@@ -1,7 +1,7 @@
 ---
 title: Privacy
 subtitle: What we collect, where it lives, what we do with it.
-updated_at: 2026-05-15
+updated_at: 2026-05-17
 ---
 
 # The short version
@@ -28,7 +28,7 @@ This page is the controller-facing description of how we handle personal data. C
 
 We collect three categories of data:
 
-- **Account data**. The email address Google asserts at sign-in, the workspace name and URL identifier you choose, the role of each user in the workspace, billing identifiers (Stripe customer id), and an audit log of administrative actions (who signed in, when a brain was created, when an OAuth token was refreshed).
+- **Account data**. The email address you sign in with (asserted by Google when you use Google sign-in, or verified by an email magic link when you use that path), the workspace name and URL identifier you choose, the role of each user in the workspace, billing identifiers (Stripe customer id), and an audit log of administrative actions (who signed in, when a brain was created, when an OAuth token was refreshed).
 
 - **Customer data**. Anything you or an AI client you've connected writes to your brain (markdown notes, structured records, metadata) and anything your brain writes in response. Customer data lives on your brain's compute as described in section 4, not in our control plane.
 
@@ -63,6 +63,7 @@ We use the following subprocessors to deliver the service:
 | Anthropic | Default AI provider invoked by brains | US |
 | Stripe | Subscription billing, payment processing | US |
 | Google | OAuth sign-in, plus OAuth scopes a brain uses to access services you've authorized | US |
+| Resend | Email delivery (magic-link sign-in, account notifications) | US |
 
 Adding or changing a subprocessor for material processing of customer personal data triggers email notice to workspace admins at least 30 days before the change takes effect. For emergency replacements (a subprocessor going out of business, for example) we'll notify as soon as practical.
 

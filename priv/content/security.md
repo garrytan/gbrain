@@ -1,7 +1,7 @@
 ---
 title: Security
 subtitle: How gbrain.io is built and how it's operated.
-updated_at: 2026-05-16
+updated_at: 2026-05-17
 ---
 
 # At a glance
@@ -18,7 +18,7 @@ Two planes:
 
 - **Control plane.** Handles authentication, workspace management, billing, and brain orchestration. It holds workspace metadata, OAuth tokens (encrypted at the application layer), and audit records. It never holds your team's content.
 
-- **Per-brain compute.** Each brain runs on its own dedicated compute and its own encrypted storage volume, sized to that brain's plan tier. Brains have no public network address. The control plane reaches each brain over a private endpoint that isn't on the public internet. Brains cannot reach each other.
+- **Per-brain compute.** Each brain runs on its own dedicated compute and its own encrypted storage volume, sized to that brain's plan tier. Brains aren't reachable from the public internet on the inbound side; the control plane reaches each brain over a private endpoint. Brains can make outbound calls (notably to the AI provider and to external services their workspace has authorized) but cannot reach each other.
 
 The two planes are decoupled by design. Compromising the control plane does not by itself give an attacker the contents of a brain. Compromising a brain does not give them anything outside that brain.
 
@@ -26,7 +26,7 @@ The two planes are decoupled by design. Compromising the control plane does not 
 
 Each brain runs in a hardware-virtualized environment with its own kernel, memory, and process space, using the same class of isolation that backs serverless products at major cloud providers. Per brain:
 
-- Its own isolated private network. No public address. No inbound internet traffic. Outbound is scoped to what the brain needs (the AI provider, plus any external services its workspace has explicitly approved).
+- Its own isolated private network. Inbound from the public internet is blocked. Outbound is scoped to what the brain needs (the AI provider, plus any external services its workspace has explicitly approved).
 - Its own encrypted storage volume, mounted only inside that brain.
 - Platform-level traffic rules block brain-to-brain communication.
 
@@ -45,7 +45,7 @@ We do **not** offer end-to-end encryption. Your brain reads your team's content 
 
 ## 4. Authentication
 
-- **Sign-in:** Google OAuth only. We don't store passwords. We don't accept password sign-up.
+- **Sign-in:** Google OAuth or email magic link. We don't store passwords, and we don't accept password sign-up. Magic-link tokens are single-use, short-lived, and bound to the browser that requested them.
 - **Session:** signed cookies, secure flag, HTTP-only, SameSite=Lax. CSRF tokens enforced on all state-changing endpoints.
 - **Operator access:** Access to the admin surface is restricted to designated members of our team and isn't reachable by other users.
 - **API keys:** None today. The product surface is the web UI. A read-only programmatic API for customers will have its own authentication model when it is released.

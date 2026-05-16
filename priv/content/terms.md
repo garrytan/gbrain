@@ -1,7 +1,7 @@
 ---
 title: Terms of service
 subtitle: The agreement that governs your use of gbrain.io.
-updated_at: 2026-05-16
+updated_at: 2026-05-17
 ---
 
 These terms govern access to **gbrain.io**, operated by **The Overton Window Company, Inc.** ("we," "us," "Overton"). They apply to anyone who creates an account or uses the service ("you," "Customer," "your organization").
@@ -16,7 +16,7 @@ We may add, change, or remove features. We won't degrade core functionality you'
 
 ## 2. Accounts and authentication
 
-Sign-in is via Google OAuth. Each user account is identified by the email address Google asserts. You're responsible for the security of the Google account you use to sign in.
+Sign-in is via Google OAuth or an email magic link. Each user account is identified by the email address used to sign in. You're responsible for the security of the email account (and the Google account, if you sign in with one) tied to your gbrain.io account.
 
 A **workspace** (also called an "organization") is the billing and membership unit. One user is the **payor** for each workspace; that user's billing relationship covers the workspace's brains. Other users join the workspace as **admins** or **members**. Admins can create and delete brains; members can use them. Removing a member from a workspace doesn't delete brains the workspace owns.
 
