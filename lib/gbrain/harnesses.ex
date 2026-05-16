@@ -159,6 +159,44 @@ defmodule GBrain.Harnesses do
     end
   end
 
+  @doc """
+  True when this harness is on a Bring Your Own Key plan AND the
+  user paying for its org has no inference key on file. Used by the
+  workspace LiveViews as a hard gate: any brain-detail route checks
+  this and redirects to `/workspace/harnesses/:id/setup-key` when
+  it returns true.
+
+  Platform-key brains (Explorer / Researcher / Savant) short-circuit
+  to `false` on the plan check — they never see the wizard.
+  """
+  @spec needs_inference_key_setup?(Harness.t()) :: boolean()
+  def needs_inference_key_setup?(%Harness{} = harness) do
+    plan = plan_for(harness)
+
+    if plan.inference[:bring_your_own_key] == true do
+      case fetch_payor_customer(harness) do
+        %{inference_provider: p} when is_binary(p) and p != "" -> false
+        _ -> true
+      end
+    else
+      false
+    end
+  end
+
+  defp fetch_payor_customer(%Harness{} = harness) do
+    query =
+      from(h in Harness,
+        join: o in GBrain.Orgs.Org,
+        on: o.id == h.org_id,
+        join: c in GBrain.Customers.Customer,
+        on: c.user_id == o.payor_user_id,
+        where: h.id == ^harness.id,
+        select: c
+      )
+
+    Repo.one(query)
+  end
+
   @spec get_brain_by_subscription(String.t()) :: Harness.t() | nil
   def get_brain_by_subscription(stripe_subscription_id) when is_binary(stripe_subscription_id) do
     from(b in Harness,

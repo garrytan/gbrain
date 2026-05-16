@@ -179,7 +179,8 @@ defmodule GBrainWeb.Router do
     live_session :workspace,
       on_mount: [
         {GBrainWeb.LiveHelpers, :assign_current_user},
-        {GBrainWeb.Workspace.WaitlistMount, :enforce_waitlist}
+        {GBrainWeb.Workspace.WaitlistMount, :enforce_waitlist},
+        {GBrainWeb.Workspace.ByokGateMount, :enforce_byok_gate}
       ] do
       live "/", HomeLive, :index
       live "/account", AccountLive, :show
@@ -187,6 +188,8 @@ defmodule GBrainWeb.Router do
       live "/account/identities/:id/confirmation",
            AccountIdentityConfirmationLive,
            :show
+
+      live "/harnesses/:harness_id/setup-key", HarnessSetupKeyLive, :show
 
       live "/harnesses/:harness_id/chats", HarnessChatLive, :show
       live "/harnesses/:harness_id/chats/:chat_id", HarnessChatLive, :show
