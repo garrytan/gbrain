@@ -770,22 +770,63 @@ count(*) > N` makes the pattern visible.
   earlier worked briefly (44) — not data-state-dependent.
 - **Repros:** wipe harness, re-provision, wait ~60s, probe healthz
   from inside container — wedged.
-- **Fix (operator, tonight):** none confirmed. `supervisorctl` can't
-  reach its control socket (we don't expose `unix_http_server` in
-  supervisord.conf) so we can't even restart the gateway in-place.
-  Killing the gateway PID would let supervisord respawn it, buying
-  another ~30-60s of responsive window.
-- **Fix (upstream candidate):** pin to a different `OPENCLAW_VERSION`
-  in `docker/runtimes/openclaw/Dockerfile`. 2026.4.15 is current as
-  of 2026-05-15; either newer (`npm install -g openclaw@latest`) or
-  rollback to a known-good version may dodge the deadlock. ~10-min
-  iteration cycle via Fly remote builder.
+- **Fix (resolved 2026-05-16):** pin `OPENCLAW_VERSION=2026.5.12` in
+  `docker/runtimes/openclaw/Dockerfile`. Verified on staging harness
+  45: sustained 200s on the loopback /healthz over 60s, mothership
+  `ensure_paired/2` returns `:ok`, mothership `GBrainCall.call(h,
+  "list_pages", %{})` returns `{:ok, []}`. The wedge is specific to
+  2026.4.15. Iterate via Fly remote builder (`fly deploy
+  --remote-only --build-only --push --config /tmp/runtime-build.toml
+  --image-label latest --dockerfile docker/runtimes/openclaw/Dockerfile .`),
+  then `fly machine update <id> --app gbrain-app-<id> --image
+  registry.fly.io/gbrain-runtime-openclaw:latest --yes`.
 - **Legibility:** ❌ — the user sees "Harness is stopped /
   Agent is reporting trouble" with no surface to the root cause.
   The mothership probe correctly identifies "L1=unhealthy /
   L2=unreachable" but can't distinguish "container crashed" from
   "gateway alive but socket-deaf." Adding a derived signal for the
   latter (TCP-connects-but-no-HTTP-response) would help.
+
+---
+
+### Chat round-trip returns `final_response_timeout` despite agent generating a reply
+
+- **Layer:** runtime / openclaw protocol
+- **Evidence:** mothership calls
+  `GBrain.Harnesses.OpenClaw.chat(harness, "Reply ...", session_id:
+  "smoke", timeout_seconds: 60)`. The inference proxy on the
+  mothership logs `POST /inference/anthropic/v1/messages` returning
+  `200 in ~1s`. The openclaw log file inside the container shows the
+  agent's reply rendered (literal `hello` at the tail). The
+  mothership-side WS `await_final_response/3` in
+  `packages/openclaw_gateway/lib/openclaw_gateway.ex:439` times out:
+  no `{"type":"res","id":<chat-id>,...}` frame ever arrives on the
+  channel.
+- **Cause (suspected):** the openclaw 2026.5.12 final-response frame
+  shape changed, OR the plugin reports `session=missing` at gateway
+  startup
+  (`[openclaw-to-gbrain-host] captured services on gateway:startup —
+  cron=ok session=missing`), suggesting our `openclaw-to-gbrain-host`
+  plugin can no longer hook the session service it used to capture
+  on 4.x. Either the protocol moved, or the session-bus the plugin
+  hooks for chat-final relay isn't initialized when the plugin's
+  startup hook fires.
+- **Repros:** staging harness 45, openclaw 2026.5.12. Pair completes
+  cleanly. Single-message chat times out after 60s. Agent log shows
+  reply was generated.
+- **Fix (candidate):** read
+  `packages/openclaw-to-gbrain-host/src/session-capture.ts` (or
+  wherever the `gateway:startup` hook lives) against the 5.12
+  openclaw runtime — the session-service registration shape likely
+  needs to follow the new gateway lifecycle. Until that's done, the
+  warm-chat path through `OpenClaw.chat/3` is broken. Brain-content
+  reads via `GBrainCall.call/4` (list_pages, get_page, search) still
+  work, so the brain-browser surfaces are usable.
+- **Legibility:** ⚠️ — `:final_response_timeout` correctly tells
+  the operator the WS never closed the round-trip, but doesn't
+  distinguish "agent never spoke" from "agent spoke but the relay
+  didn't fire." A surface that tags `last_agent_log_at` vs
+  `last_relay_at` would let the UI explain the difference.
 
 ---
 
