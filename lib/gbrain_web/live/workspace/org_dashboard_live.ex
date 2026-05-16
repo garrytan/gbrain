@@ -105,7 +105,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
     case Repo.get_by(Entitlement, harness_id: harness.id) do
       %Entitlement{plan_id: id} when is_binary(id) ->
         case Plans.get(id) do
-          %{inference: %{byok: true}} -> true
+          %{inference: %{bring_your_own_key: true}} -> true
           _ -> false
         end
 

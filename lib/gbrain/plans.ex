@@ -59,7 +59,7 @@ defmodule GBrain.Plans do
             memory_mb: integer(),
             volume_gb: integer()
           },
-          inference: %{threshold_cents: integer() | nil, byok: boolean()},
+          inference: %{threshold_cents: integer() | nil, bring_your_own_key: boolean()},
           body_md: String.t(),
           body_html: String.t(),
           source_path: Path.t()
@@ -78,6 +78,14 @@ defmodule GBrain.Plans do
   @spec all() :: [t()]
   def all, do: @plans |> Enum.sort_by(& &1.stripe.price_cents)
 
+  @doc """
+  Plans that are sold for money — the catalog the picker shows. Skips
+  comp / internal tiers (priced at 0) that exist for the promo flow
+  but aren't directly purchasable.
+  """
+  @spec sellable() :: [t()]
+  def sellable, do: all() |> Enum.reject(&(&1.stripe.price_cents == 0))
+
   @doc "Fetch a plan tier by id. Returns nil if not found."
   @spec get(String.t() | atom()) :: t() | nil
   def get(id) when is_atom(id), do: get(Atom.to_string(id))
@@ -85,9 +93,9 @@ defmodule GBrain.Plans do
   def get(id) when is_binary(id),
     do: Enum.find(@plans, &(&1.id == id))
 
-  @doc "The default (cheapest) plan tier."
+  @doc "The default (cheapest) sellable plan tier."
   @spec default() :: t()
-  def default, do: all() |> hd()
+  def default, do: sellable() |> hd()
 
   @doc """
   The resolved Docker image URL for a plan, after applying any

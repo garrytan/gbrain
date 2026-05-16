@@ -81,7 +81,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Provision do
     # Comp harnesses default to the explorer tier — matches what
     # plan_for/1 falls back to when plan_id is nil. Pass it
     # explicitly so the entitlement row records the intent.
-    case Harnesses.record_entitlement(harness, nil, plan_id: "explorer") do
+    case Harnesses.record_entitlement(harness, nil, "explorer") do
       {:ok, _ent} -> :ok
       {:error, cs} -> Mix.raise("Entitlement insert failed: #{inspect(cs.errors)}")
     end

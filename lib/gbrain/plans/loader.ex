@@ -53,11 +53,11 @@ defmodule GBrain.Plans.Loader do
         other -> raise "plan at #{path}: `inference:` must be a map, got #{inspect(other)}"
       end
 
-    byok = boolean(inference, "byok", false)
+    bring_your_own_key = boolean(inference, "bring_your_own_key", false)
 
-    unless byok do
+    unless bring_your_own_key do
       Map.has_key?(inference, "threshold_cents") ||
-        raise "plan at #{path}: inference.threshold_cents required unless inference.byok is true"
+        raise "plan at #{path}: inference.threshold_cents required unless inference.bring_your_own_key is true"
     end
 
     price_cents = require_integer!(path, stripe, "stripe.price_cents")
@@ -81,11 +81,14 @@ defmodule GBrain.Plans.Loader do
         volume_gb: require_integer!(path, fly, "fly.volume_gb")
       },
       inference: %{
-        # nil when byok is true — the platform isn't paying, so there's
+        # nil when bring_your_own_key is true — the platform isn't paying, so there's
         # nothing to throttle.
         threshold_cents:
-          if(byok, do: nil, else: require_integer!(path, inference, "inference.threshold_cents")),
-        byok: byok
+          if(bring_your_own_key,
+            do: nil,
+            else: require_integer!(path, inference, "inference.threshold_cents")
+          ),
+        bring_your_own_key: bring_your_own_key
       },
       body_md: body_md,
       body_html: render_html(body_md),

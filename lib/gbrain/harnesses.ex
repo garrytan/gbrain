@@ -113,33 +113,35 @@ defmodule GBrain.Harnesses do
 
   @doc """
   Insert (or update if already present) the harness's entitlement
-  row. `threshold_cents` is the per-month inference spend cap stamped
-  from the plan's frontmatter; it's set on insert and on update so
-  re-running the success handler (Stripe retries the webhook, or the
-  user reloads the success page) reflects the current plan value.
+  row. `plan_id` points at `priv/plans/<plan_id>/plan.md` — the
+  plan file declares the inference semantics (threshold, key
+  source, machine size). `threshold_cents` is also stamped at
+  signup for hot-path lookup without crossing back into the plan
+  catalog on every request.
 
   Options:
 
     * `:trial_ends_at` — `DateTime.t()` for comp / trial entitlements
       (no Stripe subscription, but the harness should be cleaned up
       after that date).
-    * `:byok` — true when the harness's inference should use the
-      customer's own provider API key. Defaults to false (shared key).
   """
-  @spec record_entitlement(Harness.t(), String.t() | nil, integer() | nil, keyword()) ::
+  @spec record_entitlement(Harness.t(), String.t() | nil, String.t() | nil, keyword()) ::
           {:ok, Entitlement.t()} | {:error, Ecto.Changeset.t()}
   def record_entitlement(
         %Harness{id: harness_id},
         stripe_subscription_id,
-        threshold_cents \\ nil,
+        plan_id \\ nil,
         opts \\ []
       ) do
+    plan = plan_id && GBrain.Plans.get(plan_id)
+    threshold_cents = plan && plan.inference.threshold_cents
+
     attrs = %{
       harness_id: harness_id,
       stripe_subscription_id: stripe_subscription_id,
+      plan_id: plan_id,
       threshold_cents: threshold_cents,
-      trial_ends_at: Keyword.get(opts, :trial_ends_at),
-      byok: Keyword.get(opts, :byok, false)
+      trial_ends_at: Keyword.get(opts, :trial_ends_at)
     }
 
     case Repo.get_by(Entitlement, harness_id: harness_id) do
@@ -151,7 +153,7 @@ defmodule GBrain.Harnesses do
       %Entitlement{} = existing ->
         existing
         |> Entitlement.update_changeset(
-          Map.take(attrs, [:stripe_subscription_id, :threshold_cents, :trial_ends_at, :byok])
+          Map.take(attrs, [:stripe_subscription_id, :plan_id, :threshold_cents, :trial_ends_at])
         )
         |> Repo.update()
     end
@@ -1090,10 +1092,35 @@ defmodule GBrain.Harnesses do
     end
   end
 
-  defp plan_for(%Harness{}) do
-    case GBrain.Plans.get("explorer") do
-      nil -> raise "explorer plan missing: priv/plans/explorer/plan.md should be present"
-      plan -> plan
+  # Resolve the plan for a harness from its entitlement's plan_id.
+  # Falls back to "explorer" when:
+  #   * the harness has no entitlement (test fixtures, mid-provision races)
+  #   * the entitlement was inserted before plan_id existed
+  #   * the entitlement explicitly has plan_id = nil (comp grants left it blank)
+  defp plan_for(%Harness{} = harness) do
+    plan_id =
+      case Repo.get_by(Entitlement, harness_id: harness.id) do
+        %Entitlement{plan_id: id} when is_binary(id) and id != "" -> id
+        _ -> "explorer"
+      end
+
+    case GBrain.Plans.get(plan_id) do
+      %{} = plan ->
+        plan
+
+      nil ->
+        # Stamped plan_id doesn't resolve — folder was removed or
+        # renamed. Fall back to explorer so the harness still
+        # provisions; log loudly so the operator notices.
+        require Logger
+
+        Logger.warning(
+          "[harnesses] entitlement plan_id #{inspect(plan_id)} not in priv/plans/, " <>
+            "falling back to explorer for harness #{harness.id}"
+        )
+
+        GBrain.Plans.get("explorer") ||
+          raise "explorer plan missing: priv/plans/explorer/plan.md should be present"
     end
   end
 end

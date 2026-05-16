@@ -22,10 +22,12 @@ defmodule GBrain.Harnesses.Entitlement do
     # TRIAL_DAYS=N`. Nullable for regular paid entitlements.
     field :trial_ends_at, :utc_datetime_usec
 
-    # Bring-your-own-key: when true, the inference proxy uses the
-    # customer's own provider API key rather than the mothership's
-    # shared key. Set by the promo-link redemption flow.
-    field :byok, :boolean, default: false
+    # Plan slug — points at `priv/plans/<plan_id>/plan.md`. Inference
+    # semantics (threshold, key source, machine size, etc.) are read
+    # from that plan file. Nullable for legacy rows that pre-date
+    # this column; readers fall back to the system-wide floor when
+    # nil.
+    field :plan_id, :string
 
     belongs_to :harness, GBrain.Harnesses.Harness
 
@@ -39,7 +41,7 @@ defmodule GBrain.Harnesses.Entitlement do
       :stripe_subscription_id,
       :threshold_cents,
       :trial_ends_at,
-      :byok
+      :plan_id
     ])
     |> validate_required([:harness_id])
     |> unique_constraint(:harness_id)
@@ -49,7 +51,7 @@ defmodule GBrain.Harnesses.Entitlement do
 
   def update_changeset(%__MODULE__{} = entitlement, attrs) do
     entitlement
-    |> cast(attrs, [:stripe_subscription_id, :threshold_cents, :trial_ends_at, :byok])
+    |> cast(attrs, [:stripe_subscription_id, :threshold_cents, :trial_ends_at, :plan_id])
     |> unique_constraint(:stripe_subscription_id)
   end
 end

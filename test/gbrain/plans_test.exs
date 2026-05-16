@@ -46,10 +46,17 @@ defmodule GBrain.PlansTest do
     assert Plans.get("nonexistent") == nil
   end
 
-  test "default/0 returns the cheapest tier" do
+  test "default/0 returns the cheapest sellable tier (skips comp plans priced at 0)" do
     default = Plans.default()
-    all = Plans.all()
-    assert default.stripe.price_cents == hd(all).stripe.price_cents
+    sellable = Plans.sellable()
+    assert default.stripe.price_cents == hd(sellable).stripe.price_cents
+    assert default.stripe.price_cents > 0
+  end
+
+  test "sellable/0 excludes the bring-your-own-key (price 0) tier" do
+    sellable_ids = Plans.sellable() |> Enum.map(& &1.id)
+    refute "bring-your-own-key" in sellable_ids
+    assert "explorer" in sellable_ids
   end
 
   test "plans have rendered HTML bodies" do
