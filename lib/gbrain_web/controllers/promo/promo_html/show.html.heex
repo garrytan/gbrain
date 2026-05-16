@@ -1,0 +1,94 @@
+<div class="min-h-dvh flex flex-col">
+  <header class="max-w-3xl mx-auto w-full px-6 pt-8">
+    <span class="display text-2xl tracking-tight">gbrain</span>
+  </header>
+
+  <main id="main-content" class="flex-1 flex items-center">
+    <div class="max-w-2xl mx-auto w-full px-6 py-16">
+      <p class="text-xs tracking-[0.2em] uppercase opacity-60 rise rise-1">Your invitation</p>
+
+      <h1 class="display text-4xl md:text-5xl mt-4 leading-[1.05] tracking-tight rise rise-1">
+        Set up your brain.
+      </h1>
+
+      <p class="mt-6 text-lg text-base-content/70 leading-relaxed rise rise-2">
+        Click the button below and we'll provision a private agent +
+        memory on your account. It takes about a minute to come up.
+      </p>
+
+      <dl class="mt-10 grid grid-cols-1 sm:grid-cols-3 gap-6 rise rise-3">
+        <div>
+          <dt class="text-xs uppercase tracking-[0.18em] opacity-50">Plan</dt>
+          <dd class="mt-2 text-base font-medium">{@plan.name}</dd>
+          <dd class="mt-1 text-sm text-base-content/60">
+            {@plan.description}
+          </dd>
+        </div>
+
+        <div>
+          <dt class="text-xs uppercase tracking-[0.18em] opacity-50">Trial</dt>
+          <dd class="mt-2 text-base font-medium">
+            {@link.trial_days} days free
+          </dd>
+          <dd class="mt-1 text-sm text-base-content/60">
+            Then it stops unless you keep it going on a paid tier.
+          </dd>
+        </div>
+
+        <div>
+          <dt class="text-xs uppercase tracking-[0.18em] opacity-50">Inference</dt>
+          <dd class="mt-2 text-base font-medium">
+            {if @plan.inference.bring_your_own_key, do: "Your key", else: "Included"}
+          </dd>
+          <dd class="mt-1 text-sm text-base-content/60">
+            {if @plan.inference.bring_your_own_key,
+              do:
+                "You'll add an Anthropic or OpenAI key in settings before chatting. Costs land on your provider account, not ours.",
+              else: "Inference runs on our shared key, capped per month."}
+          </dd>
+        </div>
+      </dl>
+
+      <div class="mt-12 rise rise-4">
+        <%= if @current_user do %>
+          <form action={~p"/promo/#{@link.token}"} method="post">
+            <input
+              type="hidden"
+              name="_csrf_token"
+              value={Plug.CSRFProtection.get_csrf_token()}
+            />
+            <button
+              type="submit"
+              class="inline-flex items-center justify-center min-h-[48px] px-7 rounded-full bg-base-content text-base-100 hover:bg-base-content/90 text-base font-medium tracking-tight transition-colors"
+            >
+              Set up my brain
+            </button>
+          </form>
+          <p class="mt-3 text-xs text-base-content/50">
+            Signed in as {@current_user.email}.
+          </p>
+        <% else %>
+          <.link
+            href={~p"/sign-in?return_to=#{~p"/promo/#{@link.token}"}"}
+            class="inline-flex items-center justify-center min-h-[48px] px-7 rounded-full bg-base-content text-base-100 hover:bg-base-content/90 text-base font-medium tracking-tight transition-colors"
+          >
+            Sign in to claim
+          </.link>
+          <p class="mt-3 text-xs text-base-content/50">
+            We'll bring you right back here after sign-in.
+          </p>
+        <% end %>
+      </div>
+
+      <p class="mt-8 text-sm text-base-content/50 rise rise-4">
+        This link is yours and can only be used once. If somebody else opens it
+        before you do, it stops working. Don't share it.
+      </p>
+    </div>
+  </main>
+
+  <footer class="max-w-3xl mx-auto w-full px-6 py-8 text-xs text-base-content/40 flex items-center justify-between border-t border-base-300/40">
+    <span>© gbrain</span>
+    <.link href={~p"/trust"} class="hover:opacity-100">Trust</.link>
+  </footer>
+</div>

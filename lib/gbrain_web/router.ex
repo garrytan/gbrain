@@ -118,13 +118,16 @@ defmodule GBrainWeb.Router do
 
   # Per-person comp / trial redemption links. Tokens are 32 bytes of
   # crypto.strong_rand_bytes so guessing isn't viable; single-use
-  # enforced in `Promos.mark_redeemed/2`. Sits in the auth-throttle
-  # pipeline because the path bounces through /sign-in for anonymous
-  # visitors and we'd rather rate-limit the sign-in side fairly.
+  # enforced in `Promos.mark_redeemed/2`. Two-step claim (GET
+  # interstitial + POST redeem) so email scanners that auto-follow
+  # URLs can't accidentally burn a single-use token. Sits in the
+  # auth-throttle pipeline because the path bounces through /sign-in
+  # for anonymous visitors.
   scope "/", GBrainWeb.Promo do
     pipe_through [:browser, :auth_throttle]
 
-    get "/promo/:token", PromoController, :redeem
+    get "/promo/:token", PromoController, :show
+    post "/promo/:token", PromoController, :confirm
   end
 
   # Throttled — each /checkout/* request calls Stripe's API, which has

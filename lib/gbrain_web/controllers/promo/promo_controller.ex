@@ -3,18 +3,25 @@ defmodule GBrainWeb.Promo.PromoController do
   Single-use promo-link redemption. Wraps the same provisioning flow
   that `mix gbrain.harness.provision` runs, as a per-person web URL.
 
-      GET /promo/:token
-        ├─ unknown / unredeemed-by-someone-else → 404
-        ├─ already redeemed by THIS user        → redirect to their harness
-        ├─ anonymous                            → /sign-in?return_to=/promo/:token
-        └─ valid + signed in                    → provision a BYOK
-                                                  comp harness, mark
-                                                  redeemed, redirect
+      GET  /promo/:token  — interstitial. Explains the deal (plan
+                            name, trial length, BYOK note, single-use
+                            warning), shows the redeemer either a
+                            "Sign in to claim" link (anonymous) or a
+                            CSRF-protected POST button (signed-in).
+                            Anonymous + idempotent so email scanners
+                            (SafeLinks, Mimecast, Proofpoint) can
+                            render the page without burning the
+                            token.
 
-  Operators mint links via `mix gbrain.promo.mint` and hand the URLs
-  to specific people. Tokens are 32 bytes of crypto.strong_rand_bytes,
-  URL-encoded — same shape and entropy as our other capability
-  tokens.
+      POST /promo/:token  — the actual claim. Requires CSRF +
+                            signed-in user. Atomic single-use
+                            (`Promos.mark_redeemed/2`). Mints the
+                            harness + entitlement + provision job.
+
+  Operators mint tokens via `mix gbrain.promo.mint` (or the admin
+  /admin/invites UI). Tokens are 32 bytes of crypto.strong_rand_bytes,
+  URL-encoded — same shape and entropy as the email magic-link
+  tokens this two-step pattern mirrors.
   """
 
   use GBrainWeb, :controller
@@ -27,8 +34,43 @@ defmodule GBrainWeb.Promo.PromoController do
 
   require Logger
 
-  @doc "GET /promo/:token — redeem a comp link."
-  def redeem(conn, %{"token" => token}) do
+  @doc """
+  GET /promo/:token — render the interstitial. Idempotent. Anonymous
+  visit is OK (email scanner safe); the POST is what actually claims.
+  """
+  def show(conn, %{"token" => token}) do
+    case Promos.get_by_token(token) do
+      nil ->
+        not_found(conn)
+
+      %PromoLink{redeemed_by_user_id: rb_id} when not is_nil(rb_id) ->
+        # Already claimed. Show their harness if it's the same user;
+        # otherwise pretend the link doesn't exist (no user enumeration
+        # via the token).
+        case conn.assigns[:current_user] do
+          %{id: ^rb_id} = user -> redirect_to_user_harness(conn, user)
+          _ -> not_found(conn)
+        end
+
+      %PromoLink{} = link ->
+        plan = Plans.get(link.plan_id)
+
+        conn
+        |> put_view(GBrainWeb.Promo.PromoHTML)
+        |> assign(:link, link)
+        |> assign(:plan, plan)
+        |> assign(:current_user, conn.assigns[:current_user])
+        |> assign(:page_title, "Claim your brain")
+        |> render(:show, layout: false)
+    end
+  end
+
+  @doc """
+  POST /promo/:token — actually claim the link. CSRF-protected by the
+  default `:protect_from_forgery` plug. Anonymous → bounce to
+  /sign-in with return_to back to the GET interstitial.
+  """
+  def confirm(conn, %{"token" => token}) do
     case Promos.get_by_token(token) do
       nil ->
         not_found(conn)
@@ -47,12 +89,8 @@ defmodule GBrainWeb.Promo.PromoController do
   defp handle_redemption(conn, user, %PromoLink{redeemed_by_user_id: rb_id} = link)
        when not is_nil(rb_id) do
     if rb_id == user.id do
-      # Same user revisits their own link — show them their harness.
       redirect_to_user_harness(conn, user)
     else
-      # Link was claimed by someone else. We don't tell them who —
-      # just refuse with a generic message so the token can't be used
-      # to enumerate users.
       Logger.warning(
         "[promo] cross-user redemption attempt token=#{link.token} by user=#{user.id} (already claimed by #{rb_id})"
       )
@@ -83,11 +121,9 @@ defmodule GBrainWeb.Promo.PromoController do
       |> redirect(to: ~p"/workspace/harnesses/#{harness.id}/chats")
     else
       {:already_redeemed, %PromoLink{redeemed_by_user_id: rb_id}} when rb_id == user.id ->
-        # Race: another tab claimed it as us first. Same outcome.
         redirect_to_user_harness(conn, user)
 
       {:already_redeemed, _} ->
-        # Race: somebody else claimed it between our load and our update.
         not_found(conn)
 
       nil ->
@@ -125,9 +161,6 @@ defmodule GBrainWeb.Promo.PromoController do
         |> redirect(to: ~p"/workspace/harnesses/#{h.id}/chats")
 
       _ ->
-        # User redeemed but somehow has no harness (provisioning row
-        # failed mid-redemption?). Send them to the workspace where
-        # they can see the state.
         conn
         |> put_flash(:info, "Your brain is provisioning. Refresh in a minute.")
         |> redirect(to: ~p"/workspace")
