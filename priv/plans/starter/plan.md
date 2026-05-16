@@ -13,6 +13,9 @@ fly:
   size: shared-cpu-2x
   memory_mb: 4096
   volume_gb: 10
+
+inference:
+  threshold_cents: 10000
 ---
 
 # An agent that keeps up

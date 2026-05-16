@@ -23,8 +23,12 @@ defmodule GBrain.Plans.Loader do
       memory_mb: 4096
       volume_gb: 1
 
+    inference:
+      threshold_cents: 10000
+
   The returned plan map mirrors this structure — callers say
-  `plan.stripe.lookup_key`, `plan.docker.image`, `plan.fly.size`.
+  `plan.stripe.lookup_key`, `plan.docker.image`, `plan.fly.size`,
+  `plan.inference.threshold_cents`.
   """
 
   @spec parse!(Path.t()) :: map()
@@ -37,6 +41,7 @@ defmodule GBrain.Plans.Loader do
     stripe = require_block!(path, meta, "stripe", ~w(lookup_key price_cents))
     docker = require_block!(path, meta, "docker", ~w(image))
     fly = require_block!(path, meta, "fly", ~w(size memory_mb volume_gb))
+    inference = require_block!(path, meta, "inference", ~w(threshold_cents))
 
     price_cents = require_integer!(path, stripe, "stripe.price_cents")
 
@@ -56,6 +61,9 @@ defmodule GBrain.Plans.Loader do
         size: require_string!(path, fly, "fly.size"),
         memory_mb: require_integer!(path, fly, "fly.memory_mb"),
         volume_gb: require_integer!(path, fly, "fly.volume_gb")
+      },
+      inference: %{
+        threshold_cents: require_integer!(path, inference, "inference.threshold_cents")
       },
       body_md: body_md,
       body_html: render_html(body_md),

@@ -31,10 +31,14 @@ defmodule GBrain.Plans do
         size: shared-cpu-2x
         memory_mb: 4096
         volume_gb: 1
+
+      inference:
+        threshold_cents: 10000
       ---
 
   Callers reach in via the corresponding nested key:
-  `plan.stripe.lookup_key`, `plan.docker.image`, `plan.fly.size`.
+  `plan.stripe.lookup_key`, `plan.docker.image`, `plan.fly.size`,
+  `plan.inference.threshold_cents`.
   Bumping a runtime image or repricing a tier is a plan PR.
   """
 
@@ -55,6 +59,7 @@ defmodule GBrain.Plans do
             memory_mb: integer(),
             volume_gb: integer()
           },
+          inference: %{threshold_cents: integer()},
           body_md: String.t(),
           body_html: String.t(),
           source_path: Path.t()
