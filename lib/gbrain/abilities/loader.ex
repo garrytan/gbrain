@@ -78,6 +78,7 @@ defmodule GBrain.Abilities.Loader do
       subtitle: string(meta, "subtitle", ""),
       tagline: string(meta, "tagline", string(meta, "subtitle", "")),
       ornament: string(meta, "ornament", "✦"),
+      image: string(meta, "image", ""),
       position: integer(meta, "position", 999),
       body_md: body_md,
       body_html: render_html(body_md),

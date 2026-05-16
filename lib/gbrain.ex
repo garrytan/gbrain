@@ -74,6 +74,8 @@ defmodule GBrain do
       Orgs.JoinRequest,
       Orgs.InviteLink,
       Plans,
+      Promos,
+      Promos.PromoLink,
       RateLimit,
       Repo,
       RuntimeImages,

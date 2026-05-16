@@ -65,11 +65,14 @@ defmodule Mix.Tasks.Gbrain.Brand.Sketch do
 
   @valid_sizes Map.values(@size_aliases)
 
+  @valid_qualities ~w(low medium high auto)
+
   @switches [
     subject: :string,
     out: :string,
     size: :string,
     ink: :string,
+    quality: :string,
     preamble_file: :string
   ]
 
@@ -86,6 +89,7 @@ defmodule Mix.Tasks.Gbrain.Brand.Sketch do
 
     size = opts |> Keyword.get(:size, "landscape") |> normalize_size!()
     ink = opts |> Keyword.get(:ink, "dark") |> normalize_ink!()
+    quality = opts |> Keyword.get(:quality, "high") |> normalize_quality!()
     preamble = opts |> Keyword.get(:preamble_file) |> load_preamble!()
 
     Mix.Task.run("app.start")
@@ -93,10 +97,11 @@ defmodule Mix.Tasks.Gbrain.Brand.Sketch do
     info("subject  #{subject}")
     info("size     #{size}")
     info("ink      #{ink}")
+    info("quality  #{quality}")
     info("out      #{out}")
-    info("generating (gpt-image-1 high; 20-90s) …")
+    info("generating (gpt-image-1; varies by quality, up to 90s) …")
 
-    gen_opts = [size: size, ink: ink]
+    gen_opts = [size: size, ink: ink, quality: quality]
     gen_opts = if preamble, do: Keyword.put(gen_opts, :preamble, preamble), else: gen_opts
 
     case GBrain.Branding.ImageGenerator.generate(subject, gen_opts) do
@@ -125,6 +130,9 @@ defmodule Mix.Tasks.Gbrain.Brand.Sketch do
 
   defp normalize_ink!(value) when value in @valid_inks, do: String.to_existing_atom(value)
   defp normalize_ink!(_), do: die("--ink must be dark or light")
+
+  defp normalize_quality!(value) when value in @valid_qualities, do: value
+  defp normalize_quality!(_), do: die("--quality must be one of: low, medium, high, auto")
 
   defp load_preamble!(nil), do: nil
 

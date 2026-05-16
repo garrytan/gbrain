@@ -9,7 +9,63 @@
   </header>
 
   <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
-    <div class="rise rise-1">
+    <%!--
+      Category plate as the establishing shot. A small framed
+      inset — same hairline + corner-bracket vocabulary as the home
+      plate, scaled down so it reads as a chapter mark, not a hero.
+    --%>
+    <div :if={@category && @category.image != ""} class="rise rise-1 mb-10">
+      <figure class="flex items-end gap-5">
+        <div class="relative w-28 sm:w-32 shrink-0">
+          <div class="aspect-square overflow-hidden rounded-[2px] bg-base-200/30 ring-1 ring-base-content/10 shadow-[0_12px_32px_-18px_rgba(26,22,17,0.4)]">
+            <img
+              src={@category.image}
+              alt=""
+              aria-hidden="true"
+              loading="eager"
+              decoding="async"
+              class="w-full h-full object-cover"
+            />
+          </div>
+          <span
+            aria-hidden="true"
+            class="absolute -top-1.5 -left-1.5 w-3 h-3 border-l border-t border-base-content/30"
+          >
+          </span>
+          <span
+            aria-hidden="true"
+            class="absolute -top-1.5 -right-1.5 w-3 h-3 border-r border-t border-base-content/30"
+          >
+          </span>
+          <span
+            aria-hidden="true"
+            class="absolute -bottom-1.5 -left-1.5 w-3 h-3 border-l border-b border-base-content/30"
+          >
+          </span>
+          <span
+            aria-hidden="true"
+            class="absolute -bottom-1.5 -right-1.5 w-3 h-3 border-r border-b border-base-content/30"
+          >
+          </span>
+        </div>
+        <figcaption class="pb-1">
+          <p class="text-[10px] tracking-[0.32em] uppercase opacity-50 font-mono">
+            Plate {roman(@category.position)}
+          </p>
+          <.link
+            navigate={~p"/#plate-#{@category.id}"}
+            class="display text-2xl mt-1 leading-tight inline-block hover:text-primary transition-colors"
+          >
+            {@category.title}<span class="display-italic">.</span>
+          </.link>
+          <p class="mt-1 text-xs italic text-base-content/55 max-w-xs">
+            {@category.tagline}
+          </p>
+        </figcaption>
+      </figure>
+    </div>
+
+    <div class="rise rise-2">
       <div class="ornament text-2xl opacity-50 mb-4">{@ability.ornament}</div>
       <hgroup>
         <h1 class="display text-4xl md:text-5xl leading-[1.08] tracking-tight">

@@ -17,11 +17,15 @@ defmodule GBrain.Harnesses.Entitlement do
     # `:gbrain, :inference, :max_threshold_cents`.
     field :threshold_cents, :integer
 
-    # Plan id (folder name under priv/plans/<id>/), stamped at
-    # checkout-success. Read by Harnesses.plan_for/1 to resolve
-    # docker.image, fly.size, and the inference.byok flag.
-    # Nullable for legacy rows; plan_for/1 falls back to "explorer".
-    field :plan_id, :string
+    # When a comp / trial entitlement is supposed to expire. Set by
+    # the promo-link redemption flow and by `mix gbrain.harness.provision
+    # TRIAL_DAYS=N`. Nullable for regular paid entitlements.
+    field :trial_ends_at, :utc_datetime_usec
+
+    # Bring-your-own-key: when true, the inference proxy uses the
+    # customer's own provider API key rather than the mothership's
+    # shared key. Set by the promo-link redemption flow.
+    field :byok, :boolean, default: false
 
     belongs_to :harness, GBrain.Harnesses.Harness
 
@@ -30,7 +34,13 @@ defmodule GBrain.Harnesses.Entitlement do
 
   def changeset(attrs) do
     %__MODULE__{}
-    |> cast(attrs, [:harness_id, :stripe_subscription_id, :threshold_cents, :plan_id])
+    |> cast(attrs, [
+      :harness_id,
+      :stripe_subscription_id,
+      :threshold_cents,
+      :trial_ends_at,
+      :byok
+    ])
     |> validate_required([:harness_id])
     |> unique_constraint(:harness_id)
     |> unique_constraint(:stripe_subscription_id)
@@ -39,7 +49,7 @@ defmodule GBrain.Harnesses.Entitlement do
 
   def update_changeset(%__MODULE__{} = entitlement, attrs) do
     entitlement
-    |> cast(attrs, [:stripe_subscription_id, :threshold_cents, :plan_id])
+    |> cast(attrs, [:stripe_subscription_id, :threshold_cents, :trial_ends_at, :byok])
     |> unique_constraint(:stripe_subscription_id)
   end
 end
