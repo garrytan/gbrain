@@ -34,12 +34,12 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
     alias GBrainWeb.Billing.CheckoutController
 
     test "rejects when no user is signed in" do
-      session = %{"client_reference_id" => "1:2:plan_starter"}
+      session = %{"client_reference_id" => "1:2:plan_explorer"}
       assert CheckoutController.authorize_session_for(nil, session) == {:error, :unauthorized}
     end
 
     test "rejects when the session belongs to a different user" do
-      session = %{"client_reference_id" => "99:2:plan_starter"}
+      session = %{"client_reference_id" => "99:2:plan_explorer"}
 
       assert CheckoutController.authorize_session_for(%{id: 1}, session) ==
                {:error, :unauthorized}
@@ -55,7 +55,7 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
     end
 
     test "accepts when the user_id matches" do
-      session = %{"client_reference_id" => "42:2:plan_starter"}
+      session = %{"client_reference_id" => "42:2:plan_explorer"}
       assert CheckoutController.authorize_session_for(%{id: 42}, session) == :ok
     end
   end

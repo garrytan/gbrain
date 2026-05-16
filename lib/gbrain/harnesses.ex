@@ -51,9 +51,10 @@ defmodule GBrain.Harnesses do
   alias GBrain.Orgs.Org
 
   # OpenClaw gateway's HTTP server inside the harness container. The
-  # notes plugin lives on 18790 and is owned by `GBrain.Harnesses.OpenClaw.Notes`
-  # (not this module). Adapters map both onto reachable host:ports via
-  # `Machines.http_*`.
+  # brain-content plugin server (POST /gbrain/call/<tool>, GET
+  # /gbrain/cron) lives on 18790 and is owned by the modules under
+  # `GBrain.Harnesses.OpenClaw.*` (GBrainCall + Cron). Adapters map
+  # both onto reachable host:ports via `Machines.http_*`.
   @harness_gateway_port 18_789
 
   # ── Harnesses ───────────────────────────────────────────────────
@@ -591,18 +592,6 @@ defmodule GBrain.Harnesses do
     recreate_machine(harness)
   end
 
-  # ── Notes ───────────────────────────────────────────────────────
-
-  @spec list_notes(Harness.t()) :: {:ok, [map()]} | {:error, term()}
-  def list_notes(%Harness{} = harness) do
-    GBrain.Harnesses.OpenClaw.Notes.list(harness)
-  end
-
-  @spec read_note(Harness.t(), String.t()) :: {:ok, String.t()} | {:error, term()}
-  def read_note(%Harness{} = harness, path) when is_binary(path) do
-    GBrain.Harnesses.OpenClaw.Notes.read(harness, path)
-  end
-
   # ── Brain content (pages / facts / entities / search) ──────────
   #
   # Thin wrappers over `GBrain.Harnesses.OpenClaw.GBrainCall` — the in-harness
@@ -1068,8 +1057,8 @@ defmodule GBrain.Harnesses do
   end
 
   defp plan_for(%Harness{}) do
-    case GBrain.Plans.get("starter") do
-      nil -> raise "starter plan missing — priv/plans/starter/plan.md should be present"
+    case GBrain.Plans.get("explorer") do
+      nil -> raise "explorer plan missing: priv/plans/explorer/plan.md should be present"
       plan -> plan
     end
   end

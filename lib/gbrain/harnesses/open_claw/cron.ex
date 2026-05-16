@@ -1,8 +1,8 @@
 defmodule GBrain.Harnesses.OpenClaw.Cron do
   @moduledoc """
   HTTP+JWT client for a brain's cron schedule. Same pattern as
-  `GBrain.Harnesses.OpenClaw.Notes`: hit a route on the brain's openclaw
-  gateway, signed with a per-request HS256 JWT minted via
+  `GBrain.Harnesses.OpenClaw.GBrainCall`: hit a route on the brain's
+  openclaw gateway, signed with a per-request HS256 JWT minted via
   `GBrain.Harnesses.OpenClaw.JWT`. Replaces the `cron.list` WS-RPC.
 
   Why HTTP and not the existing WS dance: the WS path requires a
@@ -20,14 +20,19 @@ defmodule GBrain.Harnesses.OpenClaw.Cron do
 
   @path "/gbrain/cron"
 
-  # /cron rides the same plugin listener as /notes — see
-  # `GBrain.Harnesses.OpenClaw.Notes.@notes_port`.
-  @notes_port 18_790
+  # The openclaw-to-gbrain-host plugin listens on 18790 inside the
+  # container. Same port that serves POST /gbrain/call/<tool> for the
+  # brain-browser surfaces (see GBrainCall).
+  @plugin_port 18_790
 
   defp http_client do
-    # Same pool/transport layer as the notes client — runtime-resolved
-    # so tests substitute a stub by setting the same Application env.
-    Application.get_env(:gbrain, :openclaw_notes_http_client, GBrain.Harnesses.OpenClaw.Notes.ReqClient)
+    # Runtime-resolved so tests substitute a stub. Shared with
+    # GBrainCall — same pool/transport layer.
+    Application.get_env(
+      :gbrain,
+      :openclaw_notes_http_client,
+      GBrain.Harnesses.OpenClaw.Notes.ReqClient
+    )
   end
 
   @doc """
@@ -51,11 +56,13 @@ defmodule GBrain.Harnesses.OpenClaw.Cron do
     end
   end
 
-  # /cron rides the same plain-HTTP listener as /notes. See
-  # `GBrain.Harnesses.OpenClaw.Notes.base_url/1` for the scheme rationale.
+  # /cron rides the openclaw-to-gbrain-host plugin's plain-HTTP listener.
+  # On Fly we cross 6PN (private network, unencrypted by design); on
+  # Docker we cross loopback. See `GBrainCall.base_url/1` for the same
+  # scheme rationale on the brain-call route.
   defp url_for(%Harness{} = harness) do
     with {:ok, %Machine{} = machine} <- Machines.endpoint(harness),
-         {:ok, %{host: host, port: port}} <- Machines.endpoint(machine, @notes_port) do
+         {:ok, %{host: host, port: port}} <- Machines.endpoint(machine, @plugin_port) do
       {:ok, "http://#{host}:#{port}#{@path}"}
     end
   end

@@ -11,19 +11,35 @@ defmodule GBrain.PlansTest do
   end
 
   test "get/1 returns a plan by id with nested adapter blocks" do
-    plan = Plans.get("starter")
-    assert plan.id == "starter"
-    assert plan.name == "Starter"
-    assert plan.description =~ "email"
+    plan = Plans.get("explorer")
+    assert plan.id == "explorer"
+    assert plan.name == "Explorer"
+    assert plan.description =~ "curious"
 
-    assert plan.stripe.lookup_key == "plan_starter_20000"
-    assert plan.stripe.price_cents == 20000
+    assert plan.stripe.lookup_key == "plan_explorer_30000"
+    assert plan.stripe.price_cents == 30000
 
     assert plan.docker.image =~ "gbrain-runtime-openclaw"
 
     assert plan.fly.size == "shared-cpu-2x"
     assert plan.fly.memory_mb == 4096
     assert plan.fly.volume_gb == 10
+  end
+
+  test "all three launch tiers exist with sane prices" do
+    ids = Plans.all() |> Enum.map(& &1.id)
+    assert "explorer" in ids
+    assert "researcher" in ids
+    assert "savant" in ids
+
+    explorer = Plans.get("explorer")
+    researcher = Plans.get("researcher")
+    savant = Plans.get("savant")
+
+    # Sanity-check the ladder shape rather than the exact prices so a
+    # price tweak doesn't fail this test, but a reversal would.
+    assert explorer.stripe.price_cents < researcher.stripe.price_cents
+    assert researcher.stripe.price_cents < savant.stripe.price_cents
   end
 
   test "get/1 returns nil for unknown id" do

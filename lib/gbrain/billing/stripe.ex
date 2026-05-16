@@ -4,7 +4,7 @@ defmodule GBrain.Billing.Stripe do
 
   Prices are derived from the plan catalog, not created manually in
   the Stripe dashboard. Each plan tier has a `stripe.lookup_key`
-  (e.g. `plan_starter_20000`) that maps to a Stripe Price. On first
+  (e.g. `plan_explorer_30000`) that maps to a Stripe Price. On first
   checkout, `ensure_price/1` finds or creates the Price (and its
   parent Product) automatically.
 

@@ -238,33 +238,15 @@ echo "$current_config" | jq \
 openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
   || echo "[entrypoint] WARNING: openclaw mcp set gbrain failed" >&2
 
-# Workspace bootstrap. Don't hand-author AGENTS.md — gbrain's own `setup`
-# skill knows the canonical shape (RESOLVER.md pointer, brain-first protocol,
-# always-on signal-detector + brain-ops). Fire it once in the background
-# after the gateway warms up. Marker = AGENTS.md existing. Zero-op on
-# restart. Only runs if the Anthropic key is wired up (otherwise the agent
-# call would fail anyway).
-if [ ! -f "$HOME/AGENTS.md" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
-  (
-    # Wait for the supervisord-managed gateway to report OK (usually ~3-5s)
-    for _ in $(seq 1 30); do
-      openclaw gateway health 2>/dev/null | grep -q "OK" && break
-      sleep 2
-    done
-
-    prompt="Bootstrap this workspace. The brain is already initialized (PostgreSQL at \$HOME/.gbrain/pg, gbrain is configured to connect over a unix socket). Run the gbrain setup skill's AGENTS.md injection step ONLY — skip install, skip brain init, skip first import. The AGENTS.md you write MUST include: (1) a pointer to /opt/gbrain/skills/RESOLVER.md with instructions to consult it on every inbound, (2) the brain-first lookup protocol from skills/brain-ops, (3) the always-on signal-detector + brain-ops skills, (4) an additional section listing hosted-mode recipes from /opt/gbrain-recipes/ (read each file's YAML frontmatter for id and description), with instructions to read and follow any recipe whose triggers match the user's message. Write the file to \$HOME/AGENTS.md. Confirm with a one-line summary."
-
-    openclaw agent --agent main --thinking minimal --timeout 300 -m "$prompt" \
-      > /data/bootstrap-agents-md.log 2>&1
-
-    if [ -f "$HOME/AGENTS.md" ]; then
-      echo "[bootstrap] AGENTS.md written ($(wc -l < "$HOME/AGENTS.md") lines)" >> /data/bootstrap-agents-md.log
-    else
-      echo "[bootstrap] FAILED — AGENTS.md not present after setup run" >> /data/bootstrap-agents-md.log
-    fi
-  ) &
-  echo "[entrypoint] spawned background AGENTS.md bootstrap (pid=$!) — logs at /data/bootstrap-agents-md.log"
-fi
+# NOTE: the earlier `openclaw agent -m "Bootstrap..."` background call
+# that wrote $HOME/AGENTS.md is gone. It spawned a child openclaw agent
+# CLI that re-loaded the openclaw-to-gbrain-host plugin and crashed
+# trying to bind :18790 (the warm gateway already had it). The agent
+# works fine without a pre-baked AGENTS.md — skills auto-load via
+# openclaw config + bundled skill discovery, and the brain-first
+# protocol falls out of the gbrain MCP tool descriptions. If we want
+# a richer per-tenant AGENTS.md back, write it as a static template
+# baked into /opt/ instead of asking an LLM to generate one at boot.
 GBRAIN_PHASE
 
 exec /usr/bin/supervisord -n -c /etc/supervisor/conf.d/services.conf

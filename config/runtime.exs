@@ -189,9 +189,11 @@ config :gbrain, :inference,
   # Per-consumer monthly spend ceiling (cents). The plan's
   # `inference.threshold_cents` is clamped to this floor, so a
   # fat-finger in plan frontmatter can't widen the cap past the
-  # safety net. Tunable per target via INFERENCE_MAX_THRESHOLD_CENTS.
+  # safety net. Sized above the Savant plan's $5000 threshold so
+  # the highest legitimate tier doesn't get clamped. Tunable per
+  # target via INFERENCE_MAX_THRESHOLD_CENTS.
   max_threshold_cents:
-    String.to_integer(System.get_env("INFERENCE_MAX_THRESHOLD_CENTS") || "100000"),
+    String.to_integer(System.get_env("INFERENCE_MAX_THRESHOLD_CENTS") || "1000000"),
   # Where the threshold-tripped alert email goes. Internal-only — not
   # a customer-facing address. Override per target via
   # INFERENCE_ALERT_TO if a different inbox should get paged.

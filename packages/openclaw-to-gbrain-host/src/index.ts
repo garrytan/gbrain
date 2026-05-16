@@ -21,7 +21,7 @@
  */
 
 import { definePluginEntry } from "openclaw/plugin-sdk/plugin-entry";
-import { startNotesServer } from "./notes.js";
+import { startBrainServer } from "./server.js";
 import { captureFromStartupEvent, resetServices } from "./gateway-services.js";
 
 const TAG = "[openclaw-to-gbrain-host]";
@@ -39,11 +39,6 @@ function describeShape(value: unknown, depth = 2): string {
   if (depth === 0 || keys.length === 0) return `{${keys.join(",")}}`;
   return `{${keys.map((k) => `${k}:${describeShape(obj[k], depth - 1)}`).join(", ")}}`;
 }
-
-// Where Claw writes markdown notes. Override via env (NOTES_ROOT)
-// for unusual on-disk layouts; the runtime image's brain-ops
-// contract writes to /data/brain/ by default.
-const DEFAULT_NOTES_ROOT = "/data/brain";
 
 export default definePluginEntry({
   id: "openclaw-to-gbrain-host",
@@ -76,18 +71,15 @@ export default definePluginEntry({
 
     log.log(`${TAG} starting; brain=${harnessId}`);
 
-    // In-container HTTP server that serves the brain's markdown
-    // notes to the Host. The Host mints a per-request HS256 JWT
-    // with the same `authToken` and we verify it here. See
-    // src/notes.ts for the full route + auth design, and
-    // gbrain/docs/plans/openclaw-workspace-surfaces.md for why
-    // HTTP+JWT (not WS-RPC, not NFS).
-    const notesRoot = process.env.NOTES_ROOT ?? DEFAULT_NOTES_ROOT;
-
-    startNotesServer({
+    // In-container HTTP server that serves brain content to the Host
+    // — POST /gbrain/call/<tool> for the brain-browser surfaces
+    // (Records, People, Timeline) and GET /gbrain/cron for the
+    // Schedule view. The Host mints a per-request HS256 JWT with the
+    // same `authToken` and we verify it here. See src/server.ts for
+    // the route + auth design.
+    startBrainServer({
       authToken,
       harnessId,
-      notesRoot,
       logger: log,
     });
 
@@ -127,15 +119,16 @@ export default definePluginEntry({
       { name: "reset-gateway-services" },
     );
 
-    // /notes and /cron live on the same notes-server port (18790)
-    // above. We don't use openclaw's gateway HTTP listener — its
-    // 5s keep-alive default would make every cross-page click pay
-    // a fresh TCP+TLS handshake. Owning the listener lets us bump
-    // keepAliveTimeout to 60s for warm-call latency.
+    // /gbrain/call/* and /gbrain/cron both live on the brain server's
+    // port (18790) above. We don't piggyback on openclaw's gateway
+    // HTTP listener — its 5s keep-alive default would make every
+    // cross-page click pay a fresh TCP+TLS handshake. Owning the
+    // listener lets us bump keepAliveTimeout to 60s for warm-call
+    // latency in the workspace UI.
 
-    // We intentionally do not retain the Link or NotesServer handles.
-    // The plugin's lifetime is the gateway process's lifetime;
-    // gateway exit takes both with it. If we ever need clean teardown
+    // We intentionally do not retain the BrainServer handle. The
+    // plugin's lifetime is the gateway process's lifetime; gateway
+    // exit takes the listener with it. If we ever need clean teardown
     // for hot-reload we can wire it through `api.runtime`'s lifecycle
     // hooks.
   },

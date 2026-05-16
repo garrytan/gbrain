@@ -747,6 +747,89 @@ count(*) > N` makes the pattern visible.
   harness id + surface tag; users see a single calm
   "Couldn't reach this brain right now. Try again in a moment."
 
+### OpenClaw gateway wedges 30-60s after pair completes
+
+- **Layer:** runtime / openclaw
+- **Evidence:** Fly L1 healthcheck on port 18789 goes "passing" then
+  flips to "failed" within ~30-60s of `device pairing approved`. From
+  inside the container, `curl -m 5 http://127.0.0.1:18789/healthz`
+  connects TCP but never returns a response body (read-side hang).
+  openclaw's own log file shows
+  `Gateway call failed: Error: gateway timeout after 10000ms /
+  Gateway target: ws://127.0.0.1:18789 / Source: local loopback /
+  Bind: lan` — openclaw makes a self-call over loopback and that
+  self-call deadlocks. Once wedged, the gateway never recovers (no
+  supervisord restart triggered because the process is still alive,
+  just unresponsive on its socket).
+- **Cause (suspected):** openclaw `2026.4.15` running with
+  `"gateway": {"bind": "lan", ...}` and our MCP setup
+  (`gbrain serve` as a registered MCP server). The self-deadlock
+  fingerprint suggests the gateway's single Node event loop is
+  blocked waiting on a synchronous response to its own outgoing WS
+  RPC. Reproduces on a fresh harness (45) AND on harnesses that
+  earlier worked briefly (44) — not data-state-dependent.
+- **Repros:** wipe harness, re-provision, wait ~60s, probe healthz
+  from inside container — wedged.
+- **Fix (resolved 2026-05-16):** pin `OPENCLAW_VERSION=2026.5.12` in
+  `docker/runtimes/openclaw/Dockerfile`. Verified on staging harness
+  45: sustained 200s on the loopback /healthz over 60s, mothership
+  `ensure_paired/2` returns `:ok`, mothership `GBrainCall.call(h,
+  "list_pages", %{})` returns `{:ok, []}`. The wedge is specific to
+  2026.4.15. Iterate via Fly remote builder (`fly deploy
+  --remote-only --build-only --push --config /tmp/runtime-build.toml
+  --image-label latest --dockerfile docker/runtimes/openclaw/Dockerfile .`),
+  then `fly machine update <id> --app gbrain-app-<id> --image
+  registry.fly.io/gbrain-runtime-openclaw:latest --yes`.
+- **Legibility:** ❌ — the user sees "Harness is stopped /
+  Agent is reporting trouble" with no surface to the root cause.
+  The mothership probe correctly identifies "L1=unhealthy /
+  L2=unreachable" but can't distinguish "container crashed" from
+  "gateway alive but socket-deaf." Adding a derived signal for the
+  latter (TCP-connects-but-no-HTTP-response) would help.
+
+---
+
+### Chat round-trip returns `final_response_timeout` despite agent generating a reply
+
+- **Layer:** runtime / openclaw protocol
+- **Evidence:** mothership calls
+  `GBrain.Harnesses.OpenClaw.chat(harness, "Reply ...", session_id:
+  "smoke", timeout_seconds: 60)`. The inference proxy on the
+  mothership logs `POST /inference/anthropic/v1/messages` returning
+  `200 in ~1s`. The openclaw log file inside the container shows the
+  agent's reply rendered (literal `hello` at the tail). The
+  mothership-side WS `await_final_response/3` in
+  `packages/openclaw_gateway/lib/openclaw_gateway.ex:439` times out:
+  no `{"type":"res","id":<chat-id>,...}` frame ever arrives on the
+  channel.
+- **Cause (suspected):** the openclaw 2026.5.12 final-response frame
+  shape changed, OR the plugin reports `session=missing` at gateway
+  startup
+  (`[openclaw-to-gbrain-host] captured services on gateway:startup —
+  cron=ok session=missing`), suggesting our `openclaw-to-gbrain-host`
+  plugin can no longer hook the session service it used to capture
+  on 4.x. Either the protocol moved, or the session-bus the plugin
+  hooks for chat-final relay isn't initialized when the plugin's
+  startup hook fires.
+- **Repros:** staging harness 45, openclaw 2026.5.12. Pair completes
+  cleanly. Single-message chat times out after 60s. Agent log shows
+  reply was generated.
+- **Fix (candidate):** read
+  `packages/openclaw-to-gbrain-host/src/session-capture.ts` (or
+  wherever the `gateway:startup` hook lives) against the 5.12
+  openclaw runtime — the session-service registration shape likely
+  needs to follow the new gateway lifecycle. Until that's done, the
+  warm-chat path through `OpenClaw.chat/3` is broken. Brain-content
+  reads via `GBrainCall.call/4` (list_pages, get_page, search) still
+  work, so the brain-browser surfaces are usable.
+- **Legibility:** ⚠️ — `:final_response_timeout` correctly tells
+  the operator the WS never closed the round-trip, but doesn't
+  distinguish "agent never spoke" from "agent spoke but the relay
+  didn't fire." A surface that tags `last_agent_log_at` vs
+  `last_relay_at` would let the UI explain the difference.
+
+---
+
 ### PGLite WASM init failure inside a harness's gbrain
 
 - **Layer:** runtime / gbrain

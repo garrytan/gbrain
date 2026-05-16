@@ -87,7 +87,7 @@ defmodule GBrain.Fleet do
   end
 
   defp expected_image do
-    case Plans.get("starter") do
+    case Plans.get("explorer") do
       %{docker: %{image: image}} when is_binary(image) -> image
       _ -> nil
     end

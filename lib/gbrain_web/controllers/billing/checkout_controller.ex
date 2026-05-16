@@ -142,8 +142,8 @@ defmodule GBrainWeb.Billing.CheckoutController do
   # cheaper plan in `priv/plans/` can't accidentally become the default.
   # See `Harnesses.plan_for/1` for the provision-side equivalent.
   defp harness_plan do
-    case Plans.get("starter") do
-      nil -> raise "starter plan missing — priv/plans/starter/plan.md should be present"
+    case Plans.get("explorer") do
+      nil -> raise "explorer plan missing: priv/plans/explorer/plan.md should be present"
       plan -> plan
     end
   end
