@@ -22,7 +22,10 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   use GBrainWeb, :controller
 
+  require Logger
+
   alias GBrain.{Accounts, Harnesses, Customers, Orgs, Plans, Billing.Stripe}
+  alias GBrainWeb.Emails.HarnessProvisionedEmail
 
   # ── Harness (agent) flow ─────────────────────────────────────────
 
@@ -78,6 +81,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
          :ok <- authorize_session_for(current_user, session),
          {:ok, harness, _entitlement, _org} <- finalize_harness(session, pending) do
       {:ok, _job} = GBrain.Workers.ProvisionHarness.enqueue(harness)
+      send_provisioned_email(conn, current_user, harness)
 
       conn
       |> delete_session(:pending_harness)
@@ -197,6 +201,34 @@ defmodule GBrainWeb.Billing.CheckoutController do
   defp first_name(_), do: nil
 
   # ── Success-side helpers ─────────────────────────────────────────
+
+  # Customer-facing "your agent is spinning up" email, CC'd to staff
+  # for revenue visibility. Fire-and-forget — never block the redirect
+  # on email delivery. Resend / Finch failures land in the log.
+  defp send_provisioned_email(conn, %{email: email} = _user, harness)
+       when is_binary(email) do
+    workspace_url = url(conn, ~p"/workspace/harnesses/#{harness.id}/chats")
+
+    Task.start(fn ->
+      case email
+           |> HarnessProvisionedEmail.build(%{
+             harness_name: harness.name,
+             workspace_url: workspace_url
+           })
+           |> GBrain.Mailer.deliver() do
+        {:ok, _} ->
+          :ok
+
+        {:error, reason} ->
+          Logger.error(
+            "[billing] provisioned-email delivery failed " <>
+              "(harness=#{harness.id}, to=#{email}): #{inspect(reason)}"
+          )
+      end
+    end)
+  end
+
+  defp send_provisioned_email(_conn, _user, _harness), do: :ok
 
   defp finalize_harness(session, pending) do
     subscription_id = extract_subscription_id(session)
