@@ -111,14 +111,14 @@
     </div>
   </section>
 
-  <div class="max-w-6xl mx-auto w-full px-6 pb-12 rise rise-2">
-    <p class="text-xs tracking-[0.2em] uppercase opacity-60">A plate book of abilities</p>
+  <div class="max-w-5xl mx-auto w-full px-6 pb-12 rise rise-2">
+    <p class="text-xs tracking-[0.2em] uppercase opacity-60">Abilities</p>
     <h2 class="display text-3xl md:text-4xl mt-3 leading-tight max-w-2xl">
       A field guide to what your brain
       <span class="display-italic">already knows how to do.</span>
     </h2>
     <p class="mt-4 text-base text-base-content/65 leading-relaxed max-w-prose">
-      Four plates, drawn from a working atelier. Each plate carries its own catalogue of commissions you can pick up today.
+      Four areas of work, dozens of commissions ready to pick up today.
     </p>
   </div>
 
@@ -139,17 +139,13 @@
     </div>
 
     <%!--
-      Frontispiece: Plate N + huge title, anchored at top of the
-      spread. The category headline carries the full width before
+      Title: huge, anchored at top of the spread, full width before
       any illustration enters the page.
     --%>
     <header class="mb-12 md:mb-14">
-      <p class="text-[10px] tracking-[0.32em] uppercase opacity-50 font-mono">
-        Plate {roman(category.position)}
-      </p>
       <h3
         id={"plate-#{category.id}"}
-        class="display text-5xl md:text-7xl mt-3 leading-[0.92] tracking-tight"
+        class="display text-5xl md:text-7xl leading-[0.92] tracking-tight"
       >
         {category.title}<span class="display-italic">.</span>
       </h3>
@@ -157,13 +153,11 @@
 
     <%!--
       Lede: the illustration paired with the tagline as a single
-      block. Illustration alternates sides per plate. Tagline is
-      treated as a frontispiece pull-quote, set in display italic.
+      block. Image always left, tagline always right — consistent
+      reading rhythm across plates. Tagline is treated as a
+      frontispiece pull-quote, set in display italic.
     --%>
-    <div class={[
-      "flex flex-col md:flex-row md:items-center gap-8 md:gap-12 lg:gap-16 mb-16 md:mb-20",
-      rem(i, 2) == 1 && "md:flex-row-reverse"
-    ]}>
+    <div class="flex flex-col md:flex-row md:items-center gap-8 md:gap-12 lg:gap-16 mb-16 md:mb-20">
       <figure
         :if={category.image != ""}
         class="group w-full max-w-[20rem] md:max-w-none md:w-80 lg:w-[22rem] md:shrink-0"
@@ -176,9 +170,6 @@
           decoding="async"
           class="block w-full h-auto transition-transform duration-[1200ms] ease-out group-hover:scale-[1.015]"
         />
-        <figcaption class="mt-3 text-[10px] tracking-[0.32em] uppercase font-mono opacity-45 text-center">
-          Plate {roman(category.position)}
-        </figcaption>
       </figure>
 
       <p class="md:flex-1 display text-2xl md:text-3xl leading-[1.28] italic text-base-content/85 max-w-prose">
