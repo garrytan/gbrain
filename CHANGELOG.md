@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.18.2] - 2026-05-15
+
+### Added
+- **Five new voter-guide partners.** Thrive LA, Vibrant LA, Silicon Valley Biz PAC, Eastern Neighborhoods Democratic Club (ENDC), and Westside Family Democratic Club join `/elections`, each with self-hosted logos and "Why Garry's List supports…" methodology bullets.
+- **June 2026 partner endorsements.** A post-deploy rake (`t20260515_214500_voter_guide_la_sf_partners`) upserts the new partners and their endorsements: Thrive LA (5 statewide), SV Biz PAC (3 San Jose council), ENDC (11 candidates + Props A/C/D), Westside Family Dems (7 candidates + Props A/B/C/D). Row-locked JSONB upsert, idempotent, preserves every other org's endorsements. PROD_DB dry-run verified 5 org upserts + 26 candidacy + 7 measure writes.
+
+### Changed
+- **Compact partner logo grid.** `/elections` grid goes to up-to-10 columns with tighter gaps/padding and smaller captions so all ~20 partners fit without a wall of logos.
+- **21st Century Alliance partner card** now links to their `/candidates` slate page instead of the bare homepage (same surface-the-slate fix applied to Ed Lee Dems and SF Realtors).
+
 ## [1.34.18.1] - 2026-05-15
 
 ### Fixed

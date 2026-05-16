@@ -86,6 +86,31 @@ module ElectionsHelper
         "Issues data-driven Accountability Report Cards that grade candidates on Public Safety, Public Education, and Economic Development — three of the axes Garry's List cares most about.",
         "Holds elected officials accountable through transparent grading rather than blanket endorsements, so voters can see exactly where each candidate stands on the issues that affect AAPI communities and the broader Bay Area.",
         "Reports cover statewide constitutional offices, U.S. House, California Assembly, SF Board of Supervisors, and Board of Education for both 2024 and 2026 election cycles."
+      ] },
+      { slug: "thrive-la", label: "Thrive LA", bullets: [
+        "The moderate, pro-Los Angeles voice in city and county politics, endorsing strategically in primaries so viable, accountable candidates advance instead of being squeezed out by the extremes.",
+        "Issue focus maps directly onto Garry's List: public safety and effective law enforcement, housing production and deregulation, fiscal discipline, and enforcement-based responses to street homelessness.",
+        "Extends the guide's statewide reach — backs pragmatic constitutional-office candidates (Governor, Lieutenant Governor, Controller, Treasurer, Secretary of State) on the June 2026 California ballot."
+      ] },
+      { slug: "vibrant-la", label: "Vibrant LA", bullets: [
+        "A grassroots network of Angelenos working to elect capable, non-partisan leaders and transform Los Angeles into a safe, clean, and prosperous city for all.",
+        "Supports pragmatic, community-driven leaders over ideological purity, and invests in civic education and new-leader development — the same long-horizon civic infrastructure Garry's List is building.",
+        "Prioritizes public safety, neighborhood cleanliness, and economic prosperity, the quality-of-life basics that decide whether a city works."
+      ] },
+      { slug: "sv-biz-pac", label: "Silicon Valley Biz PAC", bullets: [
+        "A voice for Silicon Valley's employers and small businesses in San Jose city politics, backing results-focused candidates over ideology.",
+        "Campaigns on public safety, government accountability, neighborhood cleanliness and services, housing and traffic, and measurable progress on homelessness.",
+        "Brings private-sector, outcomes-first scrutiny to City Hall — the pragmatic accountability lens Garry's List applies to every race."
+      ] },
+      { slug: "eastern-neighborhoods-democratic-club", label: "Eastern Neighborhoods Democratic Club (ENDC)", bullets: [
+        "San Francisco Democratic club built around a robust, participatory democracy, driving voter engagement and turnout across the city's eastern neighborhoods (Districts 3, 6, and 10).",
+        "Researches every candidate and ballot measure and publishes a full down-ballot slate — federal, state, SF local, and propositions — so members vote informed rather than blind.",
+        "Pragmatic, governance-first orientation that lines up with the accountable-leadership and public-safety axes Garry's List operates on."
+      ] },
+      { slug: "westside-family-democrats", label: "Westside Family Democratic Club", bullets: [
+        "Democratic club rooted in San Francisco's westside neighborhoods, organizing families around housing, homelessness, public safety, and government oversight.",
+        "Publishes a complete June 2026 slate spanning California Assembly, statewide offices, U.S. Congress, SF local races, and city propositions.",
+        "Emphasizes oversight, accountability, and small-business conditions — the practical, neighborhood-level governance Garry's List champions."
       ] }
     ]
   end
