@@ -22,6 +22,7 @@ defmodule GBrain do
     exports: [
       Abilities,
       Articles,
+      Branding.ImageGenerator,
       Accounts,
       Accounts.EmailSignIn,
       Accounts.User,

@@ -275,5 +275,15 @@ defmodule GBrainWeb.Router do
       live_dashboard "/dashboard", metrics: GBrainWeb.Telemetry
       forward "/mailbox", GBrainWeb.Plugs.DevMailbox
     end
+
+    # Brand sketch workshop. Lives under /branding (not /dev) because
+    # it's a marketing-adjacent surface that the brand team wants to
+    # discover from the existing /branding page. Gated by :dev_routes
+    # all the same — the route literally doesn't exist in prod builds.
+    scope "/", GBrainWeb do
+      pipe_through :browser
+
+      live "/branding/graphics", Dev.BrandingGraphicsLive, :index
+    end
   end
 end
