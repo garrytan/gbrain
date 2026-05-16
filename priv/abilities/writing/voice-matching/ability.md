@@ -1,24 +1,23 @@
 ---
 title: Drafts that sound like your team wrote them
 subtitle: A voice profile built from your published work, applied to every new draft.
-tagline: The house style, learned — not described in a doc nobody reads.
+tagline: The house style, learned. Not described in a doc nobody reads.
 ornament: "✎"
 time_to_first_value: minutes
 audience: team
 ---
 
-# Voice, not vibes
+# Voice, learned from the work itself
 
 Every team has a way it writes. Sentence rhythm, what gets the
-em-dash, what gets the semicolon, which words are out, which words
-are signatures. Most teams write it down once in a style guide and
-then nobody reads it.
+semicolon, which words are out, which words are signatures. Most
+teams write it down once in a style guide and then nobody reads it.
 
 This ability learns the voice from the work itself.
 
 ## What it does
 
-- Reads the team's published pieces and builds a voice profile —
+- Reads the team's published pieces and builds a voice profile:
   sentence-length distribution, vocabulary, structural habits, the
   words and phrases the team avoids.
 - Applies the profile to every draft the brain generates so output
@@ -38,7 +37,7 @@ by reading the diff.
 ## What it doesn't do
 
 No homogenization. The profile is a reference, not a hard
-constraint — writers can write against it on purpose. It surfaces
+constraint. Writers can write against it on purpose. It surfaces
 where the draft drifts from the team's voice; the writer decides
 whether that drift is the point.
 

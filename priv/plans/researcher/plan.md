@@ -1,7 +1,7 @@
 ---
 name: Researcher
 description: >
-  The work you'd love a research analyst on staff doing daily —
+  The work you'd love a research analyst on staff doing daily:
   filing watches, deep reads of 200-page documents, dossiers on
   demand. The $150K+ headcount your team can't justify.
   $2,000/mo: the work, no hire.

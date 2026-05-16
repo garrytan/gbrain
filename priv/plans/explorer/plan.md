@@ -1,7 +1,7 @@
 ---
 name: Explorer
 description: >
-  The work you'd love an executive assistant for — reading long
+  The work you'd love an executive assistant for: reading long
   emails, prepping you before every meeting, keeping notes on
   every person. The $80K hire that never quite makes sense.
   $200/mo: the work, no hire.
