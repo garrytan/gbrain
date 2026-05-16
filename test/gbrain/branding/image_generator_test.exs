@@ -16,11 +16,12 @@ defmodule GBrain.Branding.ImageGeneratorTest do
     :ok
   end
 
-  test "default_preamble/0 returns the engraving style description" do
+  test "default_preamble/0 returns the line-art style description" do
     p = ImageGenerator.default_preamble()
     assert is_binary(p)
-    assert p =~ "engraving"
-    assert p =~ "cross-hatch"
+    assert p =~ "line drawing"
+    assert p =~ "transparent background"
+    assert p =~ "Wes Anderson"
   end
 
   test "generate/2 returns decoded bytes + metadata on a 200 response" do

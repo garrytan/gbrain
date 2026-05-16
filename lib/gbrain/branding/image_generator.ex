@@ -33,41 +33,22 @@ defmodule GBrain.Branding.ImageGenerator do
   `test/gbrain/branding/image_generator_test.exs`.
   """
 
+  # One paragraph per line. Newlines in the heredoc are real newlines
+  # in the string, so each paragraph stays a single line that the
+  # textarea soft-wraps to its own width. Don't break paragraphs across
+  # source lines — that bakes hard wraps into the prompt.
   @default_preamble """
-  A 19th-century steel engraving in the style of period
-  natural-history plates and scientific illustration. Dense
-  cross-hatched line work in warm dark ink on aged sepia paper,
-  with the grain and faint foxing of an old printed page. All
-  tonal range built through line density and cross-hatching — no
-  continuous tone, no painted shading, no fills.
+  A clean ink line drawing in the spirit of a vintage scientific illustration, rendered with the precision of an SVG: deliberate even-weight strokes, crisp outlines, no painted shading, no cross-hatching, no halftones, no fills, no gradients. The image is line work only. Closed shapes are left empty rather than filled. Spot blacks may appear only where the subject genuinely calls for them, never as field shading or background tone.
 
-  The scene is a single carefully composed tableau, symmetrically
-  arranged in the Wes Anderson manner: deliberate framing,
-  centered subject, balanced negative space, every prop placed
-  on purpose. The characters carry depth — they look like they
-  have lived a whole eccentric life before this frame. Refined,
-  dignified, intelligent. Never cute, never cartoonish, never
-  scary, never grotesque.
+  Drawn directly onto a fully transparent background. No paper, no mat, no border, no rectangle, no vignette, no surrounding fill. Every pixel outside the actual line strokes must be transparent so the host page's background shows through.
 
-  Costume defaults to late-Victorian / Edwardian refinement
-  wherever it fits the subject: white tie and tails, an ascot or
-  cravat, a tophat, a waxed mustache, a monocle, a pocket watch
-  on a chain. If the subject is on a bicycle it is a
-  penny-farthing; if it is at a desk, the desk is a leather-topped
-  partners' desk with brass; if it is at sea, the vessel is a
-  rigged schooner or a brass-fitted submersible. Choose the
-  period-correct apparatus, never the modern one.
+  The scene is a single carefully composed tableau, symmetrically arranged in the Wes Anderson manner: deliberate framing, centered subject, balanced negative space, every prop placed on purpose. The characters carry depth. They look like they have lived a whole eccentric life before this frame. Refined, dignified, intelligent. Never cute, never cartoonish, never scary, never grotesque.
 
-  Atmospheric perspective in the background — distant horizons,
-  secondary elements, weather. Mythological creatures or
-  oversized animals are welcome but rendered with the gravitas of
-  a naturalist's plate, not the energy of a children's book.
-  Playful in subject, serious and elegant in execution.
+  Costume defaults to late-Victorian and Edwardian refinement wherever it fits the subject: white tie and tails, an ascot or cravat, a tophat, a waxed mustache, a monocle, a pocket watch on a chain. If the subject is on a bicycle it is a penny-farthing. If it is at a desk, the desk is a leather-topped partners' desk with brass. If it is at sea, the vessel is a rigged schooner or a brass-fitted submersible. Choose the period-correct apparatus, never the modern one.
 
-  Avoid: modern illustration, photorealism, full color, pastels,
-  computer-graphic look, text within the image, garish or
-  threatening expressions, contemporary clothing, contemporary
-  technology. 16:9 composition.
+  The mood is bright, optimistic, and joyful. The world is curious and capable; the future arrives as something delightful. Subjects are alive with quiet enthusiasm: pursuing a new idea, demonstrating an invention, embarking on a discovery, sharing a small triumph. Mythological creatures or oversized animals are welcome but rendered as charming, dignified collaborators, never as monsters.
+
+  Avoid: skulls, bones, skeletons, death imagery, gothic motifs, occult symbols, horror, dread, melancholy, gloom, sinister or ominous compositions, weaponry, blood, darkness, any background fill, paper texture, sepia wash, vignette, framing rectangle, cross-hatching, dense shading, watercolor wash, pastel fills, photorealism, full color rendering, computer 3D look, text within the image, garish or threatening expressions, contemporary clothing, contemporary technology. 16:9 composition.
   """
 
   @api_url "https://api.openai.com/v1/images/generations"
@@ -156,6 +137,11 @@ defmodule GBrain.Branding.ImageGenerator do
       prompt: prompt,
       size: size,
       quality: quality,
+      # PNG with transparent backdrop. Forces the model to render
+      # ink-only; the host page's own background shows through where
+      # the engraving has no marks.
+      background: "transparent",
+      output_format: "png",
       n: 1
     }
 
