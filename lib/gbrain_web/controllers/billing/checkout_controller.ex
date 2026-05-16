@@ -22,7 +22,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   use GBrainWeb, :controller
 
-  alias GBrain.{Abilities, Accounts, Harnesses, Customers, Orgs, Plans, Billing.Stripe}
+  alias GBrain.{Accounts, Harnesses, Customers, Orgs, Plans, Billing.Stripe}
 
   # ── Harness (agent) flow ─────────────────────────────────────────
 
@@ -33,26 +33,6 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
       user ->
         begin_harness(conn, user, _ability = nil)
-    end
-  end
-
-  def ability(conn, %{"ability_id" => ability_id}) do
-    user = conn.assigns[:current_user]
-
-    cond do
-      is_nil(user) ->
-        conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/checkout/abilities/#{ability_id}"}")
-
-      true ->
-        case Abilities.get(ability_id) do
-          nil ->
-            conn
-            |> put_flash(:error, "That ability doesn't exist.")
-            |> redirect(to: ~p"/")
-
-          ability ->
-            begin_harness(conn, user, ability)
-        end
     end
   end
 

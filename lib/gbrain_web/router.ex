@@ -81,17 +81,6 @@ defmodule GBrainWeb.Router do
     get "/articles/:slug", ArticlesController, :show
   end
 
-  # Marketing pages we don't want adversaries / press seeing
-  # pre-launch. The gated pipeline returns the gate's response
-  # (redirect to "/" or "/waitlist/status") for non-approved users
-  # when a gate is active; otherwise this is identical to the public
-  # scope above.
-  scope "/", GBrainWeb.Marketing do
-    pipe_through [:browser, :gated]
-
-    get "/abilities/:id", AbilityController, :show
-  end
-
   # ── Auth + billing flows ───────────────────────────────────────
   # Cross-cutting flows that move users between marketing and
   # workspace. Stay at the root so URLs are stable for OAuth callbacks
@@ -125,7 +114,6 @@ defmodule GBrainWeb.Router do
     pipe_through [:browser, :public_throttle]
 
     get "/checkout/harness", CheckoutController, :harness
-    get "/checkout/abilities/:ability_id", CheckoutController, :ability
     get "/checkout/success", CheckoutController, :success
     get "/billing/portal", PortalController, :show
   end

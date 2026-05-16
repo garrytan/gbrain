@@ -22,20 +22,6 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
     end
   end
 
-  describe "GET /checkout/abilities/:ability_id — ability-driven agent" do
-    test "anonymous visit bounces to /sign-in with the ability preserved", %{conn: conn} do
-      conn = get(conn, ~p"/checkout/abilities/people-notes")
-      assert redirected_to(conn) =~ "/sign-in"
-    end
-
-    test "unknown ability flashes and redirects home", %{conn: conn} do
-      user = user_fixture()
-      conn = conn |> session_as(user) |> get(~p"/checkout/abilities/does-not-exist")
-      assert redirected_to(conn) == "/"
-      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "doesn't exist"
-    end
-  end
-
   describe "GET /checkout/success without a session_id" do
     test "redirects home with a flash", %{conn: conn} do
       conn = get(conn, ~p"/checkout/success")

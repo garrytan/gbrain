@@ -14,8 +14,6 @@ defmodule GBrainWeb.SmokeTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.Abilities
-
   defp session_as(conn, user) do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
@@ -42,15 +40,6 @@ defmodule GBrainWeb.SmokeTest do
       conn = get(conn, ~p"/privacy")
       assert redirected_to(conn, 301) == "/trust/privacy"
     end
-
-    test "GET /abilities/:id renders every ability in the catalog", %{conn: conn} do
-      for ability <- Abilities.all() do
-        conn = get(conn, ~p"/abilities/#{ability.id}")
-        body = html_response(conn, 200)
-        assert body =~ ability.ornament, "Expected ornament on #{ability.id}"
-        assert body =~ "Sign in to start", "Expected anonymous CTA on #{ability.id}"
-      end
-    end
   end
 
   describe "marketing — signed in" do
@@ -72,17 +61,6 @@ defmodule GBrainWeb.SmokeTest do
       conn = get(conn, ~p"/home")
       body = html_response(conn, 200)
       assert body =~ user.name
-    end
-
-    test "GET /abilities/:id renders every ability with signed-in CTA", %{conn: conn} do
-      for ability <- Abilities.all() do
-        conn = get(conn, ~p"/abilities/#{ability.id}")
-        body = html_response(conn, 200)
-        assert body =~ ability.ornament, "Expected ornament on #{ability.id}"
-        # Signed-in users should see the direct "Start" CTA, not the OAuth one.
-        assert body =~ "/checkout/abilities/#{ability.id}",
-               "Expected signed-in CTA on #{ability.id}"
-      end
     end
 
     test "GET /trust/:slug renders for signed-in users too", %{conn: conn} do

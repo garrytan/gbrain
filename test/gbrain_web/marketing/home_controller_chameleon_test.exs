@@ -41,7 +41,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       assert body =~ ~s(action="/auth/email")
       assert body =~ "Email me a sign-in link"
       # The bare landing must NOT leak full marketing detail
-      refute body =~ "Three things"
+      refute body =~ "What you get"
     end
 
     test "signed-in unapproved user is bounced to /waitlist/status", %{conn: conn} do
@@ -71,7 +71,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       response = get(conn, "/")
       body = html_response(response, 200)
       # Full marketing landing copy
-      assert body =~ "Three things"
+      assert body =~ "What you get"
       # The waitlist-landing inline form must NOT appear when the gate is off.
       refute body =~ "Email me a sign-in link"
     end
@@ -104,7 +104,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
 
       response = conn |> signed_in(user) |> get("/home")
       body = html_response(response, 200)
-      assert body =~ "Three things"
+      assert body =~ "What you get"
       refute body =~ "Email me a sign-in link"
     end
   end
