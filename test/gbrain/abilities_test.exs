@@ -74,9 +74,17 @@ defmodule GBrain.AbilitiesTest do
                "regulatory-docket-watch",
                "grant-funding-watch",
                "campaign-finance-watch",
+               "daily-briefing",
+               "weekly-discoveries",
                # Research — on-demand asks.
                "dossier-on-demand",
                "catch-me-up",
+               "deep-document-read",
+               # Writing — drafting and editing tools.
+               "article-drafting",
+               "voice-matching",
+               "weekly-essay-topics",
+               "publication-review",
                # Personal — individual-side abilities.
                "people-notes",
                "meeting-prep",
@@ -85,6 +93,7 @@ defmodule GBrain.AbilitiesTest do
                "email-summaries",
                "conversation-tracker",
                "knowledge-from-notes",
+               "social-listening",
                "ask-anything"
              ]
     end
@@ -111,7 +120,7 @@ defmodule GBrain.AbilitiesTest do
   describe "categories/0 and category/1" do
     test "returns categories in position order (reporting → research → personal)" do
       ids = Abilities.categories() |> Enum.map(& &1.id)
-      assert ids == ["reporting", "research", "personal"]
+      assert ids == ["reporting", "research", "personal", "writing"]
     end
 
     test "each category has title, subtitle, and a body" do
@@ -172,7 +181,7 @@ defmodule GBrain.AbilitiesTest do
       # so research or personal leads, the landing-page visitor sees
       # the wrong headline category and the sales pitch slips. Guard it.
       category_ids = Enum.map(groups, fn {cat, _} -> cat.id end)
-      assert category_ids == ["reporting", "research", "personal"]
+      assert category_ids == ["reporting", "research", "personal", "writing"]
     end
 
     test "omits categories with no showcased abilities (no empty headings)" do
@@ -184,9 +193,10 @@ defmodule GBrain.AbilitiesTest do
       groups = Abilities.team_by_category()
       sizes = Map.new(groups, fn {cat, abilities} -> {cat.id, length(abilities)} end)
 
-      assert sizes["reporting"] == 12
-      assert sizes["research"] == 2
-      assert sizes["personal"] == 8
+      assert sizes["reporting"] == 14
+      assert sizes["research"] == 3
+      assert sizes["personal"] == 9
+      assert sizes["writing"] == 4
     end
   end
 

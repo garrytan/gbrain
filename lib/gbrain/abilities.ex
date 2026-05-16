@@ -85,6 +85,7 @@ defmodule GBrain.Abilities do
     email-summaries
     conversation-tracker
     knowledge-from-notes
+    social-listening
     ask-anything
   )
 
@@ -110,8 +111,15 @@ defmodule GBrain.Abilities do
     regulatory-docket-watch
     grant-funding-watch
     campaign-finance-watch
+    daily-briefing
+    weekly-discoveries
     dossier-on-demand
     catch-me-up
+    deep-document-read
+    article-drafting
+    voice-matching
+    weekly-essay-topics
+    publication-review
     people-notes
     meeting-prep
     signal-detection
@@ -119,6 +127,7 @@ defmodule GBrain.Abilities do
     email-summaries
     conversation-tracker
     knowledge-from-notes
+    social-listening
     ask-anything
   )
 
