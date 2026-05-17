@@ -21,7 +21,8 @@ defmodule GBrain.Branding.ImageGeneratorTest do
     assert is_binary(p)
     assert p =~ "hand-drawn"
     assert p =~ "hatching"
-    assert p =~ "transparent background"
+    assert p =~ "alpha channel"
+    assert p =~ "fully transparent"
     assert p =~ "Wes Anderson"
   end
 

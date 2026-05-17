@@ -42,7 +42,9 @@ defmodule GBrain.Branding.ImageGenerator do
 
   Selective cross-hatching, parallel hatching, and stippling are welcome to suggest shadow, volume, fabric folds, texture, and atmosphere. Apply this hatching to the subject itself, to give the drawing real depth and texture, but never as a background field, never as a rectangular block of tone, and never across the whole frame. No solid fills. Closed shapes stay open rather than filled black, except for the occasional spot of solid ink where the subject genuinely calls for it (a pupil, a button hole, a small shadowed cavity).
 
-  Drawn directly onto a fully transparent background. No paper, no mat, no border, no rectangle, no vignette, no surrounding wash. Every pixel outside the actual line work and hatching must be transparent so the host page's background shows through. Hatching is allowed on the subject's volume, never used to fill the air around it.
+  Critical output requirement: the PNG must have a real alpha channel and every pixel that is not part of the rendered figure or its immediate props must be fully transparent (alpha = 0). Do not paint a cream-colored, near-white, paper-textured, or off-white background. Do not draw a square or rectangular canvas behind the subject. Do not add a vignette or soft wash around the figure. The canvas behind and surrounding the ink is empty, not painted in any color. The host page will provide its own paper; the illustration must not bring its own.
+
+  Hatching and cross-hatching belong on the subject only (cloth folds, hair, the side of an inkwell), never as a backdrop fill. The air around the figure stays transparent.
 
   The scene is a single carefully composed tableau, symmetrically arranged in the Wes Anderson manner: deliberate framing, centered subject, balanced negative space, every prop placed on purpose. The characters carry depth. They look like they have lived a whole eccentric life before this frame. Refined, dignified, intelligent. Never cute, never cartoonish, never scary, never grotesque.
 
