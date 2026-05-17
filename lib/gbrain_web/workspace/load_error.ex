@@ -23,16 +23,21 @@ defmodule GBrainWeb.Workspace.LoadError do
 
   require Logger
 
-  alias GBrain.Secrets
+  alias GBrain.{Harnesses, Secrets}
+  alias GBrain.Harnesses.Harness
 
   @generic "Couldn't reach this brain right now. Try again in a moment."
+  @warming "This brain is still warming up. Give it another minute, then refresh."
 
   @doc """
-  Log the reason to Sentry (via Logger.error) and return a generic
-  user-facing string. Returns `@generic` always — the caller's UI is
-  the same shape regardless of the failure kind.
+  Log the reason to Sentry (via Logger.error) and return a
+  user-facing string. Soft-fail with the "warming up" copy when the
+  harness's machine was just inserted — its plugin HTTP servers
+  (notes / cron / etc.) typically aren't answering for the first
+  ~3 minutes even after the chat gateway is up. After the warmup
+  window passes, falls back to the generic "couldn't reach" copy.
   """
-  @spec report(term(), map() | nil, atom()) :: String.t()
+  @spec report(term(), Harness.t() | map() | nil, atom()) :: String.t()
   def report(reason, harness, surface) when is_atom(surface) do
     redacted = reason |> inspect() |> Secrets.redact()
     harness_id = if is_map(harness), do: Map.get(harness, :id), else: nil
@@ -43,6 +48,12 @@ defmodule GBrainWeb.Workspace.LoadError do
       surface: surface
     )
 
-    @generic
+    case harness do
+      %Harness{} = h ->
+        if Harnesses.warming_up?(h), do: @warming, else: @generic
+
+      _ ->
+        @generic
+    end
   end
 end

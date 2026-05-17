@@ -895,6 +895,21 @@ defmodule GBrain.Harnesses do
 
   defp recently_booted?(_, _), do: false
 
+  @doc """
+  True when this harness's current machine was inserted recently
+  enough that its plugin HTTP servers (notes / cron / etc.) may not
+  be answering yet, even though the chat gateway is up. Pages/Schedule/
+  Skills LiveViews use this to soften "Couldn't reach this brain right
+  now" into "still warming up" copy during the cold-boot window.
+  """
+  @spec warming_up?(Harness.t(), DateTime.t()) :: boolean()
+  def warming_up?(%Harness{} = harness, now \\ DateTime.utc_now()) do
+    case current_machine(harness) do
+      nil -> false
+      %Machine{} = machine -> recently_booted?(machine, now)
+    end
+  end
+
   @crash_loop_min_exits 3
   @crash_loop_window_seconds 300
 

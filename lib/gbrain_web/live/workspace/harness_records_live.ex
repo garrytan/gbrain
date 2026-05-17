@@ -303,69 +303,72 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
           {status_banner_title(@status)}
         </div>
 
-        <%= if @pages == [] do %>
-          <.empty_state harness={@harness} load_error={@load_error} />
-        <% else %>
-          <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[20rem_minmax(0,1fr)] divide-x divide-base-content/10">
-            <.directory_sidebar
-              groups={@groups}
-              harness={@harness}
-              selected={@selected}
-              total={length(@pages)}
-            />
+        <%= cond do %>
+          <% @load_error -> %>
+            <.load_error_pane reason={@load_error} />
+          <% @pages == [] -> %>
+            <.empty_state harness={@harness} />
+          <% true -> %>
+            <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[20rem_minmax(0,1fr)] divide-x divide-base-content/10">
+              <.directory_sidebar
+                groups={@groups}
+                harness={@harness}
+                selected={@selected}
+                total={length(@pages)}
+              />
 
-            <article class="overflow-y-auto px-6 sm:px-10 py-10">
-              <%= if @selected do %>
-                <header class="mb-4">
-                  <p class="text-xs text-base-content/55 truncate">{@selected.slug}</p>
-                  <h1 class="display text-3xl tracking-tight mt-1">{@selected.title}</h1>
-                  <div
-                    :if={@selected.type || @selected.tags != []}
-                    class="mt-2 flex flex-wrap items-center gap-1.5"
-                  >
-                    <span
-                      :if={@selected.type}
-                      class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-base-content/10 text-base-content/80"
+              <article class="overflow-y-auto px-6 sm:px-10 py-10">
+                <%= if @selected do %>
+                  <header class="mb-4">
+                    <p class="text-xs text-base-content/55 truncate">{@selected.slug}</p>
+                    <h1 class="display text-3xl tracking-tight mt-1">{@selected.title}</h1>
+                    <div
+                      :if={@selected.type || @selected.tags != []}
+                      class="mt-2 flex flex-wrap items-center gap-1.5"
                     >
-                      {@selected.type}
-                    </span>
-                    <span
-                      :for={tag <- @selected.tags}
-                      class="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-base-content/5 text-base-content/65"
-                    >
-                      #{tag}
-                    </span>
-                  </div>
-                </header>
+                      <span
+                        :if={@selected.type}
+                        class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-base-content/10 text-base-content/80"
+                      >
+                        {@selected.type}
+                      </span>
+                      <span
+                        :for={tag <- @selected.tags}
+                        class="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-base-content/5 text-base-content/65"
+                      >
+                        #{tag}
+                      </span>
+                    </div>
+                  </header>
 
-                <.frontmatter_panel
-                  :if={map_size(@selected.frontmatter) > 0}
-                  frontmatter={@selected.frontmatter}
-                />
+                  <.frontmatter_panel
+                    :if={map_size(@selected.frontmatter) > 0}
+                    frontmatter={@selected.frontmatter}
+                  />
 
-                <div class="chat-prose prose max-w-none">{@rendered}</div>
+                  <div class="chat-prose prose max-w-none">{@rendered}</div>
 
-                <.timeline_panel
-                  :if={@selected.timeline_rendered}
-                  rendered={@selected.timeline_rendered}
-                />
+                  <.timeline_panel
+                    :if={@selected.timeline_rendered}
+                    rendered={@selected.timeline_rendered}
+                  />
 
-                <.outgoing_links_panel
-                  :if={@outgoing_links != []}
-                  harness={@harness}
-                  links={@outgoing_links}
-                />
+                  <.outgoing_links_panel
+                    :if={@outgoing_links != []}
+                    harness={@harness}
+                    links={@outgoing_links}
+                  />
 
-                <.backlinks_panel
-                  :if={@backlinks != []}
-                  harness={@harness}
-                  backlinks={@backlinks}
-                />
-              <% else %>
-                <.recent_landing harness={@harness} pages={@pages} />
-              <% end %>
-            </article>
-          </div>
+                  <.backlinks_panel
+                    :if={@backlinks != []}
+                    harness={@harness}
+                    backlinks={@backlinks}
+                  />
+                <% else %>
+                  <.recent_landing harness={@harness} pages={@pages} />
+                <% end %>
+              </article>
+            </div>
         <% end %>
       </main>
     </div>
@@ -589,7 +592,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
   end
 
   attr :harness, :map, required: true
-  attr :load_error, :string, default: nil
 
   defp empty_state(assigns) do
     ~H"""
@@ -602,10 +604,22 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
             concepts, meetings, ideas — as cross-linked markdown pages.
             They'll show up here, organized by type, as content gets added.
           </p>
-          <p :if={@load_error} class="mt-3 text-error text-xs">
-            {@load_error}
-          </p>
         </header>
+      </div>
+    </div>
+    """
+  end
+
+  attr :reason, :string, required: true
+
+  defp load_error_pane(assigns) do
+    ~H"""
+    <div class="flex-1 overflow-y-auto">
+      <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
+        <div class="p-4 rounded-lg border border-warning/30 bg-warning/5 text-sm">
+          <p class="font-medium">Couldn't load pages.</p>
+          <p class="opacity-70 mt-1">{@reason}</p>
+        </div>
       </div>
     </div>
     """

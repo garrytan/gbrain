@@ -99,7 +99,7 @@ defmodule GBrainWeb.Workspace.HarnessSkillsLive do
 
           <%= cond do %>
             <% @load_error -> %>
-              <.error_panel reason={@load_error} status={@status} />
+              <.error_panel reason={@load_error} status={@status} harness={@harness} />
             <% @skills == [] -> %>
               <.empty_state />
             <% true -> %>
@@ -152,12 +152,13 @@ defmodule GBrainWeb.Workspace.HarnessSkillsLive do
 
   attr :reason, :any, required: true
   attr :status, :atom, required: true
+  attr :harness, :map, required: true
 
   defp error_panel(assigns) do
     ~H"""
     <div class="p-4 rounded-lg border border-warning/30 bg-warning/5 text-sm">
       <p class="font-medium">Couldn't load skills.</p>
-      <p class="opacity-70 mt-1">{error_message(@reason, @status)}</p>
+      <p class="opacity-70 mt-1">{error_message(@reason, @status, @harness)}</p>
     </div>
     """
   end
@@ -198,35 +199,41 @@ defmodule GBrainWeb.Workspace.HarnessSkillsLive do
 
   # Same error-mapping pattern as HarnessScheduleLive — keep them parallel
   # so a future protocol change updates both at once.
-  defp error_message(:no_machine, _),
+  defp error_message(:no_machine, _, _),
     do: "This brain hasn't been set up yet."
 
-  defp error_message(:no_endpoint_url, :running),
+  defp error_message(:no_endpoint_url, :running, _),
     do: "This brain is running but isn't reachable. Try reprovisioning to repair it."
 
-  defp error_message(:no_endpoint_url, _),
+  defp error_message(:no_endpoint_url, _, _),
     do: "This brain isn't reachable yet — wait for setup to finish, then refresh."
 
-  defp error_message(:no_credentials, _),
+  defp error_message(:no_credentials, _, _),
     do: "This brain hasn't been paired yet. Reprovision to fix it."
 
-  defp error_message(:gateway_readiness_timeout, _),
+  defp error_message(:gateway_readiness_timeout, _, _),
     do: "This brain didn't answer in time. It may still be starting up — try again in a moment."
 
-  defp error_message(:pairing_timeout, _),
+  defp error_message(:pairing_timeout, _, _),
     do: "This brain hasn't finished pairing yet. Wait another minute, then refresh."
 
-  defp error_message(:service_unavailable, _),
+  defp error_message(:service_unavailable, _, _),
     do: "The brain is starting up. Try again in a moment."
 
-  defp error_message({:rpc_error, %{"message" => "pairing required"}}, _),
+  defp error_message({:rpc_error, %{"message" => "pairing required"}}, _, _),
     do: "This brain hasn't finished pairing yet. Wait a moment, then refresh."
 
-  defp error_message({:rpc_error, %{"message" => msg}}, _) when is_binary(msg),
+  defp error_message({:rpc_error, %{"message" => msg}}, _, _) when is_binary(msg),
     do: msg
 
-  defp error_message({:rpc_error, _}, _),
-    do: "Couldn't reach this brain right now. Try again in a moment."
+  defp error_message({:rpc_error, _}, _, harness) do
+    if Harnesses.warming_up?(harness) do
+      "This brain is still warming up. Give it another minute, then refresh."
+    else
+      "Couldn't reach this brain right now. Try again in a moment."
+    end
+  end
 
-  defp error_message(reason, _), do: LoadError.report(reason, nil, :skills)
+  defp error_message(reason, _, harness),
+    do: LoadError.report(reason, harness, :skills)
 end
