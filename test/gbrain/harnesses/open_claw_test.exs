@@ -318,6 +318,21 @@ defmodule GBrain.Harnesses.OpenClawTest do
       assert humanized =~ ~r/rate.?limit/i
     end
 
+    test "BYOK credit-balance-too-low error points the user at billing" do
+      # Anthropic surfaces an exhausted prepaid balance as
+      # `invalid_request_error` with the literal phrase below. Without
+      # this clause the user sees "couldn't reach this brain" — which
+      # is the wrong diagnosis (the brain is fine, their provider
+      # account is broke).
+      humanized =
+        Messages.humanize_error(
+          ~s({"message":"Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.","type":"invalid_request_error"})
+        )
+
+      refute humanized =~ "couldn't reach"
+      assert humanized =~ ~r/credit|top.up|billing|console/i
+    end
+
     test "known atoms render as plain prose without leaking the atom" do
       for reason <- [
             :gateway_readiness_timeout,

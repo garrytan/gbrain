@@ -9,6 +9,7 @@ defmodule GBrain.HarnessesDeriveStatusTest do
 
   defp harness_with_machine!(attrs) do
     {health, attrs} = Keyword.pop(attrs, :health, :__none__)
+    {aged, attrs} = Keyword.pop(attrs, :aged, false)
     harness = harness_fixture(org_fixture())
 
     machine_attrs =
@@ -17,6 +18,20 @@ defmodule GBrain.HarnessesDeriveStatusTest do
       |> Map.new()
 
     machine = struct(Machine, machine_attrs) |> Repo.insert!()
+
+    machine =
+      if aged do
+        # Back-date past the 180s boot-warmup window so derive_status
+        # surfaces the underlying health rather than the :booting
+        # shortcut. Mirrors the chat LV test's `aged: true` helper.
+        five_minutes_ago = DateTime.add(DateTime.utc_now(), -300, :second)
+
+        machine
+        |> Ecto.Changeset.change(%{inserted_at: five_minutes_ago})
+        |> Repo.update!()
+      else
+        machine
+      end
 
     {:ok, harness} =
       harness
@@ -77,35 +92,57 @@ defmodule GBrain.HarnessesDeriveStatusTest do
     end
   end
 
-  describe "derive_status/2 — :running splits on machine_health" do
-    test ":running when health row is :healthy" do
+  describe "derive_status/2 — :running splits on machine_health (post-warmup)" do
+    # `aged: true` exits the 180s boot-warmup window so derive_status
+    # surfaces the underlying observed health rather than the
+    # :booting shortcut that masks fresh-machine probe noise.
+
+    test ":running when health row is :healthy (always — warmup-independent)" do
       {harness, _m} = harness_with_machine!(status: :running, health: :healthy)
       assert Harnesses.derive_status(harness) == :running
     end
 
-    test ":degraded when health row is :degraded" do
-      {harness, _m} = harness_with_machine!(status: :running, health: :degraded)
+    test ":degraded when health row is :degraded and machine is past warmup" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :degraded, aged: true)
       assert Harnesses.derive_status(harness) == :degraded
     end
 
-    test ":unreachable when health row is :unreachable" do
+    test ":unreachable when health row is :unreachable (always — warmup-independent)" do
       {harness, _m} = harness_with_machine!(status: :running, health: :unreachable)
       assert Harnesses.derive_status(harness) == :unreachable
     end
 
-    test ":running when health row is :starting (don't scare the user during boot)" do
-      {harness, _m} = harness_with_machine!(status: :running, health: :starting)
-      assert Harnesses.derive_status(harness) == :running
-    end
-
-    test ":unreachable when health row is :unknown (we don't have a signal)" do
-      {harness, _m} = harness_with_machine!(status: :running, health: :unknown)
+    test ":unreachable when health row is :unknown and machine is past warmup" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :unknown, aged: true)
       assert Harnesses.derive_status(harness) == :unreachable
     end
+  end
 
-    test ":running when no health row exists — pre-probe fresh provision" do
+  describe "derive_status/2 — :running on a fresh machine surfaces :booting" do
+    # Inside the boot-warmup window (180s from machine.inserted_at)
+    # the "soft" health signals (:degraded, :unknown, :starting, no
+    # row yet) get hidden behind :booting so a brand-new brain
+    # doesn't read as broken while its workload is still standing
+    # up. Hard failures (:unreachable) still surface as-is.
+
+    test ":booting when health row is :starting" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :starting)
+      assert Harnesses.derive_status(harness) == :booting
+    end
+
+    test ":booting when health row is :degraded inside warmup" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :degraded)
+      assert Harnesses.derive_status(harness) == :booting
+    end
+
+    test ":booting when health row is :unknown inside warmup" do
+      {harness, _m} = harness_with_machine!(status: :running, health: :unknown)
+      assert Harnesses.derive_status(harness) == :booting
+    end
+
+    test ":booting when no health row exists yet" do
       {harness, _m} = harness_with_machine!(status: :running)
-      assert Harnesses.derive_status(harness) == :running
+      assert Harnesses.derive_status(harness) == :booting
     end
   end
 end
