@@ -52,8 +52,14 @@
           <p class="text-[10px] tracking-[0.32em] uppercase opacity-50 font-mono">
             Plate {roman(@category.position)}
           </p>
+          <%!--
+            href, not navigate. The home page is a controller route,
+            not a LiveView, so navigate falls back to a full reload
+            with a warning. href is the right primitive for the
+            anchor-fragment scroll target.
+          --%>
           <.link
-            navigate={~p"/#plate-#{@category.id}"}
+            href={~p"/#plate-#{@category.id}"}
             class="display text-2xl mt-1 leading-tight inline-block hover:text-primary transition-colors"
           >
             {@category.title}<span class="display-italic">.</span>

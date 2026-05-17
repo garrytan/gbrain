@@ -153,8 +153,14 @@ defmodule GBrainWeb.Internal.BrandingGraphicsLive do
           Brand workshop <span class="opacity-40 mx-1.5">/</span>
           <span class="opacity-90">graphics</span>
         </p>
+        <%!--
+          href, not navigate, because /branding is a regular
+          controller route. `navigate` warns + falls back to a full
+          page reload, which silently nukes the workshop's in-memory
+          history. Bug observed in production logs 2026-05-17.
+        --%>
         <.link
-          navigate={~p"/branding"}
+          href={~p"/branding"}
           class="text-sm opacity-60 hover:opacity-100 transition-opacity underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/70 rise rise-1"
         >
           Back to brand
