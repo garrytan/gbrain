@@ -119,4 +119,149 @@ defmodule GBrain.Inference.Reports do
     |> Enum.sort_by(& &1.cost_cents, :desc)
     |> Enum.take(limit)
   end
+
+  # ── Cost split: platform vs BYOK ──────────────────────────────────
+  #
+  # The proxy decides at call-time whether to swap in the customer's
+  # BYOK key or fall back to the platform key. Today we don't tag
+  # the resulting `inference_usage` row with that decision, so we
+  # reconstruct it on read by checking each call's `(harness,
+  # provider)` against the customer's currently-stored BYOK
+  # provider:
+  #
+  #   * customer.inference_provider == row.provider  → BYOK row
+  #     (the customer is paying their provider direct)
+  #   * otherwise                                    → platform row
+  #     (we'd have substituted our key, so it's on our bill)
+  #
+  # Known limitation: if a customer rotates their BYOK provider or
+  # removes their key, historical rows get reclassified. The fix is
+  # a `billed_to` column populated at insert time. Until then this
+  # is correct for the steady-state case (most rows; we don't churn
+  # BYOK providers).
+
+  @type harness_cost_row :: %{
+          harness_id: integer(),
+          calls: integer(),
+          platform_cents: integer(),
+          byok_cents: integer(),
+          byok?: boolean()
+        }
+
+  @doc """
+  Per-harness cost rollup for the window, with each row's spend
+  split into platform vs BYOK. Sorted by total cost (descending).
+
+  Includes only harness consumers; non-harness consumer types
+  (none today) are filtered out.
+  """
+  @spec by_harness(DateTime.t()) :: [harness_cost_row()]
+  def by_harness(%DateTime{} = since) do
+    rows = raw_per_consumer_provider_model(since)
+    byok_index = byok_classification(rows)
+
+    rows
+    |> Enum.reduce(%{}, fn row, acc ->
+      cost = Pricing.cost_cents(row)
+      byok? = Map.get(byok_index, {row.consumer_id, row.provider}, false)
+
+      entry =
+        Map.get(acc, row.consumer_id, %{
+          harness_id: row.consumer_id,
+          calls: 0,
+          platform_cents: 0,
+          byok_cents: 0,
+          byok?: false
+        })
+
+      updated =
+        entry
+        |> Map.update!(:calls, &(&1 + row.calls))
+        |> Map.update!(:byok?, &(&1 or byok?))
+        |> Map.update!(
+          if(byok?, do: :byok_cents, else: :platform_cents),
+          &(&1 + cost)
+        )
+
+      Map.put(acc, row.consumer_id, updated)
+    end)
+    |> Map.values()
+    |> Enum.sort_by(&(&1.platform_cents + &1.byok_cents), :desc)
+  end
+
+  @doc """
+  Totals for the window: platform_cents (out of our pockets) and
+  byok_cents (out of the customer's). Use this for the headline
+  numbers — `platform_cents` is the only one we're billed for.
+  """
+  @spec totals(DateTime.t()) :: %{
+          platform_cents: integer(),
+          byok_cents: integer(),
+          calls: integer()
+        }
+  def totals(%DateTime{} = since) do
+    by_harness(since)
+    |> Enum.reduce(%{platform_cents: 0, byok_cents: 0, calls: 0}, fn row, acc ->
+      %{
+        platform_cents: acc.platform_cents + row.platform_cents,
+        byok_cents: acc.byok_cents + row.byok_cents,
+        calls: acc.calls + row.calls
+      }
+    end)
+  end
+
+  # Pull the granular usage aggregate (one row per consumer/provider/
+  # model triple) for the window. Same shape Pricing.cost_cents/1
+  # expects.
+  defp raw_per_consumer_provider_model(since) do
+    from(u in Usage,
+      where: u.inserted_at >= ^since,
+      where: u.status == @completed_status,
+      where: u.consumer_type == "harness",
+      group_by: [u.consumer_id, u.provider, u.model],
+      select: %{
+        consumer_id: u.consumer_id,
+        provider: u.provider,
+        model: u.model,
+        input_tokens: type(coalesce(sum(u.input_tokens), 0), :integer),
+        output_tokens: type(coalesce(sum(u.output_tokens), 0), :integer),
+        cache_read_input_tokens: type(coalesce(sum(u.cache_read_input_tokens), 0), :integer),
+        cache_creation_input_tokens:
+          type(coalesce(sum(u.cache_creation_input_tokens), 0), :integer),
+        calls: count(u.id)
+      }
+    )
+    |> Repo.all()
+  end
+
+  # Build a lookup: {harness_id, provider} -> true | false
+  # "true" means a call from this harness against this provider
+  # would have been swapped to the customer's BYOK key by the
+  # proxy. Driven entirely by the customer's currently-stored
+  # `inference_provider`.
+  defp byok_classification(rows) do
+    harness_ids =
+      rows
+      |> Enum.map(& &1.consumer_id)
+      |> Enum.uniq()
+
+    customer_provider_by_harness =
+      from(h in GBrain.Harnesses.Harness,
+        join: o in GBrain.Orgs.Org,
+        on: o.id == h.org_id,
+        join: c in GBrain.Customers.Customer,
+        on: c.user_id == o.payor_user_id,
+        where: h.id in ^harness_ids,
+        where: not is_nil(c.inference_provider) and c.inference_provider != "",
+        select: {h.id, c.inference_provider}
+      )
+      |> Repo.all()
+      |> Map.new()
+
+    for row <- rows, into: %{} do
+      configured = Map.get(customer_provider_by_harness, row.consumer_id)
+      byok? = is_binary(configured) and configured == row.provider
+      {{row.consumer_id, row.provider}, byok?}
+    end
+  end
 end

@@ -1,11 +1,20 @@
 defmodule GBrainWeb.Admin.InferenceLive do
   @moduledoc """
-  Inference metering across all consumers. Hot list (top spenders),
-  totals per window, and the set of harnesses currently in shutoff.
+  Inference metering across all consumers. The page is built around
+  one distinction operators actually care about: which cost came out
+  of *our* pocket (platform key) versus the customer's pocket (BYOK
+  key the proxy swapped in).
 
   Read-only snapshot. Refresh via the button; no live updates because
   operator dashboards benefit from a stable picture you can scroll
   without rows shifting under you.
+
+  Classification is reconstructed at read time by matching each
+  call's `(harness, provider)` against the customer's currently-
+  stored BYOK provider — see `GBrain.Inference.Reports.by_harness/1`
+  for the limitation. Adding a `billed_to` column to `inference_usage`
+  would make this authoritative; for now it's correct in the
+  steady state.
   """
 
   use GBrainWeb, :live_view
@@ -40,12 +49,22 @@ defmodule GBrainWeb.Admin.InferenceLive do
     windows =
       Enum.map(@windows, fn {label, secs} ->
         since = DateTime.add(now, -secs, :second)
-        hot = Reports.hot(since, 25)
-        %{label: label, since: since, total_cents: sum_cost(hot), top: Enum.take(hot, 10)}
+        per_harness = Reports.by_harness(since)
+        totals = totals_for(per_harness)
+
+        %{
+          label: label,
+          since: since,
+          totals: totals,
+          per_harness: Enum.take(per_harness, 15)
+        }
       end)
 
     harness_index =
-      hot_harness_ids(windows)
+      windows
+      |> Enum.flat_map(& &1.per_harness)
+      |> Enum.map(& &1.harness_id)
+      |> Enum.uniq()
       |> load_harnesses_by_id()
 
     shutoff = list_shutoffs() |> attach_harness_names()
@@ -56,14 +75,14 @@ defmodule GBrainWeb.Admin.InferenceLive do
     |> assign(:shutoff, shutoff)
   end
 
-  defp sum_cost(rows), do: Enum.reduce(rows, 0, fn r, acc -> acc + r.cost_cents end)
-
-  defp hot_harness_ids(windows) do
-    windows
-    |> Enum.flat_map(& &1.top)
-    |> Enum.filter(&(&1.consumer_type == "harness"))
-    |> Enum.map(& &1.consumer_id)
-    |> Enum.uniq()
+  defp totals_for(rows) do
+    Enum.reduce(rows, %{platform_cents: 0, byok_cents: 0, calls: 0}, fn r, acc ->
+      %{
+        platform_cents: acc.platform_cents + r.platform_cents,
+        byok_cents: acc.byok_cents + r.byok_cents,
+        calls: acc.calls + r.calls
+      }
+    end)
   end
 
   defp load_harnesses_by_id([]), do: %{}
@@ -105,7 +124,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
     <.chrome
       section={:inference}
       page_title="inference"
-      page_subtitle="upstream token spend per consumer, hot list, shutoff state"
+      page_subtitle="who's paying for what. platform is our money. byok is theirs."
     >
       <:actions>
         <button
@@ -121,67 +140,107 @@ defmodule GBrainWeb.Admin.InferenceLive do
           <div class="flex items-baseline gap-3 mb-4">
             <span class="text-base-content/40" aria-hidden="true">▸</span>
             <h2 id="totals-heading" class="display text-xl tracking-tight">totals</h2>
+            <span class="text-sm text-base-content/45 ml-2">
+              platform = out of our pockets · byok = out of theirs
+            </span>
           </div>
-          <table class="text-sm">
-            <tbody>
-              <tr :for={w <- @windows} class="border-t border-base-content/10">
-                <td class="pr-12 py-2 text-base-content/70 uppercase tracking-[0.18em]">
-                  last {w.label}
-                </td>
-                <td class="text-right py-2 tabular-nums">${cents_to_dollars(w.total_cents)}</td>
-              </tr>
-            </tbody>
-          </table>
+
+          <div class="overflow-x-auto">
+            <table class="w-full max-w-3xl text-sm">
+              <thead class="uppercase tracking-[0.18em] text-base-content/55">
+                <tr class="border-b border-base-content/10">
+                  <th class="text-left font-normal py-2 pr-8">window</th>
+                  <th class="text-right font-normal py-2 px-4">platform</th>
+                  <th class="text-right font-normal py-2 px-4">byok</th>
+                  <th class="text-right font-normal py-2 px-4 text-base-content/40">total</th>
+                  <th class="text-right font-normal py-2 pl-4">calls</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr :for={w <- @windows} class="border-b border-base-content/5">
+                  <td class="py-3 pr-8 uppercase tracking-[0.18em] text-base-content/70">
+                    last {w.label}
+                  </td>
+                  <td class={[
+                    "text-right py-3 px-4 tabular-nums",
+                    cost_class(w.totals.platform_cents, :platform)
+                  ]}>
+                    ${cents_to_dollars(w.totals.platform_cents)}
+                  </td>
+                  <td class="text-right py-3 px-4 tabular-nums text-base-content/80">
+                    ${cents_to_dollars(w.totals.byok_cents)}
+                  </td>
+                  <td class="text-right py-3 px-4 tabular-nums text-base-content/45">
+                    ${cents_to_dollars(w.totals.platform_cents + w.totals.byok_cents)}
+                  </td>
+                  <td class="text-right py-3 pl-4 tabular-nums text-base-content/70">
+                    {w.totals.calls}
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
-        <section :for={w <- @windows} aria-label={"top spenders, last #{w.label}"}>
+        <section :for={w <- @windows} aria-label={"per-brain spend, last #{w.label}"}>
           <div class="flex items-baseline gap-3 mb-4">
             <span class="text-base-content/40" aria-hidden="true">▸</span>
-            <h2 class="display text-xl tracking-tight">top spenders</h2>
+            <h2 class="display text-xl tracking-tight">per brain</h2>
             <span class="text-sm text-base-content/45 ml-2 uppercase tracking-[0.18em]">
               last {w.label}
             </span>
           </div>
 
-          <p :if={w.top == []} class="text-sm text-base-content/55">
+          <p :if={w.per_harness == []} class="text-sm text-base-content/55">
             No inference in this window.
           </p>
 
-          <table
-            :if={w.top != []}
-            class="w-full max-w-3xl text-sm border-separate border-spacing-y-1"
-          >
-            <thead class="uppercase tracking-[0.18em] text-base-content/55">
-              <tr>
-                <th class="text-left font-normal py-2">consumer</th>
-                <th class="text-left font-normal py-2">name</th>
-                <th class="text-right font-normal py-2">calls</th>
-                <th class="text-right font-normal py-2">cost</th>
-                <th class="py-2"></th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={row <- w.top} class="hover:bg-base-content/5">
-                <td class="py-2 text-base-content/80 tabular-nums">
-                  {row.consumer_type} #{row.consumer_id}
-                </td>
-                <td class="py-2 text-base-content/80">{harness_name(@harness_index, row)}</td>
-                <td class="text-right py-2 text-base-content/70 tabular-nums">{row.calls}</td>
-                <td class="text-right py-2 tabular-nums">
-                  ${cents_to_dollars(row.cost_cents)}
-                </td>
-                <td class="py-2">
-                  <.link
-                    :if={row.consumer_type == "harness"}
-                    navigate={~p"/admin/harnesses/#{row.consumer_id}/activity"}
-                    class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
-                  >
-                    activity →
-                  </.link>
-                </td>
-              </tr>
-            </tbody>
-          </table>
+          <div :if={w.per_harness != []} class="overflow-x-auto">
+            <table class="w-full max-w-4xl text-sm border-separate border-spacing-y-1">
+              <thead class="uppercase tracking-[0.18em] text-base-content/55">
+                <tr>
+                  <th class="text-left font-normal py-2 w-24">harness</th>
+                  <th class="text-left font-normal py-2">name</th>
+                  <th class="text-left font-normal py-2 w-20">billed</th>
+                  <th class="text-right font-normal py-2 w-20">calls</th>
+                  <th class="text-right font-normal py-2 w-24 px-3">platform</th>
+                  <th class="text-right font-normal py-2 w-24 px-3">byok</th>
+                  <th class="py-2 w-24"></th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr :for={row <- w.per_harness} class="hover:bg-base-content/5">
+                  <td class="py-2 text-base-content/80 tabular-nums">#{row.harness_id}</td>
+                  <td class="py-2 text-base-content/80">
+                    {harness_name(@harness_index, row.harness_id)}
+                  </td>
+                  <td class="py-2">
+                    <.billed_to_badge byok?={row.byok?} />
+                  </td>
+                  <td class="text-right py-2 text-base-content/70 tabular-nums">
+                    {row.calls}
+                  </td>
+                  <td class={[
+                    "text-right py-2 px-3 tabular-nums",
+                    cost_class(row.platform_cents, :platform)
+                  ]}>
+                    ${cents_to_dollars(row.platform_cents)}
+                  </td>
+                  <td class="text-right py-2 px-3 tabular-nums text-base-content/80">
+                    ${cents_to_dollars(row.byok_cents)}
+                  </td>
+                  <td class="py-2 text-right">
+                    <.link
+                      navigate={~p"/admin/harnesses/#{row.harness_id}/activity"}
+                      class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
+                    >
+                      activity →
+                    </.link>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section aria-labelledby="shutoffs-heading">
@@ -223,10 +282,8 @@ defmodule GBrainWeb.Admin.InferenceLive do
     """
   end
 
-  defp harness_name(index, %{consumer_type: "harness", consumer_id: id}),
-    do: Map.get(index, id, "—")
-
-  defp harness_name(_, _), do: "—"
+  defp harness_name(index, harness_id) when is_integer(harness_id),
+    do: Map.get(index, harness_id, "—")
 
   defp cents_to_dollars(cents) when is_integer(cents) do
     :erlang.float_to_binary(cents / 100, decimals: 2)
@@ -236,4 +293,24 @@ defmodule GBrainWeb.Admin.InferenceLive do
     do: Calendar.strftime(dt, "%Y-%m-%d %H:%M UTC")
 
   defp format_dt(_), do: "—"
+
+  # Platform cost is the only "watch this" number on the page — when
+  # nonzero it's literally a line on our credit-card statement. Pull
+  # it forward with weight; otherwise sit it quietly with the rest.
+  defp cost_class(0, :platform), do: "text-base-content/40"
+  defp cost_class(_cents, :platform), do: "text-warning font-medium"
+
+  attr :byok?, :boolean, required: true
+
+  defp billed_to_badge(assigns) do
+    ~H"""
+    <span class={[
+      "inline-flex items-center gap-1 text-sm uppercase tracking-[0.18em]",
+      if(@byok?, do: "text-base-content/70", else: "text-warning")
+    ]}>
+      <span class="inline-block w-1 h-1 rounded-full bg-current" aria-hidden="true"></span>
+      {if @byok?, do: "byok", else: "platform"}
+    </span>
+    """
+  end
 end
