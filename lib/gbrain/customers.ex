@@ -134,6 +134,20 @@ defmodule GBrain.Customers do
   @spec valid_providers() :: [String.t()]
   def valid_providers, do: @valid_providers
 
+  @doc """
+  Count of customers with a BYOK key on file (any provider). Used by
+  the admin index for the per-section stat line.
+  """
+  @spec count_with_byok() :: non_neg_integer()
+  def count_with_byok do
+    import Ecto.Query
+
+    from(c in Customer,
+      where: not is_nil(c.inference_provider) and c.inference_provider != ""
+    )
+    |> Repo.aggregate(:count, :id)
+  end
+
   # Last 4 chars of the plaintext key — short enough to stay safe in
   # the UI, long enough for a human to recognize a rotation.
   defp key_hint(raw_key) when is_binary(raw_key) do

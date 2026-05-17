@@ -258,10 +258,11 @@ defmodule GBrainWeb.Router do
 
     live_session :admin,
       on_mount: [{GBrainWeb.Admin.Auth, :require_admin}] do
-      live "/", HarnessesLive, :index
+      live "/", IndexLive, :index
       live "/harnesses", HarnessesLive, :index
       live "/harnesses/:harness_id/activity", HarnessActivityLive, :show
       live "/harnesses/:harness_id/skills", HarnessSkillsLive, :show
+      live "/inference", InferenceLive, :index
       live "/fleet", FleetLive, :show
       live "/waitlist", WaitlistLive, :index
       live "/invites", PromoInvitesLive, :index
