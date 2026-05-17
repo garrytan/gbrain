@@ -51,7 +51,7 @@
 
       <div class="mt-12 rise rise-4">
         <%= if @current_user do %>
-          <form action={~p"/promo/#{@link.token}"} method="post">
+          <form action={~p"/gratis/#{@link.token}"} method="post">
             <input
               type="hidden"
               name="_csrf_token"
@@ -69,7 +69,7 @@
           </p>
         <% else %>
           <.link
-            href={~p"/sign-in?return_to=#{~p"/promo/#{@link.token}"}"}
+            href={~p"/sign-in?return_to=#{~p"/gratis/#{@link.token}"}"}
             class="inline-flex items-center justify-center min-h-[48px] px-7 rounded-full bg-base-content text-base-100 hover:bg-base-content/90 text-base font-medium tracking-tight transition-colors"
           >
             Sign in to claim

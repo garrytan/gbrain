@@ -64,7 +64,7 @@ defmodule Mix.Tasks.Gbrain.Promo.Mint do
 
       case Promos.mint(attrs) do
         {:ok, link} ->
-          Mix.shell().info("#{base_url}/promo/#{link.token}")
+          Mix.shell().info("#{base_url}/gratis/#{link.token}")
 
         {:error, cs} ->
           Mix.raise("Mint failed: #{inspect(cs.errors)}")

@@ -11,7 +11,7 @@ defmodule GBrainWeb.Emails.PromoInviteEmail do
   Build the email.
 
     * `to_email`   — the recipient
-    * `url`        — full https URL of the form `<host>/promo/<token>`
+    * `url`        — full https URL of the form `<host>/gratis/<token>`
     * `trial_days` — used in body copy ("30-day trial")
   """
   @spec build(String.t(), String.t(), pos_integer()) :: Swoosh.Email.t()

@@ -3,7 +3,7 @@ defmodule GBrainWeb.Promo.PromoController do
   Single-use promo-link redemption. Wraps the same provisioning flow
   that `mix gbrain.harness.provision` runs, as a per-person web URL.
 
-      GET  /promo/:token  — interstitial. Explains the deal (plan
+      GET  /gratis/:token  — interstitial. Explains the deal (plan
                             name, trial length, BYOK note, single-use
                             warning), shows the redeemer either a
                             "Sign in to claim" link (anonymous) or a
@@ -13,7 +13,7 @@ defmodule GBrainWeb.Promo.PromoController do
                             render the page without burning the
                             token.
 
-      POST /promo/:token  — the actual claim. Requires CSRF +
+      POST /gratis/:token  — the actual claim. Requires CSRF +
                             signed-in user. Atomic single-use
                             (`Promos.mark_redeemed/2`). Mints the
                             harness + entitlement + provision job.
@@ -35,7 +35,7 @@ defmodule GBrainWeb.Promo.PromoController do
   require Logger
 
   @doc """
-  GET /promo/:token — render the interstitial. Idempotent. Anonymous
+  GET /gratis/:token — render the interstitial. Idempotent. Anonymous
   visit is OK (email scanner safe); the POST is what actually claims.
   """
   def show(conn, %{"token" => token}) do
@@ -66,7 +66,7 @@ defmodule GBrainWeb.Promo.PromoController do
   end
 
   @doc """
-  POST /promo/:token — actually claim the link. CSRF-protected by the
+  POST /gratis/:token — actually claim the link. CSRF-protected by the
   default `:protect_from_forgery` plug. Anonymous → bounce to
   /sign-in with return_to back to the GET interstitial.
   """
@@ -78,7 +78,7 @@ defmodule GBrainWeb.Promo.PromoController do
       %PromoLink{} = link ->
         case conn.assigns[:current_user] do
           nil ->
-            conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/promo/#{token}"}")
+            conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/gratis/#{token}"}")
 
           user ->
             handle_redemption(conn, user, link)

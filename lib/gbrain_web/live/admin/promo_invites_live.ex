@@ -90,7 +90,7 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
                  "trial_days" => trial_days,
                  "label" => label
                }),
-             url = "#{host}/promo/#{link.token}",
+             url = "#{host}/gratis/#{link.token}",
              {:ok, _} <-
                email
                |> PromoInviteEmail.build(url, trial_days)
@@ -385,7 +385,7 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
     bring your own Anthropic or OpenAI key so inference costs stay on
     your account.
 
-    https://gbrain.lol/promo/<unique-token-per-recipient>
+    https://gbrain.lol/gratis/<unique-token-per-recipient>
 
     If you didn't expect this, you can ignore it — no account will be
     created.

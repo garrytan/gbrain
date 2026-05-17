@@ -126,8 +126,8 @@ defmodule GBrainWeb.Router do
   scope "/", GBrainWeb.Promo do
     pipe_through [:browser, :auth_throttle]
 
-    get "/promo/:token", PromoController, :show
-    post "/promo/:token", PromoController, :confirm
+    get "/gratis/:token", PromoController, :show
+    post "/gratis/:token", PromoController, :confirm
   end
 
   # Throttled — each /checkout/* request calls Stripe's API, which has

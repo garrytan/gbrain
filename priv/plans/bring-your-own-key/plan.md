@@ -4,7 +4,7 @@ description: >
   Comp / trial tier. The customer brings their own Anthropic or
   OpenAI API key, so their inference cost lands on their account
   rather than the mothership's. Not sold via Stripe — only minted
-  by `mix gbrain.promo.mint` and redeemed via /promo/:token.
+  by `mix gbrain.promo.mint` and redeemed via /gratis/:token.
 
 stripe:
   lookup_key: plan_bring_your_own_key_internal
