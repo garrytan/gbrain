@@ -23,7 +23,7 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
   require Logger
 
   @default_plan_id "bring-your-own-key"
-  @default_trial_days 30
+  @default_trial_days 14
 
   @impl true
   def mount(_params, _session, socket) do

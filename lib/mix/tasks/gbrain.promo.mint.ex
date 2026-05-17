@@ -16,7 +16,7 @@ defmodule Mix.Tasks.Gbrain.Promo.Mint do
     * `COUNT`      (optional, default 1)                       — how many links to mint
     * `LABEL`      (optional)                                  — human note on each row
     * `PLAN`       (optional, default `bring-your-own-key`)    — plan id slug
-    * `TRIAL_DAYS` (optional, default 30)                      — days after redemption
+    * `TRIAL_DAYS` (optional, default 14)                      — days after redemption
                                                                  the entitlement expires
     * `BASE_URL`   (optional)                                  — override the URL prefix
                                                                  in the printed output
@@ -41,7 +41,7 @@ defmodule Mix.Tasks.Gbrain.Promo.Mint do
 
     count = env_int("COUNT", 1)
     plan_id = System.get_env("PLAN") || @default_plan_id
-    trial_days = env_int("TRIAL_DAYS", 30)
+    trial_days = env_int("TRIAL_DAYS", 14)
     label = System.get_env("LABEL")
     base_url = base_url()
 
