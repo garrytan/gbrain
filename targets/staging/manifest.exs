@@ -13,10 +13,12 @@
 # Case-insensitive. Add specific email rows for one-off advisors /
 # beta testers; use domain wildcards for whole teams.
 #
-# Currently: waitlist gate is on for the M2 dry run. Flip back to
-# `gates: []` when staging needs to be a normal-mode dev target again.
+# Waitlist gate lifted 2026-05-16 — staging tracks the same open
+# posture as production. Anyone signing in with Google lands in
+# the workspace directly. BYOK harnesses are still invite-only
+# via /gratis/:token.
 %{
-  gates: [:waitlist],
+  gates: [],
   waitlist_auto_approve: [
     "*@overton.xyz",
     "*@garryslist.org",
