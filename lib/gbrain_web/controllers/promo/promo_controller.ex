@@ -86,16 +86,6 @@ defmodule GBrainWeb.Promo.PromoController do
     end
   end
 
-  @doc """
-  GET /promo/:token — legacy path before the 2026-05-16 rename. 301 to
-  the canonical /gratis/:token so old email links keep working.
-  """
-  def legacy_redirect(conn, %{"token" => token}) do
-    conn
-    |> put_status(:moved_permanently)
-    |> redirect(to: ~p"/gratis/#{token}")
-  end
-
   defp handle_redemption(conn, user, %PromoLink{redeemed_by_user_id: rb_id} = link)
        when not is_nil(rb_id) do
     if rb_id == user.id do
