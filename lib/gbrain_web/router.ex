@@ -128,6 +128,12 @@ defmodule GBrainWeb.Router do
 
     get "/gratis/:token", PromoController, :show
     post "/gratis/:token", PromoController, :confirm
+
+    # Legacy /promo/:token paths from email links sent before the
+    # 2026-05-16 rename. Email URLs live forever — preserve them with
+    # a 301 to the new path. Drop this when those emails are all out
+    # of inboxes (call it a year).
+    get "/promo/:token", PromoController, :legacy_redirect
   end
 
   # Throttled — each /checkout/* request calls Stripe's API, which has
