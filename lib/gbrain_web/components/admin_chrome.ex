@@ -1,0 +1,228 @@
+defmodule GBrainWeb.AdminChrome do
+  @moduledoc """
+  Shared chrome for every page under `/admin/*`. Persistent left
+  sidebar with surface navigation, a thin top strip, and a footer.
+
+  Two design DNAs blended on purpose:
+
+    * **Cockpit** — `font-mono` + tabular figures everywhere, hairline
+      rules instead of cards, signal-only color, a `STATUS: NOMINAL`
+      pill, terminal-style `tracking-caps` labels. This is the
+      operator's bridge view of the system.
+
+    * **gbrain** — Fraunces (`class="display"`) on the brand mark and
+      section titles, the warm "paper" base-100 background, the same
+      hairline opacity ramps the workspace uses. The admin surface
+      shares the product family, it doesn't pretend to be a different
+      app.
+
+  Usage from any `Admin.*Live` render:
+
+      <.chrome
+        section={:harnesses}
+        page_title="harnesses"
+        page_subtitle="every brain in the system"
+      >
+        ... your content ...
+      </.chrome>
+
+  The page_title/subtitle slots are optional — pass them when you
+  want the chrome to render the header strip on your behalf, leave
+  them off if the page paints its own.
+  """
+
+  use Phoenix.Component
+  use GBrainWeb, :verified_routes
+
+  @sections [
+    %{key: :overview, label: "overview", href: "/admin"},
+    %{key: :harnesses, label: "harnesses", href: "/admin/harnesses"},
+    %{key: :inference, label: "inference", href: "/admin/inference"},
+    %{key: :fleet, label: "fleet", href: "/admin/fleet"},
+    %{key: :invites, label: "invites", href: "/admin/invites"},
+    %{key: :waitlist, label: "waitlist", href: "/admin/waitlist"}
+  ]
+
+  @doc """
+  The full admin chrome: sidebar + page header strip + footer +
+  default slot for page content.
+  """
+  attr :section, :atom, required: true, doc: "current section key (matches a sidebar entry)"
+
+  attr :page_title, :string,
+    default: nil,
+    doc: "if set, renders a header strip with this serif title above the slot"
+
+  attr :page_subtitle, :string, default: nil
+
+  slot :actions,
+    doc: "optional right-aligned controls in the header strip (e.g. a refresh button)"
+
+  slot :inner_block, required: true
+
+  def chrome(assigns) do
+    ~H"""
+    <div class="min-h-dvh flex bg-base-100 text-base-content font-mono [font-variant-numeric:tabular-nums]">
+      <.sidebar section={@section} />
+
+      <div class="flex-1 min-w-0 flex flex-col">
+        <.page_header
+          :if={@page_title}
+          title={@page_title}
+          subtitle={@page_subtitle}
+          actions={@actions}
+        />
+
+        <main id="main-content" class="flex-1 min-w-0">
+          {render_slot(@inner_block)}
+        </main>
+
+        <.footer />
+      </div>
+    </div>
+    """
+  end
+
+  # ── Sidebar ──────────────────────────────────────────────────────
+
+  attr :section, :atom, required: true
+
+  defp sidebar(assigns) do
+    ~H"""
+    <aside
+      class="hidden md:flex w-56 shrink-0 flex-col border-r border-base-content/15 bg-base-200/40"
+      aria-label="Admin navigation"
+    >
+      <div class="px-5 pt-7 pb-5 border-b border-base-content/10">
+        <p class="display text-3xl tracking-tight leading-none">admin</p>
+        <p class="mt-2 text-sm text-base-content/55 tracking-[0.18em] uppercase">
+          gbrain.io
+        </p>
+      </div>
+
+      <nav class="px-2 py-5 flex-1 min-h-0 overflow-y-auto" aria-label="Surfaces">
+        <ul class="flex flex-col gap-0.5">
+          <li :for={item <- sections()}>
+            <.nav_item item={item} active?={item.key == @section} />
+          </li>
+        </ul>
+      </nav>
+
+      <div class="px-5 py-4 border-t border-base-content/10 text-sm space-y-2">
+        <div class="flex items-center gap-2" role="status" aria-label="System status">
+          <span class="inline-block w-1.5 h-1.5 rounded-full bg-success" aria-hidden="true"></span>
+          <span class="uppercase tracking-[0.18em]">
+            <span class="text-base-content/55">status:</span> nominal
+          </span>
+        </div>
+        <time
+          datetime={DateTime.to_iso8601(now())}
+          class="block text-base-content/55"
+        >
+          {Calendar.strftime(now(), "%Y-%m-%d %H:%M UTC")}
+        </time>
+      </div>
+    </aside>
+
+    <details class="md:hidden border-b border-base-content/15" aria-label="Admin navigation">
+      <summary class="px-6 py-4 text-sm uppercase tracking-[0.18em] cursor-pointer">
+        admin <span class="text-base-content/40">▸</span>
+        <span class="text-base-content/70">{section_label(@section)}</span>
+      </summary>
+      <ul class="px-2 py-2 flex flex-col gap-0.5 border-t border-base-content/10">
+        <li :for={item <- sections()}>
+          <.nav_item item={item} active?={item.key == @section} />
+        </li>
+      </ul>
+    </details>
+    """
+  end
+
+  attr :item, :map, required: true
+  attr :active?, :boolean, required: true
+
+  defp nav_item(assigns) do
+    ~H"""
+    <.link
+      navigate={@item.href}
+      class={[
+        "flex items-center gap-3 pl-3 pr-2 py-2.5 rounded text-sm transition-colors min-h-[44px]",
+        "focus:outline-none focus-visible:ring-2 focus-visible:ring-base-content/30",
+        if(@active?,
+          do: "bg-base-content/10 text-base-content",
+          else: "text-base-content/65 hover:text-base-content hover:bg-base-content/5"
+        )
+      ]}
+      aria-current={if @active?, do: "page", else: nil}
+    >
+      <span
+        class={[
+          "w-1 h-4 rounded-full",
+          if(@active?, do: "bg-base-content/70", else: "bg-transparent")
+        ]}
+        aria-hidden="true"
+      >
+      </span>
+      <span class="uppercase tracking-[0.18em]">{@item.label}</span>
+    </.link>
+    """
+  end
+
+  # ── Page header strip ────────────────────────────────────────────
+
+  attr :title, :string, required: true
+  attr :subtitle, :string, default: nil
+  attr :actions, :any, default: []
+
+  defp page_header(assigns) do
+    ~H"""
+    <header class="px-8 pt-8 pb-6 border-b border-base-content/10 flex items-end justify-between gap-6 flex-wrap">
+      <div>
+        <h1 class="display text-3xl tracking-tight leading-none">{@title}</h1>
+        <p :if={@subtitle} class="mt-2 text-sm text-base-content/55">{@subtitle}</p>
+      </div>
+      <div :if={@actions != []} class="flex items-center gap-3">
+        {render_slot(@actions)}
+      </div>
+    </header>
+    """
+  end
+
+  # ── Footer ───────────────────────────────────────────────────────
+
+  defp footer(assigns) do
+    assigns = assign(assigns, :now, now())
+
+    ~H"""
+    <footer class="px-8 py-4 border-t border-base-content/10">
+      <div class="flex items-center gap-4 text-sm text-base-content/55 flex-wrap">
+        <span class="uppercase tracking-[0.18em]">read-only snapshot</span>
+        <span class="text-base-content/25" aria-hidden="true">│</span>
+        <span class="display-italic text-base text-base-content/65">
+          the bridge of the ship
+        </span>
+        <span class="ml-auto">
+          <span class="text-base-content/40 uppercase tracking-[0.18em]">rendered </span>
+          <time datetime={DateTime.to_iso8601(@now)}>
+            {Calendar.strftime(@now, "%Y-%m-%dT%H:%M:%SZ")}
+          </time>
+        </span>
+      </div>
+    </footer>
+    """
+  end
+
+  # ── Section metadata ─────────────────────────────────────────────
+
+  @doc "Public list of admin sections, for callers that want to render their own nav."
+  def sections, do: @sections
+
+  defp section_label(key) do
+    case Enum.find(@sections, &(&1.key == key)) do
+      nil -> "overview"
+      %{label: l} -> l
+    end
+  end
+
+  defp now, do: DateTime.utc_now()
+end

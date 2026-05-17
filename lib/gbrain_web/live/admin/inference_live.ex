@@ -16,6 +16,8 @@ defmodule GBrainWeb.Admin.InferenceLive do
   alias GBrain.Harnesses.{Entitlement, Harness}
   alias GBrain.Inference.Reports
 
+  import GBrainWeb.AdminChrome, only: [chrome: 1]
+
   @windows [
     {"24h", 86_400},
     {"7d", 7 * 86_400},
@@ -100,66 +102,79 @@ defmodule GBrainWeb.Admin.InferenceLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="min-h-dvh bg-base-100 text-base-content font-mono">
-      <header class="border-b border-base-content/15 px-6 py-4 flex items-baseline justify-between">
-        <div>
-          <p class="text-xs opacity-55">
-            <.link navigate={~p"/admin"} class="hover:opacity-100 opacity-70">← admin</.link>
-          </p>
-          <h1 class="text-lg mt-1">inference</h1>
-          <p class="text-xs opacity-55 mt-1">
-            upstream token spend per consumer, hot list, shutoff state
-          </p>
-        </div>
+    <.chrome
+      section={:inference}
+      page_title="inference"
+      page_subtitle="upstream token spend per consumer, hot list, shutoff state"
+    >
+      <:actions>
         <button
           phx-click="refresh"
-          class="text-xs opacity-70 hover:opacity-100 underline"
+          class="text-sm uppercase tracking-[0.18em] text-base-content/65 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors min-h-[44px] px-2"
         >
           refresh
         </button>
-      </header>
+      </:actions>
 
-      <main id="main-content" class="p-6 space-y-10">
-        <section>
-          <h2 class="text-xs uppercase tracking-wider opacity-55 mb-3">totals</h2>
-          <table class="text-xs">
+      <div class="px-8 py-8 space-y-12">
+        <section aria-labelledby="totals-heading">
+          <div class="flex items-baseline gap-3 mb-4">
+            <span class="text-base-content/40" aria-hidden="true">▸</span>
+            <h2 id="totals-heading" class="display text-xl tracking-tight">totals</h2>
+          </div>
+          <table class="text-sm">
             <tbody>
               <tr :for={w <- @windows} class="border-t border-base-content/10">
-                <td class="pr-8 py-1.5 opacity-70">last {w.label}</td>
-                <td class="text-right">${cents_to_dollars(w.total_cents)}</td>
+                <td class="pr-12 py-2 text-base-content/70 uppercase tracking-[0.18em]">
+                  last {w.label}
+                </td>
+                <td class="text-right py-2 tabular-nums">${cents_to_dollars(w.total_cents)}</td>
               </tr>
             </tbody>
           </table>
         </section>
 
-        <section :for={w <- @windows}>
-          <h2 class="text-xs uppercase tracking-wider opacity-55 mb-3">
-            top spenders · last {w.label}
-          </h2>
+        <section :for={w <- @windows} aria-label={"top spenders, last #{w.label}"}>
+          <div class="flex items-baseline gap-3 mb-4">
+            <span class="text-base-content/40" aria-hidden="true">▸</span>
+            <h2 class="display text-xl tracking-tight">top spenders</h2>
+            <span class="text-sm text-base-content/45 ml-2 uppercase tracking-[0.18em]">
+              last {w.label}
+            </span>
+          </div>
 
-          <p :if={w.top == []} class="text-xs opacity-55">No inference in this window.</p>
+          <p :if={w.top == []} class="text-sm text-base-content/55">
+            No inference in this window.
+          </p>
 
-          <table :if={w.top != []} class="text-xs w-full max-w-3xl border-separate border-spacing-y-1">
-            <thead class="text-[10px] uppercase tracking-wider opacity-55">
+          <table
+            :if={w.top != []}
+            class="w-full max-w-3xl text-sm border-separate border-spacing-y-1"
+          >
+            <thead class="uppercase tracking-[0.18em] text-base-content/55">
               <tr>
-                <th class="text-left">consumer</th>
-                <th class="text-left">name</th>
-                <th class="text-right">calls</th>
-                <th class="text-right">cost</th>
-                <th></th>
+                <th class="text-left font-normal py-2">consumer</th>
+                <th class="text-left font-normal py-2">name</th>
+                <th class="text-right font-normal py-2">calls</th>
+                <th class="text-right font-normal py-2">cost</th>
+                <th class="py-2"></th>
               </tr>
             </thead>
             <tbody>
               <tr :for={row <- w.top} class="hover:bg-base-content/5">
-                <td class="opacity-80">{row.consumer_type} #{row.consumer_id}</td>
-                <td class="opacity-80">{harness_name(@harness_index, row)}</td>
-                <td class="text-right opacity-70">{row.calls}</td>
-                <td class="text-right">${cents_to_dollars(row.cost_cents)}</td>
-                <td>
+                <td class="py-2 text-base-content/80 tabular-nums">
+                  {row.consumer_type} #{row.consumer_id}
+                </td>
+                <td class="py-2 text-base-content/80">{harness_name(@harness_index, row)}</td>
+                <td class="text-right py-2 text-base-content/70 tabular-nums">{row.calls}</td>
+                <td class="text-right py-2 tabular-nums">
+                  ${cents_to_dollars(row.cost_cents)}
+                </td>
+                <td class="py-2">
                   <.link
                     :if={row.consumer_type == "harness"}
                     navigate={~p"/admin/harnesses/#{row.consumer_id}/activity"}
-                    class="underline opacity-70 hover:opacity-100"
+                    class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
                   >
                     activity →
                   </.link>
@@ -169,35 +184,42 @@ defmodule GBrainWeb.Admin.InferenceLive do
           </table>
         </section>
 
-        <section>
-          <h2 class="text-xs uppercase tracking-wider opacity-55 mb-3">shutoffs</h2>
+        <section aria-labelledby="shutoffs-heading">
+          <div class="flex items-baseline gap-3 mb-4">
+            <span class="text-base-content/40" aria-hidden="true">▸</span>
+            <h2 id="shutoffs-heading" class="display text-xl tracking-tight">shutoffs</h2>
+          </div>
 
-          <p :if={@shutoff == []} class="text-xs opacity-55">No harnesses are shut off.</p>
+          <p :if={@shutoff == []} class="text-sm text-base-content/55">
+            No harnesses are shut off.
+          </p>
 
           <table
             :if={@shutoff != []}
-            class="text-xs w-full max-w-3xl border-separate border-spacing-y-1"
+            class="w-full max-w-3xl text-sm border-separate border-spacing-y-1"
           >
-            <thead class="text-[10px] uppercase tracking-wider opacity-55">
+            <thead class="uppercase tracking-[0.18em] text-base-content/55">
               <tr>
-                <th class="text-left">harness</th>
-                <th class="text-left">name</th>
-                <th class="text-left">shut off at</th>
-                <th class="text-left">reason</th>
+                <th class="text-left font-normal py-2">harness</th>
+                <th class="text-left font-normal py-2">name</th>
+                <th class="text-left font-normal py-2">shut off at</th>
+                <th class="text-left font-normal py-2">reason</th>
               </tr>
             </thead>
             <tbody>
               <tr :for={s <- @shutoff} class="hover:bg-base-content/5">
-                <td class="opacity-80">#{s.harness_id}</td>
-                <td class="opacity-80">{s.name}</td>
-                <td class="opacity-70">{format_dt(s.shutoff_at)}</td>
-                <td class="opacity-70">{s.reason || "—"}</td>
+                <td class="py-2 text-base-content/80 tabular-nums">#{s.harness_id}</td>
+                <td class="py-2 text-base-content/80">{s.name}</td>
+                <td class="py-2 text-base-content/70 tabular-nums">
+                  {format_dt(s.shutoff_at)}
+                </td>
+                <td class="py-2 text-base-content/70">{s.reason || "—"}</td>
               </tr>
             </tbody>
           </table>
         </section>
-      </main>
-    </div>
+      </div>
+    </.chrome>
     """
   end
 

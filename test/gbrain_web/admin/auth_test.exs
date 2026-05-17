@@ -100,7 +100,10 @@ defmodule GBrainWeb.Admin.AuthTest do
       admin = user_fixture(email: "brad@overton.xyz")
 
       conn = get(signed_in(conn, admin.id), ~p"/admin/harnesses")
-      assert html_response(conn, 200) =~ "admin / brains"
+      body = html_response(conn, 200)
+      # Sidebar wordmark + the per-page title from the chrome.
+      assert body =~ "admin"
+      assert body =~ "harnesses"
     end
 
     test "denial response body doesn't leak section existence", %{conn: conn} do
@@ -133,7 +136,8 @@ defmodule GBrainWeb.Admin.AuthTest do
       admin = user_fixture(email: "brad@overton.xyz")
 
       assert {:ok, _lv, html} = live(signed_in(conn, admin.id), ~p"/admin/harnesses")
-      assert html =~ "admin / brains"
+      assert html =~ "admin"
+      assert html =~ "harnesses"
     end
   end
 

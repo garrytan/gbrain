@@ -20,6 +20,8 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
   alias GBrain.{Plans, Promos}
   alias GBrainWeb.Emails.PromoInviteEmail
 
+  import GBrainWeb.AdminChrome, only: [chrome: 1]
+
   require Logger
 
   @default_plan_id "bring-your-own-key"
@@ -175,35 +177,32 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="max-w-4xl mx-auto px-6 py-10">
-      <header class="mb-8">
-        <p class="text-xs tracking-[0.2em] uppercase opacity-60">Admin</p>
-        <h1 class="display text-3xl tracking-tight mt-1">Invites</h1>
-        <p class="mt-3 text-base-content/65 max-w-prose">
-          Paste a list of email addresses. We'll mint one single-use BYOK
-          promo URL per recipient and email each person their own link.
-        </p>
-      </header>
-
-      <%= case @state do %>
-        <% :input -> %>
-          <.input_form
-            raw_emails={@raw_emails}
-            plan_id={@plan_id}
-            trial_days={@trial_days}
-            plans={Plans.all()}
-            error={@error}
-          />
-        <% :preview -> %>
-          <.preview
-            emails={@parsed}
-            plan_id={@plan_id}
-            trial_days={@trial_days}
-          />
-        <% :sent -> %>
-          <.sent_results results={@results} />
-      <% end %>
-    </div>
+    <.chrome
+      section={:invites}
+      page_title="invites"
+      page_subtitle="bulk-mint single-use BYOK promo URLs and email each recipient their own link"
+    >
+      <div class="px-8 py-8 max-w-4xl">
+        <%= case @state do %>
+          <% :input -> %>
+            <.input_form
+              raw_emails={@raw_emails}
+              plan_id={@plan_id}
+              trial_days={@trial_days}
+              plans={Plans.all()}
+              error={@error}
+            />
+          <% :preview -> %>
+            <.preview
+              emails={@parsed}
+              plan_id={@plan_id}
+              trial_days={@trial_days}
+            />
+          <% :sent -> %>
+            <.sent_results results={@results} />
+        <% end %>
+      </div>
+    </.chrome>
     """
   end
 

@@ -16,6 +16,7 @@ defmodule GBrainWeb.Admin.HarnessesLive do
   alias GBrain.Harnesses.Harness
   alias GBrain.Repo
   import Ecto.Query
+  import GBrainWeb.AdminChrome, only: [chrome: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -35,35 +36,43 @@ defmodule GBrainWeb.Admin.HarnessesLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="min-h-dvh bg-base-100 text-base-content font-mono">
-      <header class="border-b border-base-content/15 px-6 py-4">
-        <h1 class="text-lg">admin / brains</h1>
-        <p class="text-xs opacity-55 mt-1">{length(@harnesses)} brains across all orgs</p>
-      </header>
+    <.chrome
+      section={:harnesses}
+      page_title="harnesses"
+      page_subtitle={"#{length(@harnesses)} across all orgs"}
+    >
+      <div class="px-8 py-8">
+        <p :if={@harnesses == []} class="text-sm text-base-content/55">
+          No brains in the system.
+        </p>
 
-      <main id="main-content" class="p-6">
-        <p :if={@harnesses == []} class="text-sm opacity-55">No brains in the system.</p>
-
-        <table :if={@harnesses != []} class="text-xs w-full border-separate border-spacing-y-1">
-          <thead class="text-[10px] uppercase tracking-wider opacity-55">
+        <table
+          :if={@harnesses != []}
+          class="w-full text-sm border-separate border-spacing-y-1"
+        >
+          <thead class="text-sm uppercase tracking-[0.18em] text-base-content/55">
             <tr>
-              <th class="text-left">id</th>
-              <th class="text-left">name</th>
-              <th class="text-left">org</th>
-              <th class="text-left">status</th>
-              <th class="text-left"></th>
+              <th class="text-left font-normal py-2 w-16">id</th>
+              <th class="text-left font-normal py-2">name</th>
+              <th class="text-left font-normal py-2 w-20">org</th>
+              <th class="text-left font-normal py-2 w-32">status</th>
+              <th class="text-left font-normal py-2 w-24"></th>
             </tr>
           </thead>
           <tbody>
             <tr :for={harness <- @harnesses} class="hover:bg-base-content/5">
-              <td>{harness.id}</td>
-              <td>{harness.name}</td>
-              <td>{harness.org_id}</td>
-              <td>{Harnesses.derive_status(harness)}</td>
-              <td>
+              <td class="py-2 tabular-nums text-base-content/70">{harness.id}</td>
+              <td class="py-2">{harness.name}</td>
+              <td class="py-2 tabular-nums text-base-content/70">{harness.org_id}</td>
+              <td class="py-2">
+                <span class="uppercase tracking-[0.18em] text-sm">
+                  {Harnesses.derive_status(harness)}
+                </span>
+              </td>
+              <td class="py-2">
                 <.link
                   navigate={~p"/admin/harnesses/#{harness.id}/activity"}
-                  class="underline opacity-70 hover:opacity-100"
+                  class="text-sm text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
                 >
                   activity →
                 </.link>
@@ -71,8 +80,8 @@ defmodule GBrainWeb.Admin.HarnessesLive do
             </tr>
           </tbody>
         </table>
-      </main>
-    </div>
+      </div>
+    </.chrome>
     """
   end
 end

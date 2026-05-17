@@ -18,6 +18,8 @@ defmodule GBrainWeb.Admin.FleetLive do
   alias GBrain.Fleet
   alias GBrain.Fleet.{BlastRadius, Stats}
 
+  import GBrainWeb.AdminChrome, only: [chrome: 1]
+
   @impl true
   def mount(_params, _session, socket) do
     {:ok, assign_snapshot(socket, "admin · fleet")}
@@ -55,23 +57,21 @@ defmodule GBrainWeb.Admin.FleetLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="min-h-dvh bg-base-100 text-base-content font-mono">
-      <header class="border-b border-base-content/15 px-6 py-4 flex justify-between items-baseline">
-        <div>
-          <h1 class="text-lg">admin / fleet</h1>
-          <p class="text-xs opacity-55 mt-1">
-            snapshot at {Calendar.strftime(@refreshed_at, "%Y-%m-%d %H:%M:%S UTC")}
-          </p>
-        </div>
+    <.chrome
+      section={:fleet}
+      page_title="fleet"
+      page_subtitle={"snapshot at " <> Calendar.strftime(@refreshed_at, "%Y-%m-%d %H:%M:%S UTC")}
+    >
+      <:actions>
         <button
           phx-click="refresh"
-          class="text-xs underline underline-offset-4 hover:opacity-80 min-h-[44px] px-2"
+          class="text-sm uppercase tracking-[0.18em] text-base-content/65 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors min-h-[44px] px-2"
         >
           refresh
         </button>
-      </header>
+      </:actions>
 
-      <main id="main-content" class="p-6 space-y-10">
+      <div class="px-8 py-8 space-y-10">
         <section aria-labelledby="health-counts">
           <h2 id="health-counts" class="text-xs uppercase tracking-wider opacity-55 mb-3">
             derived health
@@ -179,8 +179,8 @@ defmodule GBrainWeb.Admin.FleetLive do
             <dd>{@caps.recovery_per_org}</dd>
           </dl>
         </section>
-      </main>
-    </div>
+      </div>
+    </.chrome>
     """
   end
 

@@ -279,7 +279,28 @@ Full procedure + threat model + rotation paths in [docs/secrets.md](docs/secrets
 ## Operating remote targets (Fly/Docker)
 
 When an agent (or a human) reaches across the network to a deployed
-target — staging, production, future canaries — three rules apply.
+target — staging, production, future canaries — four rules apply.
+
+### Rule 0a. Production deploys require an explicit, per-deploy go.
+
+Staging is the iteration target. `./gb staging fly deploy` after every
+piece of work is fine and doesn't need a fresh ask. Production is
+different. **Never run `./gb production fly deploy` (or any
+production-touching deploy command) unless the user has authorized
+this specific deploy.**
+
+- "Deploy to staging" / "land it" / "ship it" / "push it" → staging
+  only. Don't follow up with a production deploy by default.
+- "Deploy to production" / "deploy to prod" / explicit `./gb production`
+  invocation → green light for that one deploy.
+- Pushing to `main` is fine and doesn't deploy anything. Push freely;
+  the deploy command is the gate.
+- After staging is green, surface a "ready for prod when you want it"
+  line in chat — don't reach for the production deploy command
+  yourself.
+- gbrain.io is live customer surface; production breakage hits paying
+  customers + invited BYOK testers immediately. The cost of pausing
+  to confirm is low; the cost of an unwanted production deploy isn't.
 
 ### 0. Per-target credentials live in two places.
 

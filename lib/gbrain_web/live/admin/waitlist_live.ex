@@ -16,6 +16,8 @@ defmodule GBrainWeb.Admin.WaitlistLive do
   alias GBrain.{Repo, Waitlist}
   alias GBrain.Waitlist.Entry
 
+  import GBrainWeb.AdminChrome, only: [chrome: 1]
+
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
@@ -52,15 +54,12 @@ defmodule GBrainWeb.Admin.WaitlistLive do
   @impl true
   def render(assigns) do
     ~H"""
-    <div class="min-h-dvh bg-base-100 text-base-content font-mono">
-      <header class="border-b border-base-content/15 px-6 py-4">
-        <h1 class="text-lg">admin / waitlist</h1>
-        <p class="text-xs opacity-55 mt-1">
-          {length(@pending)} pending · {length(@approved)} approved
-        </p>
-      </header>
-
-      <main id="main-content" class="p-6 space-y-12">
+    <.chrome
+      section={:waitlist}
+      page_title="waitlist"
+      page_subtitle={"#{length(@pending)} pending, #{length(@approved)} approved"}
+    >
+      <div class="px-8 py-8 space-y-12">
         <section>
           <h2 class="text-xs uppercase tracking-wider opacity-55 mb-3">Pending</h2>
 
@@ -130,8 +129,8 @@ defmodule GBrainWeb.Admin.WaitlistLive do
             </tbody>
           </table>
         </section>
-      </main>
-    </div>
+      </div>
+    </.chrome>
     """
   end
 end
