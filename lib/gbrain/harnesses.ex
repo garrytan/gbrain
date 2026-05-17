@@ -896,6 +896,81 @@ defmodule GBrain.Harnesses do
   defp recently_booted?(_, _), do: false
 
   @doc """
+  Weekly time-series of new harness activations. Returns the last
+  `weeks` buckets, oldest first, each as `%{week_start: Date,
+  count: integer}`. Empty weeks are present as zeros so the chart
+  doesn't bunch up at one end.
+  """
+  @spec new_per_week(pos_integer()) :: [%{week_start: Date.t(), count: non_neg_integer()}]
+  def new_per_week(weeks \\ 12) when weeks > 0 do
+    today = Date.utc_today()
+    this_week = Date.beginning_of_week(today)
+    earliest = Date.add(this_week, -7 * (weeks - 1))
+    since_dt = DateTime.new!(earliest, ~T[00:00:00.000000])
+
+    buckets =
+      from(h in Harness,
+        where: h.inserted_at >= ^since_dt,
+        select: %{
+          # date_trunc returns a timestamp; cast to date.
+          week_start: type(fragment("date_trunc('week', ?)::date", h.inserted_at), :date),
+          count: count(h.id)
+        },
+        group_by: fragment("date_trunc('week', ?)", h.inserted_at)
+      )
+      |> Repo.all()
+      |> Map.new(fn %{week_start: w, count: c} -> {w, c} end)
+
+    for offset <- (weeks - 1)..0//-1 do
+      w = Date.add(this_week, -7 * offset)
+      %{week_start: w, count: Map.get(buckets, w, 0)}
+    end
+  end
+
+  @doc """
+  Weekly time-series of new MRR added — the sum of each new
+  entitlement's plan price (in cents) bucketed by the week the
+  entitlement was created. BYOK / comp entitlements (`price_cents:
+  0`) contribute zero. Mirrors `new_per_week/1`'s shape.
+  """
+  @spec new_mrr_per_week(pos_integer()) :: [%{week_start: Date.t(), cents: non_neg_integer()}]
+  def new_mrr_per_week(weeks \\ 12) when weeks > 0 do
+    today = Date.utc_today()
+    this_week = Date.beginning_of_week(today)
+    earliest = Date.add(this_week, -7 * (weeks - 1))
+    since_dt = DateTime.new!(earliest, ~T[00:00:00.000000])
+
+    rows =
+      from(e in Entitlement,
+        where: e.inserted_at >= ^since_dt,
+        where: not is_nil(e.plan_id),
+        select: %{
+          week_start: type(fragment("date_trunc('week', ?)::date", e.inserted_at), :date),
+          plan_id: e.plan_id,
+          count: count(e.id)
+        },
+        group_by: [fragment("date_trunc('week', ?)", e.inserted_at), e.plan_id]
+      )
+      |> Repo.all()
+
+    buckets =
+      Enum.reduce(rows, %{}, fn %{week_start: w, plan_id: id, count: c}, acc ->
+        price =
+          case GBrain.Plans.get(id) do
+            %{stripe: %{price_cents: cents}} when is_integer(cents) -> cents
+            _ -> 0
+          end
+
+        Map.update(acc, w, c * price, &(&1 + c * price))
+      end)
+
+    for offset <- (weeks - 1)..0//-1 do
+      w = Date.add(this_week, -7 * offset)
+      %{week_start: w, cents: Map.get(buckets, w, 0)}
+    end
+  end
+
+  @doc """
   True when this harness's current machine was inserted recently
   enough that its plugin HTTP servers (notes / cron / etc.) may not
   be answering yet, even though the chat gateway is up. Pages/Schedule/
