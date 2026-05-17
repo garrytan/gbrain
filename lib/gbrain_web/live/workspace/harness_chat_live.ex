@@ -606,7 +606,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
                 compute_health={@compute_health}
               />
             <% kind when kind in [:building, :terminal] -> %>
-              <.not_ready_pane harness={@harness} provision_job={@provision_job} log={@log} />
+              <.not_ready_pane
+                harness={@harness}
+                status={@status}
+                provision_job={@provision_job}
+                log={@log}
+              />
           <% end %>
         </div>
       </main>
@@ -849,9 +854,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   attr :provision_job, :map, default: nil
   attr :harness, :map, required: true
+  attr :status, :atom, required: true
   attr :log, :list, required: true
 
   defp not_ready_pane(assigns) do
+    assigns = assign(assigns, :copy, building_pane_copy(assigns.status))
+
     ~H"""
     <div class="absolute inset-0 overflow-y-auto px-6 py-12">
       <div class="max-w-3xl mx-auto">
@@ -865,17 +873,94 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
           :if={not worker_failed?(@provision_job)}
           class="rounded-lg border border-base-content/10 p-8 text-center"
         >
-          <p class="text-base-content/70">Your brain isn't ready yet.</p>
-          <p class="mt-1 text-sm text-base-content/50">
-            Chat opens up as soon as the brain is running.
-          </p>
+          <div class="flex items-center justify-center gap-3">
+            <span
+              :if={@copy.animate?}
+              class="inline-block w-2 h-2 rounded-full bg-warning animate-pulse"
+              aria-hidden="true"
+            >
+            </span>
+            <p class="text-base-content/80 font-medium">{@copy.headline}</p>
+          </div>
+          <p class="mt-2 text-sm text-base-content/60">{@copy.subtitle}</p>
         </div>
 
-        <.setup_log :if={@log != []} entries={@log} />
+        <.setup_log
+          :if={@log != []}
+          entries={@log}
+          open={not worker_failed?(@provision_job) and status_kind(@status) == :building}
+        />
       </div>
     </div>
     """
   end
+
+  # Status-aware headline + subtitle for the building/terminal pane.
+  # The dot pulses for *active* progress states; static/terminal states
+  # stay still so the user can tell at a glance "is something
+  # happening, or is this a stuck/destroyed brain?"
+  defp building_pane_copy(:pending),
+    do: %{
+      headline: "Queued to provision",
+      subtitle: "Your brain is in line. Chat opens up as soon as it's running.",
+      animate?: true
+    }
+
+  defp building_pane_copy(:no_machine),
+    do: %{
+      headline: "Waiting on provisioning",
+      subtitle: "The machine hasn't been created yet. Chat opens up as soon as it's running.",
+      animate?: true
+    }
+
+  defp building_pane_copy(:provisioning),
+    do: %{
+      headline: "Provisioning your brain",
+      subtitle: "Setting up the machine and pulling the runtime image. Usually under a minute.",
+      animate?: true
+    }
+
+  defp building_pane_copy(:booting),
+    do: %{
+      headline: "Booting your brain",
+      subtitle: "The machine is up. The agent should be reporting in any second now.",
+      animate?: true
+    }
+
+  defp building_pane_copy(:upgrading),
+    do: %{
+      headline: "Upgrading your brain",
+      subtitle: "Rolling out a new runtime image. Chat is paused until the upgrade finishes.",
+      animate?: true
+    }
+
+  defp building_pane_copy(:destroying),
+    do: %{
+      headline: "Tearing down",
+      subtitle: "The brain is being destroyed. This is one-way.",
+      animate?: false
+    }
+
+  defp building_pane_copy(:stopped),
+    do: %{
+      headline: "Brain stopped",
+      subtitle: "Restart it from the brain's settings page.",
+      animate?: false
+    }
+
+  defp building_pane_copy(:destroyed),
+    do: %{
+      headline: "Brain destroyed",
+      subtitle: "This brain is gone. Create a new one from your workspace.",
+      animate?: false
+    }
+
+  defp building_pane_copy(_),
+    do: %{
+      headline: "Your brain isn't ready yet",
+      subtitle: "Chat opens up as soon as the brain is running.",
+      animate?: true
+    }
 
   attr :status, :atom, required: true
   attr :messages, :list, required: true
@@ -956,10 +1041,11 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   end
 
   attr :entries, :list, required: true
+  attr :open, :boolean, default: false
 
   defp setup_log(assigns) do
     ~H"""
-    <details class="mt-6 group">
+    <details class="mt-6 group" open={@open}>
       <summary class="cursor-pointer text-xs text-base-content/50 hover:text-base-content/80 select-none">
         <span class="group-open:hidden">▸ Setup details</span>
         <span class="hidden group-open:inline">▾ Setup details</span>

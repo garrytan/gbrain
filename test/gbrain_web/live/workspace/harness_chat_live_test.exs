@@ -21,9 +21,15 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   # adapter call. Also seeds a `harness_health` row matching the
   # `health:` option so `Harnesses.derive_status/1` returns the
   # corresponding pill. Pass `health: nil` for the pre-probe state.
+  #
+  # Pass `aged: true` to back-date `inserted_at` past the boot warmup
+  # window — needed any time the test wants `derive_status` to surface
+  # the *current* health rather than the "booting" shortcut for fresh
+  # machines.
   defp running_machine!(harness, attrs \\ []) do
     {health, attrs} = Keyword.pop(attrs, :health, :healthy)
     {health_at, attrs} = Keyword.pop(attrs, :health_at, DateTime.utc_now())
+    {aged, attrs} = Keyword.pop(attrs, :aged, false)
 
     {:ok, machine} =
       %{
@@ -32,6 +38,17 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       }
       |> Machine.create_changeset()
       |> Repo.insert()
+
+    machine =
+      if aged do
+        five_minutes_ago = DateTime.add(DateTime.utc_now(), -300, :second)
+
+        machine
+        |> Ecto.Changeset.change(%{inserted_at: five_minutes_ago})
+        |> Repo.update!()
+      else
+        machine
+      end
 
     {:ok, machine} =
       machine
@@ -366,7 +383,10 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
 
-      _machine = running_machine!(harness, health: :degraded)
+      # `aged: true` puts the machine past the boot-warmup window so
+      # :degraded surfaces as :degraded rather than the booting
+      # shortcut that masks fresh-machine probe noise.
+      _machine = running_machine!(harness, health: :degraded, aged: true)
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
@@ -570,10 +590,86 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
-      # Worker still in flight — show the generic "isn't ready yet"
-      # pane, NOT the failure copy.
+      # Worker still in flight — show the building pane, NOT the
+      # failure copy. Status is :no_machine since the harness has no
+      # attached machine row yet.
       refute html =~ "Provisioning failed"
-      assert html =~ "isn&#39;t ready yet"
+      assert html =~ "Waiting on provisioning"
+    end
+  end
+
+  describe "building pane copy" do
+    # The not_ready_pane swaps headline + subtitle + animated pulse
+    # depending on which "building" status atom is active. This is
+    # what makes the loading screen feel like progress instead of an
+    # apology — and it's status-aware so :destroyed doesn't pulse.
+
+    test "no_machine status shows the 'Waiting on provisioning' headline + pulses",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "Waiting on provisioning"
+      assert html =~ "animate-pulse"
+    end
+
+    test "booting status shows the booting headline + pulses", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+
+      # :running on the host, no health row yet → derive_status
+      # returns :booting inside the recently-booted window.
+      _machine = running_machine!(harness, health: nil)
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "Booting your brain"
+      assert html =~ "animate-pulse"
+    end
+
+    test "destroyed status shows the destroyed copy and does NOT pulse", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+
+      _machine =
+        running_machine!(harness,
+          status: :destroyed,
+          health: nil
+        )
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "Brain destroyed"
+      refute html =~ "animate-pulse"
+    end
+
+    test "setup details panel is open by default for active building states",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+
+      # Machine first (log_persistent needs an attached machine to
+      # write to the transitions timeline), then seed a log entry.
+      _machine = running_machine!(harness, health: nil)
+      :ok = GBrain.Harnesses.log_persistent(harness, "Creating volume…")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # `<details open>` attribute is the signal that the panel is
+      # default-expanded. Without `open`, the user has to click the
+      # disclosure to see what's happening — the whole point of the
+      # booting pane is that they don't have to.
+      assert html =~ ~r/<details[^>]*\bopen\b/
     end
   end
 
@@ -606,7 +702,9 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
 
-      _machine = running_machine!(harness, health: :degraded)
+      # `aged: true` exits the boot warmup window so :degraded survives
+      # derive_status without being masked as :booting.
+      _machine = running_machine!(harness, health: :degraded, aged: true)
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
