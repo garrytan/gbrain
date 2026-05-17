@@ -19,7 +19,11 @@
 # set up — it captures the deploy posture so the gate is on by
 # default the day production deploys for real.
 %{
-  gates: [:waitlist],
+  # Waitlist gate lifted 2026-05-16 once BYOK smoke completed on
+  # staging end-to-end. Anyone with a Google account can sign in
+  # at gbrain.io and pick Explorer / Researcher / Savant via Stripe.
+  # BYOK plans stay invite-only (minted via `/gratis/:token`).
+  gates: [],
   waitlist_auto_approve: [
     "*@overton.xyz",
     "*@garryslist.org",
