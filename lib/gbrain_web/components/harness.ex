@@ -50,6 +50,7 @@ defmodule GBrainWeb.HarnessComponents do
   def status_kind(:no_machine), do: :building
   def status_kind(:pending), do: :building
   def status_kind(:provisioning), do: :building
+  def status_kind(:booting), do: :building
   def status_kind(:upgrading), do: :building
   def status_kind(:destroying), do: :building
   def status_kind(:unreachable), do: :silent
@@ -62,6 +63,7 @@ defmodule GBrainWeb.HarnessComponents do
   def status_label(:no_machine), do: "Not yet provisioned"
   def status_label(:pending), do: "Queued"
   def status_label(:provisioning), do: "Provisioning"
+  def status_label(:booting), do: "Booting"
   def status_label(:running), do: "Running"
   def status_label(:degraded), do: "Degraded"
   def status_label(:unreachable), do: "Unreachable"
@@ -95,6 +97,7 @@ defmodule GBrainWeb.HarnessComponents do
   @spec status_dot_class(atom()) :: String.t()
   def status_dot_class(:running), do: "bg-success animate-none"
   def status_dot_class(:provisioning), do: "bg-warning animate-pulse"
+  def status_dot_class(:booting), do: "bg-warning animate-pulse"
   def status_dot_class(:pending), do: "bg-base-content/40 animate-pulse"
   def status_dot_class(:degraded), do: "bg-warning animate-none"
   def status_dot_class(:unreachable), do: "bg-error animate-pulse"

@@ -853,7 +853,7 @@ defmodule GBrain.Harnesses do
   User-facing status pill for a brain.
   """
   @spec derive_status(Harness.t(), DateTime.t()) :: atom()
-  def derive_status(%Harness{} = harness, _now \\ DateTime.utc_now()) do
+  def derive_status(%Harness{} = harness, now \\ DateTime.utc_now()) do
     case current_machine(harness) do
       nil ->
         :no_machine
@@ -862,16 +862,38 @@ defmodule GBrain.Harnesses do
         lifecycle
 
       %Machine{} = machine ->
-        case Machines.get_health(machine) do
-          %{status: :healthy} -> :running
-          %{status: :degraded} -> :degraded
-          %{status: :unreachable} -> :unreachable
-          %{status: :starting} -> :running
-          %{status: :unknown} -> :unreachable
-          nil -> :running
+        # `:booting` is for the warmup window after Fly says the machine
+        # is running but the workload (openclaw gateway + provisioned
+        # pglite + plugins) is still standing up. During that window
+        # health probes legitimately fail — surfacing them as
+        # "Degraded" makes a brand-new brain look broken when it's just
+        # warming up. Once the workload settles (~30-90s) the monitor
+        # flips to :healthy and we land on :running. Outside the window
+        # any non-healthy state is a real signal.
+        case {Machines.get_health(machine), recently_booted?(machine, now)} do
+          {%{status: :healthy}, _} -> :running
+          {%{status: :starting}, _} -> :booting
+          {%{status: :degraded}, true} -> :booting
+          {%{status: :degraded}, false} -> :degraded
+          {%{status: :unknown}, true} -> :booting
+          {%{status: :unknown}, false} -> :unreachable
+          {%{status: :unreachable}, _} -> :unreachable
+          {nil, _} -> :booting
         end
     end
   end
+
+  # Three-minute warmup window from the moment the machine row was
+  # inserted. Cheaply computable; doesn't require a transitions-table
+  # lookup. Calibrated against observed Fly cold-boot times — adjust
+  # if the runtime image grows materially heavier.
+  @boot_window_seconds 180
+
+  defp recently_booted?(%Machine{inserted_at: %DateTime{} = at}, now) do
+    DateTime.diff(now, at, :second) < @boot_window_seconds
+  end
+
+  defp recently_booted?(_, _), do: false
 
   @crash_loop_min_exits 3
   @crash_loop_window_seconds 300
