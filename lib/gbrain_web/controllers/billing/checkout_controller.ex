@@ -42,10 +42,10 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
       _user ->
         conn
-        |> assign(:plans, Plans.sellable())
+        |> assign(:plan, Plans.default())
         |> assign(:page_title, "New brain")
         |> put_view(GBrainWeb.Billing.CheckoutHTML)
-        |> render(:harness_picker)
+        |> render(:harness_confirm)
     end
   end
 
