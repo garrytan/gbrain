@@ -968,6 +968,29 @@ defmodule GBrain.Harnesses do
   end
 
   @doc """
+  Sum of `plan.stripe.price_cents` over every entitlement whose plan
+  is priced. The simplest "what we'd collect this month if nobody
+  cancels" — comp / customer-key entitlements (price 0) contribute
+  zero. Returns cents.
+
+  Note: a harness destroy currently leaves the entitlement orphaned
+  rather than deleted, but in practice harnesses don't get destroyed
+  without the operator also clearing the entitlement, so this is a
+  reasonable approximation until cancellation flow is real.
+  """
+  @spec current_mrr_cents() :: non_neg_integer()
+  def current_mrr_cents do
+    from(e in Entitlement, where: not is_nil(e.plan_id), select: e.plan_id)
+    |> Repo.all()
+    |> Enum.reduce(0, fn id, acc ->
+      case GBrain.Plans.get(id) do
+        %{stripe: %{price_cents: cents}} when is_integer(cents) -> acc + cents
+        _ -> acc
+      end
+    end)
+  end
+
+  @doc """
   True when this harness's current machine was inserted recently
   enough that its plugin HTTP servers (notes / cron / etc.) may not
   be answering yet, even though the chat gateway is up. Pages/Schedule/

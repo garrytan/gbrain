@@ -30,6 +30,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
 
     activations = Harnesses.new_per_week(12)
     revenue = Harnesses.new_mrr_per_week(12)
+    current_mrr_cents = Harnesses.current_mrr_cents()
 
     {:ok,
      socket
@@ -40,6 +41,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
      |> assign(:inference_7d_cents, inference_7d_cents)
      |> assign(:activations, activations)
      |> assign(:revenue, revenue)
+     |> assign(:current_mrr_cents, current_mrr_cents)
      |> assign(:activation_growth_pct, week_over_week_growth(activations, & &1.count))
      |> assign(:revenue_growth_pct, week_over_week_growth(revenue, & &1.cents))}
   end
@@ -84,9 +86,6 @@ defmodule GBrainWeb.Ministry.IndexLive do
 
   @impl true
   def render(assigns) do
-    current_mrr_cents = (List.last(assigns.revenue) || %{cents: 0}).cents
-    assigns = assign(assigns, :current_mrr_cents, current_mrr_cents)
-
     ~H"""
     <.chrome section={:overview} page_title="overview" page_subtitle="current state of the system">
       <.ticker
@@ -151,7 +150,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
       <.ticker_stat label="orgs" value={Integer.to_string(@counts.orgs)} />
       <.ticker_stat label="harnesses" value={Integer.to_string(@counts.harnesses)} />
       <.ticker_stat label="customer keys" value={Integer.to_string(@counts.customer_keys)} />
-      <.ticker_stat label="mrr / wk" value={"$" <> format_dollars(@current_mrr_cents)} />
+      <.ticker_stat label="mrr" value={"$" <> format_dollars(@current_mrr_cents)} />
       <.ticker_stat label="inference 24h" value={"$" <> format_dollars(@inference_24h_cents)} />
       <.ticker_stat
         label="inference 7d"
