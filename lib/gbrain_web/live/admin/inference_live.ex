@@ -136,7 +136,6 @@ defmodule GBrainWeb.Admin.InferenceLive do
       <div class="px-8 py-8 space-y-12">
         <section aria-labelledby="totals-heading">
           <div class="flex items-baseline gap-3 mb-4">
-            <span class="text-base-content/40" aria-hidden="true">▸</span>
             <h2 id="totals-heading" class="display text-xl tracking-tight">totals</h2>
             <span class="text-sm text-base-content/45 ml-2">
               platform = out of our pockets · customer = out of theirs
@@ -182,7 +181,6 @@ defmodule GBrainWeb.Admin.InferenceLive do
 
         <section :for={w <- @windows} aria-label={"per-brain spend, last #{w.label}"}>
           <div class="flex items-baseline gap-3 mb-4">
-            <span class="text-base-content/40" aria-hidden="true">▸</span>
             <h2 class="display text-xl tracking-tight">per brain</h2>
             <span class="text-sm text-base-content/45 ml-2 uppercase tracking-[0.18em]">
               last {w.label}
@@ -243,7 +241,6 @@ defmodule GBrainWeb.Admin.InferenceLive do
 
         <section aria-labelledby="shutoffs-heading">
           <div class="flex items-baseline gap-3 mb-4">
-            <span class="text-base-content/40" aria-hidden="true">▸</span>
             <h2 id="shutoffs-heading" class="display text-xl tracking-tight">shutoffs</h2>
           </div>
 

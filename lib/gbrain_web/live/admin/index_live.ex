@@ -98,7 +98,6 @@ defmodule GBrainWeb.Admin.IndexLive do
 
       <section aria-labelledby="growth-heading" class="px-8 pt-10 pb-12">
         <div class="flex items-baseline gap-3 mb-6">
-          <span class="text-base-content/40" aria-hidden="true">▸</span>
           <h2 id="growth-heading" class="display text-2xl tracking-tight">growth</h2>
           <span class="text-sm text-base-content/45 ml-2">last 12 weeks, weekly buckets</span>
         </div>
