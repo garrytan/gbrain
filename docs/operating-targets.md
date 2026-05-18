@@ -1,0 +1,133 @@
+# Operating remote targets (Fly/Docker)
+
+When an agent (or a human) reaches across the network to a deployed
+target — staging, production, future canaries — four rules apply.
+
+## Rule 0a. Production deploys require an explicit, per-deploy go.
+
+Staging is the iteration target. `./gb staging fly deploy` after every
+piece of work is fine and doesn't need a fresh ask. Production is
+different. **Never run `./gb production fly deploy` (or any
+production-touching deploy command) unless the user has authorized
+this specific deploy.**
+
+- "Deploy to staging" / "land it" / "ship it" / "push it" → staging
+  only. Don't follow up with a production deploy by default.
+- "Deploy to production" / "deploy to prod" / explicit `./gb production`
+  invocation → green light for that one deploy.
+- Pushing to `main` is fine and doesn't deploy anything. Push freely;
+  the deploy command is the gate.
+- After staging is green, surface a "ready for prod when you want it"
+  line in chat — don't reach for the production deploy command
+  yourself.
+- gbrain.io is live customer surface; production breakage hits paying
+  customers + invited BYOK testers immediately. The cost of pausing
+  to confirm is low; the cost of an unwanted production deploy isn't.
+
+## Rule 0b. Per-target credentials live in two places.
+
+- **`.envrc` at the repo root** (gitignored, direnv-format bash)
+  holds the per-developer Fly tokens, namespaced as
+  `<UPPER_TARGET>_FLY_ACCESS_TOKEN`: `STAGING_FLY_ACCESS_TOKEN`,
+  `PRODUCTION_FLY_ACCESS_TOKEN`. Each developer mints their own.
+  See `.envrc.example` for the template; copy it to `.envrc` and
+  `direnv allow .` (or use `./gb` which loads `.envrc` itself).
+
+- **`targets/<target>/public.env`** (committed) holds **shared,
+  non-secret** per-target config — currently just `FLY_ORG`
+  (`gbrain` for staging, `gbrain-production` for production).
+
+The `./gb <target> ...` dispatcher (script at the repo root) loads
+both files, exports `FLY_ACCESS_TOKEN` from the namespaced var, and
+execs whatever you pass:
+
+```sh
+./gb staging                            # subshell with env loaded (yellow prompt)
+./gb production fly deploy              # one-shot, --config auto-injected
+./gb production mix gbrain.harness.ssh HARNESS=42
+./gb setup staging                      # one-time per dev: mints a Fly token,
+                                        # writes to .envrc
+```
+
+The `--config targets/<target>/fly.toml` injection is automatic for
+**app-scoped** flyctl subcommands (`deploy`, `status`, `logs`, `ssh`,
+`secrets`, `scale`, `machine`, …). **Org-scoped** subcommands (`apps
+create`, `mpg`, `tokens`, `orgs`, `wireguard`, …) reject `--config`
+and the dispatcher correctly skips it for them. Add new org-scoped
+subcommands to the carve-out in `gb` if flyctl introduces them.
+
+`./gb setup` runs `flyctl tokens create deploy --org <org>` — a
+**deploy-scoped** token bound to the target's Fly app. Sufficient for
+`fly deploy`, app status, machine ops, secrets management on that
+app. **Not** sufficient for org-wide operations like pushing to the
+runtime image registry (`registry.fly.io/gbrain-runtime-*`) — those
+need an org-level token. Mint one ad-hoc via
+`flyctl tokens create org --org <org> --name <name>` and stash as
+`<UPPER_TARGET>_FLY_ACCESS_TOKEN` if you need the broader scope, or
+push to main and let CI handle the runtime image publish (the org
+token lives as a GitHub repo secret on the CI side).
+
+`mix targets.*` and `mix gbrain.*` tasks invoked **directly** (without
+`./gb`) also work — `GBrain.Targets.CLI.ensure_fly_token!/0` reads
+the namespaced var from `.envrc` based on the target arg the task
+already takes. The target-specific token always wins over an
+inherited bare `FLY_ACCESS_TOKEN` from the parent shell, so a
+`./gb staging` session left open won't cross-contaminate a
+subsequent `./gb production` invocation.
+
+With direnv installed (`brew install direnv` + `direnv allow .` once),
+the `./` prefix vanishes — `gb staging deploy` works from anywhere in
+the repo. Without direnv, `./gb` always works.
+
+## Rule 1. Use `./gb` for fly, mix tasks for Elixir work.
+
+Don't reach for raw `flyctl` from a script or a tool without env
+loaded. Two officially-supported paths:
+
+- **`./gb <target> <cmd>`** for anything that's just running flyctl
+  (deploys, status, logs, secrets list). `./gb` loads the per-target
+  env, auto-injects `--config` for `fly`/`flyctl`, and execs your
+  command. Subshell mode (`./gb <target>` with no further args) drops
+  you into a colored prompt for repeated invocations.
+
+- **mix tasks** for genuine Elixir work that happens to touch a
+  target — `mix gbrain.harness.ssh` (looks up the harness's tenant
+  app by id, then SSHes), `mix gbrain.harness.tail` (tails the
+  activity bus), `mix gbrain.runtime.publish` (builds + pushes runtime
+  images), `mix targets.fly_secrets` (reads the encrypted secrets
+  file, then pipes to `fly secrets import`). These wrap flyctl
+  through `GBrain.Targets.CLI.flyctl!/2`, which loads the
+  per-target token via `ensure_fly_token!/0` and enables the
+  WireGuard WS fallback so SSH works on networks that block raw UDP.
+
+Don't wrap flyctl as a mix task just to load env — that's `./gb`'s
+job. Reaching for naked `flyctl` from the shell trips on missing
+`--config` and on "tunnel unavailable" errors. Either route above
+has paid those costs already.
+
+When you add a new target-touching mix task, route through `flyctl!/2`
+with `tunnel: true` if it speaks to 6PN.
+
+## Rule 2. Compute layer ≠ agent-protocol layer. Use the contexts.
+
+A Harness is two orthogonal axes (also enforced by `:boundary`):
+
+- **Compute** — Docker locally, Fly Machine on staging/prod. Hidden
+  behind `GBrain.Machines` + `GBrain.Infra.MachineAdapter`.
+- **Agent protocol** — OpenClaw today, Hermes tomorrow. Hidden
+  behind `GBrain.Harnesses.OpenClaw` / future `GBrain.Harnesses.Hermes`, dispatched
+  through `GBrain.AgentControl.client_for/1`.
+
+Tools that touch a Harness go through `Harnesses.*` context functions
+(`Harnesses.exec/2`, `Harnesses.list_skills/1`, `Harnesses.chat/2`). Don't
+shell out to `docker exec` or `flyctl ssh -C 'openclaw …'` from a
+new mix task — the existing `Harnesses` API already routes the call
+to the right adapter, threads tenant safety opts, and logs to the
+activity bus. If the function you need doesn't exist on `Harnesses`,
+add it; don't bypass.
+
+The `:boundary` rule that backs this: `GBrain.Harnesses.OpenClaw.*`
+lives inside the `GBrain.Harnesses` boundary, whose `deps:` exclude
+`GBrain.Infra`. Any direct call from the protocol layer into a
+compute adapter fails `mix compile --warnings-as-errors`. Same rule
+will apply to `GBrain.Harnesses.Hermes` when it lands as a sibling.
