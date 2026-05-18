@@ -48,6 +48,23 @@ defmodule GBrain.Promos do
 
   def get_by_token(_), do: nil
 
+  @doc "Look up a link by id. Returns nil if not found."
+  @spec get(integer()) :: PromoLink.t() | nil
+  def get(id) when is_integer(id), do: Repo.get(PromoLink, id)
+
+  @doc """
+  Every minted promo link, newest first. Used by the ministry index
+  to show what's outstanding + already redeemed.
+  """
+  @spec list_all() :: [PromoLink.t()]
+  def list_all do
+    from(p in PromoLink,
+      order_by: [desc: p.inserted_at],
+      preload: [:redeemed_by]
+    )
+    |> Repo.all()
+  end
+
   @doc """
   Mark the link as redeemed by `user`. Atomic — only succeeds if
   the link hasn't been claimed yet. Returns `:already_redeemed` if
