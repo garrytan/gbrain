@@ -79,6 +79,16 @@ defmodule GBrain.Application do
          max_seconds: 60,
          max_children: 500},
         GBrain.Harnesses.PendingRegistry,
+        # Single-flight coordinator for press-plate variant
+        # resizing. The supervisor sits above the coalescer because
+        # `Task.Supervisor.async_nolink` calls need it up before any
+        # caller routes through. See VariantCoalescer for the why.
+        {Task.Supervisor,
+         name: GBrain.Branding.VariantTaskSup,
+         max_restarts: 50,
+         max_seconds: 60,
+         max_children: 200},
+        GBrain.Branding.VariantCoalescer,
         GBrain.RateLimit,
         {Oban, Application.fetch_env!(:gbrain, Oban)}
       ] ++ health_monitor_child() ++ [GBrainWeb.Endpoint]

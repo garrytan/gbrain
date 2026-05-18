@@ -36,7 +36,7 @@ defmodule GBrainWeb.Marketing.PlateController do
 
   require Logger
 
-  alias GBrain.Branding.PlateStore
+  alias GBrain.Branding.{PlateStore, VariantCoalescer}
 
   # Variants we'll resize-on-miss. Match the literal filenames the
   # rest of the app uses in `<img src>` so the URL ↔ bucket-key
@@ -88,21 +88,48 @@ defmodule GBrainWeb.Marketing.PlateController do
   end
 
   defp generate_and_serve(conn, ts, slug, variant) do
-    {width, height} = Map.fetch!(@sized_variants, variant)
-    original_key = PlateStore.plate_key(ts, slug, @original_variant)
+    variant_key = PlateStore.plate_key(ts, slug, variant)
 
-    with {:ok, original_bytes} <- PlateStore.get(original_key),
-         {:ok, resized} <- resize(original_bytes, width, height),
-         variant_key <- PlateStore.plate_key(ts, slug, variant),
-         {:ok, _url} <-
-           PlateStore.put(variant_key, resized,
-             content_type: "image/png",
-             cache_control: @cache_control_immutable
-           ) do
-      deliver(conn, resized, "image/png")
-    else
+    # Single-flight: two concurrent misses for the same variant_key
+    # coalesce into one resize + one PUT; both responses serve the
+    # same bytes. See VariantCoalescer for the semantics.
+    result =
+      VariantCoalescer.resolve(variant_key, fn ->
+        produce_variant(ts, slug, variant, variant_key)
+      end)
+
+    case result do
+      {:ok, bytes} -> deliver(conn, bytes, "image/png")
       {:error, :not_found} -> send_404(conn)
       {:error, reason} -> send_502_with_reason(conn, reason)
+    end
+  end
+
+  defp produce_variant(ts, slug, variant, variant_key) do
+    # Re-check the bucket inside the coalesced work in case a
+    # sibling node finished a resize between our miss and our
+    # turn at the work slot. Cheap (one HEAD) and saves a
+    # redundant mogrify in the cross-node race.
+    case PlateStore.get(variant_key) do
+      {:ok, bytes} ->
+        {:ok, bytes}
+
+      {:error, :not_found} ->
+        {width, height} = Map.fetch!(@sized_variants, variant)
+        original_key = PlateStore.plate_key(ts, slug, @original_variant)
+
+        with {:ok, original_bytes} <- PlateStore.get(original_key),
+             {:ok, resized} <- resize(original_bytes, width, height),
+             {:ok, _url} <-
+               PlateStore.put(variant_key, resized,
+                 content_type: "image/png",
+                 cache_control: @cache_control_immutable
+               ) do
+          {:ok, resized}
+        end
+
+      err ->
+        err
     end
   end
 

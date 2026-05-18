@@ -25,6 +25,7 @@ defmodule GBrain do
       Branding.ImageGenerator,
       Branding.Plate,
       Branding.PlateStore,
+      Branding.VariantCoalescer,
       Accounts,
       Accounts.EmailSignIn,
       Accounts.User,
