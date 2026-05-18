@@ -182,7 +182,7 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
       page_title="invites"
       page_subtitle="bulk-mint single-use customer-key promo URLs and email each recipient their own link"
     >
-      <div class="px-8 py-8 max-w-4xl">
+      <div class="px-8 py-8">
         <%= case @state do %>
           <% :input -> %>
             <.input_form

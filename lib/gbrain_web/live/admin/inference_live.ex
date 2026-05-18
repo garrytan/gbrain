@@ -144,7 +144,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
           </div>
 
           <div class="overflow-x-auto">
-            <table class="w-full max-w-3xl text-sm">
+            <table class="w-full text-sm">
               <thead class="uppercase tracking-[0.18em] text-base-content/55">
                 <tr class="border-b border-base-content/10">
                   <th class="text-left font-normal py-2 pr-8">window</th>
@@ -194,7 +194,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
           </p>
 
           <div :if={w.per_harness != []} class="overflow-x-auto">
-            <table class="w-full max-w-4xl text-sm border-separate border-spacing-y-1">
+            <table class="w-full text-sm border-separate border-spacing-y-1">
               <thead class="uppercase tracking-[0.18em] text-base-content/55">
                 <tr>
                   <th class="text-left font-normal py-2 w-24">harness</th>
@@ -253,7 +253,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
 
           <table
             :if={@shutoff != []}
-            class="w-full max-w-3xl text-sm border-separate border-spacing-y-1"
+            class="w-full text-sm border-separate border-spacing-y-1"
           >
             <thead class="uppercase tracking-[0.18em] text-base-content/55">
               <tr>
