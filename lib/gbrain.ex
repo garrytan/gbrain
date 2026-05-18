@@ -23,6 +23,8 @@ defmodule GBrain do
       Abilities,
       Articles,
       Branding.ImageGenerator,
+      Branding.Plate,
+      Branding.PlateStore,
       Accounts,
       Accounts.EmailSignIn,
       Accounts.User,

@@ -154,6 +154,15 @@ defmodule GBrain.MixProject do
       {:dns_cluster, "~> 0.2.0"},
       {:bandit, "~> 1.5"},
       {:req, "~> 0.5"},
+      # S3-compatible object storage (Tigris) for the press-plates
+      # bucket. ReqS3 plugs into Req — keeps the entire HTTP stack on
+      # Req + Finch, same fake-via-:plug story tests already use
+      # everywhere else. SigV4 itself ships in Req.
+      {:req_s3, "~> 0.2"},
+      # ImageMagick wrapper for press-plate variants (300x300,
+      # 640x640, …). The mothership Dockerfile installs imagemagick;
+      # in dev we rely on the host `convert` binary.
+      {:mogrify, "~> 0.9"},
       # JWT minting for short-lived per-request bearer tokens to the
       # in-brain HTTP server (see GBrain.OpenClaw.JWT). Joken is the
       # mature Phoenix-ecosystem default; pinning HS256 keeps us

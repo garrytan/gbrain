@@ -219,6 +219,22 @@ config :gbrain, :mail,
   from_name: resend["from_name"] || "gbrain",
   from_address: resend["from_address"] || "noreply@gbrain.io"
 
+# Tigris (S3-compatible) bucket for press plates — brand sketches +
+# operator-generated artifacts. One bucket shared across dev / staging /
+# production so a sketch generated in dev can be referenced from the
+# production marketing site without a priv/static promote step. Keys
+# are bucket-scoped — they don't carry Fly-org permission.
+tigris = creds["tigris"] || %{}
+
+config :gbrain, :tigris,
+  access_key_id: tigris["access_key_id"] || System.get_env("AWS_ACCESS_KEY_ID") || "",
+  secret_access_key: tigris["secret_access_key"] || System.get_env("AWS_SECRET_ACCESS_KEY") || "",
+  bucket: tigris["bucket"] || System.get_env("BUCKET_NAME") || "",
+  endpoint_url:
+    tigris["endpoint_url"] || System.get_env("AWS_ENDPOINT_URL_S3") ||
+      "https://fly.storage.tigris.dev",
+  region: tigris["region"] || System.get_env("AWS_REGION") || "auto"
+
 # Swoosh uses Finch as its HTTP client for API-based adapters (Resend,
 # Postmark, …). Tell it which named pool to use; the pool itself is
 # started in GBrain.Application.
