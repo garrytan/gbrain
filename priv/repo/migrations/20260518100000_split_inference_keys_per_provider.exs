@@ -202,24 +202,22 @@ defmodule GBrain.Repo.Migrations.SplitInferenceKeysPerProvider do
 
     # Clean up orphan rows first. The old polymorphic
     # (consumer_type, consumer_id) shape had no FK, so deleting a
-    # harness left dangling usage rows pointing at it. The new
-    # `harness_id` FK rejects those, so we drop them — they're
-    # un-attributable audit history with no recoverable owner.
+    # harness left dangling usage rows pointing at it, and any
+    # other consumer_type values (legacy 'memory' rows from a
+    # parked experiment, NULLs) can't survive the new
+    # harness_id FK. Drop them — un-attributable audit history.
     execute("""
     DELETE FROM inference_usage
-    WHERE consumer_type = 'harness'
-      AND NOT EXISTS (
-        SELECT 1 FROM harnesses h WHERE h.id = inference_usage.consumer_id
-      )
+    WHERE consumer_id IS NULL
+       OR NOT EXISTS (
+         SELECT 1 FROM harnesses h WHERE h.id = inference_usage.consumer_id
+       )
     """)
 
-    # harness_id: copy from old consumer_id where consumer_type='harness'.
-    # There is no other consumer_type in production today, so this is
-    # a total backfill of what remains after orphan cleanup.
+    # Every row left has a valid harness reference.
     execute("""
     UPDATE inference_usage
     SET harness_id = consumer_id
-    WHERE consumer_type = 'harness'
     """)
 
     # If anything's left without a harness_id we have a bug — fail loud.
