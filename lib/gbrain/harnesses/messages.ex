@@ -141,7 +141,7 @@ defmodule GBrain.Harnesses.Messages do
       Regex.match?(~r/\bHTTP 429\b/, reason) ->
         "The AI provider is rate-limiting us right now. Try again in a moment."
 
-      # BYOK customer's provider account is out of funds. Anthropic
+      # customer's provider account is out of funds. Anthropic
       # surfaces this as a 400 invalid_request_error with the literal
       # "credit balance is too low" phrase. Telling them "couldn't
       # reach the brain" when their account is broke is the wrong

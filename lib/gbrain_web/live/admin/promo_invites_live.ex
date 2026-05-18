@@ -2,7 +2,7 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
   @moduledoc """
   Bulk-invite admin surface. Paste a list of emails, review the
   message that's about to go out, then send — one unique promo URL
-  per recipient, single-use, BYOK trial. Tokens aren't minted until
+  per recipient, single-use, customer-key trial. Tokens aren't minted until
   the operator hits Send, so cancelling at the preview step leaves
   no DB clutter.
 
@@ -180,7 +180,7 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
     <.chrome
       section={:invites}
       page_title="invites"
-      page_subtitle="bulk-mint single-use BYOK promo URLs and email each recipient their own link"
+      page_subtitle="bulk-mint single-use customer-key promo URLs and email each recipient their own link"
     >
       <div class="px-8 py-8 max-w-4xl">
         <%= case @state do %>

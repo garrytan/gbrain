@@ -25,10 +25,10 @@ defmodule GBrain.Inference do
   ## Attribution
 
   Each `inference_usage` row carries `paid_by_org_id`. NULL = the env
-  system key paid (we eat the cost). Populated = that org's BYOK key
+  system key paid (we eat the cost). Populated = that org's customer key
   paid. The proxy stamps this at write time; it never changes after.
 
-  Customer BYOK keys live in per-vendor tables — see
+  Customer customer keys live in per-vendor tables — see
   `GBrain.Inference.Anthropic.Keys` and `GBrain.Inference.OpenAI.Keys`.
   System keys live in env via Application config; they have no DB row.
   """

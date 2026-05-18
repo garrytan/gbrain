@@ -1,6 +1,6 @@
 defmodule GBrain.Inference.Keys do
   @moduledoc """
-  Thin dispatcher across per-provider BYOK catalog modules.
+  Thin dispatcher across per-provider customer-key catalog modules.
 
   Real implementations live in:
 
@@ -26,10 +26,10 @@ defmodule GBrain.Inference.Keys do
   @providers ~w(anthropic openai)
 
   @doc """
-  Set a BYOK key for the user's org on the given provider. Dispatches
-  to the per-provider module's `set_byok/3`.
+  Set a customer key for the user's org on the given provider. Dispatches
+  to the per-provider module's `set_customer_key/3`.
   """
-  @spec set_byok(User.t(), provider(), String.t(), keyword()) ::
+  @spec set_customer_key(User.t(), provider(), String.t(), keyword()) ::
           {:ok, any()}
           | {:error,
              :invalid_key
@@ -37,18 +37,18 @@ defmodule GBrain.Inference.Keys do
              | :no_org
              | {:unknown_provider, String.t()}
              | term()}
-  def set_byok(user, provider, raw_key, opts \\ [])
+  def set_customer_key(user, provider, raw_key, opts \\ [])
 
-  def set_byok(user, provider, raw_key, opts) when is_atom(provider),
-    do: set_byok(user, Atom.to_string(provider), raw_key, opts)
+  def set_customer_key(user, provider, raw_key, opts) when is_atom(provider),
+    do: set_customer_key(user, Atom.to_string(provider), raw_key, opts)
 
-  def set_byok(%User{} = user, "anthropic", raw_key, opts),
-    do: Anthropic.set_byok(user, raw_key, adapt_validator(opts, "anthropic"))
+  def set_customer_key(%User{} = user, "anthropic", raw_key, opts),
+    do: Anthropic.set_customer_key(user, raw_key, adapt_validator(opts, "anthropic"))
 
-  def set_byok(%User{} = user, "openai", raw_key, opts),
-    do: OpenAI.set_byok(user, raw_key, adapt_validator(opts, "openai"))
+  def set_customer_key(%User{} = user, "openai", raw_key, opts),
+    do: OpenAI.set_customer_key(user, raw_key, adapt_validator(opts, "openai"))
 
-  def set_byok(_user, provider, _raw_key, _opts) when is_binary(provider),
+  def set_customer_key(_user, provider, _raw_key, _opts) when is_binary(provider),
     do: {:error, {:unknown_provider, provider}}
 
   # The per-provider modules accept a 1-arity validator (they know their
@@ -69,7 +69,7 @@ defmodule GBrain.Inference.Keys do
   end
 
   @doc """
-  Resolve the BYOK key for a harness + provider. Returns the key row
+  Resolve the customer key for a harness + provider. Returns the key row
   on hit, or `nil` if no customer key is attached to that harness for
   that provider. The proxy treats `nil` as "use the env system key."
   """
@@ -95,7 +95,7 @@ defmodule GBrain.Inference.Keys do
   @doc """
   Auto-attach every provider's active org key (if any) to a newly-
   created harness. Called from the harness creation/provision flow so
-  new harnesses inherit org BYOK defaults without manual setup.
+  new harnesses inherit org customer-key defaults without manual setup.
   """
   @spec auto_attach(Harness.t()) :: :ok
   def auto_attach(%Harness{} = harness) do
@@ -105,7 +105,7 @@ defmodule GBrain.Inference.Keys do
   end
 
   @doc """
-  List the user's active BYOK keys across every provider, newest first.
+  List the user's active customer keys across every provider, newest first.
   Used by the account page.
   """
   @spec list_active_for_user(User.t()) :: [any()]
@@ -118,7 +118,7 @@ defmodule GBrain.Inference.Keys do
   end
 
   @doc """
-  Total active BYOK count across all providers and orgs. Used by the
+  Total active customer-key count across all providers and orgs. Used by the
   admin ticker.
   """
   @spec count_active_customer() :: non_neg_integer()

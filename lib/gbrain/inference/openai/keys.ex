@@ -1,10 +1,10 @@
 defmodule GBrain.Inference.OpenAI.Keys do
   @moduledoc """
-  OpenAI BYOK catalog operations.
+  OpenAI customer-key catalog operations.
 
   Two main callers:
 
-    * `set_byok/3` — wizard / account-page rotation. Soft-deletes the
+    * `set_customer_key/3` — wizard / account-page rotation. Soft-deletes the
       current active customer key for the user's org, inserts a new
       active row, and auto-attaches it to every harness in the org.
 
@@ -13,7 +13,7 @@ defmodule GBrain.Inference.OpenAI.Keys do
       to the env system key when no row is returned.
 
   System keys live in env, not here. Every row in this table is a
-  customer-provided BYOK credential.
+  customer-provided customer-key credential.
   """
 
   import Ecto.Query
@@ -28,10 +28,10 @@ defmodule GBrain.Inference.OpenAI.Keys do
   @provider "openai"
 
   @doc """
-  Insert a new OpenAI BYOK key for the user's org, soft-deleting any
+  Insert a new OpenAI customer key for the user's org, soft-deleting any
   prior active row, then auto-attaching it to every harness in the org.
 
-  V1 enforces one active key per org via the `set_byok` flow's
+  V1 enforces one active key per org via the `set_customer_key` flow's
   soft-delete step (not via a DB constraint), so V2 multi-key UI is
   unblocked when we get there.
 
@@ -44,10 +44,10 @@ defmodule GBrain.Inference.OpenAI.Keys do
     * `:validator` — 2-arity fun `(provider, raw_key) -> :ok | {:error, reason}`.
       Defaults to a real HTTP roundtrip via Req. Tests pass a stub.
   """
-  @spec set_byok(User.t(), String.t(), keyword()) ::
+  @spec set_customer_key(User.t(), String.t(), keyword()) ::
           {:ok, Key.t()}
           | {:error, :invalid_key | :empty_key | :no_org | term()}
-  def set_byok(%User{} = user, raw_key, opts \\ []) when is_binary(raw_key) do
+  def set_customer_key(%User{} = user, raw_key, opts \\ []) when is_binary(raw_key) do
     validator = Keyword.get(opts, :validator, &validate_key/1)
 
     cond do
@@ -172,7 +172,7 @@ defmodule GBrain.Inference.OpenAI.Keys do
   end
 
   @doc """
-  Count of active OpenAI BYOK keys across all orgs.
+  Count of active OpenAI customer keys across all orgs.
   """
   @spec count_active() :: non_neg_integer()
   def count_active do

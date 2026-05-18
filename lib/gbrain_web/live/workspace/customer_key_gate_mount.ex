@@ -1,12 +1,12 @@
-defmodule GBrainWeb.Workspace.ByokGateMount do
+defmodule GBrainWeb.Workspace.CustomerKeyGateMount do
   @moduledoc """
-  LiveView `on_mount` hook that hard-gates BYOK brains with no key
+  LiveView `on_mount` hook that hard-gates customer-key brains with no key
   on file. Any `/workspace/harnesses/:harness_id/*` route mounted in
   the `:workspace` live_session is intercepted here.
 
   The gate runs only when the route has a `harness_id` param. Routes
   without one pass through. The setup-key LiveView itself is also
-  skipped — if it weren't, an unkeyed BYOK user landing there would
+  skipped — if it weren't, an unkeyed customer-key user landing there would
   loop on their own redirect.
 
   Platform-key brains (Explorer / Researcher / Savant) short-circuit
@@ -25,7 +25,7 @@ defmodule GBrainWeb.Workspace.ByokGateMount do
 
   @setup_key_view GBrainWeb.Workspace.HarnessSetupKeyLive
 
-  def on_mount(:enforce_byok_gate, params, _session, socket) do
+  def on_mount(:enforce_customer_key_gate, params, _session, socket) do
     with %{"harness_id" => raw_id} <- params,
          {id, ""} <- Integer.parse(to_string(raw_id)),
          false <- socket.view == @setup_key_view,

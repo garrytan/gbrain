@@ -3,7 +3,7 @@ defmodule Mix.Tasks.Gbrain.Promo.Mint do
   Mint one or more single-use promo URLs. Each URL provisions a comp
   harness entitled to a `priv/plans/<plan_id>/plan.md` tier — the plan
   itself declares the inference semantics (e.g. the `bring-your-own-key`
-  plan flags `inference.bring_your_own_key: true` so the proxy uses
+  plan flags `inference.customer_key: true` so the proxy uses
   the customer's key instead of the mothership's).
 
       mix gbrain.promo.mint                          # one bring-your-own-key / 30d link

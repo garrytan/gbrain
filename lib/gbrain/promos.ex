@@ -6,7 +6,7 @@ defmodule GBrain.Promos do
   @moduledoc """
   Per-person comp / trial links. Each `PromoLink` row is a unique,
   hard-to-guess URL the operator hands to one specific person; they
-  click it, sign in, and the redemption flow provisions a BYOK
+  click it, sign in, and the redemption flow provisions a customer-key
   harness with a `trial_ends_at` timestamp `trial_days` out from
   now.
 

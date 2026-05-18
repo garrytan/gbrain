@@ -18,6 +18,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
   alias GBrain.{Harnesses, Orgs}
   alias GBrain.Harnesses.AdminBus
   alias GBrain.Harnesses.Lifecycle
+  alias GBrain.Inference.Reports
 
   @buffer_cap 500
 
@@ -61,6 +62,8 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
     {tag, details} = Harnesses.compute_health(harness)
     harness_health = harness.machine && Harnesses.get_health(harness.machine)
 
+    now = DateTime.utc_now()
+
     socket
     |> assign(:org, org)
     |> assign(:derived_status, Harnesses.derive_status(harness))
@@ -69,6 +72,12 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
     |> assign(:compute_diagnosis, Harnesses.diagnose_compute_health({tag, details}))
     |> assign(:harness_health, harness_health)
     |> assign(:timeline, Lifecycle.timeline(harness, limit: 6))
+    |> assign(:inference_24h, Reports.summary(harness.id, DateTime.add(now, -86_400, :second)))
+    |> assign(:inference_7d, Reports.summary(harness.id, DateTime.add(now, -7 * 86_400, :second)))
+    |> assign(
+      :inference_30d,
+      Reports.summary(harness.id, DateTime.add(now, -30 * 86_400, :second))
+    )
   end
 
   @impl true
@@ -189,6 +198,30 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
             </section>
 
             <section class="md:col-span-2">
+              <p class="uppercase tracking-wider opacity-55 mb-2">Inference</p>
+              <div class="grid grid-cols-3 gap-6">
+                <.inference_window label="24h" summary={@inference_24h} />
+                <.inference_window label="7d" summary={@inference_7d} />
+                <.inference_window label="30d" summary={@inference_30d} />
+              </div>
+              <p
+                :if={
+                  @inference_24h.calls == 0 and @inference_7d.calls == 0 and @inference_30d.calls == 0
+                }
+                class="opacity-55 mt-2"
+              >
+                No inference calls in the last 30 days.
+              </p>
+              <p class="opacity-55 mt-3 text-[11px] leading-relaxed">
+                Cost split is in
+                <.link navigate={~p"/admin/inference"} class="underline opacity-80 hover:opacity-100">
+                  /admin/inference
+                </.link>
+                — platform = ours, customer = theirs.
+              </p>
+            </section>
+
+            <section class="md:col-span-2">
               <p class="uppercase tracking-wider opacity-55 mb-2">Recent transitions</p>
               <ul :if={@timeline != []} class="space-y-0.5">
                 <li :for={t <- @timeline} class="opacity-80">
@@ -271,6 +304,47 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
     </div>
     """
   end
+
+  attr :label, :string, required: true
+  attr :summary, :map, required: true
+
+  defp inference_window(assigns) do
+    ~H"""
+    <div>
+      <p class="uppercase tracking-wider opacity-55 text-[11px]">last {@label}</p>
+      <p class="mt-1 tabular-nums">
+        <span class="opacity-90">${cents_to_dollars(@summary.cost_cents)}</span>
+        <span class="opacity-50">·</span>
+        <span class="opacity-65">{@summary.calls} call{plural(@summary.calls)}</span>
+      </p>
+      <p class="opacity-55 text-[11px] tabular-nums">
+        in {format_tokens(@summary.input_tokens)} ·
+        out {format_tokens(@summary.output_tokens)}
+      </p>
+      <ul :if={@summary.by_model != []} class="mt-2 space-y-0.5 text-[11px]">
+        <li :for={m <- @summary.by_model} class="flex justify-between opacity-75">
+          <span class="opacity-65">{m.model}</span>
+          <span class="tabular-nums">${cents_to_dollars(m.cost_cents)}</span>
+        </li>
+      </ul>
+    </div>
+    """
+  end
+
+  defp cents_to_dollars(cents) when is_integer(cents) do
+    :erlang.float_to_binary(cents / 100, decimals: 2)
+  end
+
+  defp format_tokens(n) when is_integer(n) and n >= 1_000_000,
+    do: :erlang.float_to_binary(n / 1_000_000, decimals: 1) <> "M"
+
+  defp format_tokens(n) when is_integer(n) and n >= 1_000,
+    do: :erlang.float_to_binary(n / 1_000, decimals: 1) <> "K"
+
+  defp format_tokens(n) when is_integer(n), do: Integer.to_string(n)
+
+  defp plural(1), do: ""
+  defp plural(_), do: "s"
 
   attr :command, :string, required: true
   slot :inner_block, required: true

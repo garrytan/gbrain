@@ -2,12 +2,12 @@ defmodule GBrainWeb.Admin.InferenceLive do
   @moduledoc """
   Inference metering across all consumers. The page is built around
   one distinction operators actually care about: which cost came out
-  of *our* pocket (platform key) versus the customer's pocket (BYOK
+  of *our* pocket (platform key) versus the customer's pocket (customer
   key the proxy swapped in).
 
   Classification is authoritative: every `inference_usage` row carries
   `paid_by_org_id` (NULL = the env system key paid; populated = that
-  org's BYOK paid). Stamped at write time. No retroactive
+  org's customer key paid). Stamped at write time. No retroactive
   reclassification when keys rotate or get revoked.
 
   Read-only snapshot. Refresh via the button; no live updates because
@@ -74,10 +74,10 @@ defmodule GBrainWeb.Admin.InferenceLive do
   end
 
   defp totals_for(rows) do
-    Enum.reduce(rows, %{platform_cents: 0, byok_cents: 0, calls: 0}, fn r, acc ->
+    Enum.reduce(rows, %{platform_cents: 0, customer_cents: 0, calls: 0}, fn r, acc ->
       %{
         platform_cents: acc.platform_cents + r.platform_cents,
-        byok_cents: acc.byok_cents + r.byok_cents,
+        customer_cents: acc.customer_cents + r.customer_cents,
         calls: acc.calls + r.calls
       }
     end)
@@ -122,7 +122,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
     <.chrome
       section={:inference}
       page_title="inference"
-      page_subtitle="who's paying for what. platform is our money. byok is theirs."
+      page_subtitle="who's paying for what. platform is our money. customer is theirs."
     >
       <:actions>
         <button
@@ -139,7 +139,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
             <span class="text-base-content/40" aria-hidden="true">▸</span>
             <h2 id="totals-heading" class="display text-xl tracking-tight">totals</h2>
             <span class="text-sm text-base-content/45 ml-2">
-              platform = out of our pockets · byok = out of theirs
+              platform = out of our pockets · customer = out of theirs
             </span>
           </div>
 
@@ -149,7 +149,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
                 <tr class="border-b border-base-content/10">
                   <th class="text-left font-normal py-2 pr-8">window</th>
                   <th class="text-right font-normal py-2 px-4">platform</th>
-                  <th class="text-right font-normal py-2 px-4">byok</th>
+                  <th class="text-right font-normal py-2 px-4">customer</th>
                   <th class="text-right font-normal py-2 px-4 text-base-content/40">total</th>
                   <th class="text-right font-normal py-2 pl-4">calls</th>
                 </tr>
@@ -166,10 +166,10 @@ defmodule GBrainWeb.Admin.InferenceLive do
                     ${cents_to_dollars(w.totals.platform_cents)}
                   </td>
                   <td class="text-right py-3 px-4 tabular-nums text-base-content/80">
-                    ${cents_to_dollars(w.totals.byok_cents)}
+                    ${cents_to_dollars(w.totals.customer_cents)}
                   </td>
                   <td class="text-right py-3 px-4 tabular-nums text-base-content/45">
-                    ${cents_to_dollars(w.totals.platform_cents + w.totals.byok_cents)}
+                    ${cents_to_dollars(w.totals.platform_cents + w.totals.customer_cents)}
                   </td>
                   <td class="text-right py-3 pl-4 tabular-nums text-base-content/70">
                     {w.totals.calls}
@@ -202,7 +202,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
                   <th class="text-left font-normal py-2 w-20">billed</th>
                   <th class="text-right font-normal py-2 w-20">calls</th>
                   <th class="text-right font-normal py-2 w-24 px-3">platform</th>
-                  <th class="text-right font-normal py-2 w-24 px-3">byok</th>
+                  <th class="text-right font-normal py-2 w-24 px-3">customer</th>
                   <th class="py-2 w-24"></th>
                 </tr>
               </thead>
@@ -213,7 +213,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
                     {harness_name(@harness_index, row.harness_id)}
                   </td>
                   <td class="py-2">
-                    <.billed_to_badge byok?={row.byok?} />
+                    <.billed_to_badge customer_paid?={row.customer_paid?} />
                   </td>
                   <td class="text-right py-2 text-base-content/70 tabular-nums">
                     {row.calls}
@@ -225,7 +225,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
                     ${cents_to_dollars(row.platform_cents)}
                   </td>
                   <td class="text-right py-2 px-3 tabular-nums text-base-content/80">
-                    ${cents_to_dollars(row.byok_cents)}
+                    ${cents_to_dollars(row.customer_cents)}
                   </td>
                   <td class="py-2 text-right">
                     <.link
@@ -298,16 +298,16 @@ defmodule GBrainWeb.Admin.InferenceLive do
   defp cost_class(0, :platform), do: "text-base-content/40"
   defp cost_class(_cents, :platform), do: "text-warning font-medium"
 
-  attr :byok?, :boolean, required: true
+  attr :customer_paid?, :boolean, required: true
 
   defp billed_to_badge(assigns) do
     ~H"""
     <span class={[
       "inline-flex items-center gap-1 text-sm uppercase tracking-[0.18em]",
-      if(@byok?, do: "text-base-content/70", else: "text-warning")
+      if(@customer_paid?, do: "text-base-content/70", else: "text-warning")
     ]}>
       <span class="inline-block w-1 h-1 rounded-full bg-current" aria-hidden="true"></span>
-      {if @byok?, do: "byok", else: "platform"}
+      {if @customer_paid?, do: "customer", else: "platform"}
     </span>
     """
   end

@@ -43,8 +43,8 @@ defmodule GBrain.Plans.Loader do
     fly = require_block!(path, meta, "fly", ~w(size memory_mb volume_gb))
 
     # The inference block is required but its required *fields* depend
-    # on the BYOK flag: BYOK plans don't accumulate platform spend, so
-    # threshold_cents is meaningless and omitted. Non-BYOK plans must
+    # on the customer-key flag: customer-key plans don't accumulate platform spend, so
+    # threshold_cents is meaningless and omitted. Non-customer-key plans must
     # still declare it.
     inference =
       case meta["inference"] do
@@ -53,11 +53,11 @@ defmodule GBrain.Plans.Loader do
         other -> raise "plan at #{path}: `inference:` must be a map, got #{inspect(other)}"
       end
 
-    bring_your_own_key = boolean(inference, "bring_your_own_key", false)
+    customer_key = boolean(inference, "customer_key", false)
 
-    unless bring_your_own_key do
+    unless customer_key do
       Map.has_key?(inference, "threshold_cents") ||
-        raise "plan at #{path}: inference.threshold_cents required unless inference.bring_your_own_key is true"
+        raise "plan at #{path}: inference.threshold_cents required unless inference.customer_key is true"
     end
 
     price_cents = require_integer!(path, stripe, "stripe.price_cents")
@@ -81,14 +81,14 @@ defmodule GBrain.Plans.Loader do
         volume_gb: require_integer!(path, fly, "fly.volume_gb")
       },
       inference: %{
-        # nil when bring_your_own_key is true — the platform isn't paying, so there's
+        # nil when customer_key is true — the platform isn't paying, so there's
         # nothing to throttle.
         threshold_cents:
-          if(bring_your_own_key,
+          if(customer_key,
             do: nil,
             else: require_integer!(path, inference, "inference.threshold_cents")
           ),
-        bring_your_own_key: bring_your_own_key
+        customer_key: customer_key
       },
       body_md: body_md,
       body_html: render_html(body_md),

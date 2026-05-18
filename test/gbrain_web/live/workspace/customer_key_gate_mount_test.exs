@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Workspace.ByokGateMountTest do
+defmodule GBrainWeb.Workspace.CustomerKeyGateMountTest do
   use GBrainWeb.ConnCase, async: true
 
   import Phoenix.LiveViewTest
@@ -8,7 +8,7 @@ defmodule GBrainWeb.Workspace.ByokGateMountTest do
   alias GBrain.Harnesses.Entitlement
   alias GBrain.Inference
 
-  # Security-critical boundary: a BYOK brain without a key on file must
+  # Security-critical boundary: a customer-key brain without a key on file must
   # never reach the chat LiveView. If this regresses the user lands in
   # `/workspace/harnesses/:id/chats`, the agent inside the container
   # makes Anthropic calls with no upstream key resolved, and the proxy
@@ -19,23 +19,23 @@ defmodule GBrainWeb.Workspace.ByokGateMountTest do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
   end
 
-  defp entitle_to_byok!(harness) do
+  defp entitle_to_customer_key!(harness) do
     %{harness_id: harness.id, plan_id: "bring-your-own-key"}
     |> Entitlement.changeset()
     |> Repo.insert!()
   end
 
-  defp set_byok_key!(user, provider, key) do
-    {:ok, _} = Inference.Keys.set_byok(user, provider, key, validator: fn _, _ -> :ok end)
+  defp set_customer_key_key!(user, provider, key) do
+    {:ok, _} = Inference.Keys.set_customer_key(user, provider, key, validator: fn _, _ -> :ok end)
     :ok
   end
 
-  describe "enforce_byok_gate" do
-    test "BYOK harness with no key on file redirects to setup-key wizard", %{conn: conn} do
+  describe "enforce_customer_key_gate" do
+    test "customer-key harness with no key on file redirects to setup-key wizard", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
-      entitle_to_byok!(harness)
+      entitle_to_customer_key!(harness)
 
       # Mount the chat route and follow the redirect — the gate halts
       # the LiveView with push_navigate. assert_redirect / follow_redirect
@@ -46,12 +46,12 @@ defmodule GBrainWeb.Workspace.ByokGateMountTest do
       assert to == "/workspace/harnesses/#{harness.id}/setup-key"
     end
 
-    test "BYOK harness WITH key on file passes through to chat", %{conn: conn} do
+    test "customer-key harness WITH key on file passes through to chat", %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
-      entitle_to_byok!(harness)
-      set_byok_key!(user, "anthropic", "sk-ant-test-1234")
+      entitle_to_customer_key!(harness)
+      set_customer_key_key!(user, "anthropic", "sk-ant-test-1234")
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
@@ -62,7 +62,7 @@ defmodule GBrainWeb.Workspace.ByokGateMountTest do
       refute html =~ "Add your API key"
     end
 
-    test "platform-key (non-BYOK) harness passes through with no key on file", %{conn: conn} do
+    test "platform-key (platform-key) harness passes through with no key on file", %{conn: conn} do
       # No entitlement → plan_for falls back to "explorer" (platform
       # key). The gate predicate should short-circuit to false.
       user = user_fixture()
@@ -76,14 +76,14 @@ defmodule GBrainWeb.Workspace.ByokGateMountTest do
     end
 
     test "setup-key route itself doesn't loop on its own redirect", %{conn: conn} do
-      # Without the `socket.view == @setup_key_view` carve-out, a BYOK
+      # Without the `socket.view == @setup_key_view` carve-out, a customer-key
       # user with no key would land on /setup-key, the gate would fire
       # again, and push_navigate would loop forever. This pins the
       # carve-out.
       user = user_fixture()
       org = org_fixture(creator: user)
       harness = harness_fixture(org)
-      entitle_to_byok!(harness)
+      entitle_to_customer_key!(harness)
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/setup-key")

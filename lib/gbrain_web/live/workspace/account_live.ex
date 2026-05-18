@@ -87,7 +87,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
     end
   end
 
-  # ── BYOK key save / clear ──────────────────────────────────────────
+  # ── customer key save / clear ──────────────────────────────────────────
 
   @impl true
   def handle_event("save-inference-key", %{"inference" => params}, socket) do
@@ -99,7 +99,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
         {:noreply, assign(socket, :inference_form_error, "Paste a key to save.")}
 
       true ->
-        case Inference.Keys.set_byok(socket.assigns.user, provider, raw_key) do
+        case Inference.Keys.set_customer_key(socket.assigns.user, provider, raw_key) do
           {:ok, key} ->
             {:noreply,
              socket
@@ -322,7 +322,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
           </.link>
         </section>
 
-        <%!-- API keys (BYOK) ----------------------------------------- --%>
+        <%!-- API keys ----------------------------------------- --%>
         <section
           :if={@has_billing?}
           id="api-key"
@@ -330,9 +330,9 @@ defmodule GBrainWeb.Workspace.AccountLive do
         >
           <h2 class="display text-lg">API key</h2>
           <p class="mt-2 text-sm text-base-content/65 max-w-prose">
-            Use your own Anthropic or OpenAI key for brains on the
-            Bring Your Own Key plan. We validate the key against the
-            provider and store it encrypted. You can replace or remove
+            Paste your own Anthropic or OpenAI key and your brains will use
+            it for every chat instead of ours. We validate the key against
+            the provider and store it encrypted. You can replace or remove
             it any time.
           </p>
 
@@ -346,7 +346,7 @@ defmodule GBrainWeb.Workspace.AccountLive do
                   {@inference_key_hint}
                 </p>
                 <p class="mt-1 text-sm text-base-content/55">
-                  Active. Used for every chat sent from your BYOK brains.
+                  Active. Used for every chat from your brains.
                 </p>
               </div>
               <button

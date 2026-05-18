@@ -38,10 +38,10 @@
         <div>
           <dt class="text-xs uppercase tracking-[0.18em] opacity-50">Inference</dt>
           <dd class="mt-2 text-base font-medium">
-            {if @plan.inference.bring_your_own_key, do: "Your key", else: "Included"}
+            {if @plan.inference.customer_key, do: "Your key", else: "Included"}
           </dd>
           <dd class="mt-1 text-sm text-base-content/60">
-            {if @plan.inference.bring_your_own_key,
+            {if @plan.inference.customer_key,
               do:
                 "You'll add an Anthropic or OpenAI key in settings before chatting. Costs land on your provider account, not ours.",
               else: "Inference runs on our shared key, capped per month."}

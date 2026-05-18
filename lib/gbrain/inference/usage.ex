@@ -3,10 +3,10 @@ defmodule GBrain.Inference.Usage do
   One row per provider call. Records the tenant (`harness_id`), the
   call shape (`provider`/`model`/`endpoint`/`tokens`), and who paid
   (`paid_by_org_id` — NULL means the env system key paid, populated
-  means that org's BYOK paid).
+  means that org's customer-key paid).
 
   Attribution is stamped at write time and never updated. So adding,
-  rotating, or revoking a BYOK key after-the-fact doesn't shift the
+  rotating, or revoking a customer key after-the-fact doesn't shift the
   classification of past calls.
 
   Dollar cost is computed at read time via `Inference.Pricing` —

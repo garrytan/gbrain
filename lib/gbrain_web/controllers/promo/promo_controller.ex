@@ -4,7 +4,7 @@ defmodule GBrainWeb.Promo.PromoController do
   that `mix gbrain.harness.provision` runs, as a per-person web URL.
 
       GET  /gratis/:token  — interstitial. Explains the deal (plan
-                            name, trial length, BYOK note, single-use
+                            name, trial length, customer-key note, single-use
                             warning), shows the redeemer either a
                             "Sign in to claim" link (anonymous) or a
                             CSRF-protected POST button (signed-in).
@@ -156,9 +156,9 @@ defmodule GBrainWeb.Promo.PromoController do
 
     # Most recent harness wins. The promo flow used to pick the
     # alphabetical-first brain in the org (`Harnesses.list_for_org`
-    # default order), which let a duplicate POST after a BYOK
+    # default order), which let a duplicate POST after a customer-key
     # redemption drop the user into whatever older platform-key
-    # brain happened to sort first — the BYOK gate then saw the
+    # brain happened to sort first — the customer-key gate then saw the
     # wrong harness and let the user through to chat.
     case Harnesses.most_recent_for_org(org) do
       %Harness{} = harness ->

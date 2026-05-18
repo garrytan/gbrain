@@ -76,11 +76,11 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
     with {:ok, token} <- extract_token(conn),
          {:ok, consumer} <- find_consumer(token),
-         byok_key = resolve_byok_key(consumer, provider),
+         customer_key = resolve_customer_key(consumer, provider),
          :ok <-
            check_cap(
              consumer,
-             byok_key,
+             customer_key,
              provider,
              endpoint_label,
              idempotency_key,
@@ -91,7 +91,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
       forward_and_record(
         conn,
         consumer,
-        byok_key,
+        customer_key,
         provider,
         cfg,
         upstream_path,
@@ -111,10 +111,10 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     end
   end
 
-  # Returns the customer BYOK key row attached to this harness for this
+  # Returns the customer customer key row attached to this harness for this
   # provider, or `nil`. `nil` means "use the env system key" — the
   # mothership-paid default path.
-  defp resolve_byok_key({:harness, harness_id}, provider) do
+  defp resolve_customer_key({:harness, harness_id}, provider) do
     Inference.Keys.resolve_for_harness(harness_id, provider)
   end
 
@@ -164,17 +164,17 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
   # === Shutoff gate ======================================================
 
-  defp check_cap(consumer, byok_key, provider, endpoint, idempotency_key, started_at) do
+  defp check_cap(consumer, customer_key, provider, endpoint, idempotency_key, started_at) do
     cond do
-      # BYOK calls skip the platform shutoff gate. The cap is about
-      # *our* spend; with BYOK the customer's provider bills them
+      # customer-key calls skip the platform shutoff gate. The cap is about
+      # *our* spend; with customer-key the customer's provider bills them
       # direct. If their provider rate-limits or cuts them off,
       # that surfaces as an upstream 401/429, not a platform shutoff.
-      not is_nil(byok_key) ->
+      not is_nil(customer_key) ->
         :ok
 
       Inference.shutoff?(consumer) ->
-        record!(consumer, byok_key, %{
+        record!(consumer, customer_key, %{
           provider: Atom.to_string(provider),
           model: "unknown",
           endpoint: endpoint,
@@ -191,9 +191,9 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   end
 
   # Centralised record_call wrapper. Stamps `paid_by_org_id` from the
-  # resolved BYOK key at write time so attribution is durable.
+  # resolved customer key at write time so attribution is durable.
   #
-  #   * BYOK call (key != nil) → paid_by_org_id = key.owner_org_id
+  #   * customer-key call (key != nil) → paid_by_org_id = key.owner_org_id
   #   * System call (key == nil) → paid_by_org_id = nil (we paid)
   #
   # If the insert fails we MUST NOT pretend the call didn't happen
@@ -201,8 +201,8 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # investigate. Doesn't bubble the error to the client because the
   # actual inference call already succeeded; the bookkeeping is the
   # part that failed.
-  defp record!(consumer, byok_key, attrs) do
-    enriched = Map.put(attrs, :paid_by_org_id, paid_by(byok_key))
+  defp record!(consumer, customer_key, attrs) do
+    enriched = Map.put(attrs, :paid_by_org_id, paid_by(customer_key))
 
     case Inference.record_call(consumer, enriched) do
       {:ok, row} ->
@@ -279,7 +279,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   defp forward_and_record(
          conn,
          consumer,
-         byok_key,
+         customer_key,
          provider,
          cfg,
          upstream_path,
@@ -291,9 +291,9 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
        ) do
     upstream_url = cfg.upstream_base <> upstream_path
 
-    case build_upstream_headers(conn, cfg, provider, byok_key) do
+    case build_upstream_headers(conn, cfg, provider, customer_key) do
       {:error, :no_api_key} ->
-        record!(consumer, byok_key, %{
+        record!(consumer, customer_key, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
@@ -324,7 +324,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
         forward_request(
           conn,
           consumer,
-          byok_key,
+          customer_key,
           provider,
           cfg,
           upstream_url,
@@ -341,7 +341,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   defp forward_request(
          conn,
          consumer,
-         byok_key,
+         customer_key,
          provider,
          cfg,
          upstream_url,
@@ -390,7 +390,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
           )
         end
 
-        record!(consumer, byok_key, %{
+        record!(consumer, customer_key, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
@@ -413,7 +413,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
         |> halt()
 
       {:error, reason} ->
-        record!(consumer, byok_key, %{
+        record!(consumer, customer_key, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
@@ -431,11 +431,11 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # the provider's configured passthrough headers (anthropic-version,
   # etc.).
   #
-  # `byok_key` is the customer's BYOK row (decrypted bytes on
+  # `customer_key` is the customer's customer-key row (decrypted bytes on
   # `encrypted_key`) or `nil` for system-key calls (env supplies the
   # secret).
-  defp build_upstream_headers(conn, cfg, provider, byok_key) do
-    case extract_real_secret(byok_key, provider) do
+  defp build_upstream_headers(conn, cfg, provider, customer_key) do
+    case extract_real_secret(customer_key, provider) do
       {:ok, real_key} ->
         passthrough =
           conn.req_headers
@@ -463,7 +463,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
   # Pull the real upstream credential.
   #
-  #   * BYOK row supplied — decrypted bytes are on `encrypted_key`
+  #   * customer-key row supplied — decrypted bytes are on `encrypted_key`
   #     (Cloak decrypts on schema load).
   #   * No row — read the platform key from Application env.
   defp extract_real_secret(%{encrypted_key: key}, _provider)

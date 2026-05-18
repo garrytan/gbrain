@@ -1,6 +1,6 @@
 defmodule GBrain.Inference.Anthropic.KeysTest do
   @moduledoc """
-  Pins the BYOK lifecycle: set_byok inserts a key, auto-attaches to
+  Pins the customer-key lifecycle: set_customer_key inserts a key, auto-attaches to
   every harness in the user's org; rotation soft-deletes the prior;
   soft_delete clears the attachments; resolve_for_harness reads
   through the junction.
@@ -19,12 +19,12 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
 
   defp valid_validator, do: fn _key -> :ok end
 
-  describe "set_byok/3" do
+  describe "set_customer_key/3" do
     test "rejects an empty key without hitting the validator" do
       payor = user_fixture()
       _org = org_fixture(creator: payor)
 
-      assert {:error, :empty_key} = Keys.set_byok(payor, "   ", validator: valid_validator())
+      assert {:error, :empty_key} = Keys.set_customer_key(payor, "   ", validator: valid_validator())
     end
 
     test "errors when the validator rejects" do
@@ -32,7 +32,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       _org = org_fixture(creator: payor)
 
       assert {:error, :invalid_key} =
-               Keys.set_byok(payor, "sk-bad", validator: fn _ -> {:error, :invalid_key} end)
+               Keys.set_customer_key(payor, "sk-bad", validator: fn _ -> {:error, :invalid_key} end)
 
       # Nothing landed.
       assert Repo.aggregate(Key, :count, :id) == 0
@@ -40,7 +40,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
 
     test "errors when the user has no org" do
       orphan = user_fixture()
-      assert {:error, :no_org} = Keys.set_byok(orphan, "sk-ant-test", validator: valid_validator())
+      assert {:error, :no_org} = Keys.set_customer_key(orphan, "sk-ant-test", validator: valid_validator())
     end
 
     test "inserts a key, hashes it, and attaches to every harness in the org" do
@@ -49,7 +49,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       h1 = harness_fixture(org)
       h2 = harness_fixture(org)
 
-      assert {:ok, key} = Keys.set_byok(payor, "sk-ant-paid-AAAA", validator: valid_validator())
+      assert {:ok, key} = Keys.set_customer_key(payor, "sk-ant-paid-AAAA", validator: valid_validator())
 
       assert key.owner_org_id == org.id
       assert key.added_by_user_id == payor.id
@@ -74,8 +74,8 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       org = org_fixture(creator: payor)
       h = harness_fixture(org)
 
-      {:ok, old} = Keys.set_byok(payor, "sk-ant-old-AAAA", validator: valid_validator())
-      {:ok, new} = Keys.set_byok(payor, "sk-ant-new-BBBB", validator: valid_validator())
+      {:ok, old} = Keys.set_customer_key(payor, "sk-ant-old-AAAA", validator: valid_validator())
+      {:ok, new} = Keys.set_customer_key(payor, "sk-ant-new-BBBB", validator: valid_validator())
 
       refute old.id == new.id
 
@@ -105,7 +105,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       org = org_fixture(creator: payor)
       h = harness_fixture(org)
 
-      {:ok, key} = Keys.set_byok(payor, "sk-ant-pa-AAAA", validator: valid_validator())
+      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
       attached = Keys.resolve_for_harness(h.id)
       assert attached.id == key.id
@@ -116,7 +116,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       org = org_fixture(creator: payor)
       h = harness_fixture(org)
 
-      {:ok, key} = Keys.set_byok(payor, "sk-ant-pa-AAAA", validator: valid_validator())
+      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
       # Soft-delete via the Keys API to also clear the junction row.
       {:ok, _} = Keys.soft_delete(key)
@@ -132,7 +132,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       h1 = harness_fixture(org)
       h2 = harness_fixture(org)
 
-      {:ok, key} = Keys.set_byok(payor, "sk-ant-pa-AAAA", validator: valid_validator())
+      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
       assert {:ok, _} = Keys.soft_delete(key)
 
@@ -161,9 +161,9 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
     test "attaches a newly-created harness to the org's active key" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
-      {:ok, key} = Keys.set_byok(payor, "sk-ant-pa-AAAA", validator: valid_validator())
+      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
-      # New harness later — the set_byok auto-attach already covered
+      # New harness later — the set_customer_key auto-attach already covered
       # the harnesses that existed at paste time, but we test
       # attach_to_harness directly for harnesses created afterwards.
       h_new = harness_fixture(org)
@@ -179,7 +179,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       payor = user_fixture()
       org = org_fixture(creator: payor)
       h = harness_fixture(org)
-      {:ok, _} = Keys.set_byok(payor, "sk-ant-pa-AAAA", validator: valid_validator())
+      {:ok, _} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
       :ok = Keys.attach_to_harness(h)
       :ok = Keys.attach_to_harness(h)
@@ -194,8 +194,8 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       org = org_fixture(creator: payor)
       _h = harness_fixture(org)
 
-      {:ok, _old} = Keys.set_byok(payor, "sk-ant-1-AAAA", validator: valid_validator())
-      {:ok, latest} = Keys.set_byok(payor, "sk-ant-2-BBBB", validator: valid_validator())
+      {:ok, _old} = Keys.set_customer_key(payor, "sk-ant-1-AAAA", validator: valid_validator())
+      {:ok, latest} = Keys.set_customer_key(payor, "sk-ant-2-BBBB", validator: valid_validator())
 
       # Rotation soft-deleted the old, so list_active_for_user shows only the latest.
       assert [active] = Keys.list_active_for_user(payor)
@@ -210,7 +210,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       _org_a = org_fixture(creator: payor_a)
       _org_b = org_fixture(creator: payor_b)
 
-      {:ok, _} = Keys.set_byok(payor_a, "sk-ant-AAA-CCCC", validator: valid_validator())
+      {:ok, _} = Keys.set_customer_key(payor_a, "sk-ant-AAA-CCCC", validator: valid_validator())
 
       assert [_] = Keys.list_active_for_user(payor_a)
       assert [] = Keys.list_active_for_user(payor_b)
@@ -222,7 +222,7 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       payor = user_fixture()
       org = org_fixture(creator: payor)
       h = harness_fixture(org)
-      {:ok, _} = Keys.set_byok(payor, "sk-ant-tr-AAAA", validator: valid_validator())
+      {:ok, _} = Keys.set_customer_key(payor, "sk-ant-tr-AAAA", validator: valid_validator())
 
       assert Keys.attached?(h.id)
     end
@@ -237,13 +237,13 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
   end
 
   describe "harness creation auto-attach" do
-    test "a harness created after the org's BYOK key gets attached automatically" do
+    test "a harness created after the org's customer key gets attached automatically" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
 
-      {:ok, key} = Keys.set_byok(payor, "sk-ant-pa-AAAA", validator: valid_validator())
+      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
-      # Now create a fresh harness. The Harnesses.create auto_attach_byok
+      # Now create a fresh harness. The Harnesses.create auto_attach_customer_key
       # callback should wire it up.
       h = harness_fixture(org)
 

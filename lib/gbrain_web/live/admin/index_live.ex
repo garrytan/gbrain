@@ -49,7 +49,7 @@ defmodule GBrainWeb.Admin.IndexLive do
       harnesses: Repo.aggregate(Harness, :count, :id),
       users: Repo.aggregate(Accounts.User, :count, :id),
       orgs: Repo.aggregate(Orgs.Org, :count, :id),
-      byok_keys: Inference.Keys.count_active_customer(),
+      customer_keys: Inference.Keys.count_active_customer(),
       promos_total: Repo.aggregate(PromoLink, :count, :id),
       promos_unredeemed:
         Repo.aggregate(
@@ -151,7 +151,7 @@ defmodule GBrainWeb.Admin.IndexLive do
       <.ticker_stat label="users" value={Integer.to_string(@counts.users)} />
       <.ticker_stat label="orgs" value={Integer.to_string(@counts.orgs)} />
       <.ticker_stat label="harnesses" value={Integer.to_string(@counts.harnesses)} />
-      <.ticker_stat label="byok keys" value={Integer.to_string(@counts.byok_keys)} />
+      <.ticker_stat label="customer keys" value={Integer.to_string(@counts.customer_keys)} />
       <.ticker_stat label="mrr / wk" value={"$" <> format_dollars(@current_mrr_cents)} />
       <.ticker_stat label="inference 24h" value={"$" <> format_dollars(@inference_24h_cents)} />
       <.ticker_stat

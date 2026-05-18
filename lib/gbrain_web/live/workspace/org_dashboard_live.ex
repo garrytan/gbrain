@@ -75,11 +75,11 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
          |> assign(:org, org)
          |> assign(:is_admin, Orgs.admin?(org, user))
          |> assign(:harnesses, harnesses)
-         |> assign(:byok_needs_key?, byok_needs_key?(org, harnesses, user))}
+         |> assign(:needs_customer_key?, needs_customer_key?(org, harnesses, user))}
     end
   end
 
-  # True when at least one harness in this org runs on a BYOK plan AND
+  # True when at least one harness in this org runs on a customer-key plan AND
   # the org's payor user has no inference key on file yet. Renders the
   # "Add your AI provider key to start chatting" banner.
   #
@@ -87,10 +87,10 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   # the banner is for everyone in the org to see, because everyone is
   # blocked on the key until the payor pastes one. (Acting as the
   # payor's reminder: any member can ping them.)
-  defp byok_needs_key?(org, harnesses, _viewer) do
-    has_byok_harness? = Enum.any?(harnesses, &byok_harness?/1)
+  defp needs_customer_key?(org, harnesses, _viewer) do
+    has_requires_customer_key? = Enum.any?(harnesses, &requires_customer_key?/1)
 
-    if has_byok_harness? do
+    if has_requires_customer_key? do
       payor = %GBrain.Accounts.User{id: org.payor_user_id}
       GBrain.Inference.Keys.list_active_for_user(payor) == []
     else
@@ -98,11 +98,11 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
     end
   end
 
-  defp byok_harness?(harness) do
+  defp requires_customer_key?(harness) do
     case Repo.get_by(Entitlement, harness_id: harness.id) do
       %Entitlement{plan_id: id} when is_binary(id) ->
         case Plans.get(id) do
-          %{inference: %{bring_your_own_key: true}} -> true
+          %{inference: %{customer_key: true}} -> true
           _ -> false
         end
 
@@ -197,12 +197,12 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         <.page_header eyebrow="Workspace" title={@org.name} />
 
         <%!--
-          BYOK banner. Lives at the top of the dashboard because no
+          customer-key banner. Lives at the top of the dashboard because no
           chat in this workspace will work until the payor pastes a
           key. Page-link, not a JS modal — survives refresh, has a
           URL anyone can share, degrades without JS.
         --%>
-        <div :if={@byok_needs_key?} class="mt-8">
+        <div :if={@needs_customer_key?} class="mt-8">
           <.link
             navigate={~p"/workspace/account#api-key"}
             class="block rounded-2xl border border-warning/40 bg-warning/10 hover:bg-warning/15 transition-colors p-5"

@@ -59,7 +59,7 @@ defmodule GBrain.Plans do
             memory_mb: integer(),
             volume_gb: integer()
           },
-          inference: %{threshold_cents: integer() | nil, bring_your_own_key: boolean()},
+          inference: %{threshold_cents: integer() | nil, customer_key: boolean()},
           body_md: String.t(),
           body_html: String.t(),
           source_path: Path.t()

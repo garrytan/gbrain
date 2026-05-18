@@ -8,10 +8,10 @@ defmodule GBrain.Inference.Reports do
 
     * `harness_id` — the tenant that made the call.
     * `paid_by_org_id` — NULL means the env system key paid (we eat
-      the cost); populated means that org's BYOK paid.
+      the cost); populated means that org's customer-key paid.
 
   No JOIN through any keys table is needed — `paid_by_org_id IS NULL`
-  is the platform-vs-BYOK predicate.
+  is the platform-vs-customer-key predicate.
   """
 
   alias GBrain.Repo
@@ -118,22 +118,22 @@ defmodule GBrain.Inference.Reports do
     |> Enum.take(limit)
   end
 
-  # ── Cost split: platform vs BYOK ──────────────────────────────────
+  # ── Cost split: platform vs customer-key ──────────────────────────────────
   #
   # Stamped at write time on every row as `paid_by_org_id` (NULL = we
-  # paid via the env system key; populated = that org paid via BYOK).
+  # paid via the env system key; populated = that org paid via customer-key).
   # No JOIN through any keys table at read time.
 
   @type harness_cost_row :: %{
           harness_id: integer(),
           calls: integer(),
           platform_cents: integer(),
-          byok_cents: integer(),
-          byok?: boolean()
+          customer_cents: integer(),
+          customer_paid?: boolean()
         }
 
   @doc """
-  Per-harness cost rollup for the window, split into platform vs BYOK.
+  Per-harness cost rollup for the window, split into platform vs customer-key.
   Sorted by total cost (descending).
   """
   @spec by_harness(DateTime.t()) :: [harness_cost_row()]
@@ -158,38 +158,38 @@ defmodule GBrain.Inference.Reports do
     |> Repo.all()
     |> Enum.reduce(%{}, fn row, acc ->
       cost = Pricing.cost_cents(row)
-      byok? = not is_nil(row.paid_by_org_id)
+      customer_paid? = not is_nil(row.paid_by_org_id)
 
       entry =
         Map.get(acc, row.harness_id, %{
           harness_id: row.harness_id,
           calls: 0,
           platform_cents: 0,
-          byok_cents: 0,
-          byok?: false
+          customer_cents: 0,
+          customer_paid?: false
         })
 
-      bucket = if byok?, do: :byok_cents, else: :platform_cents
+      bucket = if customer_paid?, do: :customer_cents, else: :platform_cents
 
       updated =
         entry
         |> Map.update!(:calls, &(&1 + row.calls))
         |> Map.update!(bucket, &(&1 + cost))
-        |> Map.update!(:byok?, &(&1 or byok?))
+        |> Map.update!(:customer_paid?, &(&1 or customer_paid?))
 
       Map.put(acc, row.harness_id, updated)
     end)
     |> Map.values()
-    |> Enum.sort_by(&(&1.platform_cents + &1.byok_cents), :desc)
+    |> Enum.sort_by(&(&1.platform_cents + &1.customer_cents), :desc)
   end
 
   @doc """
   Totals for the window: platform_cents (out of our pockets) and
-  byok_cents (out of customers' pockets). Headline numbers.
+  customer_cents (out of customers' pockets). Headline numbers.
   """
   @spec totals(DateTime.t()) :: %{
           platform_cents: integer(),
-          byok_cents: integer(),
+          customer_cents: integer(),
           calls: integer()
         }
   def totals(%DateTime{} = since) do
@@ -210,10 +210,10 @@ defmodule GBrain.Inference.Reports do
       }
     )
     |> Repo.all()
-    |> Enum.reduce(%{platform_cents: 0, byok_cents: 0, calls: 0}, fn row, acc ->
+    |> Enum.reduce(%{platform_cents: 0, customer_cents: 0, calls: 0}, fn row, acc ->
       cost = Pricing.cost_cents(row)
-      byok? = not is_nil(row.paid_by_org_id)
-      bucket = if byok?, do: :byok_cents, else: :platform_cents
+      customer_paid? = not is_nil(row.paid_by_org_id)
+      bucket = if customer_paid?, do: :customer_cents, else: :platform_cents
 
       acc
       |> Map.update!(bucket, &(&1 + cost))
@@ -229,7 +229,7 @@ defmodule GBrain.Inference.Reports do
   @spec by_provider(DateTime.t()) :: [
           %{
             provider: String.t(),
-            byok?: boolean(),
+            customer_paid?: boolean(),
             cost_cents: integer(),
             calls: integer()
           }
@@ -254,16 +254,16 @@ defmodule GBrain.Inference.Reports do
     |> Repo.all()
     |> Enum.reduce(%{}, fn row, acc ->
       cost = Pricing.cost_cents(row)
-      byok? = not is_nil(row.paid_by_org_id)
-      key = {row.provider, byok?}
+      customer_paid? = not is_nil(row.paid_by_org_id)
+      key = {row.provider, customer_paid?}
 
       Map.update(acc, key, %{cost_cents: cost, calls: row.calls}, fn e ->
         %{cost_cents: e.cost_cents + cost, calls: e.calls + row.calls}
       end)
     end)
-    |> Enum.map(fn {{provider, byok?}, v} ->
-      %{provider: provider, byok?: byok?, cost_cents: v.cost_cents, calls: v.calls}
+    |> Enum.map(fn {{provider, customer_paid?}, v} ->
+      %{provider: provider, customer_paid?: customer_paid?, cost_cents: v.cost_cents, calls: v.calls}
     end)
-    |> Enum.sort_by(&{&1.provider, &1.byok?})
+    |> Enum.sort_by(&{&1.provider, &1.customer_paid?})
   end
 end

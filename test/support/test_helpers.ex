@@ -73,7 +73,7 @@ defmodule GBrain.TestHelpers do
       })
 
     # Same auto-attach as `GBrain.Harnesses.create/2` — fixture bypasses
-    # the context's create function for speed, so wire BYOK inheritance
+    # the context's create function for speed, so wire customer-key inheritance
     # explicitly here to match production behavior.
     :ok = GBrain.Inference.Keys.auto_attach(harness)
 

@@ -76,21 +76,21 @@ defmodule GBrain.Harnesses do
         |> Map.put("org_id", org.id)
         |> Harness.create_changeset()
         |> Repo.insert()
-        |> auto_attach_byok()
+        |> auto_attach_customer_key()
     end
   end
 
-  # New harness inherits the org's BYOK defaults: if the org has an
+  # New harness inherits the org's customer-key defaults: if the org has an
   # active anthropic or openai key on file, attach it. Otherwise the
   # harness boots running on the system key. Zero-config default;
-  # customer never sees a setup screen unless they're on a BYOK-only
+  # customer never sees a setup screen unless they're on a customer-key-only
   # plan (which is itself rare per the product thesis).
-  defp auto_attach_byok({:ok, %Harness{} = harness} = result) do
+  defp auto_attach_customer_key({:ok, %Harness{} = harness} = result) do
     :ok = GBrain.Inference.Keys.auto_attach(harness)
     result
   end
 
-  defp auto_attach_byok(other), do: other
+  defp auto_attach_customer_key(other), do: other
 
   defp waitlist_passes?(nil), do: false
   defp waitlist_passes?(user), do: GBrain.Waitlist.approved?(user)
@@ -198,7 +198,7 @@ defmodule GBrain.Harnesses do
   def needs_inference_key_setup?(%Harness{} = harness) do
     plan = plan_for(harness)
 
-    if plan.inference[:bring_your_own_key] == true do
+    if plan.inference[:customer_key] == true do
       not GBrain.Inference.Keys.attached?(harness.id, :anthropic) and
         not GBrain.Inference.Keys.attached?(harness.id, :openai)
     else
@@ -927,7 +927,7 @@ defmodule GBrain.Harnesses do
   @doc """
   Weekly time-series of new MRR added — the sum of each new
   entitlement's plan price (in cents) bucketed by the week the
-  entitlement was created. BYOK / comp entitlements (`price_cents:
+  entitlement was created. customer-key / comp entitlements (`price_cents:
   0`) contribute zero. Mirrors `new_per_week/1`'s shape.
   """
   @spec new_mrr_per_week(pos_integer()) :: [%{week_start: Date.t(), cents: non_neg_integer()}]

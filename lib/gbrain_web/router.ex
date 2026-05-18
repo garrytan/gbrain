@@ -180,7 +180,7 @@ defmodule GBrainWeb.Router do
       on_mount: [
         {GBrainWeb.LiveHelpers, :assign_current_user},
         {GBrainWeb.Workspace.WaitlistMount, :enforce_waitlist},
-        {GBrainWeb.Workspace.ByokGateMount, :enforce_byok_gate}
+        {GBrainWeb.Workspace.CustomerKeyGateMount, :enforce_customer_key_gate}
       ] do
       live "/", HomeLive, :index
       live "/account", AccountLive, :show

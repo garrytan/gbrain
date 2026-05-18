@@ -318,7 +318,7 @@ defmodule GBrain.Harnesses.OpenClawTest do
       assert humanized =~ ~r/rate.?limit/i
     end
 
-    test "BYOK credit-balance-too-low error points the user at billing" do
+    test "customer-key credit-balance-too-low error points the user at billing" do
       # Anthropic surfaces an exhausted prepaid balance as
       # `invalid_request_error` with the literal phrase below. Without
       # this clause the user sees "couldn't reach this brain" — which

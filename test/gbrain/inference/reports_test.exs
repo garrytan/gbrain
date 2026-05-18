@@ -170,8 +170,8 @@ defmodule GBrain.Inference.ReportsTest do
     end
   end
 
-  describe "platform-vs-BYOK split (paid_by_org_id)" do
-    test "by_harness/1 splits cents by NULL (system) vs populated (BYOK)", %{harness: h} do
+  describe "platform-vs-customer-key split (paid_by_org_id)" do
+    test "by_harness/1 splits cents by NULL (system) vs populated (customer-key)", %{harness: h} do
       org = h.org_id
 
       base = %{
@@ -187,18 +187,18 @@ defmodule GBrain.Inference.ReportsTest do
       # System-paid call: paid_by_org_id = nil. Cost = 1M × 100c/M = 100c.
       {:ok, _} = Inference.record_call({:harness, h.id}, base)
 
-      # BYOK-paid call: paid_by_org_id = harness.org_id. Cost = same shape.
+      # customer-key-paid call: paid_by_org_id = harness.org_id. Cost = same shape.
       {:ok, _} =
         Inference.record_call({:harness, h.id}, Map.put(base, :paid_by_org_id, org))
 
       assert [row] = Reports.by_harness(~U[2026-01-01 00:00:00Z])
       assert row.harness_id == h.id
       assert row.platform_cents == 100
-      assert row.byok_cents == 100
-      assert row.byok?
+      assert row.customer_cents == 100
+      assert row.customer_paid?
     end
 
-    test "totals/1 sums platform and byok totals separately", %{harness: h} do
+    test "totals/1 sums platform and customer-key totals separately", %{harness: h} do
       org = h.org_id
 
       base = %{
@@ -219,7 +219,7 @@ defmodule GBrain.Inference.ReportsTest do
 
       totals = Reports.totals(~U[2026-01-01 00:00:00Z])
       assert totals.platform_cents == 200
-      assert totals.byok_cents == 100
+      assert totals.customer_cents == 100
       assert totals.calls == 3
     end
 
@@ -245,11 +245,11 @@ defmodule GBrain.Inference.ReportsTest do
 
       assert length(rows) == 2
 
-      sys = Enum.find(rows, &(&1.provider == "anthropic" and not &1.byok?))
-      byok = Enum.find(rows, &(&1.provider == "anthropic" and &1.byok?))
+      sys = Enum.find(rows, &(&1.provider == "anthropic" and not &1.customer_paid?))
+      customer_key = Enum.find(rows, &(&1.provider == "anthropic" and &1.customer_paid?))
 
       assert sys.cost_cents == 100 and sys.calls == 1
-      assert byok.cost_cents == 100 and byok.calls == 1
+      assert customer_key.cost_cents == 100 and customer_key.calls == 1
     end
   end
 end

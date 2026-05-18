@@ -2,7 +2,7 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLive do
   @moduledoc """
   Pre-launch wizard at `/workspace/harnesses/:harness_id/setup-key`.
 
-  Hard gate for BYOK brains with no inference key on file. Mounted
+  Hard gate for customer-key brains with no inference key on file. Mounted
   before `/workspace/harnesses/:id/*` chat routes; if the gate
   predicate fails, those routes redirect here. Once a valid key is
   saved, redirect back to the brain's chat.
@@ -10,7 +10,7 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLive do
   Platform-key brains (Explorer / Researcher / Savant) NEVER hit
   this LiveView. The redirect predicate
   `Harnesses.needs_inference_key_setup?/2` short-circuits on
-  `plan.inference.bring_your_own_key == false`.
+  `plan.inference.customer_key == false`.
 
   Strips the workspace header chrome on purpose. This is a moment,
   not a configuration screen.
@@ -75,7 +75,7 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLive do
         {:noreply, assign(socket, :inference_form_error, "Paste a key to continue.")}
 
       true ->
-        case Inference.Keys.set_byok(socket.assigns.user, provider, raw_key) do
+        case Inference.Keys.set_customer_key(socket.assigns.user, provider, raw_key) do
           {:ok, _updated} ->
             {:noreply,
              socket

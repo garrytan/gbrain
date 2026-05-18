@@ -8,7 +8,7 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLiveTest do
   # require HTTP. The redirect-on-valid-save branch hits the real
   # provider's /v1/models via Req — covered separately by
   # `customers_test.exs` (which uses the `:validator` opt) and by
-  # `byok_gate_mount_test.exs` (which seeds a key directly through
+  # `customer-key_gate_mount_test.exs` (which seeds a key directly through
   # the same code path).
 
   defp session_as(conn, user) do
