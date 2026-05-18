@@ -3,14 +3,17 @@ defmodule GBrainWeb.Marketing.PlateController do
   Proxy + lazy-variant generator for press plates living in the
   shared Tigris bucket.
 
-  All marketing references to a plate look like
-  `/branding/plates/<ts>/<slug>/<variant>` where `<variant>` is one
-  of `original.png`, `300x300.png`, `640x640.png`, `1024x1024.png`,
-  or `1200x630.png`. The route proxies the corresponding bucket
-  object; on a miss for a sized variant we fetch the original, run
-  `Mogrify.resize_to_fill/2` to crop-fill the requested box,
-  upload the result back to the bucket, and stream the bytes to
-  the caller.
+  All references to a plate look like
+  `/branding/plates/<ts>/<slug>/<variant>` where `<variant>` is one of:
+
+    * `original.png` — what the workshop generated, untouched.
+    * `0.25x.png` / `0.5x.png` / `0.75x.png` / `1x.png` — proportional
+      scale of the original. No crop, no fit, no aspect coercion. The
+      bytes are smaller versions of the same image.
+
+  Aspect ratio is set at creation time — see
+  `GBrain.Branding.ImageGenerator` and the workshop UI. The proxy never
+  changes the shape of an image after the fact.
 
   ## Design choices
 
@@ -18,19 +21,20 @@ defmodule GBrainWeb.Marketing.PlateController do
       round-trip and put a bucket hostname in every marketing
       response. Streaming through us keeps the public surface on
       gbrain.io/gbrain.lol.
-    * **Block-and-serve on miss.** The user explicitly asked for
-      this — first request to a new variant takes the resize hit,
-      subsequent requests are bucket-cache-hits. Two requests
-      racing the same miss may both run mogrify; last writer wins
-      against an idempotent S3 PUT.
+    * **Block-and-serve on miss.** First request for a new variant
+      takes the resize hit; subsequent requests hit the bucket.
+      `GBrain.Branding.VariantCoalescer` deduplicates concurrent
+      misses to the same key so we don't run mogrify twice.
     * **`Cache-Control: immutable`.** Bucket keys carry the
-      generation timestamp, so a given URL never changes contents.
-      A year of browser cache + CDN absorption is the floor; we'd
-      lengthen if browsers respected longer.
-    * **Whitelisted sizes.** Without a fixed set, an attacker could
-      ask for `99999x99999.png` and DoS the resize path. The list
-      lives here, not in PlateStore, because it's a transport
-      concern.
+      generation timestamp + a fixed scale factor; a given URL never
+      changes contents.
+    * **Whitelisted scales.** A free-form `?scale=` would let an
+      attacker ask for `999x` and DoS the resize path. Four steps,
+      bounded above by the original (≤ 1536×1024 from OpenAI).
+    * **Scale only, no crop.** The previous incarnation accepted
+      `WxH.png` variants and crop-filled to match — that's the
+      "stupid-ass cropping problem". Removed entirely. If you want
+      a different aspect, generate a new plate at that aspect.
   """
   use GBrainWeb, :controller
 
@@ -38,14 +42,14 @@ defmodule GBrainWeb.Marketing.PlateController do
 
   alias GBrain.Branding.{PlateStore, VariantCoalescer}
 
-  # Variants we'll resize-on-miss. Match the literal filenames the
-  # rest of the app uses in `<img src>` so the URL ↔ bucket-key
-  # mapping is 1:1.
-  @sized_variants %{
-    "300x300.png" => {300, 300},
-    "640x640.png" => {640, 640},
-    "1024x1024.png" => {1024, 1024},
-    "1200x630.png" => {1200, 630}
+  # Variant filename → scale factor. Both `1x.png` and `1.0x.png`
+  # alias to identity so the URL can be written either way.
+  @scale_variants %{
+    "0.25x.png" => 0.25,
+    "0.5x.png" => 0.5,
+    "0.75x.png" => 0.75,
+    "1x.png" => 1.0,
+    "1.0x.png" => 1.0
   }
 
   @original_variant "original.png"
@@ -63,15 +67,21 @@ defmodule GBrainWeb.Marketing.PlateController do
       variant == @original_variant ->
         serve_existing(conn, PlateStore.plate_key(ts, slug, variant))
 
-      Map.has_key?(@sized_variants, variant) ->
-        serve_variant(conn, ts, slug, variant)
+      Map.has_key?(@scale_variants, variant) ->
+        serve_scaled(conn, ts, slug, variant, Map.fetch!(@scale_variants, variant))
 
       true ->
         send_404(conn)
     end
   end
 
-  defp serve_variant(conn, ts, slug, variant) do
+  # 1x is a no-op resize — just serve the original bytes. Keeps the
+  # bucket from accumulating identical copies under different names.
+  defp serve_scaled(conn, ts, slug, _variant, 1.0) do
+    serve_existing(conn, PlateStore.plate_key(ts, slug, @original_variant))
+  end
+
+  defp serve_scaled(conn, ts, slug, variant, scale) do
     variant_key = PlateStore.plate_key(ts, slug, variant)
 
     case PlateStore.get(variant_key) do
@@ -79,7 +89,7 @@ defmodule GBrainWeb.Marketing.PlateController do
         deliver(conn, bytes, "image/png")
 
       {:error, :not_found} ->
-        generate_and_serve(conn, ts, slug, variant)
+        generate_and_serve(conn, ts, slug, variant, scale)
 
       {:error, reason} ->
         Logger.error("[PlateController] get variant failed: #{inspect(reason)}")
@@ -87,7 +97,7 @@ defmodule GBrainWeb.Marketing.PlateController do
     end
   end
 
-  defp generate_and_serve(conn, ts, slug, variant) do
+  defp generate_and_serve(conn, ts, slug, variant, scale) do
     variant_key = PlateStore.plate_key(ts, slug, variant)
 
     # Single-flight: two concurrent misses for the same variant_key
@@ -95,7 +105,7 @@ defmodule GBrainWeb.Marketing.PlateController do
     # same bytes. See VariantCoalescer for the semantics.
     result =
       VariantCoalescer.resolve(variant_key, fn ->
-        produce_variant(ts, slug, variant, variant_key)
+        produce_variant(ts, slug, scale, variant_key)
       end)
 
     case result do
@@ -105,21 +115,20 @@ defmodule GBrainWeb.Marketing.PlateController do
     end
   end
 
-  defp produce_variant(ts, slug, variant, variant_key) do
+  defp produce_variant(ts, slug, scale, variant_key) do
     # Re-check the bucket inside the coalesced work in case a
     # sibling node finished a resize between our miss and our
-    # turn at the work slot. Cheap (one HEAD) and saves a
+    # turn at the work slot. Cheap (one GET) and saves a
     # redundant mogrify in the cross-node race.
     case PlateStore.get(variant_key) do
       {:ok, bytes} ->
         {:ok, bytes}
 
       {:error, :not_found} ->
-        {width, height} = Map.fetch!(@sized_variants, variant)
         original_key = PlateStore.plate_key(ts, slug, @original_variant)
 
         with {:ok, original_bytes} <- PlateStore.get(original_key),
-             {:ok, resized} <- resize(original_bytes, width, height),
+             {:ok, resized} <- scale_resize(original_bytes, scale),
              {:ok, _url} <-
                PlateStore.put(variant_key, resized,
                  content_type: "image/png",
@@ -148,16 +157,25 @@ defmodule GBrainWeb.Marketing.PlateController do
     |> send_resp(200, bytes)
   end
 
-  defp resize(bytes, w, h) do
+  # Proportional scale by `scale`. Reads the original's actual
+  # dimensions via `Mogrify.identify/1` rather than trusting
+  # meta.json — keeps the resize path self-contained and works on
+  # plates whose meta got out of sync.
+  defp scale_resize(bytes, scale) when is_float(scale) and scale > 0 and scale < 1 do
     tmp_dir = System.tmp_dir!()
     src = Path.join(tmp_dir, "plate-src-#{System.unique_integer([:positive])}.png")
     dst = Path.join(tmp_dir, "plate-dst-#{System.unique_integer([:positive])}.png")
 
     try do
       File.write!(src, bytes)
+      %{width: w_str, height: h_str} = Mogrify.identify(src)
+      w = parse_dim!(w_str)
+      h = parse_dim!(h_str)
+      new_w = max(1, round(w * scale))
+      new_h = max(1, round(h * scale))
 
       Mogrify.open(src)
-      |> Mogrify.resize_to_fill("#{w}x#{h}")
+      |> Mogrify.resize("#{new_w}x#{new_h}")
       |> Mogrify.save(path: dst)
 
       {:ok, File.read!(dst)}
@@ -170,6 +188,9 @@ defmodule GBrainWeb.Marketing.PlateController do
       File.rm(dst)
     end
   end
+
+  defp parse_dim!(n) when is_integer(n), do: n
+  defp parse_dim!(s) when is_binary(s), do: String.to_integer(s)
 
   # Permissible ts shape: ISO-8601 basic, optionally with .sss
   # fractional seconds. Same shape PlateStore.timestamp/0 produces.

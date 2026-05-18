@@ -103,7 +103,7 @@ defmodule GBrainWeb.Internal.PlatesWorkshopLive do
       ts: plate.ts,
       slug: plate.slug,
       subject: plate.subject || plate.slug,
-      proxy_path: Plate.proxy_path(plate, "640x640.png"),
+      proxy_path: Plate.proxy_path(plate, "0.25x.png"),
       detail_path: "/branding/plates/#{plate.ts}/#{plate.slug}"
     }
   end

@@ -103,7 +103,7 @@ defmodule GBrainWeb.Internal.PlateLive do
       <figure class="mt-10 rise rise-3">
         <div class="rounded-lg p-3 shadow-[0_20px_60px_-30px_rgba(26,22,17,0.35)]">
           <img
-            src={Plate.proxy_path(@plate, "1024x1024.png")}
+            src={Plate.proxy_path(@plate, "original.png")}
             alt={@plate.subject || @plate.slug}
             class="block w-full rounded"
           />
@@ -142,7 +142,7 @@ defmodule GBrainWeb.Internal.PlateLive do
           <p class="text-xs tracking-[0.2em] uppercase opacity-60 mb-3">Public URLs</p>
           <div class="paper-rule" aria-hidden="true"></div>
           <ul class="text-sm leading-relaxed mt-3 space-y-2">
-            <li :for={variant <- ~w(original.png 1200x630.png 1024x1024.png 640x640.png 300x300.png)}>
+            <li :for={variant <- ~w(original.png 0.75x.png 0.5x.png 0.25x.png)}>
               <.link
                 href={Plate.proxy_path(@plate, variant)}
                 target="_blank"

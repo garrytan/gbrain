@@ -136,7 +136,7 @@ defmodule GBrain.Branding.Plate do
   def original_key(%__MODULE__{ts: ts, slug: slug, original_filename: filename}),
     do: PlateStore.plate_key(ts, slug, filename || "original.png")
 
-  @doc "Bucket key for one variant filename (e.g. `\"300x300.png\"`)."
+  @doc "Bucket key for one variant filename (e.g. `\"0.5x.png\"`)."
   @spec variant_key(t(), String.t()) :: String.t()
   def variant_key(%__MODULE__{ts: ts, slug: slug}, variant) when is_binary(variant),
     do: PlateStore.plate_key(ts, slug, variant)

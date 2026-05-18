@@ -106,7 +106,7 @@ defmodule GBrainWeb.Internal.PlatesGalleryLive do
                   <figure class="m-0">
                     <div class="aspect-square overflow-hidden rounded-md border border-base-content/12 bg-base-200/30 transition-colors group-hover:border-base-content/35">
                       <img
-                        src={Plate.proxy_path(plate, "640x640.png")}
+                        src={Plate.proxy_path(plate, "0.25x.png")}
                         alt={plate.subject || plate.slug}
                         loading="lazy"
                         decoding="async"
