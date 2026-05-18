@@ -362,17 +362,17 @@ defmodule GBrain.Harnesses do
            ),
          {:ok, auth_token} <- ensure_agent_credentials(harness),
          spec = build_spec(harness, machine, plan, auth_token),
-         _ <- log_persistent(harness, "Provisioning machine…"),
-         {:ok, machine} <- Machines.provision(machine, spec),
-         _ <- log_persistent(harness, "Machine started (#{machine.external_id})"),
+         _ <- log_persistent(harness, "Setting up your brain…"),
+         {:ok, _machine} <- Machines.provision(machine, spec),
+         _ <- log_persistent(harness, "Your brain is starting up…"),
          {:ok, machine} <-
            GBrain.Harnesses.Lifecycle.mark_running(harness,
              source: :provision_worker,
              reason: "machine started + endpoint stamped"
            ),
-         _ <- log_persistent(harness, "Pairing mothership with agent…"),
+         _ <- log_persistent(harness, "Almost ready…"),
          :ok <- GBrain.AgentControl.ensure_paired(harness) do
-      log_persistent(harness, "Brain is running")
+      log_persistent(harness, "Your brain is ready")
       _ = GBrain.Harnesses.LogStreamer.start(harness)
       {:ok, machine}
     else

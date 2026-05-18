@@ -89,5 +89,5 @@ The brain's MCP server isn't perfect. If a tool call fails:
 3. Verify the connection token isn't revoked (Connections page
    shows revoked rows).
 
-For deeper failures, contact support — we log every MCP call on the
-mothership side and can usually tell you what happened.
+For deeper failures, contact support — we log every MCP call on our
+side and can usually tell you what happened.

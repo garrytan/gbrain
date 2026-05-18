@@ -93,7 +93,7 @@ The brain runs an instance of
 pgvector. Every page you write is chunked, embedded, and indexed for
 hybrid search.
 
-All MCP traffic is proxied by the mothership — agents talk to
+All MCP traffic is proxied by gbrain.io — agents talk to
 `gbrain.io/brains/<id>/mcp`, we validate the bearer token and
 forward to the brain runtime. The brain's internal credentials never
 leave its container.

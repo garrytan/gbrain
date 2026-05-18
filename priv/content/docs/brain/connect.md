@@ -111,9 +111,9 @@ openclaw mcp set my-brain '{
 }'
 ```
 
-If your harness was provisioned through gbrain.io, the **Attach to
-harness** button on the connection-created page does this for you —
-the token never leaves the mothership.
+If your brain was provisioned through gbrain.io, the **Attach to
+brain** button on the connection-created page does this for you —
+the token never leaves gbrain.io.
 
 ## Custom / curl
 
