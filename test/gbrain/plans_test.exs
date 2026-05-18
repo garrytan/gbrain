@@ -26,20 +26,12 @@ defmodule GBrain.PlansTest do
     assert plan.fly.volume_gb == 10
   end
 
-  test "all three launch tiers exist with sane prices" do
+  test "explorer is the launch tier with a sellable price" do
     ids = Plans.all() |> Enum.map(& &1.id)
     assert "explorer" in ids
-    assert "researcher" in ids
-    assert "savant" in ids
 
     explorer = Plans.get("explorer")
-    researcher = Plans.get("researcher")
-    savant = Plans.get("savant")
-
-    # Sanity-check the ladder shape rather than the exact prices so a
-    # price tweak doesn't fail this test, but a reversal would.
-    assert explorer.stripe.price_cents < researcher.stripe.price_cents
-    assert researcher.stripe.price_cents < savant.stripe.price_cents
+    assert explorer.stripe.price_cents > 0
   end
 
   test "get/1 returns nil for unknown id" do
