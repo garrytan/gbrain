@@ -1,7 +1,7 @@
 defmodule Mix.Tasks.Gbrain.Harness.Tail do
   @moduledoc """
   Tail a brain's activity bus to stdout. Same data the
-  `/admin/harnesses/:id/activity` LiveView shows, terminal face — for
+  `/ministry/harnesses/:id/activity` LiveView shows, terminal face — for
   use by humans on the CLI and by agents reading transcripts.
 
       HARNESS=3 mix gbrain.harness.tail

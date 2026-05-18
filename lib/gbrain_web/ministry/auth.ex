@@ -1,6 +1,6 @@
-defmodule GBrainWeb.Admin.Auth do
+defmodule GBrainWeb.Ministry.Auth do
   @moduledoc """
-  Authorization for the `/admin` namespace.
+  Authorization for the `/ministry` namespace.
 
   V1 is an email allow-list — `:admin_emails` in app config (default
   in `config.exs`, override via `GBRAIN_ADMIN_EMAILS`). Anyone whose
@@ -9,7 +9,7 @@ defmodule GBrainWeb.Admin.Auth do
 
   Used in two places:
 
-    * `call/2` — Plug for the `/admin` HTTP pipeline. Runs before
+    * `call/2` — Plug for the `/ministry` HTTP pipeline. Runs before
       LiveView's WS upgrade so the initial GET is the 404.
     * `on_mount/4` — LiveView hook that re-checks on every mount so
       a session that loses admin status (email rotated, list
@@ -44,7 +44,7 @@ defmodule GBrainWeb.Admin.Auth do
     |> Enum.map(&String.downcase/1)
   end
 
-  # ── Plug for the /admin HTTP pipeline ───────────────────────────────
+  # ── Plug for the /ministry HTTP pipeline ───────────────────────────────
 
   def init(opts), do: opts
 

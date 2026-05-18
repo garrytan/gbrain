@@ -1,10 +1,10 @@
-defmodule GBrainWeb.Admin.AuthTest do
+defmodule GBrainWeb.Ministry.AuthTest do
   use GBrainWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrainWeb.Admin.Auth
+  alias GBrainWeb.Ministry.Auth
 
   # The admin section is gated by an email allow-list. These tests
   # are a hard requirement — accidentally widening the gate would let
@@ -75,34 +75,34 @@ defmodule GBrainWeb.Admin.AuthTest do
   end
 
   describe "HTTP gate (Plug)" do
-    test "GET /admin returns 404 for an anonymous visitor", %{conn: conn} do
-      expect_404(conn, ~p"/admin")
+    test "GET /ministry returns 404 for an anonymous visitor", %{conn: conn} do
+      expect_404(conn, ~p"/ministry")
     end
 
-    test "GET /admin returns 404 for a signed-in non-admin", %{conn: conn} do
+    test "GET /ministry returns 404 for a signed-in non-admin", %{conn: conn} do
       stranger = user_fixture(email: "stranger@example.com")
-      expect_404(signed_in(conn, stranger.id), ~p"/admin")
+      expect_404(signed_in(conn, stranger.id), ~p"/ministry")
     end
 
-    test "GET /admin/harnesses/123/activity returns 404 for an anonymous visitor", %{conn: conn} do
-      expect_404(conn, ~p"/admin/harnesses/123/activity")
+    test "GET /ministry/harnesses/123/activity returns 404 for an anonymous visitor", %{conn: conn} do
+      expect_404(conn, ~p"/ministry/harnesses/123/activity")
     end
 
-    test "GET /admin/harnesses/:id/activity returns 404 for a signed-in non-admin", %{conn: conn} do
+    test "GET /ministry/harnesses/:id/activity returns 404 for a signed-in non-admin", %{conn: conn} do
       stranger = user_fixture(email: "someoneelse@example.com")
       org = org_fixture()
       harness = harness_fixture(org)
 
-      expect_404(signed_in(conn, stranger.id), ~p"/admin/harnesses/#{harness.id}/activity")
+      expect_404(signed_in(conn, stranger.id), ~p"/ministry/harnesses/#{harness.id}/activity")
     end
 
     test "an allow-listed admin sees the page", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
 
-      conn = get(signed_in(conn, admin.id), ~p"/admin/harnesses")
+      conn = get(signed_in(conn, admin.id), ~p"/ministry/harnesses")
       body = html_response(conn, 200)
       # Sidebar wordmark + the per-page title from the chrome.
-      assert body =~ "admin"
+      assert body =~ "the ministry"
       assert body =~ "harnesses"
     end
 
@@ -112,7 +112,7 @@ defmodule GBrainWeb.Admin.AuthTest do
       # body is rendered by GBrainWeb.ErrorHTML; its string is bounded.)
       stranger = user_fixture(email: "stranger@example.com")
 
-      case expect_404(signed_in(conn, stranger.id), ~p"/admin") do
+      case expect_404(signed_in(conn, stranger.id), ~p"/ministry") do
         :raised ->
           :ok
 
@@ -135,7 +135,7 @@ defmodule GBrainWeb.Admin.AuthTest do
     test "admin LV mount succeeds", %{conn: conn} do
       admin = user_fixture(email: "brad@overton.xyz")
 
-      assert {:ok, _lv, html} = live(signed_in(conn, admin.id), ~p"/admin/harnesses")
+      assert {:ok, _lv, html} = live(signed_in(conn, admin.id), ~p"/ministry/harnesses")
       assert html =~ "admin"
       assert html =~ "harnesses"
     end

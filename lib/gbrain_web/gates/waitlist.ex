@@ -7,7 +7,7 @@ defmodule GBrainWeb.Gates.Waitlist do
     * Anonymous user → redirect to `/` (the chameleon landing renders
       the waitlist signup CTA).
     * Signed-in but not approved → redirect to `/waitlist/status`.
-    * Admin (`GBrainWeb.Admin.Auth.admin?/1`) → pass through. Otherwise
+    * Admin (`GBrainWeb.Ministry.Auth.admin?/1`) → pass through. Otherwise
       flipping `gates: [:waitlist]` would lock admins out of their own
       site.
     * Signed-in and approved → pass through.
@@ -28,7 +28,7 @@ defmodule GBrainWeb.Gates.Waitlist do
   require Logger
 
   alias GBrain.Waitlist
-  alias GBrainWeb.Admin.Auth
+  alias GBrainWeb.Ministry.Auth
 
   def init(opts), do: opts
 

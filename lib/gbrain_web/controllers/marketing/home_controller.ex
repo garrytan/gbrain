@@ -34,7 +34,7 @@ defmodule GBrainWeb.Marketing.HomeController do
   use GBrainWeb, :controller
 
   alias GBrain.{Target, Waitlist}
-  alias GBrainWeb.Admin.Auth
+  alias GBrainWeb.Ministry.Auth
 
   def index(conn, _params) do
     user = conn.assigns[:current_user]

@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.HarnessesLive do
+defmodule GBrainWeb.Ministry.HarnessesLive do
   @moduledoc """
   Admin index across all orgs — every brain in the system, with
   status pill, 7d inference burn (platform + customer split), and a
@@ -19,7 +19,7 @@ defmodule GBrainWeb.Admin.HarnessesLive do
   alias GBrain.Inference.Reports
   alias GBrain.Repo
   import Ecto.Query
-  import GBrainWeb.AdminChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -90,7 +90,7 @@ defmodule GBrainWeb.Admin.HarnessesLive do
               </td>
               <td class="py-2">
                 <.link
-                  navigate={~p"/admin/harnesses/#{harness.id}/activity"}
+                  navigate={~p"/ministry/harnesses/#{harness.id}/activity"}
                   class="text-sm text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
                 >
                   activity →

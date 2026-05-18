@@ -9,8 +9,8 @@ defmodule GBrainWeb.Workspace.HarnessSkillsLive do
   to the openclaw gateway. Read once at mount; the Refresh button
   re-queries.
 
-  Operator-shaped version of the same data lives under /admin
-  (`GBrainWeb.Admin.HarnessSkillsLive`) — same source, different
+  Operator-shaped version of the same data lives under /ministry
+  (`GBrainWeb.Ministry.HarnessSkillsLive`) — same source, different
   audience.
   """
 

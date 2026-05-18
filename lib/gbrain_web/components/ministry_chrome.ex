@@ -1,6 +1,6 @@
-defmodule GBrainWeb.AdminChrome do
+defmodule GBrainWeb.MinistryChrome do
   @moduledoc """
-  Shared chrome for every page under `/admin/*`. Persistent left
+  Shared chrome for every page under `/ministry/*`. Persistent left
   sidebar with surface navigation, a thin top strip, and a footer.
 
   Two design DNAs blended on purpose:
@@ -35,12 +35,12 @@ defmodule GBrainWeb.AdminChrome do
   use GBrainWeb, :verified_routes
 
   @sections [
-    %{key: :overview, label: "overview", href: "/admin"},
-    %{key: :harnesses, label: "harnesses", href: "/admin/harnesses"},
-    %{key: :inference, label: "inference", href: "/admin/inference"},
-    %{key: :fleet, label: "fleet", href: "/admin/fleet"},
-    %{key: :invites, label: "invites", href: "/admin/invites"},
-    %{key: :waitlist, label: "waitlist", href: "/admin/waitlist"}
+    %{key: :overview, label: "overview", href: "/ministry"},
+    %{key: :harnesses, label: "harnesses", href: "/ministry/harnesses"},
+    %{key: :inference, label: "inference", href: "/ministry/inference"},
+    %{key: :fleet, label: "fleet", href: "/ministry/fleet"},
+    %{key: :invites, label: "invites", href: "/ministry/invites"},
+    %{key: :waitlist, label: "waitlist", href: "/ministry/waitlist"}
   ]
 
   @doc """
@@ -94,7 +94,7 @@ defmodule GBrainWeb.AdminChrome do
       aria-label="Admin navigation"
     >
       <div class="px-5 pt-7 pb-5 border-b border-base-content/10">
-        <p class="display text-3xl tracking-tight leading-none">admin</p>
+        <p class="display text-3xl tracking-tight leading-none">the ministry</p>
         <p class="mt-2 text-sm text-base-content/55 tracking-[0.18em] uppercase">
           gbrain.io
         </p>
@@ -126,7 +126,7 @@ defmodule GBrainWeb.AdminChrome do
 
     <details class="md:hidden border-b border-base-content/15" aria-label="Admin navigation">
       <summary class="px-6 py-4 text-sm uppercase tracking-[0.18em] cursor-pointer">
-        admin <span class="text-base-content/40">▸</span>
+        ministry <span class="text-base-content/40">▸</span>
         <span class="text-base-content/70">{section_label(@section)}</span>
       </summary>
       <ul class="px-2 py-2 flex flex-col gap-0.5 border-t border-base-content/10">

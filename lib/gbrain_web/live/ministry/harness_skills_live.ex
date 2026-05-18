@@ -1,10 +1,10 @@
-defmodule GBrainWeb.Admin.HarnessSkillsLive do
+defmodule GBrainWeb.Ministry.HarnessSkillsLive do
   @moduledoc """
   Skills inventory for a brain — operator view of every skill the
   brain knows about (bundled or installed), with eligibility/disabled
   signals.
 
-  Originally lived under /workspace; relocated to /admin because
+  Originally lived under /workspace; relocated to /ministry because
   it's operator-shaped (technical state of installed skills),
   not user-shaped. Useful for "is this brain configured the way I
   expect?" debugging. The user-facing surfaces under /workspace are
@@ -28,7 +28,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLive do
             {:ok,
              socket
              |> put_flash(:error, "Brain not found.")
-             |> redirect(to: ~p"/admin/harnesses")}
+             |> redirect(to: ~p"/ministry/harnesses")}
 
           harness ->
             harness = Harnesses.with_runtime(harness)
@@ -45,7 +45,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLive do
         {:ok,
          socket
          |> put_flash(:error, "Brain not found.")
-         |> redirect(to: ~p"/admin/harnesses")}
+         |> redirect(to: ~p"/ministry/harnesses")}
     end
   end
 
@@ -89,12 +89,12 @@ defmodule GBrainWeb.Admin.HarnessSkillsLive do
       <header class="border-b border-base-content/15 px-6 py-4 flex items-baseline justify-between">
         <div>
           <h1 class="text-lg">
-            <.link navigate={~p"/admin/harnesses"} class="opacity-60 hover:opacity-100">
+            <.link navigate={~p"/ministry/harnesses"} class="opacity-60 hover:opacity-100">
               admin
             </.link>
             <span class="opacity-30">/</span>
             <.link
-              navigate={~p"/admin/harnesses/#{@harness.id}/activity"}
+              navigate={~p"/ministry/harnesses/#{@harness.id}/activity"}
               class="opacity-60 hover:opacity-100"
             >
               brain #{@harness.id}

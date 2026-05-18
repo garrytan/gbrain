@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.PromoInvitesLive do
+defmodule GBrainWeb.Ministry.PromoInvitesLive do
   @moduledoc """
   Bulk-invite admin surface. Paste a list of emails, review the
   message that's about to go out, then send — one unique promo URL
@@ -20,7 +20,7 @@ defmodule GBrainWeb.Admin.PromoInvitesLive do
   alias GBrain.{Plans, Promos}
   alias GBrainWeb.Emails.PromoInviteEmail
 
-  import GBrainWeb.AdminChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1]
 
   require Logger
 

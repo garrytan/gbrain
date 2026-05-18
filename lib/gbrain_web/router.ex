@@ -46,9 +46,9 @@ defmodule GBrainWeb.Router do
 
   # Admin pipeline: 404s anyone whose email isn't in :gbrain,
   # :admin_emails. The 404 (vs 403) hides the section's existence
-  # from non-admins entirely. See GBrainWeb.Admin.Auth.
+  # from non-admins entirely. See GBrainWeb.Ministry.Auth.
   pipeline :require_admin do
-    plug GBrainWeb.Admin.Auth
+    plug GBrainWeb.Ministry.Auth
   end
 
   # Overton-only pipeline: 404s anyone whose email isn't on the
@@ -247,17 +247,19 @@ defmodule GBrainWeb.Router do
     post "/openai/embeddings", InferenceController, :openai_embeddings
   end
 
-  # ── Admin (operator tools) ─────────────────────────────────────
+  # ── Ministry (operator tools) ─────────────────────────────────────
   # Allow-list-gated operator surface. The pipeline 404s any user not
   # in :gbrain, :admin_emails — the section's existence isn't part
   # of the public surface. V1 surfaces a live activity tail per brain;
   # the data isn't persisted (PubSub-only via Harnesses.AdminBus).
+  #
+  # Historical /admin/* paths permanently redirect to /ministry/* below.
 
-  scope "/admin", GBrainWeb.Admin do
+  scope "/ministry", GBrainWeb.Ministry do
     pipe_through [:browser, :require_admin]
 
-    live_session :admin,
-      on_mount: [{GBrainWeb.Admin.Auth, :require_admin}] do
+    live_session :ministry,
+      on_mount: [{GBrainWeb.Ministry.Auth, :require_admin}] do
       live "/", IndexLive, :index
       live "/harnesses", HarnessesLive, :index
       live "/harnesses/:harness_id/activity", HarnessActivityLive, :show
@@ -267,6 +269,17 @@ defmodule GBrainWeb.Router do
       live "/waitlist", WaitlistLive, :index
       live "/invites", PromoInvitesLive, :index
     end
+  end
+
+  # Permanent redirect for the historical /admin/* paths. Operator
+  # bookmarks, CLAUDE.md links, anything else in the wild keeps working.
+  # The destination still 404s for non-admins via :require_admin above,
+  # so this doesn't leak access — only the URL itself.
+  scope "/", GBrainWeb do
+    pipe_through :browser
+
+    get "/admin", MinistryRedirectController, :root
+    get "/admin/*path", MinistryRedirectController, :path
   end
 
   # Dev console + LiveDashboard. Routes are mounted ONLY in dev — the

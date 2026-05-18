@@ -19,7 +19,7 @@ defmodule GBrainWeb.Workspace.WaitlistMount do
 
   alias GBrain.Target
   alias GBrain.Waitlist
-  alias GBrainWeb.Admin.Auth
+  alias GBrainWeb.Ministry.Auth
 
   def on_mount(:enforce_waitlist, _params, _session, socket) do
     cond do

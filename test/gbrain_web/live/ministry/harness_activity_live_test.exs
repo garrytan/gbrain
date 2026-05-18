@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.HarnessActivityLiveTest do
+defmodule GBrainWeb.Ministry.HarnessActivityLiveTest do
   use GBrainWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
@@ -29,7 +29,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLiveTest do
     harness = harness_fixture(org, name: "Watch SF")
 
     {:ok, _lv, html} =
-      live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/activity")
+      live(signed_in(conn, admin.id), ~p"/ministry/harnesses/#{harness.id}/activity")
 
     assert html =~ "Watch SF"
     assert html =~ "Waiting for events"
@@ -41,7 +41,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLiveTest do
     harness = harness_fixture(org)
 
     {:ok, lv, _html} =
-      live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/activity")
+      live(signed_in(conn, admin.id), ~p"/ministry/harnesses/#{harness.id}/activity")
 
     :ok =
       AdminBus.broadcast(harness.id, %{
@@ -63,8 +63,8 @@ defmodule GBrainWeb.Admin.HarnessActivityLiveTest do
     admin = user_fixture(email: "brad@overton.xyz")
 
     assert {:error, {:redirect, %{to: path}}} =
-             live(signed_in(conn, admin.id), ~p"/admin/harnesses/9999999/activity")
+             live(signed_in(conn, admin.id), ~p"/ministry/harnesses/9999999/activity")
 
-    assert path == ~p"/admin/harnesses"
+    assert path == ~p"/ministry/harnesses"
   end
 end

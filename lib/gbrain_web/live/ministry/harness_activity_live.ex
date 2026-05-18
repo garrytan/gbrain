@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.HarnessActivityLive do
+defmodule GBrainWeb.Ministry.HarnessActivityLive do
   @moduledoc """
   Live tail of all brain↔mothership activity for an admin.
 
@@ -31,7 +31,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
             {:ok,
              socket
              |> put_flash(:error, "Brain not found.")
-             |> redirect(to: ~p"/admin/harnesses")}
+             |> redirect(to: ~p"/ministry/harnesses")}
 
           harness ->
             harness = Harnesses.with_runtime(harness)
@@ -49,7 +49,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
         {:ok,
          socket
          |> put_flash(:error, "Brain not found.")
-         |> redirect(to: ~p"/admin/harnesses")}
+         |> redirect(to: ~p"/ministry/harnesses")}
     end
   end
 
@@ -105,7 +105,7 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
       <header class="border-b border-base-content/15 px-6 py-4 flex items-baseline justify-between">
         <div>
           <h1 class="text-lg">
-            <.link navigate={~p"/admin/harnesses"} class="opacity-60 hover:opacity-100">admin</.link>
+            <.link navigate={~p"/ministry/harnesses"} class="opacity-60 hover:opacity-100">admin</.link>
             <span class="opacity-30">/</span> brain #{@harness.id}
             <span class="opacity-50">— {@harness.name}</span>
           </h1>
@@ -214,8 +214,8 @@ defmodule GBrainWeb.Admin.HarnessActivityLive do
               </p>
               <p class="opacity-55 mt-3 text-[11px] leading-relaxed">
                 Cost split is in
-                <.link navigate={~p"/admin/inference"} class="underline opacity-80 hover:opacity-100">
-                  /admin/inference
+                <.link navigate={~p"/ministry/inference"} class="underline opacity-80 hover:opacity-100">
+                  /ministry/inference
                 </.link>
                 — platform = ours, customer = theirs.
               </p>

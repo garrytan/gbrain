@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.WaitlistLive do
+defmodule GBrainWeb.Ministry.WaitlistLive do
   @moduledoc """
   Admin index of waitlist entries. Pending users at the top with an
   Approve button per row; approved + declined sections below for
@@ -16,7 +16,7 @@ defmodule GBrainWeb.Admin.WaitlistLive do
   alias GBrain.{Repo, Waitlist}
   alias GBrain.Waitlist.Entry
 
-  import GBrainWeb.AdminChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1]
 
   @impl true
   def mount(_params, _session, socket) do

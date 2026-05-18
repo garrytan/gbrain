@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.IndexLive do
+defmodule GBrainWeb.Ministry.IndexLive do
   @moduledoc """
   Operator cockpit landing page. The two flagship charts (weekly
   activations + weekly MRR) anchor the page; a ticker strip across
@@ -6,7 +6,7 @@ defmodule GBrainWeb.Admin.IndexLive do
   every morning.
 
   Surface navigation lives in the shared sidebar
-  (`GBrainWeb.AdminChrome`), not here.
+  (`GBrainWeb.MinistryChrome`), not here.
   """
 
   use GBrainWeb, :live_view
@@ -16,7 +16,7 @@ defmodule GBrainWeb.Admin.IndexLive do
   alias GBrain.Promos.PromoLink
 
   import Ecto.Query
-  import GBrainWeb.AdminChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1]
 
   @impl true
   def mount(_params, _session, socket) do

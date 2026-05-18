@@ -224,7 +224,7 @@ defmodule GBrain.Inference.Reports do
   @doc """
   Per-provider rollup for the window. Two rows in normal operation
   (anthropic + openai), one for each customer-vs-system pair.
-  Used by the stack-chart on /admin/inference.
+  Used by the stack-chart on /ministry/inference.
   """
   @spec by_provider(DateTime.t()) :: [
           %{

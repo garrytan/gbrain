@@ -19,7 +19,7 @@ defmodule GBrainWeb.Promo.PromoController do
                             harness + entitlement + provision job.
 
   Operators mint tokens via `mix gbrain.promo.mint` (or the admin
-  /admin/invites UI). Tokens are 32 bytes of crypto.strong_rand_bytes,
+  /ministry/invites UI). Tokens are 32 bytes of crypto.strong_rand_bytes,
   URL-encoded — same shape and entropy as the email magic-link
   tokens this two-step pattern mirrors.
   """

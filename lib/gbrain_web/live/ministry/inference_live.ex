@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.InferenceLive do
+defmodule GBrainWeb.Ministry.InferenceLive do
   @moduledoc """
   Inference metering across all consumers. The page is built around
   one distinction operators actually care about: which cost came out
@@ -23,7 +23,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
   alias GBrain.Harnesses.{Entitlement, Harness}
   alias GBrain.Inference.Reports
 
-  import GBrainWeb.AdminChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1]
 
   @windows [
     {"24h", 86_400},
@@ -227,7 +227,7 @@ defmodule GBrainWeb.Admin.InferenceLive do
                   </td>
                   <td class="py-2 text-right">
                     <.link
-                      navigate={~p"/admin/harnesses/#{row.harness_id}/activity"}
+                      navigate={~p"/ministry/harnesses/#{row.harness_id}/activity"}
                       class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
                     >
                       activity →

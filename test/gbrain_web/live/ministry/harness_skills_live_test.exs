@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
+defmodule GBrainWeb.Ministry.HarnessSkillsLiveTest do
   use GBrainWeb.ConnCase, async: false
 
   import Phoenix.LiveViewTest
@@ -79,7 +79,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
       org = org_fixture()
       harness = harness_fixture(org)
 
-      conn = get(conn, ~p"/admin/harnesses/#{harness.id}/skills")
+      conn = get(conn, ~p"/ministry/harnesses/#{harness.id}/skills")
       assert conn.status == 404
     end
 
@@ -88,7 +88,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
       org = org_fixture()
       harness = harness_fixture(org)
 
-      conn = get(signed_in(conn, user.id), ~p"/admin/harnesses/#{harness.id}/skills")
+      conn = get(signed_in(conn, user.id), ~p"/ministry/harnesses/#{harness.id}/skills")
       assert conn.status == 404
     end
 
@@ -96,9 +96,9 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
       admin = user_fixture(email: "brad@overton.xyz")
 
       assert {:error, {:redirect, %{to: path}}} =
-               live(signed_in(conn, admin.id), ~p"/admin/harnesses/9999999/skills")
+               live(signed_in(conn, admin.id), ~p"/ministry/harnesses/9999999/skills")
 
-      assert path == ~p"/admin/harnesses"
+      assert path == ~p"/ministry/harnesses"
     end
   end
 
@@ -109,7 +109,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
       harness = harness_fixture(org)
 
       {:ok, _view, html} =
-        live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/skills")
+        live(signed_in(conn, admin.id), ~p"/ministry/harnesses/#{harness.id}/skills")
 
       assert html =~ "skills"
       assert html =~ "hasn&#39;t been set up"
@@ -122,7 +122,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
       _ = running_machine!(harness, endpoint_url: nil)
 
       {:ok, _view, html} =
-        live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/skills")
+        live(signed_in(conn, admin.id), ~p"/ministry/harnesses/#{harness.id}/skills")
 
       assert html =~ "skills"
       assert html =~ "isn&#39;t reachable"
@@ -172,7 +172,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
       with_fake_client(FakeClient.Inventory)
 
       {:ok, _view, html} =
-        live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/skills")
+        live(signed_in(conn, admin.id), ~p"/ministry/harnesses/#{harness.id}/skills")
 
       assert html =~ "1password"
       assert html =~ "Use the 1Password CLI"
@@ -198,7 +198,7 @@ defmodule GBrainWeb.Admin.HarnessSkillsLiveTest do
       with_fake_client(FakeClient.RpcErr)
 
       {:ok, _view, html} =
-        live(signed_in(conn, admin.id), ~p"/admin/harnesses/#{harness.id}/skills")
+        live(signed_in(conn, admin.id), ~p"/ministry/harnesses/#{harness.id}/skills")
 
       assert html =~ "Couldn&#39;t load skills"
       assert html =~ "bad token"

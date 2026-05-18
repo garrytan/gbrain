@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Admin.FleetLive do
+defmodule GBrainWeb.Ministry.FleetLive do
   @moduledoc """
   Cross-fleet operator dashboard. One panel per dimension:
 
@@ -18,7 +18,7 @@ defmodule GBrainWeb.Admin.FleetLive do
   alias GBrain.Fleet
   alias GBrain.Fleet.{BlastRadius, Stats}
 
-  import GBrainWeb.AdminChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1]
 
   @impl true
   def mount(_params, _session, socket) do

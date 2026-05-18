@@ -6,7 +6,7 @@ defmodule GBrain.Harnesses.AdminBus do
 
   Use cases:
 
-    * `/admin/harnesses/:id/activity` LiveView subscribes and shows a
+    * `/ministry/harnesses/:id/activity` LiveView subscribes and shows a
       live tail of everything happening to a brain.
     * `mix gbrain.harness.tail HARNESS=<id>` subscribes and prints
       events to stdout — same data, terminal face.

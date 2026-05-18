@@ -3,7 +3,7 @@ defmodule GBrainWeb.Auth.OvertonOnly do
   Authorization gate that admits only signed-in users whose email
   address belongs to the `overton.xyz` domain.
 
-  Same shape as `GBrainWeb.Admin.Auth`: a Plug for the HTTP pipeline,
+  Same shape as `GBrainWeb.Ministry.Auth`: a Plug for the HTTP pipeline,
   an `on_mount/4` hook for LiveView re-checking, and a shared
   `overton?/1` predicate. Anyone who isn't an Overton user gets a
   **404** rather than a 403 so the gated route doesn't advertise
