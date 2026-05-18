@@ -71,6 +71,7 @@ Two corollaries that follow from this:
 - **[PLAN.md](PLAN.md)** — Full build plan, architecture decisions, phase order
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, harness lifecycle, adapter pattern, layer rules, key modules table. Compute facade + boundary enforcement live here. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/terminology.md](docs/terminology.md)** — gbrain vs GBrain vs Harness vs agent. Schema/concept dictionary (Org, Customer, Plan, Ability, Machine, Target). Target → public hostname mapping (gbrain.lol = staging, gbrain.io = production).
+- **[docs/slang.md](docs/slang.md)** — Internal shorthand we use in chat/PRs/code (mothership, harness, BYOK, claw, gateway, …) and the customer-facing equivalent for each. **None of this slang ever appears in user-facing copy.** Read when writing any string a paying customer will see.
 - **[docs/operating-targets.md](docs/operating-targets.md)** — The four rules for reaching deployed targets: prod deploys need explicit go, per-target credentials, `./gb` vs mix tasks, compute layer ≠ agent-protocol layer.
 - **[docs/guardrails.md](docs/guardrails.md)** — CI guardrails: hard gates (compile/test/secret-scan/migrations.check), autofix tier, report tier, nightly flake detection.
 - **[docs/web.md](docs/web.md)** — The three web sections (marketing / auth+billing / workspace / admin), shared UI components, Tailwind + Phoenix function component conventions, routing pattern.
