@@ -69,11 +69,6 @@ defmodule GBrainWeb.Router do
     get "/home", HomeController, :home
     get "/abilities/:id", AbilityController, :show
     get "/branding", BrandingController, :show
-    # Press-plate proxy: streams bucket objects through Phoenix and
-    # lazily generates resized variants on cache miss. See
-    # GBrainWeb.Marketing.PlateController for the full contract.
-    # Public on purpose — these are the URLs marketing pages embed.
-    get "/branding/plates/:ts/:slug/:variant", PlateController, :show
     get "/trust", TrustController, :index
     get "/trust/:slug", TrustController, :show
     # /privacy → 301 to /trust/privacy (existing inbound links + SEO)
@@ -330,6 +325,7 @@ defmodule GBrainWeb.Router do
       live "/branding/plates/new", PlatesWorkshopLive, :index
       live "/branding/plates", PlatesGalleryLive, :index
       live "/branding/plates/:ts/:slug", PlateLive, :show
+      live "/branding/plates/:ts/:slug/confirmation", PlateConfirmationLive, :show
     end
   end
 
@@ -341,5 +337,18 @@ defmodule GBrainWeb.Router do
     pipe_through :browser
 
     get "/branding/graphics", Marketing.RedirectController, :workshop
+  end
+
+  # Press-plate proxy. Declared AFTER the internal :branding_workshop
+  # live_session above so the static "/confirmation" segment in
+  # /branding/plates/:ts/:slug/confirmation wins over this route's
+  # dynamic :variant tail. Phoenix matches routes in declaration
+  # order; reordering is the only way to make the LV-based
+  # confirmation co-exist with the controller-based proxy under the
+  # same /branding/plates/ root.
+  scope "/", GBrainWeb.Marketing do
+    pipe_through [:browser, :public_throttle]
+
+    get "/branding/plates/:ts/:slug/:variant", PlateController, :show
   end
 end
