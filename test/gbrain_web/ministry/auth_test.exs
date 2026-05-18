@@ -84,11 +84,15 @@ defmodule GBrainWeb.Ministry.AuthTest do
       expect_404(signed_in(conn, stranger.id), ~p"/ministry")
     end
 
-    test "GET /ministry/harnesses/123/activity returns 404 for an anonymous visitor", %{conn: conn} do
+    test "GET /ministry/harnesses/123/activity returns 404 for an anonymous visitor", %{
+      conn: conn
+    } do
       expect_404(conn, ~p"/ministry/harnesses/123/activity")
     end
 
-    test "GET /ministry/harnesses/:id/activity returns 404 for a signed-in non-admin", %{conn: conn} do
+    test "GET /ministry/harnesses/:id/activity returns 404 for a signed-in non-admin", %{
+      conn: conn
+    } do
       stranger = user_fixture(email: "someoneelse@example.com")
       org = org_fixture()
       harness = harness_fixture(org)
