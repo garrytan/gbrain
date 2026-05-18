@@ -24,7 +24,8 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       payor = user_fixture()
       _org = org_fixture(creator: payor)
 
-      assert {:error, :empty_key} = Keys.set_customer_key(payor, "   ", validator: valid_validator())
+      assert {:error, :empty_key} =
+               Keys.set_customer_key(payor, "   ", validator: valid_validator())
     end
 
     test "errors when the validator rejects" do
@@ -32,7 +33,9 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       _org = org_fixture(creator: payor)
 
       assert {:error, :invalid_key} =
-               Keys.set_customer_key(payor, "sk-bad", validator: fn _ -> {:error, :invalid_key} end)
+               Keys.set_customer_key(payor, "sk-bad",
+                 validator: fn _ -> {:error, :invalid_key} end
+               )
 
       # Nothing landed.
       assert Repo.aggregate(Key, :count, :id) == 0
@@ -40,7 +43,9 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
 
     test "errors when the user has no org" do
       orphan = user_fixture()
-      assert {:error, :no_org} = Keys.set_customer_key(orphan, "sk-ant-test", validator: valid_validator())
+
+      assert {:error, :no_org} =
+               Keys.set_customer_key(orphan, "sk-ant-test", validator: valid_validator())
     end
 
     test "inserts a key, hashes it, and attaches to every harness in the org" do
@@ -49,7 +54,8 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       h1 = harness_fixture(org)
       h2 = harness_fixture(org)
 
-      assert {:ok, key} = Keys.set_customer_key(payor, "sk-ant-paid-AAAA", validator: valid_validator())
+      assert {:ok, key} =
+               Keys.set_customer_key(payor, "sk-ant-paid-AAAA", validator: valid_validator())
 
       assert key.owner_org_id == org.id
       assert key.added_by_user_id == payor.id

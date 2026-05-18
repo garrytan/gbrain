@@ -262,7 +262,12 @@ defmodule GBrain.Inference.Reports do
       end)
     end)
     |> Enum.map(fn {{provider, customer_paid?}, v} ->
-      %{provider: provider, customer_paid?: customer_paid?, cost_cents: v.cost_cents, calls: v.calls}
+      %{
+        provider: provider,
+        customer_paid?: customer_paid?,
+        cost_cents: v.cost_cents,
+        calls: v.calls
+      }
     end)
     |> Enum.sort_by(&{&1.provider, &1.customer_paid?})
   end
