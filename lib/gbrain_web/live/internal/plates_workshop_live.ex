@@ -18,18 +18,24 @@ defmodule GBrainWeb.Internal.PlatesWorkshopLive do
   re-checks via the `on_mount/4` hook so sessions that lose
   standing mid-flight are dropped.
 
-  ## Async
+  ## Async — background job, not start_async
 
-  `Req.request/1` to OpenAI runs 20 to 90s at quality=high. We use
-  `start_async/3` so the LiveView stays interactive (you can edit
-  the preamble while a render is in flight). `handle_async/3`
-  drops the bytes into an `AsyncResult` the template renders via
-  `<.async_result>`.
+  Generation runs in `GBrain.Branding.PlateJob` — a supervised
+  Task that's deliberately not linked to this LV. The
+  user can close the tab mid-render and the Task keeps going;
+  the plate still lands in the bucket and shows up in the
+  gallery on the next mount.
 
-  Once OpenAI returns, the bytes are immediately shown via a data
-  URL (no waiting on the upload), and a second `start_async`
-  uploads the original + meta.json to the bucket. The history
-  thumbnail uses the proxy URL so it survives a refresh.
+  The LV subscribes to the job's PubSub topic on click and
+  receives three message shapes:
+
+    * `{:plate_job_image, _, image}` — OpenAI returned the bytes;
+      render them immediately via data URL.
+    * `{:plate_job_done, _, plate}` — bucket upload finished;
+      prepend the resolved `Plate` to history (using the proxy
+      URL, not the data URL — so it survives a refresh).
+    * `{:plate_job_failed, _, reason}` — anything went wrong;
+      flip the AsyncResult into the failed state.
 
   While loading, a `Process.send_after(self(), :tick, 1000)` loop
   ticks `:elapsed_seconds` so the UI can show an engraver's-bench
@@ -38,7 +44,7 @@ defmodule GBrainWeb.Internal.PlatesWorkshopLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Branding.{ImageGenerator, Plate, PlateStore}
+  alias GBrain.Branding.{ImageGenerator, Plate, PlateJob, PlateStore}
   alias Phoenix.LiveView.AsyncResult
 
   # Plate of verbs that rotate while a render is in flight. Each
@@ -74,7 +80,8 @@ defmodule GBrainWeb.Internal.PlatesWorkshopLive do
      |> assign(:ink, "dark")
      |> assign(:result, AsyncResult.ok(nil))
      |> assign(:history, history)
-     |> assign(:elapsed_seconds, 0)}
+     |> assign(:elapsed_seconds, 0)
+     |> assign(:current_job, nil)}
   end
 
   # Bucket-backed history. Returns a list of small maps (not Plate
@@ -123,6 +130,14 @@ defmodule GBrainWeb.Internal.PlatesWorkshopLive do
         {:noreply, put_flash(socket, :error, "Type a subject prompt first.")}
 
       true ->
+        # Unsubscribe from any prior job topic so messages from an
+        # earlier, abandoned generation don't bleed into this one.
+        if prev = socket.assigns[:current_job],
+          do: Phoenix.PubSub.unsubscribe(GBrain.PubSub, prev.topic)
+
+        {:ok, job} = PlateJob.spawn(subject, preamble: preamble, size: size, ink: ink)
+        :ok = Phoenix.PubSub.subscribe(GBrain.PubSub, job.topic)
+
         Process.send_after(self(), :tick, 1000)
 
         {:noreply,
@@ -130,9 +145,7 @@ defmodule GBrainWeb.Internal.PlatesWorkshopLive do
          |> clear_flash()
          |> assign(:result, AsyncResult.loading())
          |> assign(:elapsed_seconds, 0)
-         |> start_async(:generate, fn ->
-           ImageGenerator.generate(subject, preamble: preamble, size: size, ink: ink)
-         end)}
+         |> assign(:current_job, job)}
     end
   end
 
@@ -156,74 +169,54 @@ defmodule GBrainWeb.Internal.PlatesWorkshopLive do
     end
   end
 
+  # ── Progress messages from the background generator job ────────
+  #
+  # PlateJob runs in a supervised Task untethered from this LV. If
+  # the operator closes the tab the Task keeps running and the
+  # plate lands in the bucket; we just stop receiving these
+  # messages because our PubSub subscription is gone with us. New
+  # mount picks the plate up via list_plates/1 instead.
+
   @impl true
-  def handle_async(:generate, {:ok, {:ok, %{} = image}}, socket) do
-    image = Map.put(image, :id, System.unique_integer([:positive, :monotonic]))
-
-    ts = PlateStore.timestamp()
-    slug = PlateStore.slugify(image.subject)
-    image = Map.merge(image, %{ts: ts, slug: slug})
-
-    {:noreply,
-     socket
-     |> assign(:result, AsyncResult.ok(image))
-     |> start_async({:upload, image.id}, fn -> upload_to_bucket(image, ts, slug) end)}
-  end
-
-  def handle_async(:generate, {:ok, {:error, reason}}, socket) do
-    {:noreply, assign(socket, :result, AsyncResult.failed(socket.assigns.result, reason))}
-  end
-
-  def handle_async(:generate, {:exit, reason}, socket) do
-    {:noreply,
-     assign(socket, :result, AsyncResult.failed(socket.assigns.result, {:crashed, reason}))}
-  end
-
-  def handle_async({:upload, _id}, {:ok, {:ok, history_entry}}, socket) do
-    {:noreply, update(socket, :history, &[history_entry | &1])}
-  end
-
-  def handle_async({:upload, _id}, {:ok, {:error, reason}}, socket) do
-    # Upload failed — keep the freshly-generated image visible (it's
-    # already on the page via :result) but flash a non-blocking note so
-    # the operator knows it won't survive refresh.
-    require Logger
-    Logger.error("[PlatesWorkshop] bucket upload failed: #{inspect(reason)}")
-
-    {:noreply,
-     put_flash(
-       socket,
-       :error,
-       "Plate generated but failed to save to the press-plates bucket."
-     )}
-  end
-
-  def handle_async({:upload, _id}, {:exit, reason}, socket) do
-    require Logger
-    Logger.error("[PlatesWorkshop] bucket upload crashed: #{inspect(reason)}")
-    {:noreply, socket}
-  end
-
-  defp upload_to_bucket(image, ts, slug) do
-    orig_key = PlateStore.plate_key(ts, slug, "original.png")
-    meta_key = PlateStore.plate_key(ts, slug, "meta.json")
-    meta = Plate.build_meta(image, ts, slug)
-    meta_json = Jason.encode!(meta)
-
-    with {:ok, _} <-
-           PlateStore.put(orig_key, image.bytes,
-             content_type: image.mime,
-             cache_control: "public, max-age=31536000, immutable"
-           ),
-         {:ok, _} <-
-           PlateStore.put(meta_key, meta_json,
-             content_type: "application/json",
-             cache_control: "public, max-age=60"
-           ) do
-      plate = Plate.from_meta(meta)
-      {:ok, history_entry(plate)}
+  def handle_info({:plate_job_image, job_id, image}, socket) do
+    if owns?(socket, job_id) do
+      image = Map.put(image, :id, System.unique_integer([:positive, :monotonic]))
+      {:noreply, assign(socket, :result, AsyncResult.ok(image))}
+    else
+      {:noreply, socket}
     end
   end
+
+  def handle_info({:plate_job_done, job_id, %Plate{} = plate}, socket) do
+    if owns?(socket, job_id) do
+      Phoenix.PubSub.unsubscribe(GBrain.PubSub, PlateJob.topic(job_id))
+
+      {:noreply,
+       socket
+       |> update(:history, &[history_entry(plate) | &1])
+       |> assign(:current_job, nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  def handle_info({:plate_job_failed, job_id, reason}, socket) do
+    if owns?(socket, job_id) do
+      Phoenix.PubSub.unsubscribe(GBrain.PubSub, PlateJob.topic(job_id))
+      require Logger
+      Logger.error("[PlatesWorkshop] plate job failed: #{inspect(reason)}")
+
+      {:noreply,
+       socket
+       |> assign(:result, AsyncResult.failed(socket.assigns.result, reason))
+       |> assign(:current_job, nil)}
+    else
+      {:noreply, socket}
+    end
+  end
+
+  defp owns?(socket, job_id),
+    do: match?(%{job_id: ^job_id}, socket.assigns[:current_job])
 
   # ── Render ──────────────────────────────────────────────────────
 

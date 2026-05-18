@@ -89,6 +89,14 @@ defmodule GBrain.Application do
          max_seconds: 60,
          max_children: 200},
         GBrain.Branding.VariantCoalescer,
+        # Background plate-generation jobs (OpenAI + bucket upload).
+        # Unlinked from any LV so a tab close doesn't kill an
+        # in-flight $0.40 OpenAI call. See GBrain.Branding.PlateJob.
+        {Task.Supervisor,
+         name: GBrain.Branding.GeneratorTaskSup,
+         max_restarts: 50,
+         max_seconds: 60,
+         max_children: 50},
         GBrain.RateLimit,
         {Oban, Application.fetch_env!(:gbrain, Oban)}
       ] ++ health_monitor_child() ++ [GBrainWeb.Endpoint]

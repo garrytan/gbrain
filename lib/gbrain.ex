@@ -24,6 +24,7 @@ defmodule GBrain do
       Articles,
       Branding.ImageGenerator,
       Branding.Plate,
+      Branding.PlateJob,
       Branding.PlateStore,
       Branding.VariantCoalescer,
       Accounts,
