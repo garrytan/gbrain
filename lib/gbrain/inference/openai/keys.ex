@@ -199,7 +199,13 @@ defmodule GBrain.Inference.OpenAI.Keys do
 
   @doc """
   Auto-attach the active OpenAI key (if any) to a newly-created
-  harness in the org. Idempotent.
+  harness in the org. Idempotent — re-running won't insert duplicates
+  thanks to the harness_id PK.
+
+  Always returns `:ok` — a failed attach is logged but doesn't bubble,
+  so a hiccup here can't sink harness creation. The harness boots on
+  the system key in that case; a subsequent `attach_to_harness/1` call
+  recovers cleanly.
   """
   @spec attach_to_harness(Harness.t()) :: :ok
   def attach_to_harness(%Harness{id: harness_id, org_id: org_id}) do
@@ -221,11 +227,23 @@ defmodule GBrain.Inference.OpenAI.Keys do
           attached_at: DateTime.utc_now()
         }
 
-        %HarnessKey{}
-        |> HarnessKey.changeset(attrs)
-        |> Repo.insert(on_conflict: :nothing)
+        case %HarnessKey{}
+             |> HarnessKey.changeset(attrs)
+             |> Repo.insert(on_conflict: :nothing) do
+          {:ok, _} ->
+            :ok
 
-        :ok
+          {:error, changeset} ->
+            require Logger
+
+            Logger.error(
+              "[inference.openai] auto-attach failed for harness=#{harness_id} " <>
+                "key=#{key_id}: #{inspect(changeset.errors)} — harness will run on " <>
+                "the system key until manually re-attached"
+            )
+
+            :ok
+        end
     end
   end
 

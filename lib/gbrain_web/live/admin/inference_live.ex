@@ -6,8 +6,9 @@ defmodule GBrainWeb.Admin.InferenceLive do
   key the proxy swapped in).
 
   Classification is authoritative: every `inference_usage` row carries
-  the `inference_key_id` of the credential the proxy actually used,
-  stamped at write time. No retroactive reclassification.
+  `paid_by_org_id` (NULL = the env system key paid; populated = that
+  org's BYOK paid). Stamped at write time. No retroactive
+  reclassification when keys rotate or get revoked.
 
   Read-only snapshot. Refresh via the button; no live updates because
   operator dashboards benefit from a stable picture you can scroll
