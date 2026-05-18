@@ -147,7 +147,7 @@ if [ $# -eq 0 ]; then
 [ -f ~/.bashrc ] && source ~/.bashrc
 __gb_fly() {
   case "\${1:-}" in
-    apps|mpg|postgres|tokens|orgs|wireguard|networks|auth|version|help|"")
+    apps|mpg|postgres|storage|tokens|orgs|wireguard|networks|auth|version|help|"")
       command flyctl "\$@" ;;
     *)
       command flyctl --config "$config" "\$@" ;;
@@ -169,7 +169,7 @@ case "${1:-}" in
   fly|flyctl)
     cmd="$1"; shift
     case "${1:-}" in
-      apps|mpg|postgres|tokens|orgs|wireguard|networks|auth|version|help|"")
+      apps|mpg|postgres|storage|tokens|orgs|wireguard|networks|auth|version|help|"")
         exec "$cmd" "$@"
         ;;
       *)
