@@ -324,7 +324,12 @@ defmodule GBrainWeb.Router do
 
     live_session :branding_workshop,
       on_mount: [{GBrainWeb.Auth.OvertonOnly, :require_overton}] do
+      # Workshop sits at /new so the catch-all gallery detail route
+      # (/branding/plates/:ts/:slug) below can stay parameterized
+      # without colliding with the workshop URL.
       live "/branding/plates/new", PlatesWorkshopLive, :index
+      live "/branding/plates", PlatesGalleryLive, :index
+      live "/branding/plates/:ts/:slug", PlateLive, :show
     end
   end
 
