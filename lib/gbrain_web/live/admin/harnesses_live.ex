@@ -1,19 +1,22 @@
 defmodule GBrainWeb.Admin.HarnessesLive do
   @moduledoc """
   Admin index across all orgs — every brain in the system, with
-  status pill and a link into the activity tail.
+  status pill, 7d inference burn (platform + customer split), and a
+  link into the activity tail.
 
-  Cheap query (one row per brain). Refresh via page reload; we don't
-  bother with live updates here because operator-facing dashboards
-  benefit from a stable snapshot you can scroll without things
-  shifting under you. The per-brain `…/activity` view is where
-  things move in real time.
+  Cheap query (one row per brain + one per-harness inference rollup
+  for the window). Refresh via page reload; we don't bother with
+  live updates here because operator-facing dashboards benefit from
+  a stable snapshot you can scroll without things shifting under
+  you. The per-brain `…/activity` view is where things move in real
+  time.
   """
 
   use GBrainWeb, :live_view
 
   alias GBrain.Harnesses
   alias GBrain.Harnesses.Harness
+  alias GBrain.Inference.Reports
   alias GBrain.Repo
   import Ecto.Query
   import GBrainWeb.AdminChrome, only: [chrome: 1]
@@ -27,10 +30,18 @@ defmodule GBrainWeb.Admin.HarnessesLive do
       )
       |> Repo.all()
 
+    since = DateTime.add(DateTime.utc_now(), -7 * 86_400, :second)
+
+    burn_by_harness =
+      since
+      |> Reports.by_harness()
+      |> Map.new(fn row -> {row.harness_id, row} end)
+
     {:ok,
      socket
      |> assign(:page_title, "admin · agents")
-     |> assign(:harnesses, harnesses)}
+     |> assign(:harnesses, harnesses)
+     |> assign(:burn_by_harness, burn_by_harness)}
   end
 
   @impl true
@@ -39,7 +50,7 @@ defmodule GBrainWeb.Admin.HarnessesLive do
     <.chrome
       section={:harnesses}
       page_title="harnesses"
-      page_subtitle={"#{length(@harnesses)} across all orgs"}
+      page_subtitle={"#{length(@harnesses)} across all orgs · 7d burn shown"}
     >
       <div class="px-8 py-8">
         <p :if={@harnesses == []} class="text-sm text-base-content/55">
@@ -56,6 +67,9 @@ defmodule GBrainWeb.Admin.HarnessesLive do
               <th class="text-left font-normal py-2">name</th>
               <th class="text-left font-normal py-2 w-20">org</th>
               <th class="text-left font-normal py-2 w-32">status</th>
+              <th class="text-right font-normal py-2 w-24 px-3">platform 7d</th>
+              <th class="text-right font-normal py-2 w-24 px-3">customer 7d</th>
+              <th class="text-right font-normal py-2 w-20 px-3">calls 7d</th>
               <th class="text-left font-normal py-2 w-24"></th>
             </tr>
           </thead>
@@ -68,6 +82,11 @@ defmodule GBrainWeb.Admin.HarnessesLive do
                 <span class="uppercase tracking-[0.18em] text-sm">
                   {Harnesses.derive_status(harness)}
                 </span>
+              </td>
+              <.burn_cell amount={burn_for(@burn_by_harness, harness.id, :platform_cents)} />
+              <.burn_cell amount={burn_for(@burn_by_harness, harness.id, :customer_cents)} />
+              <td class="py-2 px-3 text-right tabular-nums text-base-content/70">
+                {calls_for(@burn_by_harness, harness.id)}
               </td>
               <td class="py-2">
                 <.link
@@ -83,5 +102,36 @@ defmodule GBrainWeb.Admin.HarnessesLive do
       </div>
     </.chrome>
     """
+  end
+
+  attr :amount, :integer, required: true
+
+  defp burn_cell(assigns) do
+    ~H"""
+    <td class={[
+      "py-2 px-3 text-right tabular-nums",
+      if(@amount == 0, do: "text-base-content/30", else: "text-base-content/80")
+    ]}>
+      ${cents_to_dollars(@amount)}
+    </td>
+    """
+  end
+
+  defp burn_for(map, harness_id, key) do
+    case Map.get(map, harness_id) do
+      nil -> 0
+      row -> Map.get(row, key, 0)
+    end
+  end
+
+  defp calls_for(map, harness_id) do
+    case Map.get(map, harness_id) do
+      nil -> "—"
+      row -> Integer.to_string(row.calls)
+    end
+  end
+
+  defp cents_to_dollars(cents) when is_integer(cents) do
+    :erlang.float_to_binary(cents / 100, decimals: 2)
   end
 end
