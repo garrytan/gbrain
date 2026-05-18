@@ -200,9 +200,22 @@ defmodule GBrain.Repo.Migrations.SplitInferenceKeysPerProvider do
     create index(:inference_usage, [:harness_id])
     create index(:inference_usage, [:paid_by_org_id])
 
+    # Clean up orphan rows first. The old polymorphic
+    # (consumer_type, consumer_id) shape had no FK, so deleting a
+    # harness left dangling usage rows pointing at it. The new
+    # `harness_id` FK rejects those, so we drop them — they're
+    # un-attributable audit history with no recoverable owner.
+    execute("""
+    DELETE FROM inference_usage
+    WHERE consumer_type = 'harness'
+      AND NOT EXISTS (
+        SELECT 1 FROM harnesses h WHERE h.id = inference_usage.consumer_id
+      )
+    """)
+
     # harness_id: copy from old consumer_id where consumer_type='harness'.
     # There is no other consumer_type in production today, so this is
-    # a total backfill.
+    # a total backfill of what remains after orphan cleanup.
     execute("""
     UPDATE inference_usage
     SET harness_id = consumer_id
