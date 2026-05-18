@@ -420,7 +420,7 @@ The web side of the app is split into three named sections, reflected in routes,
 | **Marketing** | `/`, `/abilities/:id`, `/privacy` | `lib/gbrain_web/controllers/marketing/` | `GBrainWeb.Marketing.*` | Public, anonymous-friendly |
 | **Auth + billing** | `/auth/google/*`, `/session`, `/checkout/*` | `lib/gbrain_web/controllers/{auth,billing}/` | `GBrainWeb.Auth.*`, `GBrainWeb.Billing.*` | Cross-cutting flows that move users between sections |
 | **Workspace** | `/workspace`, `/workspace/account`, `/workspace/orgs/:id` | `lib/gbrain_web/live/workspace/` | `GBrainWeb.Workspace.*` | Signed-in users — what you actually pay for |
-| **Ministry** | `/ministry/*` | `lib/gbrain_web/live/ministry/` | `GBrainWeb.Ministry.*` | gbrain operators on the email allow-list (`:admin_emails` config; default `brad@overton.xyz`, `jamison@overton.xyz`). Anyone else gets 404. Legacy `/admin/*` URLs 301-redirect to `/ministry/*`. |
+| **Ministry** | `/ministry/*` | `lib/gbrain_web/live/ministry/` | `GBrainWeb.Ministry.*` | gbrain operators on the email allow-list (`:admin_emails` config; default `brad@overton.xyz`, `jamison@overton.xyz`). Anyone else gets 404. |
 
 **Shared UI** lives in `lib/gbrain_web/components/`:
 - `core_components.ex` — Phoenix-generated primitives (flash, generic input, modal). Avoid extending; reach for `Workspace.UI` first for anything user-facing in `/workspace/*`.

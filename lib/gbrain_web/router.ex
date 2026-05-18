@@ -252,8 +252,6 @@ defmodule GBrainWeb.Router do
   # in :gbrain, :admin_emails — the section's existence isn't part
   # of the public surface. V1 surfaces a live activity tail per brain;
   # the data isn't persisted (PubSub-only via Harnesses.AdminBus).
-  #
-  # Historical /admin/* paths permanently redirect to /ministry/* below.
 
   scope "/ministry", GBrainWeb.Ministry do
     pipe_through [:browser, :require_admin]
@@ -269,17 +267,6 @@ defmodule GBrainWeb.Router do
       live "/waitlist", WaitlistLive, :index
       live "/invites", PromoInvitesLive, :index
     end
-  end
-
-  # Permanent redirect for the historical /admin/* paths. Operator
-  # bookmarks, CLAUDE.md links, anything else in the wild keeps working.
-  # The destination still 404s for non-admins via :require_admin above,
-  # so this doesn't leak access — only the URL itself.
-  scope "/", GBrainWeb do
-    pipe_through :browser
-
-    get "/admin", MinistryRedirectController, :root
-    get "/admin/*path", MinistryRedirectController, :path
   end
 
   # Dev console + LiveDashboard. Routes are mounted ONLY in dev — the
