@@ -58,6 +58,11 @@ allowlist_paths=(
   'package-lock\.json$'
   'bun\.lockb$'
   '\.github/scripts/secret-scan\.sh$'
+  # Tests of the secret-detection logic itself — they deliberately
+  # contain pattern-shaped fixtures (`sk-…`, `sk_live_…`, `rk_live_…`)
+  # so that GBrain.Secrets.scan/1 has something to match against.
+  '^test/gbrain/secrets_test\.exs$'
+  '^test/gbrain/secrets/logger_alarm_test\.exs$'
 )
 
 # Paths that must NEVER appear in the repo, regardless of content.
