@@ -1,12 +1,14 @@
-defmodule GBrainWeb.Internal.BrandingGraphicsLive do
+defmodule GBrainWeb.Internal.PlatesWorkshopLive do
   @moduledoc """
-  Internal-only workshop at `/branding/graphics` for iterating on
+  Internal-only workshop at `/branding/plates/new` for iterating on
   the brand sketch style.
 
   Two text inputs (style preamble + subject prompt), one Generate
-  button, an async-rendered image, and a download link. No DB, no
-  persistence. Once the preamble lands somewhere we like, we'll
-  bake it into `GBrain.Branding.ImageGenerator.default_preamble/0`.
+  button, an async-rendered image, and a download link. Successful
+  plates are uploaded to the shared Tigris press-plates bucket so
+  they survive refresh, deploys, and cross-environment use. Once
+  the preamble lands somewhere we like, we'll bake it into
+  `GBrain.Branding.ImageGenerator.default_preamble/0`.
 
   ## Gating
 
@@ -24,6 +26,11 @@ defmodule GBrainWeb.Internal.BrandingGraphicsLive do
   drops the bytes into an `AsyncResult` the template renders via
   `<.async_result>`.
 
+  Once OpenAI returns, the bytes are immediately shown via a data
+  URL (no waiting on the upload), and a second `start_async`
+  uploads the original + meta.json to the bucket. The history
+  thumbnail uses the proxy URL so it survives a refresh.
+
   While loading, a `Process.send_after(self(), :tick, 1000)` loop
   ticks `:elapsed_seconds` so the UI can show an engraver's-bench
   elapsed counter with a progress hairline.
@@ -31,7 +38,7 @@ defmodule GBrainWeb.Internal.BrandingGraphicsLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Branding.ImageGenerator
+  alias GBrain.Branding.{ImageGenerator, Plate, PlateStore}
   alias Phoenix.LiveView.AsyncResult
 
   # Plate of verbs that rotate while a render is in flight. Each
@@ -56,6 +63,8 @@ defmodule GBrainWeb.Internal.BrandingGraphicsLive do
 
   @impl true
   def mount(_params, _session, socket) do
+    history = load_history()
+
     {:ok,
      socket
      |> assign(:page_title, "Brand workshop")
@@ -64,8 +73,32 @@ defmodule GBrainWeb.Internal.BrandingGraphicsLive do
      |> assign(:size, "1536x1024")
      |> assign(:ink, "dark")
      |> assign(:result, AsyncResult.ok(nil))
-     |> assign(:history, [])
+     |> assign(:history, history)
      |> assign(:elapsed_seconds, 0)}
+  end
+
+  # Bucket-backed history. Returns a list of small maps (not Plate
+  # structs) shaped for the gallery thumbnail: subject + proxy URL.
+  # Bucket round-trips are cheap (~20 GETs at 100ms each = 2s ceiling
+  # on a cold mount, usually well under), and the LV only mounts once
+  # per session, so we don't background this. If the bucket is
+  # unreachable we render with an empty history rather than crashing
+  # the page.
+  defp load_history do
+    case PlateStore.list_plates(limit: 24) do
+      {:ok, plates} -> Enum.map(plates, &history_entry/1)
+      _ -> []
+    end
+  end
+
+  defp history_entry(%Plate{} = plate) do
+    %{
+      ts: plate.ts,
+      slug: plate.slug,
+      subject: plate.subject || plate.slug,
+      proxy_path: Plate.proxy_path(plate, "640x640.png"),
+      detail_path: "/branding/plates/#{plate.ts}/#{plate.slug}"
+    }
   end
 
   @impl true
@@ -127,10 +160,14 @@ defmodule GBrainWeb.Internal.BrandingGraphicsLive do
   def handle_async(:generate, {:ok, {:ok, %{} = image}}, socket) do
     image = Map.put(image, :id, System.unique_integer([:positive, :monotonic]))
 
+    ts = PlateStore.timestamp()
+    slug = PlateStore.slugify(image.subject)
+    image = Map.merge(image, %{ts: ts, slug: slug})
+
     {:noreply,
      socket
      |> assign(:result, AsyncResult.ok(image))
-     |> update(:history, &[image | &1])}
+     |> start_async({:upload, image.id}, fn -> upload_to_bucket(image, ts, slug) end)}
   end
 
   def handle_async(:generate, {:ok, {:error, reason}}, socket) do
@@ -140,6 +177,52 @@ defmodule GBrainWeb.Internal.BrandingGraphicsLive do
   def handle_async(:generate, {:exit, reason}, socket) do
     {:noreply,
      assign(socket, :result, AsyncResult.failed(socket.assigns.result, {:crashed, reason}))}
+  end
+
+  def handle_async({:upload, _id}, {:ok, {:ok, history_entry}}, socket) do
+    {:noreply, update(socket, :history, &[history_entry | &1])}
+  end
+
+  def handle_async({:upload, _id}, {:ok, {:error, reason}}, socket) do
+    # Upload failed — keep the freshly-generated image visible (it's
+    # already on the page via :result) but flash a non-blocking note so
+    # the operator knows it won't survive refresh.
+    require Logger
+    Logger.error("[PlatesWorkshop] bucket upload failed: #{inspect(reason)}")
+
+    {:noreply,
+     put_flash(
+       socket,
+       :error,
+       "Plate generated but failed to save to the press-plates bucket."
+     )}
+  end
+
+  def handle_async({:upload, _id}, {:exit, reason}, socket) do
+    require Logger
+    Logger.error("[PlatesWorkshop] bucket upload crashed: #{inspect(reason)}")
+    {:noreply, socket}
+  end
+
+  defp upload_to_bucket(image, ts, slug) do
+    orig_key = PlateStore.plate_key(ts, slug, "original.png")
+    meta_key = PlateStore.plate_key(ts, slug, "meta.json")
+    meta = Plate.build_meta(image, ts, slug)
+    meta_json = Jason.encode!(meta)
+
+    with {:ok, _} <-
+           PlateStore.put(orig_key, image.bytes,
+             content_type: image.mime,
+             cache_control: "public, max-age=31536000, immutable"
+           ),
+         {:ok, _} <-
+           PlateStore.put(meta_key, meta_json,
+             content_type: "application/json",
+             cache_control: "public, max-age=60"
+           ) do
+      plate = Plate.from_meta(meta)
+      {:ok, history_entry(plate)}
+    end
   end
 
   # ── Render ──────────────────────────────────────────────────────
@@ -371,28 +454,29 @@ defmodule GBrainWeb.Internal.BrandingGraphicsLive do
 
           <div :if={@history != []} class="mt-14">
             <div class="flex items-baseline justify-between mb-5">
-              <p class="text-xs tracking-[0.2em] uppercase opacity-60">This session</p>
+              <p class="text-xs tracking-[0.2em] uppercase opacity-60">Recent plates</p>
               <p class="text-xs italic opacity-50">
-                {length(@history)} {if length(@history) == 1, do: "proof", else: "proofs"}
+                {length(@history)} {if length(@history) == 1, do: "plate", else: "plates"}
               </p>
             </div>
             <ul class="grid grid-cols-3 gap-4">
-              <li
-                :for={img <- @history |> Enum.take(6)}
-                class="group"
-              >
-                <figure class="m-0">
-                  <div class="aspect-[3/2] overflow-hidden rounded-md border border-base-content/12 transition-colors group-hover:border-base-content/35">
-                    <img
-                      src={data_url(img)}
-                      alt={img.subject}
-                      class="w-full h-full object-cover"
-                    />
-                  </div>
-                  <figcaption class="mt-2 text-[11px] italic opacity-60 line-clamp-2 leading-tight">
-                    {img.subject}
-                  </figcaption>
-                </figure>
+              <li :for={entry <- @history |> Enum.take(9)} class="group">
+                <.link navigate={entry.detail_path} class="block">
+                  <figure class="m-0">
+                    <div class="aspect-square overflow-hidden rounded-md border border-base-content/12 transition-colors group-hover:border-base-content/35">
+                      <img
+                        src={entry.proxy_path}
+                        alt={entry.subject}
+                        loading="lazy"
+                        decoding="async"
+                        class="w-full h-full object-cover"
+                      />
+                    </div>
+                    <figcaption class="mt-2 text-[11px] italic opacity-60 line-clamp-2 leading-tight">
+                      {entry.subject}
+                    </figcaption>
+                  </figure>
+                </.link>
               </li>
             </ul>
           </div>

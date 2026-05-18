@@ -309,12 +309,27 @@ defmodule GBrainWeb.Router do
   # Brand sketch workshop. Mounted in every environment but gated to
   # signed-in @overton.xyz users via GBrainWeb.Auth.OvertonOnly so the
   # team can use it in staging and production. Anyone else gets a 404.
+  #
+  # The workshop hangs off /branding/plates/new; press plates live at
+  # /branding/plates/:ts/:slug. Both halves go through the same
+  # OvertonOnly hook so a session that loses standing mid-flight is
+  # dropped on the next mount.
   scope "/", GBrainWeb.Internal do
     pipe_through [:browser, :require_overton]
 
     live_session :branding_workshop,
       on_mount: [{GBrainWeb.Auth.OvertonOnly, :require_overton}] do
-      live "/branding/graphics", BrandingGraphicsLive, :index
+      live "/branding/plates/new", PlatesWorkshopLive, :index
     end
+  end
+
+  # 301 the old workshop URL so any bookmarks / agents / docs that
+  # still point at /branding/graphics land on the new path. Behind the
+  # public marketing pipeline because the redirect itself should work
+  # for anyone — gating happens at the destination.
+  scope "/", GBrainWeb do
+    pipe_through :browser
+
+    get "/branding/graphics", Marketing.RedirectController, :workshop
   end
 end

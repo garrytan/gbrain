@@ -13,9 +13,9 @@ defmodule GBrainWeb.Auth.OvertonOnly do
   Overton user as `brad@overton.xyz`. Subdomains are not admitted:
   the email host must be exactly `overton.xyz`.
 
-  Used to gate the brand workshop at `/branding/graphics` so the
-  team can use it in staging and production without exposing the
-  tool publicly.
+  Used to gate the brand workshop at `/branding/plates/new` and the
+  rest of `/branding/plates/*` so the team can use it in staging and
+  production without exposing the tool publicly.
   """
 
   import Plug.Conn
