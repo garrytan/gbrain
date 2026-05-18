@@ -107,9 +107,45 @@ defmodule Mix.Tasks.Gbrain.Brand.Sketch do
     case GBrain.Branding.ImageGenerator.generate(subject, gen_opts) do
       {:ok, image} ->
         write!(out, image)
+        upload_to_bucket(image)
 
       {:error, reason} ->
         die("generate failed: #{inspect(reason)}")
+    end
+  end
+
+  # Best-effort upload to the shared press-plates bucket. Skipped
+  # silently when tigris config is missing (CI, sandboxed envs);
+  # logged on failure but doesn't fail the task — the local --out
+  # file is already on disk by the time we get here.
+  defp upload_to_bucket(image) do
+    case Application.get_env(:gbrain, :tigris, [])[:bucket] do
+      bucket when is_binary(bucket) and bucket != "" ->
+        ts = GBrain.Branding.PlateStore.timestamp()
+        slug = GBrain.Branding.PlateStore.slugify(image.subject)
+        orig_key = GBrain.Branding.PlateStore.plate_key(ts, slug, "original.png")
+        meta_key = GBrain.Branding.PlateStore.plate_key(ts, slug, "meta.json")
+        meta = GBrain.Branding.Plate.build_meta(image, ts, slug)
+
+        with {:ok, _} <-
+               GBrain.Branding.PlateStore.put(orig_key, image.bytes,
+                 content_type: image.mime,
+                 cache_control: "public, max-age=31536000, immutable"
+               ),
+             {:ok, _} <-
+               GBrain.Branding.PlateStore.put(meta_key, Jason.encode!(meta),
+                 content_type: "application/json"
+               ) do
+          info("bucket   /branding/plates/#{ts}/#{slug}/original.png")
+        else
+          {:error, reason} ->
+            info(
+              "bucket upload failed (#{inspect(reason)}); local file written, plate not in gallery"
+            )
+        end
+
+      _ ->
+        info("bucket   skipped (no tigris config)")
     end
   end
 
