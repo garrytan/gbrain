@@ -1,18 +1,17 @@
 defmodule GBrain.Inference.Usage do
   @moduledoc """
-  One row per provider call. The `(consumer_type, consumer_id)` pair
-  tags the consumer (today: always `harness`); provider/model/endpoint
-  identify the call shape.
+  One row per provider call. Records the tenant (`harness_id`), the
+  call shape (`provider`/`model`/`endpoint`/`tokens`), and who paid
+  (`paid_by_org_id` — NULL means the env system key paid, populated
+  means that org's BYOK paid).
 
-  Stamped at write time by the proxy:
+  Attribution is stamped at write time and never updated. So adding,
+  rotating, or revoking a BYOK key after-the-fact doesn't shift the
+  classification of past calls.
 
-    * `inference_key_id` — FK to the `inference_keys` row whose
-      credential was actually used. Source of truth for who paid.
-    * `cost_cents` — COGS for this call (what we paid upstream).
-      Always 0 for BYOK rows (customer paid their provider direct).
-    * `price_cents` — what we'd charge a customer for this call.
-      For now == `cost_cents` (no margin applied); the column exists
-      so future markup math is a write-time change, not a backfill.
+  Dollar cost is computed at read time via `Inference.Pricing` —
+  pricing tables change, but the token counts on these rows don't,
+  so cost recomputes correctly even if rates move.
 
   See `docs/plans/inference-keys.md` for the full design.
   """
@@ -20,17 +19,14 @@ defmodule GBrain.Inference.Usage do
   use Ecto.Schema
   import Ecto.Changeset
 
-  alias GBrain.Inference.Key
+  alias GBrain.Harnesses.Harness
+  alias GBrain.Orgs.Org
 
   @type t :: %__MODULE__{}
 
-  @consumer_types ~w(harness)
   @statuses ~w(ok upstream_error model_denied shutoff)
 
   schema "inference_usage" do
-    field :consumer_type, :string
-    field :consumer_id, :integer
-
     field :provider, :string
     field :model, :string
     field :endpoint, :string
@@ -45,25 +41,23 @@ defmodule GBrain.Inference.Usage do
     field :upstream_status, :integer
     field :idempotency_key, :string
 
-    field :cost_cents, :integer
-    field :price_cents, :integer
-
-    belongs_to :inference_key, Key
+    belongs_to :harness, Harness
+    belongs_to :paid_by_org, Org, foreign_key: :paid_by_org_id
 
     timestamps(type: :utc_datetime_usec, updated_at: false)
   end
 
-  @required ~w(consumer_type consumer_id provider model endpoint duration_ms status inference_key_id cost_cents price_cents)a
-  @optional ~w(input_tokens output_tokens cache_read_input_tokens cache_creation_input_tokens upstream_status idempotency_key)a
+  @required ~w(harness_id provider model endpoint duration_ms status)a
+  @optional ~w(input_tokens output_tokens cache_read_input_tokens cache_creation_input_tokens upstream_status idempotency_key paid_by_org_id)a
 
   def changeset(usage, attrs) do
     usage
     |> cast(attrs, @required ++ @optional)
     |> validate_required(@required)
-    |> validate_inclusion(:consumer_type, @consumer_types)
     |> validate_inclusion(:status, @statuses)
+    |> foreign_key_constraint(:harness_id)
+    |> foreign_key_constraint(:paid_by_org_id)
   end
 
-  def consumer_types, do: @consumer_types
   def statuses, do: @statuses
 end

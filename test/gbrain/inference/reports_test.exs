@@ -44,7 +44,7 @@ defmodule GBrain.Inference.ReportsTest do
       {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :model, @haiku))
       {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :model, @sonnet))
 
-      summary = Reports.summary({:harness, h.id}, ~U[2026-01-01 00:00:00Z])
+      summary = Reports.summary(h.id, ~U[2026-01-01 00:00:00Z])
 
       assert summary.calls == 3
       assert summary.input_tokens == 3_000_000
@@ -74,13 +74,13 @@ defmodule GBrain.Inference.ReportsTest do
       {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :status, "shutoff"))
       {:ok, _} = Inference.record_call({:harness, h.id}, Map.put(base, :status, "upstream_error"))
 
-      summary = Reports.summary({:harness, h.id}, ~U[2026-01-01 00:00:00Z])
+      summary = Reports.summary(h.id, ~U[2026-01-01 00:00:00Z])
       assert summary.calls == 1
       assert summary.cost_cents == 100
     end
 
     test "returns zeros + empty by_model when no calls", %{harness: h} do
-      summary = Reports.summary({:harness, h.id}, ~U[2026-01-01 00:00:00Z])
+      summary = Reports.summary(h.id, ~U[2026-01-01 00:00:00Z])
 
       assert summary.calls == 0
       assert summary.input_tokens == 0
@@ -101,7 +101,7 @@ defmodule GBrain.Inference.ReportsTest do
           output_tokens: 500_000
         })
 
-      summary = Reports.summary({:harness, h.id}, ~U[2026-01-01 00:00:00Z])
+      summary = Reports.summary(h.id, ~U[2026-01-01 00:00:00Z])
       assert summary.calls == 1
       assert summary.input_tokens == 1_000_000
       # Unknown model: Pricing.rate returns nil → cost_cents returns 0.
@@ -145,9 +145,9 @@ defmodule GBrain.Inference.ReportsTest do
 
       assert length(rows) == 2
       assert [first, second] = rows
-      assert first.consumer_type == "harness" and first.consumer_id == h.id
+      assert first.harness_id == h.id
       assert first.cost_cents == 500
-      assert second.consumer_type == "harness" and second.consumer_id == other.id
+      assert second.harness_id == other.id
       assert second.cost_cents == 100
     end
 
@@ -167,6 +167,89 @@ defmodule GBrain.Inference.ReportsTest do
 
     test "empty when no calls in window", _ do
       assert Reports.hot(DateTime.utc_now(), 25) == []
+    end
+  end
+
+  describe "platform-vs-BYOK split (paid_by_org_id)" do
+    test "by_harness/1 splits cents by NULL (system) vs populated (BYOK)", %{harness: h} do
+      org = h.org_id
+
+      base = %{
+        provider: "anthropic",
+        model: @haiku,
+        endpoint: "messages",
+        duration_ms: 100,
+        status: "ok",
+        input_tokens: 1_000_000,
+        output_tokens: 0
+      }
+
+      # System-paid call: paid_by_org_id = nil. Cost = 1M × 100c/M = 100c.
+      {:ok, _} = Inference.record_call({:harness, h.id}, base)
+
+      # BYOK-paid call: paid_by_org_id = harness.org_id. Cost = same shape.
+      {:ok, _} =
+        Inference.record_call({:harness, h.id}, Map.put(base, :paid_by_org_id, org))
+
+      assert [row] = Reports.by_harness(~U[2026-01-01 00:00:00Z])
+      assert row.harness_id == h.id
+      assert row.platform_cents == 100
+      assert row.byok_cents == 100
+      assert row.byok?
+    end
+
+    test "totals/1 sums platform and byok totals separately", %{harness: h} do
+      org = h.org_id
+
+      base = %{
+        provider: "anthropic",
+        model: @haiku,
+        endpoint: "messages",
+        duration_ms: 100,
+        status: "ok",
+        input_tokens: 1_000_000,
+        output_tokens: 0
+      }
+
+      {:ok, _} = Inference.record_call({:harness, h.id}, base)
+      {:ok, _} = Inference.record_call({:harness, h.id}, base)
+
+      {:ok, _} =
+        Inference.record_call({:harness, h.id}, Map.put(base, :paid_by_org_id, org))
+
+      totals = Reports.totals(~U[2026-01-01 00:00:00Z])
+      assert totals.platform_cents == 200
+      assert totals.byok_cents == 100
+      assert totals.calls == 3
+    end
+
+    test "by_provider/1 groups by provider and source", %{harness: h} do
+      org = h.org_id
+
+      base = %{
+        provider: "anthropic",
+        model: @haiku,
+        endpoint: "messages",
+        duration_ms: 100,
+        status: "ok",
+        input_tokens: 1_000_000,
+        output_tokens: 0
+      }
+
+      {:ok, _} = Inference.record_call({:harness, h.id}, base)
+
+      {:ok, _} =
+        Inference.record_call({:harness, h.id}, Map.put(base, :paid_by_org_id, org))
+
+      rows = Reports.by_provider(~U[2026-01-01 00:00:00Z])
+
+      assert length(rows) == 2
+
+      sys = Enum.find(rows, &(&1.provider == "anthropic" and not &1.byok?))
+      byok = Enum.find(rows, &(&1.provider == "anthropic" and &1.byok?))
+
+      assert sys.cost_cents == 100 and sys.calls == 1
+      assert byok.cost_cents == 100 and byok.calls == 1
     end
   end
 end

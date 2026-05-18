@@ -1,244 +1,132 @@
 defmodule GBrain.Inference.Keys do
   @moduledoc """
-  Catalog operations for `inference_keys` — the upstream provider
-  credentials table. See `docs/plans/inference-keys.md` for the
-  full architecture.
+  Thin dispatcher across per-provider BYOK catalog modules.
 
-  Two callers:
+  Real implementations live in:
 
-    * `set_byok/3` — wizard / account-page rotation. Soft-deletes the
-      current active customer key for `(user, provider)` and inserts
-      a new active row carrying the new key.
+    * `GBrain.Inference.Anthropic.Keys`
+    * `GBrain.Inference.OpenAI.Keys`
 
-    * `resolve/2` — proxy hot path. Given `(consumer, provider)`
-      returns the active inference_key row whose credential should be
-      sent upstream. Customer key wins when present; falls back to
-      the system row; returns `:no_provider_key` only if there's
-      somehow no system row at all (boot self-check should prevent).
+  This module exists so callers that already know the provider as a
+  runtime value (the wizard form, the proxy plug) can stay
+  provider-agnostic. New code is welcome to call the per-provider
+  modules directly — that's where every new feature should land.
+
+  System (platform) keys live in env; nothing in this dispatcher or
+  its delegates touches them.
   """
 
-  import Ecto.Query
-
-  alias GBrain.Inference.Key
+  alias GBrain.Inference.Anthropic.Keys, as: Anthropic
+  alias GBrain.Inference.OpenAI.Keys, as: OpenAI
   alias GBrain.Accounts.User
   alias GBrain.Harnesses.Harness
-  alias GBrain.Orgs.Org
-  alias GBrain.Repo
 
-  @type consumer :: {:harness, integer()}
+  @type provider :: :anthropic | :openai | String.t()
 
-  @anthropic_models_url "https://api.anthropic.com/v1/models"
-  @openai_models_url "https://api.openai.com/v1/models"
+  @providers ~w(anthropic openai)
 
   @doc """
-  Insert a new customer BYOK key for `(user, provider)`, soft-deleting
-  any prior active row for the same pair. Validates the key against
-  the provider's `/v1/models` endpoint before persisting — a bad key
-  fails fast rather than landing in the DB only to surface as a 401
-  on the next chat call.
-
-  Options:
-
-    * `:validator` — 2-arity fun `(provider, raw_key) -> :ok | {:error, reason}`.
-      Defaults to a real HTTP roundtrip via Req. Tests pass a stub.
+  Set a BYOK key for the user's org on the given provider. Dispatches
+  to the per-provider module's `set_byok/3`.
   """
-  @spec set_byok(User.t(), String.t(), String.t(), keyword()) ::
-          {:ok, Key.t()}
-          | {:error, :invalid_key | :empty_key | {:unknown_provider, String.t()} | term()}
-  def set_byok(%User{} = user, provider, raw_key, opts \\ [])
-      when is_binary(provider) and is_binary(raw_key) do
-    validator = Keyword.get(opts, :validator, &validate_provider_key/2)
+  @spec set_byok(User.t(), provider(), String.t(), keyword()) ::
+          {:ok, any()}
+          | {:error,
+             :invalid_key
+             | :empty_key
+             | :no_org
+             | {:unknown_provider, String.t()}
+             | term()}
+  def set_byok(user, provider, raw_key, opts \\ [])
 
-    cond do
-      provider not in Key.providers() ->
-        {:error, {:unknown_provider, provider}}
+  def set_byok(user, provider, raw_key, opts) when is_atom(provider),
+    do: set_byok(user, Atom.to_string(provider), raw_key, opts)
 
-      String.trim(raw_key) == "" ->
-        {:error, :empty_key}
+  def set_byok(%User{} = user, "anthropic", raw_key, opts),
+    do: Anthropic.set_byok(user, raw_key, adapt_validator(opts, "anthropic"))
 
-      true ->
-        with :ok <- validator.(provider, raw_key) do
-          insert_with_rotation(user, provider, raw_key)
-        end
-    end
-  end
+  def set_byok(%User{} = user, "openai", raw_key, opts),
+    do: OpenAI.set_byok(user, raw_key, adapt_validator(opts, "openai"))
 
-  defp insert_with_rotation(%User{id: user_id} = user, provider, raw_key) do
-    Repo.transaction(fn ->
-      # Soft-delete the current active customer key for this (user, provider).
-      from(k in Key,
-        where: k.owner_user_id == ^user_id,
-        where: k.provider == ^provider,
-        where: k.key_source == "customer",
-        where: is_nil(k.deleted_at)
-      )
-      |> Repo.update_all(set: [deleted_at: DateTime.utc_now()])
+  def set_byok(_user, provider, _raw_key, _opts) when is_binary(provider),
+    do: {:error, {:unknown_provider, provider}}
 
-      # Insert the new active row.
-      attrs = %{
-        provider: provider,
-        key_source: "customer",
-        encrypted_key: raw_key,
-        owner_user_id: user_id,
-        key_hint: key_hint(raw_key),
-        label: customer_label(user, provider)
-      }
+  # The per-provider modules accept a 1-arity validator (they know their
+  # own provider). The dispatcher accepts a 2-arity validator so callers
+  # that route across providers can stay generic. Adapt one to the other
+  # by closing over the provider name.
+  defp adapt_validator(opts, provider) do
+    case Keyword.fetch(opts, :validator) do
+      :error ->
+        opts
 
-      case %Key{} |> Key.changeset(attrs) |> Repo.insert() do
-        {:ok, key} -> key
-        {:error, cs} -> Repo.rollback(cs)
-      end
-    end)
-  end
+      {:ok, validator} when is_function(validator, 2) ->
+        Keyword.put(opts, :validator, fn raw_key -> validator.(provider, raw_key) end)
 
-  @doc """
-  Resolve the active inference_key for `(consumer, provider)`. Customer
-  key wins when present; otherwise the singleton system row for that
-  provider; otherwise `:no_provider_key`.
-
-  Used by the inference proxy at call time. Returns the row, not the
-  key bytes — caller decides how to extract the secret (decrypt the
-  row's `encrypted_key` for customer keys; read Application env for
-  system keys).
-  """
-  @spec resolve(consumer(), atom() | String.t()) :: {:ok, Key.t()} | :no_provider_key
-  def resolve(consumer, provider) when is_atom(provider),
-    do: resolve(consumer, Atom.to_string(provider))
-
-  def resolve({:harness, harness_id}, provider) when is_binary(provider) do
-    case find_customer_key(harness_id, provider) do
-      %Key{} = key ->
-        {:ok, key}
-
-      nil ->
-        case find_system_key(provider) do
-          %Key{} = key -> {:ok, key}
-          nil -> :no_provider_key
-        end
+      {:ok, _other} ->
+        opts
     end
   end
 
   @doc """
-  List every active inference key. Used by the admin catalog view.
-  Sorted system rows first, then customer rows by inserted_at desc.
+  Resolve the BYOK key for a harness + provider. Returns the key row
+  on hit, or `nil` if no customer key is attached to that harness for
+  that provider. The proxy treats `nil` as "use the env system key."
   """
-  @spec list_active() :: [Key.t()]
-  def list_active do
-    from(k in Key,
-      where: is_nil(k.deleted_at),
-      order_by: [asc: k.key_source, desc: k.inserted_at]
-    )
-    |> Repo.all()
+  @spec resolve_for_harness(integer(), provider()) :: any() | nil
+  def resolve_for_harness(harness_id, provider) when is_atom(provider),
+    do: resolve_for_harness(harness_id, Atom.to_string(provider))
+
+  def resolve_for_harness(harness_id, "anthropic"),
+    do: Anthropic.resolve_for_harness(harness_id)
+
+  def resolve_for_harness(harness_id, "openai"),
+    do: OpenAI.resolve_for_harness(harness_id)
+
+  def resolve_for_harness(_harness_id, _provider), do: nil
+
+  @doc """
+  Whether the harness has any customer key attached for the provider.
+  """
+  @spec attached?(integer(), provider()) :: boolean()
+  def attached?(harness_id, provider),
+    do: not is_nil(resolve_for_harness(harness_id, provider))
+
+  @doc """
+  Auto-attach every provider's active org key (if any) to a newly-
+  created harness. Called from the harness creation/provision flow so
+  new harnesses inherit org BYOK defaults without manual setup.
+  """
+  @spec auto_attach(Harness.t()) :: :ok
+  def auto_attach(%Harness{} = harness) do
+    :ok = Anthropic.attach_to_harness(harness)
+    :ok = OpenAI.attach_to_harness(harness)
+    :ok
   end
 
   @doc """
-  Active customer keys owned by `user`, most recently saved first.
-  Used by the account page to render "your current BYOK key" without
-  reaching for the old `customers.inference_*` columns.
+  List the user's active BYOK keys across every provider, newest first.
+  Used by the account page.
   """
-  @spec list_active_for_user(User.t()) :: [Key.t()]
-  def list_active_for_user(%User{id: user_id}) do
-    from(k in Key,
-      where: k.owner_user_id == ^user_id,
-      where: k.key_source == "customer",
-      where: is_nil(k.deleted_at),
-      order_by: [desc: k.inserted_at]
-    )
-    |> Repo.all()
+  @spec list_active_for_user(User.t()) :: [any()]
+  def list_active_for_user(%User{} = user) do
+    anthropic = Anthropic.list_active_for_user(user) |> Enum.map(&{:anthropic, &1})
+    openai = OpenAI.list_active_for_user(user) |> Enum.map(&{:openai, &1})
+
+    (anthropic ++ openai)
+    |> Enum.sort_by(fn {_provider, key} -> key.inserted_at end, {:desc, DateTime})
   end
 
   @doc """
-  Count of customer keys currently active across all users + providers.
-  Used by the admin index for the BYOK ticker stat.
+  Total active BYOK count across all providers and orgs. Used by the
+  admin ticker.
   """
   @spec count_active_customer() :: non_neg_integer()
   def count_active_customer do
-    from(k in Key,
-      where: k.key_source == "customer",
-      where: is_nil(k.deleted_at)
-    )
-    |> Repo.aggregate(:count, :id)
+    Anthropic.count_active() + OpenAI.count_active()
   end
 
-  @doc """
-  Soft-delete a key. Caller's responsibility to ensure the key isn't
-  the only active one for a harness that's actively making calls —
-  otherwise the next call resolves to the system fallback (or fails
-  if no system row exists).
-  """
-  @spec soft_delete(Key.t()) :: {:ok, Key.t()} | {:error, Ecto.Changeset.t()}
-  def soft_delete(%Key{} = key) do
-    key |> Key.soft_delete_changeset() |> Repo.update()
-  end
-
-  # ── Internals ────────────────────────────────────────────────────
-
-  defp find_customer_key(harness_id, provider) do
-    from(k in Key,
-      join: u in User,
-      on: u.id == k.owner_user_id,
-      join: o in Org,
-      on: o.payor_user_id == u.id,
-      join: h in Harness,
-      on: h.org_id == o.id,
-      where: h.id == ^harness_id,
-      where: k.provider == ^provider,
-      where: k.key_source == "customer",
-      where: is_nil(k.deleted_at),
-      limit: 1
-    )
-    |> Repo.one()
-  end
-
-  defp find_system_key(provider) do
-    from(k in Key,
-      where: k.provider == ^provider,
-      where: k.key_source == "system",
-      where: is_nil(k.deleted_at),
-      limit: 1
-    )
-    |> Repo.one()
-  end
-
-  defp key_hint(raw_key) when is_binary(raw_key) do
-    "…" <> String.slice(raw_key, -4, 4)
-  end
-
-  defp customer_label(%User{email: email}, provider) when is_binary(email),
-    do: "#{email |> String.split("@") |> List.first()} · #{provider}"
-
-  defp customer_label(_, provider), do: "customer · #{provider}"
-
-  # Real validator: round-trip the key against the provider's
-  # /v1/models endpoint. Cheap GET, no side effects, no token cost
-  # on the customer's account.
-  defp validate_provider_key("anthropic", key) do
-    Req.get(@anthropic_models_url,
-      headers: [
-        {"x-api-key", key},
-        {"anthropic-version", "2023-06-01"}
-      ],
-      receive_timeout: 10_000
-    )
-    |> normalize_validation()
-  end
-
-  defp validate_provider_key("openai", key) do
-    Req.get(@openai_models_url,
-      headers: [{"authorization", "Bearer " <> key}],
-      receive_timeout: 10_000
-    )
-    |> normalize_validation()
-  end
-
-  defp normalize_validation({:ok, %Req.Response{status: status}}) when status in 200..299,
-    do: :ok
-
-  defp normalize_validation({:ok, %Req.Response{status: 401}}), do: {:error, :invalid_key}
-  defp normalize_validation({:ok, %Req.Response{status: 403}}), do: {:error, :invalid_key}
-
-  defp normalize_validation({:ok, %Req.Response{status: status}}),
-    do: {:error, {:provider_http, status}}
-
-  defp normalize_validation({:error, reason}), do: {:error, {:network, reason}}
+  @doc "Known providers we support."
+  @spec providers() :: [String.t()]
+  def providers, do: @providers
 end

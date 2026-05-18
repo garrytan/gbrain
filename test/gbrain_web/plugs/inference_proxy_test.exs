@@ -103,6 +103,33 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
     end
   end
 
+  describe "attribution" do
+    test "shutoff row attributes to NULL paid_by_org_id (system would have paid)",
+         %{
+           conn: conn,
+           harness: harness,
+           token: token
+         } do
+      :ok = Inference.shutoff({:harness, harness.id}, "smoke test")
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert row.status == "shutoff"
+      assert is_nil(row.paid_by_org_id), "system-default shutoff must record NULL paid_by_org_id"
+    end
+  end
+
   describe "shutoff bailout" do
     test "shutoff → 429 + a usage row tagged shutoff", %{
       conn: conn,
@@ -122,7 +149,7 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
       row =
         Repo.one(
           from(u in Usage,
-            where: u.consumer_type == "harness" and u.consumer_id == ^harness.id,
+            where: u.harness_id == ^harness.id,
             order_by: [desc: u.inserted_at],
             limit: 1
           )

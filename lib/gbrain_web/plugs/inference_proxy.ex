@@ -31,7 +31,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   require Logger
 
   alias GBrain.Inference
-  alias GBrain.Inference.{Pricing, Providers}
+  alias GBrain.Inference.Providers
 
   # Hard 5-minute timeout per request. Long enough for the slowest
   # Anthropic Messages call; short enough that we don't accumulate
@@ -76,11 +76,11 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
     with {:ok, token} <- extract_token(conn),
          {:ok, consumer} <- find_consumer(token),
-         {:ok, inference_key} <- resolve_inference_key(consumer, provider),
+         byok_key = resolve_byok_key(consumer, provider),
          :ok <-
            check_cap(
              consumer,
-             inference_key,
+             byok_key,
              provider,
              endpoint_label,
              idempotency_key,
@@ -91,7 +91,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
       forward_and_record(
         conn,
         consumer,
-        inference_key,
+        byok_key,
         provider,
         cfg,
         upstream_path,
@@ -104,7 +104,6 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     else
       :token_missing -> reply_unauthorized(conn, "missing inference token")
       :token_not_found -> reply_unauthorized(conn, "invalid or revoked inference token")
-      :no_provider_key -> reply_bad_gateway(conn, :no_provider_key)
       {:shutoff, _row} -> reply_shutoff(conn)
       {:error, {:body_too_large, _}} -> reply_error(conn, 413, "request body too large")
       {:error, {:body_read, _}} -> reply_error(conn, 400, "could not read request body")
@@ -112,22 +111,11 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     end
   end
 
-  defp resolve_inference_key(consumer, provider) do
-    case Inference.Keys.resolve(consumer, provider) do
-      {:ok, key} ->
-        {:ok, key}
-
-      :no_provider_key ->
-        Logger.error(
-          "[inference] no_provider_key — no active inference_keys row for " <>
-            "consumer=#{inspect(consumer)} provider=#{provider}. " <>
-            "Boot self-check should have caught this; investigate inference_keys table state.",
-          provider: Atom.to_string(provider),
-          sentry_tags: %{inference_failure: "no_provider_key"}
-        )
-
-        :no_provider_key
-    end
+  # Returns the customer BYOK key row attached to this harness for this
+  # provider, or `nil`. `nil` means "use the env system key" — the
+  # mothership-paid default path.
+  defp resolve_byok_key({:harness, harness_id}, provider) do
+    Inference.Keys.resolve_for_harness(harness_id, provider)
   end
 
   # === Auth + lookup =====================================================
@@ -176,17 +164,17 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
   # === Shutoff gate ======================================================
 
-  defp check_cap(consumer, inference_key, provider, endpoint, idempotency_key, started_at) do
+  defp check_cap(consumer, byok_key, provider, endpoint, idempotency_key, started_at) do
     cond do
-      # BYOK calls skip the platform shutoff gate. The cap was about
+      # BYOK calls skip the platform shutoff gate. The cap is about
       # *our* spend; with BYOK the customer's provider bills them
       # direct. If their provider rate-limits or cuts them off,
       # that surfaces as an upstream 401/429, not a platform shutoff.
-      inference_key.key_source == "customer" ->
+      not is_nil(byok_key) ->
         :ok
 
       Inference.shutoff?(consumer) ->
-        record!(consumer, inference_key, %{
+        record!(consumer, byok_key, %{
           provider: Atom.to_string(provider),
           model: "unknown",
           endpoint: endpoint,
@@ -202,24 +190,19 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     end
   end
 
-  # Centralised record_call wrapper. Stamps `inference_key_id`,
-  # `cost_cents`, and `price_cents` at write time so the usage row
-  # is self-describing — no read-time classification, no retroactive
-  # repricing.
+  # Centralised record_call wrapper. Stamps `paid_by_org_id` from the
+  # resolved BYOK key at write time so attribution is durable.
+  #
+  #   * BYOK call (key != nil) → paid_by_org_id = key.owner_org_id
+  #   * System call (key == nil) → paid_by_org_id = nil (we paid)
   #
   # If the insert fails we MUST NOT pretend the call didn't happen
   # — log loudly with the call metadata so an operator can
   # investigate. Doesn't bubble the error to the client because the
   # actual inference call already succeeded; the bookkeeping is the
   # part that failed.
-  defp record!(consumer, inference_key, attrs) do
-    {cost_cents, price_cents} = compute_dollars(inference_key, attrs)
-
-    enriched =
-      attrs
-      |> Map.put(:inference_key_id, inference_key.id)
-      |> Map.put(:cost_cents, cost_cents)
-      |> Map.put(:price_cents, price_cents)
+  defp record!(consumer, byok_key, attrs) do
+    enriched = Map.put(attrs, :paid_by_org_id, paid_by(byok_key))
 
     case Inference.record_call(consumer, enriched) do
       {:ok, row} ->
@@ -231,32 +214,15 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
             "(consumer=#{inspect(consumer)} provider=#{enriched[:provider]} " <>
             "model=#{enriched[:model]} status=#{enriched[:status]} " <>
             "input_tokens=#{enriched[:input_tokens]} output_tokens=#{enriched[:output_tokens]} " <>
-            "inference_key_id=#{enriched[:inference_key_id]} reason=#{inspect(reason)})"
+            "paid_by_org_id=#{enriched[:paid_by_org_id]} reason=#{inspect(reason)})"
         )
 
         nil
     end
   end
 
-  # COGS = what we paid the upstream provider for this call.
-  # ARR = what we'd charge a customer for this call.
-  #
-  #   * BYOK rows (customer key): COGS = 0 (we didn't pay), ARR = 0
-  #     (we don't bill per-call; their flat plan + direct provider
-  #     relationship is the billing model).
-  #   * Platform rows (system key): COGS = Pricing.cost_cents/1 from
-  #     the tokens; ARR = COGS for now (margin = 0). Future markup
-  #     multiplies COGS at this site.
-  defp compute_dollars(inference_key, attrs) do
-    case inference_key.key_source do
-      "customer" ->
-        {0, 0}
-
-      "system" ->
-        cogs = Pricing.cost_cents(attrs)
-        {cogs, cogs}
-    end
-  end
+  defp paid_by(nil), do: nil
+  defp paid_by(%{owner_org_id: org_id}), do: org_id
 
   # === Body handling =====================================================
 
@@ -313,7 +279,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   defp forward_and_record(
          conn,
          consumer,
-         inference_key,
+         byok_key,
          provider,
          cfg,
          upstream_path,
@@ -325,9 +291,9 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
        ) do
     upstream_url = cfg.upstream_base <> upstream_path
 
-    case build_upstream_headers(conn, cfg, provider, inference_key) do
+    case build_upstream_headers(conn, cfg, provider, byok_key) do
       {:error, :no_api_key} ->
-        record!(consumer, inference_key, %{
+        record!(consumer, byok_key, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
@@ -358,7 +324,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
         forward_request(
           conn,
           consumer,
-          inference_key,
+          byok_key,
           provider,
           cfg,
           upstream_url,
@@ -375,7 +341,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   defp forward_request(
          conn,
          consumer,
-         inference_key,
+         byok_key,
          provider,
          cfg,
          upstream_url,
@@ -424,7 +390,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
           )
         end
 
-        record!(consumer, inference_key, %{
+        record!(consumer, byok_key, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
@@ -447,7 +413,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
         |> halt()
 
       {:error, reason} ->
-        record!(consumer, inference_key, %{
+        record!(consumer, byok_key, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
           endpoint: endpoint_label,
@@ -463,11 +429,13 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # Rewrite client headers for the upstream call: drop the inference
   # token, inject the real provider key, drop hop-by-hop, pass through
   # the provider's configured passthrough headers (anthropic-version,
-  # etc.). The `inference_key` row has already been resolved upstream
-  # — this just extracts the secret string and slots it into the auth
-  # header shape the provider expects.
-  defp build_upstream_headers(conn, cfg, provider, inference_key) do
-    case extract_real_secret(inference_key, provider) do
+  # etc.).
+  #
+  # `byok_key` is the customer's BYOK row (decrypted bytes on
+  # `encrypted_key`) or `nil` for system-key calls (env supplies the
+  # secret).
+  defp build_upstream_headers(conn, cfg, provider, byok_key) do
+    case extract_real_secret(byok_key, provider) do
       {:ok, real_key} ->
         passthrough =
           conn.req_headers
@@ -493,21 +461,19 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   defp auth_header({:header, name}, key), do: {String.downcase(name), key}
   defp auth_header({:header, name, prefix}, key), do: {String.downcase(name), prefix <> key}
 
-  # Pull the real upstream credential out of the resolved
-  # inference_key row.
+  # Pull the real upstream credential.
   #
-  #   * customer key — decrypted bytes are on the row's encrypted_key
-  #     field (Cloak does the decrypt as part of the schema load).
-  #   * system key — the row carries no key; the secret lives in
-  #     Application env. Read it here.
-  defp extract_real_secret(%{key_source: "customer", encrypted_key: key}, _provider)
+  #   * BYOK row supplied — decrypted bytes are on `encrypted_key`
+  #     (Cloak decrypts on schema load).
+  #   * No row — read the platform key from Application env.
+  defp extract_real_secret(%{encrypted_key: key}, _provider)
        when is_binary(key) and key != "",
        do: {:ok, key}
 
-  defp extract_real_secret(%{key_source: "customer"}, _provider),
+  defp extract_real_secret(%_{}, _provider),
     do: {:error, :no_api_key}
 
-  defp extract_real_secret(%{key_source: "system"}, provider) do
+  defp extract_real_secret(nil, provider) do
     case Application.get_env(:gbrain, :inference)[platform_config_key(provider)] do
       key when is_binary(key) and key != "" -> {:ok, key}
       _ -> {:error, :no_api_key}

@@ -76,8 +76,21 @@ defmodule GBrain.Harnesses do
         |> Map.put("org_id", org.id)
         |> Harness.create_changeset()
         |> Repo.insert()
+        |> auto_attach_byok()
     end
   end
+
+  # New harness inherits the org's BYOK defaults: if the org has an
+  # active anthropic or openai key on file, attach it. Otherwise the
+  # harness boots running on the system key. Zero-config default;
+  # customer never sees a setup screen unless they're on a BYOK-only
+  # plan (which is itself rare per the product thesis).
+  defp auto_attach_byok({:ok, %Harness{} = harness} = result) do
+    :ok = GBrain.Inference.Keys.auto_attach(harness)
+    result
+  end
+
+  defp auto_attach_byok(other), do: other
 
   defp waitlist_passes?(nil), do: false
   defp waitlist_passes?(user), do: GBrain.Waitlist.approved?(user)
@@ -186,28 +199,11 @@ defmodule GBrain.Harnesses do
     plan = plan_for(harness)
 
     if plan.inference[:bring_your_own_key] == true do
-      not payor_has_byok?(harness)
+      not GBrain.Inference.Keys.attached?(harness.id, :anthropic) and
+        not GBrain.Inference.Keys.attached?(harness.id, :openai)
     else
       false
     end
-  end
-
-  defp payor_has_byok?(%Harness{} = harness) do
-    query =
-      from(k in GBrain.Inference.Key,
-        join: u in GBrain.Accounts.User,
-        on: u.id == k.owner_user_id,
-        join: o in GBrain.Orgs.Org,
-        on: o.payor_user_id == u.id,
-        join: h in Harness,
-        on: h.org_id == o.id,
-        where: h.id == ^harness.id,
-        where: k.key_source == "customer",
-        where: is_nil(k.deleted_at),
-        limit: 1
-      )
-
-    Repo.exists?(query)
   end
 
   @spec get_brain_by_subscription(String.t()) :: Harness.t() | nil

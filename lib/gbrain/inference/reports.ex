@@ -1,16 +1,23 @@
 defmodule GBrain.Inference.Reports do
   @moduledoc """
   Aggregate queries against `inference_usage` for the operator surface
-  (mix tasks today; admin LiveView dashboards later). SQL aggregates
-  tokens per (provider, model); Elixir multiplies by hardcoded rates
-  from `GBrain.Inference.Pricing`. No JOIN, no empty-table footgun.
+  (admin LiveViews + mix tasks). SQL aggregates tokens; Elixir applies
+  pricing via `Inference.Pricing`.
+
+  Attribution is on every row:
+
+    * `harness_id` — the tenant that made the call.
+    * `paid_by_org_id` — NULL means the env system key paid (we eat
+      the cost); populated means that org's BYOK paid.
+
+  No JOIN through any keys table is needed — `paid_by_org_id IS NULL`
+  is the platform-vs-BYOK predicate.
   """
 
   alias GBrain.Repo
   alias GBrain.Inference.{Pricing, Usage}
   import Ecto.Query
 
-  @type consumer :: GBrain.Inference.consumer()
   @type summary :: %{
           calls: integer(),
           input_tokens: integer(),
@@ -22,17 +29,13 @@ defmodule GBrain.Inference.Reports do
   @completed_status "ok"
 
   @doc """
-  Aggregated usage for one consumer over a window. Returns calls + raw
-  token counts + computed dollar cost.
+  Aggregated usage for one harness over a window.
   """
-  @spec summary(consumer(), DateTime.t()) :: summary()
-  def summary({kind, id}, %DateTime{} = since) do
-    consumer_type = Atom.to_string(kind)
-
+  @spec summary(integer(), DateTime.t()) :: summary()
+  def summary(harness_id, %DateTime{} = since) when is_integer(harness_id) do
     rows =
       from(u in Usage,
-        where: u.consumer_type == ^consumer_type,
-        where: u.consumer_id == ^id,
+        where: u.harness_id == ^harness_id,
         where: u.inserted_at >= ^since,
         where: u.status == @completed_status,
         group_by: [u.provider, u.model],
@@ -66,14 +69,11 @@ defmodule GBrain.Inference.Reports do
   end
 
   @doc """
-  Top consumers by spend over a window. SQL groups tokens by
-  (consumer, provider, model); Elixir computes cost + folds per
-  consumer + sorts.
+  Top harnesses by spend over a window. Cost computed in Elixir.
   """
   @spec hot(DateTime.t(), pos_integer()) :: [
           %{
-            consumer_type: String.t(),
-            consumer_id: integer(),
+            harness_id: integer(),
             calls: integer(),
             cost_cents: integer()
           }
@@ -82,10 +82,9 @@ defmodule GBrain.Inference.Reports do
     from(u in Usage,
       where: u.inserted_at >= ^since,
       where: u.status == @completed_status,
-      group_by: [u.consumer_type, u.consumer_id, u.provider, u.model],
+      group_by: [u.harness_id, u.provider, u.model],
       select: %{
-        consumer_type: u.consumer_type,
-        consumer_id: u.consumer_id,
+        harness_id: u.harness_id,
         provider: u.provider,
         model: u.model,
         input_tokens: type(coalesce(sum(u.input_tokens), 0), :integer),
@@ -98,12 +97,11 @@ defmodule GBrain.Inference.Reports do
     )
     |> Repo.all()
     |> Enum.reduce(%{}, fn row, acc ->
-      key = {row.consumer_type, row.consumer_id}
       cost = Pricing.cost_cents(row)
 
       Map.update(
         acc,
-        key,
+        row.harness_id,
         %{calls: row.calls, cost_cents: cost},
         fn existing ->
           %{
@@ -113,8 +111,8 @@ defmodule GBrain.Inference.Reports do
         end
       )
     end)
-    |> Enum.map(fn {{ct, ci}, v} ->
-      %{consumer_type: ct, consumer_id: ci, calls: v.calls, cost_cents: v.cost_cents}
+    |> Enum.map(fn {harness_id, v} ->
+      %{harness_id: harness_id, calls: v.calls, cost_cents: v.cost_cents}
     end)
     |> Enum.sort_by(& &1.cost_cents, :desc)
     |> Enum.take(limit)
@@ -122,11 +120,9 @@ defmodule GBrain.Inference.Reports do
 
   # ── Cost split: platform vs BYOK ──────────────────────────────────
   #
-  # Every `inference_usage` row carries an `inference_key_id` FK to
-  # the `inference_keys` row whose credential the proxy actually used.
-  # Classification is a join on that FK + a group by `key_source`.
-  # No read-time reconstruction, no retroactive reclassification on
-  # customer key changes.
+  # Stamped at write time on every row as `paid_by_org_id` (NULL = we
+  # paid via the env system key; populated = that org paid via BYOK).
+  # No JOIN through any keys table at read time.
 
   @type harness_cost_row :: %{
           harness_id: integer(),
@@ -137,52 +133,51 @@ defmodule GBrain.Inference.Reports do
         }
 
   @doc """
-  Per-harness cost rollup for the window, with each row's spend
-  split into platform vs BYOK. Sorted by total cost (descending).
-
-  Includes only harness consumers; non-harness consumer types
-  (none today) are filtered out.
+  Per-harness cost rollup for the window, split into platform vs BYOK.
+  Sorted by total cost (descending).
   """
   @spec by_harness(DateTime.t()) :: [harness_cost_row()]
   def by_harness(%DateTime{} = since) do
     from(u in Usage,
-      join: k in GBrain.Inference.Key,
-      on: k.id == u.inference_key_id,
       where: u.inserted_at >= ^since,
       where: u.status == @completed_status,
-      where: u.consumer_type == "harness",
-      group_by: [u.consumer_id, k.key_source],
+      group_by: [u.harness_id, u.paid_by_org_id, u.provider, u.model],
       select: %{
-        consumer_id: u.consumer_id,
-        key_source: k.key_source,
-        cost_cents: type(coalesce(sum(u.cost_cents), 0), :integer),
+        harness_id: u.harness_id,
+        paid_by_org_id: u.paid_by_org_id,
+        provider: u.provider,
+        model: u.model,
+        input_tokens: type(coalesce(sum(u.input_tokens), 0), :integer),
+        output_tokens: type(coalesce(sum(u.output_tokens), 0), :integer),
+        cache_read_input_tokens: type(coalesce(sum(u.cache_read_input_tokens), 0), :integer),
+        cache_creation_input_tokens:
+          type(coalesce(sum(u.cache_creation_input_tokens), 0), :integer),
         calls: count(u.id)
       }
     )
     |> Repo.all()
     |> Enum.reduce(%{}, fn row, acc ->
+      cost = Pricing.cost_cents(row)
+      byok? = not is_nil(row.paid_by_org_id)
+
       entry =
-        Map.get(acc, row.consumer_id, %{
-          harness_id: row.consumer_id,
+        Map.get(acc, row.harness_id, %{
+          harness_id: row.harness_id,
           calls: 0,
           platform_cents: 0,
           byok_cents: 0,
           byok?: false
         })
 
-      key =
-        case row.key_source do
-          "customer" -> :byok_cents
-          _ -> :platform_cents
-        end
+      bucket = if byok?, do: :byok_cents, else: :platform_cents
 
       updated =
         entry
         |> Map.update!(:calls, &(&1 + row.calls))
-        |> Map.update!(key, &(&1 + row.cost_cents))
-        |> Map.update!(:byok?, &(&1 or row.key_source == "customer"))
+        |> Map.update!(bucket, &(&1 + cost))
+        |> Map.update!(:byok?, &(&1 or byok?))
 
-      Map.put(acc, row.consumer_id, updated)
+      Map.put(acc, row.harness_id, updated)
     end)
     |> Map.values()
     |> Enum.sort_by(&(&1.platform_cents + &1.byok_cents), :desc)
@@ -190,8 +185,7 @@ defmodule GBrain.Inference.Reports do
 
   @doc """
   Totals for the window: platform_cents (out of our pockets) and
-  byok_cents (out of the customer's). Use this for the headline
-  numbers — `platform_cents` is the only one we're billed for.
+  byok_cents (out of customers' pockets). Headline numbers.
   """
   @spec totals(DateTime.t()) :: %{
           platform_cents: integer(),
@@ -200,30 +194,76 @@ defmodule GBrain.Inference.Reports do
         }
   def totals(%DateTime{} = since) do
     from(u in Usage,
-      join: k in GBrain.Inference.Key,
-      on: k.id == u.inference_key_id,
       where: u.inserted_at >= ^since,
       where: u.status == @completed_status,
-      group_by: k.key_source,
+      group_by: [u.paid_by_org_id, u.provider, u.model],
       select: %{
-        key_source: k.key_source,
-        cost_cents: type(coalesce(sum(u.cost_cents), 0), :integer),
+        paid_by_org_id: u.paid_by_org_id,
+        provider: u.provider,
+        model: u.model,
+        input_tokens: type(coalesce(sum(u.input_tokens), 0), :integer),
+        output_tokens: type(coalesce(sum(u.output_tokens), 0), :integer),
+        cache_read_input_tokens: type(coalesce(sum(u.cache_read_input_tokens), 0), :integer),
+        cache_creation_input_tokens:
+          type(coalesce(sum(u.cache_creation_input_tokens), 0), :integer),
         calls: count(u.id)
       }
     )
     |> Repo.all()
     |> Enum.reduce(%{platform_cents: 0, byok_cents: 0, calls: 0}, fn row, acc ->
-      case row.key_source do
-        "customer" ->
-          %{acc | byok_cents: acc.byok_cents + row.cost_cents, calls: acc.calls + row.calls}
+      cost = Pricing.cost_cents(row)
+      byok? = not is_nil(row.paid_by_org_id)
+      bucket = if byok?, do: :byok_cents, else: :platform_cents
 
-        _ ->
-          %{
-            acc
-            | platform_cents: acc.platform_cents + row.cost_cents,
-              calls: acc.calls + row.calls
-          }
-      end
+      acc
+      |> Map.update!(bucket, &(&1 + cost))
+      |> Map.update!(:calls, &(&1 + row.calls))
     end)
+  end
+
+  @doc """
+  Per-provider rollup for the window. Two rows in normal operation
+  (anthropic + openai), one for each customer-vs-system pair.
+  Used by the stack-chart on /admin/inference.
+  """
+  @spec by_provider(DateTime.t()) :: [
+          %{
+            provider: String.t(),
+            byok?: boolean(),
+            cost_cents: integer(),
+            calls: integer()
+          }
+        ]
+  def by_provider(%DateTime{} = since) do
+    from(u in Usage,
+      where: u.inserted_at >= ^since,
+      where: u.status == @completed_status,
+      group_by: [u.provider, u.paid_by_org_id, u.model],
+      select: %{
+        provider: u.provider,
+        paid_by_org_id: u.paid_by_org_id,
+        model: u.model,
+        input_tokens: type(coalesce(sum(u.input_tokens), 0), :integer),
+        output_tokens: type(coalesce(sum(u.output_tokens), 0), :integer),
+        cache_read_input_tokens: type(coalesce(sum(u.cache_read_input_tokens), 0), :integer),
+        cache_creation_input_tokens:
+          type(coalesce(sum(u.cache_creation_input_tokens), 0), :integer),
+        calls: count(u.id)
+      }
+    )
+    |> Repo.all()
+    |> Enum.reduce(%{}, fn row, acc ->
+      cost = Pricing.cost_cents(row)
+      byok? = not is_nil(row.paid_by_org_id)
+      key = {row.provider, byok?}
+
+      Map.update(acc, key, %{cost_cents: cost, calls: row.calls}, fn e ->
+        %{cost_cents: e.cost_cents + cost, calls: e.calls + row.calls}
+      end)
+    end)
+    |> Enum.map(fn {{provider, byok?}, v} ->
+      %{provider: provider, byok?: byok?, cost_cents: v.cost_cents, calls: v.calls}
+    end)
+    |> Enum.sort_by(&{&1.provider, &1.byok?})
   end
 end

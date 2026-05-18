@@ -72,6 +72,11 @@ defmodule GBrain.TestHelpers do
         openclaw_session_id: "brain-#{harness.id}"
       })
 
+    # Same auto-attach as `GBrain.Harnesses.create/2` — fixture bypasses
+    # the context's create function for speed, so wire BYOK inheritance
+    # explicitly here to match production behavior.
+    :ok = GBrain.Inference.Keys.auto_attach(harness)
+
     harness
   end
 

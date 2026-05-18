@@ -30,7 +30,12 @@ defmodule GBrainWeb.Workspace.AccountLive do
 
   defp assign_state(socket, user) do
     customer = Customers.get_for_user(user)
-    active_key = user |> Inference.Keys.list_active_for_user() |> List.first()
+
+    {active_provider, active_key} =
+      case user |> Inference.Keys.list_active_for_user() |> List.first() do
+        {provider, key} -> {provider, key}
+        nil -> {nil, nil}
+      end
 
     socket
     |> assign(:user, user)
@@ -41,9 +46,13 @@ defmodule GBrainWeb.Workspace.AccountLive do
     |> assign(:has_billing?, customer != nil)
     |> assign(:customer, customer)
     |> assign(:active_key, active_key)
-    |> assign(:inference_provider, active_key && active_key.provider)
+    |> assign(:active_provider, active_provider)
+    |> assign(:inference_provider, active_provider && to_string(active_provider))
     |> assign(:inference_key_hint, active_key && active_key.key_hint)
-    |> assign(:inference_form_provider, (active_key && active_key.provider) || "anthropic")
+    |> assign(
+      :inference_form_provider,
+      (active_provider && to_string(active_provider)) || "anthropic"
+    )
     |> assign(:inference_form_error, nil)
     |> assign(:current_user_is_admin?, admin_for_current_org?(socket, user))
   end
@@ -95,9 +104,10 @@ defmodule GBrainWeb.Workspace.AccountLive do
             {:noreply,
              socket
              |> assign(:active_key, key)
-             |> assign(:inference_provider, key.provider)
+             |> assign(:active_provider, String.to_existing_atom(provider))
+             |> assign(:inference_provider, provider)
              |> assign(:inference_key_hint, key.key_hint)
-             |> assign(:inference_form_provider, key.provider)
+             |> assign(:inference_form_provider, provider)
              |> assign(:inference_form_error, nil)
              |> put_flash(:info, "API key saved.")}
 
@@ -144,16 +154,17 @@ defmodule GBrainWeb.Workspace.AccountLive do
 
   @impl true
   def handle_event("clear-inference-key", _params, socket) do
-    case socket.assigns.active_key do
-      nil ->
+    case {socket.assigns.active_key, socket.assigns.active_provider} do
+      {nil, _} ->
         {:noreply, socket}
 
-      key ->
-        {:ok, _} = Inference.Keys.soft_delete(key)
+      {key, provider} ->
+        {:ok, _} = soft_delete_for_provider(provider, key)
 
         {:noreply,
          socket
          |> assign(:active_key, nil)
+         |> assign(:active_provider, nil)
          |> assign(:inference_provider, nil)
          |> assign(:inference_key_hint, nil)
          |> assign(:inference_form_provider, "anthropic")
@@ -166,6 +177,12 @@ defmodule GBrainWeb.Workspace.AccountLive do
   defp provider_label("openai"), do: "OpenAI"
   defp provider_label(other) when is_binary(other), do: String.capitalize(other)
   defp provider_label(_), do: ""
+
+  defp soft_delete_for_provider(:anthropic, key),
+    do: GBrain.Inference.Anthropic.Keys.soft_delete(key)
+
+  defp soft_delete_for_provider(:openai, key),
+    do: GBrain.Inference.OpenAI.Keys.soft_delete(key)
 
   defp role_label(:admin), do: "Admin"
   defp role_label(:member), do: "Member"

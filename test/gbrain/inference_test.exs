@@ -128,8 +128,7 @@ defmodule GBrain.InferenceTest do
           output_tokens: 50
         })
 
-      assert row.consumer_type == "harness"
-      assert row.consumer_id == h.id
+      assert row.harness_id == h.id
       assert row.provider == "anthropic"
       assert row.input_tokens == 100
       assert row.output_tokens == 50

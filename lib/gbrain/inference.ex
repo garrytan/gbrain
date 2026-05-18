@@ -1,9 +1,10 @@
 defmodule GBrain.Inference do
   @moduledoc """
-  Per-consumer inference tokens + usage accounting for the mothership
-  proxy. A "consumer" is a Harness (`{:harness, id}`).
+  Per-tenant inference proxy tokens + usage accounting. The tenant is a
+  Harness; `{:harness, id}` is the consumer in any function below that
+  takes one.
 
-  ## Token lifecycle
+  ## Proxy token lifecycle
 
   - **mint** at provision time. Plaintext returned exactly once;
     only the SHA-256 hash is persisted from there on.
@@ -16,18 +17,26 @@ defmodule GBrain.Inference do
 
   - Every call appends a row to `inference_usage`. Idempotency-Key
     headers collapse retries via the unique partial index.
-  - `spend_cents/2` joins `inference_pricing` to compute total cost
-    for a window. Pricing is read at query time, so price corrections
-    apply retroactively without backfill.
-  - `shutoff?/1` checks the consumer's entitlement: true when an
+  - `spend_cents/2` aggregates tokens then applies `Pricing` in Elixir.
+  - `shutoff?/1` checks the harness's entitlement: true when an
     operator has set `inference_shutoff_at`. The proxy uses this as
-    the only gate before forwarding — no auto-cap.
+    the only gate before forwarding.
+
+  ## Attribution
+
+  Each `inference_usage` row carries `paid_by_org_id`. NULL = the env
+  system key paid (we eat the cost). Populated = that org's BYOK key
+  paid. The proxy stamps this at write time; it never changes after.
+
+  Customer BYOK keys live in per-vendor tables — see
+  `GBrain.Inference.Anthropic.Keys` and `GBrain.Inference.OpenAI.Keys`.
+  System keys live in env via Application config; they have no DB row.
   """
 
   alias GBrain.Repo
   alias GBrain.Harnesses.Harness
   alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
-  alias GBrain.Inference.{Key, Pricing, Usage}
+  alias GBrain.Inference.{Pricing, Usage}
 
   import Ecto.Query
 
@@ -40,12 +49,12 @@ defmodule GBrain.Inference do
   @type consumer_kind :: :harness
   @type consumer :: {consumer_kind(), integer()}
 
-  # === Token lifecycle ===========================================
+  # === Proxy token lifecycle =====================================
 
   @doc """
-  Mint a new inference token for the given consumer. Returns the
-  plaintext exactly once. The caller must deliver it to the runtime
-  VM (env var); we only retain the SHA-256 hash.
+  Mint a new proxy token for the harness. Returns the plaintext
+  exactly once; the caller delivers it to the runtime VM. We retain
+  only the SHA-256 hash.
   """
   @spec mint_token(consumer()) :: {:ok, String.t()} | {:error, term()}
   def mint_token({:harness, id}), do: do_mint(id)
@@ -69,10 +78,9 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  Idempotent mint. If the consumer already has a current token, return
-  its plaintext (decrypted from `proxy_token_enc`). Otherwise mint
-  a new one. Used by provisioning code that needs to know the plaintext
-  to inject as an env var — safe to call on every restart.
+  Idempotent mint. If the harness already has a current token, return
+  its plaintext. Otherwise mint a new one. Safe to call on every
+  provision restart.
   """
   @spec ensure_token(consumer()) :: {:ok, String.t()} | {:error, term()}
   def ensure_token({:harness, id}) do
@@ -86,9 +94,9 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  Rotate the consumer's token. Current hash becomes the previous
-  hash (with a 60s expiry); a new token is minted. Both are valid
-  during the rotation window.
+  Rotate the harness's proxy token. Current hash becomes the previous
+  hash (60s expiry); a new token is minted. Both are valid in the
+  rotation window.
   """
   @spec rotate_token(consumer()) :: {:ok, String.t()} | {:error, term()}
   def rotate_token({:harness, id}), do: do_rotate(id)
@@ -117,7 +125,7 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  Revoke the consumer's token. Next call from the runtime returns
+  Revoke the harness's proxy token. Next call from the runtime returns
   401. Idempotent.
   """
   @spec revoke_token(consumer()) :: :ok
@@ -138,9 +146,9 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  SHA-256 lookup of a consumer token. Checks current hash; on miss,
+  SHA-256 lookup of a proxy token. Checks current hash; on miss,
   checks the previous hash within its expiry window. Returns
-  `{:harness, id}` or nil. Token prefix (`gbi_h_…`) is required.
+  `{:harness, id}` or nil.
   """
   @spec find_consumer_by_token(String.t()) :: consumer() | nil
   def find_consumer_by_token(@harness_prefix <> _ = token), do: find_harness(token)
@@ -176,29 +184,19 @@ defmodule GBrain.Inference do
   # === Usage recording ==========================================
 
   @doc """
-  Append a row to `inference_usage`. When `attrs.idempotency_key` is
-  present and the same (consumer, key) pair has already been
-  recorded, returns the existing row instead of inserting a duplicate.
+  Append a row to `inference_usage` for the harness. Idempotency-Key
+  collapses duplicate retries.
 
-  Required attrs `inference_key_id`, `cost_cents`, `price_cents` are
-  derived automatically when missing: the system key for the row's
-  provider supplies the FK, and `Pricing.cost_cents/1` supplies the
-  dollar amount (margin = 0 today). The proxy passes them in
-  explicitly because it's already resolved the live key on the
-  hot path; other callers (tests, future internal record-keepers)
-  can omit them.
+  `paid_by_org_id` is provided by the proxy (NULL = system paid).
+  Tests that don't care can omit it and get NULL.
   """
   @spec record_call(consumer(), map()) :: {:ok, Usage.t()} | {:error, term()}
-  def record_call({kind, id}, attrs) do
-    attrs =
-      attrs
-      |> Map.put(:consumer_type, Atom.to_string(kind))
-      |> Map.put(:consumer_id, id)
-      |> ensure_billing_fields()
+  def record_call({:harness, id}, attrs) do
+    attrs = Map.put(attrs, :harness_id, id)
 
     case Map.get(attrs, :idempotency_key) do
       key when is_binary(key) ->
-        insert_idempotent(attrs, key, kind, id)
+        insert_idempotent(attrs, key, id)
 
       _ ->
         %Usage{}
@@ -207,44 +205,18 @@ defmodule GBrain.Inference do
     end
   end
 
-  defp ensure_billing_fields(attrs) do
-    cost = Map.get(attrs, :cost_cents) || Pricing.cost_cents(attrs)
-
-    attrs
-    |> Map.put_new(:inference_key_id, default_inference_key_id(attrs))
-    |> Map.put_new(:cost_cents, cost)
-    |> Map.put_new(:price_cents, cost)
-  end
-
-  defp default_inference_key_id(%{provider: provider}) when is_binary(provider) do
-    from(k in Key,
-      where: k.provider == ^provider,
-      where: k.key_source == "system",
-      where: is_nil(k.deleted_at),
-      select: k.id,
-      limit: 1
-    )
-    |> Repo.one()
-  end
-
-  defp default_inference_key_id(_), do: nil
-
-  defp insert_idempotent(attrs, key, kind, id) do
-    consumer_type = Atom.to_string(kind)
-
+  defp insert_idempotent(attrs, key, harness_id) do
     case %Usage{}
          |> Usage.changeset(attrs)
          |> Repo.insert(
            on_conflict: :nothing,
            conflict_target:
              {:unsafe_fragment,
-              ~s|("consumer_type", "consumer_id", "idempotency_key") WHERE "idempotency_key" IS NOT NULL|}
+              ~s|("harness_id", "idempotency_key") WHERE "idempotency_key" IS NOT NULL|}
          ) do
       {:ok, %Usage{id: nil}} ->
-        # Conflict — fetch the existing row.
         Usage
-        |> where([u], u.consumer_type == ^consumer_type)
-        |> where([u], u.consumer_id == ^id)
+        |> where([u], u.harness_id == ^harness_id)
         |> where([u], u.idempotency_key == ^key)
         |> Repo.one()
         |> case do
@@ -260,18 +232,14 @@ defmodule GBrain.Inference do
   # === Spend + cap ==============================================
 
   @doc """
-  Total cents the consumer has spent on completed (`status: "ok"`)
-  calls since `since`. Aggregates tokens per (provider, model) in SQL,
-  then multiplies by hardcoded rates in Elixir — no pricing JOIN,
-  no empty-table footgun.
+  Total cents the harness has spent on completed calls since `since`.
+  Aggregates tokens per (provider, model) in SQL, applies `Pricing`
+  rates in Elixir.
   """
   @spec spend_cents(consumer(), DateTime.t()) :: integer()
-  def spend_cents({kind, id}, %DateTime{} = since) do
-    consumer_type = Atom.to_string(kind)
-
+  def spend_cents({:harness, id}, %DateTime{} = since) do
     from(u in Usage,
-      where: u.consumer_type == ^consumer_type,
-      where: u.consumer_id == ^id,
+      where: u.harness_id == ^id,
       where: u.inserted_at >= ^since,
       where: u.status == @completed_status,
       group_by: [u.provider, u.model],
@@ -290,10 +258,8 @@ defmodule GBrain.Inference do
   end
 
   @doc """
-  True if the consumer has been shut off — either manually by an
-  operator, or automatically by `maybe_auto_shutoff/1` after spend
-  crossed the per-entitlement threshold. The proxy uses this as the
-  only gate before forwarding.
+  True if the harness has been shut off — manually or by
+  `maybe_auto_shutoff/1` crossing the threshold.
   """
   @spec shutoff?(consumer()) :: boolean()
   def shutoff?(consumer) do
@@ -303,11 +269,6 @@ defmodule GBrain.Inference do
     end
   end
 
-  @doc """
-  Set the kill-switch for a consumer. Returns `{:error, :no_entitlement}`
-  if the consumer has no entitlement row (e.g., still mid-provision) —
-  callers can't silently assume the protection landed.
-  """
   @spec shutoff(consumer(), String.t()) :: :ok | {:error, :no_entitlement}
   def shutoff(consumer, reason) when is_binary(reason) do
     update_entitlement(consumer, %{
@@ -316,7 +277,6 @@ defmodule GBrain.Inference do
     })
   end
 
-  @doc "Clear the kill-switch."
   @spec clear_shutoff(consumer()) :: :ok | {:error, :no_entitlement}
   def clear_shutoff(consumer) do
     update_entitlement(consumer, %{
@@ -328,28 +288,13 @@ defmodule GBrain.Inference do
   # === Auto-shutoff ==============================================
 
   @doc """
-  Called after every successfully-recorded inference call. Checks
-  whether this consumer's month-to-date spend has crossed the
-  entitlement's threshold; if so, trips the breaker and returns the
-  trip details so the caller (the proxy) can dispatch an operator
-  alert. Idempotent — once shut off, the next call's `shutoff?` guard
-  short-circuits before this ever runs.
+  Called after every successfully-recorded inference call. Trips the
+  shutoff breaker if month-to-date spend has crossed the entitlement
+  threshold. Returns the trip details on a fresh trip so the caller
+  can fire an operator alert; idempotent once shut off.
 
-  Threshold resolution:
-
-    1. Read `entitlement.threshold_cents`. Nil → fall back to the
-       system-wide floor at `config :gbrain, :inference,
-       :max_threshold_cents` (defaults to 100_000 = $1000).
-    2. Clamp to that same floor either way, so a fat-fingered plan
-       value can't accidentally widen the cap past the safety floor.
-
-  Returns `:ok` if nothing tripped, or `{:tripped, %{spend_cents,
-  threshold_cents, window_started_at}}` on a fresh trip. The caller
-  owns the side-effect (email staff, page oncall, whatever). This
-  module stays in the data layer.
-
-  Read failures / entitlement-update failures are logged but never
-  raised — bookkeeping must not break the proxy.
+  Failures (DB hiccup, etc) are logged but never raised — bookkeeping
+  must not break the proxy.
   """
   @spec maybe_auto_shutoff(consumer()) ::
           :ok
