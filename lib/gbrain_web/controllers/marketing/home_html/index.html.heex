@@ -27,37 +27,58 @@
     </div>
   </header>
 
-  <section class="max-w-5xl mx-auto w-full px-6 pt-20 pb-24">
-    <div class="max-w-3xl rise rise-1">
-      <h1 class="display text-5xl md:text-7xl leading-[1.02] tracking-tight">
-        A team brain, <span class="display-italic">up and running in minutes</span>
-      </h1>
-      <p class="mt-8 text-lg md:text-xl text-base-content/70 leading-relaxed max-w-2xl">
-        Reads the documents you don't have time for. Drafts the briefs
-        you keep putting off. Watches the sources your work depends
-        on. One brain, multiplayer, on call. Everything your team
-        wants a smart assistant to do, already set up.
-      </p>
-      <div class="mt-10 rise rise-2">
-        <.link
-          :if={!@current_user}
-          href={~p"/sign-in"}
-          class="btn btn-primary btn-lg rounded-full px-7"
-        >
-          Sign in to get started
-        </.link>
-        <.link
-          :if={@current_user}
-          navigate={~p"/workspace"}
-          class="btn btn-primary btn-lg rounded-full px-7"
-        >
-          Open your workspace
-        </.link>
-        <p class="mt-4 text-sm text-base-content/60">
-          A full agent in minutes. No servers to set up, no config
-          files, no terminal.
+  <section class="max-w-6xl mx-auto w-full px-6 pt-16 md:pt-20 pb-24">
+    <div class="grid md:grid-cols-[minmax(0,1fr)_minmax(0,0.85fr)] gap-10 md:gap-14 lg:gap-20 items-center">
+      <div class="rise rise-1 md:order-first">
+        <h1 class="display text-5xl md:text-6xl lg:text-7xl leading-[1.02] tracking-tight">
+          A team brain, <span class="display-italic">up and running in minutes</span>
+        </h1>
+        <p class="mt-8 text-lg md:text-xl text-base-content/70 leading-relaxed">
+          Reads the documents you don't have time for. Drafts the briefs
+          you keep putting off. Watches the sources your work depends
+          on. One brain, multiplayer, on call. Everything your team
+          wants a smart assistant to do, already set up.
         </p>
+        <div class="mt-10 rise rise-2">
+          <.link
+            :if={!@current_user}
+            href={~p"/sign-in"}
+            class="btn btn-primary btn-lg rounded-full px-7"
+          >
+            Sign in to get started
+          </.link>
+          <.link
+            :if={@current_user}
+            navigate={~p"/workspace"}
+            class="btn btn-primary btn-lg rounded-full px-7"
+          >
+            Open your workspace
+          </.link>
+          <p class="mt-4 text-sm text-base-content/60">
+            A full agent in minutes. No servers to set up, no config
+            files, no terminal.
+          </p>
+        </div>
       </div>
+
+      <%!--
+        The hero plate. Lives in the bucket so it's the same across
+        envs (dev / gbrain.lol / gbrain.io). Path-relative URL keeps
+        it that way. Eager + high fetchpriority because it's the LCP
+        image on this page; we want it sized 0.5x (~half the source)
+        so it loads fast but stays sharp on retina.
+      --%>
+      <figure class="rise rise-2 order-first md:order-last max-w-sm md:max-w-none mx-auto md:mx-0">
+        <img
+          src="/branding/plates/20260518T224805.854Z/picture-of-a-rocket-with-a-brain-inside-of-it-blasting-off-s/0.5x.png"
+          alt=""
+          aria-hidden="true"
+          loading="eager"
+          fetchpriority="high"
+          decoding="async"
+          class="block w-full h-auto"
+        />
+      </figure>
     </div>
   </section>
 
