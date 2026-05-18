@@ -57,6 +57,8 @@ defmodule GBrain do
       HealthDerivation,
       HealthMonitor,
       Inference,
+      Inference.Key,
+      Inference.Keys,
       Inference.Providers,
       Inference.Reports,
       Inference.Usage,

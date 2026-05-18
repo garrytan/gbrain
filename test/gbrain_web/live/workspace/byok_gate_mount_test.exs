@@ -4,8 +4,9 @@ defmodule GBrainWeb.Workspace.ByokGateMountTest do
   import Phoenix.LiveViewTest
   import GBrain.TestHelpers
 
-  alias GBrain.{Customers, Repo}
+  alias GBrain.Repo
   alias GBrain.Harnesses.Entitlement
+  alias GBrain.Inference
 
   # Security-critical boundary: a BYOK brain without a key on file must
   # never reach the chat LiveView. If this regresses the user lands in
@@ -25,8 +26,7 @@ defmodule GBrainWeb.Workspace.ByokGateMountTest do
   end
 
   defp set_byok_key!(user, provider, key) do
-    {:ok, customer} = Customers.ensure_for_user(user, "cus_test_#{user.id}")
-    {:ok, _} = Customers.set_inference_key(customer, provider, key, validator: fn _, _ -> :ok end)
+    {:ok, _} = Inference.Keys.set_byok(user, provider, key, validator: fn _, _ -> :ok end)
     :ok
   end
 

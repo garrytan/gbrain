@@ -186,27 +186,28 @@ defmodule GBrain.Harnesses do
     plan = plan_for(harness)
 
     if plan.inference[:bring_your_own_key] == true do
-      case fetch_payor_customer(harness) do
-        %{inference_provider: p} when is_binary(p) and p != "" -> false
-        _ -> true
-      end
+      not payor_has_byok?(harness)
     else
       false
     end
   end
 
-  defp fetch_payor_customer(%Harness{} = harness) do
+  defp payor_has_byok?(%Harness{} = harness) do
     query =
-      from(h in Harness,
+      from(k in GBrain.Inference.Key,
+        join: u in GBrain.Accounts.User,
+        on: u.id == k.owner_user_id,
         join: o in GBrain.Orgs.Org,
-        on: o.id == h.org_id,
-        join: c in GBrain.Customers.Customer,
-        on: c.user_id == o.payor_user_id,
+        on: o.payor_user_id == u.id,
+        join: h in Harness,
+        on: h.org_id == o.id,
         where: h.id == ^harness.id,
-        select: c
+        where: k.key_source == "customer",
+        where: is_nil(k.deleted_at),
+        limit: 1
       )
 
-    Repo.one(query)
+    Repo.exists?(query)
   end
 
   @spec get_brain_by_subscription(String.t()) :: Harness.t() | nil

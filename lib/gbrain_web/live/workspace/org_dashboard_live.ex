@@ -13,7 +13,7 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Customers, Harnesses, Orgs, Plans, Repo}
+  alias GBrain.{Harnesses, Orgs, Plans, Repo}
   alias GBrain.Harnesses.Entitlement
   alias GBrainWeb.Workspace.Layout
 
@@ -91,11 +91,8 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
     has_byok_harness? = Enum.any?(harnesses, &byok_harness?/1)
 
     if has_byok_harness? do
-      case Customers.get_for_user(%GBrain.Accounts.User{id: org.payor_user_id}) do
-        nil -> true
-        %{inference_provider: p} when is_binary(p) and p != "" -> false
-        _ -> true
-      end
+      payor = %GBrain.Accounts.User{id: org.payor_user_id}
+      GBrain.Inference.Keys.list_active_for_user(payor) == []
     else
       false
     end

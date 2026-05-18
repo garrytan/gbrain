@@ -5,16 +5,13 @@ defmodule GBrainWeb.Admin.InferenceLive do
   of *our* pocket (platform key) versus the customer's pocket (BYOK
   key the proxy swapped in).
 
+  Classification is authoritative: every `inference_usage` row carries
+  the `inference_key_id` of the credential the proxy actually used,
+  stamped at write time. No retroactive reclassification.
+
   Read-only snapshot. Refresh via the button; no live updates because
   operator dashboards benefit from a stable picture you can scroll
   without rows shifting under you.
-
-  Classification is reconstructed at read time by matching each
-  call's `(harness, provider)` against the customer's currently-
-  stored BYOK provider — see `GBrain.Inference.Reports.by_harness/1`
-  for the limitation. Adding a `billed_to` column to `inference_usage`
-  would make this authoritative; for now it's correct in the
-  steady state.
   """
 
   use GBrainWeb, :live_view

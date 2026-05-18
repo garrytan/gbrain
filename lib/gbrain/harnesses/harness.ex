@@ -15,10 +15,10 @@ defmodule GBrain.Harnesses.Harness do
     field :name, :string
     field :agent, Ecto.Enum, values: @agents, default: :openclaw
 
-    field :inference_token_hash, :binary
-    field :inference_token_enc, GBrain.Encrypted.Binary
-    field :previous_inference_token_hash, :binary
-    field :previous_inference_token_expires_at, :utc_datetime_usec
+    field :proxy_token_hash, :binary
+    field :proxy_token_enc, GBrain.Encrypted.Binary
+    field :previous_proxy_token_hash, :binary
+    field :previous_proxy_token_expires_at, :utc_datetime_usec
 
     belongs_to :org, GBrain.Orgs.Org
     has_one :entitlement, GBrain.Harnesses.Entitlement

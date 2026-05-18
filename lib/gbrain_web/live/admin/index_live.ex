@@ -11,7 +11,7 @@ defmodule GBrainWeb.Admin.IndexLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Accounts, Customers, Harnesses, Inference, Orgs, Repo, Waitlist}
+  alias GBrain.{Accounts, Harnesses, Inference, Orgs, Repo, Waitlist}
   alias GBrain.Harnesses.Harness
   alias GBrain.Promos.PromoLink
 
@@ -49,7 +49,7 @@ defmodule GBrainWeb.Admin.IndexLive do
       harnesses: Repo.aggregate(Harness, :count, :id),
       users: Repo.aggregate(Accounts.User, :count, :id),
       orgs: Repo.aggregate(Orgs.Org, :count, :id),
-      byok_keys: Customers.count_with_byok(),
+      byok_keys: Inference.Keys.count_active_customer(),
       promos_total: Repo.aggregate(PromoLink, :count, :id),
       promos_unredeemed:
         Repo.aggregate(

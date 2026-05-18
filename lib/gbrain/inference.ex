@@ -7,7 +7,7 @@ defmodule GBrain.Inference do
 
   - **mint** at provision time. Plaintext returned exactly once;
     only the SHA-256 hash is persisted from there on.
-  - **rotate** moves the current hash to `previous_inference_token_hash`
+  - **rotate** moves the current hash to `previous_proxy_token_hash`
     with a 60-second expiry; both old and new tokens are valid in
     that window so in-flight requests don't 401 during a restart.
   - **revoke** nulls both hashes; next call returns 401.
@@ -27,7 +27,7 @@ defmodule GBrain.Inference do
   alias GBrain.Repo
   alias GBrain.Harnesses.Harness
   alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
-  alias GBrain.Inference.{Pricing, Usage}
+  alias GBrain.Inference.{Key, Pricing, Usage}
 
   import Ecto.Query
 
@@ -56,10 +56,10 @@ defmodule GBrain.Inference do
     Harness
     |> Repo.get!(id)
     |> Ecto.Changeset.change(%{
-      inference_token_hash: hash,
-      inference_token_enc: plaintext,
-      previous_inference_token_hash: nil,
-      previous_inference_token_expires_at: nil
+      proxy_token_hash: hash,
+      proxy_token_enc: plaintext,
+      previous_proxy_token_hash: nil,
+      previous_proxy_token_expires_at: nil
     })
     |> Repo.update()
     |> case do
@@ -70,14 +70,14 @@ defmodule GBrain.Inference do
 
   @doc """
   Idempotent mint. If the consumer already has a current token, return
-  its plaintext (decrypted from `inference_token_enc`). Otherwise mint
+  its plaintext (decrypted from `proxy_token_enc`). Otherwise mint
   a new one. Used by provisioning code that needs to know the plaintext
   to inject as an env var — safe to call on every restart.
   """
   @spec ensure_token(consumer()) :: {:ok, String.t()} | {:error, term()}
   def ensure_token({:harness, id}) do
     case Repo.get!(Harness, id) do
-      %{inference_token_enc: plaintext} when is_binary(plaintext) and plaintext != "" ->
+      %{proxy_token_enc: plaintext} when is_binary(plaintext) and plaintext != "" ->
         {:ok, plaintext}
 
       _ ->
@@ -104,10 +104,10 @@ defmodule GBrain.Inference do
 
     row
     |> Ecto.Changeset.change(%{
-      inference_token_hash: new_hash,
-      inference_token_enc: plaintext,
-      previous_inference_token_hash: row.inference_token_hash,
-      previous_inference_token_expires_at: expires_at
+      proxy_token_hash: new_hash,
+      proxy_token_enc: plaintext,
+      previous_proxy_token_hash: row.proxy_token_hash,
+      previous_proxy_token_expires_at: expires_at
     })
     |> Repo.update()
     |> case do
@@ -127,10 +127,10 @@ defmodule GBrain.Inference do
     Harness
     |> Repo.get!(id)
     |> Ecto.Changeset.change(%{
-      inference_token_hash: nil,
-      inference_token_enc: nil,
-      previous_inference_token_hash: nil,
-      previous_inference_token_expires_at: nil
+      proxy_token_hash: nil,
+      proxy_token_enc: nil,
+      previous_proxy_token_hash: nil,
+      previous_proxy_token_expires_at: nil
     })
     |> Repo.update!()
 
@@ -153,9 +153,9 @@ defmodule GBrain.Inference do
     query =
       from(r in Harness,
         where:
-          r.inference_token_hash == ^hash or
-            (r.previous_inference_token_hash == ^hash and
-               r.previous_inference_token_expires_at > ^now),
+          r.proxy_token_hash == ^hash or
+            (r.previous_proxy_token_hash == ^hash and
+               r.previous_proxy_token_expires_at > ^now),
         select: r.id,
         limit: 1
       )
@@ -164,56 +164,6 @@ defmodule GBrain.Inference do
       nil -> nil
       id -> {:harness, id}
     end
-  end
-
-  # === BYOK lookup =================================================
-  #
-  # Resolve the consumer's customer-provided inference key. The proxy
-  # uses this to decide whether to substitute the customer's key for
-  # the platform's. See docs/plans/byok.md.
-
-  @doc """
-  Look up the customer-provided inference key for this consumer.
-  Returns `{:ok, key}` when the consumer's owning user has a key on
-  file AND its provider matches the requested one; otherwise `:none`.
-
-  Resolution chain: `{:harness, id}` → Harness → Org → payor User →
-  Customer → inference_key. Any missing link returns `:none` and the
-  caller falls back to the platform key.
-  """
-  @spec byok_key(consumer(), atom() | String.t()) :: {:ok, String.t()} | :none
-  def byok_key({:harness, harness_id}, provider) do
-    case load_byok_customer(harness_id) do
-      nil -> :none
-      customer -> GBrain.Customers.inference_key(customer, provider)
-    end
-  end
-
-  @doc """
-  True if the consumer has *any* BYOK key on file. Used by the proxy
-  to decide whether to skip the platform shutoff gate (BYOK customers
-  are paying their provider direct; the platform cap doesn't apply).
-  """
-  @spec byok?(consumer()) :: boolean()
-  def byok?({:harness, harness_id}) do
-    case load_byok_customer(harness_id) do
-      %{inference_provider: p} when is_binary(p) and p != "" -> true
-      _ -> false
-    end
-  end
-
-  defp load_byok_customer(harness_id) do
-    query =
-      from(h in Harness,
-        join: o in GBrain.Orgs.Org,
-        on: o.id == h.org_id,
-        join: c in GBrain.Customers.Customer,
-        on: c.user_id == o.payor_user_id,
-        where: h.id == ^harness_id,
-        select: c
-      )
-
-    Repo.one(query)
   end
 
   defp generate_token do
@@ -229,6 +179,14 @@ defmodule GBrain.Inference do
   Append a row to `inference_usage`. When `attrs.idempotency_key` is
   present and the same (consumer, key) pair has already been
   recorded, returns the existing row instead of inserting a duplicate.
+
+  Required attrs `inference_key_id`, `cost_cents`, `price_cents` are
+  derived automatically when missing: the system key for the row's
+  provider supplies the FK, and `Pricing.cost_cents/1` supplies the
+  dollar amount (margin = 0 today). The proxy passes them in
+  explicitly because it's already resolved the live key on the
+  hot path; other callers (tests, future internal record-keepers)
+  can omit them.
   """
   @spec record_call(consumer(), map()) :: {:ok, Usage.t()} | {:error, term()}
   def record_call({kind, id}, attrs) do
@@ -236,6 +194,7 @@ defmodule GBrain.Inference do
       attrs
       |> Map.put(:consumer_type, Atom.to_string(kind))
       |> Map.put(:consumer_id, id)
+      |> ensure_billing_fields()
 
     case Map.get(attrs, :idempotency_key) do
       key when is_binary(key) ->
@@ -247,6 +206,28 @@ defmodule GBrain.Inference do
         |> Repo.insert()
     end
   end
+
+  defp ensure_billing_fields(attrs) do
+    cost = Map.get(attrs, :cost_cents) || Pricing.cost_cents(attrs)
+
+    attrs
+    |> Map.put_new(:inference_key_id, default_inference_key_id(attrs))
+    |> Map.put_new(:cost_cents, cost)
+    |> Map.put_new(:price_cents, cost)
+  end
+
+  defp default_inference_key_id(%{provider: provider}) when is_binary(provider) do
+    from(k in Key,
+      where: k.provider == ^provider,
+      where: k.key_source == "system",
+      where: is_nil(k.deleted_at),
+      select: k.id,
+      limit: 1
+    )
+    |> Repo.one()
+  end
+
+  defp default_inference_key_id(_), do: nil
 
   defp insert_idempotent(attrs, key, kind, id) do
     consumer_type = Atom.to_string(kind)

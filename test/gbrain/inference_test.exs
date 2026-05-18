@@ -31,7 +31,7 @@ defmodule GBrain.InferenceTest do
       assert String.starts_with?(token, "gbi_h_")
 
       reloaded = Repo.get!(Harness, h.id)
-      assert reloaded.inference_token_hash == :crypto.hash(:sha256, token)
+      assert reloaded.proxy_token_hash == :crypto.hash(:sha256, token)
     end
 
     test "find_consumer_by_token rejects tokens with unknown prefixes", _ do
@@ -89,7 +89,7 @@ defmodule GBrain.InferenceTest do
       # Force the previous-token expiry into the past.
       Repo.get!(Harness, h.id)
       |> Ecto.Changeset.change(%{
-        previous_inference_token_expires_at: DateTime.add(DateTime.utc_now(), -60, :second)
+        previous_proxy_token_expires_at: DateTime.add(DateTime.utc_now(), -60, :second)
       })
       |> Repo.update!()
 
@@ -336,54 +336,6 @@ defmodule GBrain.InferenceTest do
     test "shutoff? still returns false (mid-provision is not 'shut off')",
          %{orphan: orphan} do
       refute Inference.shutoff?({:harness, orphan.id})
-    end
-  end
-
-  describe "byok_key/2 and byok?/1" do
-    setup do
-      payor = user_fixture()
-      org = org_fixture(creator: payor)
-      harness = harness_fixture(org)
-      consumer = {:harness, harness.id}
-
-      {:ok, customer} = GBrain.Customers.ensure_for_user(payor, "cus_byok_test")
-      {:ok, payor: payor, org: org, harness: harness, consumer: consumer, customer: customer}
-    end
-
-    test "byok_key returns :none when no key is on file", %{consumer: c} do
-      assert Inference.byok_key(c, :anthropic) == :none
-      assert Inference.byok_key(c, "openai") == :none
-    end
-
-    test "byok_key returns the key when the payor user has one for that provider",
-         %{consumer: c, customer: customer} do
-      {:ok, _} =
-        GBrain.Customers.set_inference_key(customer, "anthropic", "sk-ant-paid-by-customer",
-          validator: fn _, _ -> :ok end
-        )
-
-      assert {:ok, "sk-ant-paid-by-customer"} = Inference.byok_key(c, :anthropic)
-      assert Inference.byok_key(c, :openai) == :none
-    end
-
-    test "byok? mirrors byok_key — true once a key is on file, regardless of provider",
-         %{consumer: c, customer: customer} do
-      refute Inference.byok?(c)
-
-      {:ok, _} =
-        GBrain.Customers.set_inference_key(customer, "openai", "sk-proj-customer",
-          validator: fn _, _ -> :ok end
-        )
-
-      assert Inference.byok?(c)
-    end
-
-    test "returns :none for an orphan harness whose payor has no Customer row" do
-      org = org_fixture()
-      orphan = harness_fixture(org)
-
-      assert Inference.byok_key({:harness, orphan.id}, :anthropic) == :none
-      refute Inference.byok?({:harness, orphan.id})
     end
   end
 end

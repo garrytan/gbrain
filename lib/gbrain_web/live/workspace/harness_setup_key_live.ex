@@ -18,7 +18,8 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Customers, Harnesses}
+  alias GBrain.Harnesses
+  alias GBrain.Inference
   import GBrainWeb.Workspace.UI
 
   @impl true
@@ -51,13 +52,10 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLive do
   end
 
   defp assign_state(socket, user, harness) do
-    customer = Customers.get_for_user(user)
-
     socket
     |> assign(:page_title, "Activate your brain")
     |> assign(:user, user)
     |> assign(:harness, harness)
-    |> assign(:customer, customer)
     |> assign(:inference_form_provider, "anthropic")
     |> assign(:inference_form_error, nil)
   end
@@ -71,22 +69,13 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLive do
   def handle_event("save-inference-key", %{"inference" => params}, socket) do
     provider = params["provider"] || "anthropic"
     raw_key = params["key"] |> to_string() |> String.trim()
-    customer = ensure_customer!(socket)
 
     cond do
-      is_nil(customer) ->
-        {:noreply,
-         assign(
-           socket,
-           :inference_form_error,
-           "We need a billing account on file before saving a key. Open billing first."
-         )}
-
       raw_key == "" ->
         {:noreply, assign(socket, :inference_form_error, "Paste a key to continue.")}
 
       true ->
-        case Customers.set_inference_key(customer, provider, raw_key) do
+        case Inference.Keys.set_byok(socket.assigns.user, provider, raw_key) do
           {:ok, _updated} ->
             {:noreply,
              socket
@@ -134,32 +123,6 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLive do
                "Couldn't save the key. Try again in a moment."
              )}
         end
-    end
-  end
-
-  # Promo / comp redemption may have skipped Stripe Checkout, which
-  # means no `customers` row exists yet for the payor. Mint one so
-  # the BYOK key has somewhere to land.
-  #
-  # TODO: confirm this is the right behavior with the promo flow once
-  # wired up. If the promo redemption controller already inserts a
-  # `customers` row (synthetic `stripe_customer_id`), this can become
-  # a plain lookup.
-  defp ensure_customer!(socket) do
-    case socket.assigns.customer do
-      nil ->
-        # The synthetic id ("comp_<user_id>") satisfies the NOT NULL +
-        # unique index on stripe_customer_id without claiming to be a
-        # real Stripe Customer. If the user later goes through Checkout,
-        # `Customers.ensure_for_user/2` is idempotent and won't overwrite
-        # the synthetic id.
-        case Customers.ensure_for_user(socket.assigns.user, "comp_#{socket.assigns.user.id}") do
-          {:ok, customer} -> customer
-          {:error, _} -> nil
-        end
-
-      customer ->
-        customer
     end
   end
 
