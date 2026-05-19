@@ -30,6 +30,15 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
     end
   end
 
+  describe "POST /checkout/credit-pack — buy a credit pack" do
+    test "anonymous POST bounces to /sign-in with the credit-pack URL preserved",
+         %{conn: conn} do
+      conn = post(conn, ~p"/checkout/credit-pack")
+      assert redirected_to(conn) =~ "/sign-in"
+      assert redirected_to(conn) =~ "credit-pack"
+    end
+  end
+
   describe "GET /checkout/harness/:plan_id — start checkout" do
     test "anonymous visit bounces to /sign-in with the plan preserved", %{conn: conn} do
       conn = get(conn, ~p"/checkout/harness/explorer")

@@ -109,6 +109,48 @@ defmodule GBrainWeb.Billing.CheckoutController do
     conn |> put_flash(:error, "Missing checkout session.") |> redirect(to: ~p"/")
   end
 
+  # ── Credit-pack flow ─────────────────────────────────────────────
+
+  @doc """
+  POST /checkout/credit-pack — start a one-time Stripe Checkout for a
+  `$100` credit pack. The user's default org gets the credit on
+  payment_intent.succeeded (handled by the Stripe webhook). Customer
+  is bounced to sign-in if anonymous.
+
+  Success URL bounces them back to the workspace; cancel goes to
+  workspace as well. The deposit happens via webhook, not via the
+  success-redirect handler — same idempotency pattern as subscription
+  invoices.
+  """
+  def credit_pack(conn, _params) do
+    case conn.assigns[:current_user] do
+      nil ->
+        conn |> redirect(to: ~p"/sign-in?return_to=#{~p"/checkout/credit-pack"}")
+
+      user ->
+        {:ok, org} = Orgs.ensure_default_for(user)
+
+        case Stripe.create_credit_pack_checkout_session(org.id,
+               success_url: GBrainWeb.Endpoint.url() <> ~p"/workspace?credits_added=1",
+               cancel_url: GBrainWeb.Endpoint.url() <> ~p"/workspace",
+               customer_email: user.email
+             ) do
+          {:ok, %{url: url}} ->
+            redirect(conn, external: url)
+
+          {:error, reason} ->
+            Logger.warning("[checkout/credit-pack] couldn't start: #{inspect(reason)}")
+
+            conn
+            |> put_flash(
+              :error,
+              "Couldn't start the credit purchase. Try again — and if it keeps happening, get in touch."
+            )
+            |> redirect(to: ~p"/workspace")
+        end
+    end
+  end
+
   @doc false
   # The success URL carries the Stripe session_id in the query string
   # — meaning anyone who lands on it (link forwarded, browser history

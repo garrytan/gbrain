@@ -139,6 +139,7 @@ defmodule GBrainWeb.Router do
     get "/checkout/harness", CheckoutController, :harness
     get "/checkout/harness/:plan_id", CheckoutController, :harness_start
     get "/checkout/success", CheckoutController, :success
+    post "/checkout/credit-pack", CheckoutController, :credit_pack
     get "/billing/portal", PortalController, :show
   end
 
