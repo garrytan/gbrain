@@ -15,11 +15,14 @@ class ApplicationController < ActionController::Base
 
   # Controllers whose actions are reachable on the Garry's Guide host.
   # Anything else 301s back to garryslist.org. Keep this small and explicit.
+  # `errors` is in the list so 404s on GG render on the GG host (with GG's
+  # outlet.site_name) instead of being redirected to garryslist.org/404.
   GARRYS_GUIDE_ALLOWED_CONTROLLERS = %w[
     elections
     ballots
     offices
     candidates
+    errors
   ].freeze
 
   # Changes to the importmap will invalidate the etag for HTML responses

@@ -651,6 +651,52 @@ body.ra a:focus-visible {
 }
 
 /* ============================================================
+   Errors (404 page)
+   ============================================================ */
+
+.ra-404 {
+  padding: 80px 20px;
+  text-align: center;
+  max-width: 560px;
+  margin: 0 auto;
+}
+.ra-404-code {
+  font-family: var(--display);
+  font-size: clamp(48px, 12vw, 96px);
+  color: var(--accent);
+  line-height: 1;
+  margin-bottom: 32px;
+  text-shadow: 4px 4px 0 var(--shadow);
+}
+.ra-404-headline {
+  font-family: var(--pixel);
+  font-size: 32px;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  margin-bottom: 16px;
+  color: var(--text);
+}
+.ra-404-body {
+  font-family: var(--mono);
+  font-size: 14px;
+  color: var(--text-muted);
+  margin-bottom: 32px;
+  line-height: 1.5;
+}
+.ra-404-back {
+  font-family: var(--mono);
+  font-size: 14px;
+}
+.ra-404-back a {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+.ra-404-back a:hover {
+  color: var(--accent-strong);
+}
+
+/* ============================================================
    Responsive
    ============================================================ */
 

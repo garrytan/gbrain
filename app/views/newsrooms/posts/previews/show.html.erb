@@ -3,7 +3,7 @@
 <% inline_comments = @draft_comments.reject(&:overall?) %>
 
 <% content_for :editor_actions do %>
-  <%= link_to post_url(@post, host: @post.newsroom.outlet.host), target: "_blank", rel: "noopener",
+  <%= link_to @view_url, target: "_blank", rel: "noopener",
         class: "inline-flex items-center gap-1.5 px-3 py-1.5 text-sm font-medium rounded border transition-colors",
         style: "border-color: var(--fog-dark); color: var(--earth-dark); background: white;" do %>
     View on Site

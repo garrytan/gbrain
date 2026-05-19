@@ -1027,4 +1027,11 @@ Rails.application.routes.draw do
     get "test/draft_review_token", to: "test_support#draft_review_token"
     get "test/reply_to_address", to: "test_support#reply_to_address"
   end
+
+  # Error pages. Reached via `config.exceptions_app = routes` (set in
+  # config/application.rb) — Rails dispatches a sub-request to /404 on any
+  # ActionController::RoutingError so the outlet-aware ErrorsController
+  # renders an outlet-themed page (RA gets its 8-bit treatment via
+  # app/outlets/root_access/views/errors/not_found.html.erb).
+  match "/404", to: "errors#not_found", via: :all
 end

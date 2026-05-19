@@ -40,10 +40,31 @@ class Newsrooms::Posts::PreviewsControllerTest < ActionDispatch::IntegrationTest
     get newsrooms_post_preview_path(ra_newsroom, ra_post)
     assert_response :success
 
-    expected_host = ra_newsroom.outlet.host
-    # View on Site uses post_url with explicit host: → absolute URL on the outlet host
-    assert_match %r{href="https?://#{Regexp.escape(expected_host)}/[^"]*">[^<]*View on Site}m, response.body,
-      "Expected 'View on Site' to link to outlet host #{expected_host}; got: #{response.body[/href="[^"]*">[^<]*View on Site/]&.truncate(200) || '(no match)'}"
+    # View on Site builds an absolute URL on the outlet's host.
+    assert_select %(a[href*="://#{ra_newsroom.outlet.host}/"]), text: /View on Site/
+  end
+
+  # ─── View on Site routes drafts through the review URL ──────────
+  # Public /posts/:slug 404s for drafts by design. The button has to
+  # point at the token-gated /review/:token path so editors can see
+  # what readers will see, rendered on the outlet's host.
+
+  test "view on site uses /review/:token URL when post is a draft" do
+    assert @post.draft?, "fixture sanity"
+
+    get newsrooms_post_preview_path(@newsroom, @post)
+    assert_response :success
+    assert_select %(a[href*="/review/"]), text: /View on Site/
+  end
+
+  test "view on site uses public /posts/:slug when post is published" do
+    @post.update!(status: "published", published_at: Time.current)
+
+    get newsrooms_post_preview_path(@newsroom, @post)
+    assert_response :success
+    assert_select %(a[href*="/posts/"]), text: /View on Site/
+    assert_select %{a[href*="/review/"]:contains("View on Site")}, false,
+      "must NOT use /review for published posts"
   end
 
   private

@@ -4,6 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.19.5] - 2026-05-19
+
+### Added
+- **Outlet-aware 404 page.** `public/404.html` was a static file with hardcoded GL branding, served identically on every host. Replaced with a dynamic `ErrorsController` wired via `config.exceptions_app = routes`. Each outlet renders its own 404: RA gets an 8-bit "Signal lost." treatment in its own palette (dark bg, orange accent, JetBrains Mono); GL gets the standard look via the shared layout's outlet vars. New templates live at `app/views/errors/not_found.html.erb` (default) and `app/outlets/root_access/views/errors/not_found.html.erb` (RA-themed), picked up automatically by the outlet's prepended view path.
+
+### Fixed
+- **"View on Site" in the post editor preview no longer 404s for draft posts.** It was using `post_url(@post, host: outlet.host)`, but the public `/posts/:slug` route is restricted to published posts by design. For drafts it now routes through the existing token-gated `/review/:token` URL on the outlet's host so editors can see what readers will see during review. Published/hidden posts continue to hit the public URL.
+- **RA OG image was GL's bear logo.** The OG meta tag was already outlet-aware (`outlet.og_image` → `root_access/images/og.png`), but the file at that path was a placeholder copy of GL's bear logo. Social previews of RA posts without a featured image were showing GL branding on what should be a YC publication. Replaced with a base RA OG (dark bg, orange "ROOT ACCESS" in mono caps, cream tagline). 1200×630. Not pixel-art (RA's signature) but on-palette and clearly RA — a designer can refine.
+
 ## [1.34.19.4] - 2026-05-19
 
 ### Fixed

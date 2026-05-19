@@ -1,0 +1,14 @@
+<% content_for :title do %>Page not found — <%= outlet.site_name %><% end %>
+
+<%# Note: layouts/application.html.erb already wraps yield in <main>, so this
+    is a <section> (no nested <main>). Centering via mx-auto + py rather than
+    min-h grid because the parent <main> doesn't establish a sizing context. %>
+<section class="max-w-md mx-auto text-center px-6 py-24">
+  <div class="font-display text-7xl sm:text-8xl font-semibold leading-none text-bridge mb-6">404</div>
+  <h1 class="font-display text-2xl font-semibold text-earth-dark mb-4">Page not found</h1>
+  <p class="text-base text-hills mb-6">The page you were looking for doesn't exist. It may have been moved or deleted.</p>
+  <p>
+    <%= link_to "Back to #{outlet.site_name}", "/",
+          class: "font-bold underline underline-offset-2 text-bridge hover:text-bridge-dark" %>
+  </p>
+</section>

@@ -9,6 +9,10 @@ Rails.application.configure do
   # at the local Rails server, e.g. `curl -H "Host: garrysguide.lvh.me" http://localhost:3000/`).
   config.hosts << /\Agarrysguide\.[a-z\.]+\z/
   config.hosts << "garrysguide.lvh.me"
+  # Allow Root Access hosts (prod + staging) so devs can point a Host header
+  # at the local Rails server to test outlet-specific views (404 page, etc.).
+  config.hosts << "root.ycombinator.com"
+  config.hosts << "root.ycstage.com"
 
   # Make code changes take effect immediately without server restart.
   config.enable_reloading = true

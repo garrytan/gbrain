@@ -76,5 +76,13 @@ module Garryslist
       "Referrer-Policy" => "strict-origin-when-cross-origin",
       "Permissions-Policy" => "camera=(), microphone=(), geolocation=()"
     )
+
+    # Route exceptions through the app's own routes so ErrorsController can
+    # render outlet-aware 404 pages (RA gets its 8-bit treatment, GL gets
+    # the standard treatment). Without this, Rails serves `public/404.html`
+    # statically — same page on every host, ignoring branding.
+    # public/404.html stays as the ultimate fallback if ErrorsController
+    # itself blows up.
+    config.exceptions_app = ->(env) { Rails.application.routes.call(env) }
   end
 end
