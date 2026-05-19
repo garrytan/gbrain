@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.19.3] - 2026-05-19
+
+### Fixed
+- **Post title and subtitle now actually have visible breathing room.** The previous bump (v1.34.19.1) raised the bottom-margin to `mb-6 sm:mb-7` (24/28px) but kept `line-height: 1.05` on the headline. With leading that tight, the serif descenders (the `y` in "Friday.") sit at the very bottom of the line-box and visually eat into the margin space — so the deck still looked mashed against the title, especially on Root Access with its mono-font subtitle. Loosened headline leading to `1.15` (descenders now fit inside the line-box) and bumped margin to `mb-8 sm:mb-10` (32/40px). Real visual gap is now ~45px+ between descender bottom and subtitle text top.
+
 ## [1.34.19.2] - 2026-05-19
 
 ### Fixed
