@@ -93,6 +93,7 @@ defmodule GBrain.Infra.MachineAdapter do
           required(:restart_count) => non_neg_integer(),
           required(:events) => [machine_event()],
           optional(:image_ref) => String.t() | nil,
+          optional(:image_digest) => String.t() | nil,
           optional(:exit_code) => integer() | nil,
           optional(:oom_killed) => boolean()
         }

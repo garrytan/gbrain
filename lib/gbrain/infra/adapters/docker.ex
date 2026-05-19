@@ -249,7 +249,13 @@ defmodule GBrain.Infra.Adapters.Docker do
     restart_count = state["RestartCount"] || 0
     exit_code = state["ExitCode"]
     oom = state["OOMKilled"] || false
-    image_ref = container["Config"]["Image"] || container["Image"]
+
+    # `Config.Image` is the ref the container was created with
+    # ("gbrain-runtime-openclaw:dev" — possibly mutable tag).
+    # Top-level `Image` is the immutable image-ID Docker resolved
+    # to (typically `sha256:...`); that's the actual bytes running.
+    requested_image = container["Config"]["Image"] || container["Image"]
+    actual_digest = container["Image"]
 
     events =
       []
@@ -261,7 +267,8 @@ defmodule GBrain.Infra.Adapters.Docker do
       state: state_atom,
       restart_count: restart_count,
       events: events,
-      image_ref: image_ref,
+      image_ref: requested_image,
+      image_digest: actual_digest,
       exit_code: exit_code,
       oom_killed: oom
     }

@@ -175,6 +175,12 @@ defmodule GBrain.Infra.Adapters.FlyTest do
       body = %{
         "state" => "started",
         "config" => %{"image" => "registry.fly.io/runtime:abc"},
+        "image_ref" => %{
+          "registry" => "registry.fly.io",
+          "repository" => "runtime",
+          "tag" => "abc",
+          "digest" => "sha256:deadbeef"
+        },
         "events" => [
           %{
             "type" => "start",
@@ -201,11 +207,41 @@ defmodule GBrain.Infra.Adapters.FlyTest do
                state: :started,
                restart_count: 1,
                image_ref: "registry.fly.io/runtime:abc",
+               image_digest: "sha256:deadbeef",
                events: events
              } = Fly.snapshot_from_machine(body)
 
       assert length(events) == 3
       assert hd(events).type == "start"
+    end
+
+    test "image_digest comes from image_ref.digest, not config.image — that's the immutable identity" do
+      body = %{
+        "state" => "started",
+        # config.image asks for `:latest` — mutable
+        "config" => %{"image" => "registry.fly.io/gbrain-runtime-openclaw:latest"},
+        # image_ref.digest is the SHA Fly actually pulled — immutable
+        "image_ref" => %{
+          "tag" => "latest",
+          "digest" => "sha256:c7ceecc7"
+        },
+        "events" => []
+      }
+
+      assert %{
+               image_ref: "registry.fly.io/gbrain-runtime-openclaw:latest",
+               image_digest: "sha256:c7ceecc7"
+             } = Fly.snapshot_from_machine(body)
+    end
+
+    test "image_digest is nil when image_ref is missing (e.g. machine not yet booted)" do
+      body = %{
+        "state" => "created",
+        "config" => %{"image" => "registry.fly.io/runtime:abc"},
+        "events" => []
+      }
+
+      assert %{image_digest: nil} = Fly.snapshot_from_machine(body)
     end
 
     test "no launch in window means we still count exits (conservative)" do

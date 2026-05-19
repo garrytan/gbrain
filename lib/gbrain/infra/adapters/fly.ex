@@ -384,13 +384,21 @@ defmodule GBrain.Infra.Adapters.Fly do
       |> Enum.reject(&is_nil/1)
 
     state = parse_state(Map.get(body, "state", ""))
-    image_ref = get_in(body, ["config", "image"]) || Map.get(body, "image_ref")
+
+    # `config.image` is the ref string we asked Fly to use ("…:latest"
+    # — possibly mutable). `image_ref.digest` is the immutable SHA the
+    # machine actually pulled and is currently running. The mothership
+    # uses the digest to detect drift across machines that all asked
+    # for `:latest` but landed on different builds.
+    requested_image = get_in(body, ["config", "image"]) || Map.get(body, "image_ref")
+    actual_digest = get_in(body, ["image_ref", "digest"])
 
     %{
       state: state,
       restart_count: count_restarts(events),
       events: events,
-      image_ref: image_ref,
+      image_ref: requested_image,
+      image_digest: actual_digest,
       exit_code: latest_exit_code(events),
       oom_killed: any_oom?(events)
     }
