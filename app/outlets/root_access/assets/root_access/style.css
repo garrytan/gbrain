@@ -122,9 +122,17 @@ body.ra {
   }
 }
 
-a { color: inherit; text-decoration: none; }
-ul { list-style: none; margin: 0; padding: 0; }
-h1, h2, h3 { margin: 0; font-weight: 500; }
+/* Element resets — wrapped in @layer base so Tailwind utilities
+   (in @layer utilities) can override them. Unlayered rules always win
+   over any layer regardless of specificity, so without this wrap a
+   utility like `.mb-8` on a post `<h1>` is silently stomped by the
+   `margin: 0` reset below. Bit me in 1.34.19.1/.2/.3 trying to fix
+   title→subtitle spacing on RA posts. */
+@layer base {
+  a { color: inherit; text-decoration: none; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  h1, h2, h3 { margin: 0; font-weight: 500; }
+}
 
 /* Keyboard focus ring across all RA links. .ra-site-nav overrides this with
    the inverted-accent block (same specificity, defined later → wins there). */

@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.19.4] - 2026-05-19
+
+### Fixed
+- **RA post title→subtitle spacing finally works.** The previous three bumps (`mb-5` → `mb-6 sm:mb-7` → `mb-8 sm:mb-10`) all rendered correctly in the HTML but were silently stomped on the live page. Root cause: RA's stylesheet had `h1, h2, h3 { margin: 0 }` at the top level, **unlayered**. Tailwind v4 puts utilities in `@layer utilities`, and per the CSS cascade unlayered rules **always win over any layer regardless of specificity**. So a `.mb-8` class on an `<h1>` lost to RA's unlayered `margin: 0` even though the class has higher specificity. Wrapped RA's element resets (`a`, `ul`, `h1/h2/h3`) in `@layer base` so utilities can override them. Also dropped the inline `line-height` style on the title/subtitle in favor of `leading-[1.15]` / `leading-[1.3]` Tailwind classes — no more style-attribute escape hatches in this view.
+
 ## [1.34.19.3] - 2026-05-19
 
 ### Fixed
