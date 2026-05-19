@@ -71,7 +71,7 @@ end
 **The recording function** mothership exposes — the only thing agent modules call to push events into the stream:
 
 ```elixir
-# in GBrain.Brains (or a thin AgentControl wrapper)
+# in GBrain.Harnesses (or a thin AgentControl wrapper)
 @spec record_agent_event(Brain.t(), AgentEvent.t()) ::
         {:ok, Message.t()} | {:error, Ecto.Changeset.t()}
 def record_agent_event(%Brain{} = brain, %AgentEvent{} = event) do
@@ -215,7 +215,7 @@ LV picks up `:agent_event` rows from the existing `Brains.list_messages/2` and r
 On subscriber start (cold or after disconnect), call `sessions.preview` (or whatever method returns historical events) and merge events that aren't already in the table. If backfill itself fails, write one `:system` row noting the gap. Test against a stub gateway that returns events newer than the last seen `inserted_at`.
 
 ### M6 — Pruning + ops
-Oban worker to keep row count bounded — strategy TBD (probably "events older than N days, kept only if tied to a recent run"). Mix task `gbrain.brain.events <id>` for ad-hoc dumps, fitting the `gbrain.brain.*` family. Doc note in `docs/harness-debug.md`.
+Oban worker to keep row count bounded — strategy TBD (probably "events older than N days, kept only if tied to a recent run"). Mix task `gbrain.harness.events <id>` for ad-hoc dumps, fitting the `gbrain.harness.*` family. Doc note in `docs/harness-debug.md`.
 
 ## Open questions
 

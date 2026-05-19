@@ -51,8 +51,8 @@ in this session in `SessionSubscriber.open_subscription` (calls
 For each broken brain, on the staging mothership:
 
 ```elixir
-b = GBrain.Brains.with_runtime(GBrain.Brains.get(brain_id))
-GBrain.Brains.recover_runtime(b)
+b = GBrain.Harnesses.with_runtime(GBrain.Harnesses.get(brain_id))
+GBrain.Harnesses.recover_runtime(b)
 ```
 
 `recover_runtime/1` is a thin wrapper that:
@@ -84,7 +84,7 @@ endpoint is stamped. Pairing completes once the entrypoint finishes.
 
 The MVP shipped this session:
 
-### `Brains.Lifecycle` — single owner per Machine.status transition
+### `Harnesses.Lifecycle` — single owner per Machine.status transition
 
 Every `Machine.status` write now goes through one of:
 `mark_provisioning`, `mark_running`, `mark_degraded`, `mark_upgrading`,
@@ -121,12 +121,12 @@ needing the full session log.
 
 Layered so the operator picks the lightest tool:
 
-  * `Brains.repair_endpoint(brain)` — re-stamp `endpoint_url` from
+  * `Harnesses.repair_endpoint(brain)` — re-stamp `endpoint_url` from
     the adapter's *current* config, no machine destruction. Used
     when only mothership-side rot has invalidated the URL (port
     change, hostname format change). Logs a `:repair_worker` event
     on the timeline. Cost: one DB write + one ensure_paired.
-  * `Brains.recover_runtime(brain)` — full `recreate_machine/1` with
+  * `Harnesses.recover_runtime(brain)` — full `recreate_machine/1` with
     a `:recovery_worker` event tag prepended to the timeline.
     Replaces the container; volume preserved; idempotent
     `ensure_app` re-allocates Flycast IP if needed. Use when the
@@ -196,7 +196,7 @@ existing brains carry the stale URL forever until manually repaired.
 automatically when the adapter's `endpoint_for/2` disagrees with the
 stored `endpoint_url` would be the durable solution.
 
-Fix shape: `Brains.audit_endpoint_drift` (paralleling
+Fix shape: `Harnesses.audit_endpoint_drift` (paralleling
 `audit_tenant_drift`) — list brains whose stored URL doesn't match
 `adapter.endpoint_for/2`, repair them. Run as an Oban cron at low
 cadence.
@@ -210,9 +210,9 @@ Could put `metadata: %{"from_digest" => "...", "to_digest" => "..."}`
 on the transition row when we know both — useful for debugging
 "this harness was last on digest X" questions.
 
-### `Brains.audit_tenant_drift` still calls `Fly.Safety` directly
+### `Harnesses.audit_tenant_drift` still calls `Fly.Safety` directly
 
-The adapter audit (#79) didn't land yet. `Brains.audit_tenant_drift`
+The adapter audit (#79) didn't land yet. `Harnesses.audit_tenant_drift`
 imports `GBrain.Infra.Adapters.Fly.Safety` from the context, which
 violates the boundary rule "context is provider-neutral." Want to
 pull that into `Adapters.Fly.audit_drift` and have the context

@@ -20,7 +20,7 @@ inbox, or it's deferred.
 ## Audience for v1
 
 The first cohort is Jamie's, onboarded by hand on calls. Sales fills
-the configuration via `/admin`. No self-serve. This is deliberate:
+the configuration via `/ministry`. No self-serve. This is deliberate:
 manual onboarding teaches us what blanks the next ability needs and
 what makes a brief worth paying for.
 
@@ -28,7 +28,7 @@ what makes a brief worth paying for.
 
 ```
 1. Sales onboards a customer on a call.
-2. Sales opens /admin/orgs/<id>/abilities/government-meeting-watch
+2. Sales opens /ministry/orgs/<id>/abilities/government-meeting-watch
    and fills the form: which sources, which topics, which recipients.
 3. The form creates an AbilityInstance row + an Oban scheduled job.
 4. Daily, the worker:
@@ -251,7 +251,7 @@ These are the parts where the right shape isn't obvious yet.
 
 - **Bespoke Phoenix form for `government-meeting-watch`** — four
   fields (sources, topics, recipients, cadence). Lives at
-  `/admin/orgs/<id>/abilities/government-meeting-watch`. When ability
+  `/ministry/orgs/<id>/abilities/government-meeting-watch`. When ability
   #2 lands and 80% of its form duplicates this one, lift the
   abstraction informed by reality.
 - **Summarization prompt + brief format** — iterate hard against
@@ -265,8 +265,8 @@ These are the parts where the right shape isn't obvious yet.
   (a) we don't yet know the right questions to ask, and the manual
   cohort tells us; (b) it's a meaningful design unknown that would
   compound with everything else we're building.
-- **Multi-surface filling** (form + chat + admin all sharing a spec) —
-  deferred. Just `/admin` form for now. The user-facing form comes
+- **Multi-surface filling** (form + chat + ministry all sharing a spec) —
+  deferred. Just `/ministry` form for now. The user-facing form comes
   when self-serve makes sense.
 - **Parameter spec + type registry on ability frontmatter** —
   deferred. JSONB params per ability is the right MVP cost.
@@ -384,7 +384,7 @@ End state: an Oban job runs nightly, pulls new meetings into
 
 ### M4 — ability instance + admin form
 
-End state: Brad opens `/admin/orgs/1/abilities/government-meeting-watch`,
+End state: Brad opens `/ministry/orgs/1/abilities/government-meeting-watch`,
 fills the form, hits save, an `ability_instances` row exists with
 the right params and a scheduled next-run.
 

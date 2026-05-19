@@ -26,8 +26,8 @@ container:
 ```
 
 ## Modules
-- `GBrain.Brains.Storage` — public API: `read/3`, `write/4`, `list/2`, `history/3`, `revert/3`.
-- `GBrain.Brains.StorageServer` — one GenServer per brain under `Brains.Supervisor`, serializes all writes.
+- `GBrain.Harnesses.Storage` — public API: `read/3`, `write/4`, `list/2`, `history/3`, `revert/3`.
+- `GBrain.Harnesses.StorageServer` — one GenServer per brain under `Harnesses.Supervisor`, serializes all writes.
 - `GBrain.Infra.Git` — leaf adapter (libgit2 NIF or `System.cmd("git", …)`). Web never calls it directly.
 
 ## Flows

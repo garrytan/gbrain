@@ -15,8 +15,8 @@ mostly observation:
 | Capability | State |
 |---|---|
 | Probe alive/dead (L1 + L2) | ✅ `HealthMonitor` + `HealthDerivation`, 30s tick |
-| Provision | ✅ `Workers.ProvisionMemory` / `.ProvisionHarness` |
-| Destroy | ✅ `Workers.DeleteMemory` / `.DeleteHarness` |
+| Provision | ✅ `Workers.ProvisionHarness` |
+| Destroy | ✅ `Workers.DeleteHarness` |
 | Recovery actions | ⚠️ Mix tasks only — manual operator escape hatches |
 | Automatic recovery loop | ❌ Nothing |
 | Drift detection (machine image vs plan pin) | ❌ Nothing |
@@ -66,7 +66,7 @@ A new `GBrain.Fleet.Recovery` GenServer subscribes to HealthMonitor transitions.
 | 1 | `fly machine restart` (lightweight) | 60s |
 | 2 | `recreate_machine` (existing path — new machine, same volume) | 5 min |
 | 3 | `recreate_machine` again | 30 min |
-| 4+ | Stop attempting, emit `:fleet_recovery_exhausted` event, surface in admin | manual |
+| 4+ | Stop attempting, emit `:fleet_recovery_exhausted` event, surface in ministry | manual |
 
 Each attempt persists a row in a new `machine_recovery_attempts` table: `(machine_id, attempt_count, action, started_at, finished_at, result, reason)`. Used by the cooldown gate AND surfaced as audit log.
 
@@ -76,13 +76,13 @@ Each attempt persists a row in a new `machine_recovery_attempts` table: `(machin
 
 ### Phase 3 — Drift detection
 
-Every machine knows what image it was created with (Fly stores the image ref on the machine). Compare against `plan.docker.image` at probe time. Surface drift on the admin and tenant detail pages.
+Every machine knows what image it was created with (Fly stores the image ref on the machine). Compare against `plan.docker.image` at probe time. Surface drift on the ministry and tenant detail pages.
 
 Drift policy starts as **observe-only**: log the divergence, show a "stale image" badge in the UI. No automatic action — phase 4 makes it a controlled rollout.
 
 **Tests:** unit tests on the comparator (semver-style image refs, sha-pinned refs, tag-only refs).
 
-**Phase smoke:** bump a plan to a new sha, see existing tenants flagged "stale image" in the admin UI without anything actually changing on them.
+**Phase smoke:** bump a plan to a new sha, see existing tenants flagged "stale image" in the ministry UI without anything actually changing on them.
 
 ### Phase 4 — Rolling upgrades
 
@@ -95,7 +95,7 @@ Stale tenants (per phase 3) get reconciled to plan in waves:
 | 3 | 25% | 30 min @ healthy across wave |
 | 4 | rest | — |
 
-Reconciliation uses the existing `recreate_machine` path. Volume sticks; only the container is rolled. A failed canary or wave rolls back by pinning the plan to the pre-bump sha (operator confirms in admin UI).
+Reconciliation uses the existing `recreate_machine` path. Volume sticks; only the container is rolled. A failed canary or wave rolls back by pinning the plan to the pre-bump sha (operator confirms in ministry UI).
 
 Each wave's machines move through `:upgrading` lifecycle state — distinct from `:provisioning` and `:degraded` so the UI can show "rolling 23 machines" without confusing them with first-time provisions.
 
@@ -135,12 +135,12 @@ own document:
 
 ### Phase 6 — Aggregated visibility + blast-radius
 
-Admin gets a fleet dashboard at `/admin/fleet`:
+Ministry gets a fleet dashboard at `/ministry/fleet`:
 
 - Counts by derived status (healthy / degraded / unreachable / starting / unknown / provisioning / upgrading), with deltas over 1h.
 - Currently-in-flight upgrades + recovery attempts.
 - Recently-exhausted recovery attempts (the page-this-human list).
-- Per-tenant detail link to existing `mix gbrain.brain.info` style data.
+- Per-tenant detail link to existing `mix gbrain.harness.info` style data.
 
 Blast-radius caps configured in app config (not per-tenant for v1):
 
@@ -152,7 +152,7 @@ config :gbrain, GBrain.Fleet,
   max_recovery_attempts_per_org_per_hour: 30
 ```
 
-`Fleet.Recovery` and the upgrade scheduler check these before kicking off work. Exceeded caps queue work, surface "queued: N waiting" in the admin UI.
+`Fleet.Recovery` and the upgrade scheduler check these before kicking off work. Exceeded caps queue work, surface "queued: N waiting" in the ministry UI.
 
 **Tests:** rate-limit logic, queue ordering.
 
@@ -171,13 +171,13 @@ These belong to follow-up plans, not this one:
 - **Cost / usage telemetry.** Inference-token tracking exists; per-tenant cost rollup is its own initiative.
 - **Multi-region.** Single-region for v1.
 - **Custom recovery policies per plan tier.** Phase 2 uses one global ladder; tiered SLAs come later.
-- **Tenant-side self-service recovery UI.** Phase 5 admin dash only. Customer "restart my brain" button can come next.
+- **Tenant-side self-service recovery UI.** Phase 5 ministry dash only. Customer "restart my brain" button can come next.
 - **Alerting integrations.** We emit events; downstream consumers do whatever they want with them.
 
 ## Open questions
 
 1. **Where does `Fleet.Recovery` live in the supervision tree?** Probably sibling of `HealthMonitor` under `GBrain.Supervisor`. Restart strategy = `:permanent`, generous backoff.
-2. **Recovery attempt persistence — Repo or ETS?** Repo, because we want audit and cross-process visibility from admin. ETS adds nothing here.
+2. **Recovery attempt persistence — Repo or ETS?** Repo, because we want audit and cross-process visibility from ministry. ETS adds nothing here.
 3. **Wave selection deterministic or random?** Deterministic per-org-then-id ordering avoids surprising the same operator twice. Open.
 4. **What's the migration story for the two pre-Memory-split staging harnesses?** Probably destroy + re-provision via the new path — they predate the unified `gbrain-machines-<target>` app. Phase 3 drift detection would flag them; phase 4 rolling-upgrade can't really fix them because the app namespace itself is wrong. Pre-flight script before phase 4 lands.
 
@@ -201,7 +201,7 @@ Each phase's "phase smoke" above is the verification. Roll-up:
 - `lib/gbrain/fleet/upgrades.ex` (wave selection, rollout state machine)
 - `lib/gbrain/fleet/blast_radius.ex` (concurrent-op + per-org rate limits)
 - `priv/repo/migrations/<ts>_create_machine_recovery_attempts.exs`
-- `lib/gbrain_web/live/admin/fleet_live.ex` (the dashboard)
+- `lib/gbrain_web/live/ministry/fleet_live.ex` (the dashboard)
 - Plus tests for each module.
 
 **Modified**

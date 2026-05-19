@@ -57,9 +57,9 @@ test "ProvisionHarness is idempotent" do
 end
 ```
 
-### Brain machine state transitions
+### Harness machine state transitions
 
-Machines transition through `:pending → :provisioning → :running → :degraded → :stopped → :destroyed`. The state-machine validator on `GBrain.Brains.Machine.transition_changeset/3` rejects skipping states (you can't go pending → running).
+Machines transition through `:pending → :provisioning → :running → :degraded → :stopped → :destroyed`. The state-machine validator on `GBrain.Machines.Machine.transition_changeset/3` rejects skipping states (you can't go pending → running).
 
 State transitions go through `Harnesses` context functions, never directly on the schema.
 

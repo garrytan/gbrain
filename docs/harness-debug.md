@@ -58,7 +58,7 @@ Args after the task name go straight to `MachineAdapter.exec/2`
 
 Stream the harness's live activity bus to stdout — chat sends/replies,
 chat errors, lifecycle transitions, pairing attempts. Same data the
-`/admin/harnesses/:id/activity` page shows, terminal face. Useful for
+`/ministry/harnesses/:id/activity` page shows, terminal face. Useful for
 agents and CLI users who want to see what's happening *as* it
 happens; pair with `mix gbrain.harness.ask` in another terminal.
 
@@ -110,7 +110,7 @@ HARNESS=5 mix gbrain.harness.ssh staging -- runuser -u gbrain -- env HOME=/data 
 Both `ssh` tasks accept `--` followed by a command for one-shot
 exec. The mothership shell is the most useful primitive — once
 you're inside it, every `*.internal` hostname resolves and you can
-run all the other `gbrain.brain.*` tasks against any tenant brain
+run all the other `gbrain.harness.*` tasks against any tenant harness
 without leaving the network. `FLY_ACCESS_TOKEN` is auto-sourced
 from `.envrc`.
 
@@ -120,7 +120,7 @@ Two reasons:
 
 - **Adapter-agnostic.** Same commands work in dev and prod once Fly
   exec lands. No `if-docker-then-X-else-Y` in your head.
-- **Boundary-clean.** Tasks call `GBrain.Brains.exec/2` (a context
+- **Boundary-clean.** Tasks call `GBrain.Harnesses.exec/2` (a context
   function), which calls `MachineAdapter.exec/2`. That keeps the
   rule that web/CLI never reaches into `GBrain.Infra` directly.
 

@@ -64,7 +64,7 @@ Smaller change, does it first.
 - `priv/brains/` → `priv/plans/`.
 - `priv/brains/<id>/brain.md` → `priv/plans/<id>/plan.md`. Look at the current frontmatter keys before committing to a schema — some may read naturally under the new name, some may need renaming (e.g., `brain_image` → `image` if it exists).
 - Any test fixtures referencing the catalog.
-- Any `alias GBrain.Brains` → `alias GBrain.Plans`.
+- Any `alias GBrain.Harnesses` → `alias GBrain.Plans`.
 - `tenant.plan_id` already matches — no schema change needed.
 - Update `CLAUDE.md` catalog layout section.
 - Update architecture docs that mention "brain = catalog folder."

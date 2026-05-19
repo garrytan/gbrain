@@ -48,8 +48,8 @@ or response shape = updating exactly one wrapper. Don't open-code
 | Method | Where wrapped | What it does |
 |---|---|---|
 | `health` | `GBrain.OpenClaw.Pairing.default_ws_call/2` | Round-trip ping used by the pairing loop to confirm the brain accepts our paired connection. |
-| `skills.status` | `GBrain.Brains.list_skills/1` | Read the harness's installed/eligible skills inventory; powers `/workspace/harnesses/:id/skills`. |
-| `agent` | `GBrain.Brains.send_agent_message/3` | Send one chat-style turn into the agent and return its reply. **Two-step method** — uses `expect_final: true`. Powers `/workspace/harnesses/:id/chat`. |
+| `skills.status` | `GBrain.Harnesses.list_skills/1` | Read the harness's installed/eligible skills inventory; powers `/workspace/harnesses/:id/skills`. |
+| `agent` | `GBrain.Harnesses.send_agent_message/3` | Send one chat-style turn into the agent and return its reply. **Two-step method** — uses `expect_final: true`. Powers `/workspace/harnesses/:id/chat`. |
 | `sessions.messages.subscribe` | `GBrain.OpenClaw.SessionSubscriber.open_subscription/1` | Long-lived WS subscription to the harness's session events (tool calls, intermediate thoughts) so they stream into the chat thread as `:agent_event` rows. **Subscribe-style** — uses `OpenclawGateway.subscribe/6`, which keeps the WS open and forwards each `{type:"event"}` frame to the listener pid. |
 | `device.pair.approve` | `GBrain.OpenClaw.Pairing.default_approve/3` | In-container CLI call (not over WS) that approves a pairing request. The bootstrap step the WS handshake itself can't do until the device is approved. |
 
@@ -77,7 +77,7 @@ When OpenClaw publishes a new gateway protocol version:
    - `HARNESS=N mix gbrain.harness.info` — multi-method snapshot.
    - `HARNESS=N mix gbrain.harness.ask "ping"` — direct CLI exec
      (validates the in-container CLI still works).
-   - In iex: `GBrain.OpenClaw.chat(GBrain.Brains.get(N), "ping")`
+   - In iex: `GBrain.OpenClaw.chat(GBrain.Harnesses.get(N), "ping")`
      — exercises the `agent` two-step path.
 6. **Run tests.** `mix test` (gbrain) and
    `cd packages/openclaw_gateway && mix test`. CI runs both.

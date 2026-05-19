@@ -237,10 +237,10 @@ If a future axis requires a credential the tenant holds (e.g., per-tenant signat
 | Step | Touches | Risk |
 |---|---|---|
 | Add flycast service to mothership fly.toml; bind `/inference/*` to flycast listener only | `targets/<target>/fly.toml`, `lib/gbrain_web/router.ex` (route scoping by host) | Low — `/inference/*` is the only path moving |
-| Update `Memories.build_env/2` + `Harnesses.build_env/2` to stamp flycast URL + `unused` key | Two functions, allow-list unchanged | Low — env stamp |
+| Update `Harnesses.build_env/2` to stamp flycast URL + `unused` key | One function, allow-list unchanged | Low — env stamp |
 | Source-IP resolver in proxy | New plug, indexes `machine_fly_details.private_ip` | Low — additive |
 | Drop bearer auth from `/inference/*` route | Inference proxy plug | Low — happens together with source-IP cutover |
-| Add `tenant_blocked` column + UI flip | `Machines` schema, admin UI | Low |
+| Add `tenant_blocked` column + UI flip | `Machines` schema, ministry UI | Low |
 | Recreate tenants to pick up new env | `mix gbrain.fleet.upgrade` triggered by image bump or env-only sweep | Same as any tenant recreate |
 
 Rough size: 1–1.5 days, all reversible. Want to land it the first time we onboard a customer with strict compliance needs, or when our public inference endpoint sees its first scan attempt — whichever comes first.

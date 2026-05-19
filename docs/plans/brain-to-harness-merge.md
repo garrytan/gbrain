@@ -196,9 +196,9 @@ Atomic commits, callers-first so each commit compiles + tests pass.
 
 - **Compile gates.** `mix compile --warnings-as-errors` stays green
   after each commit.
-- **Boundary rules.** `lib/gbrain.ex` boundary declaration drops
-  `Memories.*` from `exports:` — and no module that imported
-  `GBrain.Memories` survives the cutover.
+- **Boundary rules.** `lib/gbrain.ex` boundary declaration drops the
+  removed-module exports — and no module that imported the removed
+  context survives the cutover.
 - **Migration reversibility.** Every migration before Phase 6 is
   reversible. Phase 6's drop is explicitly marked irreversible per
   `CLAUDE.md`.

@@ -279,8 +279,8 @@ In the mothership console (`./gb <target> fly ssh console -C '/app/bin/gbrain re
 
 ```elixir
 {:ok, org} = GBrain.Orgs.create(%{"name" => "Smoke", "slug" => "smoke"})
-{:ok, brain} = GBrain.Brains.create(org, %{"name" => "Smoke", "slug" => "smoke-1"})
-{:ok, _machine} = GBrain.Harnesses.provision(brain)
+{:ok, harness} = GBrain.Harnesses.create(org, %{"name" => "Smoke", "slug" => "smoke-1"})
+{:ok, _machine} = GBrain.Harnesses.provision(harness)
 ```
 
 In the Fly dashboard, verify the new app:
@@ -301,8 +301,8 @@ console to assign a public IP to a tenant app** — the next
 Tear down:
 
 ```elixir
-:ok = GBrain.Brains.destroy_machine(brain)
-GBrain.Repo.delete(brain)
+:ok = GBrain.Harnesses.destroy_machine(harness)
+GBrain.Repo.delete(harness)
 ```
 
 `destroy_machine/1` calls `destroy_app/1` after volume cleanup,

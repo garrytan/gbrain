@@ -35,7 +35,7 @@ pane that live-tails this stream, console-style.
 ## What we tried, and why it was wrong
 
 The first cut (commit pulled before merge, see this branch's history
-for the diff) added a trace pane backed by `GBrain.Brains.LogStreamer`.
+for the diff) added a trace pane backed by `GBrain.Harnesses.LogStreamer`.
 That module already broadcasts log lines on the harness's PubSub topic;
 the chat LV already subscribes; the not-ready pane already renders
 those lines via `<.setup_log>`. So plumbing was almost free — drop in

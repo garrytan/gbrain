@@ -18,9 +18,9 @@ The **customer-facing** setup guide (provision a brain, mint a connection, wire 
 | **Target** | A deploy destination — `staging` or `production`. Both compile with `MIX_ENV=:prod`; differ in credentials + Fly resources. Selected via `GBRAIN_TARGET` at runtime. Distinct from `MIX_ENV` (build env). |
 | **Mothership / control plane** | This Phoenix app. Manages users, orgs, harnesses, billing, auth. Single-region (Fly), Postgres-backed. |
 
-## The three web sections
+## Web sections
 
-The web layer is split into three named sections, reflected in routes, file paths, and module names. See [CLAUDE.md](../CLAUDE.md#web-layer-three-sections) for the full table.
+The web layer is split into named sections, reflected in routes, file paths, and module names. See [CLAUDE.md](../CLAUDE.md#web-layer-three-sections) for the full table.
 
 | Section | URLs | Modules |
 |---|---|---|
@@ -28,7 +28,10 @@ The web layer is split into three named sections, reflected in routes, file path
 | Auth | `/auth/google/*`, `/session` | `GBrainWeb.Auth.*` |
 | Billing | `/checkout/*` | `GBrainWeb.Billing.*` |
 | Workspace | `/workspace`, `/workspace/account`, `/workspace/orgs/:id` | `GBrainWeb.Workspace.*` |
-| Admin (reserved) | `/admin/*` | `GBrainWeb.Admin.*` |
+| Ministry | `/ministry/*` | `GBrainWeb.Ministry.*` |
+| Promo | `/promo/*` | `GBrainWeb.Promo.*` |
+| Inference | inference proxy endpoints | `GBrainWeb.Inference.*` |
+| Internal / Branding | `/branding/*` workshop | `GBrainWeb.Branding.*` |
 
 Marketing is anonymous-friendly. Workspace requires sign-in. Auth and billing are cross-cutting flows that move users between marketing and workspace.
 
@@ -36,23 +39,23 @@ Marketing is anonymous-friendly. Workspace requires sign-in. Auth and billing ar
 
 The system splits into two planes that scale and fail independently:
 
-1. **Mothership / control plane** — this Phoenix app. Handles auth, billing, harness lifecycle, admin (later). Single region, Postgres-backed. Low traffic, low latency sensitivity.
+1. **Mothership / control plane** — this Phoenix app. Handles auth, billing, harness lifecycle, ministry (later). Single region, Postgres-backed. Low traffic, low latency sensitivity.
 
-2. **Harness runtime data plane** — one machine + volume per brain, anywhere the configured `MachineAdapter` can run them. In dev that's Docker on the developer's laptop; in staging/prod it's Fly Machines. Each runtime is independent — no shared state across brains.
+2. **Harness runtime data plane** — one machine + volume per harness, anywhere the configured `MachineAdapter` can run them. In dev that's Docker on the developer's laptop; in staging/prod it's Fly Machines. Each runtime is independent — no shared state across harnesses.
 
 Mothership outages don't break running harnesses. Harness failures are isolated to that harness.
 
 The two planes also exchange **three flows** at runtime:
 
-- **Liveness: mothership → brain (HTTP, polled).** `HealthMonitor` ticks every 30s and probes the openclaw gateway's `/healthz` (Harness) or the gbrain MCP server's `/health` (Memory). Result lands in `machine_health` (the unified compute table — applications point at it via `harnesses.machine_id` / `memories.machine_id`) and broadcasts on `machine_health:<machine_id>`. See "Health observability" below and [`docs/healthcheck.md`](healthcheck.md).
+- **Liveness: mothership → harness (HTTP, polled).** `HealthMonitor` ticks every 30s and probes the openclaw gateway's `/healthz`. Result lands in `machine_health` (the unified compute table — applications point at it via `harnesses.machine_id`) and broadcasts on `machine_health:<machine_id>`. See "Health observability" below and [`docs/healthcheck.md`](healthcheck.md).
 
-- **Notes + cron: mothership → brain (HTTP, on demand).** For workspace UI reads, the mothership calls the `openclaw-to-gbrain-host` plugin's HTTP server inside the brain at `/gbrain/notes` and `/gbrain/cron`, gated by a per-request HS256 JWT. Pooled connections, ~10-15ms warm.
+- **Notes + cron: mothership → harness (HTTP, on demand).** For workspace UI reads, the mothership calls the `openclaw-to-gbrain-host` plugin's HTTP server inside the harness at `/gbrain/notes` and `/gbrain/cron`, gated by a per-request HS256 JWT. Pooled connections, ~10-15ms warm.
 
-- **Reasoning stream: mothership → brain (WS, long-lived).** For each `:running` brain mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the harness's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
+- **Reasoning stream: mothership → harness (WS, long-lived).** For each `:running` harness mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the harness's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
 
 ## Health observability
 
-Every running Harness and Brain (Memory) is health-probed by a single
+Every running Harness is health-probed by a single
 `HealthMonitor` GenServer in the mothership. The monitor combines two
 signals per machine on each tick:
 
@@ -61,9 +64,9 @@ signals per machine on each tick:
   reads the result via the existing `MachineAdapter.machine_health/2`
   callback. Free at scale because the platform is already polling.
 - **L2 — workload responding.** Mothership-owned. An auth'd call on
-  the runtime's existing data plane — OAuth `client_credentials` for
-  Memory's `/mcp`; channel-stamped token for OpenClaw's gateway. No
-  new auth surface; no new persistent connection.
+  the runtime's existing data plane — a channel-stamped token for
+  OpenClaw's gateway. No new auth surface; no new persistent
+  connection.
 
 A pure function (`HealthDerivation.derive/1`) combines the two probes
 plus per-machine history (consecutive failures, prior status) into a
@@ -74,8 +77,8 @@ intent), and derived (current observation) is documented in
 [`docs/healthcheck.md`](healthcheck.md).
 
 State lives in Postgres on `machine_health` (one row per
-`machines.id`, transition-driven writes only). The Harness or Memory
-that points at the machine doesn't carry health columns of its own —
+`machines.id`, transition-driven writes only). The Harness that
+points at the machine doesn't carry health columns of its own —
 the application layer is just the durable handle on top of compute.
 LiveView subscribes to `machine_health:<machine_id>` for push updates.
 
@@ -144,17 +147,11 @@ harnesses(id, org_id, name, machine_id [→ machines, nullable])
 
 harness_entitlements(id, harness_id [unique], stripe_subscription_id [unique nullable])
 
-memories(id, org_id, name, runtime,
-         machine_id [→ machines, nullable],
-         internal_client_id, internal_client_secret_enc [encrypted])
-
-memory_entitlements(id, memory_id [unique], stripe_subscription_id [unique nullable])
-
 machines(id, adapter, status, external_id, endpoint_url, last_healthy_at)
 -- adapter in :docker | :fly
 -- status: :pending | :provisioning | :running | :degraded | :upgrading | :stopped | :destroying | :destroyed
--- pure infra; no FK to any application. Harnesses and Memories
--- point at this row via their own `machine_id`.
+-- pure infra; no FK to any application. Harnesses point at this row
+-- via their own `machine_id`.
 
 machine_fly_details(id, machine_id [unique], app_name, fly_machine_id, volume_id, fly_region, private_host)
 
@@ -183,7 +180,7 @@ User-created entities (orgs, harnesses) are addressed by integer primary key in 
 
 Catalog content (`priv/abilities/<id>/`, `priv/plans/<id>/`) keeps folder-name-as-id because those are file system paths. Their public URL slugs use kebab-case per [http.md](http.md).
 
-## Brain lifecycle
+## Harness lifecycle
 
 ```
 (no harness — user is browsing marketing)
@@ -197,7 +194,7 @@ Catalog content (`priv/abilities/<id>/`, `priv/plans/<id>/`) keeps folder-name-a
    ↓
 /checkout/success?session_id=…
    ↓ create Harness row
-   ↓ create BrainEntitlement (links Stripe subscription)
+   ↓ create Harnesses.Entitlement (links Stripe subscription)
    ↓ Harnesses.enqueue_provision(harness) → Oban job
    ↓ redirect to /workspace
    ↓ (background) Workers.ProvisionHarness runs:
@@ -207,7 +204,7 @@ Catalog content (`priv/abilities/<id>/`, `priv/plans/<id>/`) keeps folder-name-a
           machine row: pending → provisioning → running
 ```
 
-State transitions go through changeset functions on `Brains.Machine` (state-machine validator). Never flip status directly.
+State transitions go through changeset functions on `Machines.Machine` (state-machine validator). Never flip status directly.
 
 ## Two axes: adapter (compute) vs agent (software)
 
@@ -229,7 +226,7 @@ See [docs/plans/harness-control-channel.md](plans/harness-control-channel.md) fo
 `GBrain.Machines` is the **only thing application code touches** for compute. The premise: *compute provisioning is its own thing — "give me a server I can run shit on" — and brain/harness are applications you install on the server.* Applications never import `GBrain.Infra.*` or construct tenant URLs.
 
 ```
-Application contexts (Memories, Harnesses)
+Application contexts (Harnesses)
                   │  Machines.{provision, destroy, http_get, http_post, exec, …}
                   ▼
 GBrain.Machines (pure compute facade)
@@ -252,8 +249,8 @@ MachineAdapter (Docker | Fly | Stub)
 Example — same code on dev (Docker) and staging (Fly):
 
 ```elixir
-def app_health(%Memory{} = memory) do
-  case current_machine(memory) do
+def app_health(%Harness{} = harness) do
+  case current_machine(harness) do
     %Machine{} = m -> Machines.http_get(m, 18789, "/health") |> classify_health_response()
     nil -> :unknown
   end
@@ -303,15 +300,15 @@ We treat anything that lives on Stripe as Stripe's source of truth. Local rows h
 `:boundary` (Hex package) checks at compile time that:
 
 ```
-GBrainWeb  ──→  GBrain (Memories, Harnesses, …)  ──→  GBrain.Machines  ──→  GBrain.Infra
- (web)         (application contexts)               (compute facade)      (Fly | Docker)
+GBrainWeb  ──→  GBrain (Harnesses, …)  ──→  GBrain.Machines  ──→  GBrain.Infra
+ (web)         (application contexts)     (compute facade)      (Fly | Docker)
 ```
 
 Two boundary rules backed by compile-time enforcement:
 
-1. **Web never reaches into Infra.** If a controller wants to provision a machine, it goes through `Memories.provision/1` (which goes through `Machines.provision/1`), not `Workers.ProvisionMemory.new/1` directly.
+1. **Web never reaches into Infra.** If a controller wants to provision a machine, it goes through `Harnesses.provision/1` (which goes through `Machines.provision/1`), not `Workers.ProvisionHarness.new/1` directly.
 
-2. **Application contexts never reach into Infra or `Req`.** `Memories`, `Harnesses`, and friends go through `GBrain.Machines` for every compute operation. `:boundary` blocks the `MachineAdapter` import; a one-line CI grep gate (`Req.` in `lib/gbrain/memories/`, `lib/gbrain/harnesses/`, `lib/gbrain_web/plugs/memory_proxy.ex` → red build) blocks the back door.
+2. **Application contexts never reach into Infra or `Req`.** `Harnesses` and friends go through `GBrain.Machines` for every compute operation. `:boundary` blocks the `MachineAdapter` import; a one-line CI grep gate (`Req.` in `lib/gbrain/harnesses/` → red build) blocks the back door.
 
 See [CLAUDE.md](../CLAUDE.md#architecture-boundaries) for the full rules and how to handle a boundary warning.
 
@@ -324,8 +321,9 @@ See [CLAUDE.md](../CLAUDE.md#architecture-boundaries) for the full rules and how
 | `GBrain.Orgs` | Orgs, memberships, payor pointer, `ensure_default_for/1` |
 | `GBrain.Plans` | Plan-tier catalog loaded from `priv/plans/*` |
 | `GBrain.Abilities` | Ability catalog loaded from `priv/abilities/*` |
-| `GBrain.Brains` | Brain CRUD + entitlement + provision/destroy |
-| `GBrain.Brains.{Brain, Entitlement, Machine, MachineFlyDetail}` | Schemas |
+| `GBrain.Harnesses` | Harness CRUD + entitlement + provision/destroy |
+| `GBrain.Harnesses.{Harness, Entitlement}` | Schemas |
+| `GBrain.Machines.{Machine, FlyDetail}` | Compute schemas |
 | `GBrain.Workers.ProvisionHarness` | Oban job calling `Harnesses.provision/1` post-checkout |
 | `GBrain.Machines` | Compute facade — `provision/destroy/start/stop/restart`, `http_get/http_post/http_request/http_stream`, `exec/get_status/machine_health`. Only thing application contexts touch for compute. |
 | `GBrain.Infra.MachineAdapter` | Behaviour. Lifecycle (`create/destroy/start/stop/restart_machine`) + one network primitive (`endpoint(machine, port)`) + ops (`exec`, `get_status`, `machine_health`). Called only by `Machines`. |
@@ -361,16 +359,16 @@ See [docs/secrets.md](secrets.md) for the threat model, the layer-by-layer contr
 ## Layer rules
 
 - **LiveViews and controllers are thin.** They handle events and render. Business logic lives in context modules (`Harnesses`, `Orgs`, `Customers`, `Plans`).
-- **Contexts are the public API.** Controllers, LiveViews, and Oban jobs call `Harnesses.*`, `Memories.*`, `Orgs.*`, etc. — never Ecto's `Repo` directly from the web layer.
-- **Applications use the Machines facade for compute.** `Memories` and `Harnesses` go through `GBrain.Machines.*` for `provision/destroy/exec/http_get/http_post/…`. They never import `MachineAdapter`, never construct tenant URLs, never import `Req` for tenant HTTP calls.
+- **Contexts are the public API.** Controllers, LiveViews, and Oban jobs call `Harnesses.*`, `Orgs.*`, etc. — never Ecto's `Repo` directly from the web layer.
+- **Applications use the Machines facade for compute.** `Harnesses` goes through `GBrain.Machines.*` for `provision/destroy/exec/http_get/http_post/…`. It never imports `MachineAdapter`, never constructs tenant URLs, never imports `Req` for tenant HTTP calls.
 - **Infra modules are stateless.** `Infra.Adapters.*` are just wrappers. No caching, no state, no side effects beyond the HTTP/CLI call.
 - **Workers don't own business logic.** Oban jobs orchestrate context calls. If a worker is doing real logic, extract it to the context.
 - **Idempotency everywhere.** Every Oban job, every webhook handler, every external API call must be safe to repeat.
 
 ## Harness runtime: tenant isolation invariant
 
-Many Harnesss run as separate containers on the same Linux host. The
-isolation rule: **no brain container has a network listener reachable
+Many Harnesses run as separate containers on the same Linux host. The
+isolation rule: **no harness container has a network listener reachable
 from outside itself.**
 
 Today (V1, `docker exec`-based control plane):
@@ -395,7 +393,7 @@ When Phase 2 lands (the mothership↔gateway WS bridge that replaces
 reach — at which point we have to:
 
 1. Drop `--auth none`. Use per-harness token auth on the gateway.
-2. Bind on a brain-specific docker network interface, not `0.0.0.0`,
+2. Bind on a harness-specific docker network interface, not `0.0.0.0`,
    or expose via a unix socket bind-mounted into the mothership.
 3. Update or delete the static checks above with an explicit
    replacement that asserts the *new* invariant (e.g. "binds only on

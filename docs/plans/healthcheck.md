@@ -86,7 +86,7 @@ deeper knowledge of what "working" means.
 ```
 
 V1 ships **alert-only** for recovery — `recommend/1` returns recommendations,
-the monitor logs them, `mix gbrain.brain.info` surfaces them, but no
+the monitor logs them, `mix gbrain.harness.info` surfaces them, but no
 auto-actions fire. Build the muscle memory; turn on automatic execution
 later when the recommendations have been trustworthy in production for
 weeks.
@@ -205,7 +205,7 @@ the monitor's GenServer state:
 
 ### Recreate / volume-preserve behavior
 
-`mix gbrain.brain.recreate` (and the harness equivalent) replaces the
+`mix gbrain.harness.recreate` (and the harness equivalent) replaces the
 container while preserving the volume. Health-state behavior:
 
 - The `memory_health` row **stays** through recreate. `consecutive_failures`
@@ -260,7 +260,7 @@ Each adapter implements it natively:
   Dockerfile's `--start-period`, `:healthy` once the configured
   `HEALTHCHECK CMD` passes, `:unhealthy` after `--retries` failures,
   `:unknown` if the container has no HEALTHCHECK directive (which
-  means we forgot to add one — fail loudly in `mix gbrain.brain.info`).
+  means we forgot to add one — fail loudly in `mix gbrain.harness.info`).
 - **`Adapters.Fly.machine_health/2`** — reads the `checks` array from
   Fly Machines API. Returns the same atom set.
 
@@ -291,10 +291,6 @@ override per-image. `curl` is already in both runtime images.
   | {:error, term()}
 ```
 
-- **`GBrain.Memories.app_health/1`** — calls
-  `mcp_call(memory, "tools/list", %{})`. Returns `:ok` on 200,
-  `:degraded` on non-200 with valid auth, `:unreachable` on transport
-  error, `:not_paired` if `internal_client_id` is nil (boot window).
 - **`GBrain.Harnesses.app_health/1`** — calls the existing auth'd
   gateway endpoint. Returns the same shape.
 
@@ -434,7 +430,7 @@ defmodule GBrain.HealthMonitor do
     {:noreply, %{state | last_tick_at: DateTime.utc_now(), last_tick_duration_ms: duration}}
   end
 
-  # Public reaper-liveness probe — used by `mix gbrain.brain.info`.
+  # Public reaper-liveness probe — used by `mix gbrain.harness.info`.
   def status do
     GenServer.call(__MODULE__, :status)
   end
@@ -452,7 +448,7 @@ Implementation notes folded into the file:
 
 - **Cold-start storm**: random jitter on first tick (line 9 above).
 - **Reaper liveness**: `HealthMonitor.status/0` exposed for `mix
-  gbrain.brain.info`. Stale (>90s since last tick) = alarm.
+  gbrain.harness.info`. Stale (>90s since last tick) = alarm.
 - **Per-machine timeout**: `Task.async_stream` with hard 10s
   per-probe ceiling. Slow brains can't block others.
 - **Telemetry**: `:gbrain.health.tick` and `:gbrain.health.probe` emitted
@@ -470,7 +466,7 @@ tables, not polymorphic, per existing pattern.)
 
 # memory_health  — NEW
 schema "memory_health" do
-  belongs_to :machine, GBrain.Memories.Machine
+  belongs_to :machine, GBrain.Machines.Machine
   field :status, Ecto.Enum,
     values: ~w(healthy degraded starting unreachable unknown)a,
     default: :unknown
@@ -483,7 +479,7 @@ end
 
 # memory_health_transitions  — NEW, sparse, append-only
 schema "memory_health_transitions" do
-  belongs_to :machine, GBrain.Memories.Machine
+  belongs_to :machine, GBrain.Machines.Machine
   field :from_status, :string
   field :to_status, :string
   field :reason, :string
@@ -576,7 +572,7 @@ to 30s later).
 :tick], %{duration_ms, machine_count}, %{})` per tick;
 `[:gbrain, :health, :probe]` per machine with `%{l1, l2, status,
 duration_ms}`. `HealthMonitor.status/0` returns reaper liveness for
-`mix gbrain.brain.info` to surface ("Reaper: alive, last tick 4s
+`mix gbrain.harness.info` to surface ("Reaper: alive, last tick 4s
 ago, 12 machines probed"). Stale reaper (>90s without a tick) is its
 own degraded state.
 
@@ -621,7 +617,7 @@ phases depend on earlier ones.
 
 - `GBrain.HealthMonitor` with `:tick`, jitter, `Task.async_stream`,
   per-probe timeout.
-- `Memories.record_health_change/2` + `Harnesses.record_health_change/2`.
+- `Harnesses.record_health_change/2`.
 - Add `HealthMonitor` to the application supervisor.
 - Telemetry events.
 - Tests: fake adapter + fake runtime probes, verify state machine
@@ -641,7 +637,7 @@ phases depend on earlier ones.
 
 ### 7.7 — Operator surface
 
-- `mix gbrain.brain.info` adds health section: status, reason, layer,
+- `mix gbrain.harness.info` adds health section: status, reason, layer,
   last_probed_at, consecutive_failures, monitor liveness.
 - `mix gbrain.harness.info` gets the same.
 - New `mix gbrain.healthcheck.status` task: shows `HealthMonitor.status/0`
@@ -669,28 +665,28 @@ End-to-end smoke (Docker dev):
 mix gbrain.runtime.build gbrain
 
 # 2. Provision a memory; wait for monitor to probe
-BRAIN=N mix gbrain.brain.info  # expect: status=healthy, reason=nil
+BRAIN=N mix gbrain.harness.info  # expect: status=healthy, reason=nil
 
 # 3. Stop the gbrain workload inside the container (simulate crash)
 docker exec gbrain-gbrain-mN supervisorctl stop gbrain-serve
 
 # 4. Wait through hysteresis (3 ticks × 30s = 90s)
 sleep 95
-BRAIN=N mix gbrain.brain.info  # expect: status=degraded, layer=app
+BRAIN=N mix gbrain.harness.info  # expect: status=degraded, layer=app
 
 # 5. Recover the workload
 docker exec gbrain-gbrain-mN supervisorctl start gbrain-serve
 sleep 35
-BRAIN=N mix gbrain.brain.info  # expect: status=healthy
+BRAIN=N mix gbrain.harness.info  # expect: status=healthy
 
 # 6. Stop the container itself
 docker stop gbrain-gbrain-mN
 sleep 35
-BRAIN=N mix gbrain.brain.info  # expect: status=degraded, layer=machine
+BRAIN=N mix gbrain.harness.info  # expect: status=degraded, layer=machine
 ```
 
 For Fly: same probe progression, replace `docker exec` with
-`mix gbrain.brain.exec` to crash the workload, replace `docker stop`
+`mix gbrain.harness.exec` to crash the workload, replace `docker stop`
 with `fly machine stop`. Same results.
 
 Tests:

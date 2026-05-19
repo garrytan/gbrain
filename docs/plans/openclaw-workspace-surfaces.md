@@ -2,15 +2,15 @@
 
 **Status:** mostly shipped, 2026-05-06.
 
-- **M1** (Skills → admin) — **shipped** (commit `99ea670`).
+- **M1** (Skills → ministry) — **shipped** (commit `99ea670`).
 - **M2** (Schedule) — **shipped end-to-end** (commits `4a8e196`,
   `5c42d34`). Verified live against the running dev brain — the
-  full chain LiveView → `Brains.list_schedules/1` → JSONRPC
+  full chain LiveView → `Harnesses.list_schedules/1` → JSONRPC
   `cron.list` → openclaw built-in handler returns the expected
   payload. **No plugin handler was needed** — `cron.list` is an
   openclaw built-in (M2.2 was a phantom milestone).
 - **M3** (Notes) — **deferred**. Notes are already implemented via
-  `exec` (see `Brains.list_notes/1` and `BrainNotesLive`). The plan
+  `exec` (see `Harnesses.list_notes/1` and `BrainNotesLive`). The plan
   was written assuming greenfield; in reality M3 would be a refactor
   of working code. Decision pending.
 
@@ -19,7 +19,7 @@ Extends the existing mothership ↔ Claw integration pattern
 
 ## Discoveries during execution
 
-1. **Notes ship as `exec`, not HTTP+JWT.** `Brains.list_notes/1`
+1. **Notes ship as `exec`, not HTTP+JWT.** `Harnesses.list_notes/1`
    shells into the container with `find` + `cat` against
    `/data/brain/`; `safe_note_path?/1` enforces traversal/extension
    guards. `BrainNotesLive` already renders them. The HTTP+JWT
@@ -53,12 +53,12 @@ Three per-harness surfaces under `/workspace/harnesses/:id/`:
 |---|---|---|---|
 | **Schedule** | `/workspace/harnesses/:id/schedule` | end users | Claw's cron registry |
 | **Notes** | `/workspace/harnesses/:id/notes/*path` | end users | Claw's on-disk markdown |
-| ~~Skills~~ | move to `/admin/harnesses/:id/skills` | operators | Claw's skill registry |
+| ~~Skills~~ | move to `/ministry/harnesses/:id/skills` | operators | Claw's skill registry |
 
 The skills page exists today as a probe of the round-trip pattern. It's
 operator-shaped (lists technical state of installed skills), not
-user-shaped — relocate to `/admin/harnesses/:brain_id/skills` next to
-`/admin/harnesses/:brain_id/activity` rather than delete; it's useful for
+user-shaped — relocate to `/ministry/harnesses/:brain_id/skills` next to
+`/ministry/harnesses/:brain_id/activity` rather than delete; it's useful for
 "is this harness configured the way I expect?" debugging.
 
 ## Architecture: two transports, picked per workload
@@ -85,7 +85,7 @@ distribution problem.
                                     │  Claw container         │
 Browser → Phoenix (web)             │                         │
        ↘                            │  ┌───────────────────┐  │
-        GBrain.Brains.<fn>          │  │ openclaw-to-      │  │
+        GBrain.Harnesses.<fn>       │  │ openclaw-to-      │  │
        ↘                            │  │ gbrain-host       │  │
         GBrain.OpenClaw.<fn>        │  │ (JS plugin)       │  │
         ↳ JSONRPC over WS ──────────┼─►│ • cron handler    │  │
@@ -97,19 +97,19 @@ Browser → Phoenix (web)             │                         │
 Each new surface adds:
 1. **A handler** in the JS plugin (JSONRPC method or HTTP route).
 2. **A `GBrain.OpenClaw.*` wrapper** that issues the call.
-3. **A `GBrain.Brains.*` passthrough** so web code stays out of the
+3. **A `GBrain.Harnesses.*` passthrough** so web code stays out of the
    protocol layer (per the `:boundary` rule).
 4. **A web surface** (LiveView for Schedule/Skills; Controller for
    Notes — see Notes section).
 
-## Surface 1: Skills → admin
+## Surface 1: Skills → ministry
 
 Lift, don't rewrite.
 
-- Move `lib/gbrain_web/live/workspace/brain_skills_live.ex` → `lib/gbrain_web/live/admin/brain_skills_live.ex`. Module rename: `GBrainWeb.Workspace.BrainSkillsLive` → `GBrainWeb.Admin.BrainSkillsLive`.
+- Move `lib/gbrain_web/live/workspace/brain_skills_live.ex` → `lib/gbrain_web/live/ministry/brain_skills_live.ex`. Module rename: `GBrainWeb.Workspace.BrainSkillsLive` → `GBrainWeb.Ministry.BrainSkillsLive`.
 - Move the test alongside it.
-- Router: drop the `/workspace/harnesses/:id/skills` route; add `live "/brains/:brain_id/skills", BrainSkillsLive, :show` inside the existing `:admin` `live_session` block.
-- Strip the workspace layout, adopt admin's terse mono-styled chrome (match `BrainActivityLive`'s look).
+- Router: drop the `/workspace/harnesses/:id/skills` route; add `live "/brains/:brain_id/skills", BrainSkillsLive, :show` inside the existing `:ministry` `live_session` block.
+- Strip the workspace layout, adopt ministry's terse mono-styled chrome (match `BrainActivityLive`'s look).
 - No protocol changes — `Harnesses.list_skills/1` and `skills.status` JSONRPC stay as-is.
 
 ## Surface 2: Schedule
@@ -138,7 +138,7 @@ not `0 9 * * 1-5`).
   }
   ```
 - **Handler:** add to `packages/openclaw-to-gbrain-host/src/` (likely a new `schedules.ts`). Handler reads from Claw's gateway API the same way the in-container CLI does.
-- **Mothership wrapper:** `GBrain.OpenClaw.list_schedules(brain)` and `GBrain.Brains.list_schedules(brain)` (passthrough).
+- **Mothership wrapper:** `GBrain.OpenClaw.list_schedules(brain)` and `GBrain.Harnesses.list_schedules(brain)` (passthrough).
 
 ### UI
 
@@ -271,7 +271,7 @@ Auth chain on every browser request:
    (e.g. an image embedded in a note), pass-through.
 
 `brain_notes_url` derivation lives behind a single function on
-`GBrain.Brains` — that's where a future flip from `http://` to
+`GBrain.Harnesses` — that's where a future flip from `http://` to
 `https://` (with cert-fingerprint pinning) lands without touching
 the controller.
 
@@ -395,7 +395,7 @@ tooling we'll be using:
 - [`docs/runbooks/harness-runtime-invariants.md`](../runbooks/harness-runtime-invariants.md) — failure-mode lookup table (cross-platform builds, image pinning gotchas, etc.).
 - `mix gbrain.runtime.publish openclaw --tag <sha> --tag latest` — builds + pushes the multi-platform image to `registry.fly.io/gbrain-runtime-openclaw`.
 - `mix gbrain.runtime.upgrade HARNESS=<id>` — recreates one brain's container on the current image. Volume survives.
-- `Brains.recreate_machine/1` — the underlying context call. Volume preserved; only the container is replaced.
+- `Harnesses.recreate_machine/1` — the underlying context call. Volume preserved; only the container is replaced.
 
 ### Steps for each milestone that bumps the image
 
@@ -419,7 +419,7 @@ Upgrade automation progresses in stages — don't skip levels:
 | Stage | What | When to build it |
 |---|---|---|
 | **(A) Manual one-by-one** ← we're here | `mix gbrain.runtime.upgrade HARNESS=<id>` per brain. | Already exists. Fine for 1-10 brains. |
-| **(B) Manual bulk** | New `mix gbrain.brains.upgrade --all` (or `--plan <id>`) walks the table, calls `recreate_machine/1` on each, prints summary. | When (A) loop hurts — likely right after the first M2/M3 rollout. ~50 LOC. |
+| **(B) Manual bulk** | New `mix gbrain.harnesses.upgrade --all` (or `--plan <id>`) walks the table, calls `recreate_machine/1` on each, prints summary. | When (A) loop hurts — likely right after the first M2/M3 rollout. ~50 LOC. |
 | **(C) Oban-backed bulk** | Same trigger as (B), but enqueues `BrainUpgradeWorker` jobs. Free retries, concurrency control (don't hammer Fly's API), dashboard visibility. | When sync upgrades feel slow, or when we want to throttle. |
 | **(D) Drift detection, observation-only** | Periodic worker compares each harness's running image to its plan's `docker.image:`; logs / alerts on mismatch. **Doesn't act.** Natural extension of the existing `TenantAppDrift` worker. Operator triggers (B)/(C) to apply. | When we want passive monitoring of fleet health. |
 | **(E) Full auto-reconciliation** | Drift worker also fixes the mismatches it finds. | **Likely never.** Failure mode: ship a broken image, merge plan PR, worker auto-rolls every harness to the broken image before anyone notices. Massive blast radius. Stay at (D) and accept manual apply unless our canary/rollback signal is bulletproof. |
@@ -433,16 +433,16 @@ they become real. Skip (E).
 
 Each milestone is independently shippable.
 
-### M1 — Skills → admin
+### M1 — Skills → ministry
 
-- Move LiveView + test, drop /workspace route, add /admin route.
-- Rendered admin layout matches BrainActivityLive's look.
+- Move LiveView + test, drop /workspace route, add /ministry route.
+- Rendered ministry layout matches BrainActivityLive's look.
 - Test: existing skills test passes against the new module.
 
 ### M2 — Schedule (read-only)
 
 - Plugin: `schedules.ts` handler returning the cron registry.
-- Mothership: `GBrain.OpenClaw.list_schedules/1`, `GBrain.Brains.list_schedules/1`.
+- Mothership: `GBrain.OpenClaw.list_schedules/1`, `GBrain.Harnesses.list_schedules/1`.
 - LiveView: `BrainScheduleLive`, route, sidebar nav entry.
 - Cron-to-English formatter (small helper module — see Open Questions).
 - **Runtime image**: publish + bump plan + roll existing brains (see "Rolling out the new runtime image" above).
@@ -456,7 +456,7 @@ Each milestone is independently shippable.
 - **JWT module**: `GBrain.OpenClaw.JWT` — small wrapper around Joken. `mint(brain, method, path)` returns a 60s JWT with the claims spec'd in "Auth model." One module, one function pair, ~30 LOC including tests.
 - **Plugin**: Node HTTP server in `packages/openclaw-to-gbrain-host/src/notes.ts`. Two routes (`GET /gbrain/notes`, `GET /gbrain/notes/<path>`). JWT verify via `jsonwebtoken` (algorithm pinned to HS256, audience and request-claim checks) + path-traversal guard.
 - Harness runtime: expose the listening port (well-known port baked into the runtime image, or per-harness port registered via the existing presence channel — pick during implementation).
-- **Mothership**: `GBrain.OpenClaw.notes_url(brain)` (transport-encapsulating helper), `GBrain.Brains.list_notes/1`, `read_note/2`. Both call `JWT.mint/3` then `Req.get` with the JWT.
+- **Mothership**: `GBrain.OpenClaw.notes_url(brain)` (transport-encapsulating helper), `GBrain.Harnesses.list_notes/1`, `read_note/2`. Both call `JWT.mint/3` then `Req.get` with the JWT.
 - **Controller**: `NotesController` (index + show). Markdown render via Earmark; non-markdown responses pass-through.
 - **Deps**: `{:joken, "~> 2.6"}` added to `mix.exs`; `jsonwebtoken` added to the openclaw plugin's `package.json`.
 - **Runtime image**: publish + bump plan + roll existing brains (see "Rolling out the new runtime image" above). Skipping this step means new brains get notes; existing brains 404 on `/gbrain/notes/*` because their old plugin doesn't have the HTTP server.

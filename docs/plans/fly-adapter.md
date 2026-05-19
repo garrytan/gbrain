@@ -36,7 +36,7 @@ See [`docs/architecture.md` → "Targets"](../architecture.md) for the full data
 
 A bug in the adapter (or in any code that uses it) must not be able to delete `gbrain-staging`, `gbrain-production`, any other non-tenant app, OR a tenant app belonging to a different target. **Five** independent checks have to fail simultaneously for that to happen:
 
-1. **App name is constructed, not passed.** Adapter callbacks like `ensure_app/1` take an `integer()` harness id; the app name is computed inside `Safety.tenant_app_name!/1` as `"gbrain-tenant-#{current_target!()}-#{brain_id}"`. Per-resource callbacks (volumes, machines, exec) take an `:app_name` opt that the orchestrator (`GBrain.Brains`) populates by calling that same function — callers in the web layer never pass a raw app name string.
+1. **App name is constructed, not passed.** Adapter callbacks like `ensure_app/1` take an `integer()` harness id; the app name is computed inside `Safety.tenant_app_name!/1` as `"gbrain-tenant-#{current_target!()}-#{brain_id}"`. Per-resource callbacks (volumes, machines, exec) take an `:app_name` opt that the orchestrator (`GBrain.Harnesses`) populates by calling that same function — callers in the web layer never pass a raw app name string.
 2. **Allowlist regex on every URL.** Before any HTTP call, the adapter validates the app name against `~r/^gbrain-tenant-(staging|production)-\d+$/`. Anything else raises before the request goes out.
 3. **Hardcoded blocklist.** A list of known control-plane app names (`gbrain`, `gbrain-staging`, `gbrain-production`, `gbrain-staging-runtime`, `gbrain-production-runtime`) is rejected even if it somehow passed the allowlist regex.
 4. **Cross-target rejection.** Even when a name matches the regex AND clears the blocklist, the *embedded target* must equal the running process's `:gbrain, :target` config. A staging mothership refuses to act on `gbrain-tenant-production-*` and vice versa. Stops a corrupted DB row, a bad `:app_name` opt, or a janitor walking the org's app list from triggering destructive ops in the wrong environment.
@@ -63,7 +63,7 @@ brain → Adapter.provision(brain)
 
 Idempotent: if the app already exists, `apps create` is skipped; same for the volume and machine. The provision worker can re-run safely.
 
-### Destroy (called from `Brains.destroy_machine/1`)
+### Destroy (called from `Harnesses.destroy_machine/1`)
 
 ```
 brain → Adapter.destroy(brain)

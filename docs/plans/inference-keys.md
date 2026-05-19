@@ -213,8 +213,8 @@ The top-level `GBrain.Inference` module shrinks to `consumer()` type + a few thi
   - `by_day/2`: zero-pads empty days in the date range
 - `test/gbrain_web/plugs/inference_proxy_test.exs`
   - Existing test extended: usage row inserted gets the correct `inference_key_id` stamped
-- `test/gbrain_web/live/admin/inference_live_test.exs`
-  - The platform / BYOK split values on the admin page match what `Reports.by_harness/1` returns (no test today; add)
+- `test/gbrain_web/live/ministry/inference_live_test.exs`
+  - The platform / BYOK split values on the ministry page match what `Reports.by_harness/1` returns (no test today; add)
 
 ## What this is NOT doing
 
@@ -244,9 +244,9 @@ Note: this migration does NOT drop `customers.inference_*` and does NOT rename `
 
 ### Code deploys
 
-Proxy, Reports, wizard, admin LV all update to read from `inference_keys`. Module split. Old code on draining machines keeps using `customers.inference_*` until it's replaced; new code never touches those columns.
+Proxy, Reports, wizard, ministry LV all update to read from `inference_keys`. Module split. Old code on draining machines keeps using `customers.inference_*` until it's replaced; new code never touches those columns.
 
-Verify on staging: chat works for BYOK + platform brains; /admin/inference shows split totals; no errors during the rolling deploy.
+Verify on staging: chat works for BYOK + platform brains; /ministry/inference shows split totals; no errors during the rolling deploy.
 
 ### Migration 2 (contract)
 

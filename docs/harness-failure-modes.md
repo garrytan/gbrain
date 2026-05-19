@@ -106,7 +106,7 @@ layers, write two entries and cross-link them. Don't merge them.
 - **Cause:** OpenClaw gateway warmup took longer than the readiness
   deadline. Common right after image bumps that grow the boot
   sequence.
-- **Fix:** retry the pair (`Brains.recover_runtime/1` if the
+- **Fix:** retry the pair (`Harnesses.recover_runtime/1` if the
   machine is itself stuck; otherwise rerun the pairing flow).
 - **Legibility:** ✅ for the symptom; ⚠️ for the evidence trail —
   the timeout returns a bare atom rather than `{:error,
@@ -190,7 +190,7 @@ mothership-side aspect worth catching there.
 - **Cause:** machine destroyed out of band — operator typo, Fly
   maintenance event, OOM-killed by the platform — and the
   mothership has no listener for "compute disappeared."
-- **Fix:** `Brains.recover_runtime/1` if the row is still desired;
+- **Fix:** `Harnesses.recover_runtime/1` if the row is still desired;
   otherwise reconcile-by-recreate.
 - **Legibility:** ❌ — there is no axis on the brain that says
   "compute is gone." The single `status` enum can't represent it.
@@ -207,7 +207,7 @@ mothership-side aspect worth catching there.
 - **Cause:** Fly pins the digest at machine-create time. Bumping
   the plan's image SHA only affects new provisions until you
   recreate.
-- **Fix:** `Brains.recover_runtime/1` per brain, or batch.
+- **Fix:** `Harnesses.recover_runtime/1` per brain, or batch.
 - **Legibility:** ⚠️ — `mix gbrain.harness.info` shows the running
   image; comparing to plan SHA is manual. A reconciler could
   surface `image_currency: :stale` automatically.
@@ -231,14 +231,14 @@ below.
 
 - **Layer:** mothership / compute
 - **Evidence:** `brain.machine.status = :provisioning` more than ~3
-  min after click; `Brains.last_provision_job(brain)` shows the
+  min after click; `Harnesses.last_provision_job(brain)` shows the
   error; `mix gbrain.harness.info` shows the machine row but no
   `external_id`, or one with the machine never reaching running.
 - **Cause:** `Workers.ProvisionHarness` is a procedural recipe
   (volume → machine → start → wait healthy). A failure at step N
   leaves N-1 resources orphaned. Oban retries the whole job,
   occasionally double-creating.
-- **Fix:** `Brains.recover_runtime/1` (recreate machine, preserve
+- **Fix:** `Harnesses.recover_runtime/1` (recreate machine, preserve
   volume) — but only if the volume row stamped successfully. If
   volume creation itself failed, manual cleanup.
 - **Legibility:** ⚠️ — the `provision_failed` LiveView pane exists
@@ -344,7 +344,7 @@ below.
   reports the machine running and the volume is still incurring
   cost.
 - **Cause:** destroy procedure failed mid-way; nothing resumes.
-- **Fix:** manual `Brains.destroy_machine/1` from console.
+- **Fix:** manual `Harnesses.destroy_machine/1` from console.
 - **Legibility:** ❌ — same shape as half-paired brain.
   `:destroying` should be a real state with retry, not an
   emergent property.
@@ -381,7 +381,7 @@ evidence looks like.
 ### Image without a HEALTHCHECK directive
 
 - **Symptom:** Machine boots, status pill stays "Status unknown" forever.
-  `mix gbrain.brain.info` shows L1=`:unknown`, monitor logs warn line
+  `mix gbrain.harness.info` shows L1=`:unknown`, monitor logs warn line
   per probe.
 - **Layer:** image
 - **Evidence:** `docker inspect <container>` returns
@@ -392,7 +392,7 @@ evidence looks like.
   (`curl`/`wget`) that isn't in the image.
 - **Fix:** Add `HEALTHCHECK CMD curl -fsS …` to the Dockerfile,
   rebuild via `mix gbrain.runtime.build <id>`, recreate via
-  `mix gbrain.brain.recreate BRAIN=<id>`. Then add a CI check that
+  `mix gbrain.harness.recreate BRAIN=<id>`. Then add a CI check that
   greps `docker/runtimes/*/Dockerfile` for `HEALTHCHECK` and fails
   on missing.
 - **Legibility:** ⚠️ — monitor reports `:unknown` clearly but doesn't
@@ -400,7 +400,7 @@ evidence looks like.
 
 ### App probe degraded for ≥3 ticks
 
-- **Symptom:** Pill flips "Has problems"; `mix gbrain.brain.info` shows
+- **Symptom:** Pill flips "Has problems"; `mix gbrain.harness.info` shows
   `health.status = :degraded, layer = :app`. L1 is still `:healthy`
   (machine is up).
 - **Layer:** agent-protocol or runtime-internal (depends on workload)
@@ -412,12 +412,10 @@ evidence looks like.
   path is broken — Postgres connection lost, OAuth provider down,
   MCP tool registry got corrupted, supervisord-managed sub-process
   crashed.
-- **Fix:** Operator runs `mix gbrain.brain.exec BRAIN=<id> -- gbrain
-  doctor` (Memory) or `openclaw gateway health` (OpenClaw) to
-  diagnose. If a sub-process is wedged: restart via
-  `supervisorctl restart <program>`. If state is corrupted:
-  `mix gbrain.brain.recreate` preserves the volume but replaces the
-  container.
+- **Fix:** Operator runs `openclaw gateway health` to diagnose. If a
+  sub-process is wedged: restart via `supervisorctl restart <program>`.
+  If state is corrupted: `mix gbrain.harness.recreate` preserves the
+  volume but replaces the container.
 - **Legibility:** ✅ — `:layer = :app` distinguishes from machine-down.
   Logs make the recent probe history queryable.
 
@@ -473,9 +471,9 @@ evidence looks like.
   opposite — neither the lifecycle nor the runtime is actually flapping.
 - **Layer:** mothership / db
 - **Evidence:**
-    - `mix gbrain.brain.info BRAIN=<id>` shows steady alternation in
+    - `mix gbrain.harness.info BRAIN=<id>` shows steady alternation in
       the "Recent transitions" section (degraded → healthy → degraded → …).
-    - `mix gbrain.brain.probe BRAIN=<id> N=100` returns 100/100 `:ok`.
+    - `mix gbrain.harness.probe BRAIN=<id> N=100` returns 100/100 `:ok`.
     - `pg_stat_activity` lists multiple distinct PID groups writing
       `machine_health` for the same `machine_id` at non-tick offsets
       (e.g., :12, :22, :25, :42 of every minute when there's only
@@ -500,40 +498,17 @@ evidence looks like.
       `Application.get_env(:gbrain, GBrainWeb.Endpoint)[:server]` is
       truthy — i.e., only `mix phx.server` (the launcher behind
       `mix gbrain.server`) starts a monitor. `mix run -e ...`,
-      `mix gbrain.brain.info`, `mix gbrain.brain.probe`, etc. boot the
+      `mix gbrain.harness.info`, `mix gbrain.harness.probe`, etc. boot the
       app but don't start the monitor.
     - Don't use `mix run --no-halt -e "<oneliner>"` for live debugging.
       Use `mix gbrain.console` (remsh into the running BEAM) or one of
-      the `mix gbrain.brain.*` tasks.
-- **Legibility:** ✅ — `mix gbrain.brain.info` surfaces the transition
+      the `mix gbrain.harness.*` tasks.
+- **Legibility:** ✅ — `mix gbrain.harness.info` surfaces the transition
   pattern; `pg_stat_activity` makes the duplicate writers obvious;
-  `mix gbrain.brain.probe` separates "is the runtime fine?" (yes) from
+  `mix gbrain.harness.probe` separates "is the runtime fine?" (yes) from
   "is the monitor seeing it?" (something else is wrong). The
   startup-time guard means the next time someone forgets to clean up
   a `mix run -e` invocation, the symptom won't recur.
-
-### OAuth client invalid (data-plane, not liveness)
-
-- **Symptom:** Notes UI fails to load pages for a Memory; chat plugin
-  RPCs return 401. The L2 probe (plain `GET /health`) stays green —
-  liveness doesn't depend on OAuth.
-- **Layer:** agent-protocol (OAuth)
-- **Evidence:** `mcp_call ... 401 unauthorized` for actual data
-  operations (`list_pages`, `get_page`, etc.). Re-mint attempts
-  also 401.
-- **Cause:** Upstream gbrain's `oauth_clients` table got rotated /
-  deleted. Cached `client_id`/secret are no longer valid. Or our
-  encryption key for `internal_client_secret_enc` rotated and we
-  can't decrypt. Or upstream's bootstrap-token lifecycle changed
-  between versions and our pairing code is stale.
-- **Fix:** `mix gbrain.brain.recreate` — re-runs `Memories.Pairing`
-  which re-mints a fresh client. If many memories affected at once,
-  it's a software-side bug, not data drift; investigate before
-  recreating en masse.
-- **Legibility:** ⚠️ — disconnect between "Running" pill and broken
-  Notes UI is jarring. The split is intentional (liveness ≠ data
-  plane), but operators should add a separate "data-plane health"
-  surface if this becomes a recurring confusion.
 
 ---
 
@@ -589,7 +564,7 @@ The reconciler stops; observability does not.
 
 When a quarantine row is inserted (manual or automatic):
 
-1. `Brains.Lifecycle.log_event(brain, :quarantined, …)` writes the
+1. `Harnesses.Lifecycle.log_event(brain, :quarantined, …)` writes the
    transition to the timeline. Surfaces in the activity feed and
    the admin landing page.
 2. The admin landing page shows a count of currently-quarantined
@@ -664,7 +639,7 @@ Naming + design choices worth defending:
   happen.
 - **Quarantine events also write to the timeline.** Both
   `:quarantined` and `:unquarantined` go through
-  `Brains.Lifecycle.log_event`. The table is the structured
+  `Harnesses.Lifecycle.log_event`. The table is the structured
   store; the timeline is the narrative. Don't pick one.
 - **`brain_quarantines` follows the per-harness table convention**
   (`harness_entitlements`, `machine_fly_details`). Not
@@ -720,7 +695,7 @@ count(*) > N` makes the pattern visible.
   destroyed it; refresh shows the truth.
 - **Cause:** LiveView assigns aren't subscribed to the lifecycle
   event the destroy fired.
-- **Fix:** subscribe sidebar LiveViews to `Brains.AdminBus` for
+- **Fix:** subscribe sidebar LiveViews to `Harnesses.AdminBus` for
   the harness ids being shown.
 - **Legibility:** ⚠️ — `mix gbrain.harness.info` is the source of
   truth, but the UI doesn't always match it.
@@ -918,8 +893,8 @@ The pattern across ❌ entries is the same: the failure exists in
 reality, but no abstraction *names* it on the mothership side. Two
 changes would convert most ❌ entries to ✅:
 
-1. **`%BrainSnapshot{}`** — one struct returned by
-   `Brains.diagnose(brain)` that surfaces every axis:
+1. **`%HarnessSnapshot{}`** — one struct returned by
+   `Harnesses.diagnose(brain)` that surfaces every axis:
    `desired_state`, `compute_state`, `agent_state`,
    `pairing_state`, `image_currency`, `last_n_transitions`,
    `last_n_adapter_calls`. `mix gbrain.harness.info`, the admin UI,
@@ -950,14 +925,14 @@ UI even before that).
 
 - `brain_quarantines` table + migration per the schema above.
 - `BrainQuarantine` Ecto schema + changeset.
-- Context functions: `Brains.quarantine/4`, `Brains.unquarantine/3`,
-  `Brains.current_quarantine/1`, `Brains.quarantined?/1`.
+- Context functions: `Harnesses.quarantine/4`, `Harnesses.unquarantine/3`,
+  `Harnesses.current_quarantine/1`, `Harnesses.quarantined?/1`.
 - `Lifecycle.log_event` integration on insert + clear.
-- Admin UI: badge on harness rows, quarantine/unquarantine actions
+- Ministry UI: badge on harness rows, quarantine/unquarantine actions
   (page-based confirmation per `docs/confirmation.md`), filter on
   the list page.
 - Tests: schema constraint (partial unique index), context
-  functions, admin LiveView happy paths.
+  functions, ministry LiveView happy paths.
 
 Deliberately **not** in Phase 0: auto-classifier rules, reconciler
 skip (no reconciler yet), email notifications.
@@ -967,9 +942,9 @@ skip (no reconciler yet), email notifications.
 - `%BrainFailure{}` struct (`stage`, `kind`, `evidence` map).
 - `MachineAdapter` and `OpenClaw` callers return `BrainFailure`
   instead of opaque tuples.
-- `%BrainSnapshot{}` struct + `Brains.diagnose/1`.
-- `mix gbrain.harness.info` reads from `Brains.diagnose/1`.
-- Admin brain page reads from the same.
+- `%HarnessSnapshot{}` struct + `Harnesses.diagnose/1`.
+- `mix gbrain.harness.info` reads from `Harnesses.diagnose/1`.
+- Ministry harness page reads from the same.
 
 Pays back independent of Phase 2/3 — every error path becomes
 self-documenting.
@@ -986,7 +961,7 @@ self-documenting.
 **Phase 3 — Desired-state reconciler.**
 
 - Tick that compares desired (DB + plan) to observed (adapter +
-  claw, via `Brains.diagnose/1`).
+  claw, via `Harnesses.diagnose/1`).
 - Idempotent step functions: `ensure_volume / ensure_machine /
   ensure_paired / ensure_runtime_image_current`.
 - Skips brains with an active `brain_quarantines` row.

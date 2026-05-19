@@ -2,7 +2,7 @@
 
 **Status:** scoped 2026-05-16. Build on staging, ship to production once a real fresh-signup smoke completes against a real provider key.
 
-The first paid offering where the customer pays their AI provider direct instead of through us. We host the brain; they bring the key. New $150/mo plan tier alongside Explorer / Researcher / Savant.
+The first paid offering where the customer pays their AI provider direct instead of through us. We host the brain; they bring the key. New $150/mo plan tier alongside Explorer (Researcher/Savant tiers were dropped before launch).
 
 ## What changes for the customer
 

@@ -18,7 +18,7 @@ Two things, in one plan, because one is the foundation for the other:
 2. **The waitlist gate** — the first concrete gate, used to keep the
    site closed while we ramp. Signed-in-but-unapproved users land on
    a `/waitlist/status` page; everyone else gets bounced to the
-   waitlist landing at `/`. Admin approves entries when we're ready.
+   waitlist landing at `/`. Ministry approves entries when we're ready.
 
 The waitlist also outlives the launch event: when we hit provisioning
 capacity post-launch, we'll wire a capacity-throttle flavor into the
@@ -285,8 +285,8 @@ Marketing pages (`/abilities/<id>`) are **gated**. Less attack
 surface; the waitlist landing teasers the hero abilities inline.
 Lift if marketing tells us they need the full browser open.
 
-Admin routes (`/admin/*`) are **not** in the gate's allowlist —
-they're handled by the existing admin plug, which independently
+Ministry routes (`/ministry/*`) are **not** in the gate's allowlist —
+they're handled by the existing ministry plug, which independently
 enforces the email allowlist. The two plugs run in sequence; both
 must pass.
 
@@ -311,7 +311,7 @@ signed-in-but-pending user hitting `/workspace/orgs/123` and
 signal. No probing.
 
 **Defense in depth at the data layer.** `Harnesses.create/2`,
-`Brains.enqueue_provision/1`, and any other "bring a brain into
+`Harnesses.enqueue_provision/1`, and any other "bring a brain into
 existence" function refuses if `:waitlist` is active and the acting
 user isn't approved:
 
@@ -370,7 +370,7 @@ defensible:
 
 Nothing in the allowlist exposes our data plane.
 
-**Admin bypass is the highest-value target during pre-launch.**
+**Ministry bypass is the highest-value target during pre-launch.**
 Anyone who compromises a Google account on `:admin_emails` is in.
 Mitigation: add to the launch checklist a confirmation that **2FA
 is enabled on every Google account in `:admin_emails`** before
@@ -414,7 +414,7 @@ Ratcheted in CI as a hard gate (failing build), same tier as
 
 ### Approval flow
 
-Admin opens `/admin/waitlist`, sees a paginated list of entries
+Admin opens `/ministry/waitlist`, sees a paginated list of entries
 (default sort: oldest pending first). For each entry: email, name,
 sign-in date, status, action button.
 
@@ -440,7 +440,7 @@ magic link, no token redemption — Google OAuth is the auth, the
 approval just removes the gate.
 
 `notified_at` records when the email actually went out (post-Oban
-success), so retries are safe and the admin UI can show "approved
+success), so retries are safe and the ministry UI can show "approved
 2026-05-12, notified 2026-05-12 14:33."
 
 ## What we write concretely first, lift later
@@ -459,7 +459,7 @@ abstraction until two real cases inform it.
 - **`/waitlist/status` page itself.** Bespoke. Shows "you're on
   the list, we'll be in touch" and nothing else useful. No
   configuration, no preview of the workspace.
-- **Admin approve UI.** Plain Phoenix LiveView at `/admin/waitlist`,
+- **Ministry approve UI.** Plain Phoenix LiveView at `/ministry/waitlist`,
   bulk-approve via checkbox + button. No filters beyond a simple
   search-by-email. We'll add filters when the list grows past
   what fits in one screen.
@@ -566,7 +566,7 @@ users hitting `/workspace/...` bounce to `/`.
 - OAuth callback creates a `:pending` `:post_signin` entry on first
   sign-in.
 - `WaitlistController` + LiveView for `/waitlist/status`.
-- Defense in depth: `Harnesses.create/2` and `Brains.enqueue_provision/1`
+- Defense in depth: `Harnesses.create/2` and `Harnesses.enqueue_provision/1`
   refuse when gate is active and user isn't approved.
 - Tests for each layer (plug, socket, data layer) independently.
 - Telemetry events for gate denials (logged, not alerted).
@@ -586,12 +586,12 @@ based on `Target.gate?(:waitlist)`.
 - Mobile-first, accessible (real labels, focus rings, no JS-only
   interactions per the workspace UI rules).
 
-### M4 — Admin approve UI at `/admin/waitlist`
+### M4 — Ministry approve UI at `/ministry/waitlist`
 
 End state: brad@overton.xyz signs into staging, sees the list of
 pending entries, can approve one or many.
 
-- LiveView at `/admin/waitlist` with paginated list.
+- LiveView at `/ministry/waitlist` with paginated list.
 - Default sort: oldest pending first.
 - Search by email (simple `ILIKE`).
 - Per-row "Approve" button + bulk-checkbox + "Approve selected".
@@ -647,7 +647,7 @@ broken or rough.
 
 End state: production deployed with `gates: [:waitlist]`, the `/`
 page is the waitlist landing, the team is comfortable with the
-admin dashboard, the notification email lands.
+ministry dashboard, the notification email lands.
 
 - Confirm `:admin_emails` Google accounts have 2FA enabled
   (launch-checklist item).

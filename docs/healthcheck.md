@@ -1,8 +1,8 @@
 # Healthcheck system
 
-How we know whether a hosted runtime (Harness or Brain/Memory) is
-working — what we measure, where the state lives, how it surfaces in
-the UI, and what each operator-facing status word actually means.
+How we know whether a hosted Harness runtime is working — what we
+measure, where the state lives, how it surfaces in the UI, and what
+each operator-facing status word actually means.
 
 > **Audience.** Engineers + operators + AI agents touching health code,
 > reading dashboards, or triaging incidents. The companion *scoping*
@@ -19,9 +19,8 @@ the UI, and what each operator-facing status word actually means.
   history into a single `:healthy | :degraded | :starting |
   :unreachable | :unknown` status.
 - **Single source of truth**: `machine_health` rows in Postgres (one
-  per `machines.id`; both Harness and Memory machines share the
-  table since the unified-machines refactor). Updated only on
-  transitions; current state queryable from anywhere.
+  per `machines.id`). Updated only on transitions; current state
+  queryable from anywhere.
 - **PubSub for change notifications** (not state). LiveView reads from
   DB on mount, gets pushes on transitions.
 - **One writer, many subscribers.** Health is a system-level model,
@@ -36,7 +35,7 @@ the UI, and what each operator-facing status word actually means.
   provider's events as our primary health signal — that would lock the
   most-touched piece of operational code to one provider.
 - **No auto-recovery.** Monitor surfaces state; operators read it via
-  `mix gbrain.brain.info` and run remediation by hand.
+  `mix gbrain.harness.info` and run remediation by hand.
 
 ## The four status fields and what each one means
 
@@ -47,7 +46,7 @@ four; conflating them causes incidents.
 | Field | Module | Atoms | What it answers |
 |---|---|---|---|
 | **L1: machine_health/2** | `MachineAdapter` callback | `:healthy`, `:unhealthy`, `:starting`, `:unknown` | "What does the platform say about this container/VM?" Docker daemon's verdict via `.State.Health.Status`, or Fly's check engine via `services.checks[].status`. |
-| **L2: app_health/1** | runtime context (`Memories.app_health/1`, `Harnesses.app_health/1`) | `:ok`, `:degraded`, `:unreachable`, `:unknown` | "Did the runtime's anonymous liveness endpoint return what we expected?" Plain HTTP `GET` against the framework's own liveness route — `/health` for upstream gbrain (Memory), `/healthz` for openclaw (Harness). Network is the auth (Docker loopback in dev, Fly 6PN private in prod). Auth'd MCP/RPC stays on the actual data plane (notes, search, exec), not on liveness. |
+| **L2: app_health/1** | runtime context (`Harnesses.app_health/1`) | `:ok`, `:degraded`, `:unreachable`, `:unknown` | "Did the runtime's anonymous liveness endpoint return what we expected?" Plain HTTP `GET` against the framework's own liveness route — `/healthz` for openclaw. Network is the auth (Docker loopback in dev, Fly 6PN private in prod). Auth'd RPC stays on the actual data plane (notes, exec), not on liveness. |
 | **Derived: health.status** | `HealthDerivation.derive/1` | `:healthy`, `:degraded`, `:starting`, `:unreachable`, `:unknown` | "What's the truth, combining L1 + L2 + recent history?" This is the value the UI pill displays. |
 | **Lifecycle: machine.status** | `machines.status` (the unified compute table) | `:pending`, `:provisioning`, `:running`, `:degraded`, `:upgrading`, `:stopped`, `:destroying`, `:destroyed` | "What does the operator/worker *want* this machine to be doing?" Drives provisioning, upgrade, destroy workflows. |
 
@@ -123,8 +122,7 @@ subscribers is unbounded; the row is bounded.
 There are four status fields in the system (see the table above) and
 they mean different things. The translation between internal and
 customer-facing words happens in specific, named places —
-`Memories.derive_status/2`, `Harnesses.derive_status/2`, the
-`status_pill` component. If you find yourself reaching for
+`Harnesses.derive_status/2`, the `status_pill` component. If you find yourself reaching for
 `to_string/1` on a status atom outside one of those, you're crossing
 a vocabulary boundary unaided and the next bug will look like the
 crash we hit earlier (`status_pill` called with the raw `:healthy`
@@ -143,10 +141,10 @@ atom instead of the derived `:running`).
             ▼                            ▼
    ┌─────────────────────┐     ┌─────────────────────────┐
    │ L1: adapter probe   │     │ L2: runtime probe       │
-   │  - Docker:          │     │  - Memories:            │
-   │    `docker inspect` │     │    GET /health          │
-   │    .State.Health    │     │  - Harnesses:           │
-   │  - Fly:             │     │    GET /healthz         │
+   │  - Docker:          │     │  - Harnesses:           │
+   │    `docker inspect` │     │    GET /healthz         │
+   │    .State.Health    │     │                         │
+   │  - Fly:             │     │                         │
    │    GET machines/:id │     │                         │
    │    checks[]         │     │                         │
    └──────────┬──────────┘     └────────────┬────────────┘
@@ -226,23 +224,20 @@ Rule 7: any other ambiguous       → prev_status (hold on to last known)
 The `:layer` field on the result tells operators *which* layer caused
 the current status — `:machine`, `:app`, `:both`, or `nil`.
 
-## Boot timeline (what happens from `+ New Brain` click to green pill)
+## Boot timeline (what happens from "+ New Harness" click to green pill)
 
 ```
-t=0       User clicks "+ New Brain", Stripe checkout completes
-t=1       Memory row inserted; ProvisionMemory worker enqueued
+t=0       User clicks "+ New Harness", Stripe checkout completes
+t=1       Harness row inserted; ProvisionHarness worker enqueued
 t=2-5     MachineAdapter.create_volume + create_machine
-t=5-15    Container boots (Postgres init + gbrain init + serve start)
-t=15-18   Pairing dance: mothership reads bootstrap token from log,
-          mints OAuth client_credentials, stores on the memory row
-          (used later for actual MCP data calls — not for liveness)
-t=18      Worker calls HealthMonitor.probe_now(machine_id) — out-of-band
+t=5-15    Container boots (openclaw gateway start)
+t=15-18   Worker calls HealthMonitor.probe_now(machine_id) — out-of-band
           one-shot probe (don't wait for next tick)
 t=18-19   First probe: L1 = :starting (still in grace), L2 = :unreachable
-          if /health isn't up yet
+          if /healthz isn't up yet
 t=19      Derive returns :starting, write health row with status=:starting
 t=20-30   Subsequent ticks (or probe_now retry): L1 transitions to :healthy
-          when grace expires; L2 transitions to :ok once /health responds
+          when grace expires; L2 transitions to :ok once /healthz responds
 t=~30     First :healthy derivation, transition row inserted, PubSub
           broadcast, UI flips pill from "Starting up" to "Running"
 ```
@@ -258,15 +253,12 @@ provision one-shot probe avoids the worst case where you wait a full
 Required for L1 probe to function:
 
 ```dockerfile
-# Memory (gbrain runtime) → /health
 # Harness (openclaw runtime) → /healthz
 HEALTHCHECK --interval=15s --timeout=3s --start-period=30s --retries=3 \
   CMD curl -fsS http://localhost:18789/healthz || exit 1
 ```
 
-The path differs by upstream: gbrain (Memory) exposes `/health`,
-openclaw (Harness) exposes `/healthz`. Use whichever the runtime
-actually serves; the L2 probe in `Memories.app_health/1` /
+Use whichever the runtime actually serves; the L2 probe in
 `Harnesses.app_health/1` matches.
 
 **Principle: don't conflict with the framework's endpoint.** When
@@ -278,7 +270,7 @@ framework's behavior.
 
 If a runtime image lacks `HEALTHCHECK`, `Adapters.Docker.machine_health/2`
 returns `:unknown` and the monitor logs a `WARN` line per probe.
-Operator surface: `mix gbrain.brain.info` flags it as
+Operator surface: `mix gbrain.harness.info` flags it as
 "image missing HEALTHCHECK directive."
 
 ### Per Fly machine (adapter create_machine config)
@@ -291,7 +283,7 @@ services: [
       %{
         type: "http",
         method: "GET",
-        path: "/healthz",  # or "/health" for the gbrain runtime
+        path: "/healthz",
         interval: "15s",
         timeout: "3s",
         grace_period: "30s"
@@ -350,7 +342,7 @@ deregistration needed.
 
 ## Recovery
 
-There is none — operators read the status via `mix gbrain.brain.info`
+There is none — operators read the status via `mix gbrain.harness.info`
 and run remediation by hand (`mix gbrain.runtime.upgrade HARNESS=N`,
 `mix gbrain.harness.exec` to poke at the gateway, etc.). Adding a
 recovery layer is design space; until we have weeks of production
@@ -375,7 +367,7 @@ Internal vocabulary stays tight; UI vocabulary stays approachable.
 
 ## Operator surface
 
-### `mix gbrain.brain.info BRAIN=<id>`
+### `mix gbrain.harness.info HARNESS=<id>`
 
 Adds a "Health" section showing:
 
@@ -390,8 +382,6 @@ Health
   L2 (app_health)        ok
 ```
 
-Same for `mix gbrain.harness.info`.
-
 ## Failure modes the monitor catches
 
 | Symptom | Pill shows | Likely cause |
@@ -402,14 +392,14 @@ Same for `mix gbrain.harness.info`.
 | L1=`:starting` for >30s | `:starting` indefinitely | Boot grace expired and Fly/Docker hasn't seen a single passing check — usually means the workload didn't bind its port. Check logs. |
 | L1=`:unknown`, L2=`:unknown` | `:unknown` | No HEALTHCHECK directive in image OR adapter API down OR network partition |
 
-For deeper debugging: `mix gbrain.brain.exec BRAIN=<id> -- <cmd>` to
+For deeper debugging: `mix gbrain.harness.exec HARNESS=<id> -- <cmd>` to
 inspect the container; logs via Fly/Docker for the per-probe details
 that aren't in the DB.
 
 ## Threat model — what L2 protects (and what it doesn't)
 
-The L2 probe is **unauthenticated**: a plain `GET /health` (Memory) or
-`GET /healthz` (Harness) over the private network. It returns
+The L2 probe is **unauthenticated**: a plain `GET /healthz` (Harness)
+over the private network. It returns
 `{"status":"ok"}` and nothing else — no tenant data, no secrets, no
 state-modifying operations. Trading auth for liveness is deliberate.
 
@@ -418,10 +408,8 @@ state-modifying operations. Trading auth for liveness is deliberate.
 - **Cross-tenant probing is uninteresting.** A compromised tenant
   hitting another tenant's `/health` learns one bit ("is it up") and
   changes nothing. Not a confidentiality breach, not a privilege
-  escalation. The data plane (MCP for Memories, openclaw RPC for
-  Harnesses) is where auth matters and is gated separately —
-  bearer-token via `MemoryProxy` for Memories, OpenClaw's protocol
-  auth for Harnesses.
+  escalation. The data plane (openclaw RPC for Harnesses) is where
+  auth matters and is gated separately — OpenClaw's protocol auth.
 - **The mothership is the only intended caller.** L1 is enforced by
   the platform (Docker daemon / Fly proxy). L2 is enforced by network
   topology — the probe runs on a private 6PN address (Fly) or the

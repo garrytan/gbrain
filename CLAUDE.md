@@ -31,7 +31,7 @@ Provision the machine + volume via MachineAdapter (Docker in dev, Fly in staging
 **Rules that follow from this order:**
 
 - **An org owns harnesses, not users.** Harnesses belong to an `org`; users are members of orgs via `org_memberships` (role: `:admin` or `:member`). Billing attaches to the org's payor (`orgs.payor_user_id` → `users.id`). Membership changes don't destroy harnesses.
-- **No harness exists before payment.** Pre-payment harness attrs (name, slug, plan_id) live in the user's session as `pending_harness`. The `brains` row is only inserted on Stripe success.
+- **No harness exists before payment.** Pre-payment harness attrs (name, slug, plan_id) live in the user's session as `pending_harness`. The `harnesses` row is only inserted on Stripe success.
 - **Sign-in is OAuth-only.** Google OAuth handles both sign-in and account creation. No password forms.
 - **Free-for-all harness access in V1.** Any org member (admin or member) can use any harness in the org. Per-harness ACLs are out of scope until a customer asks for them.
 - **The Stripe customer is the user, not the org.** Each user gets at most one `customers` row (created on first payment) holding their `stripe_customer_id`. An org's `payor_user_id` points at the user whose customer is billed for its subscriptions.
@@ -74,7 +74,7 @@ Two corollaries that follow from this:
 - **[docs/slang.md](docs/slang.md)** — Internal shorthand we use in chat/PRs/code (mothership, harness, BYOK, claw, gateway, …) and the customer-facing equivalent for each. **None of this slang ever appears in user-facing copy.** Read when writing any string a paying customer will see.
 - **[docs/operating-targets.md](docs/operating-targets.md)** — The four rules for reaching deployed targets: prod deploys need explicit go, per-target credentials, `./gb` vs mix tasks, compute layer ≠ agent-protocol layer.
 - **[docs/guardrails.md](docs/guardrails.md)** — CI guardrails: hard gates (compile/test/secret-scan/migrations.check), autofix tier, report tier, nightly flake detection.
-- **[docs/web.md](docs/web.md)** — The three web sections (marketing / auth+billing / workspace / admin), shared UI components, Tailwind + Phoenix function component conventions, routing pattern.
+- **[docs/web.md](docs/web.md)** — The web sections (marketing / auth+billing / workspace / ministry — plus narrower scopes for promo redemption, inference proxy, and the internal /branding workshop), shared UI components, Tailwind + Phoenix function component conventions, routing pattern.
 - **[docs/testing.md](docs/testing.md)** — Test strategy, contracts, when to write tests
 - **[docs/git.md](docs/git.md)** — Commit hygiene, atomic commits, amend/revert policy
 - **[docs/http.md](docs/http.md)** — URL slugs, resource naming, folder-name = id = slug pattern
