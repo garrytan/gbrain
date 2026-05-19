@@ -309,16 +309,35 @@ defmodule GBrainWeb.Billing.WebhookController do
 
   defp dispute_org_id(_), do: nil
 
+  # Stripe API version `2026-03-25.dahlia` moved subscription references
+  # off the top-level `invoice.subscription` (now `null`) onto
+  # `invoice.parent.subscription_details.subscription`. Keep the
+  # legacy field as a fallback so older replayed events still resolve.
+  defp extract_subscription_id(%{
+         "parent" => %{"subscription_details" => %{"subscription" => sub}}
+       })
+       when is_binary(sub),
+       do: {:ok, sub}
+
   defp extract_subscription_id(%{"subscription" => sub}) when is_binary(sub), do: {:ok, sub}
   defp extract_subscription_id(_), do: :error
 
-  defp extract_period(%{"period_start" => s, "period_end" => e})
-       when is_integer(s) and is_integer(e) do
+  # Same Stripe API change: top-level `period_start`/`period_end` on
+  # subscription invoices are now both set to the invoice's
+  # *creation* timestamp (a degenerate zero-length range). The real
+  # billing-cycle window lives on the line item: `lines.data[0].period`.
+  # Prefer that one. Fall back to the top-level fields only when they
+  # describe a non-empty window — that's the shape pre-dahlia invoices
+  # and some non-subscription invoices still use.
+  defp extract_period(%{
+         "lines" => %{"data" => [%{"period" => %{"start" => s, "end" => e}} | _]}
+       })
+       when is_integer(s) and is_integer(e) and e > s do
     {:ok, DateTime.from_unix!(s), DateTime.from_unix!(e)}
   end
 
-  defp extract_period(%{"lines" => %{"data" => [%{"period" => %{"start" => s, "end" => e}} | _]}})
-       when is_integer(s) and is_integer(e) do
+  defp extract_period(%{"period_start" => s, "period_end" => e})
+       when is_integer(s) and is_integer(e) and e > s do
     {:ok, DateTime.from_unix!(s), DateTime.from_unix!(e)}
   end
 
