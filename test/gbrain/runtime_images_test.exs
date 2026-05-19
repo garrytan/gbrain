@@ -151,12 +151,16 @@ defmodule GBrain.RuntimeImagesTest do
 
   describe "publish/2" do
     test "logs in, builds with registry tags only, then pushes each tag in order" do
+      # skip_smoke? keeps the call sequence focused on the
+      # build+push contract this test was written to lock down.
+      # The smoke path has its own coverage further down.
       {runner, calls} = recording_runner({"", 0})
 
       assert :ok =
                RuntimeImages.publish("openclaw",
                  tags: ["abc123", "latest"],
                  fly_token: "fake-token",
+                 skip_smoke?: true,
                  runner: runner
                )
 
@@ -231,6 +235,7 @@ defmodule GBrain.RuntimeImagesTest do
                RuntimeImages.publish("openclaw",
                  tags: ["x"],
                  fly_token: "fake",
+                 skip_smoke?: true,
                  runner: runner
                )
     end
@@ -247,6 +252,102 @@ defmodule GBrain.RuntimeImagesTest do
                RuntimeImages.publish("openclaw",
                  tags: ["bad", "after"],
                  fly_token: "fake",
+                 skip_smoke?: true,
+                 runner: runner
+               )
+    end
+
+    test "runs the smoke step between build and push by default" do
+      # Catches breaks like the openclaw 2026.5.12 plugin regression
+      # before they reach tenants: any failure during smoke must
+      # halt before push, so a broken image can't get tagged.
+      runner = fn
+        "docker", ["login" | _], _ ->
+          {"", 0}
+
+        "docker", ["buildx", "build" | _], _ ->
+          {"", 0}
+
+        # pre-cleanup `rm -f` on the unique container name
+        "docker", ["rm", "-f", _container], _ ->
+          {"", 0}
+
+        # start the smoke container
+        "docker", ["run", "-d" | _], _ ->
+          {"", 0}
+
+        # gateway /healthz returns 200
+        "docker", ["exec", _, "curl", _, _, _, _, _, _, _, "http://[::1]:18789/healthz"], _ ->
+          {"200", 0}
+
+        # plugin /gbrain/cron returns 401 (plugin loaded + auth enforced)
+        "docker", ["exec", _, "curl", _, _, _, _, _, _, _, "http://[::1]:18790/gbrain/cron"], _ ->
+          {"401", 0}
+
+        "docker", ["push" | _], _ ->
+          {"", 0}
+      end
+
+      assert :ok =
+               RuntimeImages.publish("openclaw",
+                 tags: ["latest"],
+                 fly_token: "fake",
+                 runner: runner
+               )
+    end
+
+    test "halts publish when the plugin port doesn't respond (regression: openclaw 2026.5.12)" do
+      runner = fn
+        "docker", ["login" | _], _ ->
+          {"", 0}
+
+        "docker", ["buildx", "build" | _], _ ->
+          {"", 0}
+
+        "docker", ["rm", "-f", _container], _ ->
+          {"", 0}
+
+        "docker", ["run", "-d" | _], _ ->
+          {"", 0}
+
+        "docker", ["exec", _, "curl" | rest], _ ->
+          url = List.last(rest)
+
+          cond do
+            String.contains?(url, ":18789") -> {"200", 0}
+            # plugin port refused: simulates the exact failure mode
+            # where openclaw boots cleanly but our plugin never binds
+            String.contains?(url, ":18790") -> {"", 7}
+            true -> raise "unexpected curl url: #{url}"
+          end
+
+        "docker", ["push" | _], _ ->
+          raise "push must not run when smoke fails — that's the whole point"
+      end
+
+      assert {:error, {:smoke_probe_failed, 18_790, "/gbrain/cron", _}} =
+               RuntimeImages.publish("openclaw",
+                 tags: ["latest"],
+                 fly_token: "fake",
+                 runner: runner
+               )
+    end
+
+    test "--skip-smoke? bypasses smoke entirely" do
+      runner = fn
+        "docker", ["login" | _], _ -> {"", 0}
+        "docker", ["buildx", "build" | _], _ -> {"", 0}
+        "docker", ["run", "-d" | _], _ -> raise "smoke must be skipped"
+        "docker", ["exec" | _], _ -> raise "smoke must be skipped"
+        "docker", ["rm", "-f", _], _ -> raise "smoke must be skipped"
+        "docker", ["push" | _], _ -> {"", 0}
+      end
+
+      assert :ok =
+               RuntimeImages.publish("openclaw",
+                 tags: ["latest"],
+                 fly_token: "fake",
+                 skip_smoke?: true,
                  runner: runner
                )
     end
@@ -262,6 +363,7 @@ defmodule GBrain.RuntimeImagesTest do
                RuntimeImages.publish_all(
                  tags: ["x"],
                  fly_token: "fake",
+                 skip_smoke?: true,
                  runner: runner
                )
 

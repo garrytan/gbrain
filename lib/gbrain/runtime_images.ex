@@ -169,7 +169,8 @@ defmodule GBrain.RuntimeImages do
   Build and push a runtime image to the Fly container registry.
 
   Sequence: `docker login` → `docker build` (registry-tagged only,
-  no legacy dev tag) → `docker push` per tag.
+  no legacy dev tag) → `smoke test` (boots the just-built image and
+  verifies its critical ports respond) → `docker push` per tag.
 
   ## Options
 
@@ -178,6 +179,11 @@ defmodule GBrain.RuntimeImages do
     * `:fly_token` (string) — Fly API token piped to
       `docker login --password-stdin`. Falls back to the
       `FLY_API_TOKEN` env var.
+    * `:skip_smoke?` (boolean, default `false`) — skip the
+      post-build smoke test. Emergency escape hatch; the smoke is
+      what prevents image-level breaks from reaching tenants.
+    * `:smoke_timeout_ms` (integer, default 90_000) — how long to
+      wait for the smoke container to boot before failing.
     * `:runner`, `:cd` — same as `build/2`.
   """
   @spec publish(String.t(), keyword()) :: :ok | {:error, term()}
@@ -193,6 +199,8 @@ defmodule GBrain.RuntimeImages do
     cd = opts[:cd] || File.cwd!()
     runner = opts[:runner] || (&default_runner/3)
     runtime = fetch!(id, cd)
+    skip_smoke? = Keyword.get(opts, :skip_smoke?, false)
+    smoke_timeout = Keyword.get(opts, :smoke_timeout_ms, 90_000)
 
     # Force linux/amd64 because Fly Machines run amd64; building on
     # an arm64 host (e.g. Apple Silicon) without this produces an
@@ -208,8 +216,59 @@ defmodule GBrain.RuntimeImages do
              runner: runner,
              cd: cd
            ),
+         :ok <- maybe_smoke(skip_smoke?, runner, cd, runtime, tags, smoke_timeout),
          :ok <- push_each(runner, cd, runtime, tags) do
       :ok
+    end
+  end
+
+  @doc """
+  Boot the just-built image in a throwaway container and verify the
+  critical ports respond. The publish flow runs this after build and
+  before push so a broken image can't reach the registry.
+
+  What "respond" means is runtime-specific. For openclaw: the gateway
+  must serve `/healthz` on 18789 *and* the host-side plugin must serve
+  `/gbrain/cron` on 18790 (a 401 is fine — it means the plugin loaded
+  and authentication is enforced; a refused-connection means the
+  plugin didn't load at all, which is the exact failure mode the
+  openclaw 2026.5.12 plugin-loader regression caused).
+
+  Idempotent: any container with the same name from a previous run
+  is removed first. Always tears down the test container on exit.
+
+  ## Options
+
+    * `:tag` (string, required) — which registry tag to smoke. Caller
+      passes the same tag list as `publish/2` and we pick one.
+    * `:timeout_ms` (integer, default 90_000) — how long to wait for
+      the gateway port to respond before giving up.
+    * `:runner`, `:cd` — same as `build/2`.
+  """
+  @spec smoke(String.t(), keyword()) :: :ok | {:error, term()}
+  def smoke(id, opts) do
+    tag = Keyword.fetch!(opts, :tag)
+    cd = opts[:cd] || File.cwd!()
+    runner = opts[:runner] || (&default_runner/3)
+    runtime = fetch!(id, cd)
+    timeout_ms = Keyword.get(opts, :timeout_ms, 90_000)
+
+    image = "#{registry_image(runtime)}:#{tag}"
+    container = "gbrain-runtime-smoke-#{runtime.id}-#{System.unique_integer([:positive])}"
+
+    # Pre-cleanup: a previous aborted smoke run could have left a
+    # container with this name. `rm -f` is a no-op if it doesn't
+    # exist, so this is safe to always run.
+    _ = runner.("docker", ["rm", "-f", container], cd: cd, stderr_to_stdout: true)
+
+    try do
+      with :ok <- smoke_run_container(runner, cd, runtime.id, image, container),
+           :ok <- smoke_wait_for_gateway(runner, cd, container, timeout_ms),
+           :ok <- smoke_check_plugin(runner, cd, runtime.id, container) do
+        :ok
+      end
+    after
+      _ = runner.("docker", ["rm", "-f", container], cd: cd, stderr_to_stdout: true)
     end
   end
 
@@ -381,6 +440,127 @@ defmodule GBrain.RuntimeImages do
     opts[:fly_token] || System.get_env("FLY_API_TOKEN") ||
       System.get_env("FLY_ACCESS_TOKEN") ||
       raise "#{caller} needs a Fly token (:fly_token opt, FLY_API_TOKEN, or FLY_ACCESS_TOKEN env)"
+  end
+
+  defp maybe_smoke(true, _runner, _cd, _runtime, _tags, _timeout), do: :ok
+
+  defp maybe_smoke(false, runner, cd, runtime, [tag | _], timeout) do
+    smoke(runtime.id, tag: tag, timeout_ms: timeout, runner: runner, cd: cd)
+  end
+
+  # Per-runtime port + endpoint shapes. Keeping the map here (rather
+  # than a dedicated file per runtime) keeps the contract scannable —
+  # if you add a new runtime, you add an entry here and the smoke
+  # will refuse to publish until both ports respond.
+  defp smoke_endpoints("openclaw") do
+    [
+      {18_789, "/healthz", &(&1 in [200])},
+      # 401 is what a no-JWT request gets when the plugin server is
+      # alive and enforcing auth. A connection-refused (curl exit 7)
+      # means the plugin didn't load — exactly the openclaw 2026.5.12
+      # regression we want to catch.
+      {18_790, "/gbrain/cron", &(&1 in [401])}
+    ]
+  end
+
+  defp smoke_endpoints(other),
+    do: raise("no smoke contract for runtime #{inspect(other)} — add one in smoke_endpoints/1")
+
+  defp smoke_run_container(runner, cd, "openclaw" = id, image, container) do
+    # The openclaw entrypoint fails fast without GATEWAY_AUTH_TOKEN
+    # and the plugin won't bind 18790 without HARNESS_ID. Provide
+    # synthetic values so the smoke is genuinely exercising the same
+    # code path tenants would, minus a real Anthropic key (which the
+    # entrypoint only warns about).
+    args = [
+      "run",
+      "-d",
+      "--rm=false",
+      "--name",
+      container,
+      "-e",
+      "HARNESS_ID=999",
+      "-e",
+      "GATEWAY_AUTH_TOKEN=smoke-test-token",
+      image
+    ]
+
+    case runner.("docker", args, cd: cd, stderr_to_stdout: true) do
+      {_, 0} -> :ok
+      {out, status} -> {:error, {:smoke_docker_run_failed, id, status, to_string(out)}}
+    end
+  end
+
+  defp smoke_wait_for_gateway(runner, cd, container, timeout_ms) do
+    deadline = System.monotonic_time(:millisecond) + timeout_ms
+    smoke_wait_loop(runner, cd, container, deadline)
+  end
+
+  defp smoke_wait_loop(runner, cd, container, deadline) do
+    if System.monotonic_time(:millisecond) > deadline do
+      {:error, {:smoke_gateway_timeout, container}}
+    else
+      case smoke_curl(runner, cd, container, 18_789, "/healthz") do
+        {:ok, 200} ->
+          :ok
+
+        _ ->
+          Process.sleep(2_000)
+          smoke_wait_loop(runner, cd, container, deadline)
+      end
+    end
+  end
+
+  defp smoke_check_plugin(runner, cd, runtime_id, container) do
+    endpoints = smoke_endpoints(runtime_id)
+
+    Enum.reduce_while(endpoints, :ok, fn {port, path, accept?}, _ ->
+      case smoke_curl(runner, cd, container, port, path) do
+        {:ok, status} ->
+          if accept?.(status),
+            do: {:cont, :ok},
+            else: {:halt, {:error, {:smoke_unexpected_status, port, path, status}}}
+
+        {:error, reason} ->
+          {:halt, {:error, {:smoke_probe_failed, port, path, reason}}}
+      end
+    end)
+  end
+
+  # `docker exec` curl from inside the container so we don't need to
+  # publish ports to the host or pick a free host port. Both the
+  # gateway and plugin bind on `::` so [::1] reaches them.
+  defp smoke_curl(runner, cd, container, port, path) do
+    url = "http://[::1]:#{port}#{path}"
+
+    case runner.(
+           "docker",
+           [
+             "exec",
+             container,
+             "curl",
+             "-sS",
+             "-o",
+             "/dev/null",
+             "-w",
+             "%{http_code}",
+             "--max-time",
+             "3",
+             url
+           ],
+           cd: cd,
+           into: "",
+           stderr_to_stdout: true
+         ) do
+      {out, 0} ->
+        case Integer.parse(to_string(out)) do
+          {n, _} -> {:ok, n}
+          :error -> {:error, {:bad_status_output, to_string(out)}}
+        end
+
+      {_, _} ->
+        {:error, :curl_failed}
+    end
   end
 
   defp push_each(runner, cd, runtime, tags) do

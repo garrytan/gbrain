@@ -15,9 +15,16 @@ defmodule Mix.Tasks.Gbrain.Runtime.Publish do
   Authentication: `FLY_API_TOKEN` in the env (or `--token <token>`)
   is piped to `docker login --password-stdin`.
 
+  Between build and push, the image is booted in a throwaway
+  container and the runtime's critical ports are probed — the
+  publish fails if a port doesn't respond. This catches breaks like
+  the openclaw 2026.5.12 plugin-loader regression before they reach
+  tenants. Pass `--skip-smoke` for emergency bypass (and add an
+  issue to the followup list).
+
   This task is a thin wrapper around `GBrain.RuntimeImages.publish/2`
-  / `publish_all/1` — the build and push logic lives there so the
-  app can call it the same way CI does.
+  / `publish_all/1` — the build, smoke, and push logic lives there
+  so the app can call it the same way CI does.
   """
 
   use Mix.Task
@@ -25,7 +32,7 @@ defmodule Mix.Tasks.Gbrain.Runtime.Publish do
 
   @shortdoc "Build + push runtime image(s) to registry.fly.io"
 
-  @switches [tag: :keep, token: :string]
+  @switches [tag: :keep, token: :string, skip_smoke: :boolean]
 
   @impl Mix.Task
   def run(args) do
@@ -40,7 +47,11 @@ defmodule Mix.Tasks.Gbrain.Runtime.Publish do
       Mix.raise("docker is not on PATH — install Docker before publishing")
     end
 
-    publish_opts = [tags: tags, fly_token: opts[:token]]
+    publish_opts = [
+      tags: tags,
+      fly_token: opts[:token],
+      skip_smoke?: Keyword.get(opts, :skip_smoke, false)
+    ]
 
     result =
       case positional do
