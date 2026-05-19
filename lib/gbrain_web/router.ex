@@ -113,6 +113,8 @@ defmodule GBrainWeb.Router do
     get "/auth/email/invalid", EmailController, :invalid
     get "/auth/email/wrong-browser", EmailController, :wrong_browser
 
+    get "/closed", ClosedController, :show
+
     delete "/session", SessionController, :sign_out
   end
 

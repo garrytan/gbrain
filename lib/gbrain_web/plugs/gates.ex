@@ -56,6 +56,7 @@ defmodule GBrainWeb.Plugs.Gates do
   """
   @spec gate_module(atom()) :: module()
   def gate_module(:waitlist), do: GBrainWeb.Gates.Waitlist
+  def gate_module(:closed), do: GBrainWeb.Gates.Closed
 
   def gate_module(name) do
     raise """

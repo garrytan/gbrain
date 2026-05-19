@@ -13,13 +13,14 @@
 # Case-insensitive. Add specific email rows for one-off advisors /
 # beta testers; use domain wildcards for whole teams.
 #
-# Waitlist gate re-engaged 2026-05-18 — staging is a working
-# environment for the team + partner orgs, not a public preview.
-# Anyone signing in with a non-allow-listed email lands at
-# /waitlist/status. Admins (see `:admin_emails` config) pass
-# through unconditionally. Production stays open.
+# `:closed` gate engaged 2026-05-18. Staging is a working environment
+# for the team + partner orgs, not a public preview. Anyone signing
+# in with a non-allow-listed email lands at /closed — a hard wall,
+# no waitlist signup. Existing users (from before this gate) still
+# sign in normally; the gate only blocks *new account creation*.
+# Production stays open. See `GBrainWeb.Auth.SignupGate`.
 %{
-  gates: [:waitlist],
+  gates: [:closed],
   waitlist_auto_approve: [
     "*@overton.xyz",
     "*@garryslist.org",

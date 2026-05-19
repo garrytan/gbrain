@@ -17,6 +17,7 @@ defmodule GBrainWeb.Auth.OAuthController do
   use GBrainWeb, :controller
 
   alias GBrain.Accounts
+  alias GBrainWeb.Auth.SignupGate
 
   # Google HTTP module is looked up at runtime so tests can swap in a stub
   # without mocking HTTP. Defaults to the real GBrain.OAuth.Google module.
@@ -154,6 +155,18 @@ defmodule GBrainWeb.Auth.OAuthController do
   end
 
   defp handle_callback(conn, _sign_in, profile, tokens, ability, return_to) do
+    cond do
+      not SignupGate.permit_new_signup?(profile.email) ->
+        conn
+        |> clear_oauth_session()
+        |> redirect(to: ~p"/closed")
+
+      true ->
+        do_sign_in(conn, profile, tokens, ability, return_to)
+    end
+  end
+
+  defp do_sign_in(conn, profile, tokens, ability, return_to) do
     case Accounts.sign_in_with_oauth(:google, profile, tokens) do
       {:ok, user} ->
         # Provider-specific bookkeeping stays here (clearing the OAuth

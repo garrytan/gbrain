@@ -42,6 +42,7 @@ defmodule GBrainWeb.Auth.EmailController do
   alias GBrain.Accounts.EmailSignIn
   alias GBrain.RateLimit
   alias GBrainWeb.Auth.PostSignIn
+  alias GBrainWeb.Auth.SignupGate
   alias GBrainWeb.Emails.SignInEmail
 
   require Logger
@@ -82,6 +83,11 @@ defmodule GBrainWeb.Auth.EmailController do
         conn
         |> put_flash(:error, "That doesn't look like an email address. Try again?")
         |> redirect(to: ~p"/sign-in")
+
+      not SignupGate.permit_new_signup?(EmailSignIn.normalize_email(email)) ->
+        # Hard allow-list deny — render the closed screen instead of
+        # silently dropping the request or pretending we mailed a link.
+        redirect(conn, to: ~p"/closed")
 
       true ->
         normalized = EmailSignIn.normalize_email(email)
