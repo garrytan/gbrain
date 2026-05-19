@@ -144,6 +144,98 @@ defmodule GBrain.Infra.Adapters.DockerTest do
 
       assert {:ok, %{id: "gbrain-alice"}} = Docker.create_machine("alice")
     end
+
+    test "applies --cpus from the size opt", %{agent: agent} do
+      # Fly's `shared-cpu-2x` plan field flows through to Docker as
+      # `--cpus 2`. Without this, dev containers eat whatever Colima
+      # feels like, masking CPU pressure that hits in prod.
+      queue(agent, [
+        fn args ->
+          assert "--cpus" in args
+          # The flag value should be `"2"` (a string, since args are
+          # built as strings for System.cmd).
+          assert Enum.at(args, Enum.find_index(args, &(&1 == "--cpus")) + 1) == "2"
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} = Docker.create_machine("alice", size: "shared-cpu-2x")
+    end
+
+    test "applies --memory from the memory_mb opt", %{agent: agent} do
+      # The whole point of plumbing this through dev is to catch OOM
+      # before it hits prod. `memory_mb: 4096` must become a hard
+      # `--memory 4096m` cap that triggers Docker's OOM-killer.
+      queue(agent, [
+        fn args ->
+          assert "--memory" in args
+          assert Enum.at(args, Enum.find_index(args, &(&1 == "--memory")) + 1) == "4096m"
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} = Docker.create_machine("alice", memory_mb: 4096)
+    end
+
+    test "omits --cpus / --memory when the opts are unset", %{agent: agent} do
+      # Backwards compat: a caller that doesn't pass size/memory_mb
+      # (e.g. older tests, ad-hoc provision calls) gets the prior
+      # behavior — no Docker resource cap, container runs against
+      # Colima's defaults.
+      queue(agent, [
+        fn args ->
+          refute "--cpus" in args
+          refute "--memory" in args
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} = Docker.create_machine("alice")
+    end
+  end
+
+  describe "cpu_flags_for_size/1" do
+    test "shared-cpu-Nx → --cpus N" do
+      assert Docker.cpu_flags_for_size("shared-cpu-1x") == ["--cpus", "1"]
+      assert Docker.cpu_flags_for_size("shared-cpu-2x") == ["--cpus", "2"]
+      assert Docker.cpu_flags_for_size("shared-cpu-8x") == ["--cpus", "8"]
+    end
+
+    test "performance-Nx → --cpus N" do
+      # Performance and shared sizes map to the same Docker quota
+      # — Docker has no concept of "dedicated CPU." The dev-parity
+      # claim is about hitting CPU limits, not about distinguishing
+      # CPU class.
+      assert Docker.cpu_flags_for_size("performance-1x") == ["--cpus", "1"]
+      assert Docker.cpu_flags_for_size("performance-4x") == ["--cpus", "4"]
+    end
+
+    test "bare integer string works (defensive against future plan shapes)" do
+      assert Docker.cpu_flags_for_size("2") == ["--cpus", "2"]
+    end
+
+    test "nil / empty / garbage / zero → no flag" do
+      assert Docker.cpu_flags_for_size(nil) == []
+      assert Docker.cpu_flags_for_size("") == []
+      assert Docker.cpu_flags_for_size("nonsense") == []
+      # Zero is treated as garbage — no useful container has 0 CPUs,
+      # and Docker would reject `--cpus 0` anyway.
+      assert Docker.cpu_flags_for_size("shared-cpu-0x") == []
+      assert Docker.cpu_flags_for_size("0") == []
+    end
+  end
+
+  describe "mem_flags_for_memory_mb/1" do
+    test "positive integer → --memory <N>m" do
+      assert Docker.mem_flags_for_memory_mb(512) == ["--memory", "512m"]
+      assert Docker.mem_flags_for_memory_mb(4096) == ["--memory", "4096m"]
+    end
+
+    test "nil / zero / negative → no flag" do
+      assert Docker.mem_flags_for_memory_mb(nil) == []
+      assert Docker.mem_flags_for_memory_mb(0) == []
+      assert Docker.mem_flags_for_memory_mb(-1) == []
+    end
   end
 
   describe "host_port_for/1" do
