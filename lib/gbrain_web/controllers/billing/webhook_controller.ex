@@ -44,6 +44,7 @@ defmodule GBrainWeb.Billing.WebhookController do
   require Logger
 
   alias GBrain.Billing.StripeSignature
+  alias GBrain.{Accounts, Customers, Harnesses, Orgs}
   alias GBrain.Credits
   alias GBrain.Credits.StripeWebhookEvent
   alias GBrain.Repo
@@ -142,6 +143,8 @@ defmodule GBrainWeb.Billing.WebhookController do
   defp dispatch("customer.subscription.deleted", event),
     do: handle_subscription_deleted(event)
 
+  defp dispatch("checkout.session.completed", event), do: handle_checkout_completed(event)
+
   defp dispatch("payment_intent.succeeded", event), do: handle_payment_intent_succeeded(event)
   defp dispatch("payment_intent.payment_failed", event), do: handle_payment_intent_failed(event)
   defp dispatch("charge.dispute.created", event), do: handle_dispute_created(event)
@@ -234,6 +237,128 @@ defmodule GBrainWeb.Billing.WebhookController do
     )
 
     :ok
+  end
+
+  # Webhook fallback for the subscription-mode harness purchase. The
+  # success-URL handler in CheckoutController.success/2 is the primary
+  # provisioner — runs first, gets the user to their workspace fast,
+  # and sends the welcome email. If the user closes the tab before the
+  # redirect lands (mobile, flaky network, browser crash), this webhook
+  # is the safety net: same `get_brain_by_subscription` idempotency
+  # check, same row creation, no double-provision.
+  #
+  # Skips:
+  #   * payment-mode sessions (credit-pack) — those deposit via
+  #     payment_intent.succeeded.
+  #   * sessions whose harness already exists (success-URL won the race).
+  #   * sessions with unparseable client_reference_id (shouldn't happen
+  #     from our checkout, but defensive log instead of crash).
+  defp handle_checkout_completed(%{"data" => %{"object" => session}}) do
+    cond do
+      session["mode"] != "subscription" ->
+        :ok
+
+      not match?({:ok, _}, parse_client_ref(session["client_reference_id"])) ->
+        Logger.warning(
+          "[billing/webhook] checkout.session.completed: " <>
+            "unparseable client_reference_id=#{inspect(session["client_reference_id"])} — " <>
+            "session=#{session["id"]}"
+        )
+
+        :ok
+
+      true ->
+        provision_harness_from_session(session)
+    end
+  end
+
+  defp provision_harness_from_session(session) do
+    sub_id = session["subscription"]
+    {:ok, {user_id, org_id, plan_id}} = parse_client_ref(session["client_reference_id"])
+
+    case sub_id && Harnesses.get_brain_by_subscription(sub_id) do
+      %Harnesses.Harness{} ->
+        # Success-URL already finalized — idempotent no-op.
+        :ok
+
+      _ ->
+        with %{} = user <- Accounts.get_user(user_id),
+             %{} = org <- Orgs.get(org_id),
+             {:ok, _} <- ensure_customer(user, session["customer"]),
+             {:ok, harness} <-
+               Harnesses.create(org, %{"name" => derive_harness_name(user)}, acting_user: user),
+             {:ok, _entitlement} <- Harnesses.record_entitlement(harness, sub_id, plan_id),
+             {:ok, _job} <- GBrain.Workers.ProvisionHarness.enqueue(harness) do
+          Logger.info(
+            "[billing/webhook] checkout.session.completed: " <>
+              "provisioned harness=#{harness.id} for subscription=#{sub_id} " <>
+              "(success-URL was likely abandoned)"
+          )
+
+          :ok
+        else
+          {:error, reason} ->
+            Logger.error(
+              "[billing/webhook] checkout.session.completed: failed to provision " <>
+                "subscription=#{sub_id} — #{inspect(reason)}"
+            )
+
+            :ok
+
+          other ->
+            Logger.warning(
+              "[billing/webhook] checkout.session.completed: prerequisite missing " <>
+                "(user_id=#{user_id}, org_id=#{org_id}) — got #{inspect(other)}"
+            )
+
+            :ok
+        end
+    end
+  end
+
+  defp ensure_customer(_user, nil), do: {:ok, nil}
+  defp ensure_customer(user, customer_id), do: Customers.ensure_for_user(user, customer_id)
+
+  defp parse_client_ref(ref) when is_binary(ref) do
+    case String.split(ref, ":", parts: 3) do
+      [user_id_str, org_id_str, plan_id] ->
+        with {user_id, ""} <- Integer.parse(user_id_str),
+             {org_id, ""} <- Integer.parse(org_id_str) do
+          {:ok, {user_id, org_id, plan_id}}
+        else
+          _ -> {:error, :invalid_ref}
+        end
+
+      _ ->
+        {:error, :invalid_ref}
+    end
+  end
+
+  defp parse_client_ref(_), do: {:error, :invalid_ref}
+
+  defp derive_harness_name(user) do
+    first =
+      case user do
+        %{name: name} when is_binary(name) and name != "" ->
+          name |> String.trim() |> String.split() |> List.first()
+
+        %{email: email} when is_binary(email) ->
+          case String.split(email, "@", parts: 2) do
+            [local | _] ->
+              local
+              |> String.split(~r/[._\-+]/, trim: true)
+              |> List.first()
+              |> String.capitalize()
+
+            _ ->
+              "My"
+          end
+
+        _ ->
+          "My"
+      end
+
+    "#{first}'s agent"
   end
 
   defp handle_dispute_created(%{"data" => %{"object" => dispute}}) do

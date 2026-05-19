@@ -6,7 +6,6 @@ defmodule GBrainWeb.Billing.WebhookControllerTest do
   use GBrainWeb.ConnCase, async: false
   import GBrain.TestHelpers
 
-  alias GBrain.Credits
   alias GBrain.Credits.{AllowancePeriod, CreditTransaction, StripeWebhookEvent}
   alias GBrain.Harnesses
   alias GBrain.Harnesses.Entitlement
@@ -254,6 +253,122 @@ defmodule GBrainWeb.Billing.WebhookControllerTest do
       reloaded = Repo.get(GBrain.Orgs.Org, org.id)
       assert reloaded.credit_frozen == true
       assert reloaded.credit_frozen_reason =~ "stripe_dispute:dp_abc"
+    end
+  end
+
+  describe "checkout.session.completed" do
+    # Safety net for subscription-mode checkouts where the customer closes
+    # the tab before the success-URL redirect lands. Webhook provisions
+    # the brain so they're not "paid but no brain".
+
+    defp checkout_session_event(opts) do
+      session_id = Keyword.get(opts, :session_id, "cs_test_#{System.unique_integer([:positive])}")
+
+      event_id =
+        Keyword.get(opts, :event_id, "evt_cs_#{System.unique_integer([:positive])}")
+
+      %{
+        "id" => event_id,
+        "type" => "checkout.session.completed",
+        "data" => %{
+          "object" => %{
+            "id" => session_id,
+            "mode" => Keyword.get(opts, :mode, "subscription"),
+            "subscription" => Keyword.get(opts, :subscription, "sub_cs_x"),
+            "customer" => Keyword.get(opts, :customer, "cus_cs_x"),
+            "client_reference_id" => Keyword.get(opts, :client_reference_id)
+          }
+        }
+      }
+    end
+
+    test "subscription-mode session with no harness yet → creates harness + entitlement",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      plan = GBrain.Plans.default()
+
+      event =
+        checkout_session_event(
+          subscription: "sub_cs_new_1",
+          customer: "cus_cs_new_1",
+          client_reference_id: "#{user.id}:#{org.id}:#{plan.id}"
+        )
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+
+      harness = Harnesses.get_brain_by_subscription("sub_cs_new_1")
+      assert harness
+      assert harness.org_id == org.id
+      assert harness.name =~ "agent"
+
+      entitlement = Repo.get_by(Entitlement, harness_id: harness.id)
+      assert entitlement.stripe_subscription_id == "sub_cs_new_1"
+      assert entitlement.plan_id == plan.id
+    end
+
+    test "is idempotent — second delivery doesn't double-provision", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      plan = GBrain.Plans.default()
+      client_ref = "#{user.id}:#{org.id}:#{plan.id}"
+
+      _ =
+        post_event(
+          conn,
+          checkout_session_event(
+            event_id: "evt_cs_idem_a",
+            subscription: "sub_cs_idem",
+            client_reference_id: client_ref
+          )
+        )
+
+      # Stripe re-fires with a different event_id (or the success-URL
+      # finalized first) — either way, we should not create a second
+      # harness for the same subscription.
+      _ =
+        post_event(
+          build_conn(),
+          checkout_session_event(
+            event_id: "evt_cs_idem_b",
+            subscription: "sub_cs_idem",
+            client_reference_id: client_ref
+          )
+        )
+
+      assert Repo.aggregate(Harnesses.Harness, :count) == 1
+      assert Repo.aggregate(Entitlement, :count) == 1
+    end
+
+    test "payment-mode session (credit pack) is ignored — no harness created",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+
+      event =
+        checkout_session_event(
+          mode: "payment",
+          subscription: nil,
+          client_reference_id: "#{user.id}:#{org.id}:explorer"
+        )
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+      assert Repo.aggregate(Harnesses.Harness, :count) == 0
+    end
+
+    test "unparseable client_reference_id → ack 200, no harness created",
+         %{conn: conn} do
+      event =
+        checkout_session_event(
+          subscription: "sub_cs_bad_ref",
+          client_reference_id: "not:a:valid:reference"
+        )
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+      assert Repo.aggregate(Harnesses.Harness, :count) == 0
     end
   end
 
