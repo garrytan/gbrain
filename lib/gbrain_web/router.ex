@@ -288,6 +288,20 @@ defmodule GBrainWeb.Router do
     end
   end
 
+  # Oban Web — queue depth, retries, failures, kill/retry buttons.
+  # Sits in its own scope because `oban_dashboard` creates its own
+  # `live_session`, which Phoenix forbids nesting inside the
+  # `:ministry` live_session above. Auth is enforced both at HTTP
+  # entry (`:require_admin` pipeline) and on every LiveView mount
+  # (`on_mount:` hook), matching what the `:ministry` scope does.
+  scope "/ministry" do
+    pipe_through [:browser, :require_admin]
+
+    import Oban.Web.Router
+
+    oban_dashboard("/oban", on_mount: [{GBrainWeb.Ministry.Auth, :require_admin}])
+  end
+
   # Dev console + LiveDashboard. Routes are mounted ONLY in dev — the
   # whole block is gated at compile time, so the URLs literally do not
   # exist in any other build. No runtime authz needed.

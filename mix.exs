@@ -247,7 +247,12 @@ defmodule GBrain.MixProject do
       # tightens the fix-bug loop (failing test → fix → green) without
       # the manual `mix test path/to/file.exs:LINE` repeat. Dev/test
       # only, never in a release.
-      {:mix_test_watch, "~> 1.2", only: [:dev, :test], runtime: false}
+      {:mix_test_watch, "~> 1.2", only: [:dev, :test], runtime: false},
+      # Web UI for Oban — queue depth, retries, failures, kill/retry
+      # buttons. Mounted at /ministry/oban behind the existing
+      # require_admin gate. Triaging a stuck provisioning job is
+      # faster from a UI than from `mix gbrain.harness.diag` + SQL.
+      {:oban_web, "~> 2.12"}
     ]
   end
 
