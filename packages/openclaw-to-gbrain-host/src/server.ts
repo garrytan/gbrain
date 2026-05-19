@@ -119,6 +119,15 @@ export function startBrainServer(cfg: BrainServerConfig): BrainServer {
     log.log(`${TAG} listening on`, addr);
   });
 
+  // `openclaw plugins install --link` invokes `register()` to verify the
+  // plugin entry point. Without unref(), the Node event loop would stay
+  // alive on this listener and the install command would never exit —
+  // forcing the entrypoint to wrap install in `timeout`. The gateway has
+  // its own long-lived references (its 18789 HTTP listener, channel
+  // heartbeats, …) so unref()ing here doesn't shorten its life; it only
+  // changes the *standalone* lifetime of this listener.
+  server.unref();
+
   // Tolerate EADDRINUSE without crashing. openclaw's plugin loader
   // calls `register()` (and thus startBrainServer) from multiple
   // contexts inside the same Node process — the main warm gateway

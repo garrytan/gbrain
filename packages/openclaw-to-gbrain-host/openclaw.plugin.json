@@ -2,6 +2,10 @@
   "id": "openclaw-to-gbrain-host",
   "name": "Connection to GBrain Host",
   "description": "Serves this brain's notes + cron over HTTP to the GBrain Host — the central control-plane app that owns every brain in the fleet (https://github.com/overtonxyz/gbrain). Routes are namespaced under /gbrain/* on the plugin's HTTP port; each request is gated by an HS256 JWT minted per-call by the Host using GATEWAY_AUTH_TOKEN. Liveness is handled separately: the Host probes the openclaw gateway's /healthz endpoint directly (see gbrain/docs/healthcheck.md). Required env vars (set by the Host on provision): HARNESS_ID, GATEWAY_AUTH_TOKEN. Removing or disabling this plugin breaks the Host's ability to read this brain's notes and cron schedule.",
+  "activation": {
+    "onStartup": true
+  },
+  "enabledByDefault": true,
   "configSchema": {
     "type": "object",
     "additionalProperties": false

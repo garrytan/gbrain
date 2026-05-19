@@ -65,8 +65,18 @@ COPY priv/recipes /opt/gbrain-recipes
 # /gbrain/* so the GBrain Host's workspace UI can read them. See
 # packages/openclaw-to-gbrain-host/README.md for what + why + the
 # env vars it expects (HARNESS_ID, GATEWAY_AUTH_TOKEN).
+#
+# openclaw 2026.5.12 rejects plugin entries pointing at .ts source
+# ("package install requires compiled runtime output for TypeScript
+# entry ./src/index.ts"). The plugin's `main` + `openclaw.extensions`
+# both point at ./dist/index.js, so we build the TS to JS as part of
+# the image. `bun install` keeps devDependencies skipped via the
+# default production flag below — bun build itself is built into the
+# bun binary, no compiler dep required.
 COPY packages/openclaw-to-gbrain-host /opt/openclaw-plugins/openclaw-to-gbrain-host
-RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host && bun install --production --frozen-lockfile
+RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host \
+    && bun install --production --frozen-lockfile \
+    && bun run build
 
 COPY docker/runtimes/openclaw/supervisord.conf /etc/supervisor/conf.d/services.conf
 COPY docker/runtimes/openclaw/entrypoint.sh /usr/local/bin/entrypoint.sh

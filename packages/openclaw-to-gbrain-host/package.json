@@ -4,12 +4,13 @@
   "private": true,
   "description": "OpenClaw plugin that serves this brain's notes + cron over HTTP to the GBrain Host (the central control-plane app that manages every brain in the fleet). Liveness is handled separately: the Host probes the openclaw gateway's /health endpoint directly. This plugin's job is the in-container HTTP routes the Host calls during normal operation.",
   "type": "module",
-  "main": "./src/index.ts",
+  "main": "./dist/index.js",
   "scripts": {
-    "test": "bun test"
+    "test": "bun test",
+    "build": "bun build ./src/index.ts --outdir ./dist --target node --format esm --external 'openclaw/*' --external openclaw --external jsonwebtoken"
   },
   "openclaw": {
-    "extensions": ["./src/index.ts"],
+    "extensions": ["./dist/index.js"],
     "compat": {
       "pluginApi": ">=2026.3.24-beta.2",
       "minGatewayVersion": "2026.3.24-beta.2"
