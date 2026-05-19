@@ -29,6 +29,7 @@ This project is set up with a deliberate stack of guardrails — compile-time ch
 | Dialyzer (type check) | PR comment with collapsible report |
 | mix_audit (dep CVE check) | PR comment listing known vulnerabilities |
 | Coverage + slowest tests | PR comment (via ExCoveralls) |
+| Reach (`mix reach.check --arch --smells`) | Architecture / data-flow / smell findings on top of `:boundary`. Local-only for now (no CI job yet); run `mix reach.inspect` for the interactive HTML report. |
 
 ## Nightly
 

@@ -213,7 +213,13 @@ defmodule GBrain.MixProject do
       {:sobelow, "~> 0.13", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
-      {:boundary, "~> 0.10", runtime: false}
+      {:boundary, "~> 0.10", runtime: false},
+      # Program-dependence graph + release-safety checks: data-flow /
+      # taint / impact / call-graph analysis on top of what `:boundary`
+      # enforces. `mix reach.inspect` prints the interactive HTML
+      # report; the report-tier CI job runs `mix reach.check --arch
+      # --smells` non-blocking. See docs/guardrails.md.
+      {:reach, "~> 2.4", only: [:dev, :test], runtime: false}
     ]
   end
 
