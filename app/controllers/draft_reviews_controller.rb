@@ -121,10 +121,18 @@ class DraftReviewsController < ApplicationController
         format.json { render json: { error: "not_found" }, status: :not_found }
       end
       return
-    elsif !@post.draft?
-      Rails.logger.info "[DraftReview] Post published post_id=#{@post.id} ip=#{request.remote_ip}"
+    elsif @post.published? || @post.hidden?
+      Rails.logger.info "[DraftReview] Post viewable, redirecting post=#{@post.id} status=#{@post.status} ip=#{request.remote_ip}"
+      public_url = post_url(@post, host: @post.newsroom.outlet.host, from_review: 1)
       respond_to do |format|
-        format.html { render "draft_reviews/error", locals: { message: "This post has been published and is no longer accepting review comments." }, status: :not_found, layout: "application" }
+        format.html { redirect_to public_url, allow_other_host: true }
+        format.json { render json: { error: "published", post_url: public_url }, status: :gone }
+      end
+      return
+    elsif !@post.draft?
+      Rails.logger.info "[DraftReview] Post not draft post_id=#{@post.id} status=#{@post.status} ip=#{request.remote_ip}"
+      respond_to do |format|
+        format.html { render "draft_reviews/error", locals: { message: "This post is no longer accepting review comments." }, status: :not_found, layout: "application" }
         format.json { render json: { error: "not_found" }, status: :not_found }
       end
       return

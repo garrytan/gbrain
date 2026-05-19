@@ -4,6 +4,21 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.19.0] - 2026-05-18
+
+### Added
+- **Stale draft-review links redirect to the published post.** When a reviewer opens a `/review/:token` link for a post that's already been published (or moved to `hidden`), they now land on the public post with a one-shot flash notice instead of a dead-end "Review Unavailable" error page. Works cross-newsroom: redirects to the post's own outlet host with `?from_review=1`, and the destination controller surfaces the flash from the query param so the message survives the host change (cookie-backed flash would die across domains).
+
+### Fixed
+- **Byline order non-determinism.** `BylinesController#update` was filtering submitted `author_ids` through `where(id: input).pluck(:id)`, which dropped the input order — PostgreSQL returns rows in undefined order without an explicit `ORDER BY`. Editors saw the byline order shift on save depending on storage-order luck. Filter now preserves the order the editor selected.
+- **macOS dev no longer fires false Sentry alerts** from `TcpConnection.maybe_apply!`. Switched the setsockopt level from `Socket::SOL_TCP` (Linux-only constant) to `Socket::IPPROTO_TCP` (same value, universally defined). `SOL_TCP` was raising `NameError` on Mac, which bypassed the platform-rescue clause and triggered the generic Sentry capture path.
+
+### Changed
+- **Test suite hardened against parallel-worker LLM hangs.** Two boot-time guards in `test_helper.rb`: a belt-and-suspenders stub on `Anthropic::Resources::Messages` so any leaked Anthropic call raises immediately instead of opening a real 10-minute-timeout socket, and a `Net::HTTP` `Module#prepend` guard that blocks calls to known external LLM APIs (Anthropic, OpenAI, Exa, Perplexity, Groq, Resend, Crustdata, Supadata, Vision, Firecrawl) with a clear failure naming the leaking test. Full-suite runs that previously hung for 50+ minutes now finish in ~2.5 minutes.
+- **`OutreachStepServiceTest` stubs `AnthropicAdapter.for_channel`** (deterministic factory stub) instead of `AnthropicAdapter.any_instance.stubs(:chat)`. The `any_instance` form was racy under parallel workers and was the source of one of the multi-minute hangs.
+- **Stale references cleared in eval + chat-tools tests.** `post_generation_eval_runner_test` now calls the renamed `create_ephemeral_bundle` method; `chat_eval_runner` no longer lists the deleted `endorsements_lookup_tool.rb` in `PROMPT_SOURCE_FILES`; `response_generation_service_test` lowers its `RESPONSE_TOOLS.length` lower bound to match the post-endorsement-removal count.
+- **`ResendDiagnosticServiceTest` default-stubs `production_credentials`** so tests don't try to decrypt `config/credentials/production.yml.enc` on dev machines whose keys have rotated.
+
 ## [1.34.18.3] - 2026-05-16
 
 ### Added

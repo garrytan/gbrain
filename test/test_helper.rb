@@ -41,6 +41,40 @@ if ENV["TEST_LANE_HEARTBEAT"]
   Minitest::Test.prepend(HeartbeatOnTestComplete)
 end
 
+# Net::HTTP-level safety net: any leaked external HTTP call becomes an
+# immediate test failure with the current test name. Without this, parallel
+# test workers can block for minutes on a single leaked socket because the
+# worker label moves to the NEXT test before the wedge is noticed, making
+# the displayed test name useless. Installed once at boot via Module#prepend
+# (safer than alias_method+define_method, which can recursively chain if
+# the setup block re-runs). Only blocks the external API hostnames the
+# repo's test_helper otherwise mocks; localhost and PG pass through.
+require "net/http"
+module ExternalHttpTestGuard
+  # Block long-timeout LLM/API endpoints whose leaks wedge parallel test
+  # workers for minutes (Anthropic CLIENT_HARD_TIMEOUT is 600s). S3 and
+  # similar are known pre-existing leaks but they fail fast (~seconds)
+  # against missing prod buckets, so they're left as a separate cleanup.
+  EXTERNAL_HOST_PATTERNS = [
+    /\.anthropic\.com\z/, /\.openai\.com\z/,
+    /\.firecrawl\./, /\.exa\.ai\z/, /\.perplexity\.ai\z/,
+    /\.groq\.com\z/, /\.resend\.com\z/, /\.crustdata\.com\z/,
+    /\.supadata\./, /vision\.googleapis\.com\z/
+  ].freeze
+
+  def request(req, body = nil, &block)
+    host = address.to_s
+    if EXTERNAL_HOST_PATTERNS.any? { |pat| host =~ pat }
+      raise RuntimeError,
+        "External HTTP leak in test '#{TestDiagnostics.current_test_name}' → " \
+        "#{host}#{req.path rescue '?'}. Stub at the service layer " \
+        "(e.g., Service.stubs(:method)) so parallel test workers don't wedge."
+    end
+    super
+  end
+end
+Net::HTTP.prepend(ExternalHttpTestGuard)
+
 # Always-on test telemetry — timing, progress, summary, JSON output.
 # Uses DRb-safe aggregation from all parallel workers.
 module Minitest
@@ -269,6 +303,23 @@ module ActiveSupport
           content: "Stubbed LLM response",
           tool_use: nil
         })
+
+        # Belt-and-suspenders: even if a test bypasses AnthropicAdapter#chat
+        # (reaches into Anthropic::Client directly, or hits a different
+        # AnthropicAdapter method like count_tokens, or the any_instance stub
+        # doesn't apply due to a parallel-worker race), fail fast instead of
+        # opening a real socket. CLIENT_HARD_TIMEOUT is 600s — without this
+        # guard a leaked Anthropic call wedges a parallel test worker for
+        # 10+ minutes before the worker label even moves to the next test,
+        # which makes the bug look like the wrong test is hanging. Raising
+        # here surfaces the actual leaking test (Minitest reports the failing
+        # test by name in the FAILURES section).
+        _leak_msg = "Real Anthropic API call leaked — AnthropicAdapter#chat stub did not catch. " \
+          "Test must stub at the factory level (AnthropicAdapter.stubs(:for_channel)) " \
+          "or use the global setup-block stub from test_helper.rb."
+        Anthropic::Resources::Messages.any_instance.stubs(:create).raises(RuntimeError, _leak_msg)
+        Anthropic::Resources::Messages.any_instance.stubs(:stream).raises(RuntimeError, _leak_msg)
+        Anthropic::Resources::Messages.any_instance.stubs(:count_tokens).raises(RuntimeError, _leak_msg)
 
         # Stub Google Cloud Vision (OCR)
         GoogleVisionService.any_instance.stubs(:detect_text).returns({

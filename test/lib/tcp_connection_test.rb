@@ -133,9 +133,9 @@ class TcpConnectionTest < ActiveSupport::TestCase
     assert_nothing_raised { TcpConnection.maybe_apply!(socket) }
   end
 
-  test "maybe_apply! calls setsockopt with SOL_TCP, opt 18, ms value" do
+  test "maybe_apply! calls setsockopt with IPPROTO_TCP, opt 18, ms value" do
     socket = mock("socket")
-    socket.expects(:setsockopt).with(Socket::SOL_TCP, 18, 30_000)
+    socket.expects(:setsockopt).with(Socket::IPPROTO_TCP, 18, 30_000)
 
     Thread.current[TcpConnection::THREAD_LOCAL_KEY] = 30
     TcpConnection.maybe_apply!(socket)

@@ -62,10 +62,22 @@ class Outlet::PostsController < Outlet::BaseController
       raise ActiveRecord::RecordNotFound, "Post not found"
     end
 
-    # Redirect old slugs to the primary/canonical slug (301 permanent)
+    # Redirect old slugs to the primary/canonical slug (301 permanent).
+    # Preserve `from_review` so the flash hook below still fires on the
+    # canonical URL (otherwise reviewers hitting a stale slug after a publish
+    # lose the explanatory flash on the 301 hop).
     if params[:id] != @post.slug
-      redirect_to post_path(@post.slug), status: :moved_permanently
+      redirect_params = { from_review: params[:from_review] }.compact_blank
+      redirect_to post_path(@post.slug, **redirect_params), status: :moved_permanently
       return
+    end
+
+    # Surface a one-shot flash when arriving from a stale draft-review link.
+    # `flash.now` because the redirect from DraftReviewsController already
+    # consumed its own request; we want the message on this render only and
+    # not carried into the user's next navigation.
+    if params[:from_review] == "1"
+      flash.now[:notice] = "This post was published since you got the review link. Here's the post."
     end
 
     if current_user&.admin?

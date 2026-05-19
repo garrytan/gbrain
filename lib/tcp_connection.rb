@@ -83,7 +83,12 @@ module TcpConnection
       return unless seconds && seconds > 0
 
       ms = seconds * 1_000
-      socket.setsockopt(Socket::SOL_TCP, TCP_USER_TIMEOUT, ms)
+      # Use IPPROTO_TCP rather than SOL_TCP. They're the same value (6) on
+      # Linux for TCP-level setsockopt, but Ruby on macOS doesn't define
+      # Socket::SOL_TCP at all — referencing it raises NameError and bypasses
+      # the ENOPROTOOPT/EINVAL rescue path, sending false-positive Sentry
+      # alerts on dev Macs.
+      socket.setsockopt(Socket::IPPROTO_TCP, TCP_USER_TIMEOUT, ms)
     rescue Errno::ENOPROTOOPT, Errno::EINVAL
       # macOS / non-Linux — TCP_USER_TIMEOUT not supported. Silent no-op.
     rescue => e

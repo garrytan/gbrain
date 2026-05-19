@@ -221,8 +221,10 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
     # Terminal tool
     assert_includes tool_names, "write_reply"
 
-    # At least 16 tools (15 chat + write_reply), plus search_web if available
-    assert tool_names.length >= 16
+    # At least 15 tools (14 chat + write_reply), plus search_web if available.
+    # Was 16 when endorsements_lookup_tool existed (removed in commit ad3c97b30 —
+    # GL endorsement system retired).
+    assert tool_names.length >= 15
   end
 
   # ============================================

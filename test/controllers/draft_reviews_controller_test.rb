@@ -21,12 +21,29 @@ class DraftReviewsControllerTest < ActionDispatch::IntegrationTest
     assert_select "h1", /Review Unavailable/
   end
 
-  test "show: published post returns 404 with published message" do
+  test "show: published post redirects to public post with flash notice on destination" do
     published = posts(:published_post)
     token = Post.generate_review_token(post_id: published.id)
     get review_path(token)
+
+    expected_url = post_url(published, host: published.newsroom.outlet.host, from_review: 1)
+    assert_redirected_to expected_url
+
+    # Follow the redirect and verify the flash actually renders on the
+    # destination. Proves the from_review query-param hook works end-to-end,
+    # including the cross-host case where cookie-based flash would die.
+    follow_redirect!
+    assert_response :success
+    assert_match(/published since you got the review link/i, response.body)
+  end
+
+  test "show: archived post still renders error page (no redirect)" do
+    archived = posts(:archived_post)
+    token = Post.generate_review_token(post_id: archived.id)
+    get review_path(token)
     assert_response :not_found
-    assert_includes response.body, "published"
+    assert_select "h1", /Review Unavailable/
+    assert_includes response.body, "no longer accepting review comments"
   end
 
   test "show: nonexistent post returns 404" do

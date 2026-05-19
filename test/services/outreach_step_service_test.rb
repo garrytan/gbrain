@@ -29,8 +29,17 @@ class OutreachStepServiceTest < ActiveSupport::TestCase
       }
     )
 
-    # Stub LLM for all tests
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    # Stub LLM for all tests.
+    #
+    # Stub at the FACTORY (AnthropicAdapter.for_channel) rather than via
+    # `any_instance.stubs(:chat)`. The any_instance form is racy under parallel
+    # test workers: when this file shares a worker with another test that
+    # constructs AnthropicAdapter directly, the stub silently doesn't catch
+    # the chat call, the SDK opens a real socket to api.anthropic.com, and the
+    # worker blocks for CLIENT_HARD_TIMEOUT (10 min) per attempt. Stubbing the
+    # factory is deterministic — no real adapter is ever constructed.
+    fake_adapter = mock("AnthropicAdapter")
+    fake_adapter.stubs(:chat).returns({
       content: "",
       tool_use: [{
         name: "write_outreach_email",
@@ -38,6 +47,10 @@ class OutreachStepServiceTest < ActiveSupport::TestCase
       }],
       usage: { input_tokens: 1000, output_tokens: 100 }
     })
+    fake_adapter.stubs(:model).returns("claude-sonnet-test")
+    AnthropicAdapter.stubs(:for_channel).returns(fake_adapter)
+    AnthropicAdapter.stubs(:for_user).returns(fake_adapter)
+    AnthropicAdapter.stubs(:for_tier).returns(fake_adapter)
   end
 
   test "send_outreach! generates email and sets outreach_step" do

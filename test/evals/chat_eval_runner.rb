@@ -86,7 +86,6 @@ class ChatEvalRunner
     "app/services/chat_tools/base_tool.rb",
     "app/services/chat_tools/candidate_lookup_tool.rb",
     "app/services/chat_tools/election_results_tool.rb",
-    "app/services/chat_tools/endorsements_lookup_tool.rb",
     "app/services/chat_tools/get_profile_context_tool.rb",
     "app/services/chat_tools/measure_lookup_tool.rb",
     "app/services/chat_tools/my_ballot_tool.rb",

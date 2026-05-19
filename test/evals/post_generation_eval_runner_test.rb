@@ -81,7 +81,7 @@ class PostGenerationEvalRunnerTest < ActiveSupport::TestCase
           ]
         } }
     )
-    bundle = runner.send(:build_bundle_from_test_case)
+    bundle = runner.send(:create_ephemeral_bundle)
     assert_equal "garrys-list", bundle.newsroom.slug
     assert_equal "garrys-list", bundle.root_content_source.newsroom.slug
   end
@@ -96,7 +96,7 @@ class PostGenerationEvalRunnerTest < ActiveSupport::TestCase
           ]
         } }
     )
-    bundle = runner.send(:build_bundle_from_test_case)
+    bundle = runner.send(:create_ephemeral_bundle)
     assert_equal "root-access", bundle.newsroom.slug
     assert_equal "root-access", bundle.root_content_source.newsroom.slug
   end

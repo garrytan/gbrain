@@ -6,6 +6,13 @@ class ResendDiagnosticServiceTest < ActiveSupport::TestCase
     # Stub Resend API calls
     Resend::Domains.stubs(:list).returns({ data: [] })
     Resend::Emails.stubs(:list).returns({ data: [] })
+    # Default-stub production_credentials so tests don't decrypt config/credentials/
+    # locally (would fail with "AEAD authentication tag verification failed" when a
+    # dev machine's production.key was rotated without re-encrypting the .enc file).
+    # The two tests that exercise this method explicitly re-stub it below.
+    @service.stubs(:production_credentials).returns(
+      { resend: { webhook_secret: "whsec_default_test", staging_webhook_secret: "whsec_default_test" } }
+    )
   end
 
   test "run_all returns all diagnostic sections" do

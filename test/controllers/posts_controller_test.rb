@@ -194,6 +194,42 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
   end
 
   # ─────────────────────────────────────────────────────────
+  # Stale draft-review-link flash hook (?from_review=1)
+  # ─────────────────────────────────────────────────────────
+
+  test "show surfaces flash notice when arriving with from_review=1" do
+    get post_path(@new_post.slug, from_review: 1)
+    assert_response :success
+    assert_match(/published since you got the review link/i, response.body)
+  end
+
+  test "show does not surface the review flash without from_review param" do
+    get post_path(@new_post.slug)
+    assert_response :success
+    assert_no_match(/published since you got the review link/i, response.body)
+  end
+
+  test "show preserves from_review across the canonical-slug 301 redirect" do
+    post = Post.create!(
+      title: "From Review Preserves Across Slug Redirect",
+      status: "published",
+      visibility: "public",
+      author: @admin
+    )
+    old_slug = post.slug
+    new_slug = "preserved-#{SecureRandom.hex(4)}"
+    post.update_slug!(new_slug)
+
+    get post_path(old_slug, from_review: 1)
+    assert_response :moved_permanently
+    assert_redirected_to post_path(new_slug, from_review: "1")
+
+    follow_redirect!
+    assert_response :success
+    assert_match(/published since you got the review link/i, response.body)
+  end
+
+  # ─────────────────────────────────────────────────────────
   # Image Performance (LCP optimization)
   # ─────────────────────────────────────────────────────────
 
