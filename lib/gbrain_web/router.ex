@@ -44,6 +44,17 @@ defmodule GBrainWeb.Router do
     plug GBrainWeb.Plugs.RateLimit, bucket: :auth, limit: 15, window: 60
   end
 
+  # Per-token throttle for the inference proxy. Spend gates inside
+  # `InferenceProxy` (allowance + shutoff) cap $$$; this caps requests
+  # per second so a hostile tenant can't burn upstream quota + DB
+  # writes before the allowance kicks in. 300/min ≈ 5/s sustained,
+  # well above legitimate chat or batch use but tight enough to make
+  # hammering visible at the door. See
+  # `GBrainWeb.Plugs.InferenceRateLimit` for the keying rationale.
+  pipeline :inference_throttle do
+    plug GBrainWeb.Plugs.InferenceRateLimit, limit: 300, window: 60
+  end
+
   # Admin pipeline: 404s anyone whose email isn't in :gbrain,
   # :admin_emails. The 404 (vs 403) hides the section's existence
   # from non-admins entirely. See GBrainWeb.Ministry.Auth.
@@ -245,7 +256,7 @@ defmodule GBrainWeb.Router do
   # the real provider key (held only on the mothership), forward, and
   # record token usage. Caps + shutoff enforced before forwarding.
   scope "/inference", GBrainWeb do
-    pipe_through :api
+    pipe_through [:api, :inference_throttle]
 
     # SDKs split on whether they include `/v1` in the configured base URL
     # or append it themselves. @ai-sdk/openai appends `/embeddings` to
