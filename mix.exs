@@ -230,7 +230,12 @@ defmodule GBrain.MixProject do
       # live process / supervision-tree / memory inspection on staging
       # or production. Beats grep + log timestamps when triaging a
       # stuck process. See docs/operating-targets.md for the recipe.
-      {:observer_cli, "~> 1.8"}
+      {:observer_cli, "~> 1.8"},
+      # Recon is the underlying BEAM-introspection library that
+      # observer_cli builds on. Pinned explicitly so calls like
+      # `:recon.proc_count(:memory, 10)` from a remote IEx survive
+      # an observer_cli swap. See docs/operating-targets.md.
+      {:recon, "~> 2.5"}
     ]
   end
 
