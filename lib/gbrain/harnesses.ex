@@ -161,13 +161,22 @@ defmodule GBrain.Harnesses do
     plan = plan_id && GBrain.Plans.get(plan_id)
     allowance_cents = plan && plan.inference.allowance_cents
 
-    attrs = %{
-      harness_id: harness_id,
-      stripe_subscription_id: stripe_subscription_id,
-      plan_id: plan_id,
-      allowance_cents: allowance_cents,
-      trial_ends_at: Keyword.get(opts, :trial_ends_at)
-    }
+    # Snapshot the plan's runtime config onto the entitlement so the
+    # brain is self-describing. After this row exists, the plan file
+    # is no longer consulted to decide what the brain runs as — edits
+    # to the plan file only affect entitlements created after the edit.
+    # See docs/plans/decouple-brain-config-from-plans.md.
+    runtime = plan_runtime_snapshot(plan)
+
+    attrs =
+      %{
+        harness_id: harness_id,
+        stripe_subscription_id: stripe_subscription_id,
+        plan_id: plan_id,
+        allowance_cents: allowance_cents,
+        trial_ends_at: Keyword.get(opts, :trial_ends_at)
+      }
+      |> Map.merge(runtime)
 
     case Repo.get_by(Entitlement, harness_id: harness_id) do
       nil ->
@@ -176,12 +185,38 @@ defmodule GBrain.Harnesses do
         |> Repo.insert()
 
       %Entitlement{} = existing ->
+        # On update, refresh runtime config only when the existing row
+        # has nil there — never silently retarget a brain that's
+        # already snapshotted. This keeps plan-file edits from leaking
+        # through the `record_entitlement` re-call path.
+        update_attrs =
+          attrs
+          |> Map.take([:stripe_subscription_id, :plan_id, :allowance_cents, :trial_ends_at])
+          |> Map.merge(refresh_runtime_only_if_nil(existing, runtime))
+
         existing
-        |> Entitlement.update_changeset(
-          Map.take(attrs, [:stripe_subscription_id, :plan_id, :allowance_cents, :trial_ends_at])
-        )
+        |> Entitlement.update_changeset(update_attrs)
         |> Repo.update()
     end
+  end
+
+  defp plan_runtime_snapshot(nil), do: %{}
+
+  defp plan_runtime_snapshot(plan) do
+    %{
+      docker_image: get_in(plan, [Access.key(:docker), Access.key(:image)]),
+      fly_size: get_in(plan, [Access.key(:fly), Access.key(:size)]),
+      memory_mb: get_in(plan, [Access.key(:fly), Access.key(:memory_mb)]),
+      volume_gb: get_in(plan, [Access.key(:fly), Access.key(:volume_gb)])
+    }
+    |> Enum.reject(fn {_, v} -> is_nil(v) end)
+    |> Map.new()
+  end
+
+  defp refresh_runtime_only_if_nil(%Entitlement{} = ent, runtime) do
+    Enum.reduce(runtime, %{}, fn {k, v}, acc ->
+      if is_nil(Map.get(ent, k)), do: Map.put(acc, k, v), else: acc
+    end)
   end
 
   @doc """

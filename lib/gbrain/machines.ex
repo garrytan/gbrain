@@ -255,6 +255,38 @@ defmodule GBrain.Machines do
     |> Repo.update()
   end
 
+  @doc """
+  Stamp the resource-spec cache (fly_size, memory_mb, volume_gb) onto
+  the machine row. Called from the provision flow alongside
+  `store_image_ref/2` so the row records what we actually launched
+  the container/VM with. The entitlement holds the source of truth;
+  this cache lets `Fleet.Drift` detect divergence via a SQL diff
+  without round-tripping to Fly's API per brain. See
+  docs/plans/decouple-brain-config-from-plans.md.
+
+  Accepts a partial spec — only the fields present in the map are
+  written. Missing fields aren't cleared. Pass nil values explicitly
+  if you want to wipe a cell.
+  """
+  @spec store_resource_spec(Machine.t(), map()) ::
+          {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
+  def store_resource_spec(%Machine{} = machine, spec) when is_map(spec) do
+    attrs =
+      spec
+      |> Map.take([:fly_size, :memory_mb, :volume_gb, :size])
+      # `size:` is the historical keyword in `Machines.provision_spec`;
+      # accept either shape and normalize. Caller code may keep using
+      # `:size` for backwards-compat with the existing facade.
+      |> case do
+        %{size: size} = m -> m |> Map.delete(:size) |> Map.put(:fly_size, size)
+        m -> m
+      end
+
+    machine
+    |> Machine.resource_spec_changeset(attrs)
+    |> Repo.update()
+  end
+
   @doc "Update the machine's `endpoint_url`."
   @spec store_endpoint_url(Machine.t(), %{host: String.t(), port: integer()}) ::
           {:ok, Machine.t()} | {:error, Ecto.Changeset.t()}
@@ -730,6 +762,7 @@ defmodule GBrain.Machines do
            ),
          {:ok, machine} <- store_external_id(machine, external_id),
          {:ok, machine} <- store_image_ref(machine, spec.image),
+         {:ok, machine} <- store_resource_spec(machine, spec),
          {:ok, machine} <- store_endpoint_url(machine, endpoint),
          :ok <- refresh_fly_detail(machine, external_id, volume_id, endpoint) do
       {:ok, machine}
@@ -790,6 +823,7 @@ defmodule GBrain.Machines do
            ),
          {:ok, machine} <- store_external_id(machine, new_external_id),
          {:ok, machine} <- store_image_ref(machine, spec.image),
+         {:ok, machine} <- store_resource_spec(machine, spec),
          {:ok, machine} <- store_endpoint_url(machine, endpoint),
          :ok <- refresh_fly_detail(machine, new_external_id, volume_id, endpoint) do
       {:ok, machine}
