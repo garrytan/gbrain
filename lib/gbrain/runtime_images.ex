@@ -182,8 +182,11 @@ defmodule GBrain.RuntimeImages do
     * `:skip_smoke?` (boolean, default `false`) — skip the
       post-build smoke test. Emergency escape hatch; the smoke is
       what prevents image-level breaks from reaching tenants.
-    * `:smoke_timeout_ms` (integer, default 90_000) — how long to
-      wait for the smoke container to boot before failing.
+    * `:smoke_timeout_ms` (integer, default 300_000) — how long to
+      wait for the smoke container's gateway to respond. CI on
+      native amd64 boots in ~10s so the high default costs nothing
+      there; Apple Silicon under QEMU emulation needs ~120-180s
+      and was flaking with the older 90s default.
     * `:runner`, `:cd` — same as `build/2`.
   """
   @spec publish(String.t(), keyword()) :: :ok | {:error, term()}
@@ -200,7 +203,7 @@ defmodule GBrain.RuntimeImages do
     runner = opts[:runner] || (&default_runner/3)
     runtime = fetch!(id, cd)
     skip_smoke? = Keyword.get(opts, :skip_smoke?, false)
-    smoke_timeout = Keyword.get(opts, :smoke_timeout_ms, 90_000)
+    smoke_timeout = Keyword.get(opts, :smoke_timeout_ms, 300_000)
 
     # Force linux/amd64 because Fly Machines run amd64; building on
     # an arm64 host (e.g. Apple Silicon) without this produces an
