@@ -12,8 +12,11 @@ defmodule GBrain.Customers do
   alias GBrain.Customers.Customer
   alias GBrain.Accounts.User
 
-  @spec get_for_user(User.t()) :: Customer.t() | nil
-  def get_for_user(%User{id: user_id}), do: Repo.get_by(Customer, user_id: user_id)
+  @spec get_for_user(User.t() | integer()) :: Customer.t() | nil
+  def get_for_user(%User{id: user_id}), do: get_for_user(user_id)
+
+  def get_for_user(user_id) when is_integer(user_id),
+    do: Repo.get_by(Customer, user_id: user_id)
 
   @spec get(integer()) :: Customer.t() | nil
   def get(id) when is_integer(id), do: Repo.get(Customer, id)

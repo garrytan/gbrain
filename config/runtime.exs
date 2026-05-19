@@ -166,7 +166,15 @@ stripe = creds["stripe"] || %{}
 
 config :gbrain, :stripe,
   secret_key: stripe["secret_key"] || "",
-  publishable_key: stripe["publishable_key"] || ""
+  publishable_key: stripe["publishable_key"] || "",
+  # Stripe webhook signing secret (whsec_...). Webhook signature
+  # verification is REQUIRED in non-test envs — leaving the secret
+  # empty here means the webhook endpoint will fail-closed on first
+  # delivery, which is the correct security posture. Test env opts
+  # out via config/test.exs because we synthesize webhook events
+  # without real Stripe-signed bodies.
+  webhook_secret: stripe["webhook_secret"] || "",
+  webhook_signing_required: config_env() != :test
 
 # Inference proxy — real provider keys held here, never on tenant VMs.
 # The brain/harness runtimes call `<tenant_base_url>/inference/<provider>/...`

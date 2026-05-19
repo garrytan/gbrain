@@ -250,4 +250,188 @@ defmodule GBrain.CreditsTest do
       assert org_reloaded.customer_credits_cents == 10_000
     end
   end
+
+  describe "record_inference/3 — multi-write across usage + daily + bucket" do
+    test "allowance covers → stamps paid_from=allowance, bumps period + daily" do
+      %{org: org, harness: harness, period: period} = setup_brain(10_000)
+
+      {:ok, usage} =
+        Credits.record_inference({:harness, harness.id}, base_attrs(), 50)
+
+      assert usage.cost_cents == 50
+      assert usage.paid_from == "allowance"
+      assert usage.allowance_period_id == period.id
+
+      period_reloaded = Repo.get(AllowancePeriod, period.id)
+      assert period_reloaded.consumed_cents == 50
+
+      org_reloaded = Repo.get(Orgs.Org, org.id)
+      assert org_reloaded.customer_credits_cents == 0
+
+      daily = Repo.one(GBrain.Inference.Daily)
+      assert daily.cost_cents == 50
+      assert daily.call_count == 1
+      assert daily.allowance_period_id == period.id
+    end
+
+    test "allowance exhausted → falls through to customer credits, paid_from=customer_credits" do
+      %{org: org, harness: harness, period: period} = setup_brain(50)
+      org |> Ecto.Changeset.change(customer_credits_cents: 1000) |> Repo.update!()
+
+      # 100c request exceeds the $0.50 allowance, falls through
+      {:ok, usage} =
+        Credits.record_inference({:harness, harness.id}, base_attrs(), 100)
+
+      assert usage.paid_from == "customer_credits"
+      assert is_nil(usage.allowance_period_id)
+
+      # Allowance untouched (all-or-nothing fall-through)
+      assert Repo.get(AllowancePeriod, period.id).consumed_cents == 0
+
+      org_reloaded = Repo.get(Orgs.Org, org.id)
+      assert org_reloaded.customer_credits_cents == 900
+    end
+
+    test "both buckets empty → paid_from=platform, still records the call" do
+      %{harness: harness, period: period} = setup_brain(50)
+      # customer credits stays at 0
+
+      {:ok, usage} =
+        Credits.record_inference({:harness, harness.id}, base_attrs(), 100)
+
+      assert usage.paid_from == "platform"
+      assert is_nil(usage.allowance_period_id)
+      assert usage.cost_cents == 100
+
+      # No bucket moved
+      assert Repo.get(AllowancePeriod, period.id).consumed_cents == 0
+
+      # Daily still recorded (so we can audit overage)
+      daily = Repo.one(GBrain.Inference.Daily)
+      assert daily.cost_cents == 100
+      assert daily.call_count == 1
+    end
+
+    test "BYOK call (paid_by_org_id non-nil) doesn't touch buckets, paid_from stays nil" do
+      %{org: org, harness: harness, period: period} = setup_brain(10_000)
+
+      attrs = base_attrs() |> Map.put(:paid_by_org_id, org.id)
+      {:ok, usage} = Credits.record_inference({:harness, harness.id}, attrs, 50)
+
+      assert usage.paid_by_org_id == org.id
+      assert is_nil(usage.paid_from)
+      assert is_nil(usage.allowance_period_id)
+
+      # Allowance untouched
+      assert Repo.get(AllowancePeriod, period.id).consumed_cents == 0
+
+      # But daily IS recorded — we want BYOK calls in analytics too
+      daily = Repo.one(GBrain.Inference.Daily)
+      assert daily.cost_cents == 50
+      assert daily.call_count == 1
+    end
+
+    test "second call on same day bumps the existing daily row (UPSERT)" do
+      %{harness: harness, period: period} = setup_brain(10_000)
+
+      {:ok, _} = Credits.record_inference({:harness, harness.id}, base_attrs(), 30)
+      {:ok, _} = Credits.record_inference({:harness, harness.id}, base_attrs(), 70)
+
+      assert Repo.aggregate(GBrain.Inference.Daily, :count) == 1
+      daily = Repo.one(GBrain.Inference.Daily)
+      assert daily.cost_cents == 100
+      assert daily.call_count == 2
+
+      # Period took both deductions
+      assert Repo.get(AllowancePeriod, period.id).consumed_cents == 100
+    end
+
+    test "all three writes roll back as one transaction on usage insert failure" do
+      %{harness: harness, period: period} = setup_brain(10_000)
+
+      # Force a bad changeset: status not in @statuses
+      bad_attrs = Map.put(base_attrs(), :status, "bogus")
+
+      assert {:error, :usage, %Ecto.Changeset{}, _} =
+               Credits.record_inference({:harness, harness.id}, bad_attrs, 50)
+
+      # Nothing else touched
+      assert Repo.aggregate(GBrain.Inference.Usage, :count) == 0
+      assert Repo.aggregate(GBrain.Inference.Daily, :count) == 0
+      assert Repo.get(AllowancePeriod, period.id).consumed_cents == 0
+    end
+
+    test "zero-cost call records usage + daily but doesn't touch buckets, paid_from nil" do
+      %{harness: harness, period: period} = setup_brain(10_000)
+
+      {:ok, usage} =
+        Credits.record_inference({:harness, harness.id}, base_attrs(), 0)
+
+      assert usage.cost_cents == 0
+      assert is_nil(usage.paid_from)
+      assert is_nil(usage.allowance_period_id)
+
+      # Allowance untouched
+      assert Repo.get(AllowancePeriod, period.id).consumed_cents == 0
+
+      # Daily IS recorded — call_count matters even on zero-cost
+      daily = Repo.one(GBrain.Inference.Daily)
+      assert daily.cost_cents == 0
+      assert daily.call_count == 1
+    end
+  end
+
+  describe "pre_flight_check/2" do
+    test ":ok when allowance has more than the minimum remaining" do
+      %{harness: harness} = setup_brain(10_000)
+
+      assert :ok = Credits.pre_flight_check({:harness, harness.id}, 100)
+    end
+
+    test ":ok when allowance is empty but customer credits cover the minimum" do
+      %{org: org, harness: harness, period: period} = setup_brain(0)
+      # Allowance drained to 0 by setting allowance_cents: 0 above
+      assert AllowancePeriod.remaining_cents(period) == 0
+
+      org |> Ecto.Changeset.change(customer_credits_cents: 500) |> Repo.update!()
+      _ = org
+
+      assert :ok = Credits.pre_flight_check({:harness, harness.id}, 100)
+    end
+
+    test ":insufficient when both buckets are below the minimum combined" do
+      %{harness: harness} = setup_brain(50)
+      # Customer credits stays at default 0
+      # Combined: 50 < 100
+
+      assert :insufficient = Credits.pre_flight_check({:harness, harness.id}, 100)
+    end
+
+    test ":insufficient when no active period and no customer credits" do
+      org = org_fixture()
+      harness = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_x", "explorer")
+
+      # No period minted, no customer credits
+      assert :insufficient = Credits.pre_flight_check({:harness, harness.id}, 10)
+    end
+
+    test "default minimum from app env is used when arg omitted" do
+      %{harness: harness} = setup_brain(50)
+      # default :pre_flight_min_cents is 10 → 50 covers it
+      assert :ok = Credits.pre_flight_check({:harness, harness.id})
+    end
+  end
+
+  defp base_attrs do
+    %{
+      provider: "anthropic",
+      model: "claude-haiku-4-5",
+      endpoint: "messages",
+      duration_ms: 100,
+      status: "ok",
+      input_tokens: 100,
+      output_tokens: 50
+    }
+  end
 end

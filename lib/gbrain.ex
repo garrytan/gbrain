@@ -102,10 +102,12 @@ defmodule GBrain do
       Waitlist,
       Wipe,
       Waitlist.Entry,
+      Workers.AutoRechargeOrg,
       Workers.DeleteHarness,
       Workers.DeleteOrg,
       Workers.ProvisionHarness,
       Billing.Stripe,
+      Billing.StripeSignature,
       OAuth.Google
     ]
 end

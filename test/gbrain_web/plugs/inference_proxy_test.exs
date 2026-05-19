@@ -178,4 +178,62 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
   # stub Req or hit api.anthropic.com to assert anything past the auth
   # gate). Happy-path upstream forwarding gets verified during the
   # staging smoke test (see docs/healthcheck.md → boot timeline).
+
+  describe "pre-flight credit gate" do
+    test "402 when both buckets are below the pre-flight minimum",
+         %{conn: conn, token: token} do
+      # No allowance_periods row + no customer_credits = combined 0 < 10c
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      assert conn.status == 402
+      body = Jason.decode!(conn.resp_body)
+      assert body["error"] == "out_of_credit"
+      # Customer-facing message; no internal vocab.
+      refute body["message"] =~ "allowance"
+      refute body["message"] =~ "mothership"
+    end
+
+    test "no usage row is written when pre-flight rejects",
+         %{conn: conn, harness: harness, token: token} do
+      # Distinct from the shutoff path which DOES write a forensics row —
+      # pre-flight rejects an unsent call; nothing happened, nothing to record.
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      count =
+        Repo.aggregate(from(u in Usage, where: u.harness_id == ^harness.id), :count)
+
+      assert count == 0
+    end
+
+    test "pre-flight gate passes when customer credits cover the minimum",
+         %{conn: conn, harness: harness, token: _token} do
+      # Top up customer credits. The actual call will still fail because
+      # we don't stub Req — but it should fail downstream (upstream error /
+      # missing key), not at the pre-flight gate.
+      org =
+        GBrain.Repo.get!(
+          GBrain.Orgs.Org,
+          GBrain.Repo.get!(GBrain.Harnesses.Harness, harness.id).org_id
+        )
+
+      org |> Ecto.Changeset.change(customer_credits_cents: 500) |> Repo.update!()
+
+      # We just assert the gate didn't fire — i.e., status is NOT 402.
+      # (Won't be 200 either; we don't stub the upstream.)
+      conn =
+        conn
+        |> put_req_header(
+          "x-api-key",
+          _token = elem(GBrain.Inference.mint_token({:harness, harness.id}), 1)
+        )
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      refute conn.status == 402
+    end
+  end
 end

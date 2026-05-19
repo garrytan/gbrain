@@ -28,6 +28,8 @@ defmodule GBrain.Credits do
 
   alias GBrain.Credits.{AllowancePeriod, CreditTransaction}
   alias GBrain.Harnesses.{Entitlement, Harness}
+  alias GBrain.Inference.Usage
+  alias GBrain.Orgs.Org
   alias GBrain.Repo
 
   import Ecto.Query
@@ -214,5 +216,400 @@ defmodule GBrain.Credits do
       {:error, _, %Ecto.Changeset{} = changeset, _} ->
         {:error, changeset}
     end
+  end
+
+  @doc """
+  Record an inference call across all three tables in one transaction.
+
+  - INSERT `inference_usage` row (with `cost_cents`, `paid_from`,
+    `allowance_period_id` stamped based on which bucket pays).
+  - UPSERT `inference_daily` for (date, entitlement_id) — atomic
+    `ON CONFLICT DO UPDATE SET cost_cents = cost_cents + EXCLUDED.cost_cents,
+    call_count = call_count + 1`.
+  - Debit the cost against the brain's allowance period first, falling
+    through to the org's `customer_credits_cents` as needed.
+
+  Bucket logic:
+
+  - **BYOK call** (`attrs.paid_by_org_id` non-nil) — the customer's
+    own provider key paid for this call; the customer is billed
+    directly by their provider. We don't touch our buckets. `paid_from`
+    stays nil, `allowance_period_id` stays nil. Daily rollup still
+    records the call for analytics.
+
+  - **Platform call, allowance covers** — `paid_from = "allowance"`,
+    `allowance_period_id = <period.id>`, `allowance_periods.consumed_cents`
+    bumped by `cost_cents`.
+
+  - **Platform call, allowance exhausted, customer credits cover** —
+    `paid_from = "customer_credits"`, `allowance_period_id = nil`,
+    `orgs.customer_credits_cents` decremented by `cost_cents`.
+
+  - **Platform call, both buckets empty** — `paid_from = "platform"`,
+    `allowance_period_id = nil`. We ate the cost out-of-pocket. This
+    only happens for in-flight calls that were pre-flighted on a near-zero
+    balance and then exceeded what was actually available. The pre-flight
+    gate (Phase 2c) prevents new calls from starting in this state.
+
+  The whole thing runs as one `Ecto.Multi` — any failure rolls all
+  three writes back atomically. The inner SQL UPDATEs are guarded by
+  WHERE clauses (`consumed + cost <= allowance`, `credits >= cost`)
+  so concurrent calls can't lose updates or push buckets negative.
+
+  Returns the inserted usage row, or `{:error, step, reason, changes}`
+  on failure.
+  """
+  @spec record_inference({:harness, integer()}, map(), pos_integer() | 0) ::
+          {:ok, Usage.t()} | {:error, atom(), term(), map()}
+  def record_inference({:harness, harness_id}, attrs, cost_cents)
+      when is_integer(harness_id) and is_integer(cost_cents) and cost_cents >= 0 do
+    byok? = not is_nil(Map.get(attrs, :paid_by_org_id))
+    today = DateTime.utc_now() |> DateTime.to_date()
+
+    base_attrs =
+      attrs
+      |> Map.put(:harness_id, harness_id)
+      |> Map.put(:cost_cents, cost_cents)
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.run(:context, fn _repo, _ ->
+      load_recording_context(harness_id, byok?, cost_cents)
+    end)
+    |> Ecto.Multi.insert(:usage, fn %{context: ctx} ->
+      Usage.changeset(%Usage{}, Map.merge(base_attrs, ctx.usage_extras))
+    end)
+    |> Ecto.Multi.run(:daily, fn _repo, %{context: ctx} ->
+      upsert_daily(ctx.entitlement_id, ctx.allowance_period_id, today, cost_cents)
+    end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{usage: usage, context: ctx}} ->
+        maybe_enqueue_auto_recharge(harness_id, ctx)
+        {:ok, usage}
+
+      {:error, step, reason, changes} ->
+        {:error, step, reason, changes}
+    end
+  end
+
+  # If the just-completed debit drained the customer_credits bucket
+  # below the auto-recharge threshold, enqueue an Oban job to buy a
+  # credit pack on the saved PM. Runs AFTER the transaction commits —
+  # we don't want the worker to fire on a transaction that may roll
+  # back. Worker is idempotent (minute-bucket idempotency_key) so
+  # firing twice in the same minute is harmless.
+  defp maybe_enqueue_auto_recharge(harness_id, %{
+         usage_extras: %{paid_from: "customer_credits"}
+       }) do
+    case org_for_recharge(harness_id) do
+      %Org{
+        auto_recharge_enabled: true,
+        customer_credits_cents: balance,
+        auto_recharge_below_cents: threshold
+      }
+      when balance < threshold ->
+        GBrain.Workers.AutoRechargeOrg.enqueue(org_id_for_harness_id(harness_id))
+
+      _ ->
+        :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp maybe_enqueue_auto_recharge(_harness_id, _ctx), do: :ok
+
+  defp org_for_recharge(harness_id) do
+    from(o in Org,
+      join: h in Harness,
+      on: h.id == ^harness_id,
+      where: o.id == h.org_id
+    )
+    |> Repo.one()
+  end
+
+  # Resolves entitlement + period + bucket decision in one trip so the
+  # Multi steps below get a clean struct without re-querying.
+  defp load_recording_context(harness_id, byok?, cost_cents) do
+    entitlement_id = entitlement_id_for_harness_id(harness_id)
+
+    cond do
+      # BYOK: customer's own provider billed them direct. Don't touch
+      # our buckets, don't stamp paid_from.
+      byok? ->
+        no_bucket_context(entitlement_id)
+
+      # Zero-cost call (upstream error before any token usage, or
+      # unknown-model with no Pricing rate). Record for analytics +
+      # call_count, but no bucket to charge.
+      cost_cents == 0 ->
+        no_bucket_context(entitlement_id)
+
+      true ->
+        period =
+          entitlement_id && current_period_for_entitlement(entitlement_id)
+
+        org_id = org_id_for_harness_id(harness_id)
+
+        case debit(period, org_id, cost_cents) do
+          {:ok, :allowance} ->
+            {:ok,
+             %{
+               entitlement_id: entitlement_id,
+               allowance_period_id: period.id,
+               usage_extras: %{paid_from: "allowance", allowance_period_id: period.id}
+             }}
+
+          {:ok, {:customer_credits, _balance}} ->
+            {:ok,
+             %{
+               entitlement_id: entitlement_id,
+               allowance_period_id: nil,
+               usage_extras: %{paid_from: "customer_credits", allowance_period_id: nil}
+             }}
+
+          {:error, :insufficient_credit} ->
+            # We ate the cost. Record the call so we don't pretend it
+            # didn't happen; pause flows higher up the stack.
+            {:ok,
+             %{
+               entitlement_id: entitlement_id,
+               allowance_period_id: nil,
+               usage_extras: %{paid_from: "platform", allowance_period_id: nil}
+             }}
+        end
+    end
+  end
+
+  defp no_bucket_context(entitlement_id) do
+    {:ok,
+     %{
+       entitlement_id: entitlement_id,
+       allowance_period_id: nil,
+       usage_extras: %{paid_from: nil, allowance_period_id: nil}
+     }}
+  end
+
+  # Per-day rollup. UPSERT pattern:
+  #   INSERT (date, entitlement_id, period_id, cost_cents=cost, call_count=1)
+  #   ON CONFLICT (date, entitlement_id) DO UPDATE SET
+  #     cost_cents = inference_daily.cost_cents + EXCLUDED.cost_cents,
+  #     call_count = inference_daily.call_count + 1,
+  #     allowance_period_id = COALESCE(inference_daily.allowance_period_id,
+  #                                    EXCLUDED.allowance_period_id),
+  #     updated_at = $now
+  #
+  # The period_id COALESCE means we don't overwrite a previously-set
+  # period for the same day with a nil if a later call (during the
+  # rollover gap) doesn't know the period yet.
+  defp upsert_daily(nil, _period_id, _date, _cost), do: {:ok, :no_entitlement}
+
+  defp upsert_daily(entitlement_id, period_id, date, cost_cents) do
+    now = DateTime.utc_now()
+
+    {:ok, _} =
+      Repo.query(
+        """
+        INSERT INTO inference_daily
+          (date, entitlement_id, allowance_period_id, cost_cents, call_count, inserted_at, updated_at)
+        VALUES ($1, $2, $3, $4, 1, $5, $5)
+        ON CONFLICT (date, entitlement_id) DO UPDATE
+          SET cost_cents = inference_daily.cost_cents + EXCLUDED.cost_cents,
+              call_count = inference_daily.call_count + 1,
+              allowance_period_id = COALESCE(inference_daily.allowance_period_id, EXCLUDED.allowance_period_id),
+              updated_at = $5
+        """,
+        [date, entitlement_id, period_id, cost_cents, now]
+      )
+
+    {:ok, :upserted}
+  end
+
+  defp entitlement_id_for_harness_id(harness_id) do
+    from(e in Entitlement, where: e.harness_id == ^harness_id, select: e.id)
+    |> Repo.one()
+  end
+
+  defp org_id_for_harness_id(harness_id) do
+    from(h in Harness, where: h.id == ^harness_id, select: h.org_id)
+    |> Repo.one()
+  end
+
+  @doc """
+  Pre-flight balance check. Returns `:ok` if the brain has at least
+  `min_cents` available across its active allowance period and the
+  org's customer_credits balance combined. Returns `:insufficient`
+  otherwise.
+
+  Used by the inference proxy before forwarding a call upstream — we
+  don't know the actual cost until the response comes back, so we
+  refuse to even attempt the call when both buckets are essentially
+  empty. The default minimum (`:gbrain, :credits, :pre_flight_min_cents`,
+  default 10 cents) is pessimistic: rejects calls that *would* have
+  fit at zero-token but doesn't let near-empty balances spiral
+  meaningfully negative.
+
+  BYOK calls (the customer's provider key paying direct) bypass this
+  gate — caller knows the call is BYOK from the `customer_key` row
+  and skips the check.
+  """
+  @spec pre_flight_check({:harness, integer()}, pos_integer()) :: :ok | :insufficient
+  def pre_flight_check({:harness, harness_id}, min_cents \\ nil)
+      when is_integer(harness_id) do
+    threshold = min_cents || default_pre_flight_min_cents()
+
+    entitlement_id = entitlement_id_for_harness_id(harness_id)
+    org_id = org_id_for_harness_id(harness_id)
+
+    allowance_remaining =
+      case entitlement_id && current_period_for_entitlement(entitlement_id) do
+        nil -> 0
+        period -> AllowancePeriod.remaining_cents(period)
+      end
+
+    customer_credits = customer_credits_for_org(org_id)
+
+    if allowance_remaining + customer_credits >= threshold do
+      :ok
+    else
+      :insufficient
+    end
+  end
+
+  defp customer_credits_for_org(nil), do: 0
+
+  defp customer_credits_for_org(org_id) do
+    from(o in Org, where: o.id == ^org_id, select: o.customer_credits_cents)
+    |> Repo.one()
+    |> Kernel.||(0)
+  end
+
+  defp default_pre_flight_min_cents do
+    Application.get_env(:gbrain, :credits, [])
+    |> Keyword.get(:pre_flight_min_cents, 10)
+  end
+
+  # === Subscription / period lifecycle =================================
+
+  @doc """
+  Find-or-mint the allowance period that corresponds to a Stripe
+  invoice. Called from the `invoice.upcoming` and `invoice.paid`
+  webhook handlers.
+
+  - On `invoice.upcoming`: invoice is created ~3 days before the
+    period starts. We mint the period eagerly so when `now()` crosses
+    `period_start_at`, the brain has a row to spend against.
+  - On `invoice.paid`: the row already exists from upcoming (or didn't
+    if upcoming was missed); update or insert. Idempotent — multiple
+    deliveries land on the same row.
+
+  Allowance is snapshotted from the entitlement's current
+  `allowance_cents` (admin overrides apply going forward).
+  """
+  @spec mint_or_mark_period_for_subscription(String.t(), DateTime.t(), DateTime.t(), String.t()) ::
+          {:ok, AllowancePeriod.t()} | {:error, :no_entitlement} | {:error, Ecto.Changeset.t()}
+  def mint_or_mark_period_for_subscription(
+        stripe_subscription_id,
+        period_start_at,
+        period_end_at,
+        stripe_invoice_id
+      ) do
+    case entitlement_for_subscription(stripe_subscription_id) do
+      nil ->
+        {:error, :no_entitlement}
+
+      %Entitlement{} = ent ->
+        allowance_cents = ent.allowance_cents || 0
+
+        attrs = %{
+          period_start_at: period_start_at,
+          period_end_at: period_end_at,
+          allowance_cents: allowance_cents,
+          stripe_invoice_id: stripe_invoice_id
+        }
+
+        case Repo.get_by(AllowancePeriod,
+               entitlement_id: ent.id,
+               period_start_at: period_start_at
+             ) do
+          nil ->
+            mint_period(ent, attrs)
+
+          %AllowancePeriod{} = existing ->
+            existing
+            |> AllowancePeriod.changeset(%{stripe_invoice_id: stripe_invoice_id})
+            |> Repo.update()
+        end
+    end
+  end
+
+  @doc """
+  Set `fraud_hold_until` on the org if this is the first paid invoice.
+  72h hold prevents auto-recharge from firing for brand-new customers
+  who might be testing stolen cards.
+  """
+  @spec maybe_start_fraud_hold(integer()) :: :ok
+  def maybe_start_fraud_hold(org_id) when is_integer(org_id) do
+    # First paid invoice = first allowance_periods row for any
+    # entitlement owned by this org. Check by counting periods linked
+    # via entitlement → harness → org.
+    count = period_count_for_org(org_id)
+
+    if count <= 1 do
+      hold_until = DateTime.utc_now() |> DateTime.add(72 * 60 * 60, :second)
+
+      from(o in Org, where: o.id == ^org_id and is_nil(o.fraud_hold_until))
+      |> Repo.update_all(set: [fraud_hold_until: hold_until, updated_at: DateTime.utc_now()])
+    end
+
+    :ok
+  end
+
+  defp period_count_for_org(org_id) do
+    from(p in AllowancePeriod,
+      join: e in Entitlement,
+      on: e.id == p.entitlement_id,
+      join: h in Harness,
+      on: h.id == e.harness_id,
+      where: h.org_id == ^org_id,
+      select: count()
+    )
+    |> Repo.one()
+  end
+
+  @doc """
+  Freeze customer-credit operations on an org. Called when a Stripe
+  dispute lands — halts inference debit and any auto-recharge until
+  staff clears the flag. Idempotent.
+  """
+  @spec freeze_org_credits(integer(), String.t()) :: :ok
+  def freeze_org_credits(org_id, reason) when is_integer(org_id) and is_binary(reason) do
+    from(o in Org, where: o.id == ^org_id)
+    |> Repo.update_all(
+      set: [credit_frozen: true, credit_frozen_reason: reason, updated_at: DateTime.utc_now()]
+    )
+
+    :ok
+  end
+
+  defp entitlement_for_subscription(stripe_subscription_id) do
+    from(e in Entitlement, where: e.stripe_subscription_id == ^stripe_subscription_id)
+    |> Repo.one()
+  end
+
+  @doc """
+  Find the org that owns the brain for a given Stripe subscription.
+  Used by webhook handlers to identify which org's customer_credits
+  should be debited / fraud-held / frozen.
+  """
+  @spec org_id_for_subscription(String.t()) :: integer() | nil
+  def org_id_for_subscription(stripe_subscription_id) when is_binary(stripe_subscription_id) do
+    from(e in Entitlement,
+      join: h in Harness,
+      on: h.id == e.harness_id,
+      where: e.stripe_subscription_id == ^stripe_subscription_id,
+      select: h.org_id
+    )
+    |> Repo.one()
   end
 end

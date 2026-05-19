@@ -139,7 +139,19 @@ defmodule GBrainWeb.Router do
     get "/checkout/harness", CheckoutController, :harness
     get "/checkout/harness/:plan_id", CheckoutController, :harness_start
     get "/checkout/success", CheckoutController, :success
+    post "/checkout/credit-pack", CheckoutController, :credit_pack
     get "/billing/portal", PortalController, :show
+  end
+
+  # Stripe webhook endpoint. Uses the :api pipeline (no session/CSRF —
+  # Stripe doesn't carry our session, and the Stripe-Signature header
+  # provides authentication via HMAC-SHA256 over the raw body). Raw
+  # body capture for signature verification is wired through
+  # `GBrainWeb.CacheBodyReader` (allowlists `/billing/webhooks/*`).
+  scope "/billing/webhooks", GBrainWeb.Billing do
+    pipe_through [:api]
+
+    post "/stripe", WebhookController, :stripe
   end
 
   # ── Workspace (user's signed-in space) ────────────────────────
@@ -211,6 +223,7 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/confirmation", HarnessConfirmationLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
       live "/orgs/:org_id/settings", OrgSettingsLive, :show
+      live "/orgs/:org_id/billing", OrgBillingLive, :show
       live "/orgs/:org_id/confirmation", OrgConfirmationLive, :show
       live "/orgs/:org_id/members", OrgMembersLive, :index
       live "/orgs/:org_id/members/invite-links/new", InviteLinkNewLive, :new
@@ -263,6 +276,7 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/activity", HarnessActivityLive, :show
       live "/harnesses/:harness_id/skills", HarnessSkillsLive, :show
       live "/inference", InferenceLive, :index
+      live "/orgs/:org_id/billing", OrgBillingLive, :show
       live "/fleet", FleetLive, :show
       live "/waitlist", WaitlistLive, :index
       live "/invites", PromoInvitesLive, :index
