@@ -30,10 +30,24 @@ defmodule GBrain.Harnesses.Entitlement do
     # nil.
     field :plan_id, :string
 
+    # Runtime config snapshotted from the plan at entitlement-create
+    # time. The entitlement is the source of truth for "what is this
+    # brain entitled to" — `Machines.*` carries a cache of "what's
+    # currently deployed." A diff between the two surfaces drift
+    # (fleet upgrade pending). Nullable for legacy rows; readers fall
+    # back to the plan file when nil. See
+    # docs/plans/decouple-brain-config-from-plans.md.
+    field :docker_image, :string
+    field :fly_size, :string
+    field :memory_mb, :integer
+    field :volume_gb, :integer
+
     belongs_to :harness, GBrain.Harnesses.Harness
 
     timestamps(type: :utc_datetime_usec)
   end
+
+  @runtime_fields ~w(docker_image fly_size memory_mb volume_gb)a
 
   def changeset(attrs) do
     %__MODULE__{}
@@ -43,8 +57,11 @@ defmodule GBrain.Harnesses.Entitlement do
       :allowance_cents,
       :trial_ends_at,
       :plan_id
+      | @runtime_fields
     ])
     |> validate_required([:harness_id])
+    |> validate_number(:memory_mb, greater_than: 0)
+    |> validate_number(:volume_gb, greater_than: 0)
     |> unique_constraint(:harness_id)
     |> unique_constraint(:stripe_subscription_id)
     |> foreign_key_constraint(:harness_id)
@@ -52,7 +69,12 @@ defmodule GBrain.Harnesses.Entitlement do
 
   def update_changeset(%__MODULE__{} = entitlement, attrs) do
     entitlement
-    |> cast(attrs, [:stripe_subscription_id, :allowance_cents, :trial_ends_at, :plan_id])
+    |> cast(
+      attrs,
+      [:stripe_subscription_id, :allowance_cents, :trial_ends_at, :plan_id] ++ @runtime_fields
+    )
+    |> validate_number(:memory_mb, greater_than: 0)
+    |> validate_number(:volume_gb, greater_than: 0)
     |> unique_constraint(:stripe_subscription_id)
   end
 end

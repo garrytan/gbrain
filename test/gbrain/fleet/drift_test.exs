@@ -1,12 +1,16 @@
 defmodule GBrain.Fleet.DriftTest do
   @moduledoc """
-  Phase 3: drift detection between the image a machine is *running*
-  and the image its plan *pins*. Observe-only — these tests cover
-  the pure comparator only. The cross-fleet `Fleet.fleet_drift_status/0`
-  is exercised at integration level when the admin dashboard
-  (Phase 6) lands.
+  Drift detection covers two surfaces:
+
+    * `compare/2` + `describe/2` — pure string comparison used at
+      fleet-upgrade time. Tested in the first describe blocks.
+    * `scan_runtime_config/0` — DB-backed scan over every harness's
+      entitlement-vs-machine runtime fields. Tested in the last
+      describe block; requires DataCase for transactional Repo access.
   """
-  use ExUnit.Case, async: true
+  use GBrain.DataCase, async: true
+
+  import GBrain.TestHelpers
 
   alias GBrain.Fleet.Drift
 
@@ -73,6 +77,145 @@ defmodule GBrain.Fleet.DriftTest do
 
       assert {:unknown, %{running: nil, expected: "x:1"}} =
                Drift.describe(nil, "x:1")
+    end
+  end
+
+  describe "scan_runtime_config/0" do
+    # The DB-backed surface. Walks every harness with both an
+    # entitlement and a machine, comparing runtime-config fields and
+    # returning only those harnesses with at least one :drifted field.
+
+    test "returns no rows when entitlement and machine match" do
+      org = org_fixture()
+      harness = harness_fixture(org)
+      machine = machine_fixture(%{status: :running})
+
+      {:ok, _} =
+        harness
+        |> GBrain.Harnesses.Harness.attach_machine_changeset(machine.id)
+        |> GBrain.Repo.update()
+
+      _ent =
+        %GBrain.Harnesses.Entitlement{
+          harness_id: harness.id,
+          docker_image: "img:v1",
+          fly_size: "shared-cpu-2x",
+          memory_mb: 4096,
+          volume_gb: 10
+        }
+        |> GBrain.Repo.insert!()
+
+      {:ok, _} =
+        machine
+        |> GBrain.Machines.Machine.image_ref_changeset("img:v1")
+        |> GBrain.Repo.update()
+
+      {:ok, _} =
+        machine
+        |> GBrain.Machines.Machine.resource_spec_changeset(%{
+          fly_size: "shared-cpu-2x",
+          memory_mb: 4096,
+          volume_gb: 10
+        })
+        |> GBrain.Repo.update()
+
+      assert Drift.scan_runtime_config() == []
+    end
+
+    test "reports per-field drift on a single harness" do
+      org = org_fixture()
+      harness = harness_fixture(org)
+      machine = machine_fixture(%{status: :running})
+
+      {:ok, _} =
+        harness
+        |> GBrain.Harnesses.Harness.attach_machine_changeset(machine.id)
+        |> GBrain.Repo.update()
+
+      _ent =
+        %GBrain.Harnesses.Entitlement{
+          harness_id: harness.id,
+          docker_image: "img:v2",
+          fly_size: "shared-cpu-4x",
+          memory_mb: 8192,
+          volume_gb: 20
+        }
+        |> GBrain.Repo.insert!()
+
+      {:ok, _} =
+        machine
+        |> GBrain.Machines.Machine.image_ref_changeset("img:v1")
+        |> GBrain.Repo.update()
+
+      {:ok, _} =
+        machine
+        |> GBrain.Machines.Machine.resource_spec_changeset(%{
+          fly_size: "shared-cpu-2x",
+          memory_mb: 4096,
+          volume_gb: 10
+        })
+        |> GBrain.Repo.update()
+
+      assert [report] = Drift.scan_runtime_config()
+      assert report.harness.id == harness.id
+
+      fields_drifted = Enum.map(report.drifts, & &1.field) |> Enum.sort()
+      assert fields_drifted == [:docker_image, :fly_size, :memory_mb, :volume_gb]
+
+      docker_drift = Enum.find(report.drifts, &(&1.field == :docker_image))
+      assert docker_drift.expected == "img:v2"
+      assert docker_drift.actual == "img:v1"
+      assert docker_drift.status == :drifted
+    end
+
+    test "treats nil-on-either-side as :unknown (filtered from output)" do
+      # Half-backfilled entitlement (some columns set, others nil)
+      # should NOT show up as drift on the nil columns — the operator
+      # surface stays signal-heavy.
+      org = org_fixture()
+      harness = harness_fixture(org)
+      machine = machine_fixture(%{status: :running})
+
+      {:ok, _} =
+        harness
+        |> GBrain.Harnesses.Harness.attach_machine_changeset(machine.id)
+        |> GBrain.Repo.update()
+
+      _ent =
+        %GBrain.Harnesses.Entitlement{
+          harness_id: harness.id,
+          # only docker_image set; the other runtime fields are nil
+          docker_image: "img:v1"
+        }
+        |> GBrain.Repo.insert!()
+
+      {:ok, _} =
+        machine
+        |> GBrain.Machines.Machine.image_ref_changeset("img:v1")
+        |> GBrain.Repo.update()
+
+      # Even though the machine has a fly_size, the entitlement's is
+      # nil — so the comparison is :unknown and produces no drift row.
+      {:ok, _} =
+        machine
+        |> GBrain.Machines.Machine.resource_spec_changeset(%{
+          fly_size: "shared-cpu-2x",
+          memory_mb: 4096,
+          volume_gb: 10
+        })
+        |> GBrain.Repo.update()
+
+      assert Drift.scan_runtime_config() == []
+    end
+
+    test "skips harnesses without a machine row" do
+      # A brain that's pending provisioning has no machine_id; it
+      # can't have drift yet because there's nothing deployed to
+      # compare against.
+      org = org_fixture()
+      _harness = harness_fixture(org)
+
+      assert Drift.scan_runtime_config() == []
     end
   end
 end

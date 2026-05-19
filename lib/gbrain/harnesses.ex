@@ -162,13 +162,22 @@ defmodule GBrain.Harnesses do
     plan = plan_id && GBrain.Plans.get(plan_id)
     allowance_cents = plan && plan.inference.allowance_cents
 
-    attrs = %{
-      harness_id: harness_id,
-      stripe_subscription_id: stripe_subscription_id,
-      plan_id: plan_id,
-      allowance_cents: allowance_cents,
-      trial_ends_at: Keyword.get(opts, :trial_ends_at)
-    }
+    # Snapshot the plan's runtime config onto the entitlement so the
+    # brain is self-describing. After this row exists, the plan file
+    # is no longer consulted to decide what the brain runs as — edits
+    # to the plan file only affect entitlements created after the edit.
+    # See docs/plans/decouple-brain-config-from-plans.md.
+    runtime = plan_runtime_snapshot(plan)
+
+    attrs =
+      %{
+        harness_id: harness_id,
+        stripe_subscription_id: stripe_subscription_id,
+        plan_id: plan_id,
+        allowance_cents: allowance_cents,
+        trial_ends_at: Keyword.get(opts, :trial_ends_at)
+      }
+      |> Map.merge(runtime)
 
     case Repo.get_by(Entitlement, harness_id: harness_id) do
       nil ->
@@ -177,12 +186,38 @@ defmodule GBrain.Harnesses do
         |> Repo.insert()
 
       %Entitlement{} = existing ->
+        # On update, refresh runtime config only when the existing row
+        # has nil there — never silently retarget a brain that's
+        # already snapshotted. This keeps plan-file edits from leaking
+        # through the `record_entitlement` re-call path.
+        update_attrs =
+          attrs
+          |> Map.take([:stripe_subscription_id, :plan_id, :allowance_cents, :trial_ends_at])
+          |> Map.merge(refresh_runtime_only_if_nil(existing, runtime))
+
         existing
-        |> Entitlement.update_changeset(
-          Map.take(attrs, [:stripe_subscription_id, :plan_id, :allowance_cents, :trial_ends_at])
-        )
+        |> Entitlement.update_changeset(update_attrs)
         |> Repo.update()
     end
+  end
+
+  defp plan_runtime_snapshot(nil), do: %{}
+
+  defp plan_runtime_snapshot(plan) do
+    %{
+      docker_image: get_in(plan, [Access.key(:docker), Access.key(:image)]),
+      fly_size: get_in(plan, [Access.key(:fly), Access.key(:size)]),
+      memory_mb: get_in(plan, [Access.key(:fly), Access.key(:memory_mb)]),
+      volume_gb: get_in(plan, [Access.key(:fly), Access.key(:volume_gb)])
+    }
+    |> Enum.reject(fn {_, v} -> is_nil(v) end)
+    |> Map.new()
+  end
+
+  defp refresh_runtime_only_if_nil(%Entitlement{} = ent, runtime) do
+    Enum.reduce(runtime, %{}, fn {k, v}, acc ->
+      if is_nil(Map.get(ent, k)), do: Map.put(acc, k, v), else: acc
+    end)
   end
 
   @doc """
@@ -407,6 +442,7 @@ defmodule GBrain.Harnesses do
   def provision(%Harness{} = harness) do
     adapter_kind = Machines.adapter_kind()
     plan = plan_for(harness)
+    entitlement = Repo.get_by(Entitlement, harness_id: harness.id)
 
     log(harness, "Resolving adapter: #{adapter_kind}")
     log(harness, "Resolved plan: #{plan.id} (#{plan.docker.image})")
@@ -418,7 +454,7 @@ defmodule GBrain.Harnesses do
              reason: "provision worker started"
            ),
          {:ok, auth_token} <- ensure_agent_credentials(harness),
-         spec = build_spec(harness, machine, plan, auth_token),
+         spec = build_spec(harness, machine, plan, entitlement, auth_token),
          _ <- log_persistent(harness, "Setting up your brain…"),
          {:ok, _machine} <- Machines.provision(machine, spec),
          _ <- log_persistent(harness, "Your brain is starting up…"),
@@ -449,17 +485,43 @@ defmodule GBrain.Harnesses do
     end
   end
 
-  defp build_spec(%Harness{} = harness, %Machine{} = machine, plan, auth_token) do
-    %{
-      image: Plans.docker_image(plan),
-      size: plan.fly.size,
-      memory_mb: plan.fly.memory_mb,
-      volume_gb: plan.fly.volume_gb,
+  # Entitlement is the source of truth for runtime config; plan is
+  # the creation-time template + fallback for entitlements that haven't
+  # been backfilled yet. Once `mix gbrain.entitlements.backfill_runtime_config`
+  # runs in an environment, the plan fallback is dead code there.
+  # See docs/plans/decouple-brain-config-from-plans.md.
+  defp build_spec(%Harness{} = harness, %Machine{} = machine, plan, entitlement, auth_token) do
+    Map.merge(runtime_spec_for(entitlement, plan), %{
       env: build_env(harness, auth_token),
       health_check_path: "/healthz",
       labels: build_labels(harness, machine)
+    })
+  end
+
+  @doc """
+  Resolve the runtime portion of the provision spec (image/size/memory_mb/
+  volume_gb), preferring the entitlement's snapshotted values and
+  falling back to the plan for any nil column or when the entitlement
+  is itself missing. Public so the unit tests can hit the precedence
+  rules without spinning up a real provision flow.
+  """
+  @spec runtime_spec_for(Entitlement.t() | nil, map()) :: %{
+          image: String.t() | nil,
+          size: String.t() | nil,
+          memory_mb: integer() | nil,
+          volume_gb: integer() | nil
+        }
+  def runtime_spec_for(entitlement, plan) do
+    %{
+      image: ent_or_plan(entitlement, :docker_image, Plans.docker_image(plan)),
+      size: ent_or_plan(entitlement, :fly_size, plan.fly.size),
+      memory_mb: ent_or_plan(entitlement, :memory_mb, plan.fly.memory_mb),
+      volume_gb: ent_or_plan(entitlement, :volume_gb, plan.fly.volume_gb)
     }
   end
+
+  defp ent_or_plan(nil, _key, fallback), do: fallback
+  defp ent_or_plan(%Entitlement{} = ent, key, fallback), do: Map.get(ent, key) || fallback
 
   defp format_reason(reason) when is_binary(reason), do: reason
   defp format_reason(reason), do: inspect(reason)
@@ -564,18 +626,9 @@ defmodule GBrain.Harnesses do
 
   defp do_recreate(%Harness{} = harness, %Machine{} = machine) do
     plan = plan_for(harness)
-    labels = build_labels(harness, machine)
+    entitlement = Repo.get_by(Entitlement, harness_id: harness.id)
     {:ok, auth_token} = ensure_agent_credentials(harness)
-
-    spec = %{
-      image: Plans.docker_image(plan),
-      size: plan.fly.size,
-      memory_mb: plan.fly.memory_mb,
-      volume_gb: plan.fly.volume_gb,
-      env: build_env(harness, auth_token),
-      health_check_path: "/healthz",
-      labels: labels
-    }
+    spec = build_spec(harness, machine, plan, entitlement, auth_token)
 
     log(harness, "[upgrade] removing existing container and starting on current image…")
 

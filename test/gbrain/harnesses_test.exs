@@ -53,6 +53,111 @@ defmodule GBrain.HarnessesTest do
       assert ent2.allowance_cents == byok.inference.allowance_cents
     end
 
+    test "record_entitlement snapshots runtime config from the plan on create" do
+      # The entitlement carries its own runtime spec at creation —
+      # subsequent plan-file edits don't silently retarget the brain.
+      # See docs/plans/decouple-brain-config-from-plans.md.
+      harness = harness_fixture(org_fixture())
+      explorer = GBrain.Plans.get("explorer")
+
+      assert {:ok, ent} = Harnesses.record_entitlement(harness, "sub_snap", "explorer")
+      assert ent.docker_image == explorer.docker.image
+      assert ent.fly_size == explorer.fly.size
+      assert ent.memory_mb == explorer.fly.memory_mb
+      assert ent.volume_gb == explorer.fly.volume_gb
+    end
+
+    test "record_entitlement update never overwrites already-stamped runtime config" do
+      # Once a brain is snapshotted, re-calling record_entitlement
+      # (e.g., a replayed Stripe webhook) must not silently change
+      # the runtime profile out from under it. New runtime values
+      # only fill in nil columns.
+      harness = harness_fixture(org_fixture())
+
+      assert {:ok, ent1} = Harnesses.record_entitlement(harness, "sub_a", "explorer")
+      explorer = GBrain.Plans.get("explorer")
+      assert ent1.memory_mb == explorer.fly.memory_mb
+
+      # Pretend an admin manually bumped the entitlement to a custom value.
+      {:ok, _} =
+        ent1
+        |> Ecto.Changeset.change(memory_mb: 99_999)
+        |> GBrain.Repo.update()
+
+      # Replayed webhook calls record_entitlement again with the same plan.
+      # The custom memory_mb must NOT be reset to the plan's default.
+      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_a", "explorer")
+      assert ent2.memory_mb == 99_999
+    end
+
+    test "record_entitlement update fills in nil runtime columns from the plan" do
+      # Legacy entitlement (allowance set but runtime columns nil)
+      # picks up runtime config the next time the webhook fires —
+      # equivalent to the backfill task but on the live path.
+      harness = harness_fixture(org_fixture())
+
+      assert {:ok, _ent1} = Harnesses.record_entitlement(harness, "sub_a")
+      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_a", "explorer")
+      explorer = GBrain.Plans.get("explorer")
+      assert ent2.memory_mb == explorer.fly.memory_mb
+      assert ent2.fly_size == explorer.fly.size
+    end
+  end
+
+  describe "runtime_spec_for/2 (provision-time precedence)" do
+    # The function the provisioner uses to decide which runtime image,
+    # size, memory, and volume to launch with. Entitlement wins;
+    # plan is the fallback for nil columns.
+    test "uses entitlement values when present" do
+      plan = GBrain.Plans.get("explorer")
+
+      ent = %GBrain.Harnesses.Entitlement{
+        docker_image: "registry.fly.io/gbrain-runtime-openclaw:custom",
+        fly_size: "performance-4x",
+        memory_mb: 8192,
+        volume_gb: 20
+      }
+
+      spec = Harnesses.runtime_spec_for(ent, plan)
+
+      assert spec.image == "registry.fly.io/gbrain-runtime-openclaw:custom"
+      assert spec.size == "performance-4x"
+      assert spec.memory_mb == 8192
+      assert spec.volume_gb == 20
+    end
+
+    test "falls back to plan when an entitlement column is nil" do
+      # Legacy / partially-backfilled entitlement. The fields that
+      # ARE stamped win; the nil ones fall through to the plan.
+      plan = GBrain.Plans.get("explorer")
+
+      ent = %GBrain.Harnesses.Entitlement{
+        docker_image: nil,
+        fly_size: "performance-4x",
+        memory_mb: nil,
+        volume_gb: 20
+      }
+
+      spec = Harnesses.runtime_spec_for(ent, plan)
+
+      assert spec.image == GBrain.Plans.docker_image(plan)
+      assert spec.size == "performance-4x"
+      assert spec.memory_mb == plan.fly.memory_mb
+      assert spec.volume_gb == 20
+    end
+
+    test "falls back to plan entirely when entitlement is nil" do
+      # Brand-new provision before record_entitlement has fired
+      # (admin/comp paths). Pure-plan behavior, same as pre-refactor.
+      plan = GBrain.Plans.get("explorer")
+      spec = Harnesses.runtime_spec_for(nil, plan)
+
+      assert spec.image == GBrain.Plans.docker_image(plan)
+      assert spec.size == plan.fly.size
+      assert spec.memory_mb == plan.fly.memory_mb
+      assert spec.volume_gb == plan.fly.volume_gb
+    end
+
     test "get_brain_by_subscription resolves through the entitlement" do
       org = org_fixture()
       harness = harness_fixture(org)

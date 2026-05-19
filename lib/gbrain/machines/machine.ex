@@ -32,6 +32,14 @@ defmodule GBrain.Machines.Machine do
     field :image_ref, :string
     field :last_healthy_at, :utc_datetime_usec
 
+    # Cache of the runtime spec we provisioned the machine with.
+    # Source of truth lives on the entitlement; these get stamped at
+    # provision time so `Fleet.Drift` can detect divergence with a
+    # SQL diff. See docs/plans/decouple-brain-config-from-plans.md.
+    field :fly_size, :string
+    field :memory_mb, :integer
+    field :volume_gb, :integer
+
     has_one :fly_detail, GBrain.Machines.FlyDetail, foreign_key: :machine_id
     has_one :health, GBrain.Machines.Health, foreign_key: :machine_id
     has_many :transitions, GBrain.Machines.Transition, foreign_key: :machine_id
@@ -64,6 +72,17 @@ defmodule GBrain.Machines.Machine do
       when is_binary(image_ref) or is_nil(image_ref) do
     machine
     |> cast(%{image_ref: image_ref}, [:image_ref])
+  end
+
+  # Stamp the resource-spec cache (fly_size, memory_mb, volume_gb).
+  # Called at provision time alongside `image_ref_changeset/2`. Any
+  # field passed as nil clears that cache cell — useful for a future
+  # "we don't actually know what's running" recovery path.
+  def resource_spec_changeset(%__MODULE__{} = machine, attrs) when is_map(attrs) do
+    machine
+    |> cast(attrs, [:fly_size, :memory_mb, :volume_gb])
+    |> validate_number(:memory_mb, greater_than: 0)
+    |> validate_number(:volume_gb, greater_than: 0)
   end
 
   @allowed_transitions %{

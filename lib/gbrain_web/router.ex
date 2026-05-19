@@ -292,6 +292,7 @@ defmodule GBrainWeb.Router do
       live "/inference", InferenceLive, :index
       live "/orgs/:org_id/billing", OrgBillingLive, :show
       live "/fleet", FleetLive, :show
+      live "/drift", DriftLive, :index
       live "/waitlist", WaitlistLive, :index
       live "/invites", PromoInvitesLive, :index
       live "/invites/new", PromoInviteNewLive, :new

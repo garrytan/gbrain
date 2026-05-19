@@ -1,0 +1,105 @@
+defmodule Mix.Tasks.Gbrain.Entitlements.BackfillRuntimeConfig do
+  @moduledoc """
+  Backfill `docker_image / fly_size / memory_mb / volume_gb` onto
+  existing `harness_entitlements` rows by reading each entitlement's
+  `plan_id` and looking up the plan file's frontmatter.
+
+      mix gbrain.entitlements.backfill_runtime_config         # dry-run
+      mix gbrain.entitlements.backfill_runtime_config --apply # write changes
+
+  Idempotent: only writes columns that are currently nil. Already-
+  stamped rows pass through untouched.
+
+  Legacy entitlements with `plan_id: nil` (rows that pre-date the
+  column) fall back to the default plan (`"explorer"`, matching the
+  resolver in `Harnesses.resolve_plan_for_harness/1`).
+
+  This is the Phase-2 step of decoupling brain runtime config from
+  plan files — see docs/plans/decouple-brain-config-from-plans.md.
+  Run on staging first to verify, then production.
+  """
+
+  use Mix.Task
+  use Boundary, top_level?: true, deps: [GBrain]
+
+  @shortdoc "Backfill runtime-config columns onto existing entitlements"
+
+  @switches [apply: :boolean]
+  @default_plan_id "explorer"
+
+  @impl Mix.Task
+  def run(args) do
+    {opts, _} = OptionParser.parse!(args, strict: @switches)
+    apply? = Keyword.get(opts, :apply, false)
+
+    Mix.Task.run("app.start")
+
+    entitlements = GBrain.Repo.all(GBrain.Harnesses.Entitlement)
+
+    Mix.shell().info(
+      "[backfill] #{length(entitlements)} entitlements" <>
+        if(apply?, do: " — APPLYING", else: " — dry-run")
+    )
+
+    {touched, skipped} = Enum.split_with(entitlements, &needs_backfill?/1)
+
+    Enum.each(touched, fn ent ->
+      plan_id = ent.plan_id || @default_plan_id
+      plan = GBrain.Plans.get(plan_id)
+
+      cond do
+        is_nil(plan) ->
+          Mix.shell().info(
+            "[skip] ent #{ent.id} harness=#{ent.harness_id}: plan #{inspect(plan_id)} not found"
+          )
+
+        true ->
+          fill = fill_for(ent, plan)
+          Mix.shell().info("[touch] ent #{ent.id} harness=#{ent.harness_id} → #{inspect(fill)}")
+
+          if apply? do
+            case ent
+                 |> GBrain.Harnesses.Entitlement.update_changeset(fill)
+                 |> GBrain.Repo.update() do
+              {:ok, _} ->
+                :ok
+
+              {:error, cs} ->
+                Mix.shell().error("[error] ent #{ent.id}: #{inspect(cs.errors)}")
+            end
+          end
+      end
+    end)
+
+    Mix.shell().info(
+      "[backfill] done — touched=#{length(touched)} already_filled=#{length(skipped)}"
+    )
+  end
+
+  # Public for tests. An entitlement needs backfill if any of the
+  # runtime-config columns is still nil.
+  @doc false
+  def needs_backfill?(%GBrain.Harnesses.Entitlement{} = ent) do
+    is_nil(ent.docker_image) or
+      is_nil(ent.fly_size) or
+      is_nil(ent.memory_mb) or
+      is_nil(ent.volume_gb)
+  end
+
+  # Public for tests. Returns a partial attrs map containing only the
+  # fields that are currently nil on the entitlement and have a non-nil
+  # value in the plan. Never overwrites a stamped column.
+  @doc false
+  def fill_for(%GBrain.Harnesses.Entitlement{} = ent, plan) do
+    candidates = %{
+      docker_image: get_in(plan, [Access.key(:docker), Access.key(:image)]),
+      fly_size: get_in(plan, [Access.key(:fly), Access.key(:size)]),
+      memory_mb: get_in(plan, [Access.key(:fly), Access.key(:memory_mb)]),
+      volume_gb: get_in(plan, [Access.key(:fly), Access.key(:volume_gb)])
+    }
+
+    candidates
+    |> Enum.filter(fn {k, v} -> not is_nil(v) and is_nil(Map.get(ent, k)) end)
+    |> Map.new()
+  end
+end
