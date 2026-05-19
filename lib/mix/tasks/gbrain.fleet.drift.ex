@@ -11,7 +11,7 @@ defmodule Mix.Tasks.Gbrain.Fleet.Drift do
   `GBrain.Fleet.Drift.scan_runtime_config/0` for the comparison rules
   and `docs/plans/decouple-brain-config-from-plans.md` for the design.
 
-  Pairs with `/ministry/drift` for the LiveView surface. Both call
+  Pairs with `/ministry/fleet/drift` for the LiveView surface. Both call
   the same scan function.
   """
 

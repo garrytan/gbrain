@@ -22,7 +22,7 @@ defmodule GBrainWeb.Ministry.DriftLive do
 
   alias GBrain.Fleet.Drift
 
-  import GBrainWeb.MinistryChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1, fleet_subnav: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -47,8 +47,8 @@ defmodule GBrainWeb.Ministry.DriftLive do
   def render(assigns) do
     ~H"""
     <.chrome
-      section={:drift}
-      page_title="drift"
+      section={:fleet}
+      page_title="fleet · drift"
       page_subtitle="entitlement vs machine runtime config"
     >
       <:actions>
@@ -60,6 +60,8 @@ defmodule GBrainWeb.Ministry.DriftLive do
           refresh
         </button>
       </:actions>
+
+      <.fleet_subnav active={:drift} />
 
       <section class="px-8 pt-8 pb-12">
         <p class="text-sm text-base-content/55 mb-6">

@@ -291,9 +291,12 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/skills", HarnessSkillsLive, :show
       live "/inference", InferenceLive, :index
       live "/orgs/:org_id/billing", OrgBillingLive, :show
+      # Fleet is a section: cockpit + sub-pages share /ministry/fleet/*
+      # so the URL reflects the nav grouping and the operator can
+      # bookmark the section root.
       live "/fleet", FleetLive, :show
-      live "/inventory", InventoryLive, :index
-      live "/drift", DriftLive, :index
+      live "/fleet/inventory", InventoryLive, :index
+      live "/fleet/drift", DriftLive, :index
       live "/waitlist", WaitlistLive, :index
       live "/invites", PromoInvitesLive, :index
       live "/invites/new", PromoInviteNewLive, :new
