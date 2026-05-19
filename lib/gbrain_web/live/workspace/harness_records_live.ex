@@ -1,14 +1,15 @@
 defmodule GBrainWeb.Workspace.HarnessRecordsLive do
   @moduledoc """
-  Browse a brain. Two-column layout: directory-grouped sidebar of pages
-  on the left, the selected page's markdown body + its outgoing links on
-  the right.
+  Browse a brain. Single-column layout matching `HarnessScheduleLive`
+  and `HarnessSkillsLive` — a header + Refresh button + a flat list of
+  pages on the index; the selected page renders in the same container
+  on /records/<slug>.
 
   Pages live under typed directories upstream — `people/`, `companies/`,
   `concepts/`, `meetings/`, `ideas/`, etc. The slug is `directory/page-name`
   (or `directory/sub/page-name` for two-level dirs like `media/articles/`).
-  We group by the slug's `Path.dirname/1`; bare top-level pages land in a
-  "Top-level" group.
+  The directory prefix shows up as a small chip on each row so the
+  grouping is visible without a separate navigation tree.
 
   The external-agent MCP surface is parked; see experiment/claude-desktop-oauth.
   """
@@ -147,14 +148,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
     |> Enum.map_join(" ", &String.capitalize/1)
   end
 
-  # The "leaf" of a slug — `people/jane-doe` → `jane-doe`.
-  defp slug_leaf(slug) do
-    case Path.basename(slug) do
-      "" -> slug
-      leaf -> leaf
-    end
-  end
-
   defp load_page(socket, slug) do
     case Harnesses.get_page(socket.assigns.harness, slug) do
       {:ok, page} ->
@@ -274,12 +267,17 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
   end
 
   @impl true
+  def handle_event("refresh", _params, socket) do
+    {:noreply, load_pages(socket)}
+  end
+
+  @impl true
   def render(assigns) do
     ~H"""
     <div class="h-dvh flex bg-base-100 text-base-content">
       <.sidebar user={@user} harness={@harness} status={@status} section={:records} />
 
-      <main id="main-content" class="flex-1 min-w-0 overflow-hidden flex flex-col">
+      <main id="main-content" class="flex-1 min-w-0 overflow-y-auto">
         <.mobile_brain_topbar
           user={@user}
           harness={@harness}
@@ -303,130 +301,156 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
           {status_banner_title(@status)}
         </div>
 
-        <%= cond do %>
-          <% @load_error -> %>
-            <.load_error_pane reason={@load_error} />
-          <% @pages == [] -> %>
-            <.empty_state harness={@harness} />
-          <% true -> %>
-            <div class="flex-1 min-h-0 grid grid-cols-1 md:grid-cols-[20rem_minmax(0,1fr)] divide-x divide-base-content/10">
-              <.directory_sidebar
-                groups={@groups}
-                harness={@harness}
-                selected={@selected}
-                total={length(@pages)}
-              />
-
-              <article class="overflow-y-auto px-6 sm:px-10 py-10">
-                <%= if @selected do %>
-                  <header class="mb-4">
-                    <p class="text-xs text-base-content/55 truncate">{@selected.slug}</p>
-                    <h1 class="display text-3xl tracking-tight mt-1">{@selected.title}</h1>
-                    <div
-                      :if={@selected.type || @selected.tags != []}
-                      class="mt-2 flex flex-wrap items-center gap-1.5"
-                    >
-                      <span
-                        :if={@selected.type}
-                        class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-base-content/10 text-base-content/80"
-                      >
-                        {@selected.type}
-                      </span>
-                      <span
-                        :for={tag <- @selected.tags}
-                        class="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-base-content/5 text-base-content/65"
-                      >
-                        #{tag}
-                      </span>
-                    </div>
-                  </header>
-
-                  <.frontmatter_panel
-                    :if={map_size(@selected.frontmatter) > 0}
-                    frontmatter={@selected.frontmatter}
-                  />
-
-                  <div class="chat-prose prose max-w-none">{@rendered}</div>
-
-                  <.timeline_panel
-                    :if={@selected.timeline_rendered}
-                    rendered={@selected.timeline_rendered}
-                  />
-
-                  <.outgoing_links_panel
-                    :if={@outgoing_links != []}
-                    harness={@harness}
-                    links={@outgoing_links}
-                  />
-
-                  <.backlinks_panel
-                    :if={@backlinks != []}
-                    harness={@harness}
-                    backlinks={@backlinks}
-                  />
-                <% else %>
-                  <.recent_landing harness={@harness} pages={@pages} />
-                <% end %>
-              </article>
+        <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
+          <%= if @selected do %>
+            <.page_detail
+              harness={@harness}
+              selected={@selected}
+              rendered={@rendered}
+              outgoing_links={@outgoing_links}
+              backlinks={@backlinks}
+            />
+          <% else %>
+            <div class="flex items-baseline justify-between mb-6">
+              <div>
+                <h1 class="display text-3xl tracking-tight">Pages</h1>
+                <p class="text-sm opacity-60 mt-1">
+                  What this brain remembers.
+                </p>
+              </div>
+              <button
+                phx-click="refresh"
+                class="text-xs opacity-60 hover:opacity-100 transition-opacity"
+              >
+                Refresh
+              </button>
             </div>
-        <% end %>
+
+            <%= cond do %>
+              <% @load_error -> %>
+                <.error_panel reason={@load_error} />
+              <% @pages == [] -> %>
+                <.empty_state />
+              <% true -> %>
+                <ul class="flex flex-col gap-3">
+                  <%= for page <- @pages do %>
+                    <.page_row harness={@harness} page={page} />
+                  <% end %>
+                </ul>
+            <% end %>
+          <% end %>
+        </div>
       </main>
     </div>
     """
   end
 
-  attr :groups, :list, required: true
   attr :harness, :map, required: true
-  attr :selected, :map, default: nil
-  attr :total, :integer, required: true
+  attr :page, :map, required: true
 
-  defp directory_sidebar(assigns) do
+  defp page_row(assigns) do
+    assigns =
+      assign(assigns, :group, group_label_for_slug(assigns.page.slug))
+
     ~H"""
-    <aside class="overflow-y-auto">
-      <div class="px-5 py-4 border-b border-base-content/10">
-        <h2 class="text-sm font-medium tracking-tight">Pages</h2>
-        <p class="text-xs text-base-content/55 mt-0.5">{@total} total</p>
-        <form
-          method="get"
-          action={~p"/workspace/harnesses/#{@harness.id}/search"}
-          role="search"
-          class="mt-3"
+    <li class="p-4 rounded-lg border border-base-content/10 bg-base-200/30 hover:bg-base-200/60 transition-colors">
+      <.link
+        patch={~p"/workspace/harnesses/#{@harness.id}/records/#{Path.split(@page.slug)}"}
+        class="block"
+      >
+        <div class="flex items-baseline gap-2 flex-wrap">
+          <p class="font-medium">{@page.title}</p>
+          <span
+            :if={@group}
+            class="text-[10px] px-1.5 py-0.5 rounded bg-base-content/10 text-base-content/65"
+          >
+            {@group}
+          </span>
+          <span
+            :if={@page.type && @page.type != "note"}
+            class="text-[10px] px-1.5 py-0.5 rounded bg-base-content/10 text-base-content/65"
+          >
+            {@page.type}
+          </span>
+        </div>
+        <p class="text-xs opacity-60 mt-1 truncate">{@page.slug}</p>
+        <p :if={@page.updated_at} class="text-xs opacity-60 mt-1">
+          Updated {format_relative_time(@page.updated_at)}
+        </p>
+      </.link>
+    </li>
+    """
+  end
+
+  defp group_label_for_slug(slug) do
+    case Path.dirname(slug) do
+      "." -> nil
+      dir -> directory_label(dir)
+    end
+  end
+
+  attr :harness, :map, required: true
+  attr :selected, :map, required: true
+  attr :rendered, :any, required: true
+  attr :outgoing_links, :list, required: true
+  attr :backlinks, :list, required: true
+
+  defp page_detail(assigns) do
+    ~H"""
+    <div class="mb-6">
+      <.link
+        patch={~p"/workspace/harnesses/#{@harness.id}/records"}
+        class="text-xs opacity-60 hover:opacity-100 transition-opacity"
+      >
+        ← All pages
+      </.link>
+    </div>
+
+    <header class="mb-4">
+      <p class="text-xs text-base-content/55 truncate">{@selected.slug}</p>
+      <h1 class="display text-3xl tracking-tight mt-1">{@selected.title}</h1>
+      <div
+        :if={@selected.type || @selected.tags != []}
+        class="mt-2 flex flex-wrap items-center gap-1.5"
+      >
+        <span
+          :if={@selected.type}
+          class="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-base-content/10 text-base-content/80"
         >
-          <label for="brain-pages-search" class="sr-only">Search this brain</label>
-          <input
-            id="brain-pages-search"
-            type="search"
-            name="q"
-            placeholder="Search…"
-            autocomplete="off"
-            spellcheck="false"
-            class="block w-full rounded border border-base-content/15 bg-base-100 px-2.5 py-1.5 text-sm focus:border-base-content/55 focus:outline-none focus:ring-1 focus:ring-base-content/20 transition-colors"
-          />
-        </form>
+          {@selected.type}
+        </span>
+        <span
+          :for={tag <- @selected.tags}
+          class="inline-flex items-center px-2 py-0.5 rounded-full text-xs bg-base-content/5 text-base-content/65"
+        >
+          #{tag}
+        </span>
       </div>
-      <nav class="py-2">
-        <section :for={group <- @groups} class="px-3 py-2">
-          <h3 class="text-[11px] uppercase tracking-wider text-base-content/55 font-medium px-2 mb-1">
-            {group.label}
-            <span class="text-base-content/40">{group.count}</span>
-          </h3>
-          <ul>
-            <li :for={page <- group.pages}>
-              <.link
-                patch={~p"/workspace/harnesses/#{@harness.id}/records/#{Path.split(page.slug)}"}
-                class={[
-                  "block px-2 py-1.5 rounded transition-colors hover:bg-base-content/5",
-                  @selected && @selected.slug == page.slug && "bg-base-content/10"
-                ]}
-              >
-                <div class="text-sm truncate">{page.title}</div>
-                <div class="text-xs text-base-content/50 truncate">{slug_leaf(page.slug)}</div>
-              </.link>
-            </li>
-          </ul>
-        </section>
-      </nav>
-    </aside>
+    </header>
+
+    <.frontmatter_panel
+      :if={map_size(@selected.frontmatter) > 0}
+      frontmatter={@selected.frontmatter}
+    />
+
+    <div class="chat-prose prose max-w-none">{@rendered}</div>
+
+    <.timeline_panel
+      :if={@selected.timeline_rendered}
+      rendered={@selected.timeline_rendered}
+    />
+
+    <.outgoing_links_panel
+      :if={@outgoing_links != []}
+      harness={@harness}
+      links={@outgoing_links}
+    />
+
+    <.backlinks_panel
+      :if={@backlinks != []}
+      harness={@harness}
+      backlinks={@backlinks}
+    />
     """
   end
 
@@ -519,50 +543,6 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
   end
 
   attr :harness, :map, required: true
-  attr :pages, :list, required: true
-
-  defp recent_landing(assigns) do
-    # Pages come in upstream-sorted by updated_at desc (list_pages
-    # default). Take the top N for the landing view; if there are
-    # fewer pages than that, show all of them.
-    assigns = assign(assigns, :recent, Enum.take(assigns.pages, 12))
-
-    ~H"""
-    <header class="mb-6">
-      <p class="text-sm text-base-content/55">Brain</p>
-      <h1 class="display text-3xl tracking-tight mt-1">{@harness.name}</h1>
-    </header>
-
-    <section :if={@recent != []} aria-labelledby="recent-updates" class="mt-12">
-      <h2
-        id="recent-updates"
-        class="text-xs uppercase tracking-wider text-base-content/55 font-medium"
-      >
-        Recently updated
-      </h2>
-      <ul class="mt-3 divide-y divide-base-content/10 border-y border-base-content/10">
-        <li :for={page <- @recent} class="py-3">
-          <.link
-            patch={~p"/workspace/harnesses/#{@harness.id}/records/#{Path.split(page.slug)}"}
-            class="flex items-baseline justify-between gap-4 group"
-          >
-            <div class="min-w-0">
-              <div class="text-sm font-medium group-hover:text-primary transition-colors truncate">
-                {page.title}
-              </div>
-              <div class="text-xs text-base-content/55 truncate mt-0.5">{page.slug}</div>
-            </div>
-            <div :if={page.updated_at} class="text-xs text-base-content/45 shrink-0">
-              {format_relative_time(page.updated_at)}
-            </div>
-          </.link>
-        </li>
-      </ul>
-    </section>
-    """
-  end
-
-  attr :harness, :map, required: true
   attr :backlinks, :list, required: true
 
   defp backlinks_panel(assigns) do
@@ -591,36 +571,26 @@ defmodule GBrainWeb.Workspace.HarnessRecordsLive do
     """
   end
 
-  attr :harness, :map, required: true
-
   defp empty_state(assigns) do
     ~H"""
-    <div class="flex-1 overflow-y-auto">
-      <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
-        <header class="mb-8 text-center">
-          <p class="display text-2xl tracking-tight">Nothing here yet.</p>
-          <p class="mt-3 text-base-content/65 text-sm">
-            A brain holds what you and your agents know — people, companies,
-            concepts, meetings, ideas — as cross-linked markdown pages.
-            They'll show up here, organized by type, as content gets added.
-          </p>
-        </header>
-      </div>
+    <div class="rounded-lg border border-base-content/10 bg-base-200/30 p-6">
+      <p class="font-medium">No pages yet.</p>
+      <p class="text-sm opacity-70 mt-2 leading-relaxed">
+        A brain holds what you and your agents know — people, companies,
+        concepts, meetings, ideas — as cross-linked markdown pages.
+        They'll show up here as content gets added.
+      </p>
     </div>
     """
   end
 
-  attr :reason, :string, required: true
+  attr :reason, :any, required: true
 
-  defp load_error_pane(assigns) do
+  defp error_panel(assigns) do
     ~H"""
-    <div class="flex-1 overflow-y-auto">
-      <div class="max-w-4xl mx-auto px-6 sm:px-10 pt-12 pb-24">
-        <div class="p-4 rounded-lg border border-warning/30 bg-warning/5 text-sm">
-          <p class="font-medium">Couldn't load pages.</p>
-          <p class="opacity-70 mt-1">{@reason}</p>
-        </div>
-      </div>
+    <div class="p-4 rounded-lg border border-warning/30 bg-warning/5 text-sm">
+      <p class="font-medium">Couldn't load pages.</p>
+      <p class="opacity-70 mt-1">{@reason}</p>
     </div>
     """
   end
