@@ -223,6 +223,7 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/confirmation", HarnessConfirmationLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
       live "/orgs/:org_id/settings", OrgSettingsLive, :show
+      live "/orgs/:org_id/billing", OrgBillingLive, :show
       live "/orgs/:org_id/confirmation", OrgConfirmationLive, :show
       live "/orgs/:org_id/members", OrgMembersLive, :index
       live "/orgs/:org_id/members/invite-links/new", InviteLinkNewLive, :new
