@@ -235,7 +235,14 @@ defmodule GBrain.MixProject do
       # observer_cli builds on. Pinned explicitly so calls like
       # `:recon.proc_count(:memory, 10)` from a remote IEx survive
       # an observer_cli swap. See docs/operating-targets.md.
-      {:recon, "~> 2.5"}
+      {:recon, "~> 2.5"},
+      # MCP server that exposes the running dev Phoenix app for
+      # in-session introspection — eval Elixir, fetch logs, inspect
+      # processes/docs. Dev-only; plugged at the top of the endpoint
+      # so the MCP route is reachable without going through the full
+      # plug pipeline. Replaces ad-hoc IEx probe scripts. See
+      # docs/guardrails.md.
+      {:tidewave, "~> 0.5", only: :dev}
     ]
   end
 

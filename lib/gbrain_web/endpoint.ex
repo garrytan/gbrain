@@ -38,6 +38,14 @@ defmodule GBrainWeb.Endpoint do
     only: GBrainWeb.static_paths(),
     raise_on_missing_only: code_reloading?
 
+  # Tidewave MCP server, dev-only. Mounts the MCP endpoint at /tidewave
+  # so an attached agent can introspect this BEAM (eval, logs, process
+  # tree, docs). Plugged above the code-reloader so MCP traffic skips
+  # the dev-only plug pipeline. See docs/guardrails.md.
+  if Mix.env() == :dev do
+    plug Tidewave
+  end
+
   # Code reloading can be explicitly enabled under the
   # :code_reloader configuration of your endpoint.
   if code_reloading? do

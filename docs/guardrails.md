@@ -6,6 +6,12 @@ This project is set up with a deliberate stack of guardrails — compile-time ch
 
 Before pushing a non-trivial change, run `mix check` — it executes the full local gate set (compile-warnings-as-errors, format, credo, sobelow, dialyzer, mix_audit, xref cycles, migrations check, full test suite) in parallel via [ex_check](https://hex.pm/packages/ex_check). Same tools CI runs, so green locally = green in CI. Config in [`.check.exs`](../.check.exs).
 
+## In-session BEAM introspection: Tidewave (dev only)
+
+[Tidewave](https://tidewave.ai) is plugged into the dev endpoint at `/tidewave` (see `lib/gbrain_web/endpoint.ex`). It speaks MCP, so an agent attached to the dev session can eval Elixir, fetch logs, walk the supervision tree, and read docs directly — no IEx hop and no probe scripts. Dev-only (`only: :dev` in `mix.exs`); the plug is gated on `Mix.env() == :dev` so it never compiles into a release.
+
+When an agent needs to "see what's happening in the running app," reach for Tidewave first. Reserve `mix gbrain.console` for cases where the human wants a remsh terminal.
+
 ## Hard gates (blocking — failure = red build)
 
 | Gate | What it catches | Where |
