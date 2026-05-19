@@ -28,6 +28,7 @@ defmodule GBrain.Credits do
 
   alias GBrain.Credits.{AllowancePeriod, CreditTransaction}
   alias GBrain.Harnesses.{Entitlement, Harness}
+  alias GBrain.Inference.Usage
   alias GBrain.Repo
 
   import Ecto.Query
@@ -214,5 +215,172 @@ defmodule GBrain.Credits do
       {:error, _, %Ecto.Changeset{} = changeset, _} ->
         {:error, changeset}
     end
+  end
+
+  @doc """
+  Record an inference call across all three tables in one transaction.
+
+  - INSERT `inference_usage` row (with `cost_cents`, `paid_from`,
+    `allowance_period_id` stamped based on which bucket pays).
+  - UPSERT `inference_daily` for (date, entitlement_id) — atomic
+    `ON CONFLICT DO UPDATE SET cost_cents = cost_cents + EXCLUDED.cost_cents,
+    call_count = call_count + 1`.
+  - Debit the cost against the brain's allowance period first, falling
+    through to the org's `customer_credits_cents` as needed.
+
+  Bucket logic:
+
+  - **BYOK call** (`attrs.paid_by_org_id` non-nil) — the customer's
+    own provider key paid for this call; the customer is billed
+    directly by their provider. We don't touch our buckets. `paid_from`
+    stays nil, `allowance_period_id` stays nil. Daily rollup still
+    records the call for analytics.
+
+  - **Platform call, allowance covers** — `paid_from = "allowance"`,
+    `allowance_period_id = <period.id>`, `allowance_periods.consumed_cents`
+    bumped by `cost_cents`.
+
+  - **Platform call, allowance exhausted, customer credits cover** —
+    `paid_from = "customer_credits"`, `allowance_period_id = nil`,
+    `orgs.customer_credits_cents` decremented by `cost_cents`.
+
+  - **Platform call, both buckets empty** — `paid_from = "platform"`,
+    `allowance_period_id = nil`. We ate the cost out-of-pocket. This
+    only happens for in-flight calls that were pre-flighted on a near-zero
+    balance and then exceeded what was actually available. The pre-flight
+    gate (Phase 2c) prevents new calls from starting in this state.
+
+  The whole thing runs as one `Ecto.Multi` — any failure rolls all
+  three writes back atomically. The inner SQL UPDATEs are guarded by
+  WHERE clauses (`consumed + cost <= allowance`, `credits >= cost`)
+  so concurrent calls can't lose updates or push buckets negative.
+
+  Returns the inserted usage row, or `{:error, step, reason, changes}`
+  on failure.
+  """
+  @spec record_inference({:harness, integer()}, map(), pos_integer() | 0) ::
+          {:ok, Usage.t()} | {:error, atom(), term(), map()}
+  def record_inference({:harness, harness_id}, attrs, cost_cents)
+      when is_integer(harness_id) and is_integer(cost_cents) and cost_cents >= 0 do
+    byok? = not is_nil(Map.get(attrs, :paid_by_org_id))
+    today = DateTime.utc_now() |> DateTime.to_date()
+
+    base_attrs =
+      attrs
+      |> Map.put(:harness_id, harness_id)
+      |> Map.put(:cost_cents, cost_cents)
+
+    Ecto.Multi.new()
+    |> Ecto.Multi.run(:context, fn _repo, _ ->
+      load_recording_context(harness_id, byok?, cost_cents)
+    end)
+    |> Ecto.Multi.insert(:usage, fn %{context: ctx} ->
+      Usage.changeset(%Usage{}, Map.merge(base_attrs, ctx.usage_extras))
+    end)
+    |> Ecto.Multi.run(:daily, fn _repo, %{context: ctx} ->
+      upsert_daily(ctx.entitlement_id, ctx.allowance_period_id, today, cost_cents)
+    end)
+    |> Repo.transaction()
+    |> case do
+      {:ok, %{usage: usage}} -> {:ok, usage}
+      {:error, step, reason, changes} -> {:error, step, reason, changes}
+    end
+  end
+
+  # Resolves entitlement + period + bucket decision in one trip so the
+  # Multi steps below get a clean struct without re-querying.
+  defp load_recording_context(harness_id, byok?, cost_cents) do
+    entitlement_id = entitlement_id_for_harness_id(harness_id)
+
+    cond do
+      # BYOK: customer's own provider billed them direct. Don't touch
+      # our buckets, don't stamp paid_from.
+      byok? ->
+        {:ok,
+         %{
+           entitlement_id: entitlement_id,
+           allowance_period_id: nil,
+           usage_extras: %{paid_from: nil, allowance_period_id: nil}
+         }}
+
+      true ->
+        period =
+          entitlement_id && current_period_for_entitlement(entitlement_id)
+
+        org_id = org_id_for_harness_id(harness_id)
+
+        case debit(period, org_id, cost_cents) do
+          {:ok, :allowance} ->
+            {:ok,
+             %{
+               entitlement_id: entitlement_id,
+               allowance_period_id: period.id,
+               usage_extras: %{paid_from: "allowance", allowance_period_id: period.id}
+             }}
+
+          {:ok, {:customer_credits, _balance}} ->
+            {:ok,
+             %{
+               entitlement_id: entitlement_id,
+               allowance_period_id: nil,
+               usage_extras: %{paid_from: "customer_credits", allowance_period_id: nil}
+             }}
+
+          {:error, :insufficient_credit} ->
+            # We ate the cost. Record the call so we don't pretend it
+            # didn't happen; pause flows higher up the stack.
+            {:ok,
+             %{
+               entitlement_id: entitlement_id,
+               allowance_period_id: nil,
+               usage_extras: %{paid_from: "platform", allowance_period_id: nil}
+             }}
+        end
+    end
+  end
+
+  # Per-day rollup. UPSERT pattern:
+  #   INSERT (date, entitlement_id, period_id, cost_cents=cost, call_count=1)
+  #   ON CONFLICT (date, entitlement_id) DO UPDATE SET
+  #     cost_cents = inference_daily.cost_cents + EXCLUDED.cost_cents,
+  #     call_count = inference_daily.call_count + 1,
+  #     allowance_period_id = COALESCE(inference_daily.allowance_period_id,
+  #                                    EXCLUDED.allowance_period_id),
+  #     updated_at = $now
+  #
+  # The period_id COALESCE means we don't overwrite a previously-set
+  # period for the same day with a nil if a later call (during the
+  # rollover gap) doesn't know the period yet.
+  defp upsert_daily(nil, _period_id, _date, _cost), do: {:ok, :no_entitlement}
+
+  defp upsert_daily(entitlement_id, period_id, date, cost_cents) do
+    now = DateTime.utc_now()
+
+    {:ok, _} =
+      Repo.query(
+        """
+        INSERT INTO inference_daily
+          (date, entitlement_id, allowance_period_id, cost_cents, call_count, inserted_at, updated_at)
+        VALUES ($1, $2, $3, $4, 1, $5, $5)
+        ON CONFLICT (date, entitlement_id) DO UPDATE
+          SET cost_cents = inference_daily.cost_cents + EXCLUDED.cost_cents,
+              call_count = inference_daily.call_count + 1,
+              allowance_period_id = COALESCE(inference_daily.allowance_period_id, EXCLUDED.allowance_period_id),
+              updated_at = $5
+        """,
+        [date, entitlement_id, period_id, cost_cents, now]
+      )
+
+    {:ok, :upserted}
+  end
+
+  defp entitlement_id_for_harness_id(harness_id) do
+    from(e in Entitlement, where: e.harness_id == ^harness_id, select: e.id)
+    |> Repo.one()
+  end
+
+  defp org_id_for_harness_id(harness_id) do
+    from(h in Harness, where: h.id == ^harness_id, select: h.org_id)
+    |> Repo.one()
   end
 end
