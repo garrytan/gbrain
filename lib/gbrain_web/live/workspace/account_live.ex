@@ -178,6 +178,28 @@ defmodule GBrainWeb.Workspace.AccountLive do
   defp provider_label(other) when is_binary(other), do: String.capitalize(other)
   defp provider_label(_), do: ""
 
+  defp provider_console_url("anthropic"), do: "https://console.anthropic.com/settings/billing"
+  defp provider_console_url("openai"), do: "https://platform.openai.com/account/billing"
+  defp provider_console_url(_), do: "#"
+
+  # "2m ago" / "3h ago" / "5d ago" / "2026-05-19" past a week.
+  # Mirrors the helper in HarnessRecordsLive — small enough that
+  # inlining beats extracting a shared util. If a third caller
+  # appears, promote to GBrainWeb.Workspace.UI.
+  defp format_relative_time(nil), do: ""
+
+  defp format_relative_time(%DateTime{} = dt) do
+    diff = DateTime.diff(DateTime.utc_now(), dt)
+
+    cond do
+      diff < 60 -> "just now"
+      diff < 3600 -> "#{div(diff, 60)}m ago"
+      diff < 86_400 -> "#{div(diff, 3600)}h ago"
+      diff < 7 * 86_400 -> "#{div(diff, 86_400)}d ago"
+      true -> Calendar.strftime(dt, "%Y-%m-%d")
+    end
+  end
+
   defp soft_delete_for_provider(:anthropic, key),
     do: GBrain.Inference.Anthropic.Keys.soft_delete(key)
 
@@ -356,6 +378,38 @@ defmodule GBrainWeb.Workspace.AccountLive do
               >
                 Remove
               </button>
+            </div>
+
+            <%!--
+              Upstream-error banner. Stamped by the inference proxy when
+              the provider returned a 4xx (typically "your credit
+              balance is too low"). Cleared on the next successful call,
+              so a customer who's already topped up doesn't see a
+              stale warning.
+            --%>
+            <div
+              :if={@active_key && @active_key.last_upstream_error_at}
+              class="mt-4 rounded-lg border border-warning/40 bg-warning/5 px-4 py-3"
+              role="status"
+            >
+              <p class="text-xs tracking-[0.2em] uppercase opacity-70">
+                {provider_label(@inference_provider)} returned an error · {format_relative_time(
+                  @active_key.last_upstream_error_at
+                )}
+              </p>
+              <p class="mt-2 text-sm leading-relaxed">
+                {@active_key.last_upstream_error_msg}
+              </p>
+              <p class="mt-3 text-sm">
+                <a
+                  href={provider_console_url(@inference_provider)}
+                  target="_blank"
+                  rel="noopener"
+                  class="underline underline-offset-4 decoration-base-content/40 hover:decoration-base-content"
+                >
+                  Open {provider_label(@inference_provider)} console →
+                </a>
+              </p>
             </div>
           </div>
 

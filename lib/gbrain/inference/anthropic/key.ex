@@ -26,6 +26,13 @@ defmodule GBrain.Inference.Anthropic.Key do
     field :key_hash, :binary
     field :deleted_at, :utc_datetime_usec
 
+    # Stamped by the inference proxy on a 4xx from Anthropic; cleared
+    # on the next 2xx. Surfaced on the workspace BYOK settings page so
+    # a customer whose key ran out of provider credit sees the real
+    # reason instead of "Couldn't reach this brain."
+    field :last_upstream_error_at, :utc_datetime_usec
+    field :last_upstream_error_msg, :string
+
     belongs_to :owner_org, Org, foreign_key: :owner_org_id
     belongs_to :added_by, User, foreign_key: :added_by_user_id
 
@@ -33,7 +40,7 @@ defmodule GBrain.Inference.Anthropic.Key do
   end
 
   @required ~w(encrypted_key owner_org_id key_hint key_hash)a
-  @optional ~w(added_by_user_id label deleted_at)a
+  @optional ~w(added_by_user_id label deleted_at last_upstream_error_at last_upstream_error_msg)a
 
   def changeset(key, attrs) do
     key

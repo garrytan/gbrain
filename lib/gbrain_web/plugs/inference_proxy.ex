@@ -424,6 +424,13 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
           )
         end
 
+        # BYOK keys: stamp the row with the provider's error so the
+        # workspace settings page can show "your Anthropic balance is
+        # too low" instead of the chat UI's generic "couldn't reach
+        # this brain." Cleared on the next 2xx. No-op for platform
+        # calls (customer_key == nil).
+        maybe_stamp_byok_status(customer_key, resp)
+
         record!(consumer, customer_key, %{
           provider: Atom.to_string(provider),
           model: model || "unknown",
@@ -703,4 +710,41 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
   defp consumer_label({:harness, id}), do: "harness ##{id}"
   defp recovery_recipe({:harness, id}), do: "mix gbrain.harness.inference.usage HARNESS=#{id}"
+
+  # ── BYOK upstream-error surfacing ─────────────────────────────────
+
+  # Platform calls (no customer key): no row to stamp.
+  defp maybe_stamp_byok_status(nil, _resp), do: :ok
+
+  defp maybe_stamp_byok_status(customer_key, %Req.Response{status: status})
+       when status in 200..299 do
+    Inference.Keys.clear_upstream_error(customer_key)
+  end
+
+  defp maybe_stamp_byok_status(customer_key, %Req.Response{status: status, body: body})
+       when status in 400..499 do
+    Inference.Keys.stamp_upstream_error(customer_key, upstream_error_message(body))
+  end
+
+  # 5xx is the provider being broken, not the customer's key — don't
+  # stamp; that'd show a stale "your key is broken" banner when the
+  # real issue was provider downtime.
+  defp maybe_stamp_byok_status(_customer_key, _resp), do: :ok
+
+  # Best-effort: pull `body.error.message` (Anthropic + OpenAI share
+  # this shape). Falls back to "HTTP <status>" if JSON parse fails or
+  # the body doesn't have a message — the timestamp alone is enough
+  # for the operator to know the key's been failing.
+  defp upstream_error_message(body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, %{"error" => %{"message" => msg}}} when is_binary(msg) -> msg
+      {:ok, %{"error" => msg}} when is_binary(msg) -> msg
+      _ -> "non-JSON error response from upstream"
+    end
+  end
+
+  defp upstream_error_message(body) when is_list(body),
+    do: body |> IO.iodata_to_binary() |> upstream_error_message()
+
+  defp upstream_error_message(_), do: "(no body)"
 end

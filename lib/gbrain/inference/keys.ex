@@ -129,4 +129,56 @@ defmodule GBrain.Inference.Keys do
   @doc "Known providers we support."
   @spec providers() :: [String.t()]
   def providers, do: @providers
+
+  @max_error_msg_chars 300
+
+  @doc """
+  Stamp a customer key with the last 4xx the provider returned. Called
+  from the inference proxy on any upstream 400/401/402/403 response.
+  Truncates the message to a workspace-friendly length.
+
+  Polymorphic across the per-provider Key structs since both have the
+  same column names — passes the changeset through Repo.update directly.
+  """
+  @spec stamp_upstream_error(struct(), String.t() | nil) :: :ok
+  def stamp_upstream_error(key, msg) when is_struct(key) do
+    truncated =
+      (msg || "")
+      |> to_string()
+      |> String.slice(0, @max_error_msg_chars)
+
+    key
+    |> Ecto.Changeset.change(
+      last_upstream_error_at: DateTime.utc_now(),
+      last_upstream_error_msg: truncated
+    )
+    |> GBrain.Repo.update()
+
+    :ok
+  rescue
+    # Don't let the stamp ever fail an inference call. Logging the
+    # row works on every priced call; the upstream-error stamp is a
+    # nice-to-have surface, not a critical write.
+    _ -> :ok
+  end
+
+  @doc """
+  Clear the upstream-error stamp on a key. Called on the next 2xx from
+  the provider so the workspace UI doesn't show a stale "your key is
+  broken" banner.
+
+  Idempotent and silent when the stamp was already nil.
+  """
+  @spec clear_upstream_error(struct()) :: :ok
+  def clear_upstream_error(%{last_upstream_error_at: nil}), do: :ok
+
+  def clear_upstream_error(key) when is_struct(key) do
+    key
+    |> Ecto.Changeset.change(last_upstream_error_at: nil, last_upstream_error_msg: nil)
+    |> GBrain.Repo.update()
+
+    :ok
+  rescue
+    _ -> :ok
+  end
 end
