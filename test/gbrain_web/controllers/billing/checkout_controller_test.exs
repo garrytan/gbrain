@@ -1,7 +1,26 @@
 defmodule GBrainWeb.Billing.CheckoutControllerTest do
-  use GBrainWeb.ConnCase, async: true
+  # async: false — the Stripe stub swap goes through Application env,
+  # which is process-global. async would leak between tests in this
+  # file.
+  use GBrainWeb.ConnCase, async: false
 
   import GBrain.TestHelpers
+
+  alias GBrain.Billing.StripeStub
+
+  setup do
+    prior = Application.get_env(:gbrain, :stripe_module)
+    Application.put_env(:gbrain, :stripe_module, StripeStub)
+    StripeStub.reset()
+
+    on_exit(fn ->
+      if prior,
+        do: Application.put_env(:gbrain, :stripe_module, prior),
+        else: Application.delete_env(:gbrain, :stripe_module)
+    end)
+
+    :ok
+  end
 
   defp session_as(conn, user) do
     Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
@@ -37,6 +56,38 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
       assert redirected_to(conn) =~ "/sign-in"
       assert redirected_to(conn) =~ "credit-pack"
     end
+
+    test "signed-in user: passes org.id + customer_email to Stripe and redirects to the session URL",
+         %{conn: conn} do
+      user = user_fixture()
+
+      StripeStub.expect(
+        :create_credit_pack_checkout_session,
+        {:ok, %{session_id: "cs_test_credit_pack", url: "https://checkout.stripe.com/c/x"}}
+      )
+
+      conn = conn |> session_as(user) |> post(~p"/checkout/credit-pack")
+
+      assert redirected_to(conn, 302) == "https://checkout.stripe.com/c/x"
+
+      assert [{org_id, opts}] = StripeStub.calls(:create_credit_pack_checkout_session)
+      assert is_integer(org_id)
+      assert Keyword.get(opts, :customer_email) == user.email
+      assert Keyword.get(opts, :success_url) =~ "/workspace?credits_added=1"
+      assert Keyword.get(opts, :cancel_url) =~ "/workspace"
+    end
+
+    test "Stripe error flashes and bounces back to /workspace (no redirect to checkout)",
+         %{conn: conn} do
+      user = user_fixture()
+      StripeStub.expect(:create_credit_pack_checkout_session, {:error, "Stripe 503: down"})
+
+      conn = conn |> session_as(user) |> post(~p"/checkout/credit-pack")
+
+      assert redirected_to(conn) == "/workspace"
+      refute redirected_to(conn) =~ "stripe.com"
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Couldn't start"
+    end
   end
 
   describe "GET /checkout/harness/:plan_id — start checkout" do
@@ -52,6 +103,29 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
       assert redirected_to(conn) == "/checkout/harness"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "doesn't exist"
     end
+
+    test "signed-in user with a known plan: passes client_reference_id + redirects",
+         %{conn: conn} do
+      user = user_fixture()
+      plan = GBrain.Plans.default()
+
+      StripeStub.expect(:ensure_price, {:ok, "price_test_explorer"})
+
+      StripeStub.expect(
+        :create_checkout_session,
+        {:ok, %{session_id: "cs_test_h", url: "https://checkout.stripe.com/c/harness"}}
+      )
+
+      conn = conn |> session_as(user) |> get(~p"/checkout/harness/#{plan.id}")
+
+      assert redirected_to(conn, 302) == "https://checkout.stripe.com/c/harness"
+
+      assert [{"price_test_explorer", opts}] = StripeStub.calls(:create_checkout_session)
+      # client_reference_id ties the Stripe session back to (user, org, plan)
+      # so the success-side check can refuse forwarded links.
+      assert Keyword.get(opts, :client_reference_id) =~ ~r/^#{user.id}:\d+:#{plan.id}$/
+      assert Keyword.get(opts, :customer_email) == user.email
+    end
   end
 
   describe "GET /checkout/success without a session_id" do
@@ -59,6 +133,55 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
       conn = get(conn, ~p"/checkout/success")
       assert redirected_to(conn) == "/"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Missing"
+    end
+  end
+
+  describe "GET /checkout/success — payment authorization" do
+    test "session whose client_reference_id belongs to a different user → unauthorized + /",
+         %{conn: conn} do
+      user = user_fixture()
+      attacker = user_fixture()
+
+      StripeStub.expect(
+        :retrieve_checkout_session,
+        {:ok,
+         %{
+           "payment_status" => "paid",
+           "client_reference_id" => "#{user.id}:1:explorer",
+           "subscription" => "sub_paid",
+           "customer" => "cus_paid"
+         }}
+      )
+
+      conn =
+        conn
+        |> session_as(attacker)
+        |> get(~p"/checkout/success?session_id=cs_test_someoneelses")
+
+      assert redirected_to(conn) == "/"
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "different account"
+    end
+
+    test "non-paid session redirects home with the generic 'something went wrong' flash",
+         %{conn: conn} do
+      user = user_fixture()
+
+      StripeStub.expect(
+        :retrieve_checkout_session,
+        {:ok,
+         %{
+           "payment_status" => "unpaid",
+           "client_reference_id" => "#{user.id}:1:explorer"
+         }}
+      )
+
+      conn =
+        conn
+        |> session_as(user)
+        |> get(~p"/checkout/success?session_id=cs_test_unpaid")
+
+      assert redirected_to(conn) == "/"
+      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Something went wrong"
     end
   end
 

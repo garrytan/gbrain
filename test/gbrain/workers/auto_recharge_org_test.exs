@@ -1,16 +1,37 @@
 defmodule GBrain.Workers.AutoRechargeOrgTest do
-  use GBrain.DataCase, async: true
+  # async: false — the "attempt_recharge" describe block flips
+  # `:stripe_module` to the test stub via Application env, which is
+  # process-global. Eligibility tests above don't need the stub but
+  # still share the file, so the whole module runs synchronously.
+  use GBrain.DataCase, async: false
   import GBrain.TestHelpers
 
+  alias GBrain.Billing.StripeStub
   alias GBrain.Credits.CreditTransaction
   alias GBrain.Customers
   alias GBrain.Orgs.Org
   alias GBrain.Repo
   alias GBrain.Workers.AutoRechargeOrg
 
+  setup do
+    prior = Application.get_env(:gbrain, :stripe_module)
+    Application.put_env(:gbrain, :stripe_module, StripeStub)
+    StripeStub.reset()
+
+    on_exit(fn ->
+      if prior,
+        do: Application.put_env(:gbrain, :stripe_module, prior),
+        else: Application.delete_env(:gbrain, :stripe_module)
+    end)
+
+    :ok
+  end
+
   defp org_with_payor(stripe_customer_id \\ "cus_test_123") do
     user = user_fixture()
-    org = org_fixture(%{"payor_user_id" => user.id})
+    # org_fixture/1 uses :creator as the payor; pin it so the Customers
+    # row we create below resolves through fetch_stripe_customer_id.
+    org = org_fixture(creator: user)
     {:ok, _customer} = Customers.ensure_for_user(user, stripe_customer_id)
     %{user: user, org: org}
   end
@@ -101,11 +122,18 @@ defmodule GBrain.Workers.AutoRechargeOrgTest do
       %{org: org} = org_with_payor()
       key = bucket_key(org.id, "single")
 
-      # First invocation claims the key (will then fail at Stripe
-      # API, but the claim is recorded).
+      # Arm two response slots: first call goes through to Stripe (which
+      # now stubs back :requires_action so the claim row stays), second
+      # short-circuits at the duplicate-idempotency-key check before
+      # ever reaching Stripe.
+      StripeStub.expect(
+        :create_off_session_credit_pack_intent,
+        {:ok, %{"status" => "requires_action", "id" => "pi_test_idem"}}
+      )
+
       :ok = perform_job(%{"org_id" => org.id, "bucket_key" => key})
 
-      # Second invocation with same key — should bail at claim step.
+      # Second invocation with same key — bails at the claim step.
       :ok = perform_job(%{"org_id" => org.id, "bucket_key" => key})
 
       claims =
@@ -115,6 +143,78 @@ defmodule GBrain.Workers.AutoRechargeOrgTest do
         )
 
       assert length(claims) == 1
+    end
+  end
+
+  describe "attempt_recharge — Stripe response handling" do
+    test "PaymentIntent succeeded → :ok (webhook will deposit, no balance change here)" do
+      %{org: org} = org_with_payor()
+      key = bucket_key(org.id, "succeeded")
+
+      StripeStub.expect(
+        :create_off_session_credit_pack_intent,
+        {:ok, %{"status" => "succeeded", "id" => "pi_test_ok"}}
+      )
+
+      :ok = perform_job(%{"org_id" => org.id, "bucket_key" => key})
+
+      assert [{"cus_test_123", org_id, ^key}] =
+               StripeStub.calls(:create_off_session_credit_pack_intent)
+
+      assert org_id == org.id
+
+      # Balance doesn't change in the worker — the webhook is the one
+      # that deposits. Reload to confirm.
+      assert Repo.get(Org, org.id).customer_credits_cents == 0
+    end
+
+    test "requires_action → :ok logged but no error (3DS challenge pending)" do
+      %{org: org} = org_with_payor()
+      key = bucket_key(org.id, "requires_action")
+
+      StripeStub.expect(
+        :create_off_session_credit_pack_intent,
+        {:ok, %{"status" => "requires_action", "id" => "pi_test_3ds"}}
+      )
+
+      :ok = perform_job(%{"org_id" => org.id, "bucket_key" => key})
+
+      # Still claimed (idempotency row present) — re-attempt won't
+      # double-charge if the customer completes the 3DS challenge.
+      assert Repo.aggregate(
+               from(t in CreditTransaction, where: t.idempotency_key == ^key),
+               :count
+             ) == 1
+    end
+
+    test "unexpected status → :ok logged, no retry storm" do
+      %{org: org} = org_with_payor()
+
+      StripeStub.expect(
+        :create_off_session_credit_pack_intent,
+        {:ok, %{"status" => "processing", "id" => "pi_test_unexpected"}}
+      )
+
+      :ok =
+        perform_job(%{
+          "org_id" => org.id,
+          "bucket_key" => bucket_key(org.id, "unexpected")
+        })
+    end
+
+    test "Stripe error → {:error, reason} so Oban retries via max_attempts" do
+      %{org: org} = org_with_payor()
+
+      StripeStub.expect(
+        :create_off_session_credit_pack_intent,
+        {:error, "Stripe 503: temporarily unavailable"}
+      )
+
+      assert {:error, "Stripe 503: temporarily unavailable"} =
+               perform_job(%{
+                 "org_id" => org.id,
+                 "bucket_key" => bucket_key(org.id, "error")
+               })
     end
   end
 

@@ -24,8 +24,12 @@ defmodule GBrainWeb.Billing.CheckoutController do
 
   require Logger
 
-  alias GBrain.{Accounts, Harnesses, Customers, Orgs, Plans, Billing.Stripe}
+  alias GBrain.{Accounts, Harnesses, Customers, Orgs, Plans}
   alias GBrainWeb.Emails.HarnessProvisionedEmail
+
+  # Stripe client is looked up at runtime so tests can swap in a stub
+  # without HTTP. Defaults to the real `GBrain.Billing.Stripe` module.
+  defp stripe, do: Application.get_env(:gbrain, :stripe_module, GBrain.Billing.Stripe)
 
   # ── Harness (agent) flow ─────────────────────────────────────────
 
@@ -76,7 +80,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
     pending = get_session(conn, :pending_harness) || %{}
     current_user = conn.assigns[:current_user]
 
-    with {:ok, session} <- Stripe.retrieve_checkout_session(session_id),
+    with {:ok, session} <- stripe().retrieve_checkout_session(session_id),
          "paid" <- session["payment_status"],
          :ok <- authorize_session_for(current_user, session),
          {:ok, harness, _entitlement, _org} <- finalize_harness(session, pending) do
@@ -130,7 +134,7 @@ defmodule GBrainWeb.Billing.CheckoutController do
       user ->
         {:ok, org} = Orgs.ensure_default_for(user)
 
-        case Stripe.create_credit_pack_checkout_session(org.id,
+        case stripe().create_credit_pack_checkout_session(org.id,
                success_url: GBrainWeb.Endpoint.url() <> ~p"/workspace?credits_added=1",
                cancel_url: GBrainWeb.Endpoint.url() <> ~p"/workspace",
                customer_email: user.email
@@ -188,9 +192,9 @@ defmodule GBrainWeb.Billing.CheckoutController do
   defp begin_checkout(conn, plan, user, org, opts) do
     success_path = Keyword.fetch!(opts, :success_path)
 
-    with {:ok, price_id} <- Stripe.ensure_price(plan),
+    with {:ok, price_id} <- stripe().ensure_price(plan),
          {:ok, %{url: url}} <-
-           Stripe.create_checkout_session(price_id,
+           stripe().create_checkout_session(price_id,
              success_url: GBrainWeb.Endpoint.url() <> success_path,
              cancel_url: GBrainWeb.Endpoint.url() <> ~p"/workspace",
              client_reference_id: "#{user.id}:#{org.id}:#{plan.id}",

@@ -36,7 +36,6 @@ defmodule GBrain.Workers.AutoRechargeOrg do
 
   require Logger
 
-  alias GBrain.Billing.Stripe, as: BillingStripe
   alias GBrain.Credits.CreditTransaction
   alias GBrain.Customers
   alias GBrain.Orgs.Org
@@ -46,6 +45,10 @@ defmodule GBrain.Workers.AutoRechargeOrg do
 
   @velocity_window_hours 24
   @velocity_max 3
+
+  # Stripe client looked up at runtime so tests can swap in a stub
+  # without HTTP. Defaults to the real `GBrain.Billing.Stripe`.
+  defp stripe, do: Application.get_env(:gbrain, :stripe_module, GBrain.Billing.Stripe)
 
   @impl Oban.Worker
   def perform(%Oban.Job{args: %{"org_id" => org_id, "bucket_key" => bucket_key}})
@@ -164,7 +167,7 @@ defmodule GBrain.Workers.AutoRechargeOrg do
   end
 
   defp attempt_recharge(org_id, customer_id, bucket_key) do
-    case BillingStripe.create_off_session_credit_pack_intent(customer_id, org_id, bucket_key) do
+    case stripe().create_off_session_credit_pack_intent(customer_id, org_id, bucket_key) do
       {:ok, %{"status" => "succeeded", "id" => pi_id}} ->
         Logger.info(
           "[auto-recharge] org=#{org_id} PaymentIntent #{pi_id} succeeded — " <>
