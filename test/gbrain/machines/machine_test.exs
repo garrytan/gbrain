@@ -150,4 +150,65 @@ defmodule GBrain.Machines.MachineTest do
       m
     end)
   end
+
+  describe "resource_spec_changeset/2" do
+    test "stamps fly_size, memory_mb, volume_gb" do
+      machine = machine_fixture(:running)
+
+      {:ok, updated} =
+        machine
+        |> Machine.resource_spec_changeset(%{
+          fly_size: "shared-cpu-2x",
+          memory_mb: 4096,
+          volume_gb: 10
+        })
+        |> GBrain.Repo.update()
+
+      assert updated.fly_size == "shared-cpu-2x"
+      assert updated.memory_mb == 4096
+      assert updated.volume_gb == 10
+    end
+
+    test "rejects non-positive memory_mb" do
+      machine = machine_fixture(:running)
+      cs = Machine.resource_spec_changeset(machine, %{memory_mb: 0})
+      refute cs.valid?
+      assert "must be greater than 0" in errors_on(cs).memory_mb
+    end
+
+    test "rejects non-positive volume_gb" do
+      machine = machine_fixture(:running)
+      cs = Machine.resource_spec_changeset(machine, %{volume_gb: -1})
+      refute cs.valid?
+      assert "must be greater than 0" in errors_on(cs).volume_gb
+    end
+
+    test "accepts a partial attrs map (only some fields)" do
+      # Provision flow stamps all three; future call sites may only
+      # know one. Verify partial stamps don't clear the others.
+      machine =
+        machine_fixture(:running)
+        |> then(fn m ->
+          {:ok, m} =
+            m
+            |> Machine.resource_spec_changeset(%{
+              fly_size: "shared-cpu-2x",
+              memory_mb: 4096,
+              volume_gb: 10
+            })
+            |> GBrain.Repo.update()
+
+          m
+        end)
+
+      {:ok, updated} =
+        machine
+        |> Machine.resource_spec_changeset(%{memory_mb: 8192})
+        |> GBrain.Repo.update()
+
+      assert updated.memory_mb == 8192
+      assert updated.fly_size == "shared-cpu-2x"
+      assert updated.volume_gb == 10
+    end
+  end
 end
