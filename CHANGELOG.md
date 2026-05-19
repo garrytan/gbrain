@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.19.1] - 2026-05-19
+
+### Changed
+- **More breathing room between post title and subtitle.** Bumped the bottom-margin on both the headline and deck from `mb-5` (20px) to `mb-6 sm:mb-7` (24/28px). With the 5xl serif title's tight `line-height: 1.05`, descenders were visually mashed against the subtitle — especially on Root Access where the mono-font deck sits high in its line box. Affects all outlets (GL, RA, GG) since `_show_body.html.erb` is shared.
+
 ## [1.34.19.0] - 2026-05-18
 
 ### Added
