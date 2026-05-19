@@ -30,8 +30,9 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   import Plug.Conn
   require Logger
 
+  alias GBrain.Credits
   alias GBrain.Inference
-  alias GBrain.Inference.Providers
+  alias GBrain.Inference.{Pricing, Providers}
 
   # Hard 5-minute timeout per request. Long enough for the slowest
   # Anthropic Messages call; short enough that we don't accumulate
@@ -86,6 +87,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
              idempotency_key,
              started_at
            ),
+         :ok <- pre_flight_balance(consumer, customer_key),
          {:ok, body, conn} <- read_body_or_error(conn),
          model <- parse_model(cfg, body) do
       forward_and_record(
@@ -105,9 +107,25 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
       :token_missing -> reply_unauthorized(conn, "missing inference token")
       :token_not_found -> reply_unauthorized(conn, "invalid or revoked inference token")
       {:shutoff, _row} -> reply_shutoff(conn)
+      :insufficient_credit -> reply_out_of_credit(conn)
       {:error, {:body_too_large, _}} -> reply_error(conn, 413, "request body too large")
       {:error, {:body_read, _}} -> reply_error(conn, 400, "could not read request body")
       {:error, reason} -> reply_bad_gateway(conn, reason)
+    end
+  end
+
+  # BYOK calls skip the pre-flight: customer's own provider bills them
+  # direct, so our buckets aren't on the hook for cost. Platform calls
+  # check that the brain has at least a minimum balance combined across
+  # allowance + customer_credits before we forward upstream (we don't
+  # know the actual cost until the response comes back; the pre-flight
+  # is the gate that catches "your brain is paused, top up first").
+  defp pre_flight_balance(_consumer, customer_key) when not is_nil(customer_key), do: :ok
+
+  defp pre_flight_balance(consumer, _customer_key) do
+    case Credits.pre_flight_check(consumer) do
+      :ok -> :ok
+      :insufficient -> :insufficient_credit
     end
   end
 
@@ -190,31 +208,47 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     end
   end
 
-  # Centralised record_call wrapper. Stamps `paid_by_org_id` from the
-  # resolved customer key at write time so attribution is durable.
+  # Centralised record-the-call wrapper. Routes through
+  # `Credits.record_inference/3` so every call:
   #
-  #   * customer-key call (key != nil) → paid_by_org_id = key.owner_org_id
-  #   * System call (key == nil) → paid_by_org_id = nil (we paid)
+  #   1. Gets a granular row in `inference_usage` (cost stamped at
+  #      write time via `Pricing.cost_cents/1`).
+  #   2. Bumps the per-day rollup in `inference_daily`.
+  #   3. Debits the right bucket (allowance first, then
+  #      customer_credits) and stamps `paid_from` accordingly.
   #
-  # If the insert fails we MUST NOT pretend the call didn't happen
-  # — log loudly with the call metadata so an operator can
-  # investigate. Doesn't bubble the error to the client because the
-  # actual inference call already succeeded; the bookkeeping is the
-  # part that failed.
+  # All three writes are one Ecto.Multi inside `Credits` — atomic.
+  #
+  # `paid_by_org_id` continues to be stamped from the customer key at
+  # write time so BYOK attribution is durable:
+  #
+  #   * customer-key call (key != nil) → paid_by_org_id = key.owner_org_id;
+  #     `Credits` skips the bucket debit (the customer's provider bills
+  #     them direct).
+  #   * System call (key == nil) → paid_by_org_id = nil (platform paid);
+  #     bucket gets debited.
+  #
+  # If the multi fails we MUST NOT pretend the call didn't happen —
+  # log loudly with the call metadata so an operator can investigate.
+  # Doesn't bubble the error to the client because the upstream
+  # inference call already succeeded; the bookkeeping is the part
+  # that failed.
   defp record!(consumer, customer_key, attrs) do
     enriched = Map.put(attrs, :paid_by_org_id, paid_by(customer_key))
+    cost_cents = Pricing.cost_cents(enriched)
 
-    case Inference.record_call(consumer, enriched) do
+    case Credits.record_inference(consumer, enriched, cost_cents) do
       {:ok, row} ->
         row
 
-      {:error, reason} ->
+      {:error, step, reason, _changes} ->
         Logger.error(
           "[inference] failed to record usage row " <>
-            "(consumer=#{inspect(consumer)} provider=#{enriched[:provider]} " <>
+            "(step=#{step} consumer=#{inspect(consumer)} provider=#{enriched[:provider]} " <>
             "model=#{enriched[:model]} status=#{enriched[:status]} " <>
             "input_tokens=#{enriched[:input_tokens]} output_tokens=#{enriched[:output_tokens]} " <>
-            "paid_by_org_id=#{enriched[:paid_by_org_id]} reason=#{inspect(reason)})"
+            "cost_cents=#{cost_cents} paid_by_org_id=#{enriched[:paid_by_org_id]} " <>
+            "reason=#{inspect(reason)})"
         )
 
         nil
@@ -591,6 +625,18 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     conn
     |> put_resp_header("retry-after", "60")
     |> json_resp(429, %{error: "inference_shutoff"})
+  end
+
+  # 402 Payment Required: the brain's allowance + customer credits are
+  # both below the pre-flight minimum. Resolution is a customer action
+  # (top up credits) or a billing-cycle event (next period mints).
+  # No Retry-After — the client should stop trying until the user
+  # adds credit, not poll us.
+  defp reply_out_of_credit(conn) do
+    json_resp(conn, 402, %{
+      error: "out_of_credit",
+      message: "This brain is out of inference credit. Top up to keep going."
+    })
   end
 
   defp reply_error(conn, status, reason) do
