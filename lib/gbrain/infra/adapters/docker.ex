@@ -134,11 +134,24 @@ defmodule GBrain.Infra.Adapters.Docker do
     env = Keyword.get(opts, :env, [])
     labels = Keyword.get(opts, :labels, []) ++ [{"gbrain.kind", "machine"}]
 
+    # Translate Fly's resource fields to Docker's quota flags so dev
+    # containers hit the same ceilings as production. Without this,
+    # dev brains eat whatever Colima feels like giving them, masking
+    # OOM and CPU pressure that bite the moment the same code runs on
+    # Fly. `volume_gb` isn't translated — Docker's per-container
+    # storage-size enforcement only works with the devicemapper driver,
+    # which Colima/Mac doesn't use; the limit becomes a Fly-only
+    # concern until someone wants to add a tmpfs-with-size workaround.
+    cpu_flags = cpu_flags_for_size(Keyword.get(opts, :size))
+    mem_flags = mem_flags_for_memory_mb(Keyword.get(opts, :memory_mb))
+
     gateway_port_mapping = "127.0.0.1:#{host_port}:#{@gateway_port}"
     notes_port_mapping = "127.0.0.1:#{notes_host_port}:#{@notes_port}"
 
     args =
       ["run", "-d", "--name", container, "--restart", "unless-stopped"] ++
+        cpu_flags ++
+        mem_flags ++
         Enum.flat_map(env, fn {k, v} -> ["-e", "#{k}=#{v}"] end) ++
         label_flags(labels) ++
         ["-v", "#{volume}:/data", "-p", gateway_port_mapping, "-p", notes_port_mapping, image]
@@ -347,6 +360,37 @@ defmodule GBrain.Infra.Adapters.Docker do
 
   @spec notes_host_port_for(name()) :: pos_integer()
   def notes_host_port_for(name), do: host_port_for(name) + @notes_port_offset
+
+  @doc false
+  # Translate Fly's `size:` (e.g. `"shared-cpu-2x"`, `"performance-4x"`,
+  # bare `"2"`) into Docker's `--cpus N` quota. Public-ish (def @doc
+  # false) so the unit tests can exercise the parser without spinning
+  # up a real `docker run`. Returns [] for nil / garbage / zero so an
+  # unset size on dev silently falls back to "no CPU cap" rather than
+  # failing the run.
+  @spec cpu_flags_for_size(String.t() | nil) :: [String.t()]
+  def cpu_flags_for_size(nil), do: []
+
+  def cpu_flags_for_size(size) when is_binary(size) do
+    with [_, n_str] <- Regex.run(~r/^(?:shared-cpu-|performance-)?(\d+)x?$/, size),
+         {n, ""} when n > 0 <- Integer.parse(n_str) do
+      ["--cpus", Integer.to_string(n)]
+    else
+      _ -> []
+    end
+  end
+
+  def cpu_flags_for_size(_), do: []
+
+  @doc false
+  # Translate Fly's `memory_mb:` integer into Docker's `--memory Nm`
+  # hard limit. Hits the OOM-killer inside the container at the limit
+  # — that's the point: same kill behavior as Fly's memory cap, in dev.
+  @spec mem_flags_for_memory_mb(integer() | nil) :: [String.t()]
+  def mem_flags_for_memory_mb(mb) when is_integer(mb) and mb > 0,
+    do: ["--memory", "#{mb}m"]
+
+  def mem_flags_for_memory_mb(_), do: []
 
   # ---------------------------------------------------------------------
   # Internals
