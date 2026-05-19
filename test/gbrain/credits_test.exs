@@ -360,6 +360,67 @@ defmodule GBrain.CreditsTest do
       assert Repo.aggregate(GBrain.Inference.Daily, :count) == 0
       assert Repo.get(AllowancePeriod, period.id).consumed_cents == 0
     end
+
+    test "zero-cost call records usage + daily but doesn't touch buckets, paid_from nil" do
+      %{harness: harness, period: period} = setup_brain(10_000)
+
+      {:ok, usage} =
+        Credits.record_inference({:harness, harness.id}, base_attrs(), 0)
+
+      assert usage.cost_cents == 0
+      assert is_nil(usage.paid_from)
+      assert is_nil(usage.allowance_period_id)
+
+      # Allowance untouched
+      assert Repo.get(AllowancePeriod, period.id).consumed_cents == 0
+
+      # Daily IS recorded — call_count matters even on zero-cost
+      daily = Repo.one(GBrain.Inference.Daily)
+      assert daily.cost_cents == 0
+      assert daily.call_count == 1
+    end
+  end
+
+  describe "pre_flight_check/2" do
+    test ":ok when allowance has more than the minimum remaining" do
+      %{harness: harness} = setup_brain(10_000)
+
+      assert :ok = Credits.pre_flight_check({:harness, harness.id}, 100)
+    end
+
+    test ":ok when allowance is empty but customer credits cover the minimum" do
+      %{org: org, harness: harness, period: period} = setup_brain(0)
+      # Allowance drained to 0 by setting allowance_cents: 0 above
+      assert AllowancePeriod.remaining_cents(period) == 0
+
+      org |> Ecto.Changeset.change(customer_credits_cents: 500) |> Repo.update!()
+      _ = org
+
+      assert :ok = Credits.pre_flight_check({:harness, harness.id}, 100)
+    end
+
+    test ":insufficient when both buckets are below the minimum combined" do
+      %{harness: harness} = setup_brain(50)
+      # Customer credits stays at default 0
+      # Combined: 50 < 100
+
+      assert :insufficient = Credits.pre_flight_check({:harness, harness.id}, 100)
+    end
+
+    test ":insufficient when no active period and no customer credits" do
+      org = org_fixture()
+      harness = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_x", "explorer")
+
+      # No period minted, no customer credits
+      assert :insufficient = Credits.pre_flight_check({:harness, harness.id}, 10)
+    end
+
+    test "default minimum from app env is used when arg omitted" do
+      %{harness: harness} = setup_brain(50)
+      # default :pre_flight_min_cents is 10 → 50 covers it
+      assert :ok = Credits.pre_flight_check({:harness, harness.id})
+    end
   end
 
   defp base_attrs do

@@ -29,6 +29,7 @@ defmodule GBrain.Credits do
   alias GBrain.Credits.{AllowancePeriod, CreditTransaction}
   alias GBrain.Harnesses.{Entitlement, Harness}
   alias GBrain.Inference.Usage
+  alias GBrain.Orgs.Org
   alias GBrain.Repo
 
   import Ecto.Query
@@ -296,12 +297,13 @@ defmodule GBrain.Credits do
       # BYOK: customer's own provider billed them direct. Don't touch
       # our buckets, don't stamp paid_from.
       byok? ->
-        {:ok,
-         %{
-           entitlement_id: entitlement_id,
-           allowance_period_id: nil,
-           usage_extras: %{paid_from: nil, allowance_period_id: nil}
-         }}
+        no_bucket_context(entitlement_id)
+
+      # Zero-cost call (upstream error before any token usage, or
+      # unknown-model with no Pricing rate). Record for analytics +
+      # call_count, but no bucket to charge.
+      cost_cents == 0 ->
+        no_bucket_context(entitlement_id)
 
       true ->
         period =
@@ -337,6 +339,15 @@ defmodule GBrain.Credits do
              }}
         end
     end
+  end
+
+  defp no_bucket_context(entitlement_id) do
+    {:ok,
+     %{
+       entitlement_id: entitlement_id,
+       allowance_period_id: nil,
+       usage_extras: %{paid_from: nil, allowance_period_id: nil}
+     }}
   end
 
   # Per-day rollup. UPSERT pattern:
@@ -382,5 +393,59 @@ defmodule GBrain.Credits do
   defp org_id_for_harness_id(harness_id) do
     from(h in Harness, where: h.id == ^harness_id, select: h.org_id)
     |> Repo.one()
+  end
+
+  @doc """
+  Pre-flight balance check. Returns `:ok` if the brain has at least
+  `min_cents` available across its active allowance period and the
+  org's customer_credits balance combined. Returns `:insufficient`
+  otherwise.
+
+  Used by the inference proxy before forwarding a call upstream — we
+  don't know the actual cost until the response comes back, so we
+  refuse to even attempt the call when both buckets are essentially
+  empty. The default minimum (`:gbrain, :credits, :pre_flight_min_cents`,
+  default 10 cents) is pessimistic: rejects calls that *would* have
+  fit at zero-token but doesn't let near-empty balances spiral
+  meaningfully negative.
+
+  BYOK calls (the customer's provider key paying direct) bypass this
+  gate — caller knows the call is BYOK from the `customer_key` row
+  and skips the check.
+  """
+  @spec pre_flight_check({:harness, integer()}, pos_integer()) :: :ok | :insufficient
+  def pre_flight_check({:harness, harness_id}, min_cents \\ nil)
+      when is_integer(harness_id) do
+    threshold = min_cents || default_pre_flight_min_cents()
+
+    entitlement_id = entitlement_id_for_harness_id(harness_id)
+    org_id = org_id_for_harness_id(harness_id)
+
+    allowance_remaining =
+      case entitlement_id && current_period_for_entitlement(entitlement_id) do
+        nil -> 0
+        period -> AllowancePeriod.remaining_cents(period)
+      end
+
+    customer_credits = customer_credits_for_org(org_id)
+
+    if allowance_remaining + customer_credits >= threshold do
+      :ok
+    else
+      :insufficient
+    end
+  end
+
+  defp customer_credits_for_org(nil), do: 0
+
+  defp customer_credits_for_org(org_id) do
+    from(o in Org, where: o.id == ^org_id, select: o.customer_credits_cents)
+    |> Repo.one()
+    |> Kernel.||(0)
+  end
+
+  defp default_pre_flight_min_cents do
+    Application.get_env(:gbrain, :credits, [])
+    |> Keyword.get(:pre_flight_min_cents, 10)
   end
 end
