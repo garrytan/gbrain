@@ -57,6 +57,7 @@ defmodule GBrain.Harnesses do
   # `GBrain.Harnesses.OpenClaw.*` (GBrainCall + Cron). Adapters map
   # both onto reachable host:ports via `Machines.http_*`.
   @harness_gateway_port 18_789
+  @harness_plugin_port 18_790
 
   # ── Harnesses ───────────────────────────────────────────────────
 
@@ -265,6 +266,62 @@ defmodule GBrain.Harnesses do
   end
 
   def app_health(%Harness{}, %Machine{}), do: :unknown
+
+  @doc """
+  Mothership-side L2 plugin probe — verifies the in-container
+  `openclaw-to-gbrain-host` plugin is actually serving on its port.
+  Separate from `app_health/2` because the gateway and the plugin
+  are independent failure modes: the gateway can be perfectly happy
+  while the plugin failed to load (this is what the openclaw 2026.5.12
+  upgrade did to us). Customer-facing status pills should reflect
+  gateway health (`app_health`); plugin health is an internal alert
+  signal so we know to ship a fix before customers notice.
+
+  A `401` is the healthy response — the plugin's auth layer is
+  enforcing JWTs but the listener is alive. Any other status
+  (including transport failure) means the plugin is broken.
+
+  Returns one of:
+
+    * `:ok` — plugin returned 401 (alive + auth-enforced)
+    * `:degraded` — plugin returned some other 4xx/2xx (alive but wrong)
+    * `:unreachable` — transport error / 5xx (plugin didn't bind)
+    * `:unknown` — no machine row / no external_id (can't probe)
+  """
+  @spec plugin_health(Harness.t()) :: :ok | :degraded | :unreachable | :unknown
+  def plugin_health(%Harness{} = harness), do: plugin_health(harness, current_machine(harness))
+
+  @spec plugin_health(Harness.t(), Machine.t() | nil) ::
+          :ok | :degraded | :unreachable | :unknown
+  def plugin_health(%Harness{}, nil), do: :unknown
+  def plugin_health(%Harness{}, %Machine{external_id: nil}), do: :unknown
+
+  def plugin_health(%Harness{}, %Machine{external_id: ext} = machine) when is_binary(ext) do
+    machine
+    |> Machines.http_get(@harness_plugin_port, "/gbrain/cron",
+      retry: false,
+      receive_timeout: 5_000
+    )
+    |> classify_plugin_response()
+  end
+
+  def plugin_health(%Harness{}, %Machine{}), do: :unknown
+
+  @doc """
+  Map a probe response against `/gbrain/cron` (no JWT) into our
+  health vocabulary. 401 means the plugin is alive — that's the
+  healthy signal. Connection-refused / 5xx means the plugin didn't
+  load (the openclaw 2026.5.12 failure mode).
+  """
+  @spec classify_plugin_response({:ok, Req.Response.t()} | {:error, term()}) ::
+          :ok | :degraded | :unreachable
+  def classify_plugin_response({:ok, %Req.Response{status: 401}}), do: :ok
+
+  def classify_plugin_response({:ok, %Req.Response{status: status}}) when status >= 500,
+    do: :unreachable
+
+  def classify_plugin_response({:ok, %Req.Response{}}), do: :degraded
+  def classify_plugin_response({:error, _}), do: :unreachable
 
   @doc """
   Map a `Req.get/1` result against the openclaw `/healthz` endpoint

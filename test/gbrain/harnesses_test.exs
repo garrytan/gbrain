@@ -122,6 +122,39 @@ defmodule GBrain.HarnessesTest do
     end
   end
 
+  describe "classify_plugin_response/1" do
+    # The plugin port (18790) gets a different contract from the
+    # gateway: 401 *is* the healthy signal because the plugin is
+    # auth-enforced and we probe without a JWT. Anything else means
+    # either the plugin didn't load (:unreachable on conn refused)
+    # or something downstream is broken (:degraded).
+
+    test ":ok on 401 — plugin loaded, auth enforcing, alive" do
+      assert :ok =
+               Harnesses.classify_plugin_response({:ok, %Req.Response{status: 401, body: ""}})
+    end
+
+    test ":unreachable on transport error — the openclaw 2026.5.12 regression shape" do
+      assert :unreachable =
+               Harnesses.classify_plugin_response(
+                 {:error, %Req.TransportError{reason: :econnrefused}}
+               )
+    end
+
+    test ":unreachable on 5xx" do
+      assert :unreachable =
+               Harnesses.classify_plugin_response({:ok, %Req.Response{status: 503, body: ""}})
+    end
+
+    test ":degraded on any other status — alive but wrong" do
+      assert :degraded =
+               Harnesses.classify_plugin_response({:ok, %Req.Response{status: 200, body: ""}})
+
+      assert :degraded =
+               Harnesses.classify_plugin_response({:ok, %Req.Response{status: 404, body: ""}})
+    end
+  end
+
   describe "PubSub events" do
     test "subscribe + log delivers a :harness_event message to the subscriber" do
       harness = harness_fixture(org_fixture())

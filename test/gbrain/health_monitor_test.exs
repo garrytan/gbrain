@@ -124,4 +124,102 @@ defmodule GBrain.HealthMonitorTest do
       assert HealthMonitor.due?(due, now)
     end
   end
+
+  describe "maybe_alert_plugin_failure/5 — internal-only Sentry alert" do
+    # The plugin probe sits alongside (not inside) the customer-derived
+    # health pipeline. These tests pin the predicate: only alert when
+    # the gateway looks healthy but the plugin doesn't, so we catch
+    # silent runtime-image regressions (the openclaw 2026.5.12 case).
+
+    import ExUnit.CaptureLog
+
+    defp dummy_owner, do: %{id: 42}
+    defp dummy_machine, do: %Machine{id: 7}
+
+    test "alerts when derived is :healthy but plugin is :unreachable" do
+      log =
+        capture_log(fn ->
+          assert :ok =
+                   HealthMonitor.maybe_alert_plugin_failure(
+                     :harness,
+                     dummy_owner(),
+                     dummy_machine(),
+                     :healthy,
+                     :unreachable
+                   )
+        end)
+
+      assert log =~ "plugin port probe failed"
+      assert log =~ "machine_id=7"
+    end
+
+    test "alerts when derived is :healthy but plugin is :degraded" do
+      log =
+        capture_log(fn ->
+          HealthMonitor.maybe_alert_plugin_failure(
+            :harness,
+            dummy_owner(),
+            dummy_machine(),
+            :healthy,
+            :degraded
+          )
+        end)
+
+      assert log =~ "plugin port probe failed"
+    end
+
+    test "silent when plugin probe succeeded — no alert is the happy path" do
+      log =
+        capture_log(fn ->
+          HealthMonitor.maybe_alert_plugin_failure(
+            :harness,
+            dummy_owner(),
+            dummy_machine(),
+            :healthy,
+            :ok
+          )
+        end)
+
+      refute log =~ "plugin port probe failed"
+    end
+
+    test "silent when the customer-facing pill is already bad — don't double-page" do
+      # If derived is :degraded or :unreachable, the customer-visible
+      # status already reflects a problem. Don't alert separately on
+      # the plugin port — that's downstream noise.
+      for derived <- [:degraded, :unreachable, :starting, :unknown] do
+        log =
+          capture_log(fn ->
+            HealthMonitor.maybe_alert_plugin_failure(
+              :harness,
+              dummy_owner(),
+              dummy_machine(),
+              derived,
+              :unreachable
+            )
+          end)
+
+        refute log =~ "plugin port probe failed",
+               "should not alert when derived=#{derived} (customer already sees a problem)"
+      end
+    end
+
+    test "silent when plugin probe was :unknown — no signal, no alert" do
+      # :unknown means we couldn't probe at all (no machine, no
+      # external_id). Treating it as failure would page on every
+      # newly-provisioned brain before its row is fully populated.
+      log =
+        capture_log(fn ->
+          HealthMonitor.maybe_alert_plugin_failure(
+            :harness,
+            dummy_owner(),
+            dummy_machine(),
+            :healthy,
+            :unknown
+          )
+        end)
+
+      refute log =~ "plugin port probe failed"
+    end
+  end
 end

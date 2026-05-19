@@ -273,9 +273,11 @@ defmodule GBrain.HealthMonitor do
       end)
 
     l2_task = Task.async(fn -> probe_app_health(kind, owner, machine) end)
+    plugin_task = Task.async(fn -> probe_plugin_health(kind, owner, machine) end)
 
     l1 = await_with_timeout(l1_task)
     l2 = await_with_timeout(l2_task)
+    plugin = await_with_timeout(plugin_task)
 
     prev = Machines.get_health(machine)
     prev_status = (prev && prev.status) || :unknown
@@ -331,8 +333,57 @@ defmodule GBrain.HealthMonitor do
 
     maybe_recover_lifecycle(kind, owner, machine, derived)
 
+    maybe_alert_plugin_failure(kind, owner, machine, derived.status, plugin)
+
     :ok
   end
+
+  @doc """
+  Internal alert: log to Sentry when the plugin port fails its probe
+  *and* the customer-facing derived status is otherwise healthy. The
+  combination means "everything looks fine to the customer but a
+  secondary surface (Pages/Schedule/Records/Skills) is broken" —
+  exactly the failure mode the openclaw 2026.5.12 plugin regression
+  produced and the one we'd never know about without this probe.
+
+  Deliberately does NOT modify any customer-visible state:
+
+    * No status pill flip (`derived.status` already gated this — we
+      only fire when the customer-derived status is `:healthy`).
+    * No machine_health row update (the row tracks gateway, not
+      plugin).
+    * No auto-restart (the openclaw bug would have flapped — restart
+      can't fix breakage baked into the image).
+
+  Just a log at error level with `sentry_tags` so the production
+  `Sentry.LoggerHandler` forwards it. Public for unit testing the
+  alert predicate.
+  """
+  @spec maybe_alert_plugin_failure(atom(), struct(), Machine.t(), atom(), atom()) :: :ok
+  def maybe_alert_plugin_failure(_kind, _owner, _machine, _derived_status, :ok), do: :ok
+
+  def maybe_alert_plugin_failure(_kind, _owner, _machine, _derived_status, :unknown), do: :ok
+
+  def maybe_alert_plugin_failure(kind, owner, machine, :healthy, plugin)
+      when plugin in [:unreachable, :degraded] do
+    Logger.error(
+      "[health] plugin port probe failed but gateway is healthy — " <>
+        "likely a runtime-image regression. " <>
+        "kind=#{kind} owner_id=#{owner.id} machine_id=#{machine.id} plugin=#{plugin}",
+      sentry_tags: %{
+        plugin_health: to_string(plugin),
+        kind: to_string(kind),
+        machine_id: to_string(machine.id)
+      }
+    )
+
+    :ok
+  end
+
+  # If the derived status is not :healthy, the customer-facing pill
+  # already reflects the problem — the plugin failure is downstream of
+  # whatever the bigger issue is. Don't double-page.
+  def maybe_alert_plugin_failure(_kind, _owner, _machine, _derived_status, _plugin), do: :ok
 
   @doc """
   Auto-heal: when the derived health is `:healthy` but the lifecycle
@@ -372,6 +423,13 @@ defmodule GBrain.HealthMonitor do
   end
 
   defp probe_app_health(:harness, harness, machine), do: Harnesses.app_health(harness, machine)
+
+  defp probe_plugin_health(:harness, harness, machine),
+    do: Harnesses.plugin_health(harness, machine)
+
+  # Future kinds (e.g. :memory) won't have a plugin port to probe.
+  # Match exhaustively so a new kind doesn't silently get no alerts.
+  defp probe_plugin_health(_kind, _owner, _machine), do: :unknown
 
   defp record_transition(kind, owner, machine, prev_status, derived, l1, l2, consecutive_failures) do
     case Machines.record_health_transition(machine, %{
