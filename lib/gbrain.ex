@@ -48,6 +48,7 @@ defmodule GBrain do
       Fleet,
       Fleet.BlastRadius,
       Fleet.Drift,
+      Fleet.Inventory,
       Fleet.Recovery,
       Fleet.Stats,
       Fleet.Upgrades,
