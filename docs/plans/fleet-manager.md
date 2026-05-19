@@ -76,13 +76,80 @@ Each attempt persists a row in a new `machine_recovery_attempts` table: `(machin
 
 ### Phase 3 — Drift detection
 
-Every machine knows what image it was created with (Fly stores the image ref on the machine). Compare against `plan.docker.image` at probe time. Surface drift on the ministry and tenant detail pages.
+#### What we got wrong before, and the fix
 
-Drift policy starts as **observe-only**: log the divergence, show a "stale image" badge in the UI. No automatic action — phase 4 makes it a controlled rollout.
+Earlier framing of this phase assumed `machines.image_ref` was the source of truth — "compare what we recorded against what the plan asks for." That broke the day we re-published `registry.fly.io/gbrain-runtime-openclaw:latest` with the desktop-skills trim (2026-05-19): every machine row still said `image_ref = ":latest"` because the tag is mutable, but the *actual bytes* running on each machine differed by whatever `:latest` resolved to at provision time. Same DB value, different containers. The DB had drifted from reality without changing a column.
 
-**Tests:** unit tests on the comparator (semver-style image refs, sha-pinned refs, tag-only refs).
+The principle that falls out: **the database is an index. The platform is the source of truth.** The mothership's `machines` table is a pointer to "where the truth lives" (Fly app name, machine id); it should not pretend to mirror live container state.
 
-**Phase smoke:** bump a plan to a new sha, see existing tenants flagged "stale image" in the ministry UI without anything actually changing on them.
+#### Platform-side facts (already exposed)
+
+Both adapters surface `image_digest` in `inspect_machine/2` as of `c9f7b84`:
+
+| Adapter | `image_ref` (requested)       | `image_digest` (actual) |
+|---|---|---|
+| Fly    | `config.image` string         | `image_ref.digest` (`sha256:…`) |
+| Docker | `Config.Image` string         | top-level `Image` (`sha256:…`) |
+
+So a "what is this machine running RIGHT NOW" query is a single platform round-trip away. Drift = `image_digest` of two machines that asked for the same `image_ref` disagree.
+
+#### Historical-facts table (new)
+
+A `machine_image_observations` table records what we saw, when. Each row is an immutable fact, not mutable state:
+
+```
+machine_image_observations
+  id                 bigserial pk
+  machine_id         bigint  fk → machines(id) on_delete: :delete_all
+  image_ref          text     -- what the machine asked for ("…:latest")
+  image_digest       text     -- what the platform reported ("sha256:…")
+  observed_at        utc_datetime_usec
+  observed_by        text     -- "provision" | "periodic" | "operator"
+  index (machine_id, observed_at desc)
+```
+
+`machines.current_image_observation_id` is an optional FK → most-recent observation for fast reads. Updated on every successful insert.
+
+Three writers:
+
+1. **`Workers.ProvisionHarness`** — on completion, query `Machines.inspect_machine/1`, insert observation. The machine starts life with one observation tied to the digest it actually booted with.
+2. **`Workers.ObserveFleetImages`** — periodic (every 6h, Oban Cron). Iterates running machines; for each, queries the platform and inserts a fresh observation. Used to detect "Fly auto-restarted and pulled a different image" or "operator did something out of band."
+3. **`mix gbrain.fleet.observe HARNESS=<id>`** — operator on-demand poke.
+
+A check at probe time isn't required — the periodic worker keeps observations fresh enough. The platform query is still authoritative; the table is an audit trail + fast-read cache.
+
+#### Drift definition
+
+For a machine: "drift" = `current_observation.image_digest` ≠ the most-recent digest produced by `mix gbrain.runtime.publish` for its plan's `docker.image` repository.
+
+We don't trust `:latest` for this comparison either — we resolve the registry's current digest at query time via `docker manifest inspect registry.fly.io/<repo>:latest`. Three values then exist per harness:
+
+| Source | Field | What it means |
+|---|---|---|
+| Plan file | `plan.docker.image` | What we want this tier to run (intent) |
+| Registry | `<image>@<digest>` | What `:latest` resolves to *right now* |
+| Observations | `image_digest` | What the machine was last seen running |
+
+Drift surfaces only the gap between observed and registry-current. The plan field is for the UI label.
+
+#### Operator surfaces
+
+Two mix tasks land in this phase:
+
+- **`mix gbrain.fleet.status`** — table: `harness | plan | observed digest | observed_at | registry-current digest | drift Y/N`. Reads from observations + queries registry; one row per running harness.
+- **`mix gbrain.fleet.observe`** — force an observation now. Useful right after an upgrade or when investigating an alert.
+
+UI follow-on: a `/ministry/fleet` page mirroring the table. Out of scope for the first cut.
+
+#### Tests
+
+- Unit: comparator handles tag-only refs, sha-pinned refs, registry-relative paths.
+- Unit: pure observation-row builder from an `inspect_machine` snapshot.
+- Integration: `Workers.ObserveFleetImages` iterates a stubbed adapter, writes observations, updates `current_image_observation_id`.
+
+#### Phase smoke
+
+Re-publish a runtime image with a no-op Dockerfile change so the digest moves. `mix gbrain.fleet.status` should flag every running machine as drifted on the next observation cycle (≤6h), without anything else changing on the machines themselves.
 
 ### Phase 4 — Rolling upgrades
 
@@ -161,8 +228,10 @@ config :gbrain, GBrain.Fleet,
 ## Data model deltas
 
 - `machine_recovery_attempts` table (phase 2). One row per attempt, indexed on `(machine_id, started_at)`.
+- `machine_image_observations` table (phase 3). Immutable historical facts: what digest we saw on a machine at what time. Indexed on `(machine_id, observed_at desc)`. Detail above.
+- `machines.current_image_observation_id` FK (phase 3) — pointer to most-recent observation for fast reads. Updated on every observation insert.
 - `machines.status` enum gains `:upgrading` (phase 4) — already partially scoped per `docs/architecture.md`.
-- No changes to `machines.image_ref` — already exists, just gets compared.
+- `machines.image_ref` stays as-is — semantics are now "what we asked the adapter to use at provision time," not "what's running." Pair it with the observation row for ground truth.
 
 ## What this plan ISN'T addressing
 
@@ -197,15 +266,20 @@ Each phase's "phase smoke" above is the verification. Roll-up:
 **Created**
 - `lib/gbrain/fleet.ex` (context — top-level public surface)
 - `lib/gbrain/fleet/recovery.ex` (GenServer, the action ladder + attempts persistence)
-- `lib/gbrain/fleet/drift.ex` (pure comparator: image_ref vs plan.docker.image)
+- `lib/gbrain/fleet/drift.ex` (pure comparator: observation digest vs registry-current digest)
 - `lib/gbrain/fleet/upgrades.ex` (wave selection, rollout state machine)
 - `lib/gbrain/fleet/blast_radius.ex` (concurrent-op + per-org rate limits)
+- `lib/gbrain/machines/image_observation.ex` (Ecto schema for the historical-facts table)
+- `lib/gbrain/workers/observe_fleet_images.ex` (periodic platform-poke, Oban Cron entry)
+- `lib/mix/tasks/gbrain.fleet.status.ex`, `lib/mix/tasks/gbrain.fleet.observe.ex`
 - `priv/repo/migrations/<ts>_create_machine_recovery_attempts.exs`
+- `priv/repo/migrations/<ts>_create_machine_image_observations.exs`
 - `lib/gbrain_web/live/ministry/fleet_live.ex` (the dashboard)
 - Plus tests for each module.
 
 **Modified**
 - `lib/gbrain/health_monitor.ex` — adaptive cadence in phase 1.
-- `lib/gbrain/machines.ex` — `:upgrading` status atom in phase 4.
-- `lib/gbrain/application.ex` — supervise the new Fleet GenServers.
+- `lib/gbrain/machines.ex` — `:upgrading` status atom in phase 4; `image_observations` reads.
+- `lib/gbrain/workers/provision_harness.ex` — write an initial observation on completion.
+- `lib/gbrain/application.ex` — supervise the new Fleet GenServers + Oban Cron entry.
 - `lib/gbrain.ex` — boundary exports.
