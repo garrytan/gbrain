@@ -242,7 +242,12 @@ defmodule GBrain.MixProject do
       # so the MCP route is reachable without going through the full
       # plug pipeline. Replaces ad-hoc IEx probe scripts. See
       # docs/guardrails.md.
-      {:tidewave, "~> 0.5", only: :dev}
+      {:tidewave, "~> 0.5", only: :dev},
+      # File-watch test runner. `mix test.watch` reruns tests on save —
+      # tightens the fix-bug loop (failing test → fix → green) without
+      # the manual `mix test path/to/file.exs:LINE` repeat. Dev/test
+      # only, never in a release.
+      {:mix_test_watch, "~> 1.2", only: [:dev, :test], runtime: false}
     ]
   end
 

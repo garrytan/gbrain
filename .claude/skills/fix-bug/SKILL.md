@@ -31,6 +31,8 @@ mix test path/to/test.exs:LINE
 
 If it passes, your test doesn't reproduce the bug. Go back to step 1.
 
+> **Tip:** for any non-trivial bug, leave `mix test.watch path/to/test.exs:LINE` running in a side terminal. It re-runs the failing test on every save, so steps 3 → 4 collapse into "edit, glance at the watcher."
+
 ## Step 3: Fix the code
 
 Make the smallest change that fixes the bug. Don't refactor, don't improve, don't clean up nearby code. Just fix the bug.

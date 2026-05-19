@@ -6,6 +6,10 @@ This project is set up with a deliberate stack of guardrails — compile-time ch
 
 Before pushing a non-trivial change, run `mix check` — it executes the full local gate set (compile-warnings-as-errors, format, credo, sobelow, dialyzer, mix_audit, xref cycles, migrations check, full test suite) in parallel via [ex_check](https://hex.pm/packages/ex_check). Same tools CI runs, so green locally = green in CI. Config in [`.check.exs`](../.check.exs).
 
+## Iterate locally: `mix test.watch`
+
+For tight inner-loop work (the fix-bug skill's "failing test → fix → green" cycle), run `mix test.watch path/to/file.exs:LINE` in a side terminal. It re-runs the target test on every save, so you stop having to type `mix test ...` after each edit. Provided by [mix_test_watch](https://hex.pm/packages/mix_test_watch), dev/test only.
+
 ## In-session BEAM introspection: Tidewave (dev only)
 
 [Tidewave](https://tidewave.ai) is plugged into the dev endpoint at `/tidewave` (see `lib/gbrain_web/endpoint.ex`). It speaks MCP, so an agent attached to the dev session can eval Elixir, fetch logs, walk the supervision tree, and read docs directly — no IEx hop and no probe scripts. Dev-only (`only: :dev` in `mix.exs`); the plug is gated on `Mix.env() == :dev` so it never compiles into a release.
