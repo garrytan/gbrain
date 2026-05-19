@@ -13,15 +13,15 @@
 # Case-insensitive. Add specific email rows for one-off advisors /
 # beta testers; use domain wildcards for whole teams.
 #
-# Waitlist gate lifted 2026-05-16 — staging tracks the same open
-# posture as production. Anyone signing in with Google lands in
-# the workspace directly. BYOK harnesses are still invite-only
-# via /gratis/:token.
+# Waitlist gate re-engaged 2026-05-18 — staging is a working
+# environment for the team + partner orgs, not a public preview.
+# Anyone signing in with a non-allow-listed email lands at
+# /waitlist/status. Admins (see `:admin_emails` config) pass
+# through unconditionally. Production stays open.
 %{
-  gates: [],
+  gates: [:waitlist],
   waitlist_auto_approve: [
     "*@overton.xyz",
-    "*@garryslist.org",
-    "*@ycombinator.org"
+    "*@garryslist.org"
   ]
 }
