@@ -237,6 +237,53 @@ class Newsrooms::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_equal "Other", other_post.reload.title
   end
 
+  # ─── Edit form renders a textarea regardless of structured_content ──
+  # Regression: the old form had an `if content_bundle || structured_content`
+  # branch that fell through to `rich_text_area :content` for "manual" posts —
+  # but the newsroom layout doesn't load Trix, so blank-content posts rendered
+  # with no editor at all. Always show a markdown textarea.
+
+  test "edit renders a body textarea even when structured_content is blank" do
+    blank = Post.create!(
+      title: "Blank Manual Post",
+      status: "draft", visibility: "public",
+      author: @admin, newsroom: @newsroom,
+      display_date: Time.current,
+      generation_status: "manual",
+      structured_content: {}
+    )
+
+    get edit_newsrooms_post_path(@newsroom, blank)
+    assert_response :success
+    assert_select "textarea[name=?]", "post[body]"
+    assert_select "textarea[name=?]", "post[tldr]"
+    assert_select "trix-editor", false, "must not render a Trix editor — newsroom layout doesn't load it"
+  end
+
+  test "update writes body and tldr via flat params, merging into structured_content" do
+    @old_post.update!(structured_content: { "tldr" => "keep", "body" => "old", "call_to_action" => { "text" => "Act" } })
+
+    patch newsrooms_post_path(@newsroom, @old_post),
+      params: { post: { body: "new body via flat param", tldr: "new tldr" } }
+
+    @old_post.reload
+    assert_equal "new body via flat param", @old_post.body
+    assert_equal "new tldr", @old_post.tldr
+    assert_equal({ "text" => "Act" }, @old_post.call_to_action,
+      "call_to_action must survive — body=/tldr= are merge writers")
+  end
+
+  test "update blocks flat body when content is locked" do
+    @old_post.update!(structured_content: { "body" => "old" })
+    @old_post.update_column(:generation_status, "generating") # content_locked? → true
+
+    patch newsrooms_post_path(@newsroom, @old_post),
+      params: { post: { body: "should be rejected" } }
+
+    assert_redirected_to edit_newsrooms_post_path(@newsroom, @old_post)
+    assert_equal "old", @old_post.reload.body
+  end
+
   test "destroy blocks a cross-newsroom attempt (numeric ID path)" do
     # destroy requires admin. Editors/authors never reach the newsroom-scope
     # check — they're denied at authorization. What matters for the attack

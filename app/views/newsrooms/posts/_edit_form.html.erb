@@ -36,29 +36,21 @@
         <%= form.text_area :subtitle, rows: 2, placeholder: "A brief summary or deck that appears below the headline", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);", data: { controller: "autoresize" } %>
       </div>
 
-      <% if post.content_bundle.present? || post.structured_content.present? %>
-        <%# TLDR %>
-        <div>
-          <%= form.label :tldr, "TLDR", class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
-          <%= form.text_area :tldr, value: post.tldr, rows: 2, name: "post[structured_content][tldr]", placeholder: "1-2 sentence summary shown at the top of the post", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);", data: { controller: "autoresize" } %>
-        </div>
+      <%# TLDR %>
+      <div>
+        <%= form.label :tldr, "TLDR", class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
+        <%= form.text_area :tldr, rows: 2, placeholder: "1-2 sentence summary shown at the top of the post", class: "w-full px-3 py-2 text-sm rounded border bg-white", style: "border-color: var(--fog-dark); color: var(--earth-dark);", data: { controller: "autoresize" } %>
+      </div>
 
-        <%# Body %>
-        <div>
-          <div class="flex items-center justify-between mb-1">
-            <%= form.label :body, "Body (Markdown)", class: "block text-sm font-medium", style: "color: var(--hills);" %>
-            <span class="text-xs cursor-help" style="color: var(--water); border-bottom: 1px dotted var(--water);" title="{{media:ID}}, {{tweet:URL}}, {{youtube:URL}}">Embed Syntax</span>
-          </div>
-          <%= form.text_area :body, value: post.body, rows: 16, name: "post[structured_content][body]", class: "w-full px-3 py-2 text-sm rounded border bg-white font-mono", style: "border-color: var(--fog-dark); color: var(--earth-dark); min-height: 300px;", data: { controller: "autoresize" } %>
-          <p class="mt-1 text-xs" style="color: var(--water);">Full post content in markdown format</p>
+      <%# Body %>
+      <div>
+        <div class="flex items-center justify-between mb-1">
+          <%= form.label :body, "Body (Markdown)", class: "block text-sm font-medium", style: "color: var(--hills);" %>
+          <span class="text-xs cursor-help" style="color: var(--water); border-bottom: 1px dotted var(--water);" title="{{media:ID}}, {{tweet:URL}}, {{youtube:URL}}">Embed Syntax</span>
         </div>
-      <% else %>
-        <%# Rich text for manual posts %>
-        <div>
-          <%= form.label :content, class: "block text-sm font-medium mb-1", style: "color: var(--hills);" %>
-          <%= form.rich_text_area :content %>
-        </div>
-      <% end %>
+        <%= form.text_area :body, rows: 16, class: "w-full px-3 py-2 text-sm rounded border bg-white font-mono", style: "border-color: var(--fog-dark); color: var(--earth-dark); min-height: 300px;", data: { controller: "autoresize" } %>
+        <p class="mt-1 text-xs" style="color: var(--water);">Full post content in markdown format</p>
+      </div>
 
       <%# Display Date %>
       <div>

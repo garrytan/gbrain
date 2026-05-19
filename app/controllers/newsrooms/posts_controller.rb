@@ -112,7 +112,11 @@ class Newsrooms::PostsController < Newsrooms::BaseController
         .uniq
     end
 
-    if @post.content_locked? && update_params[:structured_content].present?
+    content_keys_present = update_params[:structured_content].present? ||
+      update_params[:body].present? ||
+      update_params[:tldr].present?
+
+    if @post.content_locked? && content_keys_present
       respond_to do |format|
         format.json { render json: { error: "Cannot edit content while the writer job is running." }, status: :conflict }
         format.html { redirect_to edit_newsrooms_post_path(@newsroom, @post), alert: "Cannot edit content while the writer job is running." }
@@ -121,7 +125,7 @@ class Newsrooms::PostsController < Newsrooms::BaseController
     end
 
     if update_params[:structured_content].present?
-      merged_content = @post.structured_content.merge(update_params[:structured_content].to_h)
+      merged_content = (@post.structured_content || {}).merge(update_params[:structured_content].to_h)
       update_params[:structured_content] = merged_content
     end
 
@@ -185,6 +189,7 @@ class Newsrooms::PostsController < Newsrooms::BaseController
       :title, :subtitle, :content, :visibility, :status,
       :image_caption, :featured_image_source_url, :display_date, :published_at,
       :lock_version,
+      :tldr, :body,
       channel_ids: [],
       ordered_author_ids: [],
       draft_reviewer_ids: [],

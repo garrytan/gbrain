@@ -4,6 +4,12 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.19.2] - 2026-05-19
+
+### Fixed
+- **Newsroom post editor always shows a body textarea, even when content is blank.** The Content tab had a conditional that fell through to `form.rich_text_area :content` (a Trix editor) for posts with no `content_bundle` and no `structured_content` — but the newsroom layout doesn't load Trix's JS or CSS, so those posts rendered with no editor at all. The branch was dead code anyway (0 production posts use the ActionText `content` path). Always render the markdown TLDR + body textareas. New `Post#body=` / `Post#tldr=` merge-writers on `structured_content` let the form use `form.text_area :body` instead of the awkward `name: "post[structured_content][body]"` hand-nesting.
+- **"View on Site" link in the post preview now points at the outlet's host.** It was using `post_path(@post)` which resolves against the current admin host (`garryslist.org`) — so a Root Access post's preview link pointed at the wrong site, hitting GL's gate instead of RA's. Switched to `post_url(@post, host: @post.newsroom.outlet.host)`, matching the existing pattern in `DraftReviewsController#show`.
+
 ## [1.34.19.1] - 2026-05-19
 
 ### Changed

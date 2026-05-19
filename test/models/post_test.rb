@@ -2053,4 +2053,50 @@ class PostTest < ActiveSupport::TestCase
     post.generation_status = nil
     refute post.content_locked?
   end
+
+  # ─── structured_content writers ──────────────────────────
+  # body= and tldr= merge into structured_content so partial updates
+  # don't wipe other keys, which lets forms write `form.text_area :body`
+  # instead of the awkward `name: "post[structured_content][body]"`.
+
+  test "body= writes to structured_content['body'] without nuking other keys" do
+    post = Post.create!(
+      title: "Writer Test", author: @author, status: "draft", visibility: "public",
+      structured_content: { "tldr" => "keep me", "body" => "old body" }
+    )
+
+    post.update!(body: "new body")
+
+    assert_equal "new body", post.body
+    assert_equal "keep me", post.tldr, "body= must not clobber tldr"
+  end
+
+  test "tldr= writes to structured_content['tldr'] without nuking other keys" do
+    post = Post.create!(
+      title: "Writer Test", author: @author, status: "draft", visibility: "public",
+      structured_content: { "tldr" => "old tldr", "body" => "keep me" }
+    )
+
+    post.update!(tldr: "new tldr")
+
+    assert_equal "new tldr", post.tldr
+    assert_equal "keep me", post.body, "tldr= must not clobber body"
+  end
+
+  test "body= initializes structured_content when nil" do
+    post = Post.new(title: "Empty SC", author: @author, status: "draft", visibility: "public")
+    post.structured_content = nil
+
+    post.body = "hello"
+
+    assert_equal({ "body" => "hello" }, post.structured_content)
+  end
+
+  test "body and tldr readers return nil (not crash) when structured_content is nil" do
+    post = Post.new
+    post.structured_content = nil
+
+    assert_nil post.body
+    assert_nil post.tldr
+  end
 end

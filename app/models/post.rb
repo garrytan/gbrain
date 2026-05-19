@@ -544,21 +544,21 @@ class Post < ApplicationRecord
     items.count { |item| item["type"].in?(%w[actionable advisory]) }
   end
 
-  # Structured content accessors
-  def tldr
-    structured_content["tldr"]
+  # Structured content accessors. The writers merge into structured_content
+  # so partial updates (just tldr, or just body) don't wipe other keys —
+  # this lets forms use `form.text_area :body` instead of the awkward
+  # `name: "post[structured_content][body]"` nesting.
+  def tldr  = structured_content&.dig("tldr")
+  def body  = structured_content&.dig("body")
+  def call_to_action = structured_content&.dig("call_to_action")
+  def related_links  = structured_content&.dig("related_links") || []
+
+  def tldr=(value)
+    self.structured_content = (structured_content || {}).merge("tldr" => value.to_s)
   end
 
-  def body
-    structured_content["body"]
-  end
-
-  def call_to_action
-    structured_content["call_to_action"]
-  end
-
-  def related_links
-    structured_content["related_links"] || []
+  def body=(value)
+    self.structured_content = (structured_content || {}).merge("body" => value.to_s)
   end
 
   # Reading time in minutes - from structured_content or calculated from body/content
