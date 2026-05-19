@@ -639,10 +639,19 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # (top up credits) or a billing-cycle event (next period mints).
   # No Retry-After — the client should stop trying until the user
   # adds credit, not poll us.
+  #
+  # The wording says "platform credit" instead of just "inference
+  # credit" because the previous message ("out of inference credit")
+  # reads as "Anthropic/OpenAI ran out of tokens" — a provider-level
+  # concept the customer might map to their BYOK key. This is in fact
+  # a gbrain-platform-level state (the entitlement has no allowance
+  # period to debit against, or the period is fully consumed).
   defp reply_out_of_credit(conn) do
     json_resp(conn, 402, %{
       error: "out_of_credit",
-      message: "This brain is out of inference credit. Top up to keep going."
+      message:
+        "This brain has no inference credit available in the current billing period. " <>
+          "Add credits or wait for the next renewal."
     })
   end
 
