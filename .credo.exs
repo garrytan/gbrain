@@ -8,12 +8,15 @@
           "src/",
           "test/",
           "web/",
+          # Migrations are linted so the GBrainCredo.ExplicitFkOnDelete
+          # check fires on `references/2` without `on_delete:`.
+          "priv/repo/migrations/",
           "apps/*/lib/",
           "apps/*/src/",
           "apps/*/test/",
           "apps/*/web/"
         ],
-        excluded: [~r"/_build/", ~r"/deps/", ~r"/priv/"]
+        excluded: [~r"/_build/", ~r"/deps/"]
       },
       plugins: [],
       requires: [],
@@ -90,7 +93,12 @@
 
           # Project-local check — see credo_checks/restrict_memories_exec.ex
           # and the docstring on GBrain.Memories.exec/2.
-          {GBrainCredo.RestrictMemoriesExec, []}
+          {GBrainCredo.RestrictMemoriesExec, []},
+
+          # Project-local check — every `references/2` in a migration
+          # must pass `on_delete:` explicitly. See
+          # credo_checks/explicit_fk_on_delete.ex.
+          {GBrainCredo.ExplicitFkOnDelete, []}
         ],
         disabled: []
       }
