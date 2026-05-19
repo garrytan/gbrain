@@ -142,6 +142,17 @@ defmodule GBrainWeb.Router do
     get "/billing/portal", PortalController, :show
   end
 
+  # Stripe webhook endpoint. Uses the :api pipeline (no session/CSRF —
+  # Stripe doesn't carry our session, and the Stripe-Signature header
+  # provides authentication via HMAC-SHA256 over the raw body). Raw
+  # body capture for signature verification is wired through
+  # `GBrainWeb.CacheBodyReader` (allowlists `/billing/webhooks/*`).
+  scope "/billing/webhooks", GBrainWeb.Billing do
+    pipe_through [:api]
+
+    post "/stripe", WebhookController, :stripe
+  end
+
   # ── Workspace (user's signed-in space) ────────────────────────
   # Everything a signed-in user sees. Namespaced under /workspace so
   # the URL bar makes the section obvious.

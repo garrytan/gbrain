@@ -448,4 +448,128 @@ defmodule GBrain.Credits do
     Application.get_env(:gbrain, :credits, [])
     |> Keyword.get(:pre_flight_min_cents, 10)
   end
+
+  # === Subscription / period lifecycle =================================
+
+  @doc """
+  Find-or-mint the allowance period that corresponds to a Stripe
+  invoice. Called from the `invoice.upcoming` and `invoice.paid`
+  webhook handlers.
+
+  - On `invoice.upcoming`: invoice is created ~3 days before the
+    period starts. We mint the period eagerly so when `now()` crosses
+    `period_start_at`, the brain has a row to spend against.
+  - On `invoice.paid`: the row already exists from upcoming (or didn't
+    if upcoming was missed); update or insert. Idempotent — multiple
+    deliveries land on the same row.
+
+  Allowance is snapshotted from the entitlement's current
+  `allowance_cents` (admin overrides apply going forward).
+  """
+  @spec mint_or_mark_period_for_subscription(String.t(), DateTime.t(), DateTime.t(), String.t()) ::
+          {:ok, AllowancePeriod.t()} | {:error, :no_entitlement} | {:error, Ecto.Changeset.t()}
+  def mint_or_mark_period_for_subscription(
+        stripe_subscription_id,
+        period_start_at,
+        period_end_at,
+        stripe_invoice_id
+      ) do
+    case entitlement_for_subscription(stripe_subscription_id) do
+      nil ->
+        {:error, :no_entitlement}
+
+      %Entitlement{} = ent ->
+        allowance_cents = ent.allowance_cents || 0
+
+        attrs = %{
+          period_start_at: period_start_at,
+          period_end_at: period_end_at,
+          allowance_cents: allowance_cents,
+          stripe_invoice_id: stripe_invoice_id
+        }
+
+        case Repo.get_by(AllowancePeriod,
+               entitlement_id: ent.id,
+               period_start_at: period_start_at
+             ) do
+          nil ->
+            mint_period(ent, attrs)
+
+          %AllowancePeriod{} = existing ->
+            existing
+            |> AllowancePeriod.changeset(%{stripe_invoice_id: stripe_invoice_id})
+            |> Repo.update()
+        end
+    end
+  end
+
+  @doc """
+  Set `fraud_hold_until` on the org if this is the first paid invoice.
+  72h hold prevents auto-recharge from firing for brand-new customers
+  who might be testing stolen cards.
+  """
+  @spec maybe_start_fraud_hold(integer()) :: :ok
+  def maybe_start_fraud_hold(org_id) when is_integer(org_id) do
+    # First paid invoice = first allowance_periods row for any
+    # entitlement owned by this org. Check by counting periods linked
+    # via entitlement → harness → org.
+    count = period_count_for_org(org_id)
+
+    if count <= 1 do
+      hold_until = DateTime.utc_now() |> DateTime.add(72 * 60 * 60, :second)
+
+      from(o in Org, where: o.id == ^org_id and is_nil(o.fraud_hold_until))
+      |> Repo.update_all(set: [fraud_hold_until: hold_until, updated_at: DateTime.utc_now()])
+    end
+
+    :ok
+  end
+
+  defp period_count_for_org(org_id) do
+    from(p in AllowancePeriod,
+      join: e in Entitlement,
+      on: e.id == p.entitlement_id,
+      join: h in Harness,
+      on: h.id == e.harness_id,
+      where: h.org_id == ^org_id,
+      select: count()
+    )
+    |> Repo.one()
+  end
+
+  @doc """
+  Freeze customer-credit operations on an org. Called when a Stripe
+  dispute lands — halts inference debit and any auto-recharge until
+  staff clears the flag. Idempotent.
+  """
+  @spec freeze_org_credits(integer(), String.t()) :: :ok
+  def freeze_org_credits(org_id, reason) when is_integer(org_id) and is_binary(reason) do
+    from(o in Org, where: o.id == ^org_id)
+    |> Repo.update_all(
+      set: [credit_frozen: true, credit_frozen_reason: reason, updated_at: DateTime.utc_now()]
+    )
+
+    :ok
+  end
+
+  defp entitlement_for_subscription(stripe_subscription_id) do
+    from(e in Entitlement, where: e.stripe_subscription_id == ^stripe_subscription_id)
+    |> Repo.one()
+  end
+
+  @doc """
+  Find the org that owns the brain for a given Stripe subscription.
+  Used by webhook handlers to identify which org's customer_credits
+  should be debited / fraud-held / frozen.
+  """
+  @spec org_id_for_subscription(String.t()) :: integer() | nil
+  def org_id_for_subscription(stripe_subscription_id) when is_binary(stripe_subscription_id) do
+    from(e in Entitlement,
+      join: h in Harness,
+      on: h.id == e.harness_id,
+      where: e.stripe_subscription_id == ^stripe_subscription_id,
+      select: h.org_id
+    )
+    |> Repo.one()
+  end
 end

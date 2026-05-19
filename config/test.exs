@@ -26,6 +26,13 @@ config :gbrain, :provision_sleep, fn _ -> :ok end
 config :gbrain, :openclaw_pairing_module, GBrain.Harnesses.OpenClaw.Pairing.Stub
 config :gbrain, :openclaw_notes_http_client, GBrain.Harnesses.OpenClaw.Notes.StubClient
 
+# Stripe webhook signing bypass for tests — we exercise the dispatch
+# pipeline with synthetic events, not real Stripe-signed bodies.
+# Production keeps signing_required = true.
+config :gbrain, :stripe,
+  webhook_signing_required: false,
+  webhook_secret: "whsec_test_only"
+
 # Configure your database
 #
 # The MIX_TEST_PARTITION environment variable can be used

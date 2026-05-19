@@ -1,0 +1,352 @@
+defmodule GBrainWeb.Billing.WebhookController do
+  @moduledoc """
+  Stripe webhook receiver at `POST /billing/webhooks/stripe`.
+
+  Pipeline:
+
+    1. Read raw body via `CacheBodyReader.read_raw_body/1` (the body
+       parser cached it).
+    2. Verify `Stripe-Signature` header — HMAC-SHA256 keyed by
+       `:gbrain, :stripe, :webhook_secret`. Set
+       `:gbrain, :stripe, :webhook_signing_required` to `false` in
+       test env to bypass verification.
+    3. Insert a `stripe_webhook_events` row keyed on `event.id`.
+       Duplicate delivery → INSERT conflicts → handler bails. This is
+       the only idempotency mechanism; every handler beneath assumes
+       its event is fresh.
+    4. Dispatch on `event.type`. Unknown types log + ack with 200 —
+       Stripe expects 200 to stop retrying; surfacing unknowns as 4xx
+       would cause unnecessary retry storms.
+    5. Always reply 200 unless the request itself is malformed
+       (4xx signature failures). Internal errors get logged but the
+       webhook is acked — better to drop one event and investigate
+       than enter a retry loop with corrupted state.
+
+  Events handled this phase:
+
+  - `invoice.upcoming` — mint next allowance period (eager).
+  - `invoice.paid` — mark current period funded; first-invoice handler
+    sets fraud_hold_until.
+  - `invoice.payment_failed` — log; richer dunning UX is a later phase.
+  - `customer.subscription.deleted` — log; the current period stays
+    valid through `period_end_at` (Stripe's "cancel at period end"
+    default), so nothing actively kills.
+  - `payment_intent.succeeded` — deposits a credit pack into
+    `customer_credits_cents` via `Credits.add_customer_credits/2`.
+    Distinguishes pack purchases vs subscription invoice intents by
+    metadata.kind == "credit_pack".
+  - `charge.dispute.created` — freeze the org's credit operations.
+
+  See `docs/plans/stripe-metering.md`.
+  """
+  use GBrainWeb, :controller
+
+  require Logger
+
+  alias GBrain.Billing.StripeSignature
+  alias GBrain.Credits
+  alias GBrain.Credits.StripeWebhookEvent
+  alias GBrain.Repo
+  alias GBrainWeb.CacheBodyReader
+
+  def stripe(conn, _params) do
+    with {:ok, raw_body} <- fetch_raw_body(conn),
+         :ok <- verify_signature(conn, raw_body),
+         {:ok, event} <- decode_event(raw_body),
+         :ok <- dedup_and_dispatch(event) do
+      json(conn, %{received: true})
+    else
+      {:error, :missing_raw_body} ->
+        Logger.error("[billing/webhook] missing raw body — CacheBodyReader not wired?")
+        conn |> put_status(500) |> json(%{error: "internal"})
+
+      {:error, :signature_invalid, reason} ->
+        Logger.warning("[billing/webhook] signature verification failed: #{inspect(reason)}")
+        conn |> put_status(400) |> json(%{error: "invalid_signature"})
+
+      {:error, :bad_json} ->
+        Logger.warning("[billing/webhook] non-JSON body")
+        conn |> put_status(400) |> json(%{error: "invalid_body"})
+
+      :duplicate ->
+        # Stripe sometimes retries; idempotency dedup means we already
+        # processed this event. Ack with 200 so retries stop.
+        json(conn, %{received: true, duplicate: true})
+
+      other ->
+        Logger.error("[billing/webhook] unhandled result: #{inspect(other)}")
+        # Ack with 200 anyway — we don't want to enter a retry loop on
+        # an internal bug. Sentry alerting picks this up via Logger.
+        json(conn, %{received: true, internal_error: true})
+    end
+  end
+
+  # ── pipeline steps ──────────────────────────────────────────────────
+
+  defp fetch_raw_body(conn) do
+    case CacheBodyReader.read_raw_body(conn) do
+      body when is_binary(body) -> {:ok, body}
+      nil -> {:error, :missing_raw_body}
+    end
+  end
+
+  defp verify_signature(conn, raw_body) do
+    if signing_required?() do
+      [signature_header | _] = get_req_header(conn, "stripe-signature") ++ [nil]
+
+      case StripeSignature.verify(raw_body, signature_header, webhook_secret()) do
+        :ok -> :ok
+        {:error, reason} -> {:error, :signature_invalid, reason}
+      end
+    else
+      :ok
+    end
+  end
+
+  defp decode_event(raw_body) do
+    case Jason.decode(raw_body) do
+      {:ok, %{"id" => _, "type" => _} = event} -> {:ok, event}
+      _ -> {:error, :bad_json}
+    end
+  end
+
+  defp dedup_and_dispatch(%{"id" => event_id, "type" => type} = event) do
+    changeset =
+      StripeWebhookEvent.changeset(%StripeWebhookEvent{}, %{
+        stripe_event_id: event_id,
+        event_type: type,
+        processed_at: DateTime.utc_now(),
+        raw_event: event
+      })
+
+    case Repo.insert(changeset) do
+      {:ok, _} ->
+        dispatch(type, event)
+        :ok
+
+      {:error, %Ecto.Changeset{errors: errors}} ->
+        if Keyword.has_key?(errors, :stripe_event_id) do
+          :duplicate
+        else
+          {:error, {:webhook_event_insert_failed, errors}}
+        end
+    end
+  end
+
+  # ── event handlers ──────────────────────────────────────────────────
+
+  defp dispatch("invoice.upcoming", event), do: handle_invoice_upcoming(event)
+  defp dispatch("invoice.paid", event), do: handle_invoice_paid(event)
+  defp dispatch("invoice.payment_failed", event), do: handle_invoice_payment_failed(event)
+
+  defp dispatch("customer.subscription.deleted", event),
+    do: handle_subscription_deleted(event)
+
+  defp dispatch("payment_intent.succeeded", event), do: handle_payment_intent_succeeded(event)
+  defp dispatch("payment_intent.payment_failed", event), do: handle_payment_intent_failed(event)
+  defp dispatch("charge.dispute.created", event), do: handle_dispute_created(event)
+
+  defp dispatch(type, _event) do
+    Logger.info("[billing/webhook] ignoring unknown event type: #{type}")
+    :ok
+  end
+
+  defp handle_invoice_upcoming(%{"data" => %{"object" => invoice}}) do
+    with {:ok, sub_id} <- extract_subscription_id(invoice),
+         {:ok, period_start, period_end} <- extract_period(invoice) do
+      invoice_id = invoice["id"] || ""
+
+      case Credits.mint_or_mark_period_for_subscription(
+             sub_id,
+             period_start,
+             period_end,
+             invoice_id
+           ) do
+        {:ok, _period} -> :ok
+        {:error, :no_entitlement} -> log_no_entitlement(sub_id, "invoice.upcoming")
+        {:error, reason} -> log_handler_error("invoice.upcoming", reason)
+      end
+    else
+      _ -> :ok
+    end
+  end
+
+  defp handle_invoice_paid(%{"data" => %{"object" => invoice}}) do
+    with {:ok, sub_id} <- extract_subscription_id(invoice),
+         {:ok, period_start, period_end} <- extract_period(invoice) do
+      invoice_id = invoice["id"] || ""
+
+      case Credits.mint_or_mark_period_for_subscription(
+             sub_id,
+             period_start,
+             period_end,
+             invoice_id
+           ) do
+        {:ok, _period} ->
+          case Credits.org_id_for_subscription(sub_id) do
+            nil -> :ok
+            org_id -> Credits.maybe_start_fraud_hold(org_id)
+          end
+
+        {:error, :no_entitlement} ->
+          log_no_entitlement(sub_id, "invoice.paid")
+
+        {:error, reason} ->
+          log_handler_error("invoice.paid", reason)
+      end
+    else
+      _ -> :ok
+    end
+  end
+
+  defp handle_invoice_payment_failed(%{"data" => %{"object" => invoice}}) do
+    sub_id = invoice["subscription"] || "<unknown>"
+
+    Logger.warning(
+      "[billing/webhook] invoice.payment_failed for subscription=#{sub_id} " <>
+        "invoice=#{invoice["id"]} — customer card likely needs updating"
+    )
+
+    :ok
+  end
+
+  defp handle_subscription_deleted(%{"data" => %{"object" => sub}}) do
+    Logger.info(
+      "[billing/webhook] customer.subscription.deleted: subscription=#{sub["id"]} " <>
+        "— current allowance period stays valid until period_end_at"
+    )
+
+    :ok
+  end
+
+  defp handle_payment_intent_succeeded(%{"data" => %{"object" => intent}}) do
+    if credit_pack_intent?(intent) do
+      deposit_credit_pack(intent)
+    else
+      :ok
+    end
+  end
+
+  defp handle_payment_intent_failed(%{"data" => %{"object" => intent}}) do
+    Logger.warning(
+      "[billing/webhook] payment_intent.payment_failed id=#{intent["id"]} " <>
+        "customer=#{intent["customer"]} — top-up did not deposit"
+    )
+
+    :ok
+  end
+
+  defp handle_dispute_created(%{"data" => %{"object" => dispute}}) do
+    case dispute_org_id(dispute) do
+      nil ->
+        Logger.warning(
+          "[billing/webhook] charge.dispute.created — could not resolve org from " <>
+            "dispute=#{dispute["id"]}, charge=#{dispute["charge"]}"
+        )
+
+      org_id ->
+        reason = "stripe_dispute:#{dispute["id"]}"
+
+        Logger.error(
+          "[billing/webhook] charge.dispute.created — freezing org #{org_id} credit ops " <>
+            "(dispute=#{dispute["id"]}, charge=#{dispute["charge"]})"
+        )
+
+        Credits.freeze_org_credits(org_id, reason)
+    end
+
+    :ok
+  end
+
+  # ── helpers ─────────────────────────────────────────────────────────
+
+  defp credit_pack_intent?(%{"metadata" => %{"kind" => "credit_pack"}}), do: true
+  defp credit_pack_intent?(_), do: false
+
+  defp deposit_credit_pack(intent) do
+    with %{"id" => pi_id, "amount_received" => amount, "metadata" => meta} <- intent,
+         %{"org_id" => org_id_str} <- meta,
+         {org_id, ""} <- Integer.parse(org_id_str) do
+      kind =
+        case meta["source"] do
+          "auto_recharge" -> "auto_recharged"
+          _ -> "purchased"
+        end
+
+      source =
+        case meta["source"] do
+          "auto_recharge" -> "stripe_off_session"
+          _ -> "stripe_checkout"
+        end
+
+      Credits.add_customer_credits(org_id, %{
+        kind: kind,
+        amount_cents: amount,
+        source: source,
+        idempotency_key: "pi:" <> pi_id,
+        stripe_payment_intent_id: pi_id,
+        metadata: meta
+      })
+
+      :ok
+    else
+      _ ->
+        Logger.warning(
+          "[billing/webhook] payment_intent.succeeded marked credit_pack but missing " <>
+            "metadata.org_id or amount_received — skipping deposit (intent=#{intent["id"]})"
+        )
+
+        :ok
+    end
+  end
+
+  defp dispute_org_id(%{"metadata" => %{"org_id" => org_id_str}}) when is_binary(org_id_str) do
+    case Integer.parse(org_id_str) do
+      {n, ""} -> n
+      _ -> nil
+    end
+  end
+
+  defp dispute_org_id(_), do: nil
+
+  defp extract_subscription_id(%{"subscription" => sub}) when is_binary(sub), do: {:ok, sub}
+  defp extract_subscription_id(_), do: :error
+
+  defp extract_period(%{"period_start" => s, "period_end" => e})
+       when is_integer(s) and is_integer(e) do
+    {:ok, DateTime.from_unix!(s), DateTime.from_unix!(e)}
+  end
+
+  defp extract_period(%{"lines" => %{"data" => [%{"period" => %{"start" => s, "end" => e}} | _]}})
+       when is_integer(s) and is_integer(e) do
+    {:ok, DateTime.from_unix!(s), DateTime.from_unix!(e)}
+  end
+
+  defp extract_period(_), do: :error
+
+  defp log_no_entitlement(sub_id, event_type) do
+    Logger.warning(
+      "[billing/webhook] #{event_type} for subscription=#{sub_id} — no entitlement found, " <>
+        "ignoring (this can happen if the subscription pre-dates this brain or the " <>
+        "checkout-success handler hasn't completed yet)"
+    )
+
+    :ok
+  end
+
+  defp log_handler_error(event_type, reason) do
+    Logger.error("[billing/webhook] #{event_type} handler error: #{inspect(reason)}")
+    :ok
+  end
+
+  defp signing_required? do
+    Application.get_env(:gbrain, :stripe, [])
+    |> Keyword.get(:webhook_signing_required, true)
+  end
+
+  defp webhook_secret do
+    Application.get_env(:gbrain, :stripe, [])
+    |> Keyword.get(:webhook_secret) ||
+      raise "Missing :gbrain, :stripe, :webhook_secret config"
+  end
+end

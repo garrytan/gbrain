@@ -1,0 +1,329 @@
+defmodule GBrainWeb.Billing.WebhookControllerTest do
+  # async: false — the "signature verification" describe mutates
+  # `Application.put_env(:gbrain, :stripe, ...)`, which is process-
+  # global. Running async would leak the signing-required state into
+  # concurrent tests in this file and cause spurious 400s.
+  use GBrainWeb.ConnCase, async: false
+  import GBrain.TestHelpers
+
+  alias GBrain.Credits
+  alias GBrain.Credits.{AllowancePeriod, CreditTransaction, StripeWebhookEvent}
+  alias GBrain.Harnesses
+  alias GBrain.Harnesses.Entitlement
+  alias GBrain.Repo
+
+  defp setup_brain_with_sub(sub_id) do
+    org = org_fixture()
+    harness = harness_fixture(org)
+    {:ok, _ent} = Harnesses.record_entitlement(harness, sub_id, "explorer")
+    ent = Repo.get_by!(Entitlement, harness_id: harness.id)
+    %{org: org, harness: harness, entitlement: ent}
+  end
+
+  defp post_event(conn, event, raw_body \\ nil) do
+    body = raw_body || Jason.encode!(event)
+
+    conn
+    |> put_req_header("content-type", "application/json")
+    |> post(~p"/billing/webhooks/stripe", body)
+  end
+
+  defp invoice_event(type, sub_id, opts \\ []) do
+    period_start = Keyword.get(opts, :period_start, 1_700_000_000)
+    period_end = Keyword.get(opts, :period_end, 1_700_000_000 + 30 * 24 * 60 * 60)
+    invoice_id = Keyword.get(opts, :invoice_id, "in_test_#{System.unique_integer([:positive])}")
+    event_id = Keyword.get(opts, :event_id, "evt_test_#{System.unique_integer([:positive])}")
+
+    %{
+      "id" => event_id,
+      "type" => type,
+      "data" => %{
+        "object" => %{
+          "id" => invoice_id,
+          "subscription" => sub_id,
+          "period_start" => period_start,
+          "period_end" => period_end
+        }
+      }
+    }
+  end
+
+  describe "invoice.upcoming" do
+    test "mints a new allowance period from the entitlement's allowance_cents", %{conn: conn} do
+      %{entitlement: ent} = setup_brain_with_sub("sub_upc_1")
+
+      conn = post_event(conn, invoice_event("invoice.upcoming", "sub_upc_1"))
+
+      assert conn.status == 200
+
+      period = Repo.one(AllowancePeriod)
+      assert period.entitlement_id == ent.id
+      assert period.allowance_cents == ent.allowance_cents
+      assert period.consumed_cents == 0
+      assert period.stripe_invoice_id =~ "in_test_"
+    end
+
+    test "no entitlement for the subscription → ack 200, no period minted", %{conn: conn} do
+      conn = post_event(conn, invoice_event("invoice.upcoming", "sub_does_not_exist"))
+
+      assert conn.status == 200
+      assert Repo.aggregate(AllowancePeriod, :count) == 0
+    end
+  end
+
+  describe "invoice.paid" do
+    test "marks an existing upcoming period paid (find-or-mark)", %{conn: conn} do
+      %{entitlement: ent} = setup_brain_with_sub("sub_paid_1")
+
+      # First the upcoming event creates the row
+      _ = post_event(conn, invoice_event("invoice.upcoming", "sub_paid_1", invoice_id: "in_A"))
+
+      # Then the paid event uses the same period_start
+      conn =
+        post_event(
+          build_conn(),
+          invoice_event("invoice.paid", "sub_paid_1", invoice_id: "in_B")
+        )
+
+      assert conn.status == 200
+      assert Repo.aggregate(AllowancePeriod, :count) == 1
+
+      period = Repo.one(AllowancePeriod)
+      assert period.entitlement_id == ent.id
+      assert period.stripe_invoice_id == "in_B"
+    end
+
+    test "first paid invoice sets fraud_hold_until on the org", %{conn: conn} do
+      %{org: org} = setup_brain_with_sub("sub_paid_2")
+
+      _ = post_event(conn, invoice_event("invoice.paid", "sub_paid_2"))
+
+      reloaded = Repo.get(GBrain.Orgs.Org, org.id)
+      assert %DateTime{} = reloaded.fraud_hold_until
+    end
+
+    test "second paid invoice does NOT reset fraud_hold_until", %{conn: conn} do
+      %{org: org} = setup_brain_with_sub("sub_paid_3")
+
+      _ = post_event(conn, invoice_event("invoice.paid", "sub_paid_3", invoice_id: "in_1"))
+      org_after_first = Repo.get(GBrain.Orgs.Org, org.id)
+
+      # Different invoice = different period start = new period row,
+      # but fraud_hold should still be set to the first invoice's time.
+      _ =
+        post_event(
+          build_conn(),
+          invoice_event(
+            "invoice.paid",
+            "sub_paid_3",
+            invoice_id: "in_2",
+            period_start: 1_700_000_000 + 30 * 24 * 60 * 60,
+            period_end: 1_700_000_000 + 60 * 24 * 60 * 60
+          )
+        )
+
+      org_after_second = Repo.get(GBrain.Orgs.Org, org.id)
+
+      assert DateTime.compare(
+               org_after_first.fraud_hold_until,
+               org_after_second.fraud_hold_until
+             ) == :eq
+    end
+  end
+
+  describe "idempotency" do
+    test "duplicate event_id is dropped — no double-mint", %{conn: conn} do
+      _ = setup_brain_with_sub("sub_dup")
+      event = invoice_event("invoice.upcoming", "sub_dup", event_id: "evt_unique")
+
+      conn_1 = post_event(conn, event)
+      conn_2 = post_event(build_conn(), event)
+
+      assert conn_1.status == 200
+      assert conn_2.status == 200
+      assert Jason.decode!(conn_2.resp_body)["duplicate"] == true
+
+      assert Repo.aggregate(AllowancePeriod, :count) == 1
+      assert Repo.aggregate(StripeWebhookEvent, :count) == 1
+    end
+  end
+
+  describe "payment_intent.succeeded" do
+    test "credit_pack intent deposits to customer_credits and writes ledger", %{conn: conn} do
+      org = org_fixture()
+
+      event = %{
+        "id" => "evt_pi_ok",
+        "type" => "payment_intent.succeeded",
+        "data" => %{
+          "object" => %{
+            "id" => "pi_abc",
+            "amount_received" => 10_000,
+            "customer" => "cus_xyz",
+            "metadata" => %{
+              "kind" => "credit_pack",
+              "org_id" => Integer.to_string(org.id),
+              "source" => "checkout"
+            }
+          }
+        }
+      }
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+
+      reloaded = Repo.get(GBrain.Orgs.Org, org.id)
+      assert reloaded.customer_credits_cents == 10_000
+
+      tx = Repo.one(CreditTransaction)
+      assert tx.kind == "purchased"
+      assert tx.amount_cents == 10_000
+      assert tx.idempotency_key == "pi:pi_abc"
+    end
+
+    test "auto-recharge intent stamps kind=auto_recharged + source=stripe_off_session",
+         %{conn: conn} do
+      org = org_fixture()
+
+      event = %{
+        "id" => "evt_pi_auto",
+        "type" => "payment_intent.succeeded",
+        "data" => %{
+          "object" => %{
+            "id" => "pi_auto",
+            "amount_received" => 10_000,
+            "customer" => "cus_xyz",
+            "metadata" => %{
+              "kind" => "credit_pack",
+              "org_id" => Integer.to_string(org.id),
+              "source" => "auto_recharge"
+            }
+          }
+        }
+      }
+
+      _ = post_event(conn, event)
+
+      tx = Repo.one(CreditTransaction)
+      assert tx.kind == "auto_recharged"
+      assert tx.source == "stripe_off_session"
+    end
+
+    test "non-credit_pack intent is ignored (no balance change)", %{conn: conn} do
+      org = org_fixture()
+
+      event = %{
+        "id" => "evt_pi_other",
+        "type" => "payment_intent.succeeded",
+        "data" => %{
+          "object" => %{
+            "id" => "pi_other",
+            "amount_received" => 5000,
+            "customer" => "cus_xyz",
+            "metadata" => %{}
+          }
+        }
+      }
+
+      _ = post_event(conn, event)
+
+      reloaded = Repo.get(GBrain.Orgs.Org, org.id)
+      assert reloaded.customer_credits_cents == 0
+      assert Repo.aggregate(CreditTransaction, :count) == 0
+    end
+  end
+
+  describe "charge.dispute.created" do
+    test "freezes credit operations on the disputing org", %{conn: conn} do
+      org = org_fixture()
+
+      event = %{
+        "id" => "evt_dispute_1",
+        "type" => "charge.dispute.created",
+        "data" => %{
+          "object" => %{
+            "id" => "dp_abc",
+            "charge" => "ch_xyz",
+            "metadata" => %{"org_id" => Integer.to_string(org.id)}
+          }
+        }
+      }
+
+      _ = post_event(conn, event)
+
+      reloaded = Repo.get(GBrain.Orgs.Org, org.id)
+      assert reloaded.credit_frozen == true
+      assert reloaded.credit_frozen_reason =~ "stripe_dispute:dp_abc"
+    end
+  end
+
+  describe "unknown events" do
+    test "ack 200 — Stripe expects success to stop retrying", %{conn: conn} do
+      event = %{
+        "id" => "evt_unknown_1",
+        "type" => "some.future.event.we.dont.handle",
+        "data" => %{"object" => %{}}
+      }
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+    end
+  end
+
+  describe "bad input" do
+    # Malformed JSON is rejected by Plug.Parsers upstream of the
+    # controller — we don't need to assert that behavior, just rely
+    # on Phoenix's default 400 ParseError handling.
+
+    test "missing event id or type → 400", %{conn: conn} do
+      conn = post_event(conn, %{"foo" => "bar"})
+      assert conn.status == 400
+    end
+  end
+
+  describe "signature verification" do
+    setup do
+      # Enable signing for this describe block only
+      Application.put_env(:gbrain, :stripe,
+        webhook_signing_required: true,
+        webhook_secret: "whsec_test_secret"
+      )
+
+      on_exit(fn ->
+        Application.put_env(:gbrain, :stripe,
+          webhook_signing_required: false,
+          webhook_secret: "whsec_test_only"
+        )
+      end)
+
+      :ok
+    end
+
+    test "missing Stripe-Signature header → 400 invalid_signature", %{conn: conn} do
+      conn = post_event(conn, invoice_event("invoice.upcoming", "sub_x"))
+      assert conn.status == 400
+      assert Jason.decode!(conn.resp_body)["error"] == "invalid_signature"
+    end
+
+    test "valid signature → 200", %{conn: conn} do
+      raw_body = Jason.encode!(invoice_event("invoice.upcoming", "sub_sig_ok"))
+      _ = setup_brain_with_sub("sub_sig_ok")
+
+      timestamp = System.system_time(:second)
+      payload = "#{timestamp}.#{raw_body}"
+
+      sig =
+        :crypto.mac(:hmac, :sha256, "whsec_test_secret", payload) |> Base.encode16(case: :lower)
+
+      header = "t=#{timestamp},v1=#{sig}"
+
+      conn =
+        conn
+        |> put_req_header("stripe-signature", header)
+        |> put_req_header("content-type", "application/json")
+        |> post(~p"/billing/webhooks/stripe", raw_body)
+
+      assert conn.status == 200
+    end
+  end
+end

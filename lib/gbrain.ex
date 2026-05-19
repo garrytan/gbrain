@@ -106,6 +106,7 @@ defmodule GBrain do
       Workers.DeleteOrg,
       Workers.ProvisionHarness,
       Billing.Stripe,
+      Billing.StripeSignature,
       OAuth.Google
     ]
 end

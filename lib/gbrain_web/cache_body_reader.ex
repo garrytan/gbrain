@@ -1,9 +1,13 @@
 defmodule GBrainWeb.CacheBodyReader do
   @moduledoc """
   Custom `body_reader` for `Plug.Parsers` that caches the raw request
-  body for proxy routes that forward the bytes upstream unchanged:
+  body for routes that need the byte-exact payload:
 
-    - `/inference/*` — the inference proxy (Anthropic/OpenAI)
+    - `/inference/*` — the inference proxy (Anthropic/OpenAI). Bytes
+      are forwarded upstream verbatim.
+    - `/billing/webhooks/*` — Stripe webhook signature verification
+      computes HMAC over the raw body; re-encoded JSON would change
+      the bytes and fail verification.
 
   Forwards the original JSON bytes verbatim. Re-encoding from
   `body_params` would mean an unnecessary parse + serialize in the hot
@@ -42,7 +46,8 @@ defmodule GBrainWeb.CacheBodyReader do
   end
 
   defp cached?(path) do
-    String.starts_with?(path, "/inference/")
+    String.starts_with?(path, "/inference/") or
+      String.starts_with?(path, "/billing/webhooks/")
   end
 
   @doc """
