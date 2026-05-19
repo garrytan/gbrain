@@ -34,8 +34,9 @@ mix test path/to/test.exs
 Write the module. It should:
 - Live in `lib/gbrain/` (business logic) or `lib/gbrain_web/components/` (UI)
 - Have a clear public API with `@doc` strings
-- Accept injected dependencies for testing (e.g. `Infra.FlyMachines` accepts a `http_client` option so tests use a stub)
+- Accept injected dependencies for testing (e.g. the HTTP client behind `GBrain.Machines.http_*` accepts a `plug:` opt so tests substitute a fake)
 - Have zero coupling to LiveView assigns or socket
+- Respect the `:boundary` layering — application code routes compute through `GBrain.Machines`, never `GBrain.Infra.*` directly
 
 Run the tests. Watch them pass.
 
@@ -43,30 +44,26 @@ Run the tests. Watch them pass.
 
 Wire the module into the LiveView, controller, or Oban job that needs it. The LiveView should be thin: handle events, delegate to the module, render.
 
-For features touching tenant state:
-- Changes go through the context module (e.g. `Tenants.update_tenant/2`)
-- Oban jobs call into Infra modules; don't put Fly API calls in LiveViews
+For features touching harness state:
+- Changes go through the context module (e.g. `Harnesses.update/2`, `Harnesses.provision/1`)
+- Oban jobs call through `GBrain.Machines` for compute; don't reach `GBrain.Infra.*` directly
 - Broadcast via PubSub when UI should update live
 
 ## Step 5: Verify on the live system
 
-Before declaring done, jack into IEx (see `/iex` skill) and verify the code actually works:
+Before declaring done, exercise the new public API against the running dev BEAM — via Tidewave (agent-driven, recommended) or `mix gbrain.console` (terminal). Don't trust that tests passing means it works end-to-end.
 
 ```elixir
 # Exercise the new public API
-GBrain.Tenants.connect_channel(tenant, :gmail, oauth_token)
+GBrain.Harnesses.exec(harness, ["sh", "-lc", "echo hi"])
 
 # Verify state changed as expected
-GBrain.Tenants.get_tenant!(tenant.id).connected_channels
+GBrain.Harnesses.get(harness.id) |> GBrain.Harnesses.with_runtime()
 ```
-
-Don't just trust that tests passing means it works end-to-end.
 
 ## Step 6: Verify
 
-- [ ] `mix compile --warnings-as-errors` passes
-- [ ] `mix test` passes
+- [ ] `mix check` passes (compile-warnings, format, credo, sobelow, dialyzer, mix_audit, xref cycles, migrations, full test suite)
 - [ ] New module has its own test file
-- [ ] IEx verification passed
+- [ ] Live-system verification passed
 - [ ] No logic buried in LiveView private functions
-- [ ] Update CHANGELOG.md

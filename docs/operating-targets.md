@@ -108,6 +108,26 @@ has paid those costs already.
 When you add a new target-touching mix task, route through `flyctl!/2`
 with `tunnel: true` if it speaks to 6PN.
 
+### Inspecting a running BEAM with observer_cli
+
+When a target's process tree is misbehaving — wedged GenServer, growing mailbox, memory creep — grep + log timestamps aren't enough. Attach `:observer_cli` to the live BEAM instead:
+
+```sh
+./gb staging fly ssh console                  # SSH into the mothership container
+bin/gbrain remote                             # IEx attached to the live BEAM
+iex> :observer_cli.start()                    # terminal-based observer UI
+```
+
+`:observer_cli` ships as a runtime dep (not `only: [:dev, :test]`) so it's available in deployed releases. Same recipe works for production — but per Rule 0a, only when explicitly asked. Press `q` to detach without taking the BEAM with you.
+
+For one-off queries that don't justify a full observer session (process count by initial call, memory hogs, binary leaks), use `:recon` from the same IEx session:
+
+```elixir
+iex> :recon.proc_count(:memory, 10)           # top 10 by memory
+iex> :recon.proc_count(:message_queue_len, 10) # top 10 by mailbox depth
+iex> :recon.bin_leak(10)                      # 10 worst refc-binary hoarders
+```
+
 ## Rule 2. Compute layer ≠ agent-protocol layer. Use the contexts.
 
 A Harness is two orthogonal axes (also enforced by `:boundary`):

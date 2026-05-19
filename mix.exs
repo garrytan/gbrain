@@ -213,7 +213,46 @@ defmodule GBrain.MixProject do
       {:sobelow, "~> 0.13", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.4", only: [:dev], runtime: false},
       {:mix_audit, "~> 2.1", only: [:dev, :test], runtime: false},
-      {:boundary, "~> 0.10", runtime: false}
+      {:boundary, "~> 0.10", runtime: false},
+      # Program-dependence graph + release-safety checks: data-flow /
+      # taint / impact / call-graph analysis on top of what `:boundary`
+      # enforces. `mix reach.inspect` prints the interactive HTML
+      # report; the report-tier CI job runs `mix reach.check --arch
+      # --smells` non-blocking. See docs/guardrails.md.
+      {:reach, "~> 2.4", only: [:dev, :test], runtime: false},
+      # One mix task to run the full local gate set — format, compile
+      # warnings, credo, sobelow, dialyzer, mix_audit, tests. Kills
+      # local-vs-CI drift: `mix check` is what CI runs. Config in
+      # `.check.exs` at the repo root.
+      {:ex_check, "~> 0.16", only: [:dev, :test], runtime: false},
+      # Terminal-based observer. Attaches to a remote BEAM via
+      # `mix gbrain.console TARGET=<t>` + `:observer_cli.start/0` —
+      # live process / supervision-tree / memory inspection on staging
+      # or production. Beats grep + log timestamps when triaging a
+      # stuck process. See docs/operating-targets.md for the recipe.
+      {:observer_cli, "~> 1.8"},
+      # Recon is the underlying BEAM-introspection library that
+      # observer_cli builds on. Pinned explicitly so calls like
+      # `:recon.proc_count(:memory, 10)` from a remote IEx survive
+      # an observer_cli swap. See docs/operating-targets.md.
+      {:recon, "~> 2.5"},
+      # MCP server that exposes the running dev Phoenix app for
+      # in-session introspection — eval Elixir, fetch logs, inspect
+      # processes/docs. Dev-only; plugged at the top of the endpoint
+      # so the MCP route is reachable without going through the full
+      # plug pipeline. Replaces ad-hoc IEx probe scripts. See
+      # docs/guardrails.md.
+      {:tidewave, "~> 0.5", only: :dev},
+      # File-watch test runner. `mix test.watch` reruns tests on save —
+      # tightens the fix-bug loop (failing test → fix → green) without
+      # the manual `mix test path/to/file.exs:LINE` repeat. Dev/test
+      # only, never in a release.
+      {:mix_test_watch, "~> 1.2", only: [:dev, :test], runtime: false},
+      # Web UI for Oban — queue depth, retries, failures, kill/retry
+      # buttons. Mounted at /ministry/oban behind the existing
+      # require_admin gate. Triaging a stuck provisioning job is
+      # faster from a UI than from `mix gbrain.harness.diag` + SQL.
+      {:oban_web, "~> 2.12"}
     ]
   end
 

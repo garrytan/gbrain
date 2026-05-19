@@ -1,71 +1,75 @@
 ---
 name: iex
-description: Jack into the running Elixir app to inspect state, run queries, debug live
+description: Inspect the running app — Tidewave (in-session, agent-facing) or mix gbrain.console (terminal IEx)
 user_invocable: true
 ---
 
-# IEx — Jack Into the Running App
+# Inspect the Running App
 
-Connect to the running Phoenix app and execute Elixir expressions to inspect state, debug issues, or verify changes.
+Two paths into a live BEAM, picked by who's driving:
+
+| Driver | Tool | Reach |
+|--------|------|-------|
+| Agent in the dev session | **Tidewave** | `http://localhost:4300/tidewave` MCP endpoint — eval Elixir, fetch logs, walk the supervision tree, read docs |
+| Human at a terminal | `mix gbrain.console` | IEx remote-shell into the running dev BEAM (same node as `mix gbrain.server`) |
+| Anyone, against a deployed target | `./gb <target> fly ssh console` then `bin/gbrain remote` | IEx attached to the live release on staging/production |
+
+Prefer Tidewave when an agent is doing the looking — it skips the `mix gbrain.console` hop entirely and works inline with the conversation. Reach for `mix gbrain.console` when a human wants to type at a prompt.
 
 ## When to use
 
 - Verify a module works on the live system after implementing it
 - Inspect ETS tables, GenServer state, Oban queues
-- Debug a failing tenant, check Fly API responses
+- Debug a failing harness, check Machines adapter responses
 - Run one-off queries against the database
 - Test a function before wiring it into a LiveView
 
-## How to connect
-
-If the server is running via `iex -S mix phx.server`, you're already in IEx.
-
-If running as a release on Fly:
-```bash
-fly ssh console -C "/app/bin/gbrain remote"
-```
-
-Locally, connect to a running node:
-```bash
-iex --sname debug --cookie $(cat .cookie) --remsh gbrain@$(hostname -s)
-```
-
 ## Useful expressions
 
+The contexts most things route through:
+
 ```elixir
-# Check tenant state
-GBrain.Tenants.get_tenant!("slug")
+# Harnesses (the hosted unit: machine + volume + agent runtime + gbrain)
+GBrain.Harnesses.get(id)
+GBrain.Harnesses.with_runtime(harness)
+GBrain.Harnesses.last_provision_job(harness)
+GBrain.Harnesses.list()
 
-# List all tenants
-GBrain.Tenants.list_tenants()
+# Machines (compute facade — Docker locally, Fly Machine on staging/prod)
+GBrain.Machines.get(machine_id)
+GBrain.Machines.http_get(machine, 18789, "/health")
+GBrain.Machines.exec(machine, ["sh", "-lc", "echo hi"])
 
-# Check Fly Machine status
-GBrain.Infra.FlyMachines.get_status("machine_id")
-
-# Inspect Oban queues
+# Oban — jobs in flight
 Oban.Job |> Ecto.Query.where(state: "executing") |> GBrain.Repo.all()
-
-# Check a specific Oban job
 Oban.Job |> Ecto.Query.where(id: ^job_id) |> GBrain.Repo.one()
 
-# Run a health check manually
-GBrain.Infra.GBrain.health_check("machine_id")
-
-# Provision a test tenant
-GBrain.Infra.GBrain.provision("test-slug", "iad")
-
-# Teardown a tenant
-GBrain.Infra.GBrain.teardown("machine_id", "volume_id")
-
-# Inspect Ecto schemas
-GBrain.Repo.all(GBrain.Tenants.Tenant)
-
-# Reload a module after hot code change
+# Reload a module after a hot edit
 IEx.Helpers.recompile()
 ```
+
+Application code never touches `GBrain.Infra.*` directly — `:boundary` enforces it. If you find yourself wanting to call into `FlyMachines` or a raw adapter from IEx, route through `Machines` instead.
+
+## Process-level debugging
+
+When the problem is "something is wedged" — growing mailbox, memory creep, stuck GenServer — eval doesn't help. From any IEx session attached to the BEAM:
+
+```elixir
+# Top 10 processes by memory / mailbox depth
+:recon.proc_count(:memory, 10)
+:recon.proc_count(:message_queue_len, 10)
+
+# Refc-binary hoarders
+:recon.bin_leak(10)
+
+# Full terminal observer (q to detach)
+:observer_cli.start()
+```
+
+`:observer_cli` ships as a runtime dep so it works inside deployed releases. Detach with `q` — don't kill the process.
 
 ## Rules
 
 - **Read-only by default.** Don't mutate production state unless you're debugging a specific issue and understand the impact.
-- **Always verify your changes work.** After implementing a module, jack in and call its public functions. Don't just compile and hope.
-- **Use this for debugging, not as a substitute for tests.** If you discover a bug via IEx, write a test that reproduces it before fixing it.
+- **Always verify your changes work.** After implementing a module, jack in and exercise its public API. Don't just compile and hope.
+- **Don't use IEx as a substitute for tests.** If you discover a bug via IEx, write a test that reproduces it before fixing it.

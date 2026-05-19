@@ -16,10 +16,10 @@ If the bug is in the Oban/webhook/PubSub stack, write an integration test that e
 
 If you can't reproduce it in a test, you don't understand the bug yet. Keep investigating.
 
-**Debug tip:** Use the `/iex` skill to inspect live state on the running node:
+**Debug tip:** Use Tidewave (or the `/iex` skill if you want a terminal) to inspect live state on the running dev BEAM:
 ```elixir
-GBrain.Tenants.get_tenant!("slug")
-GBrain.Infra.FlyMachines.get_status("machine_id")
+GBrain.Harnesses.get(id) |> GBrain.Harnesses.with_runtime()
+GBrain.Machines.http_get(machine, 18789, "/health")
 Oban.Job |> Ecto.Query.where(state: "executing") |> GBrain.Repo.all()
 ```
 
@@ -30,6 +30,8 @@ mix test path/to/test.exs:LINE
 ```
 
 If it passes, your test doesn't reproduce the bug. Go back to step 1.
+
+> **Tip:** for any non-trivial bug, leave `mix test.watch path/to/test.exs:LINE` running in a side terminal. It re-runs the failing test on every save, so steps 3 → 4 collapse into "edit, glance at the watcher."
 
 ## Step 3: Fix the code
 
@@ -53,11 +55,9 @@ Make sure you didn't break anything else.
 
 ## Step 6: Verify on the live system
 
-If the bug is about live-system behavior (Fly API, Stripe webhook, tenant state), jack into IEx and exercise the fix end-to-end. Tests can pass while the real integration is still broken.
+If the bug is about live-system behavior (Fly API, Stripe webhook, harness state), exercise the fix end-to-end against the running dev BEAM — via Tidewave (agent-driven) or `mix gbrain.console` (terminal). Tests can pass while the real integration is still broken.
 
 ## Step 7: Verify
 
 - [ ] Test fails before fix, passes after
-- [ ] `mix compile --warnings-as-errors` passes
-- [ ] `mix test` passes
-- [ ] Update CHANGELOG.md
+- [ ] `mix check` passes (compile-warnings, format, credo, sobelow, dialyzer, mix_audit, xref cycles, migrations, full test suite)
