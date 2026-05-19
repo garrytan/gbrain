@@ -172,6 +172,52 @@ defmodule GBrain.InferenceTest do
       refute row_a.id == row_b.id
       assert Repo.aggregate(Usage, :count) == 2
     end
+
+    test "accepts cost_cents + paid_from + allowance_period_id when present", %{harness: h} do
+      {:ok, row} =
+        Inference.record_call({:harness, h.id}, %{
+          provider: "anthropic",
+          model: "claude-haiku-4-5",
+          endpoint: "messages",
+          duration_ms: 250,
+          status: "ok",
+          input_tokens: 100,
+          output_tokens: 50,
+          cost_cents: 42,
+          paid_from: "allowance"
+        })
+
+      assert row.cost_cents == 42
+      assert row.paid_from == "allowance"
+    end
+
+    test "rejects unknown paid_from values", %{harness: h} do
+      attrs = %{
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+        endpoint: "messages",
+        duration_ms: 250,
+        status: "ok",
+        paid_from: "bogus"
+      }
+
+      assert {:error, %Ecto.Changeset{} = cs} = Inference.record_call({:harness, h.id}, attrs)
+      assert %{paid_from: ["is invalid"]} = errors_on(cs)
+    end
+
+    test "rejects negative cost_cents", %{harness: h} do
+      attrs = %{
+        provider: "anthropic",
+        model: "claude-haiku-4-5",
+        endpoint: "messages",
+        duration_ms: 250,
+        status: "ok",
+        cost_cents: -1
+      }
+
+      assert {:error, %Ecto.Changeset{} = cs} = Inference.record_call({:harness, h.id}, attrs)
+      assert %{cost_cents: _} = errors_on(cs)
+    end
   end
 
   describe "spend_cents/2 + shutoff?/1" do
