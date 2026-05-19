@@ -2,6 +2,10 @@
 
 This project is set up with a deliberate stack of guardrails — compile-time checks and CI jobs that catch real bugs before they ship. The philosophy: **hard gates only for things that would break prod or leak secrets; everything else is a non-blocking report**. Full config in [`.github/workflows/ci.yml`](../.github/workflows/ci.yml).
 
+## Run it all locally: `mix check`
+
+Before pushing a non-trivial change, run `mix check` — it executes the full local gate set (compile-warnings-as-errors, format, credo, sobelow, dialyzer, mix_audit, xref cycles, migrations check, full test suite) in parallel via [ex_check](https://hex.pm/packages/ex_check). Same tools CI runs, so green locally = green in CI. Config in [`.check.exs`](../.check.exs).
+
 ## Hard gates (blocking — failure = red build)
 
 | Gate | What it catches | Where |

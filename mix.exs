@@ -219,7 +219,12 @@ defmodule GBrain.MixProject do
       # enforces. `mix reach.inspect` prints the interactive HTML
       # report; the report-tier CI job runs `mix reach.check --arch
       # --smells` non-blocking. See docs/guardrails.md.
-      {:reach, "~> 2.4", only: [:dev, :test], runtime: false}
+      {:reach, "~> 2.4", only: [:dev, :test], runtime: false},
+      # One mix task to run the full local gate set — format, compile
+      # warnings, credo, sobelow, dialyzer, mix_audit, tests. Kills
+      # local-vs-CI drift: `mix check` is what CI runs. Config in
+      # `.check.exs` at the repo root.
+      {:ex_check, "~> 0.16", only: [:dev, :test], runtime: false}
     ]
   end
 
