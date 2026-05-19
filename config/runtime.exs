@@ -313,7 +313,11 @@ if fly_token && fly_org do
     plugins: [
       {Oban.Plugins.Cron,
        crontab: [
-         {"0 * * * *", GBrain.Workers.TenantAppDrift}
+         {"0 * * * *", GBrain.Workers.TenantAppDrift},
+         # Daily metering reconciliation — 06:00 UTC is a quiet window
+         # across all our customer time zones. See
+         # `GBrain.Workers.MeteringReconcile`.
+         {"0 6 * * *", GBrain.Workers.MeteringReconcile}
        ]}
     ]
 end

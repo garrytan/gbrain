@@ -105,6 +105,7 @@ defmodule GBrain do
       Workers.AutoRechargeOrg,
       Workers.DeleteHarness,
       Workers.DeleteOrg,
+      Workers.MeteringReconcile,
       Workers.ProvisionHarness,
       Billing.Stripe,
       Billing.StripeSignature,
