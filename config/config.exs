@@ -20,7 +20,7 @@ config :gbrain,
 
 config :gbrain, Oban,
   engine: Oban.Engines.Basic,
-  queues: [default: 10, provisioning: 2, health: 5],
+  queues: [default: 10, provisioning: 2, health: 5, billing: 5],
   repo: GBrain.Repo
 
 config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Docker

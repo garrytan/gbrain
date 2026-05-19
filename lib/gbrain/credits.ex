@@ -283,9 +283,49 @@ defmodule GBrain.Credits do
     end)
     |> Repo.transaction()
     |> case do
-      {:ok, %{usage: usage}} -> {:ok, usage}
-      {:error, step, reason, changes} -> {:error, step, reason, changes}
+      {:ok, %{usage: usage, context: ctx}} ->
+        maybe_enqueue_auto_recharge(harness_id, ctx)
+        {:ok, usage}
+
+      {:error, step, reason, changes} ->
+        {:error, step, reason, changes}
     end
+  end
+
+  # If the just-completed debit drained the customer_credits bucket
+  # below the auto-recharge threshold, enqueue an Oban job to buy a
+  # credit pack on the saved PM. Runs AFTER the transaction commits —
+  # we don't want the worker to fire on a transaction that may roll
+  # back. Worker is idempotent (minute-bucket idempotency_key) so
+  # firing twice in the same minute is harmless.
+  defp maybe_enqueue_auto_recharge(harness_id, %{
+         usage_extras: %{paid_from: "customer_credits"}
+       }) do
+    case org_for_recharge(harness_id) do
+      %Org{
+        auto_recharge_enabled: true,
+        customer_credits_cents: balance,
+        auto_recharge_below_cents: threshold
+      }
+      when balance < threshold ->
+        GBrain.Workers.AutoRechargeOrg.enqueue(org_id_for_harness_id(harness_id))
+
+      _ ->
+        :ok
+    end
+  rescue
+    _ -> :ok
+  end
+
+  defp maybe_enqueue_auto_recharge(_harness_id, _ctx), do: :ok
+
+  defp org_for_recharge(harness_id) do
+    from(o in Org,
+      join: h in Harness,
+      on: h.id == ^harness_id,
+      where: o.id == h.org_id
+    )
+    |> Repo.one()
   end
 
   # Resolves entitlement + period + bucket decision in one trip so the

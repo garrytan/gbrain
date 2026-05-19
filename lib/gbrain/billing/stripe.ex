@@ -175,6 +175,47 @@ defmodule GBrain.Billing.Stripe do
   def credit_pack_amount_cents, do: @credit_pack_amount_cents
 
   @doc """
+  Create an off-session PaymentIntent for a credit pack — used by the
+  auto-recharge worker. The PaymentIntent is confirmed immediately
+  against the customer's default saved payment method (`off_session:
+  true`, `confirm: true`). Metadata mirrors the manual-checkout flow
+  so the same `payment_intent.succeeded` webhook handler can deposit:
+
+      metadata.kind = "credit_pack"
+      metadata.org_id = <org.id>
+      metadata.source = "auto_recharge"
+
+  Outcomes:
+
+    - `{:ok, %{status: "succeeded", id: pi_id}}` — card charged. Webhook
+      will deposit the credit (idempotency_key prevents the worker from
+      depositing too).
+    - `{:ok, %{status: "requires_action", id: pi_id}}` — 3DS / SCA
+      challenge needed. Caller emails the customer; the webhook arrives
+      later when they confirm.
+    - `{:error, reason}` — card declined, no PM on file, etc.
+
+  Idempotency-Key is passed in HTTP headers to make retries safe.
+  """
+  @spec create_off_session_credit_pack_intent(String.t(), integer(), String.t()) ::
+          {:ok, map()} | {:error, term()}
+  def create_off_session_credit_pack_intent(customer_id, org_id, idempotency_key)
+      when is_binary(customer_id) and is_integer(org_id) and is_binary(idempotency_key) do
+    body = %{
+      "amount" => Integer.to_string(@credit_pack_amount_cents),
+      "currency" => "usd",
+      "customer" => customer_id,
+      "off_session" => "true",
+      "confirm" => "true",
+      "metadata[kind]" => "credit_pack",
+      "metadata[org_id]" => Integer.to_string(org_id),
+      "metadata[source]" => "auto_recharge"
+    }
+
+    post("/payment_intents", body, idempotency_key: idempotency_key)
+  end
+
+  @doc """
   Cancel a Stripe subscription immediately. Used when an org-admin
   destroys the harness it pays for — billing must stop before we tear
   down the compute it was paying for.
@@ -301,12 +342,19 @@ defmodule GBrain.Billing.Stripe do
     |> handle_response()
   end
 
-  defp post(path, body) do
+  defp post(path, body, opts \\ []) do
     Req.post("#{@base_url}#{path}",
       form: body,
-      headers: headers()
+      headers: post_headers(opts)
     )
     |> handle_response()
+  end
+
+  defp post_headers(opts) do
+    case Keyword.get(opts, :idempotency_key) do
+      nil -> headers()
+      key when is_binary(key) -> headers() ++ [{"idempotency-key", key}]
+    end
   end
 
   defp delete(path) do
