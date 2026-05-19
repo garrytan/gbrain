@@ -264,7 +264,7 @@ defmodule GBrain.InferenceTest do
     end
 
     test "no trip when spend < threshold", %{harness: h, ent: ent} do
-      ent |> Ecto.Changeset.change(threshold_cents: 1000) |> Repo.update!()
+      ent |> Ecto.Changeset.change(allowance_cents: 1000) |> Repo.update!()
 
       # 1M input × 100c/M = 100 cents, well below 1000-cent threshold
       {:ok, _} = record_ok(h.id, 1_000_000, 0)
@@ -274,7 +274,7 @@ defmodule GBrain.InferenceTest do
     end
 
     test "trips and returns details when spend ≥ threshold", %{harness: h, ent: ent} do
-      ent |> Ecto.Changeset.change(threshold_cents: 100) |> Repo.update!()
+      ent |> Ecto.Changeset.change(allowance_cents: 100) |> Repo.update!()
 
       # 1M input × 100c/M = 100 cents, equal to threshold
       {:ok, _} = record_ok(h.id, 1_000_000, 0)
@@ -287,7 +287,7 @@ defmodule GBrain.InferenceTest do
     end
 
     test "second call after a trip is a no-op (idempotent)", %{harness: h, ent: ent} do
-      ent |> Ecto.Changeset.change(threshold_cents: 100) |> Repo.update!()
+      ent |> Ecto.Changeset.change(allowance_cents: 100) |> Repo.update!()
       {:ok, _} = record_ok(h.id, 1_000_000, 0)
       assert {:tripped, _} = Inference.maybe_auto_shutoff({:harness, h.id})
 

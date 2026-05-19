@@ -33,12 +33,12 @@ defmodule GBrain.Plans do
         volume_gb: 1
 
       inference:
-        threshold_cents: 10000
+        allowance_cents: 10000
       ---
 
   Callers reach in via the corresponding nested key:
   `plan.stripe.lookup_key`, `plan.docker.image`, `plan.fly.size`,
-  `plan.inference.threshold_cents`.
+  `plan.inference.allowance_cents`.
   Bumping a runtime image or repricing a tier is a plan PR.
   """
 
@@ -59,7 +59,7 @@ defmodule GBrain.Plans do
             memory_mb: integer(),
             volume_gb: integer()
           },
-          inference: %{threshold_cents: integer() | nil, customer_key: boolean()},
+          inference: %{allowance_cents: integer() | nil, customer_key: boolean()},
           body_md: String.t(),
           body_html: String.t(),
           source_path: Path.t()

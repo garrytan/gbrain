@@ -139,8 +139,8 @@ defmodule GBrain.Harnesses do
   @doc """
   Insert (or update if already present) the harness's entitlement
   row. `plan_id` points at `priv/plans/<plan_id>/plan.md` — the
-  plan file declares the inference semantics (threshold, key
-  source, machine size). `threshold_cents` is also stamped at
+  plan file declares the inference semantics (allowance, key
+  source, machine size). `allowance_cents` is also stamped at
   signup for hot-path lookup without crossing back into the plan
   catalog on every request.
 
@@ -159,13 +159,13 @@ defmodule GBrain.Harnesses do
         opts \\ []
       ) do
     plan = plan_id && GBrain.Plans.get(plan_id)
-    threshold_cents = plan && plan.inference.threshold_cents
+    allowance_cents = plan && plan.inference.allowance_cents
 
     attrs = %{
       harness_id: harness_id,
       stripe_subscription_id: stripe_subscription_id,
       plan_id: plan_id,
-      threshold_cents: threshold_cents,
+      allowance_cents: allowance_cents,
       trial_ends_at: Keyword.get(opts, :trial_ends_at)
     }
 
@@ -178,7 +178,7 @@ defmodule GBrain.Harnesses do
       %Entitlement{} = existing ->
         existing
         |> Entitlement.update_changeset(
-          Map.take(attrs, [:stripe_subscription_id, :plan_id, :threshold_cents, :trial_ends_at])
+          Map.take(attrs, [:stripe_subscription_id, :plan_id, :allowance_cents, :trial_ends_at])
         )
         |> Repo.update()
     end

@@ -20,7 +20,7 @@ fly:
 
 inference:
   customer_key: true
-  threshold_cents: 0
+  allowance_cents: 0
 ---
 
 # Use your own key

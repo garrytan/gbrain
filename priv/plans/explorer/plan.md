@@ -18,7 +18,7 @@ fly:
   volume_gb: 10
 
 inference:
-  threshold_cents: 10000
+  allowance_cents: 10000
 ---
 
 # A brain you can think out loud with

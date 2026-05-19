@@ -24,11 +24,11 @@ defmodule GBrain.Plans.Loader do
       volume_gb: 1
 
     inference:
-      threshold_cents: 10000
+      allowance_cents: 10000
 
   The returned plan map mirrors this structure — callers say
   `plan.stripe.lookup_key`, `plan.docker.image`, `plan.fly.size`,
-  `plan.inference.threshold_cents`.
+  `plan.inference.allowance_cents`.
   """
 
   @spec parse!(Path.t()) :: map()
@@ -44,7 +44,7 @@ defmodule GBrain.Plans.Loader do
 
     # The inference block is required but its required *fields* depend
     # on the customer-key flag: customer-key plans don't accumulate platform spend, so
-    # threshold_cents is meaningless and omitted. Non-customer-key plans must
+    # allowance_cents is meaningless and omitted. Non-customer-key plans must
     # still declare it.
     inference =
       case meta["inference"] do
@@ -56,8 +56,8 @@ defmodule GBrain.Plans.Loader do
     customer_key = boolean(inference, "customer_key", false)
 
     unless customer_key do
-      Map.has_key?(inference, "threshold_cents") ||
-        raise "plan at #{path}: inference.threshold_cents required unless inference.customer_key is true"
+      Map.has_key?(inference, "allowance_cents") ||
+        raise "plan at #{path}: inference.allowance_cents required unless inference.customer_key is true"
     end
 
     price_cents = require_integer!(path, stripe, "stripe.price_cents")
@@ -82,11 +82,11 @@ defmodule GBrain.Plans.Loader do
       },
       inference: %{
         # nil when customer_key is true — the platform isn't paying, so there's
-        # nothing to throttle.
-        threshold_cents:
+        # nothing to allocate.
+        allowance_cents:
           if(customer_key,
             do: nil,
-            else: require_integer!(path, inference, "inference.threshold_cents")
+            else: require_integer!(path, inference, "inference.allowance_cents")
           ),
         customer_key: customer_key
       },

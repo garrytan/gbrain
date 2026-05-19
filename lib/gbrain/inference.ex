@@ -323,7 +323,7 @@ defmodule GBrain.Inference do
   end
 
   defp check_and_trip(consumer, ent) do
-    threshold = effective_threshold_cents(ent.threshold_cents)
+    threshold = effective_threshold_cents(ent.allowance_cents)
     window_start = month_start()
     spend = spend_cents(consumer, window_start)
 

@@ -10,12 +10,13 @@ defmodule GBrain.Harnesses.Entitlement do
     field :inference_shutoff_at, :utc_datetime_usec
     field :inference_shutoff_reason, :string
 
-    # Per-harness inference spend cap (cents/month), stamped from the
-    # plan's frontmatter (`priv/plans/<id>/plan.md` →
-    # `inference.threshold_cents`) at checkout-success. Nullable for
-    # legacy rows; readers fall back to the system-wide floor at
-    # `:gbrain, :inference, :max_threshold_cents`.
-    field :threshold_cents, :integer
+    # Per-cycle inference allowance (cents), stamped from the plan's
+    # frontmatter (`priv/plans/<id>/plan.md` → `inference.allowance_cents`)
+    # at checkout-success. Resets each billing cycle. Nullable for legacy
+    # rows; readers fall back to the system-wide floor at
+    # `:gbrain, :inference, :max_allowance_cents`. Per-entitlement admin
+    # overrides write directly here.
+    field :allowance_cents, :integer
 
     # When a comp / trial entitlement is supposed to expire. Set by
     # the promo-link redemption flow and by `mix gbrain.harness.provision
@@ -39,7 +40,7 @@ defmodule GBrain.Harnesses.Entitlement do
     |> cast(attrs, [
       :harness_id,
       :stripe_subscription_id,
-      :threshold_cents,
+      :allowance_cents,
       :trial_ends_at,
       :plan_id
     ])
@@ -51,7 +52,7 @@ defmodule GBrain.Harnesses.Entitlement do
 
   def update_changeset(%__MODULE__{} = entitlement, attrs) do
     entitlement
-    |> cast(attrs, [:stripe_subscription_id, :threshold_cents, :trial_ends_at, :plan_id])
+    |> cast(attrs, [:stripe_subscription_id, :allowance_cents, :trial_ends_at, :plan_id])
     |> unique_constraint(:stripe_subscription_id)
   end
 end
