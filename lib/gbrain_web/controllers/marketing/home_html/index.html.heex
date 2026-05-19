@@ -82,15 +82,30 @@
     </div>
   </section>
 
-  <div class="max-w-5xl mx-auto w-full px-6 pb-12 rise rise-2">
-    <p class="text-xs tracking-[0.2em] uppercase opacity-60">Abilities</p>
-    <h2 class="display text-3xl md:text-4xl mt-3 leading-tight max-w-2xl">
-      A field guide to what your brain
-      <span class="display-italic">already knows how to do.</span>
-    </h2>
-    <p class="mt-4 text-base text-base-content/65 leading-relaxed max-w-prose">
-      Four areas of work, dozens of commissions ready to pick up today.
-    </p>
+  <%!--
+    Bridge from the hero to the plate catalog. Frames the catalog
+    as "the plates" in a printer's-book sense — a centered ornament
+    + hairline rule + a modest section heading, not a second
+    crescendo. The h2 stays small on purpose: each category's h3
+    below is the headline of its own plate, and this one is just
+    the volume's table-of-contents line.
+  --%>
+  <div class="max-w-5xl mx-auto w-full px-6 pt-4 pb-16 md:pb-20 rise rise-3">
+    <div class="flex flex-col items-center text-center max-w-2xl mx-auto">
+      <div class="flex items-center gap-5 w-full" aria-hidden="true">
+        <span class="paper-rule flex-1"></span>
+        <span class="ornament text-base opacity-55">✥</span>
+        <span class="paper-rule flex-1"></span>
+      </div>
+
+      <h2 class="mt-8 display text-2xl md:text-3xl leading-snug text-base-content/90">
+        Everything your brain is ready <span class="display-italic">to undertake.</span>
+      </h2>
+
+      <p class="mt-4 text-base md:text-lg text-base-content/60 italic leading-relaxed max-w-md">
+        Four classes of work. Dozens of standing commissions. Pick one and it begins.
+      </p>
+    </div>
   </div>
 
   <section
