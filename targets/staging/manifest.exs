@@ -22,6 +22,11 @@
   gates: [:waitlist],
   waitlist_auto_approve: [
     "*@overton.xyz",
-    "*@garryslist.org"
+    "*@garryslist.org",
+    # Exact-match bypasses so Brad can test multi-account switching
+    # without auto-approving the whole gmail.com / rocketship.io
+    # spaces.
+    "bradgessler@gmail.com",
+    "brad@rocketship.io"
   ]
 }
