@@ -51,6 +51,8 @@ defmodule GBrainWeb.Plugs.InferenceRateLimit do
 
   import Plug.Conn
 
+  require Logger
+
   alias GBrain.RateLimit
 
   @bucket :inference
@@ -71,7 +73,9 @@ defmodule GBrainWeb.Plugs.InferenceRateLimit do
   end
 
   defp enforce(conn, limit, window) do
-    case RateLimit.check(@bucket, key(conn), limit, window) do
+    key = key(conn)
+
+    case RateLimit.check(@bucket, key, limit, window) do
       :ok ->
         conn
 
@@ -82,12 +86,39 @@ defmodule GBrainWeb.Plugs.InferenceRateLimit do
           %{bucket: @bucket, path: conn.request_path}
         )
 
+        # Logger.warning, not Logger.error: a 429 is expected
+        # backpressure, not a system fault. Sentry's LoggerHandler
+        # is wired at :error+, so this lands in logs (Fly + grep)
+        # without firing a Sentry event per hit. If sustained
+        # throttling becomes actionable we'll add aggregated
+        # alerting via a telemetry-handler-into-Sentry hop rather
+        # than flipping this level — single-event Sentry noise on
+        # an expected response shape is the wrong dial to turn.
+        #
+        # `key_kind` reflects whether the bucket was per-token or
+        # per-IP; the actual token value never goes to the log, so
+        # this is safe to grep without exposing tenant bearers.
+        # Fields go in the message itself, not metadata: the default
+        # Logger formatter only carries `request_id` through to Fly
+        # logs, so anything we want greppable has to be in the line
+        # body. Token values still never appear here — only the
+        # bucket key shape (token vs ip).
+        Logger.warning(
+          "inference rate-limit hit " <>
+            "key_kind=#{key_kind(key)} " <>
+            "path=#{conn.request_path} " <>
+            "retry_after=#{retry_after}"
+        )
+
         conn
         |> put_resp_header("retry-after", Integer.to_string(retry_after))
         |> send_resp(429, "Too Many Requests")
         |> halt()
     end
   end
+
+  defp key_kind("token:" <> _), do: :token
+  defp key_kind("ip:" <> _), do: :ip
 
   defp key(conn) do
     case extract_token(conn) do
