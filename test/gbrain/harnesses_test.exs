@@ -102,6 +102,61 @@ defmodule GBrain.HarnessesTest do
       assert ent2.memory_mb == explorer.fly.memory_mb
       assert ent2.fly_size == explorer.fly.size
     end
+  end
+
+  describe "runtime_spec_for/2 (provision-time precedence)" do
+    # The function the provisioner uses to decide which runtime image,
+    # size, memory, and volume to launch with. Entitlement wins;
+    # plan is the fallback for nil columns.
+    test "uses entitlement values when present" do
+      plan = GBrain.Plans.get("explorer")
+
+      ent = %GBrain.Harnesses.Entitlement{
+        docker_image: "registry.fly.io/gbrain-runtime-openclaw:custom",
+        fly_size: "performance-4x",
+        memory_mb: 8192,
+        volume_gb: 20
+      }
+
+      spec = Harnesses.runtime_spec_for(ent, plan)
+
+      assert spec.image == "registry.fly.io/gbrain-runtime-openclaw:custom"
+      assert spec.size == "performance-4x"
+      assert spec.memory_mb == 8192
+      assert spec.volume_gb == 20
+    end
+
+    test "falls back to plan when an entitlement column is nil" do
+      # Legacy / partially-backfilled entitlement. The fields that
+      # ARE stamped win; the nil ones fall through to the plan.
+      plan = GBrain.Plans.get("explorer")
+
+      ent = %GBrain.Harnesses.Entitlement{
+        docker_image: nil,
+        fly_size: "performance-4x",
+        memory_mb: nil,
+        volume_gb: 20
+      }
+
+      spec = Harnesses.runtime_spec_for(ent, plan)
+
+      assert spec.image == GBrain.Plans.docker_image(plan)
+      assert spec.size == "performance-4x"
+      assert spec.memory_mb == plan.fly.memory_mb
+      assert spec.volume_gb == 20
+    end
+
+    test "falls back to plan entirely when entitlement is nil" do
+      # Brand-new provision before record_entitlement has fired
+      # (admin/comp paths). Pure-plan behavior, same as pre-refactor.
+      plan = GBrain.Plans.get("explorer")
+      spec = Harnesses.runtime_spec_for(nil, plan)
+
+      assert spec.image == GBrain.Plans.docker_image(plan)
+      assert spec.size == plan.fly.size
+      assert spec.memory_mb == plan.fly.memory_mb
+      assert spec.volume_gb == plan.fly.volume_gb
+    end
 
     test "get_brain_by_subscription resolves through the entitlement" do
       org = org_fixture()
