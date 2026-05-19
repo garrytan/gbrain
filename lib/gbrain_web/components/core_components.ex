@@ -31,12 +31,18 @@ defmodule GBrainWeb.CoreComponents do
   alias Phoenix.LiveView.JS
 
   @doc """
-  Renders flash notices.
+  Renders a flash notice inline at its DOM position. No floating
+  bubble, no JS dismiss — the flash naturally clears on the next
+  request, which is what flash *means*. Pages mount this once at the
+  top of their `<main>` content area; an `:info` becomes a quiet
+  paper-toned strip with a hairline rule, an `:error` becomes a
+  terracotta-bordered notice. Full-width on mobile, accessible by
+  default (`role="status"` for info, `role="alert"` for error).
 
   ## Examples
 
       <.flash kind={:info} flash={@flash} />
-      <.flash kind={:info} phx-mounted={show("#flash")}>Welcome Back!</.flash>
+      <.flash kind={:info}>Welcome back.</.flash>
   """
   attr :id, :string, doc: "the optional id of flash container"
   attr :flash, :map, default: %{}, doc: "the map of flash messages to display"
@@ -53,27 +59,22 @@ defmodule GBrainWeb.CoreComponents do
     <div
       :if={msg = render_slot(@inner_block) || Phoenix.Flash.get(@flash, @kind)}
       id={@id}
-      phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
-      role="alert"
-      class="toast toast-top toast-end z-50"
+      role={if @kind == :error, do: "alert", else: "status"}
+      aria-live={if @kind == :error, do: "assertive", else: "polite"}
+      class={[
+        "flex items-center gap-3 px-4 py-3 text-sm",
+        "border-y",
+        @kind == :info && "border-base-content/15 bg-base-content/5 text-base-content/85",
+        @kind == :error && "border-error/40 bg-error/5 text-error"
+      ]}
       {@rest}
     >
-      <div class={[
-        "alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap",
-        @kind == :info && "alert-info",
-        @kind == :error && "alert-error"
-      ]}>
-        <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
-        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
-        <div>
-          <p :if={@title} class="font-semibold">{@title}</p>
-          <p>{msg}</p>
-        </div>
-        <div class="flex-1" />
-        <button type="button" class="group self-start cursor-pointer" aria-label="close">
-          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
-        </button>
-      </div>
+      <.icon :if={@kind == :info} name="hero-information-circle" class="size-4 shrink-0 opacity-70" />
+      <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-4 shrink-0" />
+      <p class="min-w-0">
+        <span :if={@title} class="font-medium">{@title}:</span>
+        {msg}
+      </p>
     </div>
     """
   end
