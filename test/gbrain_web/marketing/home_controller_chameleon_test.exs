@@ -71,7 +71,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
       response = get(conn, "/")
       body = html_response(response, 200)
       # Full marketing landing copy
-      assert body =~ "Everything your brain is ready"
+      assert body =~ "What can gbrain"
       # The waitlist-landing inline form must NOT appear when the gate is off.
       refute body =~ "Email me a sign-in link"
     end
@@ -104,7 +104,7 @@ defmodule GBrainWeb.Marketing.HomeControllerChameleonTest do
 
       response = conn |> signed_in(user) |> get("/home")
       body = html_response(response, 200)
-      assert body =~ "Everything your brain is ready"
+      assert body =~ "What can gbrain"
       refute body =~ "Email me a sign-in link"
     end
   end
