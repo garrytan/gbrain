@@ -224,7 +224,13 @@ defmodule GBrain.MixProject do
       # warnings, credo, sobelow, dialyzer, mix_audit, tests. Kills
       # local-vs-CI drift: `mix check` is what CI runs. Config in
       # `.check.exs` at the repo root.
-      {:ex_check, "~> 0.16", only: [:dev, :test], runtime: false}
+      {:ex_check, "~> 0.16", only: [:dev, :test], runtime: false},
+      # Terminal-based observer. Attaches to a remote BEAM via
+      # `mix gbrain.console TARGET=<t>` + `:observer_cli.start/0` —
+      # live process / supervision-tree / memory inspection on staging
+      # or production. Beats grep + log timestamps when triaging a
+      # stuck process. See docs/operating-targets.md for the recipe.
+      {:observer_cli, "~> 1.8"}
     ]
   end
 
