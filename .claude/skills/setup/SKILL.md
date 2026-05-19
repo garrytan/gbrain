@@ -110,10 +110,10 @@ mix gbrain.console
 - [ ] `pg_isready` reports accepting connections
 - [ ] `docker ps` succeeds (Colima running)
 - [ ] `docker images gbrain-runtime:dev` shows a built image
-- [ ] `mix compile --warnings-as-errors` passes
-- [ ] `mix test` passes (all green)
+- [ ] `mix check` passes (full local gate set — compile-warnings, format, credo, sobelow, dialyzer, mix_audit, xref cycles, migrations, tests)
 - [ ] `mix gbrain.server` starts without errors
 - [ ] http://localhost:4300 loads the marketing homepage
+- [ ] http://localhost:4300/tidewave responds (Tidewave MCP endpoint — agent introspection into the running dev BEAM)
 
 ## Common stumbles
 
