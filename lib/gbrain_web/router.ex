@@ -114,6 +114,7 @@ defmodule GBrainWeb.Router do
     get "/auth/email/wrong-browser", EmailController, :wrong_browser
 
     get "/closed", ClosedController, :show
+    get "/maintenance", MaintenanceController, :show
 
     delete "/session", SessionController, :sign_out
   end

@@ -29,7 +29,7 @@ defmodule GBrain.Target.Manifest do
   # new gate ships; pair with a clause in
   # `GBrainWeb.Plugs.Gates.gate_module/1`. A test asserts the two
   # stay in sync.
-  @known_gates [:waitlist, :closed]
+  @known_gates [:waitlist, :closed, :maintenance]
 
   # Top-level keys accepted in a manifest. Anything else fails
   # validation at boot to catch typos.
