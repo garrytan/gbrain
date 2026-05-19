@@ -592,6 +592,96 @@ defmodule GBrain.Credits do
     :ok
   end
 
+  @doc """
+  Reverse a credit-pack deposit because Stripe issued a dispute or refund
+  against the charge that funded it. Looks up the original deposit by
+  `stripe_charge_id`, then writes a `kind="refunded"` ledger row with a
+  negative amount and debits `customer_credits_cents` by the same.
+
+  Idempotent via `idempotency_key = "dispute:<dispute_id>"` (unique on
+  the table). Re-deliveries of the dispute event no-op.
+
+  Returns:
+  - `{:ok, %{amount_cents: n, balance_cents: b}}` when a matching deposit
+    was found and reversed.
+  - `{:ok, :duplicate}` if this dispute already reversed something.
+  - `{:ok, :no_match}` when no credit transaction matches the charge —
+    typical for disputes on subscription invoice charges, which never
+    deposited customer credits. Caller should still freeze the org.
+  """
+  @spec reverse_deposit_for_dispute(String.t(), String.t()) ::
+          {:ok, %{amount_cents: integer(), balance_cents: integer()}}
+          | {:ok, :duplicate}
+          | {:ok, :no_match}
+          | {:error, term()}
+  def reverse_deposit_for_dispute(charge_id, dispute_id)
+      when is_binary(charge_id) and is_binary(dispute_id) do
+    # Filter to deposit rows only. After the first successful reversal,
+    # there are two rows tied to this charge (deposit + refund) — the
+    # second-delivery lookup would match both. The refund kind is excluded
+    # so the dedup path goes through idempotency_key instead.
+    deposit_query =
+      from(t in CreditTransaction,
+        where: t.stripe_charge_id == ^charge_id,
+        where: t.kind in ["purchased", "auto_recharged"]
+      )
+
+    case Repo.one(deposit_query) do
+      nil ->
+        {:ok, :no_match}
+
+      %CreditTransaction{} = original ->
+        idempotency_key = "dispute:" <> dispute_id
+
+        attrs = %{
+          org_id: original.org_id,
+          kind: "refunded",
+          amount_cents: -original.amount_cents,
+          source: "stripe_refund",
+          idempotency_key: idempotency_key,
+          stripe_charge_id: charge_id,
+          stripe_payment_intent_id: original.stripe_payment_intent_id,
+          metadata: %{
+            "dispute_id" => dispute_id,
+            "reversed_transaction_id" => original.id
+          }
+        }
+
+        Ecto.Multi.new()
+        |> Ecto.Multi.insert(
+          :transaction,
+          CreditTransaction.changeset(%CreditTransaction{}, attrs)
+        )
+        |> Ecto.Multi.run(:balance, fn _repo, _ ->
+          now = DateTime.utc_now()
+
+          {:ok, %{num_rows: 1, rows: [[new_balance]]}} =
+            Repo.query(
+              """
+              UPDATE orgs
+                 SET customer_credits_cents = customer_credits_cents + $1, updated_at = $2
+               WHERE id = $3
+              RETURNING customer_credits_cents
+              """,
+              [-original.amount_cents, now, original.org_id]
+            )
+
+          {:ok, new_balance}
+        end)
+        |> Repo.transaction()
+        |> case do
+          {:ok, %{balance: balance}} ->
+            {:ok, %{amount_cents: original.amount_cents, balance_cents: balance}}
+
+          {:error, :transaction, %Ecto.Changeset{errors: [idempotency_key: _]}, _} ->
+            {:ok, :duplicate}
+
+          {:error, _, reason, _} ->
+            {:error, reason}
+        end
+    end
+  end
+
   defp entitlement_for_subscription(stripe_subscription_id) do
     from(e in Entitlement, where: e.stripe_subscription_id == ^stripe_subscription_id)
     |> Repo.one()

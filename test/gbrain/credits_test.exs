@@ -251,6 +251,60 @@ defmodule GBrain.CreditsTest do
     end
   end
 
+  describe "reverse_deposit_for_dispute/2" do
+    test "writes refund row + debits balance when charge matches a deposit" do
+      org = org_fixture()
+
+      {:ok, _} =
+        Credits.add_customer_credits(org.id, %{
+          kind: "purchased",
+          amount_cents: 10_000,
+          source: "stripe_checkout",
+          idempotency_key: "pi:pi_disp_1",
+          stripe_payment_intent_id: "pi_disp_1",
+          stripe_charge_id: "ch_disp_1",
+          metadata: %{}
+        })
+
+      assert {:ok, %{amount_cents: 10_000, balance_cents: 0}} =
+               Credits.reverse_deposit_for_dispute("ch_disp_1", "dp_1")
+
+      refund = Repo.get_by(CreditTransaction, idempotency_key: "dispute:dp_1")
+      assert refund.kind == "refunded"
+      assert refund.amount_cents == -10_000
+      assert refund.source == "stripe_refund"
+      assert refund.metadata["dispute_id"] == "dp_1"
+    end
+
+    test "no matching deposit → {:ok, :no_match}, no rows written" do
+      assert {:ok, :no_match} = Credits.reverse_deposit_for_dispute("ch_nope", "dp_nope")
+      assert Repo.aggregate(CreditTransaction, :count) == 0
+    end
+
+    test "second call with same dispute_id → {:ok, :duplicate}" do
+      org = org_fixture()
+
+      {:ok, _} =
+        Credits.add_customer_credits(org.id, %{
+          kind: "purchased",
+          amount_cents: 5_000,
+          source: "stripe_checkout",
+          idempotency_key: "pi:pi_dup",
+          stripe_payment_intent_id: "pi_dup",
+          stripe_charge_id: "ch_dup",
+          metadata: %{}
+        })
+
+      assert {:ok, %{}} = Credits.reverse_deposit_for_dispute("ch_dup", "dp_dup")
+      assert {:ok, :duplicate} = Credits.reverse_deposit_for_dispute("ch_dup", "dp_dup")
+
+      # Balance reflects exactly one reversal.
+      assert Repo.get(Orgs.Org, org.id).customer_credits_cents == 0
+      # Deposit + one refund row.
+      assert Repo.aggregate(CreditTransaction, :count) == 2
+    end
+  end
+
   describe "record_inference/3 — multi-write across usage + daily + bucket" do
     test "allowance covers → stamps paid_from=allowance, bumps period + daily" do
       %{org: org, harness: harness, period: period} = setup_brain(10_000)

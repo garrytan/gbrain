@@ -254,6 +254,124 @@ defmodule GBrainWeb.Billing.WebhookControllerTest do
       assert reloaded.credit_frozen == true
       assert reloaded.credit_frozen_reason =~ "stripe_dispute:dp_abc"
     end
+
+    test "reverses a credit-pack deposit when the disputed charge matches", %{conn: conn} do
+      org = org_fixture()
+
+      # Deposit first via the same webhook path so stripe_charge_id is
+      # stamped exactly the way production stamps it.
+      deposit_event = %{
+        "id" => "evt_pi_for_dispute",
+        "type" => "payment_intent.succeeded",
+        "data" => %{
+          "object" => %{
+            "id" => "pi_dispute_src",
+            "amount_received" => 10_000,
+            "customer" => "cus_dis",
+            "latest_charge" => "ch_dispute_src",
+            "metadata" => %{
+              "kind" => "credit_pack",
+              "org_id" => Integer.to_string(org.id),
+              "source" => "checkout"
+            }
+          }
+        }
+      }
+
+      _ = post_event(conn, deposit_event)
+      assert Repo.get(GBrain.Orgs.Org, org.id).customer_credits_cents == 10_000
+
+      dispute_event = %{
+        "id" => "evt_dispute_reverse",
+        "type" => "charge.dispute.created",
+        "data" => %{
+          "object" => %{
+            "id" => "dp_reverse",
+            "charge" => "ch_dispute_src",
+            "metadata" => %{"org_id" => Integer.to_string(org.id)}
+          }
+        }
+      }
+
+      _ = post_event(build_conn(), dispute_event)
+
+      # Balance debited back to zero; refund row written.
+      assert Repo.get(GBrain.Orgs.Org, org.id).customer_credits_cents == 0
+
+      refund = Repo.get_by(CreditTransaction, idempotency_key: "dispute:dp_reverse")
+      assert refund.kind == "refunded"
+      assert refund.amount_cents == -10_000
+      assert refund.source == "stripe_refund"
+      assert refund.stripe_charge_id == "ch_dispute_src"
+    end
+
+    test "dispute without matching deposit (subscription charge) freezes but doesn't refund",
+         %{conn: conn} do
+      org = org_fixture()
+
+      event = %{
+        "id" => "evt_dispute_no_match",
+        "type" => "charge.dispute.created",
+        "data" => %{
+          "object" => %{
+            "id" => "dp_no_match",
+            "charge" => "ch_sub_invoice",
+            "metadata" => %{"org_id" => Integer.to_string(org.id)}
+          }
+        }
+      }
+
+      _ = post_event(conn, event)
+
+      # Org frozen, but no refund row written and balance unchanged.
+      reloaded = Repo.get(GBrain.Orgs.Org, org.id)
+      assert reloaded.credit_frozen == true
+      assert reloaded.customer_credits_cents == 0
+      assert Repo.aggregate(CreditTransaction, :count) == 0
+    end
+
+    test "re-delivered dispute event is idempotent (no double-reversal)", %{conn: conn} do
+      org = org_fixture()
+
+      _ =
+        post_event(conn, %{
+          "id" => "evt_pi_idem",
+          "type" => "payment_intent.succeeded",
+          "data" => %{
+            "object" => %{
+              "id" => "pi_idem",
+              "amount_received" => 5_000,
+              "latest_charge" => "ch_idem",
+              "metadata" => %{
+                "kind" => "credit_pack",
+                "org_id" => Integer.to_string(org.id),
+                "source" => "checkout"
+              }
+            }
+          }
+        })
+
+      dispute = fn event_id ->
+        %{
+          "id" => event_id,
+          "type" => "charge.dispute.created",
+          "data" => %{
+            "object" => %{
+              "id" => "dp_idem",
+              "charge" => "ch_idem",
+              "metadata" => %{"org_id" => Integer.to_string(org.id)}
+            }
+          }
+        }
+      end
+
+      _ = post_event(build_conn(), dispute.("evt_dispute_idem_a"))
+      _ = post_event(build_conn(), dispute.("evt_dispute_idem_b"))
+
+      assert Repo.get(GBrain.Orgs.Org, org.id).customer_credits_cents == 0
+      # Original deposit + exactly one refund row.
+      assert Repo.aggregate(CreditTransaction, :count) == 2
+    end
   end
 
   describe "checkout.session.completed" do

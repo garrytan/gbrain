@@ -362,19 +362,59 @@ defmodule GBrainWeb.Billing.WebhookController do
   end
 
   defp handle_dispute_created(%{"data" => %{"object" => dispute}}) do
+    dispute_id = dispute["id"]
+    charge_id = dispute["charge"]
+
+    # Reverse the credit-pack deposit (if any) before freezing. A dispute
+    # on a subscription invoice charge won't match — that's fine, those
+    # never deposited customer credits in the first place. The freeze
+    # below still applies in both cases.
+    reverse_result =
+      if is_binary(charge_id) do
+        Credits.reverse_deposit_for_dispute(charge_id, dispute_id)
+      else
+        {:ok, :no_match}
+      end
+
+    case reverse_result do
+      {:ok, %{amount_cents: amt, balance_cents: bal}} ->
+        Logger.error(
+          "[billing/webhook] charge.dispute.created — reversed #{amt}¢ credit-pack deposit " <>
+            "(dispute=#{dispute_id}, charge=#{charge_id}, new_balance=#{bal}¢)"
+        )
+
+      {:ok, :duplicate} ->
+        Logger.info(
+          "[billing/webhook] charge.dispute.created — dispute=#{dispute_id} already reversed, " <>
+            "idempotent no-op"
+        )
+
+      {:ok, :no_match} ->
+        Logger.info(
+          "[billing/webhook] charge.dispute.created — no credit-pack deposit found for " <>
+            "charge=#{charge_id} (likely a subscription invoice dispute)"
+        )
+
+      {:error, reason} ->
+        Logger.error(
+          "[billing/webhook] charge.dispute.created — reversal failed for " <>
+            "dispute=#{dispute_id}, charge=#{charge_id}: #{inspect(reason)}"
+        )
+    end
+
     case dispute_org_id(dispute) do
       nil ->
         Logger.warning(
           "[billing/webhook] charge.dispute.created — could not resolve org from " <>
-            "dispute=#{dispute["id"]}, charge=#{dispute["charge"]}"
+            "dispute=#{dispute_id}, charge=#{charge_id}"
         )
 
       org_id ->
-        reason = "stripe_dispute:#{dispute["id"]}"
+        reason = "stripe_dispute:#{dispute_id}"
 
         Logger.error(
           "[billing/webhook] charge.dispute.created — freezing org #{org_id} credit ops " <>
-            "(dispute=#{dispute["id"]}, charge=#{dispute["charge"]})"
+            "(dispute=#{dispute_id}, charge=#{charge_id})"
         )
 
         Credits.freeze_org_credits(org_id, reason)
@@ -410,6 +450,7 @@ defmodule GBrainWeb.Billing.WebhookController do
         source: source,
         idempotency_key: "pi:" <> pi_id,
         stripe_payment_intent_id: pi_id,
+        stripe_charge_id: extract_charge_id(intent),
         metadata: meta
       })
 
@@ -433,6 +474,17 @@ defmodule GBrainWeb.Billing.WebhookController do
   end
 
   defp dispute_org_id(_), do: nil
+
+  # Modern Stripe API (dahlia) exposes the charge on the payment_intent
+  # via `latest_charge`. Older shape was a `charges.data[]` array. Try
+  # both — return `nil` if neither is present (we'll just be unable to
+  # auto-reverse on dispute, which the webhook handler handles).
+  defp extract_charge_id(%{"latest_charge" => id}) when is_binary(id), do: id
+
+  defp extract_charge_id(%{"charges" => %{"data" => [%{"id" => id} | _]}}) when is_binary(id),
+    do: id
+
+  defp extract_charge_id(_), do: nil
 
   # Stripe API version `2026-03-25.dahlia` moved subscription references
   # off the top-level `invoice.subscription` (now `null`) onto
