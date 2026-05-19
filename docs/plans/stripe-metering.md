@@ -91,8 +91,8 @@ CREATE TABLE inference_daily (
   date                   DATE NOT NULL,
   entitlement_id         BIGINT NOT NULL REFERENCES harness_entitlements(id) ON DELETE RESTRICT,
   allowance_period_id    BIGINT REFERENCES allowance_periods(id) ON DELETE RESTRICT,  -- nullable for historical
-  cents                  INTEGER NOT NULL DEFAULT 0,
-  calls                  INTEGER NOT NULL DEFAULT 0,
+  cost_cents             INTEGER NOT NULL DEFAULT 0,    -- sum of inference_usage.cost_cents for this (date, entitlement)
+  call_count             INTEGER NOT NULL DEFAULT 0,
   inserted_at            TIMESTAMPTZ NOT NULL,
   updated_at             TIMESTAMPTZ NOT NULL,
   UNIQUE(date, entitlement_id)
@@ -104,7 +104,7 @@ CREATE TABLE credit_transactions (
   id                     BIGSERIAL PRIMARY KEY,
   org_id                 BIGINT NOT NULL REFERENCES orgs(id) ON DELETE RESTRICT,
   kind                   TEXT NOT NULL,    -- 'purchased' | 'auto_recharged' | 'refunded' | 'admin_grant'
-  cents                  INTEGER NOT NULL, -- positive for credits, negative for refunds
+  amount_cents           INTEGER NOT NULL, -- positive for deposits, negative for refunds
   source                 TEXT NOT NULL,    -- 'stripe_checkout' | 'stripe_off_session' | 'stripe_refund' | 'ministry'
   stripe_payment_intent_id TEXT,           -- when applicable
   stripe_charge_id       TEXT,             -- for refund correlation
@@ -182,7 +182,7 @@ def record_call(harness, call_meta, cost_cents) do
     Usage.changeset(%Usage{}, attrs(harness, call_meta, cost_cents, period))
   end)
   |> Multi.run(:daily, fn _, %{period: period, usage: usage} ->
-    # ON CONFLICT (date, entitlement_id) DO UPDATE SET cents = cents + EXCLUDED.cents, calls = calls + 1
+    # ON CONFLICT (date, entitlement_id) DO UPDATE SET cost_cents = inference_daily.cost_cents + EXCLUDED.cost_cents, call_count = inference_daily.call_count + 1
     Credits.upsert_daily(harness, usage.inserted_at, cost_cents, period)
   end)
   |> Multi.run(:debit, fn _, %{period: period, usage: usage} ->
@@ -303,7 +303,7 @@ New surfaces under `/ministry/*` (operator-facing) so we can see what's happenin
 ### Per brain (`/ministry/harnesses/:id/billing`)
 
 - **Current period card**: allowance, consumed, remaining, period_start/end, plan source (config vs admin-override).
-- **Daily usage chart**: last 60 days of `inference_daily.cents` for this entitlement. Bar chart + raw table.
+- **Daily usage chart**: last 60 days of `inference_daily.cost_cents` for this entitlement. Bar chart + raw table.
 - **Period history**: all `allowance_periods` rows DESC by `period_start_at`. Allowance, consumed, percent-of-allowance, mint time, paid status (linked to Stripe invoice).
 - **Recent call log**: latest 100 `inference_usage` rows. Provider, model, tokens, cost, paid_from, status.
 
@@ -382,7 +382,7 @@ Each phase is one PR, one set of atomic commits, ends in a green CI run.
 
 - Inference proxy stamps `cost_cents`, `paid_from`, `allowance_period_id` on every `inference_usage` row at write time.
 - Pre-flight check: $0.10 minimum balance, else 402 with "out of credit."
-- Reconciliation Oban job: nightly compare `SUM(inference_daily.cents)` vs `allowance_periods.consumed_cents` and `SUM(inference_usage.cost_cents)` per period; report drift.
+- Reconciliation Oban job: nightly compare `SUM(inference_daily.cost_cents)` vs `allowance_periods.consumed_cents` and `SUM(inference_usage.cost_cents)` per period; report drift.
 - Tests:
   - Successful call records to all three tables in one transaction.
   - Failed pre-flight returns 402 + structured error body; no row written.
