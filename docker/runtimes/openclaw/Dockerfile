@@ -32,8 +32,32 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
     && apt-get install -y nodejs \
     && rm -rf /var/lib/apt/lists/*
 
+# Skills openclaw bundles that physically can't run on a server —
+# either macOS-app integrations or local-hardware/local-terminal
+# integrations. They show up in the workspace UI as "Blocked — Needs
+# setup" and confuse customers who'll never have the desktop
+# prerequisites. Strip them off disk so the catalog only lists skills
+# that could conceivably work in a Linux container.
+#
+# Server-friendly bundled skills (notion, slack, github, gemini,
+# discord, taskflow, …) stay in place. Whether a given one is
+# currently *enabled* is governed separately by the entrypoint's
+# `skills.allowBundled` config — this list is about physical
+# feasibility, not policy.
+# macOS-app skills + local-hardware/local-network skills. Anything
+# ambiguous (e.g. tmux, video-frames, canvas) stays in — easier to
+# add a name later than to find we broke a useful skill.
+ARG DESKTOP_ONLY_SKILLS="apple-notes apple-reminders bear-notes blucli camsnap eightctl imsg openhue peekaboo sonoscli spotify-player things-mac voice-call"
+
 ARG OPENCLAW_VERSION=2026.5.12
-RUN npm install -g openclaw@${OPENCLAW_VERSION}
+RUN npm install -g openclaw@${OPENCLAW_VERSION} \
+    && skills_dir=/usr/lib/node_modules/openclaw/skills \
+    && if [ -d "$skills_dir" ]; then \
+         for skill in $DESKTOP_ONLY_SKILLS; do \
+           rm -rf "$skills_dir/$skill"; \
+         done; \
+         echo "[trim-desktop-skills] removed: $DESKTOP_ONLY_SKILLS"; \
+       fi
 
 RUN useradd --create-home --home-dir /home/gbrain --shell /bin/bash gbrain
 
