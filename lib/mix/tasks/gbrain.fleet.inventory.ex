@@ -2,7 +2,7 @@ defmodule Mix.Tasks.Gbrain.Fleet.Inventory do
   @moduledoc """
   Print every brain in the system with its entitled runtime spec
   (from the entitlement) and its currently-deployed spec (from the
-  machine row). Same scan as `/ministry/inventory`.
+  machine row). Same scan as `/ministry/fleet/inventory`.
 
       mix gbrain.fleet.inventory                # full table
       mix gbrain.fleet.inventory --distribution # frequency counts only

@@ -39,8 +39,6 @@ defmodule GBrainWeb.MinistryChrome do
     %{key: :harnesses, label: "harnesses", href: "/ministry/harnesses"},
     %{key: :inference, label: "inference", href: "/ministry/inference"},
     %{key: :fleet, label: "fleet", href: "/ministry/fleet"},
-    %{key: :inventory, label: "inventory", href: "/ministry/inventory"},
-    %{key: :drift, label: "drift", href: "/ministry/drift"},
     %{key: :jobs, label: "jobs", href: "/ministry/oban"},
     %{key: :invites, label: "invites", href: "/ministry/invites"},
     %{key: :waitlist, label: "waitlist", href: "/ministry/waitlist"}
@@ -212,6 +210,59 @@ defmodule GBrainWeb.MinistryChrome do
         </span>
       </div>
     </footer>
+    """
+  end
+
+  # ── Fleet sub-nav ────────────────────────────────────────────────
+  #
+  # The fleet section has three sibling pages — cockpit, inventory,
+  # drift — that share the `/ministry/fleet/*` URL space. Each page
+  # renders this nav strip at the top of its content so the operator
+  # can move between them without bouncing back to the sidebar.
+  #
+  # Kept as a single shared component rather than per-page tabs so a
+  # future sibling (e.g. "upgrades", "blast radius") slots in by
+  # adding one entry to `@fleet_subnav` below.
+
+  @fleet_subnav [
+    %{key: :cockpit, label: "cockpit", href: "/ministry/fleet"},
+    %{key: :inventory, label: "inventory", href: "/ministry/fleet/inventory"},
+    %{key: :drift, label: "drift", href: "/ministry/fleet/drift"}
+  ]
+
+  @doc """
+  Sub-nav strip for the fleet section. Pass `:active` as one of
+  `:cockpit | :inventory | :drift`.
+
+      <.fleet_subnav active={:inventory} />
+  """
+  attr :active, :atom, required: true
+
+  def fleet_subnav(assigns) do
+    assigns = assign(assigns, :items, @fleet_subnav)
+
+    ~H"""
+    <nav
+      class="px-8 pt-4 pb-3 border-b border-base-content/10 flex items-center gap-5 text-sm overflow-x-auto"
+      aria-label="Fleet sections"
+    >
+      <span class="uppercase tracking-[0.18em] text-base-content/45">fleet:</span>
+      <.link
+        :for={item <- @items}
+        navigate={item.href}
+        class={[
+          "uppercase tracking-[0.18em] transition-colors min-h-[44px] flex items-center",
+          "focus:outline-none focus-visible:ring-2 focus-visible:ring-base-content/30 rounded",
+          if(item.key == @active,
+            do: "text-base-content font-medium",
+            else: "text-base-content/55 hover:text-base-content"
+          )
+        ]}
+        aria-current={if(item.key == @active, do: "page", else: nil)}
+      >
+        {item.label}
+      </.link>
+    </nav>
     """
   end
 

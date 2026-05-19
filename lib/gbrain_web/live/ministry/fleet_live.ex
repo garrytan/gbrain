@@ -18,7 +18,7 @@ defmodule GBrainWeb.Ministry.FleetLive do
   alias GBrain.Fleet
   alias GBrain.Fleet.{BlastRadius, Stats}
 
-  import GBrainWeb.MinistryChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1, fleet_subnav: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -59,7 +59,7 @@ defmodule GBrainWeb.Ministry.FleetLive do
     ~H"""
     <.chrome
       section={:fleet}
-      page_title="fleet"
+      page_title="fleet · cockpit"
       page_subtitle={"snapshot at " <> Calendar.strftime(@refreshed_at, "%Y-%m-%d %H:%M:%S UTC")}
     >
       <:actions>
@@ -70,6 +70,8 @@ defmodule GBrainWeb.Ministry.FleetLive do
           refresh
         </button>
       </:actions>
+
+      <.fleet_subnav active={:cockpit} />
 
       <div class="px-8 py-8 space-y-10">
         <section aria-labelledby="health-counts">

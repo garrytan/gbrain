@@ -20,7 +20,7 @@ defmodule GBrainWeb.Ministry.InventoryLive do
 
   alias GBrain.Fleet.Inventory
 
-  import GBrainWeb.MinistryChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1, fleet_subnav: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -54,10 +54,11 @@ defmodule GBrainWeb.Ministry.InventoryLive do
   def render(assigns) do
     ~H"""
     <.chrome
-      section={:inventory}
-      page_title="inventory"
+      section={:fleet}
+      page_title="fleet · inventory"
       page_subtitle="what every brain is running, fleet-wide"
     >
+      <.fleet_subnav active={:inventory} />
       <:actions>
         <button
           type="button"
