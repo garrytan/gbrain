@@ -763,4 +763,82 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       assert html =~ "Volume ready (vol_xyz)"
     end
   end
+
+  describe "running-low credit banner" do
+    # Per `feedback_billing_calm_not_anxious`: the chat page is calm
+    # by default. The only persistent UI showing billing state is this
+    # band, and it ONLY appears when combined balance is close enough
+    # to break the user's flow. Above that threshold → silence.
+    # BYOK brains never see it. Out-of-credit doesn't show it either —
+    # the chat-error message handles that case.
+
+    defp mint_period!(harness, allowance_cents, consumed_cents) do
+      ent = GBrain.Repo.get_by(GBrain.Harnesses.Entitlement, harness_id: harness.id)
+      now = DateTime.utc_now()
+
+      %GBrain.Credits.AllowancePeriod{
+        entitlement_id: ent.id,
+        period_start_at: DateTime.add(now, -86_400, :second),
+        period_end_at: DateTime.add(now, 30 * 86_400, :second),
+        allowance_cents: allowance_cents,
+        consumed_cents: consumed_cents
+      }
+      |> GBrain.Repo.insert!()
+    end
+
+    test "shows the band when balance is below the threshold", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+      {:ok, _} = GBrain.Harnesses.record_entitlement(harness, "sub_low", "explorer")
+      # Threshold = max(10% of $100, $1) = $10. Remaining = $0.50.
+      mint_period!(harness, 10_000, 9950)
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "Running low on inference credit"
+      assert html =~ "/workspace/harnesses/#{harness.id}/settings"
+      assert html =~ "View bill"
+    end
+
+    test "stays silent when balance is comfortably above the threshold", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+      {:ok, _} = GBrain.Harnesses.record_entitlement(harness, "sub_ok", "explorer")
+      # Remaining = $50.00, well above the $10 threshold.
+      mint_period!(harness, 10_000, 5000)
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      refute html =~ "Running low on inference credit"
+    end
+
+    test "BYOK brain never sees the band, even if our books would say low", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+
+      # Attach a key so CustomerKeyGateMount lets us through.
+      {:ok, _} =
+        GBrain.Inference.Keys.set_customer_key(
+          user,
+          :anthropic,
+          "sk-ant-test-byok-#{System.unique_integer([:positive])}",
+          validator: fn _, _ -> :ok end
+        )
+
+      {:ok, _} = GBrain.Harnesses.record_entitlement(harness, nil, "bring-your-own-key")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      refute html =~ "Running low on inference credit"
+    end
+  end
 end
