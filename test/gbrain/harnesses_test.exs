@@ -61,10 +61,36 @@ defmodule GBrain.HarnessesTest do
       explorer = GBrain.Plans.get("explorer")
 
       assert {:ok, ent} = Harnesses.record_entitlement(harness, "sub_snap", "explorer")
-      assert ent.docker_image == explorer.docker.image
+      # docker_image goes through `Plans.docker_image/1` which applies
+      # `:runtime_image_overrides`. In :test env there's no override,
+      # so the resolved value equals the plan-file value.
+      assert ent.docker_image == GBrain.Plans.docker_image(explorer)
       assert ent.fly_size == explorer.fly.size
       assert ent.memory_mb == explorer.fly.memory_mb
       assert ent.volume_gb == explorer.fly.volume_gb
+    end
+
+    test "record_entitlement snapshots the *resolved* docker image (applies overrides)" do
+      # Regression: prod had `:runtime_image_overrides` mapping
+      # `gbrain-runtime-openclaw` → `gbrain-runtime-openclaw-prod`.
+      # The snapshot read the raw plan value, ignoring the override —
+      # so entitlements stored `…openclaw:latest` while machines ran
+      # `…openclaw-prod:latest`, and drift detector reported phantom
+      # mismatch on every brain. Lock the resolver path.
+      harness = harness_fixture(org_fixture())
+      explorer = GBrain.Plans.get("explorer")
+
+      prior = Application.get_env(:gbrain, :runtime_image_overrides, %{})
+
+      override_map = %{
+        explorer.docker.image => "registry.fly.io/test-override:abc"
+      }
+
+      Application.put_env(:gbrain, :runtime_image_overrides, override_map)
+      on_exit(fn -> Application.put_env(:gbrain, :runtime_image_overrides, prior) end)
+
+      assert {:ok, ent} = Harnesses.record_entitlement(harness, "sub_override", "explorer")
+      assert ent.docker_image == "registry.fly.io/test-override:abc"
     end
 
     test "record_entitlement update never overwrites already-stamped runtime config" do

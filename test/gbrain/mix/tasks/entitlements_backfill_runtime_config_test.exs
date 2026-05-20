@@ -43,6 +43,26 @@ defmodule Mix.Tasks.Gbrain.Entitlements.BackfillRuntimeConfigTest do
       refute Map.has_key?(fill, :memory_mb)
     end
 
+    test "docker_image uses the resolved value (applies :runtime_image_overrides)" do
+      # Regression test for the prod mishap: backfill stamped the
+      # raw plan-file image string, ignoring `:runtime_image_overrides`,
+      # so entitlements drifted from their machines on every prod
+      # brain (entitled `…openclaw:latest`, running `…openclaw-prod:latest`).
+      ent = %Entitlement{docker_image: nil}
+      plan = GBrain.Plans.get("explorer")
+
+      prior = Application.get_env(:gbrain, :runtime_image_overrides, %{})
+
+      Application.put_env(:gbrain, :runtime_image_overrides, %{
+        plan.docker.image => "registry.fly.io/test-override:abc"
+      })
+
+      on_exit(fn -> Application.put_env(:gbrain, :runtime_image_overrides, prior) end)
+
+      fill = BackfillRuntimeConfig.fill_for(ent, plan)
+      assert fill.docker_image == "registry.fly.io/test-override:abc"
+    end
+
     test "returns empty map when nothing needs filling" do
       ent = %Entitlement{
         docker_image: "img",
