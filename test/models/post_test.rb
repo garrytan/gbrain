@@ -2099,4 +2099,33 @@ class PostTest < ActiveSupport::TestCase
     assert_nil post.body
     assert_nil post.tldr
   end
+
+  # ─── placeholder? ─────────────────────────────────────────
+  # A freshly-created stub the newsroom preview should redirect away from.
+
+  test "placeholder? true for default Untitled + empty body stub" do
+    post = Post.create!(title: "Untitled", author: @author, status: "draft", visibility: "public")
+    assert post.placeholder?
+  end
+
+  test "placeholder? false once title is set" do
+    post = Post.create!(title: "Real Title", author: @author, status: "draft", visibility: "public")
+    refute post.placeholder?
+  end
+
+  test "placeholder? false once body is set, even with Untitled title" do
+    post = Post.create!(
+      title: "Untitled", author: @author, status: "draft", visibility: "public",
+      structured_content: { "body" => "Some content." }
+    )
+    refute post.placeholder?
+  end
+
+  test "placeholder? treats whitespace-only title and body as empty" do
+    post = Post.create!(
+      title: "  Untitled  ", author: @author, status: "draft", visibility: "public",
+      structured_content: { "body" => "   \n  \n  " }
+    )
+    assert post.placeholder?
+  end
 end

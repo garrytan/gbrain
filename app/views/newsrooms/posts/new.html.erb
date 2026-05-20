@@ -14,14 +14,19 @@
     <p class="text-sm text-hills">Describe what you want to write about, paste URLs, and let AI draft the post for you.</p>
   </a>
 
-  <a href="<%= new_newsrooms_posts_manual_path(@newsroom) %>" class="block p-5 border border-fog-dark rounded-lg hover:border-bridge hover:bg-fog/20 transition-colors group">
+  <%# POST creates a stub "Untitled" draft and redirects straight to the
+      Content tab of the editor — no upfront form. button_to wraps a real
+      <form> so the verb is POST (state mutation, not GET). %>
+  <%= button_to newsrooms_posts_manual_path(@newsroom),
+        method: :post,
+        class: "block w-full text-left p-5 border border-fog-dark rounded-lg hover:border-bridge hover:bg-fog/20 transition-colors group cursor-pointer bg-white" do %>
     <div class="flex items-center gap-3 mb-2">
       <svg class="w-5 h-5 text-hills group-hover:text-bridge" fill="none" stroke="currentColor" viewBox="0 0 24 24">
         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z"/>
       </svg>
       <span class="text-lg font-medium text-earth-dark group-hover:text-bridge">Write manually</span>
     </div>
-    <p class="text-sm text-hills">Start with a blank draft and write your post from scratch.</p>
-  </a>
+    <p class="text-sm text-hills">Start with a blank draft. We'll drop you straight into the editor — title and content go in there.</p>
+  <% end %>
 </div>
 </div>

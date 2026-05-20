@@ -396,7 +396,7 @@ Rails.application.routes.draw do
       resources :syncs,         only: [:create]
       resource  :bulk_reingest, only: [:create]
       resource  :generation,    only: [:new, :create]
-      resource  :manual,        only: [:new, :create]
+      resource  :manual,        only: [:create]
     end
     end # scope :newsroom_slug
   end

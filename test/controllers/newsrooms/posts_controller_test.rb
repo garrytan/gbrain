@@ -187,8 +187,11 @@ class Newsrooms::PostsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
     assert_match "Generate with AI", response.body
     assert_match "Write manually", response.body
+    # Generation still has a "/new" form — anchor link.
     assert_select "a[href=?]", new_newsrooms_posts_generation_path(@newsroom)
-    assert_select "a[href=?]", new_newsrooms_posts_manual_path(@newsroom)
+    # Manual skips the form: button_to renders a <form action=... method=post>
+    # that creates a stub draft and bounces to the editor.
+    assert_select "form[action=?][method=?]", newsrooms_posts_manual_path(@newsroom), "post"
   end
 
   test "new requires authentication" do

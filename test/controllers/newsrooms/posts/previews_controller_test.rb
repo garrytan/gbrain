@@ -67,6 +67,48 @@ class Newsrooms::Posts::PreviewsControllerTest < ActionDispatch::IntegrationTest
       "must NOT use /review for published posts"
   end
 
+  # ─── Placeholder posts auto-launch the editor ──────────────────
+  # A freshly-created "Untitled" stub with no body has nothing to preview.
+  # Loading its newsroom URL redirects to /edit so the author lands in
+  # the right place — covers the fresh-create flow AND bookmarks-to-empty.
+
+  test "show redirects to edit when post is a placeholder (Untitled + empty body)" do
+    stub = Post.create!(
+      title: "Untitled", status: "draft", visibility: "public",
+      author: @admin, newsroom: @newsroom, display_date: Time.current,
+      generation_status: "manual"
+    )
+    assert stub.placeholder?, "fixture sanity"
+
+    get newsrooms_post_preview_path(@newsroom, stub)
+    assert_redirected_to edit_newsrooms_post_path(@newsroom, stub)
+  end
+
+  test "show renders normally once the author has set a real title" do
+    titled = Post.create!(
+      title: "My Real Post", status: "draft", visibility: "public",
+      author: @admin, newsroom: @newsroom, display_date: Time.current,
+      generation_status: "manual"
+    )
+    refute titled.placeholder?
+
+    get newsrooms_post_preview_path(@newsroom, titled)
+    assert_response :success
+  end
+
+  test "show renders normally once body is set, even if title is still Untitled" do
+    bodied = Post.create!(
+      title: "Untitled", status: "draft", visibility: "public",
+      author: @admin, newsroom: @newsroom, display_date: Time.current,
+      generation_status: "manual",
+      structured_content: { "body" => "Some content the author wrote." }
+    )
+    refute bodied.placeholder?
+
+    get newsrooms_post_preview_path(@newsroom, bodied)
+    assert_response :success
+  end
+
   private
 
   def sign_in_as(user)

@@ -6,6 +6,16 @@ module Newsrooms
       permit roles: [:author, :editor, :admin]
 
       def show
+        # Empty drafts auto-launch the editor. Loading the preview slug of
+        # a post that's still a freshly-created stub (placeholder title +
+        # no body) sends the author straight to the Content tab — no point
+        # rendering a blank preview, and it makes bookmarks-to-empty-drafts
+        # land in the right place. The public `/posts/:slug` is unaffected;
+        # this only applies to the newsroom admin preview.
+        if @post.placeholder?
+          redirect_to edit_newsrooms_post_path(@newsroom, @post) and return
+        end
+
         @post_for_preview = @post
         @draft_comments = @post.draft_comments.oldest_first.includes(user: { avatar_attachment: :blob })
         @full = params[:full].present?

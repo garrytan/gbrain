@@ -518,6 +518,17 @@ class Post < ApplicationRecord
     generation_processing? || writer_editing?
   end
 
+  # A freshly-created stub the author hasn't filled in yet — placeholder
+  # title and no body. The newsroom preview redirects these to the editor
+  # so the author lands in the right place instead of staring at a blank
+  # preview. The check is strict (title literally "Untitled" AND empty
+  # body) — once the author edits either, this flips to false and the
+  # preview renders normally.
+  PLACEHOLDER_TITLES = ["", "Untitled"].freeze
+  def placeholder?
+    PLACEHOLDER_TITLES.include?(title.to_s.strip) && body.to_s.strip.empty?
+  end
+
   # Explicitly invalidate content-related caches (public API for PostWriterJob)
   def invalidate_content_caches!
     invalidate_homepage_cache
