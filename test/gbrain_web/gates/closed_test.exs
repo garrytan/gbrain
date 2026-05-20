@@ -8,10 +8,16 @@ defmodule GBrainWeb.Gates.ClosedTest do
 
     1. Signed-in user passes through.
     2. Valid token cookie passes through.
-    3. Valid `?gate_token=…` query param sets a signed cookie and
-       redirects to the same path without the param.
-    4. Long-TTL token (exceeds gate policy) → wall, no cookie set.
+    3. Valid `X-Gate-Token` header passes through (no cookie set —
+       header path is stateless for headless agents).
+    4. Long-TTL token (exceeds gate policy) → wall (no special case
+       for header path).
     5. Anonymous + no token → wall.
+
+  Deliberately does NOT support `?gate_token=…` query-param punch —
+  URL params leak into browser history, server logs, and Referer
+  chains. The POST `/gate/punch` endpoint handles the human-paste
+  flow; this plug only reads cookies + headers.
   """
 
   use GBrainWeb.ConnCase, async: false
@@ -37,14 +43,6 @@ defmodule GBrainWeb.Gates.ClosedTest do
   end
 
   defp put_user(conn, user), do: Plug.Conn.assign(conn, :current_user, user)
-
-  # The signed cookie path needs secret_key_base — normally set by
-  # the endpoint when a request flows through the full pipeline.
-  # Calling the plug directly in unit tests bypasses that setup; we
-  # stamp a long-enough secret manually.
-  defp with_secret(conn) do
-    %{conn | secret_key_base: String.duplicate("a", 64)}
-  end
 
   defp mint(ttl_seconds) do
     {:ok, jwt} =
@@ -77,47 +75,21 @@ defmodule GBrainWeb.Gates.ClosedTest do
     end
   end
 
-  describe "call/2 — token in query param" do
-    test "valid token: sets signed cookie + redirects to same path without param",
-         %{conn: conn} do
+  describe "call/2 — X-Gate-Token header" do
+    test "valid token: passes through, no cookie set", %{conn: conn} do
       jwt = mint(900)
 
       out =
         conn
-        |> with_secret()
         |> Map.put(:host, @audience)
         |> put_user(nil)
-        |> Plug.Conn.fetch_query_params()
-        |> Map.put(:request_path, "/abilities/research")
-        |> Map.put(:query_string, "gate_token=#{jwt}")
-        |> Map.put(:query_params, %{"gate_token" => jwt})
+        |> put_req_header("x-gate-token", jwt)
         |> Gate.call([])
 
-      assert out.halted
-      # Redirects to same path, no query string left.
-      assert redirected_to(out) == "/abilities/research"
-
-      # Signed cookie set with the token. Verifies the next request
-      # carrying just the cookie passes through.
-      assert ["gbrain_gate_pass=" <> _] =
-               get_resp_header(out, "set-cookie") |> Enum.filter(&(&1 =~ "gbrain_gate_pass"))
-    end
-
-    test "preserves other query params when stripping gate_token", %{conn: conn} do
-      jwt = mint(900)
-
-      out =
-        conn
-        |> with_secret()
-        |> Map.put(:host, @audience)
-        |> put_user(nil)
-        |> Plug.Conn.fetch_query_params()
-        |> Map.put(:request_path, "/")
-        |> Map.put(:query_string, "gate_token=#{jwt}&utm_source=test")
-        |> Map.put(:query_params, %{"gate_token" => jwt, "utm_source" => "test"})
-        |> Gate.call([])
-
-      assert redirected_to(out) == "/?utm_source=test"
+      refute out.halted
+      assert get_resp_header(out, "location") == []
+      # Headless path is stateless — no cookie should be set.
+      assert get_resp_header(out, "set-cookie") == []
     end
 
     test "token signed for a different host: walled", %{conn: conn} do
@@ -131,37 +103,46 @@ defmodule GBrainWeb.Gates.ClosedTest do
 
       out =
         conn
-        |> with_secret()
         |> Map.put(:host, @audience)
         |> put_user(nil)
-        |> Plug.Conn.fetch_query_params()
-        |> Map.put(:query_string, "gate_token=#{wrong_host_jwt}")
-        |> Map.put(:query_params, %{"gate_token" => wrong_host_jwt})
+        |> put_req_header("x-gate-token", wrong_host_jwt)
         |> Gate.call([])
 
+      assert out.halted
       assert redirected_to(out) == "/closed"
     end
 
-    test "token claiming TTL > gate policy (6h vs 30m): walled, no cookie set",
-         %{conn: conn} do
-      # This is the bounded-blast-radius property in the wire format:
-      # a 6h token can't be replayed against a 30m gate even with a
-      # valid signature.
+    test "6h token at 30m gate: walled (bounded-blast-radius)", %{conn: conn} do
       six_hour_jwt = mint(6 * 60 * 60)
 
       out =
         conn
-        |> with_secret()
+        |> Map.put(:host, @audience)
+        |> put_user(nil)
+        |> put_req_header("x-gate-token", six_hour_jwt)
+        |> Gate.call([])
+
+      assert out.halted
+      assert redirected_to(out) == "/closed"
+    end
+  end
+
+  describe "call/2 — does NOT honor ?gate_token query param" do
+    test "valid token in query param is ignored (URL params are not a side-band)", %{conn: conn} do
+      jwt = mint(900)
+
+      out =
+        conn
         |> Map.put(:host, @audience)
         |> put_user(nil)
         |> Plug.Conn.fetch_query_params()
-        |> Map.put(:query_string, "gate_token=#{six_hour_jwt}")
-        |> Map.put(:query_params, %{"gate_token" => six_hour_jwt})
+        |> Map.put(:query_string, "gate_token=#{jwt}")
+        |> Map.put(:query_params, %{"gate_token" => jwt})
         |> Gate.call([])
 
+      # Even with a valid token, query-param path is walled.
+      assert out.halted
       assert redirected_to(out) == "/closed"
-      # No bypass cookie should be set on a rejected token.
-      assert get_resp_header(out, "set-cookie") |> Enum.filter(&(&1 =~ "gbrain_gate_pass")) == []
     end
   end
 end

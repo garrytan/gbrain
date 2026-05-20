@@ -133,6 +133,16 @@ defmodule GBrainWeb.Router do
     delete "/session", SessionController, :sign_out
   end
 
+  # Gate-punch endpoint. Outside `:gated` so the punch page is
+  # reachable when the closed wall is up — otherwise it'd be itself
+  # walled. Throttled like other auth surfaces.
+  scope "/gate", GBrainWeb.Gates do
+    pipe_through [:browser, :auth_throttle]
+
+    get "/punch", PunchController, :show
+    post "/punch", PunchController, :submit
+  end
+
   # Per-person comp / trial redemption links. Tokens are 32 bytes of
   # crypto.strong_rand_bytes so guessing isn't viable; single-use
   # enforced in `Promos.mark_redeemed/2`. Two-step claim (GET

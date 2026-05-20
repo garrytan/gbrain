@@ -12,14 +12,15 @@ defmodule Mix.Tasks.Gbrain.Gate.Mint do
 
       mix gbrain.gate.mint TARGET=staging TTL=15m LABEL=cypress-tests
 
-  Outputs the JWT to stdout. Present it to the target by appending
-  `?gate_token=<jwt>` to any URL on the target's host:
+  Outputs the JWT to stdout. Two ways to present it — **never via URL
+  query param** (those leak into browser history, server logs, and
+  `Referer:` chains):
 
-      https://gbrain.lol/?gate_token=<jwt>
-
-  The gate plug verifies, sets a signed cookie scoped to the token's
-  lifetime, then redirects to the same path without the param so the
-  secret doesn't linger in browser history.
+  - **Headless agents / scripts:** send `X-Gate-Token: <jwt>` header
+    on every request. The gate verifies per-request, no cookie needed.
+  - **Humans:** open `https://<host>/gate/punch` in a browser, paste
+    the token, submit. The gate verifies once and sets a signed
+    cookie scoped to the token's lifetime.
 
   ## Args
 
@@ -79,8 +80,12 @@ defmodule Mix.Tasks.Gbrain.Gate.Mint do
         Mix.shell().info("")
         Mix.shell().info(jwt)
         Mix.shell().info("")
-        Mix.shell().info("# Use:")
-        Mix.shell().info("#   https://#{audience}/?gate_token=#{jwt}")
+        Mix.shell().info("# Headless (every request):")
+        Mix.shell().info("#   curl -H 'X-Gate-Token: <jwt>' https://#{audience}/")
+        Mix.shell().info("")
+        Mix.shell().info("# Browser (one-time punch, then cookie carries):")
+        Mix.shell().info("#   open https://#{audience}/gate/punch")
+        Mix.shell().info("#   paste the token, submit, you're in until exp")
 
       {:error, reason} ->
         Mix.raise("mint failed: #{inspect(reason)}")

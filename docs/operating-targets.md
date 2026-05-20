@@ -36,9 +36,11 @@ needs a short-lived JWT minted from the target's `gate_secret`:
 TARGET=staging TTL=15m LABEL=cypress-tests mix gbrain.gate.mint
 ```
 
-Outputs the token + the URL. Append `?gate_token=<jwt>` to any URL on
-the target's host; the gate verifies, drops a signed cookie scoped to
-the token's TTL, and redirects to the same URL without the param.
+Outputs the token + usage examples. Present it via the `X-Gate-Token`
+HTTP header (headless agents) or the POST `/gate/punch` page (human
+paste-and-submit, sets a signed cookie). **Never via URL query param**
+— URL params leak into browser history, server access logs, and
+`Referer:` chains, so the gate deliberately ignores `?gate_token=…`.
 
 **The gate's max-TTL is the policy, not the token's claim.** A token
 signed for 6h presented to a 30m gate is rejected — bounds blast

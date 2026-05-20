@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="paper">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Punch through — gbrain</title>
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      href={~p"/fonts/fraunces-normal-latin.woff2"}
+      crossorigin="anonymous"
+    />
+    <link
+      rel="preload"
+      as="font"
+      type="font/woff2"
+      href={~p"/fonts/instrument-sans-normal-latin.woff2"}
+      crossorigin="anonymous"
+    />
+    <link phx-track-static rel="stylesheet" href={~p"/assets/css/app.css"} />
+  </head>
+  <body class="min-h-dvh bg-base-100 text-base-content">
+    <main class="min-h-dvh flex flex-col items-center justify-center px-6 py-16">
+      <div class="max-w-md w-full">
+        <h1 class="display text-3xl tracking-tight">
+          Have a token<span class="display-italic">?</span>
+        </h1>
+        <p class="mt-4 text-base-content/70 leading-relaxed">
+          Paste it below. Tokens are minted by the team and bound to this host.
+          If you don't have one, ask whoever invited you.
+        </p>
+
+        <.flash :if={Phoenix.Flash.get(@flash, :error)} kind={:error} flash={@flash} />
+
+        <form method="post" action={~p"/gate/punch"} class="mt-8">
+          <input
+            type="hidden"
+            name="_csrf_token"
+            value={Plug.CSRFProtection.get_csrf_token()}
+          />
+          <label for="token" class="block text-sm font-medium mb-2">Token</label>
+          <textarea
+            id="token"
+            name="token"
+            rows="4"
+            required
+            autocomplete="off"
+            spellcheck="false"
+            placeholder="eyJhbGciOi…"
+            class="w-full px-3 py-2 rounded border border-base-content/15 bg-base-100 text-sm font-mono focus:border-base-content/55 focus:outline-none focus:ring-1 focus:ring-base-content/20"
+          ></textarea>
+          <button
+            type="submit"
+            class="mt-4 inline-flex items-center px-4 py-2 rounded-md bg-base-content text-base-100 text-sm font-medium hover:opacity-90 transition-opacity"
+          >
+            Punch through
+          </button>
+        </form>
+      </div>
+    </main>
+  </body>
+</html>

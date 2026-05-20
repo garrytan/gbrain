@@ -32,42 +32,75 @@ Outputs the JWT and the URL to use. The token is signed with `targets/staging/cr
 
 ## Use a token
 
-Append `?gate_token=<jwt>` to any URL on the target's host:
+Two ways. **Never via URL query param** — URL params leak into browser history, server access logs, and `Referer:` chains. The gate deliberately ignores `?gate_token=…`.
 
+### Headless agents / scripts → `X-Gate-Token` header
+
+Send the header on every request. The gate verifies per-request, no cookie or session needed:
+
+```bash
+curl -H "X-Gate-Token: $JWT" https://gbrain.lol/
+curl -H "X-Gate-Token: $JWT" https://gbrain.lol/abilities/research
 ```
-https://gbrain.lol/?gate_token=eyJhbGciOi…
-```
 
-On first arrival the gate plug:
+### Humans → POST to `/gate/punch`
 
-1. Verifies the token (signature + audience + TTL).
-2. Sets a signed cookie (`gbrain_gate_pass`) scoped to the token's lifetime.
-3. Redirects to the same URL **without the `gate_token=` param** so the secret doesn't linger in browser history, server logs, or `Referer:` chains.
-
-After that, the browser carries the cookie and reaches every gated route normally. When the cookie expires, the browser hits `/closed` again — mint a fresh token.
+Open `https://gbrain.lol/gate/punch` in a browser. Paste the token into the textarea, hit submit. The gate verifies once and drops a signed cookie scoped to the token's lifetime. After that, normal navigation works until the cookie expires.
 
 ## Browser-test usage (Cypress, Playwright, agent-driven Puppeteer)
 
-The token works with any tool that can hit a URL. Pattern:
+Two patterns. Pick based on your stack.
+
+### Pattern A — Header on every request (preferred for agents)
+
+Set the header at the browser-context level so every request carries it:
 
 ```js
-// playwright example
-test('marketing renders past the closed gate', async ({ page }) => {
-  const jwt = process.env.GBRAIN_GATE_TOKEN;
-  await page.goto(`https://gbrain.lol/?gate_token=${jwt}`);
-  // page is now past the gate; the cookie carries the rest of the session
+// playwright
+test.beforeEach(async ({ context }) => {
+  await context.setExtraHTTPHeaders({
+    "X-Gate-Token": process.env.GBRAIN_GATE_TOKEN,
+  });
+});
+
+test("marketing renders past the closed gate", async ({ page }) => {
+  await page.goto("https://gbrain.lol/");
   await expect(page).toHaveTitle(/gbrain/);
 });
 ```
 
-Mint the token in your CI setup step:
+```js
+// puppeteer
+await page.setExtraHTTPHeaders({
+  "X-Gate-Token": process.env.GBRAIN_GATE_TOKEN,
+});
+await page.goto("https://gbrain.lol/");
+```
+
+Mint the token in your CI setup step (capture just the JWT line, drop the `#` comments):
 
 ```bash
-# in CI, before the test job
 export GBRAIN_GATE_TOKEN=$(TARGET=staging TTL=15m LABEL=ci-smoke mix gbrain.gate.mint 2>&1 | grep -v '^#' | grep -v '^$' | head -1)
 ```
 
-If your tests take longer than 15 minutes, mint a fresh token between test files. Don't bump the TTL above 30 min — the gate will reject.
+### Pattern B — Punch first, cookie carries the rest
+
+For tools where setting headers globally is awkward, POST to the punch endpoint up front:
+
+```js
+// playwright — punch step
+test.beforeAll(async ({ request }) => {
+  await request.post("https://gbrain.lol/gate/punch", {
+    form: { token: process.env.GBRAIN_GATE_TOKEN },
+  });
+});
+```
+
+The cookie persists for the browser context for the token's lifetime.
+
+### TTL ceiling
+
+The gate caps tokens at **30 min**. Long test runs need a fresh mint between files / phases — not a longer TTL.
 
 ## Hand a token to a partner
 

@@ -12,14 +12,20 @@ defmodule GBrainWeb.Gates.Closed do
 
     1. **Signed-in user.** Existing access stands — the gate only
        admits, doesn't block.
-    2. **Valid gate-token cookie.** Browser-side punch. Set by step 3
-       on first arrival and persists for the cookie's max-age.
-    3. **Valid `?gate_token=…` query parameter.** Operator + headless
-       agent path. The plug verifies via `GBrain.Gates.Token.verify/2`,
-       sets a session cookie scoped to the token's lifetime, then
-       redirects to the same path without the param so refreshes
-       don't keep the secret in browser history.
+    2. **Valid gate-token cookie.** Set by the punch endpoint and
+       persists for the cookie's max-age.
+    3. **Valid `X-Gate-Token: <jwt>` header.** Stateless headless-
+       agent path: every request carries the header; the gate
+       verifies and lets it through without setting any cookie.
+       Best for AI-driven browsers that control headers per request.
     4. **Otherwise.** Redirect to `/closed`.
+
+  ## How NOT to present a token
+
+  - **No query-string punch.** URL params leak into browser history,
+    server access logs, and `Referer:` chains. We deliberately do
+    not accept `?gate_token=...`. Use the header (for agents) or the
+    POST punch endpoint (for humans) instead.
 
   ## Token policy
 
@@ -43,7 +49,19 @@ defmodule GBrainWeb.Gates.Closed do
   @max_ttl_seconds 30 * 60
 
   @cookie "gbrain_gate_pass"
-  @query_param "gate_token"
+  @header "x-gate-token"
+
+  @doc """
+  Gate's max-TTL policy, exposed so the punch controller can use the
+  same value when setting cookie max-age.
+  """
+  def max_ttl_seconds, do: @max_ttl_seconds
+
+  @doc """
+  Cookie name the gate looks for. Exposed so the punch controller
+  sets the right one.
+  """
+  def cookie_name, do: @cookie
 
   @impl Plug
   def init(opts), do: opts
@@ -53,7 +71,7 @@ defmodule GBrainWeb.Gates.Closed do
     cond do
       conn.assigns[:current_user] -> conn
       cookie_grants?(conn) -> conn
-      token_in_query?(conn) -> accept_query_token(conn)
+      header_grants?(conn) -> conn
       true -> wall(conn)
     end
   end
@@ -70,46 +88,23 @@ defmodule GBrainWeb.Gates.Closed do
     end
   end
 
-  defp token_in_query?(conn) do
-    conn = fetch_query_params(conn)
+  defp header_grants?(conn) do
+    case get_req_header(conn, @header) do
+      [token | _] when is_binary(token) and token != "" ->
+        case verify_for(conn, token) do
+          :ok ->
+            Logger.info(
+              "[gate.closed] header token accepted host=#{conn.host} ip=#{format_ip(conn)}"
+            )
 
-    case conn.query_params[@query_param] do
-      token when is_binary(token) and token != "" -> verify_for(conn, token) == :ok
-      _ -> false
-    end
-  end
+            true
 
-  defp accept_query_token(conn) do
-    conn = fetch_query_params(conn)
-    token = conn.query_params[@query_param]
+          :error ->
+            false
+        end
 
-    # We already verified in token_in_query?/1; re-decode to read claims
-    # for the audit log + cookie TTL. Verification is cheap (HS256).
-    case GBrain.Gates.Token.verify(token,
-           audience: conn.host,
-           max_ttl_seconds: @max_ttl_seconds
-         ) do
-      {:ok, claims} ->
-        Logger.info(
-          "[gate.closed] token accepted host=#{conn.host} label=#{inspect(claims["label"])} " <>
-            "exp=#{claims["exp"]} ip=#{format_ip(conn)}"
-        )
-
-        max_age = max(claims["exp"] - System.system_time(:second), 1)
-
-        conn
-        |> put_resp_cookie(@cookie, token,
-          sign: true,
-          max_age: max_age,
-          http_only: true,
-          secure: secure_cookie?(conn),
-          same_site: "Lax"
-        )
-        |> redirect(to: strip_token_param(conn))
-        |> halt()
-
-      {:error, _reason} ->
-        wall(conn)
+      _ ->
+        false
     end
   end
 
@@ -128,23 +123,6 @@ defmodule GBrainWeb.Gates.Closed do
       {:error, _reason} -> :error
     end
   end
-
-  # Strip the `?gate_token=…` param from the URL so the cookie alone
-  # carries authority going forward — keeps the secret out of browser
-  # history, server access logs, and any `Referer:` chains.
-  defp strip_token_param(conn) do
-    other_params =
-      conn.query_params
-      |> Map.delete(@query_param)
-      |> URI.encode_query()
-
-    case other_params do
-      "" -> conn.request_path
-      query -> conn.request_path <> "?" <> query
-    end
-  end
-
-  defp secure_cookie?(conn), do: conn.scheme == :https
 
   defp format_ip(conn) do
     conn.remote_ip |> :inet.ntoa() |> to_string()
