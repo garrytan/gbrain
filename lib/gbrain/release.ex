@@ -27,8 +27,9 @@ defmodule GBrain.Release do
   See `GBrain.Inference.AttachmentsBackfill` for the rules.
   """
   def backfill_attachments(opts \\ []) do
-    load_app()
-    {:ok, _} = Application.ensure_all_started(@app)
+    # `bin/gbrain eval` runs inside the already-started release; do NOT
+    # re-start the app here (it'd hit :eaddrinuse on the endpoint port).
+    # The Repo + plan catalog are already available.
     GBrain.Inference.AttachmentsBackfill.run(opts)
   end
 
@@ -49,9 +50,7 @@ defmodule GBrain.Release do
   Returns a map of the three created harness IDs.
   """
   def provision_demo_harnesses(email) when is_binary(email) do
-    load_app()
-    {:ok, _} = Application.ensure_all_started(@app)
-
+    # See note in `backfill_attachments/1`: app is already started.
     import Ecto.Query
 
     user = GBrain.Accounts.find_or_create_user_by_email!(email)
@@ -120,6 +119,33 @@ defmodule GBrain.Release do
       byok_keyed: h_byok_keyed.id,
       byok_open: h_byok_open.id
     }
+  end
+
+  @doc """
+  Mint a single-use assume-identity URL for staging. Run inside the
+  staging container so the token is signed with staging's
+  secret_key_base:
+
+      /app/bin/gbrain rpc \\
+        'GBrain.Release.mint_assume_url("brad@overton.xyz", "/workspace/harnesses/57/chats")'
+
+  Returns the URL as a string. Paste into a browser; URL stops working
+  after one click.
+  """
+  def mint_assume_url(email, path) when is_binary(email) and is_binary(path) do
+    case GBrain.Accounts.get_user_by_email(email) do
+      nil ->
+        {:error, "No user with email #{inspect(email)} on this target."}
+
+      user ->
+        token = GBrain.Accounts.AssumeToken.mint(user.id)
+        # PHX_HOST is the deployed host (gbrain.lol on staging, etc.);
+        # set in targets/<target>/fly.toml. Read directly to avoid
+        # crossing the GBrain → GBrainWeb boundary.
+        host = System.get_env("PHX_HOST") || "localhost"
+        normalized = if String.starts_with?(path, "/"), do: path, else: "/" <> path
+        "https://#{host}/dev/assume/#{token}/visit#{normalized}"
+    end
   end
 
   defp insert_harness!(%GBrain.Orgs.Org{id: org_id}, name) do

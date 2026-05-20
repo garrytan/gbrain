@@ -133,6 +133,18 @@ defmodule GBrainWeb.Router do
     delete "/session", SessionController, :sign_out
   end
 
+  # Staging-only single-use identity-assumption. Runtime-gated to
+  # non-production via `:assume_routes_enabled` (set in
+  # config/runtime.exs based on target). Even if the route were
+  # reachable on production, tokens wouldn't verify cross-target —
+  # they're signed with the endpoint's secret_key_base.
+  # See `GBrain.Accounts.AssumeToken`.
+  scope "/dev", GBrainWeb.Dev do
+    pipe_through :browser
+
+    get "/assume/:token/visit/*path", AssumeController, :visit
+  end
+
   # Gate-punch endpoint. Outside `:gated` so the punch page is
   # reachable when the closed wall is up — otherwise it'd be itself
   # walled. Throttled like other auth surfaces.
