@@ -112,7 +112,7 @@ defmodule GBrain.HarnessesExtraTest do
       {:ok, anth} =
         %{
           encrypted_key: "ciphertext-bytes",
-          owner_org_id: h.org_id,
+          custodian_org_id: h.org_id,
           key_hint: "sk-ant-…test",
           key_hash: :crypto.strong_rand_bytes(32)
         }

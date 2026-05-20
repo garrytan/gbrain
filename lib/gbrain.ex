@@ -28,6 +28,7 @@ defmodule GBrain do
       Branding.PlateStore,
       Branding.VariantCoalescer,
       Accounts,
+      Accounts.AssumeToken,
       Accounts.EmailSignIn,
       Accounts.User,
       Mailer,

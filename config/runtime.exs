@@ -89,6 +89,15 @@ if is_binary(target) and target != "" do
   config :gbrain, :target, target
 end
 
+# Enable /dev/assume/:token/visit/*path on every target EXCEPT
+# production. This is the single-use identity-assumption route used
+# by operators to land on a specific brain as a specific user without
+# going through OAuth / magic-link. Production must never have this
+# route reachable. See `GBrain.Accounts.AssumeToken`.
+if is_binary(target) and target != "" and target != "production" do
+  config :gbrain, :assume_routes_enabled, true
+end
+
 # Sentry environment tag — keeps staging and production separate in
 # the Sentry UI. Only meaningful in deployed releases (where DSN is
 # set in prod.exs); dev/test never load this file with a target.
