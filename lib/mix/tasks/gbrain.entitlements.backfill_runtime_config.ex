@@ -89,10 +89,17 @@ defmodule Mix.Tasks.Gbrain.Entitlements.BackfillRuntimeConfig do
   # Public for tests. Returns a partial attrs map containing only the
   # fields that are currently nil on the entitlement and have a non-nil
   # value in the plan. Never overwrites a stamped column.
+  #
+  # `docker_image` goes through `Plans.docker_image/1` so the
+  # `:runtime_image_overrides` env-mapping is applied — without that,
+  # an entitlement on production gets stamped with the raw plan-file
+  # image (e.g. `gbrain-runtime-openclaw:latest`) while the machine
+  # row carries the resolved string (`gbrain-runtime-openclaw-prod:latest`),
+  # and drift detection reports phantom mismatch on every brain.
   @doc false
   def fill_for(%GBrain.Harnesses.Entitlement{} = ent, plan) do
     candidates = %{
-      docker_image: get_in(plan, [Access.key(:docker), Access.key(:image)]),
+      docker_image: resolved_image(plan),
       fly_size: get_in(plan, [Access.key(:fly), Access.key(:size)]),
       memory_mb: get_in(plan, [Access.key(:fly), Access.key(:memory_mb)]),
       volume_gb: get_in(plan, [Access.key(:fly), Access.key(:volume_gb)])
@@ -102,4 +109,10 @@ defmodule Mix.Tasks.Gbrain.Entitlements.BackfillRuntimeConfig do
     |> Enum.filter(fn {k, v} -> not is_nil(v) and is_nil(Map.get(ent, k)) end)
     |> Map.new()
   end
+
+  defp resolved_image(%{docker: %{image: image}}) when is_binary(image) do
+    GBrain.Plans.docker_image(%{docker: %{image: image}})
+  end
+
+  defp resolved_image(_), do: nil
 end

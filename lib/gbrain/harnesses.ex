@@ -205,7 +205,15 @@ defmodule GBrain.Harnesses do
 
   defp plan_runtime_snapshot(plan) do
     %{
-      docker_image: get_in(plan, [Access.key(:docker), Access.key(:image)]),
+      # `Plans.docker_image/1` resolves `:runtime_image_overrides` —
+      # the env-specific mapping that swaps a plan-file image string
+      # for its per-target equivalent (e.g. `gbrain-runtime-openclaw`
+      # → `gbrain-runtime-openclaw-prod` on production). Snapshotting
+      # the raw plan field would store an unresolvable image string
+      # on prod; the machine row stamps the resolved value, drift
+      # would then always report mismatch on every brain. Always go
+      # through the resolver.
+      docker_image: plan_docker_image_or_nil(plan),
       fly_size: get_in(plan, [Access.key(:fly), Access.key(:size)]),
       memory_mb: get_in(plan, [Access.key(:fly), Access.key(:memory_mb)]),
       volume_gb: get_in(plan, [Access.key(:fly), Access.key(:volume_gb)])
@@ -213,6 +221,12 @@ defmodule GBrain.Harnesses do
     |> Enum.reject(fn {_, v} -> is_nil(v) end)
     |> Map.new()
   end
+
+  defp plan_docker_image_or_nil(%{docker: %{image: image}}) when is_binary(image) do
+    Plans.docker_image(%{docker: %{image: image}})
+  end
+
+  defp plan_docker_image_or_nil(_), do: nil
 
   defp refresh_runtime_only_if_nil(%Entitlement{} = ent, runtime) do
     Enum.reduce(runtime, %{}, fn {k, v}, acc ->
