@@ -192,11 +192,11 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
               --%>
               <div class="mt-6 text-sm">
                 <p>
-                  Inference for this brain bills directly to your Anthropic or OpenAI
+                  This brain's usage bills directly to your Anthropic or OpenAI
                   account, using the key you provided.
                 </p>
                 <p class="mt-2 text-base-content/70">
-                  Quota or rate-limit errors come from your provider — not from gbrain.
+                  Errors about quotas or rate limits come from your provider, not from gbrain.
                   Check your provider's usage dashboard to sort them out.
                 </p>
                 <ul class="mt-3 flex flex-wrap gap-x-6 gap-y-2">
@@ -239,7 +239,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
                     )}
                   </dd>
 
-                  <dt class="text-base-content/55">Inference budget</dt>
+                  <dt class="text-base-content/55">Budget this period</dt>
                   <dd>
                     {dollars(@period.allowance_cents - @period.consumed_cents)}
                     <span class="text-base-content/55">
@@ -247,7 +247,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLive do
                     </span>
                   </dd>
                 <% else %>
-                  <dt class="text-base-content/55">Inference budget</dt>
+                  <dt class="text-base-content/55">Budget this period</dt>
                   <dd class="text-base-content/55">
                     No budget configured for this period yet.
                   </dd>

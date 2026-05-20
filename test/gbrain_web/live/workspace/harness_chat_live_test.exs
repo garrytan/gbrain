@@ -798,7 +798,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
-      assert html =~ "Running low on inference credit"
+      assert html =~ "Running low on credit"
       assert html =~ "/workspace/harnesses/#{harness.id}/settings"
       assert html =~ "View bill"
     end
@@ -815,7 +815,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
-      refute html =~ "Running low on inference credit"
+      refute html =~ "Running low on credit"
     end
 
     test "BYOK brain never sees the band, even if our books would say low", %{conn: conn} do
@@ -838,7 +838,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
-      refute html =~ "Running low on inference credit"
+      refute html =~ "Running low on credit"
     end
   end
 end

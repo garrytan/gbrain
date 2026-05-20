@@ -163,7 +163,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLiveTest do
       assert html =~ "console.anthropic.com"
       assert html =~ "platform.openai.com"
       # BYOK never shows allowance numbers — we don't track them.
-      refute html =~ "Inference budget"
+      refute html =~ "Budget this period"
       refute html =~ "remaining of"
     end
 
