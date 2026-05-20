@@ -180,7 +180,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
       >
         {@subject.name}
       </.link>
-      <.status_pill status={@status} class="mt-2" />
+      <.status_pill status={@status} class="mt-0.5" />
     </div>
 
     <nav class="px-3 flex-1 min-h-0 flex flex-col gap-7 overflow-y-auto text-sm pb-4">
