@@ -587,7 +587,6 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
           status={@status}
           section={{:chat, @chat.id}}
         />
-        <.credit_low_banner :if={@credit_state == :low} harness={@harness} />
         <div class="flex-1 min-h-0 relative">
           <%= case status_kind(@status) do %>
             <% :ready -> %>
@@ -599,6 +598,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
                 chat_form={@chat_form}
                 renaming?={@renaming?}
                 rename_form={@rename_form}
+                credit_state={@credit_state}
               />
             <% :silent -> %>
               <.agent_silent_pane
@@ -628,28 +628,35 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   attr :harness, :map, required: true
 
-  # Slim band shown at the top of the chat surface when the brain's
-  # period allowance + org credits drops below the "could break their
-  # flow" threshold (see `compute_credit_state/2`). Hidden whenever
-  # things are calm; not a persistent indicator. Link goes to the
-  # brain's Settings page where the bill, credits, and top-up entry
-  # point live.
-  defp credit_low_banner(assigns) do
+  # Inline system note rendered at the bottom of the chat stream
+  # when the brain's period allowance + org credits drops below the
+  # "could break their flow" threshold (see `compute_credit_state/2`).
+  # Same visual treatment as the existing `system_message` component
+  # — small, centered, italic, between paper-rule lines — so it reads
+  # as a quiet message in the conversation rather than a banner
+  # nagging the user from the chrome.
+  #
+  # Multiplayer-safe: it's computed at render time from the live
+  # `:credit_state` assign, not a persisted DB row. Every viewer in
+  # the org renders the same note when their LV mounts, no
+  # cross-tenant message pollution.
+  defp low_credit_note(assigns) do
     ~H"""
     <div
       role="status"
-      class="border-y border-warning/40 bg-warning/5 text-sm px-4 py-3 sm:px-6 lg:px-8 flex items-center gap-3"
+      class="mt-10 flex items-center gap-3 text-xs text-base-content/55"
     >
-      <span class="text-warning" aria-hidden="true">⚠</span>
-      <p class="min-w-0">
-        Running low on credit. Top up to keep this brain going.
+      <span class="flex-1 h-px bg-base-content/10"></span>
+      <span class="px-2 italic max-w-[80%] text-center break-words">
+        Running low on credit.
         <.link
           navigate={~p"/workspace/harnesses/#{@harness.id}/settings"}
-          class="ml-1 underline underline-offset-4 hover:text-primary"
+          class="ml-1 underline underline-offset-4 not-italic hover:text-primary"
         >
           View bill →
         </.link>
-      </p>
+      </span>
+      <span class="flex-1 h-px bg-base-content/10"></span>
     </div>
     """
   end
@@ -661,6 +668,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   attr :chat_form, :map, required: true
   attr :renaming?, :boolean, required: true
   attr :rename_form, :map, required: true
+  attr :credit_state, :atom, required: true
 
   defp chat_pane(assigns) do
     ~H"""
@@ -684,6 +692,8 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
         <div :if={@messages == []} class="text-center text-base-content/50 py-16">
           No messages yet. Say something to your brain.
         </div>
+
+        <.low_credit_note :if={@credit_state == :low} harness={@harness} />
 
         <.thinking_bubble :if={@awaiting_reply?} harness={@harness} />
 
