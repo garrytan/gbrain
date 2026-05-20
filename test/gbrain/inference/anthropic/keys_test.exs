@@ -280,6 +280,52 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
 
       assert first.attached_at == second.attached_at
     end
+
+    test "nil plan does NOT fall through to platform (defensive)" do
+      # If the plan can't be resolved (file missing, legacy entitlement,
+      # mis-named plan), we MUST NOT default to platform — that's the
+      # inverse-leak shape the refactor exists to prevent. No row gets
+      # inserted; proxy refuses with 402 on the next call.
+      org = org_fixture()
+      h = harness_fixture(org)
+
+      :ok = Keys.attach_for_plan(h, nil)
+
+      assert is_nil(Keys.resolve_attachment(h.id))
+    end
+
+    test "Explorer → BYOK plan change replaces :platform with :customer / no row" do
+      # CRITICAL safety property: when a brain's plan flips from
+      # platform-billed to BYOK, the existing :platform attachment must
+      # be replaced. Leaving it in place would silently burn platform
+      # inference on a BYOK brain — the exact leak the refactor closes.
+      org = org_fixture()
+      h = harness_fixture(org)
+
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
+      assert Key.platform?(Keys.resolve_attachment(h.id).anthropic_key)
+
+      {:ok, _} = Harnesses.record_entitlement(h, nil, "bring-your-own-key")
+
+      # Org has no customer key on file → no attachment (wizard
+      # handles it later). Crucially, NOT a :platform row.
+      assert is_nil(Keys.resolve_attachment(h.id))
+    end
+
+    test "BYOK → Explorer plan change replaces :customer with :platform" do
+      payor = user_fixture()
+      org = org_fixture(creator: payor)
+      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-SWITCH", validator: valid_validator())
+      h = byok!(harness_fixture(org))
+
+      assert Keys.resolve_attachment(h.id).anthropic_key.id == key.id
+
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
+
+      # Now a platform attachment; customer key isn't debited.
+      attachment = Keys.resolve_attachment(h.id)
+      assert Key.platform?(attachment.anthropic_key)
+    end
   end
 
   describe "list_active_for_user/1 + list_active_for_org/1" do

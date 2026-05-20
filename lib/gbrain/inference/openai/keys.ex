@@ -129,19 +129,75 @@ defmodule GBrain.Inference.OpenAI.Keys do
   @spec attach_for_plan(Harness.t(), map() | nil) :: :ok
   def attach_for_plan(%Harness{id: harness_id} = harness, plan) do
     cond do
-      existing_attachment?(harness_id) ->
+      is_nil(plan) ->
+        # See `Anthropic.Keys.attach_for_plan/2` for why nil-plan
+        # explicitly does NOT fall through to platform.
+        require Logger
+
+        Logger.warning(
+          "[inference] attach_for_plan got nil plan for harness=#{harness_id} — " <>
+            "no attachment inserted. Check the harness's entitlement.plan_id."
+        )
+
         :ok
 
-      byok_plan?(plan) ->
-        attach_org_customer_key(harness)
+      attachment_matches_plan?(harness_id, plan) ->
+        :ok
 
       true ->
-        attach_platform(harness_id)
+        replace_attachment(harness, plan)
     end
   end
 
-  defp existing_attachment?(harness_id) do
-    Repo.exists?(from(ha in HarnessKey, where: ha.harness_id == ^harness_id))
+  defp attachment_matches_plan?(harness_id, plan) do
+    case Repo.one(
+           from(ha in HarnessKey,
+             where: ha.harness_id == ^harness_id,
+             preload: [:openai_key]
+           )
+         ) do
+      nil ->
+        byok_plan?(plan) and is_nil(org_customer_key_for(harness_id))
+
+      %HarnessKey{openai_key: %Key{} = key} ->
+        cond do
+          byok_plan?(plan) and Key.customer?(key) -> true
+          not byok_plan?(plan) and Key.platform?(key) -> true
+          true -> false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp org_customer_key_for(harness_id) do
+    case Repo.one(from(h in Harness, where: h.id == ^harness_id, select: h.org_id)) do
+      nil ->
+        nil
+
+      org_id ->
+        Repo.one(
+          from(k in Key,
+            where: k.custodian_org_id == ^org_id,
+            where: is_nil(k.deleted_at),
+            limit: 1
+          )
+        )
+    end
+  end
+
+  defp replace_attachment(%Harness{id: harness_id} = harness, plan) do
+    Repo.transaction(fn ->
+      from(ha in HarnessKey, where: ha.harness_id == ^harness_id) |> Repo.delete_all()
+
+      cond do
+        byok_plan?(plan) -> attach_org_customer_key(harness)
+        true -> attach_platform(harness_id)
+      end
+    end)
+
+    :ok
   end
 
   defp byok_plan?(%{inference: %{customer_key: true}}), do: true

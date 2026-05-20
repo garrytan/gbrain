@@ -183,19 +183,88 @@ defmodule GBrain.Inference.Anthropic.Keys do
   @spec attach_for_plan(Harness.t(), map() | nil) :: :ok
   def attach_for_plan(%Harness{id: harness_id} = harness, plan) do
     cond do
-      existing_attachment?(harness_id) ->
+      is_nil(plan) ->
+        # Defensive: nil plan means the plan_id couldn't be resolved
+        # (file missing, legacy entitlement, mis-named plan). Do NOT
+        # fall through to platform — that's the inverse leak this
+        # refactor exists to prevent. No attachment → proxy 402s the
+        # next call until an operator fixes the plan_id.
+        require Logger
+
+        Logger.warning(
+          "[inference] attach_for_plan got nil plan for harness=#{harness_id} — " <>
+            "no attachment inserted. Check the harness's entitlement.plan_id."
+        )
+
         :ok
 
-      byok_plan?(plan) ->
-        attach_org_customer_key(harness)
+      attachment_matches_plan?(harness_id, plan) ->
+        # Idempotent: existing attachment already matches what plan
+        # would produce.
+        :ok
 
       true ->
-        attach_platform(harness_id)
+        # Either no attachment yet OR the existing attachment is the
+        # wrong shape for the new plan (Explorer → BYOK upgrade, etc).
+        # Replace it. Critical for the safety property "BYOK plan
+        # never has a :platform attachment."
+        replace_attachment(harness, plan)
     end
   end
 
-  defp existing_attachment?(harness_id) do
-    Repo.exists?(from(ha in HarnessKey, where: ha.harness_id == ^harness_id))
+  # True when the existing attachment is already correct for `plan`.
+  defp attachment_matches_plan?(harness_id, plan) do
+    case Repo.one(
+           from(ha in HarnessKey,
+             where: ha.harness_id == ^harness_id,
+             preload: [:anthropic_key]
+           )
+         ) do
+      nil ->
+        # No attachment. The only plan-consistent "no attachment"
+        # state is BYOK + no customer key in org. Otherwise we need
+        # to insert (return false).
+        byok_plan?(plan) and is_nil(org_customer_key_for(harness_id))
+
+      %HarnessKey{anthropic_key: %Key{} = key} ->
+        cond do
+          byok_plan?(plan) and Key.customer?(key) -> true
+          not byok_plan?(plan) and Key.platform?(key) -> true
+          true -> false
+        end
+
+      _ ->
+        false
+    end
+  end
+
+  defp org_customer_key_for(harness_id) do
+    case Repo.one(from(h in Harness, where: h.id == ^harness_id, select: h.org_id)) do
+      nil ->
+        nil
+
+      org_id ->
+        Repo.one(
+          from(k in Key,
+            where: k.custodian_org_id == ^org_id,
+            where: is_nil(k.deleted_at),
+            limit: 1
+          )
+        )
+    end
+  end
+
+  defp replace_attachment(%Harness{id: harness_id} = harness, plan) do
+    Repo.transaction(fn ->
+      from(ha in HarnessKey, where: ha.harness_id == ^harness_id) |> Repo.delete_all()
+
+      cond do
+        byok_plan?(plan) -> attach_org_customer_key(harness)
+        true -> attach_platform(harness_id)
+      end
+    end)
+
+    :ok
   end
 
   defp byok_plan?(%{inference: %{customer_key: true}}), do: true
