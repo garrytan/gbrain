@@ -4,6 +4,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Provision do
 
       EMAIL=brad@overton.xyz mix gbrain.harness.provision
       EMAIL=brad@overton.xyz NAME="research brain" mix gbrain.harness.provision
+      EMAIL=brad@overton.xyz PLAN=bring-your-own-key mix gbrain.harness.provision
       ./gb production mix gbrain.harness.provision EMAIL=brad@overton.xyz
 
   Use to spin up internal-test brains in any environment (dev,
@@ -28,6 +29,9 @@ defmodule Mix.Tasks.Gbrain.Harness.Provision do
       user becomes the org's payor and admin. Created if missing.
     * `NAME` (optional) — display name for the harness. Defaults to
       `"<email-local-part>'s test brain"`.
+    * `PLAN` (optional) — plan id (folder name under `priv/plans/`).
+      Defaults to `"explorer"`. Common choices: `explorer`,
+      `bring-your-own-key`.
 
   ## Notes
 
@@ -67,6 +71,13 @@ defmodule Mix.Tasks.Gbrain.Harness.Provision do
     Mix.shell().info("org:  #{org.name} (id #{org.id})")
 
     name = System.get_env("NAME") || default_name(email)
+    plan_id = System.get_env("PLAN") || "explorer"
+
+    if is_nil(GBrain.Plans.get(plan_id)) do
+      Mix.raise(
+        "Unknown PLAN=#{plan_id}. Known: #{Enum.map_join(GBrain.Plans.all(), ", ", & &1.id)}"
+      )
+    end
 
     harness =
       case %{"org_id" => org.id, "name" => name}
@@ -78,15 +89,14 @@ defmodule Mix.Tasks.Gbrain.Harness.Provision do
 
     Mix.shell().info("harness: #{harness.name} (id #{harness.id})")
 
-    # Comp harnesses default to the explorer tier — matches what
-    # plan_for/1 falls back to when plan_id is nil. Pass it
-    # explicitly so the entitlement row records the intent.
-    case Harnesses.record_entitlement(harness, nil, "explorer") do
+    # Stamp the comp entitlement. `record_entitlement/3` also stamps
+    # the inference attachment via `Inference.Keys.attach_for_plan/2`.
+    case Harnesses.record_entitlement(harness, nil, plan_id) do
       {:ok, _ent} -> :ok
       {:error, cs} -> Mix.raise("Entitlement insert failed: #{inspect(cs.errors)}")
     end
 
-    Mix.shell().info("entitlement: comp (no Stripe subscription)")
+    Mix.shell().info("entitlement: comp plan=#{plan_id} (no Stripe subscription)")
 
     case ProvisionHarness.enqueue(harness) do
       {:ok, %{id: job_id}} ->
