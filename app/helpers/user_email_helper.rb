@@ -222,7 +222,7 @@ module UserEmailHelper
       if url.match?(%r{https?://(garryslist\.(org|dev)|#{Regexp.escape(AppConstants.site_host)})(:\d+)?/(posts/|action_groups/|membership\b)})
         linked_urls << url
         tracked_url = append_utm_params(url)
-        %(<a href="#{ERB::Util.html_escape(tracked_url)}" style="color: #1a73e8; text-decoration: underline;">#{ERB::Util.html_escape(title)}</a>)
+        %(<a href="#{ERB::Util.html_escape(tracked_url)}" style="color: #1a73e8;">#{ERB::Util.html_escape(title)}</a>)
       else
         ERB::Util.html_escape(title)
       end

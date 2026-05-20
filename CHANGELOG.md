@@ -4,7 +4,15 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [1.34.19.5] - 2026-05-19
+## [1.34.19.6] - 2026-05-19
+
+### Fixed
+- **Digest and user emails now look like real Gmail messages instead of newsletter templates.** The digest template was wrapping the body in `<body style="font-family: Arial; font-size: 14px; padding: 16px;">` which gave every digest a visible gutter and custom font in Gmail — the kind of "this is a marketing blast" feel you can spot from the inbox preview. The welcome, outreach, and response templates also shipped full `<!DOCTYPE><html><body>` boilerplate that no Gmail-composed message carries. All four now ship as bare Gmail-shape fragments: a single `<div dir="ltr" style="font-size:small;font-family:arial,helvetica,sans-serif;color:#000000">` wrapper with `<div>` per line, exactly what Gmail web compose produces.
+- **Email links no longer carry explicit `text-decoration: underline`.** Browsers and Gmail web underline `<a>` tags by default. The explicit decoration was what gave links the "bold-blue-with-line" newsletter feel visible in the inbox screenshot. The helper-generated markdown links and the layout footer's unsubscribe link both drop the explicit underline; the visible underline now comes from the email client's default, just like a hand-typed Gmail message.
+
+### Added
+- **New eval suite `email_gmail_look` to prevent newsletter regressions.** Hybrid design: deterministic body-fragment regex rules (no DOCTYPE, no `<body>`, no positive padding, no explicit underline on `<a>`, no pixel font-size ≥14px, no `max-width` container, no top-level `<table>` outside `gmail_quote` blockquotes) catch every smoking gun cheaply and reliably. An LLM gestalt judge runs as a backstop for newsletter signals that resist regex (header logos, social icons, branded footers). Covers `DigestMailer#digest` and `UserMailer#{welcome,outreach,response}`. Run with `PROMPT_EVAL=1 bin/test-lane --eval test/evals/email_gmail_look_eval_test.rb`. `account_merged` is intentionally out of scope (it uses a different formal sign-off shape — separate decision).
+
 
 ### Added
 - **Outlet-aware 404 page.** `public/404.html` was a static file with hardcoded GL branding, served identically on every host. Replaced with a dynamic `ErrorsController` wired via `config.exceptions_app = routes`. Each outlet renders its own 404: RA gets an 8-bit "Signal lost." treatment in its own palette (dark bg, orange accent, JetBrains Mono); GL gets the standard look via the shared layout's outlet vars. New templates live at `app/views/errors/not_found.html.erb` (default) and `app/outlets/root_access/views/errors/not_found.html.erb` (RA-themed), picked up automatically by the outlet's prepended view path.

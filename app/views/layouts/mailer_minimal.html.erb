@@ -1,8 +1,8 @@
 <%= yield %>
 <p style="font-size: 11px; color: #a0a0a0; margin-top: 24px;">
   <% if @unsubscribe_token.present? %>
-    <a href="<%= email_unsubscribe_url(token: @unsubscribe_token) %>" style="color: #4A90D9; text-decoration: underline;">Unsubscribe from this email</a>
+    <a href="<%= email_unsubscribe_url(token: @unsubscribe_token) %>" style="color: #4A90D9;">Unsubscribe from this email</a>
   <% else %>
-    <a href="<%= AppConstants.site_base_url %>/account?utm_source=email&amp;utm_medium=email" style="color: #4A90D9; text-decoration: underline;">Manage email preferences</a>
+    <a href="<%= AppConstants.site_base_url %>/account?utm_source=email&amp;utm_medium=email" style="color: #4A90D9;">Manage email preferences</a>
   <% end %>
 </p>

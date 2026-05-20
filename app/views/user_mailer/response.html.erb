@@ -1,14 +1,8 @@
-<!DOCTYPE html>
-<html>
-<head><meta charset="utf-8"></head>
-<body style="margin: 0; padding: 0;">
-  <div dir="ltr" style="font-size:small;font-family:arial,helvetica,sans-serif;color:#000000">
-    <%= body_to_html(@body, magic_link_urls: @magic_link_urls,
-          shorten_links: true, link_user: @user_email.user,
-          link_context: { user_email_id: @user_email.id }) %>
-    <% if @quoted_html %>
-      <%= @quoted_html %>
-    <% end %>
-  </div>
-</body>
-</html>
+<div dir="ltr" style="font-size:small;font-family:arial,helvetica,sans-serif;color:#000000">
+  <%= body_to_html(@body, magic_link_urls: @magic_link_urls,
+        shorten_links: true, link_user: @user_email.user,
+        link_context: { user_email_id: @user_email.id }) %>
+  <% if @quoted_html %>
+    <%= @quoted_html %>
+  <% end %>
+</div>

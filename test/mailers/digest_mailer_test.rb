@@ -32,7 +32,7 @@ class DigestMailerTest < ActionMailer::TestCase
     html = mail.html_part.body.to_s
     assert_includes html, "Hi Regular"
     assert_includes html, "-Garry"
-    assert_includes html, "Arial"
+    assert_includes html, "arial"
   end
 
   test "includes text part with raw body" do

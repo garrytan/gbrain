@@ -1,0 +1,17 @@
+name: response
+category: email_gmail_look
+mailer: UserMailer
+action: response
+description: |
+  Reply email sent in response to an inbound user reply. Includes a
+  quoted-reply blockquote (Gmail-style). Body fragment should be a bare
+  Gmail-compose shape; the <blockquote class="gmail_quote"> content may
+  legitimately include sanitized tables and is excluded from the
+  top-level <table> check.
+subject: "Re: Original outreach"
+body: |
+  Hi Regular,
+
+  Thanks for getting back to me. Glad to hear District 6 is on your radar — I'll loop you in when the next zoning update lands.
+
+  -g

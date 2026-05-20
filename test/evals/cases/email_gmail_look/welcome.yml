@@ -1,0 +1,17 @@
+name: welcome
+category: email_gmail_look
+mailer: UserMailer
+action: welcome
+description: |
+  Welcome email sent to a newly approved member. Should be a bare Gmail
+  fragment with no DOCTYPE/html/body wrapper, no special link styling
+  beyond Gmail's default blue.
+subject: "Welcome to Garry's List"
+body: |
+  Hi Regular,
+
+  You're in. The thing I'd watch for first is the weekly digest on Sundays — that's where everything lands.
+
+  Reply to this email if you ever want to flag a story or ask about your district. I read every reply.
+
+  -g

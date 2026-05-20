@@ -1,0 +1,25 @@
+name: digest
+category: email_gmail_look
+mailer: DigestMailer
+action: digest
+description: |
+  Weekly digest email rendered through DigestMailer. Body contains a
+  markdown article link and plain paragraphs. Should render as a bare
+  Gmail-compose fragment with no DOCTYPE, no <body style>, no padding,
+  and no text-decoration: underline anywhere in the body.
+subject: "Alameda County just settled the Pamela Price lawsuit"
+body: |
+  Hi Regular,
+
+  This one is infuriating. Alameda County just settled an anti-Asian discrimination lawsuit against Pamela Price's DA office for $800K of taxpayer money. Price faces zero personal liability and is running for DA again in June.
+
+  [Price's Anti-Asian Discrimination Cost Taxpayers $800K](https://garryslist.org/posts/pamela-price-settlement)
+
+  Also worth your time before the June ballots land. We put together an action voter guide synthesizing recommendations from trusted community partners who care about accountability, safety, and education.
+
+  [It's Here: The Garry's List Action Voter Guide](https://garryslist.org/posts/action-voter-guide)
+
+  Do you think Alameda voters actually recall what happened with Price, or does the $800K just disappear into the news cycle?
+
+  -Garry
+  Founder, garryslist.org

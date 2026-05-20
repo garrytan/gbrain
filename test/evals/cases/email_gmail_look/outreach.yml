@@ -1,0 +1,16 @@
+name: outreach
+category: email_gmail_look
+mailer: UserMailer
+action: outreach
+description: |
+  Outreach email sent to an existing member. Should be a bare Gmail
+  fragment with no wrapper boilerplate and no over-styled links.
+subject: "Quick question about your district"
+body: |
+  Hi Regular,
+
+  Following up on the housing thread — I wanted to ask if you've been to any of the District 6 meetings on the new zoning overlay.
+
+  No pressure to reply if you're swamped, but if you have notes I'd love to hear them.
+
+  -g
