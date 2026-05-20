@@ -63,6 +63,7 @@ defmodule GBrain do
       HealthDerivation,
       HealthMonitor,
       Inference,
+      Inference.AttachmentsBackfill,
       Inference.Daily,
       Inference.Keys,
       Inference.Anthropic.Key,
