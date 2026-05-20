@@ -213,16 +213,17 @@ defmodule GBrainWeb.MinistryChrome do
     """
   end
 
-  # ── Fleet sub-nav ────────────────────────────────────────────────
+  # ── Sub-nav ──────────────────────────────────────────────────────
   #
-  # The fleet section has three sibling pages — cockpit, inventory,
-  # drift — that share the `/ministry/fleet/*` URL space. Each page
-  # renders this nav strip at the top of its content so the operator
-  # can move between them without bouncing back to the sidebar.
+  # Generalized switcher strip for a ministry section that has
+  # sibling sub-pages sharing a URL prefix. Each page renders this
+  # near the top of its content so the operator can move laterally
+  # without bouncing back to the sidebar.
   #
-  # Kept as a single shared component rather than per-page tabs so a
-  # future sibling (e.g. "upgrades", "blast radius") slots in by
-  # adding one entry to `@fleet_subnav` below.
+  # Originally extracted from the fleet section (cockpit / inventory
+  # / drift) — see `@fleet_subnav` below for that section's items.
+  # Other sections that grow a sub-tab pattern declare their own list
+  # and pass it via `:items`.
 
   @fleet_subnav [
     %{key: :cockpit, label: "cockpit", href: "/ministry/fleet"},
@@ -231,22 +232,26 @@ defmodule GBrainWeb.MinistryChrome do
   ]
 
   @doc """
-  Sub-nav strip for the fleet section. Pass `:active` as one of
-  `:cockpit | :inventory | :drift`.
+  Generalized switcher strip. Pass a section label, a list of
+  `%{key, label, href}` items, and the currently-active key.
 
-      <.fleet_subnav active={:inventory} />
+      <.subnav label="fleet:" items={fleet_subnav_items()} active={:inventory} />
+
+  `:label` is the leading muted prefix (e.g. `fleet:`). Drop it to
+  render a label-less switcher.
   """
+  attr :label, :string, default: nil
+  attr :items, :list, required: true
   attr :active, :atom, required: true
+  attr :aria_label, :string, default: "Sub-navigation"
 
-  def fleet_subnav(assigns) do
-    assigns = assign(assigns, :items, @fleet_subnav)
-
+  def subnav(assigns) do
     ~H"""
     <nav
       class="px-8 pt-4 pb-3 border-b border-base-content/10 flex items-center gap-5 text-sm overflow-x-auto"
-      aria-label="Fleet sections"
+      aria-label={@aria_label}
     >
-      <span class="uppercase tracking-[0.18em] text-base-content/45">fleet:</span>
+      <span :if={@label} class="uppercase tracking-[0.18em] text-base-content/45">{@label}</span>
       <.link
         :for={item <- @items}
         navigate={item.href}
@@ -263,6 +268,60 @@ defmodule GBrainWeb.MinistryChrome do
         {item.label}
       </.link>
     </nav>
+    """
+  end
+
+  @doc """
+  Convenience for the fleet section — wraps `subnav/1` with the
+  fleet section's items so callers in `FleetLive`, `InventoryLive`,
+  `DriftLive` don't have to re-declare the list.
+
+      <.fleet_subnav active={:inventory} />
+  """
+  attr :active, :atom, required: true
+
+  def fleet_subnav(assigns) do
+    assigns = assign(assigns, :items, @fleet_subnav)
+
+    ~H"""
+    <.subnav label="fleet:" items={@items} active={@active} aria_label="Fleet sections" />
+    """
+  end
+
+  # ── Ticker strip ────────────────────────────────────────────────
+  #
+  # A row of label/value stats with vertical-bar separators between
+  # them. Used as a thin metadata bar near the top of a ministry
+  # page (`overview` → users/orgs/MRR; `inventory` → brains/orgs/
+  # distinct images). Pass `<.ticker_stat>` children as the inner
+  # block; mark the final one with `last` so the trailing separator
+  # is suppressed.
+
+  attr :aria_label, :string, default: "Totals"
+  slot :inner_block, required: true
+
+  def ticker_strip(assigns) do
+    ~H"""
+    <div
+      class="px-8 py-4 border-b border-base-content/10 flex items-baseline gap-0 text-sm overflow-x-auto"
+      aria-label={@aria_label}
+    >
+      {render_slot(@inner_block)}
+    </div>
+    """
+  end
+
+  attr :label, :string, required: true
+  attr :value, :string, required: true
+  attr :last, :boolean, default: false
+
+  def ticker_stat(assigns) do
+    ~H"""
+    <span class="flex items-baseline gap-2 pr-4 whitespace-nowrap">
+      <span class="text-sm uppercase tracking-[0.18em] text-base-content/55">{@label}</span>
+      <span class="text-sm">{@value}</span>
+      <span :if={not @last} class="text-base-content/20 pl-2" aria-hidden="true">│</span>
+    </span>
     """
   end
 

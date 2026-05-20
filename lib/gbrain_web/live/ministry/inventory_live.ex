@@ -20,7 +20,8 @@ defmodule GBrainWeb.Ministry.InventoryLive do
 
   alias GBrain.Fleet.Inventory
 
-  import GBrainWeb.MinistryChrome, only: [chrome: 1, fleet_subnav: 1]
+  import GBrainWeb.MinistryChrome,
+    only: [chrome: 1, fleet_subnav: 1, ticker_strip: 1, ticker_stat: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -70,10 +71,7 @@ defmodule GBrainWeb.Ministry.InventoryLive do
       </:actions>
 
       <%!-- Summary ticker --%>
-      <div
-        class="px-8 py-4 border-b border-base-content/10 flex items-baseline gap-0 text-sm overflow-x-auto"
-        aria-label="Inventory totals"
-      >
+      <.ticker_strip aria_label="Inventory totals">
         <.ticker_stat label="brains" value={Integer.to_string(@total_brains)} />
         <.ticker_stat label="orgs" value={Integer.to_string(@total_orgs)} />
         <.ticker_stat
@@ -85,7 +83,7 @@ defmodule GBrainWeb.Ministry.InventoryLive do
           value={Integer.to_string(length(@size_distribution))}
           last
         />
-      </div>
+      </.ticker_strip>
 
       <p class="px-8 pt-4 text-sm text-base-content/55">
         snapshotted {Calendar.strftime(@refreshed_at, "%Y-%m-%d %H:%M:%S UTC")}
@@ -215,22 +213,4 @@ defmodule GBrainWeb.Ministry.InventoryLive do
   # via the <span title=…> equivalent could be added if needed).
   defp short_image("registry.fly.io/" <> rest), do: rest
   defp short_image(other), do: other
-
-  # ── Ticker stat (mirrors the one in IndexLive — duplicated rather
-  # than extracted because the two pages are otherwise independent
-  # and a shared ticker component is premature) ─────────────────
-
-  attr :label, :string, required: true
-  attr :value, :string, required: true
-  attr :last, :boolean, default: false
-
-  defp ticker_stat(assigns) do
-    ~H"""
-    <span class="flex items-baseline gap-2 pr-4 whitespace-nowrap">
-      <span class="text-sm uppercase tracking-[0.18em] text-base-content/55">{@label}</span>
-      <span class="text-sm">{@value}</span>
-      <span :if={not @last} class="text-base-content/20 pl-2" aria-hidden="true">│</span>
-    </span>
-    """
-  end
 end

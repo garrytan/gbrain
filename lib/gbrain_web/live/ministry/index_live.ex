@@ -16,7 +16,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
   alias GBrain.Promos.PromoLink
 
   import Ecto.Query
-  import GBrainWeb.MinistryChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1, ticker_strip: 1, ticker_stat: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -142,10 +142,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
 
   defp ticker(assigns) do
     ~H"""
-    <div
-      class="px-8 py-4 border-b border-base-content/10 flex items-baseline gap-0 text-sm overflow-x-auto"
-      aria-label="System totals"
-    >
+    <.ticker_strip aria_label="System totals">
       <.ticker_stat label="users" value={Integer.to_string(@counts.users)} />
       <.ticker_stat label="orgs" value={Integer.to_string(@counts.orgs)} />
       <.ticker_stat label="harnesses" value={Integer.to_string(@counts.harnesses)} />
@@ -157,21 +154,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
         value={"$" <> format_dollars(@inference_7d_cents)}
         last
       />
-    </div>
-    """
-  end
-
-  attr :label, :string, required: true
-  attr :value, :string, required: true
-  attr :last, :boolean, default: false
-
-  defp ticker_stat(assigns) do
-    ~H"""
-    <span class="flex items-baseline gap-2 pr-4 whitespace-nowrap">
-      <span class="text-sm uppercase tracking-[0.18em] text-base-content/55">{@label}</span>
-      <span class="text-sm">{@value}</span>
-      <span :if={not @last} class="text-base-content/20 pl-2" aria-hidden="true">│</span>
-    </span>
+    </.ticker_strip>
     """
   end
 
