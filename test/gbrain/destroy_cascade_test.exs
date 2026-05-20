@@ -129,7 +129,7 @@ defmodule GBrain.DestroyCascadeTest do
       assert Repo.aggregate(from(t in CreditTransaction, where: t.org_id == ^org.id), :count) == 0
 
       assert Repo.aggregate(
-               from(k in Anthropic.Key, where: k.owner_org_id == ^org.id),
+               from(k in Anthropic.Key, where: k.custodian_org_id == ^org.id),
                :count
              ) == 0
 

@@ -77,21 +77,12 @@ defmodule GBrain.Harnesses do
         |> Map.put("org_id", org.id)
         |> Harness.create_changeset()
         |> Repo.insert()
-        |> auto_attach_customer_key()
     end
   end
 
-  # New harness inherits the org's customer-key defaults: if the org has an
-  # active anthropic or openai key on file, attach it. Otherwise the
-  # harness boots running on the system key. Zero-config default;
-  # customer never sees a setup screen unless they're on a customer-key-only
-  # plan (which is itself rare per the product thesis).
-  defp auto_attach_customer_key({:ok, %Harness{} = harness} = result) do
-    :ok = GBrain.Inference.Keys.auto_attach(harness)
-    result
-  end
-
-  defp auto_attach_customer_key(other), do: other
+  # Inference attachments happen in `record_entitlement/3` — the first
+  # point where the plan is known. A harness without an entitlement
+  # (mid-creation, synthetic test fixture) has no attachment by design.
 
   defp waitlist_passes?(nil), do: false
   defp waitlist_passes?(user), do: GBrain.Waitlist.approved?(user)
@@ -179,26 +170,37 @@ defmodule GBrain.Harnesses do
       }
       |> Map.merge(runtime)
 
-    case Repo.get_by(Entitlement, harness_id: harness_id) do
-      nil ->
-        attrs
-        |> Entitlement.changeset()
-        |> Repo.insert()
-
-      %Entitlement{} = existing ->
-        # On update, refresh runtime config only when the existing row
-        # has nil there — never silently retarget a brain that's
-        # already snapshotted. This keeps plan-file edits from leaking
-        # through the `record_entitlement` re-call path.
-        update_attrs =
+    result =
+      case Repo.get_by(Entitlement, harness_id: harness_id) do
+        nil ->
           attrs
-          |> Map.take([:stripe_subscription_id, :plan_id, :allowance_cents, :trial_ends_at])
-          |> Map.merge(refresh_runtime_only_if_nil(existing, runtime))
+          |> Entitlement.changeset()
+          |> Repo.insert()
 
-        existing
-        |> Entitlement.update_changeset(update_attrs)
-        |> Repo.update()
+        %Entitlement{} = existing ->
+          # On update, refresh runtime config only when the existing row
+          # has nil there — never silently retarget a brain that's
+          # already snapshotted. This keeps plan-file edits from leaking
+          # through the `record_entitlement` re-call path.
+          update_attrs =
+            attrs
+            |> Map.take([:stripe_subscription_id, :plan_id, :allowance_cents, :trial_ends_at])
+            |> Map.merge(refresh_runtime_only_if_nil(existing, runtime))
+
+          existing
+          |> Entitlement.update_changeset(update_attrs)
+          |> Repo.update()
+      end
+
+    # Stamp the inference attachments. Idempotent: only inserts when no
+    # row exists for (harness, provider). See
+    # docs/plans/explicit-inference-attachments.md.
+    with {:ok, _ent} <- result,
+         %Harness{} = harness <- Repo.get(Harness, harness_id) do
+      :ok = GBrain.Inference.Keys.attach_for_plan(harness, plan)
     end
+
+    result
   end
 
   defp plan_runtime_snapshot(nil), do: %{}
