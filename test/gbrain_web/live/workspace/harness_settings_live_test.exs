@@ -188,9 +188,18 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLiveTest do
       conn: conn,
       harness: harness
     } do
-      # Mirrors the staging legacy entitlements (ent 42, 43). Page
-      # must still render a Billing section without crashing.
-      {:ok, _} = Harnesses.record_entitlement(harness, "sub_legacy", nil)
+      # Mirrors the production legacy state (ent 1 with paid Stripe
+      # sub but nil plan_id, predates the `plan_id` column). The
+      # `validate_plan_id_when_paid/1` invariant on the changeset
+      # blocks creating this shape going forward, so seed it via a
+      # direct Repo insert that bypasses the changeset.
+      %GBrain.Harnesses.Entitlement{
+        harness_id: harness.id,
+        stripe_subscription_id: "sub_legacy",
+        plan_id: nil,
+        allowance_cents: nil
+      }
+      |> GBrain.Repo.insert!()
 
       {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
       explorer = GBrain.Plans.get("explorer")

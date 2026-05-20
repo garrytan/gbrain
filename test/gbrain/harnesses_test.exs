@@ -28,12 +28,24 @@ defmodule GBrain.HarnessesTest do
     test "record_entitlement creates the row first time, updates on subsequent calls" do
       harness = harness_fixture(org_fixture())
 
-      assert {:ok, ent1} = Harnesses.record_entitlement(harness, "sub_one")
+      assert {:ok, ent1} = Harnesses.record_entitlement(harness, "sub_one", "explorer")
       assert ent1.stripe_subscription_id == "sub_one"
 
-      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_two")
+      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_two", "explorer")
       assert ent2.id == ent1.id
       assert ent2.stripe_subscription_id == "sub_two"
+    end
+
+    test "record_entitlement rejects creating a paid row without a plan_id" do
+      # Invariant: if `stripe_subscription_id` is present, `plan_id`
+      # must also be set. Otherwise the row is invisible to the MRR
+      # query and the period-mint flow — the same legacy shape that
+      # bit ent 1 on prod (paid sub, nil plan_id, $200 missing from
+      # the dashboard).
+      harness = harness_fixture(org_fixture())
+
+      assert {:error, changeset} = Harnesses.record_entitlement(harness, "sub_paid")
+      assert changeset.errors[:plan_id] != nil
     end
 
     test "record_entitlement stamps plan_id + derives allowance_cents from the plan" do
@@ -117,14 +129,31 @@ defmodule GBrain.HarnessesTest do
     end
 
     test "record_entitlement update fills in nil runtime columns from the plan" do
-      # Legacy entitlement (allowance set but runtime columns nil)
-      # picks up runtime config the next time the webhook fires —
-      # equivalent to the backfill task but on the live path.
+      # A row inserted before the runtime-config columns existed
+      # (`docker_image`, `fly_size`, `memory_mb`, `volume_gb`) picks
+      # up those values the next time the webhook fires. The plan_id
+      # invariant prevents constructing such a row via the changeset
+      # today, so seed it the same way Ecto would have when those
+      # columns were absent — direct `Ecto.Changeset.change/2` bypass
+      # mimics the historical "no runtime columns yet" state.
       harness = harness_fixture(org_fixture())
 
-      assert {:ok, _ent1} = Harnesses.record_entitlement(harness, "sub_a")
-      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_a", "explorer")
+      legacy =
+        %GBrain.Harnesses.Entitlement{
+          harness_id: harness.id,
+          stripe_subscription_id: "sub_legacy",
+          plan_id: "explorer",
+          allowance_cents: 10_000,
+          docker_image: nil,
+          fly_size: nil,
+          memory_mb: nil,
+          volume_gb: nil
+        }
+        |> GBrain.Repo.insert!()
+
+      assert {:ok, ent2} = Harnesses.record_entitlement(harness, "sub_legacy", "explorer")
       explorer = GBrain.Plans.get("explorer")
+      assert ent2.id == legacy.id
       assert ent2.memory_mb == explorer.fly.memory_mb
       assert ent2.fly_size == explorer.fly.size
     end
@@ -187,7 +216,7 @@ defmodule GBrain.HarnessesTest do
     test "get_brain_by_subscription resolves through the entitlement" do
       org = org_fixture()
       harness = harness_fixture(org)
-      {:ok, _} = Harnesses.record_entitlement(harness, "sub_xyz")
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_xyz", "explorer")
 
       assert %{id: id} = Harnesses.get_brain_by_subscription("sub_xyz")
       assert id == harness.id
@@ -207,7 +236,7 @@ defmodule GBrain.HarnessesTest do
   describe "with_runtime/1" do
     test "preloads entitlement and machine + fly_detail" do
       harness = harness_fixture(org_fixture())
-      {:ok, _ent} = Harnesses.record_entitlement(harness, "sub_1")
+      {:ok, _ent} = Harnesses.record_entitlement(harness, "sub_1", "explorer")
 
       preloaded = Harnesses.with_runtime(harness)
       refute match?(%Ecto.Association.NotLoaded{}, preloaded.entitlement)
@@ -382,7 +411,7 @@ defmodule GBrain.HarnessesTest do
       # function must not even attempt the call. Proven by the absence of
       # a stripe_cancel_outcome=:canceled in the operator-event metadata.
       harness = harness_fixture(org_fixture())
-      {:ok, _} = Harnesses.record_entitlement(harness, "sub_xyz")
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_xyz", "explorer")
 
       GBrain.Infra.Adapters.Stub.with_agent(agent, fn ->
         assert :ok = Harnesses.delete(harness, cancel_subscription: false)

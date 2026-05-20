@@ -62,6 +62,7 @@ defmodule GBrain.Harnesses.Entitlement do
     |> validate_required([:harness_id])
     |> validate_number(:memory_mb, greater_than: 0)
     |> validate_number(:volume_gb, greater_than: 0)
+    |> validate_plan_id_when_paid()
     |> unique_constraint(:harness_id)
     |> unique_constraint(:stripe_subscription_id)
     |> foreign_key_constraint(:harness_id)
@@ -75,6 +76,47 @@ defmodule GBrain.Harnesses.Entitlement do
     )
     |> validate_number(:memory_mb, greater_than: 0)
     |> validate_number(:volume_gb, greater_than: 0)
+    |> validate_plan_id_when_paid()
     |> unique_constraint(:stripe_subscription_id)
   end
+
+  # When an entitlement has a Stripe subscription, it must also carry
+  # a `plan_id` — otherwise the row is invisible to the MRR query
+  # (`Harnesses.current_mrr_cents/0` filters `not is_nil(plan_id)`),
+  # and the period mint flow can't derive an allowance.
+  #
+  # This bit us three times in a row (Brad's harness 47 + Jamie's 48
+  # on staging, then ent 1 on prod with the May-13 schema-shape
+  # leftover). Catching it here keeps it from happening again at
+  # the source — at write time — instead of as another manual
+  # repair after the next anomaly shows up.
+  #
+  # Uses `get_field/2` so the check sees the FINAL row state (existing
+  # values + incoming changes), not just the changes — closes the
+  # "update that clears plan_id on a row that already has a sub" hole.
+  defp validate_plan_id_when_paid(changeset) do
+    sub = get_field(changeset, :stripe_subscription_id)
+    plan = get_field(changeset, :plan_id)
+
+    cond do
+      not present?(sub) ->
+        changeset
+
+      present?(plan) ->
+        changeset
+
+      true ->
+        add_error(
+          changeset,
+          :plan_id,
+          "must be set when stripe_subscription_id is present " <>
+            "(otherwise this entitlement is invisible to MRR and allowance derivation)"
+        )
+    end
+  end
+
+  defp present?(nil), do: false
+  defp present?(""), do: false
+  defp present?(s) when is_binary(s), do: true
+  defp present?(_), do: false
 end
