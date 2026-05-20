@@ -161,6 +161,14 @@ if config_env() != :test and creds["cloak_key"] not in [nil, ""] do
     ]
 end
 
+# Gate-bypass token secret. Used by `GBrain.Gates.Token` to mint +
+# verify short-lived JWTs that punch through the `:closed` gate (and
+# any future gate that opts into the token mechanism). Different per
+# target — leaking the staging secret can't be used against
+# production. Missing secret = gate has no bypass path; anonymous
+# traffic gets walled with no escape hatch.
+config :gbrain, :gate_secret, creds["gate_secret"]
+
 # Stripe
 stripe = creds["stripe"] || %{}
 

@@ -39,6 +39,10 @@ defmodule GBrainWeb.Gates.Waitlist do
       Auth.admin?(user) -> conn
       Waitlist.approved?(user) -> conn
       user -> deny(conn, user, "/waitlist/status", :unapproved)
+      # Anonymous on `/` already sees the chameleon waitlist landing —
+      # redirecting to `/` would loop if the marketing scope itself is
+      # gated. Let it through; the controller renders the right thing.
+      conn.request_path == "/" -> conn
       true -> deny(conn, nil, "/", :anonymous)
     end
   end

@@ -52,6 +52,7 @@ defmodule GBrain do
       Fleet.Recovery,
       Fleet.Stats,
       Fleet.Upgrades,
+      Gates.Token,
       Machines,
       Machines.Machine,
       Machines.Health,

@@ -37,11 +37,23 @@ defmodule GBrainWeb.Gates.WaitlistTest do
   end
 
   describe "call/2" do
-    test "anonymous request: halts and redirects to /", %{conn: conn} do
-      out = conn |> assign_user(nil) |> Gate.call([])
+    test "anonymous request on a non-`/` path: halts and redirects to /", %{conn: conn} do
+      out = conn |> Map.put(:request_path, "/workspace") |> assign_user(nil) |> Gate.call([])
 
       assert out.halted
       assert redirected_to(out) == "/"
+    end
+
+    test "anonymous request on `/`: passes through (terminus — `/` IS the waitlist landing)",
+         %{conn: conn} do
+      # Without this carve-out the gate would redirect `/` → `/`,
+      # an infinite loop now that the marketing scope is itself
+      # gated. The chameleon homepage controller renders the
+      # waitlist sign-in cta for anonymous visitors.
+      out = conn |> Map.put(:request_path, "/") |> assign_user(nil) |> Gate.call([])
+
+      refute out.halted
+      assert get_resp_header(out, "location") == []
     end
 
     test "signed-in unapproved user: halts and redirects to /waitlist/status",

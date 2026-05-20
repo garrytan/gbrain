@@ -81,9 +81,19 @@ defmodule GBrainWeb.Gates.WaitlistCoverageTest do
   defp gated_get_routes do
     GBrainWeb.Router.__routes__()
     |> Enum.filter(fn route ->
-      route.verb == :get and gated?(route) and not has_unfillable_param?(route.path)
+      route.verb == :get and gated?(route) and not has_unfillable_param?(route.path) and
+        not terminus?(route.path)
     end)
   end
+
+  # `/` is the waitlist gate's terminus — anonymous visitors land
+  # there and see the chameleon waitlist landing. The gate passes
+  # `/` through to avoid a redirect loop now that the marketing
+  # scope is itself gated (for the `:closed` gate). Excluded from
+  # the coverage walk because "every gated route redirects anon → /"
+  # tautologically can't apply to `/` itself.
+  defp terminus?("/"), do: true
+  defp terminus?(_), do: false
 
   defp gated?(route) do
     info = Phoenix.Router.route_info(GBrainWeb.Router, "GET", route.path, "localhost")

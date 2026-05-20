@@ -71,10 +71,13 @@ defmodule GBrainWeb.Router do
   end
 
   # ── Marketing site ─────────────────────────────────────────────
-  # Public, anonymous-friendly. Lives at the root.
+  # Public on open targets; walled by the `:closed` gate on staging.
+  # The `:gated` pipeline is a no-op when no gates are active (prod),
+  # the closed-gate wall (staging) when it is. See
+  # `GBrainWeb.Gates.Closed` for the token-punch bypass.
 
   scope "/", GBrainWeb.Marketing do
-    pipe_through [:browser, :public_throttle]
+    pipe_through [:browser, :public_throttle, :gated]
 
     get "/", HomeController, :index
     get "/home", HomeController, :home
