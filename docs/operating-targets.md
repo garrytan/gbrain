@@ -24,6 +24,30 @@ this specific deploy.**
   customers + invited BYOK testers immediately. The cost of pausing
   to confirm is low; the cost of an unwanted production deploy isn't.
 
+## Rule 0a-1. Closed targets need a gate-bypass token for anonymous access.
+
+When a target's manifest has `:closed` in its `gates:` list (currently
+staging), the marketing site walls anonymous traffic at `/closed`.
+Allow-listed signed-in users pass through. Everyone else — headless
+agents, AI-driven browser tests, partners outside the allow-list —
+needs a short-lived JWT minted from the target's `gate_secret`:
+
+```
+TARGET=staging TTL=15m LABEL=cypress-tests mix gbrain.gate.mint
+```
+
+Outputs the token + the URL. Append `?gate_token=<jwt>` to any URL on
+the target's host; the gate verifies, drops a signed cookie scoped to
+the token's TTL, and redirects to the same URL without the param.
+
+**The gate's max-TTL is the policy, not the token's claim.** A token
+signed for 6h presented to a 30m gate is rejected — bounds blast
+radius when a `gate_secret` leaks. The current cap is 30 min.
+
+Full walkthrough lives in the `staging-access` skill
+(`.claude/skills/staging-access/SKILL.md`). Implementation in
+`GBrain.Gates.Token` + `GBrainWeb.Gates.Closed`.
+
 ## Rule 0b. Per-target credentials live in two places.
 
 - **`.envrc` at the repo root** (gitignored, direnv-format bash)
