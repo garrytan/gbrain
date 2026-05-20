@@ -107,7 +107,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
       :token_missing -> reply_unauthorized(conn, "missing inference token")
       :token_not_found -> reply_unauthorized(conn, "invalid or revoked inference token")
       {:shutoff, _row} -> reply_shutoff(conn)
-      :insufficient_credit -> reply_out_of_credit(conn)
+      {:insufficient_credit, consumer} -> reply_out_of_credit(conn, consumer)
       {:error, {:body_too_large, _}} -> reply_error(conn, 413, "request body too large")
       {:error, {:body_read, _}} -> reply_error(conn, 400, "could not read request body")
       {:error, reason} -> reply_bad_gateway(conn, reason)
@@ -125,7 +125,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   defp pre_flight_balance(consumer, _customer_key) do
     case Credits.pre_flight_check(consumer) do
       :ok -> :ok
-      :insufficient -> :insufficient_credit
+      :insufficient -> {:insufficient_credit, consumer}
     end
   end
 
@@ -646,14 +646,24 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # concept the customer might map to their BYOK key. This is in fact
   # a gbrain-platform-level state (the entitlement has no allowance
   # period to debit against, or the period is fully consumed).
-  defp reply_out_of_credit(conn) do
+  defp reply_out_of_credit(conn, consumer) do
     json_resp(conn, 402, %{
       error: "out_of_credit",
       message:
         "This brain has no inference credit available in the current billing period. " <>
-          "Add credits or wait for the next renewal."
+          "Add credits at " <> settings_url(consumer) <> " or wait for the next renewal."
     })
   end
+
+  # Build the brain's Settings URL so the message body in the 402
+  # response carries a clickable destination. The openclaw runtime
+  # surfaces this string verbatim in the chat error, so customers
+  # have one click from "I'm stuck" to the bill + top-up entry point.
+  defp settings_url({:harness, harness_id}) do
+    GBrainWeb.Endpoint.url() <> "/workspace/harnesses/#{harness_id}/settings"
+  end
+
+  defp settings_url(_), do: GBrainWeb.Endpoint.url() <> "/workspace"
 
   defp reply_error(conn, status, reason) do
     json_resp(conn, status, %{error: reason})

@@ -103,4 +103,100 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLiveTest do
       assert html =~ "Delete agent"
     end
   end
+
+  describe "billing section" do
+    # The Billing section is the per-brain bill: what plan, monthly
+    # cost, this period's inference budget, org-level credit balance
+    # + a link out to the org billing page for history / top-ups.
+    # Per `feedback_billing_calm_not_anxious.md`, this is the only
+    # place per-brain billing info appears — no nav badges, no
+    # persistent banners.
+
+    setup %{conn: conn} do
+      org = org_fixture()
+      harness = harness_fixture(org)
+      conn = session_as(conn, admin_user(org))
+      {:ok, conn: conn, org: org, harness: harness}
+    end
+
+    test "shows plan name + monthly cost for a platform brain", %{
+      conn: conn,
+      org: org,
+      harness: harness
+    } do
+      # Stamp an explorer-plan entitlement so the page can render
+      # the platform-plan branch with a real plan.
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_test", "explorer")
+
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+      explorer = GBrain.Plans.get("explorer")
+
+      assert html =~ "Billing"
+      assert html =~ explorer.name
+      # Monthly cost rendered as $NN.CC
+      assert html =~ "$#{div(explorer.stripe.price_cents, 100)}"
+
+      # Link out to the org billing page is present.
+      assert html =~ "/workspace/orgs/#{org.id}/billing"
+    end
+
+    test "renders the BYOK section (provider links, no allowance numbers)", %{
+      conn: conn,
+      org: org,
+      harness: harness
+    } do
+      # BYOK brains without a customer key on file get bounced to the
+      # setup-key wizard by `CustomerKeyGateMount`. Attach a key so the
+      # Settings page actually renders.
+      {:ok, _} =
+        GBrain.Inference.Keys.set_customer_key(
+          admin_user(org),
+          :anthropic,
+          "sk-ant-test-byok-#{System.unique_integer([:positive])}",
+          validator: fn _, _ -> :ok end
+        )
+
+      {:ok, _} = Harnesses.record_entitlement(harness, nil, "bring-your-own-key")
+
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      assert html =~ "console.anthropic.com"
+      assert html =~ "platform.openai.com"
+      # BYOK never shows allowance numbers — we don't track them.
+      refute html =~ "Inference budget"
+      refute html =~ "remaining of"
+    end
+
+    test "platform brain with no current period shows the 'no budget yet' fallback", %{
+      conn: conn,
+      harness: harness
+    } do
+      # Entitlement exists with allowance_cents stamped, but no
+      # AllowancePeriod yet (the missing-period state Brad's harness
+      # 47 hit before the manual mint). The page must still render —
+      # not crash on nil — and tell the user the budget isn't configured
+      # for this period.
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_no_period", "explorer")
+
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      assert html =~ "No budget configured for this period"
+      refute html =~ "remaining of"
+    end
+
+    test "legacy entitlement with nil plan_id falls back to explorer", %{
+      conn: conn,
+      harness: harness
+    } do
+      # Mirrors the staging legacy entitlements (ent 42, 43). Page
+      # must still render a Billing section without crashing.
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_legacy", nil)
+
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+      explorer = GBrain.Plans.get("explorer")
+
+      assert html =~ "Billing"
+      assert html =~ explorer.name
+    end
+  end
 end

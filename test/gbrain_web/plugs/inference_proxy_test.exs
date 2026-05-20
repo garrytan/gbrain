@@ -194,6 +194,11 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
       # Customer-facing message; no internal vocab.
       refute body["message"] =~ "allowance"
       refute body["message"] =~ "mothership"
+      # The 402 message carries the brain's Settings URL so openclaw
+      # surfaces a clickable destination in the chat error. Pinned so
+      # a future refactor doesn't strip the URL silently.
+      assert body["message"] =~ "/workspace/harnesses/"
+      assert body["message"] =~ "/settings"
     end
 
     test "no usage row is written when pre-flight rejects",

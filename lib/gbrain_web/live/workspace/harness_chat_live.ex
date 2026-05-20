@@ -20,7 +20,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Harnesses, RateLimit}
+  alias GBrain.{Credits, Harnesses, Plans, RateLimit}
   alias GBrain.Harnesses.{Chats, Harness, Lifecycle}
   alias GBrain.Harnesses.Message
   alias GBrainWeb.Workspace.HarnessAccess
@@ -80,6 +80,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
              |> assign(:log, persisted_log(harness))
              |> assign(:compute_health, nil)
              |> assign(:compute_health_at, nil)
+             |> assign(:credit_state, compute_credit_state(harness, org))
              |> maybe_refresh_compute_health()}
         end
     end
@@ -586,6 +587,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
           status={@status}
           section={{:chat, @chat.id}}
         />
+        <.credit_low_banner :if={@credit_state == :low} harness={@harness} />
         <div class="flex-1 min-h-0 relative">
           <%= case status_kind(@status) do %>
             <% :ready -> %>
@@ -623,6 +625,34 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # Page-private. The sidebar lives in
   # `GBrainWeb.Workspace.HarnessSidebar.Components` because it's shared
   # with the skills page.
+
+  attr :harness, :map, required: true
+
+  # Slim band shown at the top of the chat surface when the brain's
+  # period allowance + org credits drops below the "could break their
+  # flow" threshold (see `compute_credit_state/2`). Hidden whenever
+  # things are calm; not a persistent indicator. Link goes to the
+  # brain's Settings page where the bill, credits, and top-up entry
+  # point live.
+  defp credit_low_banner(assigns) do
+    ~H"""
+    <div
+      role="status"
+      class="border-y border-warning/40 bg-warning/5 text-sm px-4 py-3 sm:px-6 lg:px-8 flex items-center gap-3"
+    >
+      <span class="text-warning" aria-hidden="true">⚠</span>
+      <p class="min-w-0">
+        Running low on inference credit. Top up to keep this brain going.
+        <.link
+          navigate={~p"/workspace/harnesses/#{@harness.id}/settings"}
+          class="ml-1 underline underline-offset-4 hover:text-primary"
+        >
+          View bill →
+        </.link>
+      </p>
+    </div>
+    """
+  end
 
   attr :harness, :map, required: true
   attr :chat, :map, required: true
@@ -1059,5 +1089,53 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
       </ol>
     </details>
     """
+  end
+
+  # ── Credit state ────────────────────────────────────────────────
+  #
+  # Per `feedback_billing_calm_not_anxious`: the chat surface is calm
+  # by default — no badge, no persistent indicator. We compute one
+  # piece of state on mount, `:credit_state`, and only render the
+  # warning band when it's `:low`. BYOK brains are always `:byok`
+  # (we don't track their spend). `:out` means the next inference
+  # call WILL 402; the user is about to see that error in chat anyway
+  # — the band would be redundant.
+
+  defp compute_credit_state(%Harness{} = harness, org) do
+    plan = settings_plan(harness)
+
+    cond do
+      plan && plan.inference.customer_key ->
+        :byok
+
+      true ->
+        period = Credits.current_period_for(harness)
+        org_credits = (org && org.customer_credits_cents) || 0
+        classify_credit(period, org_credits)
+    end
+  end
+
+  defp settings_plan(%Harness{entitlement: %{plan_id: id}}) when is_binary(id) and id != "" do
+    Plans.get(id) || Plans.get("explorer")
+  end
+
+  defp settings_plan(_), do: Plans.get("explorer")
+
+  # Threshold: max(10% of period allowance, $1). Above this combined
+  # balance, calm. Below it, low. At zero (or no period), :out — the
+  # user's already broken; the chat-error message handles that case.
+  defp classify_credit(nil, org_credits) do
+    if org_credits > 0, do: :ok, else: :out
+  end
+
+  defp classify_credit(period, org_credits) do
+    remaining = period.allowance_cents - period.consumed_cents + org_credits
+    threshold = max(div(period.allowance_cents, 10), 100)
+
+    cond do
+      remaining <= 0 -> :out
+      remaining < threshold -> :low
+      true -> :ok
+    end
   end
 end
