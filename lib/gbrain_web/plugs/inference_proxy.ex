@@ -650,7 +650,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     json_resp(conn, 402, %{
       error: "out_of_credit",
       message:
-        "This brain has no inference credit available in the current billing period. " <>
+        "This brain has run out of credit for this billing period. " <>
           "Add credits at " <> settings_url(consumer) <> " or wait for the next renewal."
     })
   end

@@ -642,7 +642,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     >
       <span class="text-warning" aria-hidden="true">⚠</span>
       <p class="min-w-0">
-        Running low on inference credit. Top up to keep this brain going.
+        Running low on credit. Top up to keep this brain going.
         <.link
           navigate={~p"/workspace/harnesses/#{@harness.id}/settings"}
           class="ml-1 underline underline-offset-4 hover:text-primary"

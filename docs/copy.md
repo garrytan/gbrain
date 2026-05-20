@@ -13,6 +13,13 @@ apply to anything a user reads.
 - **Concrete over abstract.** Name the thing (a 90-page staff report,
   the SEC, City Hall) instead of describing the category (long
   documents, regulatory bodies, government).
+- **Talk to humans, not engineers.** We aren't selling AI to tech
+  folks. Skip the ML / dev vocabulary even when it would technically
+  be correct: "inference" → "credit" or "usage", "tokens" → don't
+  surface them at all if you can avoid it, "context window" →
+  describe the limit in human terms ("a few hundred pages of
+  reading at a time"), "model" → "this brain". The reader knows
+  there's an AI under the hood; they don't need the receipt.
 - **Never dumb it down.** A technical reader should not roll their
   eyes. A non-technical reader should not get lost. Both are reading
   the same sentence.
