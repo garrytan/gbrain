@@ -26,7 +26,7 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
     harnesses =
       from(b in Harness,
         order_by: [asc: b.org_id, asc: b.id],
-        preload: [machine: :fly_detail]
+        preload: [:entitlement, machine: :fly_detail]
       )
       |> Repo.all()
 
@@ -66,6 +66,7 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
               <th class="text-left font-normal py-2 w-16">id</th>
               <th class="text-left font-normal py-2">name</th>
               <th class="text-left font-normal py-2 w-20">org</th>
+              <th class="text-left font-normal py-2 w-24">plan</th>
               <th class="text-left font-normal py-2 w-32">status</th>
               <th class="text-right font-normal py-2 w-24 px-3">platform 7d</th>
               <th class="text-right font-normal py-2 w-24 px-3">customer 7d</th>
@@ -78,6 +79,7 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
               <td class="py-2 tabular-nums text-base-content/70">{harness.id}</td>
               <td class="py-2">{harness.name}</td>
               <td class="py-2 tabular-nums text-base-content/70">{harness.org_id}</td>
+              <.plan_cell entitlement={harness.entitlement} />
               <td class="py-2">
                 <span class="uppercase tracking-[0.18em] text-sm">
                   {Harnesses.derive_status(harness)}
@@ -116,6 +118,53 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
     </td>
     """
   end
+
+  attr :entitlement, :any, required: true
+
+  # Render the entitlement's plan as a short label. Paid platform
+  # plans (Explorer, future tiers) get the plan's display name;
+  # `bring-your-own-key` gets the short `BYOK` tag so it doesn't
+  # blow up the column width. A nil `plan_id` (legacy entitlement
+  # or no entitlement yet) renders as `—`, which is itself a signal
+  # — Brad's "denote paid harnesses" check.
+  defp plan_cell(assigns) do
+    label = plan_label(assigns.entitlement)
+    paid? = is_paid_plan?(assigns.entitlement)
+    assigns = assigns |> assign(:label, label) |> assign(:paid?, paid?)
+
+    ~H"""
+    <td class={[
+      "py-2 text-sm",
+      if(@paid?, do: "text-base-content", else: "text-base-content/55")
+    ]}>
+      {@label}
+    </td>
+    """
+  end
+
+  defp plan_label(%GBrain.Harnesses.Entitlement{plan_id: "bring-your-own-key"}), do: "BYOK"
+
+  defp plan_label(%GBrain.Harnesses.Entitlement{plan_id: id}) when is_binary(id) and id != "" do
+    case GBrain.Plans.get(id) do
+      %{name: name} -> name
+      _ -> id
+    end
+  end
+
+  defp plan_label(_), do: "—"
+
+  # "Paid" = a platform plan with a non-zero monthly price.
+  # BYOK / comp / nil-plan are not paid, even though they may
+  # have a stripe subscription (BYOK comp grants don't).
+  defp is_paid_plan?(%GBrain.Harnesses.Entitlement{plan_id: id})
+       when is_binary(id) and id != "" do
+    case GBrain.Plans.get(id) do
+      %{stripe: %{price_cents: cents}} when is_integer(cents) and cents > 0 -> true
+      _ -> false
+    end
+  end
+
+  defp is_paid_plan?(_), do: false
 
   defp burn_for(map, harness_id, key) do
     case Map.get(map, harness_id) do
