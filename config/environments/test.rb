@@ -51,3 +51,23 @@ Rails.application.configure do
   # Raise error when a before_action's only/except options reference missing actions.
   config.action_controller.raise_on_missing_callback_actions = true
 end
+
+# AWS SDK fast-fail in tests. Defaults are retry_limit: 3 with exponential
+# backoff (~20s/attempt) and http_open_timeout: 15 — a single leaked S3 call
+# can wedge a parallel worker for ~3min. The Net::HTTP guard in
+# test_helper.rb intentionally lets *.amazonaws.com pass through to preserve
+# presigned-URL and stub-via-resource test patterns; this caps the blast
+# radius so any leaked S3 call fails in ~3s instead of ~3min.
+#
+# DO NOT mutate Aws.config from inside a test (e.g., Aws.config.update(...)
+# mid-suite). This config is applied ONCE at boot and never restored — a
+# test that overwrites these values silently re-enables wedges for every
+# subsequent test in the worker. Verified zero existing callers as of this
+# PR; if you need to override for a single test, construct a fresh
+# Aws::S3::Client.new(retry_limit: ..., http_open_timeout: ...) explicitly
+# rather than mutating the global.
+Aws.config.update(
+  retry_limit:        0,
+  http_open_timeout:  1,
+  http_read_timeout:  2
+)

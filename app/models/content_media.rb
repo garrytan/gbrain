@@ -62,7 +62,9 @@ class ContentMedia < ApplicationRecord
   has_one :thumbnail_for, class_name: "ContentMedia", foreign_key: :thumbnail_id
 
   # IMPORTANT: Never call file.purge! See warning at top of class.
-  has_one_attached :file, service: :amazon do |attachable|
+  # Test env uses :test (Disk) — explicit :amazon would otherwise upload to
+  # the prod bucket from every test run that creates a ContentMedia.
+  has_one_attached :file, service: (Rails.env.test? ? :test : :amazon) do |attachable|
     attachable.variant :large, resize_to_limit: [1200, 1200]
     attachable.variant :medium, resize_to_limit: [800, 800]
     attachable.variant :thumb, resize_to_limit: [300, 300]

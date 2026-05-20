@@ -63,7 +63,9 @@ class VideoFrameExtractor
     temp_path = Rails.root.join("tmp", "video_#{@video_media.id}_#{SecureRandom.hex(4)}.mp4").to_s
     url = @video_media.public_url
 
-    URI.open(url) do |remote|
+    # Socket-level timeouts so a wedged CDN connection can't hold a worker
+    # forever. See CLAUDE.md "HTTP client timeouts" rule.
+    URI.open(url, open_timeout: 5, read_timeout: 60) do |remote| # rubocop:disable Security/Open
       File.open(temp_path, "wb") do |file|
         file.write(remote.read)
       end

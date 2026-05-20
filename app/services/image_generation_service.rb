@@ -144,8 +144,20 @@ class ImageGenerationService
     end
   end
 
+  # Socket-level timeouts so a wedged TLS connection to the image-host CDN
+  # can't block a worker indefinitely. See CLAUDE.md "HTTP client timeouts"
+  # rule and the test-suite parallel-worker incident (Faraday.get with no
+  # timeout held an S3-backed CDN socket in CLOSE_WAIT, wedging the suite
+  # at 99%). Kept as `Faraday.get(...) { ... }` rather than `Faraday.new`
+  # so the existing test stub `Faraday.stubs(:get)` keeps working.
+  IMAGE_DOWNLOAD_OPEN_TIMEOUT = 5   # seconds — TCP connect
+  IMAGE_DOWNLOAD_READ_TIMEOUT = 60  # seconds — full image body (large PNGs)
+
   def download_from_url(image_url)
-    response = Faraday.get(image_url)
+    response = Faraday.get(image_url) do |req|
+      req.options.open_timeout = IMAGE_DOWNLOAD_OPEN_TIMEOUT
+      req.options.timeout      = IMAGE_DOWNLOAD_READ_TIMEOUT
+    end
     raise "Image download failed: HTTP #{response.status}" unless response.success?
 
     image_data = response.body

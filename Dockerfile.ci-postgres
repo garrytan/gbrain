@@ -1,4 +1,12 @@
-FROM postgis/postgis:17-3.5
+# Pinned to a specific PG point release so CI and local Homebrew Postgres
+# generate identical structure.sql. The floating `17-3.5` tag tracks
+# whatever postgis publishes for PG 17 today; minor version drift between
+# CI (was `17-3.5` floating) and local Homebrew (17.10+) changes the
+# canonical CHECK-constraint serialization (with/without `::text[]` cast),
+# producing constant structure.sql churn in working trees. Bump this in
+# lockstep with the Homebrew `postgresql@17` formula version on developer
+# machines.
+FROM postgis/postgis:17.10-3.5
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends postgresql-17-pgvector \

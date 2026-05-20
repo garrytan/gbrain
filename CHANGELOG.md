@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.19.7] - 2026-05-20
+
+### Changed
+- **Full test suite no longer wedges on leaked S3 connections.** Three layers of hardening:
+  - `config/environments/test.rb` sets `Aws.config.update(retry_limit: 0, http_open_timeout: 1, http_read_timeout: 2)` so any leaked AWS SDK call fails in ~3s instead of the SDK's default ~3min (retry_limit 3 with exponential backoff). Verified via `test/integration/aws_fast_fail_test.rb` which asserts both global config and per-client merged config.
+  - `ImageGenerationService#download_from_url` and `VideoFrameExtractor#download_video` now set socket-level timeouts at the Faraday/URI.open call site (CLAUDE.md "HTTP client timeouts" rule). Raw HTTP calls bypass `Aws.config` so they need their own timeouts. Previously held an S3-backed CDN socket in CLOSE_WAIT and wedged the suite at 99%.
+  - `ContentMedia#file`, `EmailAttachment#file`, `HighlightSet#composited_file` now use `service: (Rails.env.test? ? :test : :amazon)` so tests don't upload to the prod S3 bucket. The hard-coded `:amazon` was bypassing `config.active_storage.service = :test` and triggering real S3 calls from ~70 tests that exercise content media.
+- **Tool versions pinned to stop `db/structure.sql` + `package-lock.json` churn.** Local Postgres 17.10 (Homebrew) generated array-cast CHECK constraint syntax that differed from CI's pinned image, producing recurring "cosmetic" diffs on every workspace. Same problem with npm/node versions and `package-lock.json`. Pinned versions in `Dockerfile`, `package.json` engines, `.nvmrc`, `.tool-versions` so every workspace serializes the same way.
+
+### Fixed
+- **`gold_standard_seeds` rake task** no longer hangs on slow CDN connections — `URI.open` now sets `open_timeout: 5, read_timeout: 60`.
+
 ## [1.34.19.6] - 2026-05-19
 
 ### Fixed

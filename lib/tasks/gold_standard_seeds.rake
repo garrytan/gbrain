@@ -924,7 +924,9 @@ namespace :seeds do
             content_type: media.file.content_type
           )
         elsif media.original_url.present?
-          image_data = URI.open(media.original_url).read
+          # Socket-level timeouts so a wedged CDN connection can't hang the
+          # seed task. See CLAUDE.md "HTTP client timeouts" rule.
+          image_data = URI.open(media.original_url, open_timeout: 5, read_timeout: 60).read
           filename = File.basename(URI.parse(media.original_url).path).presence || "image.jpg"
           post.featured_image.attach(
             io: StringIO.new(image_data),

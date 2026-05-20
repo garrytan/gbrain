@@ -53,7 +53,8 @@ class HighlightSet < ApplicationRecord
   belongs_to :content_media
   belongs_to :user
 
-  has_one_attached :composited_file, service: :amazon
+  # Test env uses :test (Disk); prod uses :amazon. See ContentMedia.
+  has_one_attached :composited_file, service: (Rails.env.test? ? :test : :amazon)
 
   validates :content_media, presence: true
   validates :user, presence: true

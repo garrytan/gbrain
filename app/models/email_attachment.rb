@@ -28,7 +28,8 @@ class EmailAttachment < ApplicationRecord
 
   belongs_to :user_reply
 
-  has_one_attached :file, service: :amazon
+  # Test env uses :test (Disk); prod uses :amazon. See ContentMedia.
+  has_one_attached :file, service: (Rails.env.test? ? :test : :amazon)
 
   validates :resend_attachment_id, presence: true, uniqueness: true
   validates :filename, presence: true
