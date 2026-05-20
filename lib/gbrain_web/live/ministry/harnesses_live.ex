@@ -16,6 +16,10 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
 
   alias GBrain.Harnesses
   alias GBrain.Harnesses.Harness
+  alias GBrain.Inference.Anthropic.HarnessKey, as: AnthropicAttachment
+  alias GBrain.Inference.Anthropic.Key, as: AnthropicKey
+  alias GBrain.Inference.OpenAI.HarnessKey, as: OpenAIAttachment
+  alias GBrain.Inference.OpenAI.Key, as: OpenAIKey
   alias GBrain.Inference.Reports
   alias GBrain.Repo
   import Ecto.Query
@@ -37,11 +41,31 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
       |> Reports.by_harness()
       |> Map.new(fn row -> {row.harness_id, row} end)
 
+    harness_ids = Enum.map(harnesses, & &1.id)
+
+    anthropic_attachments =
+      load_attachments(AnthropicAttachment, :anthropic_key, harness_ids)
+
+    openai_attachments =
+      load_attachments(OpenAIAttachment, :openai_key, harness_ids)
+
     {:ok,
      socket
      |> assign(:page_title, "admin · agents")
      |> assign(:harnesses, harnesses)
-     |> assign(:burn_by_harness, burn_by_harness)}
+     |> assign(:burn_by_harness, burn_by_harness)
+     |> assign(:anthropic_attachments, anthropic_attachments)
+     |> assign(:openai_attachments, openai_attachments)}
+  end
+
+  # One query per provider, preloading the key so the cell can show
+  # custodian + hint without N+1. Indexed by harness_id.
+  defp load_attachments(_schema, _preload, []), do: %{}
+
+  defp load_attachments(schema, preload, harness_ids) do
+    from(a in schema, where: a.harness_id in ^harness_ids, preload: ^[preload])
+    |> Repo.all()
+    |> Map.new(fn a -> {a.harness_id, a} end)
   end
 
   @impl true
@@ -67,6 +91,7 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
               <th class="text-left font-normal py-2">name</th>
               <th class="text-left font-normal py-2 w-20">org</th>
               <th class="text-left font-normal py-2 w-24">plan</th>
+              <th class="text-left font-normal py-2 w-44">inference</th>
               <th class="text-left font-normal py-2 w-32">status</th>
               <th class="text-right font-normal py-2 w-24 px-3">platform 7d</th>
               <th class="text-right font-normal py-2 w-24 px-3">customer 7d</th>
@@ -80,6 +105,10 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
               <td class="py-2">{harness.name}</td>
               <td class="py-2 tabular-nums text-base-content/70">{harness.org_id}</td>
               <.plan_cell entitlement={harness.entitlement} />
+              <.inference_cell
+                anthropic={Map.get(@anthropic_attachments, harness.id)}
+                openai={Map.get(@openai_attachments, harness.id)}
+              />
               <td class="py-2">
                 <span class="uppercase tracking-[0.18em] text-sm">
                   {Harnesses.derive_status(harness)}
@@ -165,6 +194,47 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
   end
 
   defp is_paid_plan?(_), do: false
+
+  attr :anthropic, :any, required: true
+  attr :openai, :any, required: true
+
+  # Stacked rows, one per provider:
+  #   "platform"            → :platform key (env-bytes)
+  #   "customer · …AAAA"    → customer key (key_hint suffix)
+  #   "—"                   → no attachment (BYOK without a key, or
+  #                            a backfill miss; proxy 402s)
+  defp inference_cell(assigns) do
+    ~H"""
+    <td class="py-2 text-sm leading-tight">
+      <div class="text-base-content/80">
+        <span class="text-base-content/50">ant</span>
+        {anthropic_label(@anthropic)}
+      </div>
+      <div class="text-base-content/80">
+        <span class="text-base-content/50">oai</span>
+        {openai_label(@openai)}
+      </div>
+    </td>
+    """
+  end
+
+  defp anthropic_label(nil), do: "—"
+
+  defp anthropic_label(%{anthropic_key: %AnthropicKey{} = key}) do
+    case AnthropicKey.type(key) do
+      :platform -> "platform"
+      :customer -> "customer · " <> (key.key_hint || "")
+    end
+  end
+
+  defp openai_label(nil), do: "—"
+
+  defp openai_label(%{openai_key: %OpenAIKey{} = key}) do
+    case OpenAIKey.type(key) do
+      :platform -> "platform"
+      :customer -> "customer · " <> (key.key_hint || "")
+    end
+  end
 
   defp burn_for(map, harness_id, key) do
     case Map.get(map, harness_id) do

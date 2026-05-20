@@ -13,13 +13,17 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
 
   alias GBrain.Inference
   alias GBrain.Inference.Usage
-  alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
+  alias GBrain.Harnesses
   alias GBrain.Repo
 
   setup do
     org = org_fixture()
     harness = harness_fixture(org)
-    {:ok, _ent} = HarnessEntitlement.changeset(%{harness_id: harness.id}) |> Repo.insert()
+
+    # record_entitlement stamps a :platform inference attachment as a
+    # side effect — the proxy now refuses unattached brains. Tests that
+    # need a BYOK / unattached harness override this in their own setup.
+    {:ok, _ent} = Harnesses.record_entitlement(harness, "sub_test_proxy", "explorer")
     {:ok, token} = Inference.mint_token({:harness, harness.id})
 
     %{harness: harness, token: token}

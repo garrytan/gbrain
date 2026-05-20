@@ -1,23 +1,34 @@
 defmodule GBrain.Inference.Anthropic.KeysTest do
   @moduledoc """
-  Pins the customer-key lifecycle: set_customer_key inserts a key, auto-attaches to
-  every harness in the user's org; rotation soft-deletes the prior;
-  soft_delete clears the attachments; resolve_for_harness reads
-  through the junction.
+  Pins the custodian-key model end to end:
 
-  Security-relevant: every assertion that mentions the encrypted_key
-  bytes is also implicitly testing the Cloak round-trip — schema reads
-  return plaintext because the field type is `GBrain.Encrypted.Binary`.
+    * `set_customer_key` inserts a key with `custodian_org_id` set,
+      soft-deletes prior keys, and fans out a `:customer` attachment
+      to every BYOK harness in the org (NOT to platform-billed brains).
+    * `attach_for_plan` inserts the right attachment kind based on
+      plan: customer key for BYOK, platform key for platform plans.
+    * `resolve_attachment` returns the row with the key preloaded.
+    * Platform rows (custodian_org_id IS NULL) are excluded from every
+      list / count helper.
+
+  Per docs/plans/explicit-inference-attachments.md.
   """
 
   use GBrain.DataCase, async: true
 
   alias GBrain.Inference.Anthropic.{Key, HarnessKey, Keys}
+  alias GBrain.Harnesses
   alias GBrain.Repo
+  import Ecto.Query
 
   import GBrain.TestHelpers
 
   defp valid_validator, do: fn _key -> :ok end
+
+  defp byok!(harness) do
+    {:ok, _ent} = Harnesses.record_entitlement(harness, nil, "bring-your-own-key")
+    harness
+  end
 
   describe "set_customer_key/3" do
     test "rejects an empty key without hitting the validator" do
@@ -37,8 +48,8 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
                  validator: fn _ -> {:error, :invalid_key} end
                )
 
-      # Nothing landed.
-      assert Repo.aggregate(Key, :count, :id) == 0
+      # No customer keys landed (the platform row is unaffected).
+      assert Repo.aggregate(Key.customers_query(), :count, :id) == 0
     end
 
     test "errors when the user has no org" do
@@ -48,24 +59,24 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
                Keys.set_customer_key(orphan, "sk-ant-test", validator: valid_validator())
     end
 
-    test "inserts a key, hashes it, and attaches to every harness in the org" do
+    test "inserts a key, hashes it, and fans out to every BYOK harness in the org" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
-      h1 = harness_fixture(org)
-      h2 = harness_fixture(org)
+      h1 = byok!(harness_fixture(org))
+      h2 = byok!(harness_fixture(org))
 
       assert {:ok, key} =
                Keys.set_customer_key(payor, "sk-ant-paid-AAAA", validator: valid_validator())
 
-      assert key.owner_org_id == org.id
+      assert key.custodian_org_id == org.id
       assert key.added_by_user_id == payor.id
       assert key.key_hint == "…AAAA"
       assert key.key_hash == :crypto.hash(:sha256, "sk-ant-paid-AAAA")
       assert is_nil(key.deleted_at)
 
-      assert Repo.aggregate(Key, :count, :id) == 1
+      assert Key.customer?(key)
+      refute Key.platform?(key)
 
-      # Both harnesses got an attachment.
       attachments =
         from(ha in HarnessKey, where: ha.anthropic_key_id == ^key.id)
         |> Repo.all()
@@ -75,10 +86,33 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       assert attachments == Enum.sort([h1.id, h2.id])
     end
 
-    test "rotation: soft-deletes prior + clears its attachments + reattaches new" do
+    test "does NOT fan out to platform-billed (non-BYOK) harnesses" do
+      # Critical: adding a customer key to an org with mixed plans must
+      # NOT silently flip Explorer brains to bill the customer.
       payor = user_fixture()
       org = org_fixture(creator: payor)
-      h = harness_fixture(org)
+      h_byok = byok!(harness_fixture(org))
+      h_explorer = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(h_explorer, "sub_e", "explorer")
+
+      {:ok, key} =
+        Keys.set_customer_key(payor, "sk-ant-paid-AAAA", validator: valid_validator())
+
+      # BYOK brain got the customer attachment.
+      assert Keys.resolve_for_harness(h_byok.id).id == key.id
+
+      # Explorer brain kept its :platform attachment.
+      explorer_attach =
+        Repo.get_by(HarnessKey, harness_id: h_explorer.id)
+        |> Repo.preload(:anthropic_key)
+
+      assert Key.platform?(explorer_attach.anthropic_key)
+    end
+
+    test "rotation: soft-deletes prior + reattaches the new key" do
+      payor = user_fixture()
+      org = org_fixture(creator: payor)
+      h = byok!(harness_fixture(org))
 
       {:ok, old} = Keys.set_customer_key(payor, "sk-ant-old-AAAA", validator: valid_validator())
       {:ok, new} = Keys.set_customer_key(payor, "sk-ant-new-BBBB", validator: valid_validator())
@@ -88,17 +122,14 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       reloaded_old = Repo.get(Key, old.id)
       assert reloaded_old.deleted_at != nil
 
-      # Old attachment gone, new attachment present.
-      attached =
-        Keys.resolve_for_harness(h.id)
-
+      attached = Keys.resolve_for_harness(h.id)
       assert attached.id == new.id
       assert attached.key_hint == "…BBBB"
     end
   end
 
   describe "resolve_for_harness/1" do
-    test "returns nil when no key is attached" do
+    test "returns nil when no customer key is attached" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
       h = harness_fixture(org)
@@ -106,10 +137,10 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       assert is_nil(Keys.resolve_for_harness(h.id))
     end
 
-    test "returns the attached key when present" do
+    test "returns the attached customer key when present" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
-      h = harness_fixture(org)
+      h = byok!(harness_fixture(org))
 
       {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
@@ -117,85 +148,188 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       assert attached.id == key.id
     end
 
-    test "filters out soft-deleted keys" do
+    test "filters out the platform row even when the harness has a :platform attachment" do
+      # An Explorer brain has a :platform attachment, but
+      # resolve_for_harness returns the customer key — should be nil.
       payor = user_fixture()
       org = org_fixture(creator: payor)
       h = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
+
+      assert is_nil(Keys.resolve_for_harness(h.id))
+    end
+
+    test "filters out soft-deleted keys" do
+      payor = user_fixture()
+      org = org_fixture(creator: payor)
+      h = byok!(harness_fixture(org))
 
       {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
-
-      # Soft-delete via the Keys API to also clear the junction row.
       {:ok, _} = Keys.soft_delete(key)
 
       assert is_nil(Keys.resolve_for_harness(h.id))
     end
   end
 
-  describe "soft_delete/1" do
-    test "marks the key deleted and removes every attachment" do
+  describe "resolve_attachment/1" do
+    test "returns the attachment with key preloaded — platform" do
+      org = org_fixture()
+      h = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
+
+      attachment = Keys.resolve_attachment(h.id)
+      assert attachment
+      assert Key.platform?(attachment.anthropic_key)
+    end
+
+    test "returns the attachment with key preloaded — customer" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
-      h1 = harness_fixture(org)
-      h2 = harness_fixture(org)
+      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-XX", validator: valid_validator())
+      h = byok!(harness_fixture(org))
+
+      attachment = Keys.resolve_attachment(h.id)
+      assert attachment
+      assert attachment.anthropic_key.id == key.id
+      assert Key.customer?(attachment.anthropic_key)
+    end
+
+    test "nil when no attachment exists" do
+      org = org_fixture()
+      h = harness_fixture(org)
+      # No record_entitlement → no attachment.
+      assert is_nil(Keys.resolve_attachment(h.id))
+    end
+  end
+
+  describe "soft_delete/1" do
+    test "refuses to delete the platform row" do
+      assert {:error, :cannot_delete_platform_key} = Keys.soft_delete(Key.platform())
+    end
+
+    test "marks customer key deleted and removes every attachment" do
+      payor = user_fixture()
+      org = org_fixture(creator: payor)
+      h1 = byok!(harness_fixture(org))
+      h2 = byok!(harness_fixture(org))
 
       {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
       assert {:ok, _} = Keys.soft_delete(key)
 
-      # Both harnesses unattached.
       assert is_nil(Keys.resolve_for_harness(h1.id))
       assert is_nil(Keys.resolve_for_harness(h2.id))
 
-      # Junction rows gone.
-      assert Repo.aggregate(HarnessKey, :count, :anthropic_key_id) == 0
+      # No customer attachments left (the platform row stays).
+      customer_count =
+        from(ha in HarnessKey,
+          join: k in Key,
+          on: k.id == ha.anthropic_key_id,
+          where: not is_nil(k.custodian_org_id)
+        )
+        |> Repo.aggregate(:count)
 
-      # Key row still present, just deleted_at set.
+      assert customer_count == 0
+
       assert Repo.get(Key, key.id).deleted_at != nil
     end
   end
 
-  describe "attach_to_harness/1" do
-    test "no-op when org has no active key" do
-      payor = user_fixture()
-      org = org_fixture(creator: payor)
-      h = harness_fixture(org)
-
-      :ok = Keys.attach_to_harness(h)
-      assert is_nil(Keys.resolve_for_harness(h.id))
-    end
-
-    test "attaches a newly-created harness to the org's active key" do
+  describe "attach_for_plan/2" do
+    test "BYOK plan + org has customer key → :customer attachment" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
       {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
-      # New harness later — the set_customer_key auto-attach already covered
-      # the harnesses that existed at paste time, but we test
-      # attach_to_harness directly for harnesses created afterwards.
-      h_new = harness_fixture(org)
+      h = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(h, nil, "bring-your-own-key")
 
-      # harness_fixture goes through Harnesses.create which auto-attaches
-      # already — but attach_to_harness is idempotent.
-      :ok = Keys.attach_to_harness(h_new)
-
-      assert Keys.resolve_for_harness(h_new.id).id == key.id
+      attachment = Keys.resolve_attachment(h.id)
+      assert attachment.anthropic_key.id == key.id
+      assert Key.customer?(attachment.anthropic_key)
     end
 
-    test "idempotent — re-running doesn't duplicate the attachment" do
+    test "BYOK plan + no customer key → no attachment" do
+      org = org_fixture()
+      h = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(h, nil, "bring-your-own-key")
+
+      assert is_nil(Keys.resolve_attachment(h.id))
+    end
+
+    test "platform plan → :platform attachment (regardless of customer key)" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
-      h = harness_fixture(org)
       {:ok, _} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
 
-      :ok = Keys.attach_to_harness(h)
-      :ok = Keys.attach_to_harness(h)
+      h = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
 
-      assert Repo.aggregate(HarnessKey, :count, :harness_id) == 1
+      attachment = Keys.resolve_attachment(h.id)
+      assert Key.platform?(attachment.anthropic_key)
+    end
+
+    test "idempotent — re-calling record_entitlement leaves the attachment alone" do
+      org = org_fixture()
+      h = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
+      first = Keys.resolve_attachment(h.id)
+
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
+      second = Keys.resolve_attachment(h.id)
+
+      assert first.attached_at == second.attached_at
+    end
+
+    test "nil plan does NOT fall through to platform (defensive)" do
+      # If the plan can't be resolved (file missing, legacy entitlement,
+      # mis-named plan), we MUST NOT default to platform — that's the
+      # inverse-leak shape the refactor exists to prevent. No row gets
+      # inserted; proxy refuses with 402 on the next call.
+      org = org_fixture()
+      h = harness_fixture(org)
+
+      :ok = Keys.attach_for_plan(h, nil)
+
+      assert is_nil(Keys.resolve_attachment(h.id))
+    end
+
+    test "Explorer → BYOK plan change replaces :platform with :customer / no row" do
+      # CRITICAL safety property: when a brain's plan flips from
+      # platform-billed to BYOK, the existing :platform attachment must
+      # be replaced. Leaving it in place would silently burn platform
+      # inference on a BYOK brain — the exact leak the refactor closes.
+      org = org_fixture()
+      h = harness_fixture(org)
+
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
+      assert Key.platform?(Keys.resolve_attachment(h.id).anthropic_key)
+
+      {:ok, _} = Harnesses.record_entitlement(h, nil, "bring-your-own-key")
+
+      # Org has no customer key on file → no attachment (wizard
+      # handles it later). Crucially, NOT a :platform row.
+      assert is_nil(Keys.resolve_attachment(h.id))
+    end
+
+    test "BYOK → Explorer plan change replaces :customer with :platform" do
+      payor = user_fixture()
+      org = org_fixture(creator: payor)
+      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-SWITCH", validator: valid_validator())
+      h = byok!(harness_fixture(org))
+
+      assert Keys.resolve_attachment(h.id).anthropic_key.id == key.id
+
+      {:ok, _} = Harnesses.record_entitlement(h, "sub_e", "explorer")
+
+      # Now a platform attachment; customer key isn't debited.
+      attachment = Keys.resolve_attachment(h.id)
+      assert Key.platform?(attachment.anthropic_key)
     end
   end
 
   describe "list_active_for_user/1 + list_active_for_org/1" do
-    test "returns only this user/org's active keys, newest first" do
+    test "returns only customer keys (platform row excluded)" do
       payor = user_fixture()
       org = org_fixture(creator: payor)
       _h = harness_fixture(org)
@@ -203,9 +337,9 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
       {:ok, _old} = Keys.set_customer_key(payor, "sk-ant-1-AAAA", validator: valid_validator())
       {:ok, latest} = Keys.set_customer_key(payor, "sk-ant-2-BBBB", validator: valid_validator())
 
-      # Rotation soft-deleted the old, so list_active_for_user shows only the latest.
       assert [active] = Keys.list_active_for_user(payor)
       assert active.id == latest.id
+      assert Key.customer?(active)
 
       assert [_] = Keys.list_active_for_org(org)
     end
@@ -223,38 +357,12 @@ defmodule GBrain.Inference.Anthropic.KeysTest do
     end
   end
 
-  describe "attached?/1" do
-    test "true when an active key is attached" do
-      payor = user_fixture()
-      org = org_fixture(creator: payor)
-      h = harness_fixture(org)
-      {:ok, _} = Keys.set_customer_key(payor, "sk-ant-tr-AAAA", validator: valid_validator())
-
-      assert Keys.attached?(h.id)
-    end
-
-    test "false when nothing is attached" do
-      payor = user_fixture()
-      org = org_fixture(creator: payor)
-      h = harness_fixture(org)
-
-      refute Keys.attached?(h.id)
-    end
-  end
-
-  describe "harness creation auto-attach" do
-    test "a harness created after the org's customer key gets attached automatically" do
-      payor = user_fixture()
-      org = org_fixture(creator: payor)
-
-      {:ok, key} = Keys.set_customer_key(payor, "sk-ant-pa-AAAA", validator: valid_validator())
-
-      # Now create a fresh harness. The Harnesses.create auto_attach_customer_key
-      # callback should wire it up.
-      h = harness_fixture(org)
-
-      attached = Keys.resolve_for_harness(h.id)
-      assert attached.id == key.id
+  describe "Key.platform/0" do
+    test "returns the seeded platform row" do
+      row = Key.platform()
+      assert is_nil(row.custodian_org_id)
+      assert Key.platform?(row)
+      assert Key.type(row) == :platform
     end
   end
 end

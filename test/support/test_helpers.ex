@@ -72,11 +72,11 @@ defmodule GBrain.TestHelpers do
         openclaw_session_id: "brain-#{harness.id}"
       })
 
-    # Same auto-attach as `GBrain.Harnesses.create/2` — fixture bypasses
-    # the context's create function for speed, so wire customer-key inheritance
-    # explicitly here to match production behavior.
-    :ok = GBrain.Inference.Keys.auto_attach(harness)
-
+    # Mirrors production: a harness without an entitlement has no
+    # inference attachment by design. Tests that need an attached brain
+    # call `Harnesses.record_entitlement/3` after this fixture, which
+    # stamps the right :customer / :platform rows via
+    # `Inference.Keys.attach_for_plan/2`.
     harness
   end
 
