@@ -24,6 +24,16 @@
 # When the first arg after <target> is `fly` or `flyctl`, --config is auto-injected
 # so raw flyctl commands work without typing the path every time.
 #
+# When the first arg after <target> is `rpc`, the rest is treated as an
+# Elixir expression to evaluate inside the running release BEAM:
+#
+#   ./gb staging rpc 'GBrain.Release.mint_assume_url("brad@overton.xyz", "/")'
+#
+# This expands to `flyctl ssh console -C "/app/bin/gbrain rpc '<expr>'"`.
+# Use `rpc` for anything that needs the running app (Repo, the Endpoint,
+# any started Application). For a cold-BEAM evaluation, fall back to the
+# raw `fly ssh console -C "/app/bin/gbrain eval '…'"` form.
+#
 # See docs/plans/operator-env.md for the full design.
 
 set -euo pipefail
@@ -176,6 +186,21 @@ case "${1:-}" in
         exec "$cmd" --config "$dir/fly.toml" "$@"
         ;;
     esac
+    ;;
+  rpc)
+    shift
+    [ $# -ge 1 ] || { echo "usage: ./gb $target rpc '<elixir-expression>'"; exit 2; }
+    # Join all remaining args into a single expression. Most callers
+    # quote the whole thing as one arg; the join makes
+    # `./gb staging rpc Foo.bar\(\)` also work.
+    expr="$*"
+    # Escape single-quotes for the remote shell: ' becomes '\''.
+    # We're wrapping the expression in single quotes on the SSH command
+    # line, so any literal single quote in the expression would break
+    # the wrapping without this escape.
+    escaped=$(printf '%s' "$expr" | sed "s/'/'\\\\''/g")
+    exec flyctl --config "$dir/fly.toml" ssh console \
+      -C "/app/bin/gbrain rpc '$escaped'"
     ;;
   *)
     exec "$@"
