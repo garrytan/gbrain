@@ -77,14 +77,30 @@ defmodule Mix.Tasks.Gbrain.Entitlements.BackfillRuntimeConfig do
   end
 
   # Public for tests. An entitlement needs backfill if any of the
-  # runtime-config columns is still nil.
+  # runtime-config columns is still nil, OR if it has a Stripe sub
+  # but a nil `plan_id` / `allowance_cents` — the legacy shape that
+  # hid Brad's "Company Brain" (ent 1) from the MRR query on prod.
   @doc false
   def needs_backfill?(%GBrain.Harnesses.Entitlement{} = ent) do
+    runtime_missing?(ent) or paid_legacy?(ent)
+  end
+
+  defp runtime_missing?(ent) do
     is_nil(ent.docker_image) or
       is_nil(ent.fly_size) or
       is_nil(ent.memory_mb) or
       is_nil(ent.volume_gb)
   end
+
+  # A "paid legacy" entitlement: has a Stripe subscription but is
+  # missing the plan-derived state (`plan_id` and/or `allowance_cents`).
+  # Pre-dates the `plan_id` column. Invisible to the MRR query and to
+  # the period-mint flow until fixed.
+  defp paid_legacy?(%{stripe_subscription_id: sub} = ent) when is_binary(sub) and sub != "" do
+    is_nil(ent.plan_id) or is_nil(ent.allowance_cents)
+  end
+
+  defp paid_legacy?(_), do: false
 
   # Public for tests. Returns a partial attrs map containing only the
   # fields that are currently nil on the entitlement and have a non-nil
@@ -96,9 +112,16 @@ defmodule Mix.Tasks.Gbrain.Entitlements.BackfillRuntimeConfig do
   # image (e.g. `gbrain-runtime-openclaw:latest`) while the machine
   # row carries the resolved string (`gbrain-runtime-openclaw-prod:latest`),
   # and drift detection reports phantom mismatch on every brain.
+  #
+  # `plan_id` and `allowance_cents` are filled if they're nil — for
+  # entitlements that pre-date those columns. The default plan is
+  # "explorer" (matching the resolver in
+  # `Harnesses.resolve_plan_for_harness/1`).
   @doc false
   def fill_for(%GBrain.Harnesses.Entitlement{} = ent, plan) do
     candidates = %{
+      plan_id: plan.id,
+      allowance_cents: get_in(plan, [Access.key(:inference), Access.key(:allowance_cents)]),
       docker_image: resolved_image(plan),
       fly_size: get_in(plan, [Access.key(:fly), Access.key(:size)]),
       memory_mb: get_in(plan, [Access.key(:fly), Access.key(:memory_mb)]),
