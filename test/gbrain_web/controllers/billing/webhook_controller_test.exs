@@ -559,4 +559,189 @@ defmodule GBrainWeb.Billing.WebhookControllerTest do
       assert conn.status == 200
     end
   end
+
+  describe "invoice.payment_failed" do
+    test "acks 200 + logs a warning (richer dunning is a later phase)", %{conn: conn} do
+      event = %{
+        "id" => "evt_fail_1",
+        "type" => "invoice.payment_failed",
+        "data" => %{
+          "object" => %{
+            "id" => "in_test_fail",
+            "subscription" => "sub_failing"
+          }
+        }
+      }
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn = post_event(conn, event)
+          assert conn.status == 200
+        end)
+
+      assert log =~ "invoice.payment_failed"
+      assert log =~ "sub_failing"
+    end
+
+    test "tolerates missing subscription field — logs <unknown>", %{conn: conn} do
+      event = %{
+        "id" => "evt_fail_no_sub",
+        "type" => "invoice.payment_failed",
+        "data" => %{"object" => %{"id" => "in_no_sub"}}
+      }
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn = post_event(conn, event)
+          assert conn.status == 200
+        end)
+
+      assert log =~ "<unknown>"
+    end
+  end
+
+  describe "customer.subscription.deleted" do
+    test "acks 200 (event handled, current period stays valid)", %{conn: conn} do
+      event = %{
+        "id" => "evt_sub_del",
+        "type" => "customer.subscription.deleted",
+        "data" => %{"object" => %{"id" => "sub_xyz", "status" => "canceled"}}
+      }
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+
+      # Event was acked + dispatched (a duplicate replay returns
+      # `:duplicate` to prove we processed it the first time).
+      assert Repo.aggregate(StripeWebhookEvent, :count) == 1
+      stored = Repo.one(StripeWebhookEvent)
+      assert stored.event_type == "customer.subscription.deleted"
+    end
+  end
+
+  describe "payment_intent.payment_failed" do
+    test "acks 200 + logs that the top-up didn't deposit", %{conn: conn} do
+      event = %{
+        "id" => "evt_pi_failed",
+        "type" => "payment_intent.payment_failed",
+        "data" => %{
+          "object" => %{
+            "id" => "pi_failed",
+            "customer" => "cus_xyz"
+          }
+        }
+      }
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn = post_event(conn, event)
+          assert conn.status == 200
+        end)
+
+      assert log =~ "payment_intent.payment_failed"
+      assert log =~ "pi_failed"
+      assert log =~ "did not deposit"
+    end
+  end
+
+  describe "invoice.upcoming / paid — period extraction edge cases" do
+    # The Stripe dahlia API moved period info from top-level
+    # `period_start`/`period_end` onto `lines.data[0].period`. The
+    # controller accepts both shapes; pin both so the next provider
+    # shape shift gets caught here, not by a customer report.
+
+    test "dahlia shape: period read from lines.data[0].period", %{conn: conn} do
+      %{entitlement: ent} = setup_brain_with_sub("sub_dahlia")
+
+      # period_start/period_end at the top level are equal — Stripe's
+      # degenerate shape — so we must read the line item's period.
+      event = %{
+        "id" => "evt_dahlia",
+        "type" => "invoice.paid",
+        "data" => %{
+          "object" => %{
+            "id" => "in_dahlia",
+            "parent" => %{"subscription_details" => %{"subscription" => "sub_dahlia"}},
+            "period_start" => 1_700_000_000,
+            "period_end" => 1_700_000_000,
+            "lines" => %{
+              "data" => [
+                %{
+                  "period" => %{
+                    "start" => 1_700_000_000,
+                    "end" => 1_700_000_000 + 30 * 24 * 60 * 60
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+
+      period = Repo.one(AllowancePeriod)
+      assert period.entitlement_id == ent.id
+      # 30-day window from the line item.
+      assert DateTime.diff(period.period_end_at, period.period_start_at, :second) == 30 * 86_400
+    end
+
+    test "pre-dahlia shape: still works via top-level period_start/period_end", %{conn: conn} do
+      %{entitlement: ent} = setup_brain_with_sub("sub_legacy_shape")
+
+      event =
+        invoice_event("invoice.paid", "sub_legacy_shape",
+          period_start: 1_700_000_000,
+          period_end: 1_700_000_000 + 30 * 24 * 60 * 60
+        )
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+
+      period = Repo.one(AllowancePeriod)
+      assert period.entitlement_id == ent.id
+    end
+
+    test "degenerate top-level period + missing lines → ignored", %{conn: conn} do
+      _ = setup_brain_with_sub("sub_degenerate")
+
+      event = %{
+        "id" => "evt_degen",
+        "type" => "invoice.paid",
+        "data" => %{
+          "object" => %{
+            "id" => "in_degen",
+            "subscription" => "sub_degenerate",
+            # period_start == period_end → zero-length window. We
+            # reject this and don't mint a period.
+            "period_start" => 1_700_000_000,
+            "period_end" => 1_700_000_000
+          }
+        }
+      }
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+      assert Repo.aggregate(AllowancePeriod, :count) == 0
+    end
+
+    test "missing subscription id → ignored (no entitlement to match)", %{conn: conn} do
+      event = %{
+        "id" => "evt_no_sub",
+        "type" => "invoice.paid",
+        "data" => %{
+          "object" => %{
+            "id" => "in_no_sub",
+            "period_start" => 1_700_000_000,
+            "period_end" => 1_700_000_000 + 30 * 24 * 60 * 60
+          }
+        }
+      }
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+      assert Repo.aggregate(AllowancePeriod, :count) == 0
+    end
+  end
 end

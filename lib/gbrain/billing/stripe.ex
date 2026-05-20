@@ -334,18 +334,25 @@ defmodule GBrain.Billing.Stripe do
 
   # ── HTTP helpers ──────────────────────────────────────────────────
 
+  # Per-call Req opts read from app env so tests can inject a
+  # `plug: {Req.Test, :stripe_client}` adapter without touching the
+  # call sites. Production reads `[]`.
+  defp req_opts do
+    Application.get_env(:gbrain, :stripe_req_opts, [])
+  end
+
   defp get(path, params) do
-    Req.get("#{@base_url}#{path}",
-      params: params,
-      headers: headers()
+    Req.get(
+      "#{@base_url}#{path}",
+      [params: params, headers: headers()] ++ req_opts()
     )
     |> handle_response()
   end
 
   defp post(path, body, opts \\ []) do
-    Req.post("#{@base_url}#{path}",
-      form: body,
-      headers: post_headers(opts)
+    Req.post(
+      "#{@base_url}#{path}",
+      [form: body, headers: post_headers(opts)] ++ req_opts()
     )
     |> handle_response()
   end
@@ -358,7 +365,7 @@ defmodule GBrain.Billing.Stripe do
   end
 
   defp delete(path) do
-    Req.delete("#{@base_url}#{path}", headers: headers())
+    Req.delete("#{@base_url}#{path}", [headers: headers()] ++ req_opts())
     |> handle_response()
   end
 

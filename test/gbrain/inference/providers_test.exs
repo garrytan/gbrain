@@ -187,4 +187,119 @@ defmodule GBrain.Inference.ProvidersTest do
       assert usage[:output] == 3
     end
   end
+
+  describe "usage_from_response/2 — content-type dispatch on Req.Response" do
+    # Extracted from the inference proxy's defp wrapper so the
+    # parsing logic has its own test surface. Each case feeds a
+    # canned Req.Response shape and checks the extracted usage.
+
+    setup do
+      %{anthropic: Providers.by_id(:anthropic)}
+    end
+
+    test "JSON binary body → decoded and extracted", %{anthropic: cfg} do
+      resp = %Req.Response{
+        status: 200,
+        headers: %{"content-type" => ["application/json"]},
+        body:
+          Jason.encode!(%{
+            "usage" => %{"input_tokens" => 100, "output_tokens" => 50}
+          })
+      }
+
+      assert %{input: 100, output: 50} = Providers.usage_from_response(cfg, resp)
+    end
+
+    test "already-decoded map body → passes through directly", %{anthropic: cfg} do
+      resp = %Req.Response{
+        status: 200,
+        headers: %{"content-type" => ["application/json"]},
+        body: %{"usage" => %{"input_tokens" => 25, "output_tokens" => 10}}
+      }
+
+      assert %{input: 25, output: 10} = Providers.usage_from_response(cfg, resp)
+    end
+
+    test "missing content-type header still parses JSON body", %{anthropic: cfg} do
+      resp = %Req.Response{
+        status: 200,
+        headers: %{},
+        body: Jason.encode!(%{"usage" => %{"input_tokens" => 5, "output_tokens" => 1}})
+      }
+
+      assert %{input: 5, output: 1} = Providers.usage_from_response(cfg, resp)
+    end
+
+    test "garbage JSON body → %{} (zero-cost, don't crash)", %{anthropic: cfg} do
+      resp = %Req.Response{
+        status: 200,
+        headers: %{"content-type" => ["application/json"]},
+        body: "not actually json"
+      }
+
+      assert %{} == Providers.usage_from_response(cfg, resp)
+    end
+
+    test "SSE body → reads usage from message_start + message_delta", %{anthropic: cfg} do
+      sse_body =
+        Enum.join(
+          [
+            "event: message_start",
+            ~s|data: {"type":"message_start","message":{"usage":{"input_tokens":42}}}|,
+            "",
+            "event: message_delta",
+            ~s|data: {"type":"message_delta","usage":{"output_tokens":17}}|,
+            "",
+            "event: message_stop",
+            ~s|data: {"type":"message_stop"}|,
+            ""
+          ],
+          "\n"
+        )
+
+      resp = %Req.Response{
+        status: 200,
+        headers: %{"content-type" => ["text/event-stream"]},
+        body: sse_body
+      }
+
+      assert %{input: 42, output: 17} = Providers.usage_from_response(cfg, resp)
+    end
+
+    test "SSE body without message_stop → partial usage still recorded + warning logged",
+         %{anthropic: cfg} do
+      sse_body =
+        Enum.join(
+          [
+            "event: message_start",
+            ~s|data: {"type":"message_start","message":{"usage":{"input_tokens":42}}}|,
+            ""
+          ],
+          "\n"
+        )
+
+      resp = %Req.Response{
+        status: 200,
+        headers: %{"content-type" => ["text/event-stream"]},
+        body: sse_body
+      }
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          assert %{input: 42} = Providers.usage_from_response(cfg, resp)
+        end)
+
+      assert log =~ "SSE stream ended without final event"
+    end
+
+    test "non-binary, non-map body → %{}", %{anthropic: cfg} do
+      resp = %Req.Response{
+        status: 200,
+        headers: %{"content-type" => ["application/json"]},
+        body: nil
+      }
+
+      assert %{} == Providers.usage_from_response(cfg, resp)
+    end
+  end
 end

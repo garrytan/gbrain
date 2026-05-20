@@ -713,30 +713,46 @@ defmodule GBrain.Infra.Adapters.Fly do
   # single knob to bump if Fly slows down at scale.
   @api_timeout_ms 15_000
 
+  # Per-call Req opts pulled from app env so tests can inject a
+  # `plug: {Req.Test, :fly_adapter}` adapter without touching the
+  # call sites. Production reads `[]`.
+  defp req_opts do
+    Application.get_env(:gbrain, :fly_req_opts, [])
+  end
+
   defp post(path, body) do
-    Req.post("#{@api_base}#{path}",
-      json: body,
-      headers: headers(),
-      receive_timeout: @api_timeout_ms,
-      retry: false
+    Req.post(
+      "#{@api_base}#{path}",
+      [
+        json: body,
+        headers: headers(),
+        receive_timeout: @api_timeout_ms,
+        retry: false
+      ] ++ req_opts()
     )
     |> handle()
   end
 
   defp delete(path) do
-    Req.delete("#{@api_base}#{path}",
-      headers: headers(),
-      receive_timeout: @api_timeout_ms,
-      retry: false
+    Req.delete(
+      "#{@api_base}#{path}",
+      [
+        headers: headers(),
+        receive_timeout: @api_timeout_ms,
+        retry: false
+      ] ++ req_opts()
     )
     |> handle()
   end
 
   defp get(path) do
-    Req.get("#{@api_base}#{path}",
-      headers: headers(),
-      receive_timeout: @api_timeout_ms,
-      retry: false
+    Req.get(
+      "#{@api_base}#{path}",
+      [
+        headers: headers(),
+        receive_timeout: @api_timeout_ms,
+        retry: false
+      ] ++ req_opts()
     )
     |> handle()
   end

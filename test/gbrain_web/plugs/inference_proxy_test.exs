@@ -241,4 +241,213 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
       refute conn.status == 402
     end
   end
+
+  # ──────────────────────────────────────────────────────────────────
+  # Upstream-call coverage — Req.Test stubs return canned responses
+  # per test, no fake backend. We're checking the metering math runs
+  # end-to-end (auth → forward → usage extraction → bucket debit).
+  # ──────────────────────────────────────────────────────────────────
+
+  describe "upstream forward + metering" do
+    setup %{harness: harness} do
+      # Top up customer credits so the pre-flight gate doesn't fire.
+      org = Repo.get!(GBrain.Orgs.Org, harness.org_id)
+      org |> Ecto.Changeset.change(customer_credits_cents: 100_000) |> Repo.update!()
+
+      # Install Req.Test plug for the inference proxy's upstream call.
+      Application.put_env(:gbrain, :inference_req_opts, plug: {Req.Test, :inference_upstream})
+
+      # Configure a fake anthropic key so build_upstream_headers doesn't
+      # bail. The Req.Test stub intercepts before the key would matter.
+      prior_inference = Application.get_env(:gbrain, :inference, [])
+
+      Application.put_env(
+        :gbrain,
+        :inference,
+        Keyword.put(prior_inference, :anthropic_api_key, "sk-test-stub")
+      )
+
+      on_exit(fn ->
+        Application.delete_env(:gbrain, :inference_req_opts)
+        Application.put_env(:gbrain, :inference, prior_inference)
+      end)
+
+      :ok
+    end
+
+    test "200 from upstream → conn 200 + a usage row with extracted tokens",
+         %{conn: conn, harness: harness, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        # Sanity: our proxy hit the expected upstream URL + auth header.
+        assert {"x-api-key", "sk-test-stub"} in upstream_conn.req_headers
+
+        body =
+          Jason.encode!(%{
+            "id" => "msg_test",
+            "model" => "claude-haiku-4-5-20251001",
+            "usage" => %{"input_tokens" => 100, "output_tokens" => 50}
+          })
+
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(200, body)
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> put_req_header("content-type", "application/json")
+        |> post(~p"/inference/anthropic/v1/messages", %{
+          "model" => "claude-haiku-4-5-20251001",
+          "messages" => [%{"role" => "user", "content" => "ok"}],
+          "max_tokens" => 50
+        })
+
+      assert conn.status == 200
+
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert row.input_tokens == 100
+      assert row.output_tokens == 50
+      assert row.model == "claude-haiku-4-5-20251001"
+      assert row.status == "ok"
+    end
+
+    test "upstream 4xx propagates status + writes usage row tagged with the status",
+         %{conn: conn, harness: harness, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        body =
+          Jason.encode!(%{
+            "type" => "error",
+            "error" => %{
+              "type" => "invalid_request_error",
+              "message" => "Your credit balance is too low"
+            }
+          })
+
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(400, body)
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> put_req_header("content-type", "application/json")
+        |> post(~p"/inference/anthropic/v1/messages", %{
+          "model" => "claude-haiku-4-5-20251001",
+          "messages" => [%{"role" => "user", "content" => "ok"}]
+        })
+
+      # Proxy passes the 400 body straight through.
+      assert conn.status == 400
+      assert Jason.decode!(conn.resp_body)["error"]["message"] =~ "credit balance"
+
+      # Usage row recorded with non-:ok status.
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      refute row.status == "ok"
+    end
+
+    test "upstream 5xx surfaces and is recorded",
+         %{conn: conn, harness: harness, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(502, ~s({"error":"bad gateway"}))
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> put_req_header("content-type", "application/json")
+        |> post(~p"/inference/anthropic/v1/messages", %{
+          "model" => "claude-haiku-4-5-20251001",
+          "messages" => [%{"role" => "user", "content" => "ok"}]
+        })
+
+      assert conn.status == 502
+
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert row != nil
+      refute row.status == "ok"
+    end
+
+    test "200 with no usage block still records the call (zero-cost)",
+         %{conn: conn, harness: harness, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        body =
+          Jason.encode!(%{
+            "id" => "msg_empty",
+            "model" => "claude-haiku-4-5-20251001"
+          })
+
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(200, body)
+      end)
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> put_req_header("content-type", "application/json")
+      |> post(~p"/inference/anthropic/v1/messages", %{
+        "model" => "claude-haiku-4-5-20251001"
+      })
+
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert row != nil
+      assert row.cost_cents == 0
+    end
+
+    test "Anthropic upstream URL is hit, not OpenAI", %{conn: conn, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        # The provider path determines upstream URL.
+        assert upstream_conn.host =~ "anthropic"
+
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(200, ~s({"usage":{"input_tokens":1,"output_tokens":1}}))
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> put_req_header("content-type", "application/json")
+        |> post(~p"/inference/anthropic/v1/messages", %{
+          "model" => "claude-haiku-4-5-20251001"
+        })
+
+      assert conn.status == 200
+    end
+  end
 end

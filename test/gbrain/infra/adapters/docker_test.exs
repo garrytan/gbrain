@@ -301,4 +301,240 @@ defmodule GBrain.Infra.Adapters.DockerTest do
       assert {:ok, ~s|{"ok":true}|} = Docker.exec("gbrain-alice", ["gbrain", "doctor", "--json"])
     end
   end
+
+  describe "machine_name/1 + volume_name/1" do
+    # Both prepend `gbrain-` to the adapter-side name. Single source
+    # of truth for "what does this thing get called in Docker."
+    test "machine_name prepends gbrain-" do
+      assert Docker.machine_name("alice") == "gbrain-alice"
+      assert Docker.machine_name("machine-42") == "gbrain-machine-42"
+    end
+
+    test "volume_name prepends gbrain-" do
+      assert Docker.volume_name("alice") == "gbrain-alice"
+    end
+  end
+
+  describe "notes_host_port_for/1" do
+    test "is host_port_for + 10000 — keeps the gateway and notes ports distinct on the same host" do
+      for name <- ["alice", "machine-42", "machine-99"] do
+        assert Docker.notes_host_port_for(name) == Docker.host_port_for(name) + 10_000
+      end
+    end
+
+    test "lands above the gateway range so it can't collide" do
+      # gateway: @port_base + rem(_, @port_span) = 18000 + 0..999
+      # notes:   gateway + 10_000 = 28_000 + 0..999
+      port = Docker.notes_host_port_for("alice")
+      assert port >= 28_000 and port < 29_000
+    end
+  end
+
+  describe "stop_machine/1 + restart_machine/1" do
+    test "stop_machine sends `stop`", %{agent: agent} do
+      queue(agent, [fn ["stop", "gbrain-alice"] -> {:ok, "gbrain-alice\n"} end])
+      assert :ok = Docker.stop_machine("gbrain-alice")
+    end
+
+    test "restart_machine sends `restart`", %{agent: agent} do
+      queue(agent, [fn ["restart", "gbrain-alice"] -> {:ok, "gbrain-alice\n"} end])
+      assert :ok = Docker.restart_machine("gbrain-alice")
+    end
+  end
+
+  describe "destroy_volume/2" do
+    test "sends `volume rm -f`", %{agent: agent} do
+      queue(agent, [
+        fn ["volume", "rm", "-f", "gbrain-alice"] -> {:ok, "gbrain-alice\n"} end
+      ])
+
+      assert :ok = Docker.destroy_volume("gbrain-alice")
+    end
+
+    test "missing volume → :ok (idempotent)", %{agent: agent} do
+      queue(agent, [
+        fn _ -> {:error, "Error: No such volume: gbrain-alice\n"} end
+      ])
+
+      assert :ok = Docker.destroy_volume("gbrain-alice")
+    end
+  end
+
+  describe "endpoint/3" do
+    test "renders 127.0.0.1 + per-(name,port) host port" do
+      {:ok, %{host: "127.0.0.1", port: gateway}} =
+        Docker.endpoint("gbrain-alice", [], 18_789)
+
+      assert gateway == Docker.host_port_for("gbrain-alice")
+
+      {:ok, %{host: "127.0.0.1", port: notes}} =
+        Docker.endpoint("gbrain-alice", [], 18_790)
+
+      assert notes == Docker.notes_host_port_for("gbrain-alice")
+    end
+
+    test "unknown internal ports get a separate offset range" do
+      # Other ports land at host_port + 20000 + rem(port, 1000) so
+      # they don't collide with the gateway (host_port) or notes
+      # (host_port + 10000) buckets.
+      {:ok, %{port: other}} = Docker.endpoint("gbrain-alice", [], 5432)
+      gateway = Docker.host_port_for("gbrain-alice")
+      assert other == gateway + 20_000 + rem(5432, 1000)
+    end
+  end
+
+  describe "list_org_apps/0" do
+    test "Docker has no app concept — returns {:ok, []}" do
+      assert {:ok, []} = Docker.list_org_apps()
+    end
+  end
+
+  describe "find_machine_for_volume/2" do
+    test "not supported in dev — Docker has no per-volume reverse lookup" do
+      assert {:error, :not_supported} = Docker.find_machine_for_volume("vol_x", [])
+    end
+  end
+
+  describe "inspect_machine/2 — parses `docker inspect <id>` JSON" do
+    test "running container with valid timestamps → snapshot map", %{agent: agent} do
+      body = [
+        %{
+          "Config" => %{"Image" => "gbrain-runtime:dev"},
+          "Image" => "sha256:deadbeef",
+          "State" => %{
+            "Status" => "running",
+            "RestartCount" => 0,
+            "ExitCode" => 0,
+            "OOMKilled" => false,
+            "StartedAt" => "2026-05-19T12:00:00Z",
+            "FinishedAt" => "0001-01-01T00:00:00Z"
+          }
+        }
+      ]
+
+      queue(agent, [
+        fn args ->
+          assert ["inspect", "gbrain-b7"] = args
+          {:ok, Jason.encode!(body)}
+        end
+      ])
+
+      assert {:ok, snapshot} = Docker.inspect_machine("gbrain-b7")
+      assert snapshot.state == :started
+      assert snapshot.image_ref == "gbrain-runtime:dev"
+      assert snapshot.image_digest == "sha256:deadbeef"
+      # zero-time FinishedAt should be dropped from events
+      refute Enum.any?(snapshot.events, &(&1.type == "exit"))
+      # StartedAt is non-zero, so it shows up
+      assert Enum.any?(snapshot.events, &(&1.type == "start"))
+    end
+
+    test "exited container with OOM kill carries exit_code + oom_killed", %{agent: agent} do
+      body = [
+        %{
+          "Config" => %{"Image" => "gbrain-runtime:dev"},
+          "Image" => "sha256:cafe",
+          "State" => %{
+            "Status" => "exited",
+            "RestartCount" => 3,
+            "ExitCode" => 137,
+            "OOMKilled" => true,
+            "StartedAt" => "2026-05-19T11:00:00Z",
+            "FinishedAt" => "2026-05-19T11:05:00Z"
+          }
+        }
+      ]
+
+      queue(agent, [fn _ -> {:ok, Jason.encode!(body)} end])
+
+      assert {:ok, %{state: :stopped, restart_count: 3, exit_code: 137, oom_killed: true}} =
+               Docker.inspect_machine("gbrain-b8")
+    end
+
+    test "container missing → {:ok, :missing snapshot}", %{agent: agent} do
+      queue(agent, [fn _ -> {:error, "Error: No such container: gbrain-b9"} end])
+
+      assert {:ok, %{state: :missing, restart_count: 0, events: [], image_ref: nil}} =
+               Docker.inspect_machine("gbrain-b9")
+    end
+
+    test "empty JSON array → error (no container in result)", %{agent: agent} do
+      queue(agent, [fn _ -> {:ok, "[]"} end])
+
+      assert {:error, "docker inspect returned no container"} =
+               Docker.inspect_machine("gbrain-bX")
+    end
+
+    test "malformed JSON → parse error surfaced", %{agent: agent} do
+      queue(agent, [fn _ -> {:ok, "not-json"} end])
+
+      assert {:error, "docker inspect parse: " <> _} = Docker.inspect_machine("gbrain-bX")
+    end
+
+    test "unrelated docker error (not missing) → bubbles up", %{agent: agent} do
+      queue(agent, [fn _ -> {:error, "Cannot connect to the Docker daemon"} end])
+
+      assert {:error, "Cannot connect to the Docker daemon"} =
+               Docker.inspect_machine("gbrain-bX")
+    end
+  end
+
+  describe "machine_health/2 — parses `.State.Health.Status` JSON" do
+    test "healthy → :healthy", %{agent: agent} do
+      queue(agent, [
+        fn args ->
+          assert ["inspect", "--format", "{{json .State.Health}}", "gbrain-b1"] = args
+          {:ok, Jason.encode!(%{"Status" => "healthy"}) <> "\n"}
+        end
+      ])
+
+      assert {:ok, :healthy} = Docker.machine_health("gbrain-b1")
+    end
+
+    test "unhealthy / starting / unknown all map cleanly", %{agent: agent} do
+      for {status, expected} <- [
+            {"unhealthy", :unhealthy},
+            {"starting", :starting},
+            {"something-new", :unknown}
+          ] do
+        queue(agent, [
+          fn _ -> {:ok, Jason.encode!(%{"Status" => status}) <> "\n"} end
+        ])
+
+        assert {:ok, ^expected} = Docker.machine_health("gbrain-b2")
+      end
+    end
+
+    test "no HEALTHCHECK on the image → docker emits `null` → :unknown", %{agent: agent} do
+      # The literal `null\n` shape comes back when an image has no
+      # HEALTHCHECK directive (or it hasn't run yet). Treat as unknown,
+      # don't error.
+      queue(agent, [fn _ -> {:ok, "null\n"} end])
+      assert {:ok, :unknown} = Docker.machine_health("gbrain-b3")
+    end
+
+    test "decoded but unexpected JSON → :unknown", %{agent: agent} do
+      queue(agent, [fn _ -> {:ok, Jason.encode!(%{"NotStatus" => "weird"}) <> "\n"} end])
+      assert {:ok, :unknown} = Docker.machine_health("gbrain-b4")
+    end
+
+    test "malformed JSON → parse error", %{agent: agent} do
+      queue(agent, [fn _ -> {:ok, "not-json"} end])
+
+      assert {:error, "docker inspect health parse failed: " <> _} =
+               Docker.machine_health("gbrain-b5")
+    end
+
+    test "container missing → :unknown (no health to report)", %{agent: agent} do
+      queue(agent, [fn _ -> {:error, "Error: No such container: gbrain-b6"} end])
+      assert {:ok, :unknown} = Docker.machine_health("gbrain-b6")
+    end
+
+    test "unrelated docker error → bubbles up", %{agent: agent} do
+      queue(agent, [fn _ -> {:error, "Cannot connect to the Docker daemon"} end])
+
+      assert {:error, "Cannot connect to the Docker daemon"} =
+               Docker.machine_health("gbrain-b7")
+    end
+  end
 end

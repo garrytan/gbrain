@@ -360,4 +360,102 @@ defmodule GBrain.Infra.Adapters.FlyTest do
       assert :unknown = Fly.parse_machine_health(body)
     end
   end
+
+  describe "endpoint/3" do
+    # Pure URL-building from machine + port. Doesn't hit the network.
+    # Used by `Machines.http_*` to resolve a flycast address for every
+    # mothership → tenant call.
+
+    test "builds <app>.flycast as the host" do
+      assert {:ok, %{host: "gbrain-app-42.flycast", port: 18_789}} =
+               Fly.endpoint("gbrain-machine-42", [app_name: "gbrain-app-42"], 18_789)
+    end
+
+    test "passes the requested port through verbatim" do
+      for port <- [18_789, 18_790, 1, 65_535] do
+        assert {:ok, %{port: ^port}} =
+                 Fly.endpoint("gbrain-machine-1", [app_name: "gbrain-app-1"], port)
+      end
+    end
+
+    test "raises if :app_name opt is missing — no fallback that could land on the wrong tenant" do
+      # The adapter refuses to guess an app name from anywhere; the
+      # caller has to pass it explicitly. Prevents a routing bug from
+      # silently landing requests at the wrong tenant.
+      assert_raise RuntimeError, ~r/missing :app_name/, fn ->
+        Fly.endpoint("gbrain-machine-1", [], 18_789)
+      end
+    end
+  end
+
+  describe "volume_name/1" do
+    # Fly volume names disallow dashes; we replace with underscores
+    # AND prefix `gbrain_` so volumes are distinguishable from any
+    # other volume in the org's namespace.
+
+    test "prefixes with gbrain_ and replaces dashes with underscores" do
+      assert Fly.volume_name("gbrain-machine-42") == "gbrain_gbrain_machine_42"
+    end
+
+    test "leaves underscore-only names unchanged after the prefix" do
+      assert Fly.volume_name("already_snake_case") == "gbrain_already_snake_case"
+    end
+
+    test "is idempotent-shaped — running it on a result wouldn't double-prefix" do
+      # We're documenting the call site contract: callers pass the
+      # adapter-side machine name, not a previously-mangled volume id.
+      # If you call volume_name on a volume_name's output, you get
+      # double-prefixed — which is intentional, callers shouldn't.
+      assert Fly.volume_name(Fly.volume_name("foo")) == "gbrain_gbrain_foo"
+    end
+  end
+
+  describe "classify_drift/2" do
+    # Pure bucketer: take the live `gbrain-app-*` names + the
+    # mothership's known machine_ids, return per-category diffs.
+
+    setup do
+      prior = Application.get_env(:gbrain, :fly, [])
+      on_exit(fn -> Application.put_env(:gbrain, :fly, prior) end)
+      :ok
+    end
+
+    test "tenant app with no DB row → orphan" do
+      result = Fly.classify_drift(["gbrain-app-42", "gbrain-app-7"], [42])
+
+      assert "gbrain-app-7" in result.orphans
+      refute "gbrain-app-42" in result.orphans
+    end
+
+    test "DB row with no matching app → missing" do
+      result = Fly.classify_drift(["gbrain-app-1"], [1, 2, 3])
+
+      assert %{name: "gbrain-app-2", machine_id: 2} in result.missing
+      assert %{name: "gbrain-app-3", machine_id: 3} in result.missing
+    end
+
+    test "non-tenant apps land in :unknown unless allow-listed" do
+      Application.put_env(:gbrain, :fly, allowlisted_apps: ["gbrain-staging"])
+
+      result =
+        Fly.classify_drift(
+          ["gbrain-app-1", "gbrain-staging", "registry-something"],
+          [1]
+        )
+
+      assert "gbrain-staging" not in result.unknown
+      assert "registry-something" in result.unknown
+    end
+
+    test "clean fleet (DB ↔ live perfectly aligned) → empty buckets" do
+      result = Fly.classify_drift(["gbrain-app-1", "gbrain-app-2"], [1, 2])
+
+      assert result.orphans == []
+      assert result.missing == []
+    end
+
+    test "empty live + empty known → empty buckets" do
+      assert %{orphans: [], missing: [], unknown: []} = Fly.classify_drift([], [])
+    end
+  end
 end

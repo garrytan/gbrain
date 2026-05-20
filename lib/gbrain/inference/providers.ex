@@ -102,6 +102,78 @@ defmodule GBrain.Inference.Providers do
   def extract_usage(_, _), do: %{}
 
   @doc """
+  Pull a usage map out of an upstream `Req.Response`. Handles the
+  three shapes a tenant call can land on:
+
+    * `text/event-stream` body → split on newlines, hand to
+      `extract_streaming_usage/2`, log a warning on a partial stream.
+    * JSON binary body → decode + `extract_usage/2`. Garbage decodes
+      to `%{}`.
+    * Already-parsed map body (some Req middleware decodes for us)
+      → `extract_usage/2` directly.
+
+  Anything else → `%{}` (zero-cost).
+
+  Extracted from the proxy plug so the parsing logic has its own
+  test surface — provider response shapes drift (the dahlia shift
+  bit us) and this is where we'd catch the next one.
+  """
+  @spec usage_from_response(map(), Req.Response.t()) :: map()
+  def usage_from_response(cfg, %Req.Response{} = resp) do
+    case content_type(resp) do
+      ct when is_binary(ct) ->
+        if String.starts_with?(ct, "text/event-stream") and is_binary(resp.body) do
+          read_streaming(cfg, resp.body)
+        else
+          read_json_or_map(cfg, resp.body)
+        end
+
+      _ ->
+        read_json_or_map(cfg, resp.body)
+    end
+  end
+
+  defp content_type(%Req.Response{headers: %{"content-type" => [ct | _]}}), do: ct
+  defp content_type(_), do: ""
+
+  defp read_streaming(cfg, body) when is_binary(body) do
+    lines = String.split(body, ~r/\r?\n/)
+
+    case extract_streaming_usage(cfg, lines) do
+      {:complete, usage} ->
+        usage
+
+      {:partial, usage} ->
+        # Stream closed without the configured final event. Either we
+        # truncated mid-stream or the provider changed shape. Log so
+        # systematic occurrences show up in monitoring rather than
+        # silently shrinking the cost ledger.
+        expected =
+          case cfg do
+            %{streaming: %{final_event: ev}} -> inspect(ev)
+            _ -> "(provider has no streaming config — unexpected SSE response)"
+          end
+
+        Logger.warning(
+          "[inference] SSE stream ended without final event " <>
+            "(expected=#{expected}); tokens recorded may be partial"
+        )
+
+        usage
+    end
+  end
+
+  defp read_json_or_map(cfg, body) when is_binary(body) do
+    case Jason.decode(body) do
+      {:ok, parsed} -> extract_usage(cfg, parsed)
+      _ -> %{}
+    end
+  end
+
+  defp read_json_or_map(cfg, body) when is_map(body), do: extract_usage(cfg, body)
+  defp read_json_or_map(_, _), do: %{}
+
+  @doc """
   Parse a captured SSE stream (list of lines) and pull usage from
   the streaming usage_paths. We only return a populated usage map
   when the configured `final_event` has fired — otherwise the

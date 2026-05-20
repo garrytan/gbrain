@@ -431,11 +431,13 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
          started_at
        ) do
     case Req.post(
-           url: upstream_url,
-           headers: headers,
-           body: body,
-           receive_timeout: @timeout_ms,
-           decode_body: false
+           [
+             url: upstream_url,
+             headers: headers,
+             body: body,
+             receive_timeout: @timeout_ms,
+             decode_body: false
+           ] ++ Application.get_env(:gbrain, :inference_req_opts, [])
          ) do
       {:ok, resp} ->
         usage = extract_usage(cfg, resp)
@@ -607,57 +609,11 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # tenant container that doesn't already have it.
   defp redact_body(body) when is_binary(body), do: GBrain.Secrets.redact(body)
 
-  defp extract_usage(cfg, %Req.Response{} = resp) do
-    content_type =
-      case resp.headers do
-        %{"content-type" => [ct | _]} -> ct
-        %{} -> ""
-        _ -> ""
-      end
-
-    cond do
-      String.starts_with?(content_type, "text/event-stream") and is_binary(resp.body) ->
-        # Final-event usage extraction — see Providers.extract_streaming_usage.
-        lines = String.split(resp.body, ~r/\r?\n/)
-
-        case Providers.extract_streaming_usage(cfg, lines) do
-          {:complete, usage} ->
-            usage
-
-          {:partial, usage} ->
-            # Stream closed before the configured final event. Usage
-            # counts may be incomplete — log so operators notice
-            # systematic stream-aborts or a provider format change.
-            # Defensive `case` on cfg.streaming so a misconfigured
-            # provider (streaming: nil but upstream returned SSE) can't
-            # turn this warning path into a crash.
-            expected =
-              case cfg do
-                %{streaming: %{final_event: ev}} -> inspect(ev)
-                _ -> "(provider has no streaming config — unexpected SSE response)"
-              end
-
-            Logger.warning(
-              "[inference] SSE stream ended without final event " <>
-                "(expected=#{expected}); tokens recorded may be partial"
-            )
-
-            usage
-        end
-
-      is_binary(resp.body) ->
-        case Jason.decode(resp.body) do
-          {:ok, parsed} -> Providers.extract_usage(cfg, parsed)
-          _ -> %{}
-        end
-
-      is_map(resp.body) ->
-        Providers.extract_usage(cfg, resp.body)
-
-      true ->
-        %{}
-    end
-  end
+  # Thin wrapper — content-type sniffing + JSON/SSE dispatch live in
+  # `Providers.usage_from_response/2`. Keeps the plug focused on
+  # request flow, leaves the parsing test surface in Providers.
+  defp extract_usage(cfg, %Req.Response{} = resp),
+    do: Providers.usage_from_response(cfg, resp)
 
   defp elapsed_ms(started_at), do: System.monotonic_time(:millisecond) - started_at
 
