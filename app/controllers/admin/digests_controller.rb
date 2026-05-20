@@ -5,13 +5,26 @@ class Admin::DigestsController < Admin::BaseController
     redirect_to admin_email_runs_path(type: "digest"), status: :moved_permanently
   end
 
+  # 5-min cache on the "most recent 30 published posts" data the React
+  # reviewer uses for its embed-post picker. Recomputing these per page-load
+  # was ~1.7s on staging (the post_url helper + email_url on each featured
+  # ContentMedia generate signed CloudFront URLs and walk variant/blob
+  # chains — N+1 on top of N+1 that AR `includes` can't preload). The data
+  # changes when a post is published, which is fine to lag by a few
+  # minutes in the embed picker — admins picking an embed don't need
+  # second-fresh recency.
+  EMBEDDABLES_CACHE_TTL = 5.minutes
+  EMBEDDABLES_CACHE_KEY = "digest_reviewer/embeddables/v1".freeze
+
   def show
-    @embeddable_posts = Post.published.order(published_at: :desc).limit(30).map do |p|
-      { id: p.id, title: p.title, url: post_url(p) }
+    @embeddable_posts, @embeddable_media = Rails.cache.fetch(EMBEDDABLES_CACHE_KEY, expires_in: EMBEDDABLES_CACHE_TTL) do
+      recent_posts = Post.published.includes(:featured_content_media)
+        .order(published_at: :desc).limit(30)
+      posts = recent_posts.map { |p| { id: p.id, title: p.title, url: post_url(p) } }
+      media = recent_posts.filter_map(&:featured_content_media)
+        .map { |m| { id: m.id, alt: m.visual_description, url: m.email_url } }
+      [posts, media]
     end
-    @embeddable_media = Post.published.order(published_at: :desc).limit(30)
-      .filter_map(&:featured_content_media)
-      .map { |m| { id: m.id, alt: m.visual_description, url: m.email_url } }
   end
 
   def create
@@ -27,16 +40,21 @@ class Admin::DigestsController < Admin::BaseController
 
     limit = params[:limit].present? ? params[:limit].to_i : nil
 
-    run = DigestGenerationService.new.generate!(
+    # Claim synchronously (cheap: just create the DigestRun in `generating`),
+    # then defer EVERYTHING else (post catalog build + subscriber resolve +
+    # bulk insert + fan-out) to the job. The catalog was ~900ms on staging
+    # in the request; now it runs off-thread. The reviewer polls
+    # generation_status while the job does its work.
+    run = DigestGenerationService.new.claim!(
       frequency,
       "manual",
       audience: "all",
       special_instructions: special_instructions,
       period_start: period_start,
       period_end: period_end,
-      limit: limit,
       writing_voice_id: params[:writing_voice_id].presence&.to_i
     )
+    DigestRunGenerationJob.perform_later(run.id, limit, Current.newsroom&.slug)
 
     respond_to do |format|
       format.json { render json: { id: run.id, status: run.status, total_count: run.total_count } }

@@ -25,11 +25,24 @@ class EmailRunGenerationService
   # are pre-logistics hype.
   EVENT_READINESS_REQUIRED_TYPES = %w[initial_invite follow_up you_should_meet].freeze
 
+  # Recipient fan-out is enqueued in batches via ActiveJob.perform_all_later
+  # so a 5k-recipient run is a handful of bulk inserts into solid_queue_jobs
+  # instead of 5,000 sequential perform_later round-trips (the latter is what
+  # made the synchronous request freeze for 30s+ — see EmailRunGenerationJob).
+  ENQUEUE_BATCH_SIZE = 1_000
+
   def initialize(runnable)
     @runnable = runnable
   end
 
-  def generate!
+  # Synchronous, cheap, request-safe. Validates the run can generate and
+  # atomically claims it (status -> generating). Does NOT resolve the full
+  # recipient set or insert any rows — that's fan_out!'s job (run async by
+  # EmailRunGenerationJob so the controller can redirect immediately).
+  #
+  # Raises EventNotReadyError / Error / InvalidStateError / EmptyAudienceError
+  # so the controller can surface a builder flash before anything is enqueued.
+  def claim!
     check_event_readiness!
 
     # Pre-flight: a static run (no AI block) MUST have a static_subject set.
@@ -39,8 +52,8 @@ class EmailRunGenerationService
       raise Error, "This run has no AI block. Set the Subject field on the builder before generating."
     end
 
-    # Atomic status flip — guarantees only one generate! wins when two
-    # requests race. The WHERE clause ensures concurrent callers that saw a
+    # Atomic status flip — guarantees only one claim! wins when two requests
+    # race. The WHERE clause ensures concurrent callers that saw a
     # generateable status both try to flip, but only one row gets updated.
     # The loser gets a zero return and raises InvalidStateError instead of
     # double-generating.
@@ -61,13 +74,46 @@ class EmailRunGenerationService
 
     @runnable.reload
 
+    # Cheap empty-audience guard: EXISTS (LIMIT 1), not a full materialization.
+    # Surfacing this synchronously keeps the existing builder-flash UX —
+    # the expensive .to_a + insert happens later in fan_out!.
+    unless any_recipients?
+      # Revert the status flip so the admin can fix the audience and retry.
+      @runnable.update_column(:status, "pending")
+      raise EmptyAudienceError, empty_audience_message
+    end
+
+    @runnable
+  end
+
+  # Expensive: resolve the full recipient set, insert one pending UserEmail
+  # per recipient, and fan out per-recipient generation jobs in bulk. Meant
+  # to run inside EmailRunGenerationJob, off the request thread.
+  #
+  # Idempotent: only proceeds when the run is still `generating` (the state
+  # claim! left it in). A retried/re-run job that finds another state — or a
+  # completed fan-out — no-ops.
+  #
+  # Re-entry while still `generating` (SolidQueue retry: deploy SIGTERM
+  # mid-perform, watchdog release) re-runs delete_all + re-insert. This is
+  # safe by ordering: recipients are inserted with NO content and the
+  # per-recipient LLM jobs run strictly AFTER this method, so a retry only
+  # redoes cheap DB work and stale enqueued jobs no-op on deleted ids — the
+  # run still converges to fully generated. A `fanned_out_at` one-shot marker
+  # is the hardening if this window ever proves costly (separate PR — needs a
+  # column).
+  def fan_out!
+    return @runnable unless @runnable.status == "generating"
+
     users = EmailRunRecipientResolver.new(@runnable).users
     users = users.to_a if users.respond_to?(:to_a)
 
     if users.empty?
-      # Revert the status flip so the admin can fix the audience and retry.
+      # Race: the audience emptied between claim! and the job running. Revert
+      # so the admin can fix the filter and retry, mirroring claim!.
       @runnable.update_column(:status, "pending")
-      raise EmptyAudienceError, empty_audience_message
+      log "[EmailRunGenerationService] #{@runnable.class.name}##{@runnable.id} aborted fan-out: audience empty"
+      return @runnable
     end
 
     ActiveRecord::Base.transaction do
@@ -87,16 +133,39 @@ class EmailRunGenerationService
       @runnable.user_emails.where(conversation_id: nil).update_all("conversation_id = id")
     end
 
-    job_class = generation_job_class
-    @runnable.user_emails.where(status: "pending").find_each do |email|
-      job_class.perform_later(email.id)
-    end
-
+    enqueue_generation_jobs
+    # Push the now-known total_count to any admin already on the reviewer page.
+    @runnable.broadcast_header_refresh if @runnable.respond_to?(:broadcast_header_refresh)
     log "[EmailRunGenerationService] #{@runnable.class.name}##{@runnable.id} queued #{@runnable.total_count} jobs"
     @runnable
   end
 
+  # Synchronous combined path. Kept for callers/tests that want the whole
+  # thing inline; the controller uses claim! + EmailRunGenerationJob instead.
+  def generate!
+    claim!
+    fan_out!
+  end
+
   private
+
+  # Resolve the audience scope but check existence cheaply (LIMIT 1) rather
+  # than pulling every row into memory. Some resolver branches return an
+  # Array (not a relation) — fall back to .any? there.
+  def any_recipients?
+    scope = EmailRunRecipientResolver.new(@runnable).users
+    scope.respond_to?(:exists?) ? scope.exists? : Array(scope).any?
+  end
+
+  # Bulk-enqueue in batches. ActiveJob.perform_all_later -> SolidQueue
+  # enqueue_all does a single multi-row insert per batch instead of one
+  # INSERT per recipient.
+  def enqueue_generation_jobs
+    job_class = generation_job_class
+    @runnable.user_emails.where(status: "pending").pluck(:id).each_slice(ENQUEUE_BATCH_SIZE) do |email_ids|
+      ActiveJob.perform_all_later(email_ids.map { |email_id| job_class.new(email_id) })
+    end
+  end
 
   def build_attrs(users)
     now = Time.current

@@ -17,6 +17,13 @@ class DigestGenerationService
   # this service.
   attr_reader :newsroom
 
+  # Per-recipient generation jobs are fanned out in batches via
+  # ActiveJob.perform_all_later so a ~5k-subscriber digest is a handful of
+  # bulk inserts into solid_queue_jobs instead of 5,000 sequential
+  # perform_later round-trips (the latter is what froze the "Generate New
+  # Digest" request for 30s+ — see DigestRunGenerationJob).
+  ENQUEUE_BATCH_SIZE = 1_000
+
   def initialize(newsroom: Current.newsroom)
     @newsroom = newsroom or raise ArgumentError,
       "newsroom required: Current.newsroom is nil and no `newsroom:` kwarg was passed. " \
@@ -57,49 +64,84 @@ class DigestGenerationService
     end
   end
 
-  def generate!(frequency = "daily", triggered_by = "manual", audience: "all", special_instructions: nil, period_start: nil, period_end: nil, limit: nil, writing_voice_id: nil)
-    log "[DigestGenerationService].generate! - frequency=#{frequency} triggered_by=#{triggered_by} audience=#{audience}"
+  # Synchronous, request-safe. Determines the period and creates the
+  # DigestRun in `generating` — that's it. The post catalog (bounded but
+  # ~1s on staging) is built lazily by fan_out! in the job, NOT here, so
+  # the controller can redirect to the reviewer in tens of milliseconds.
+  # The catalog is only read by per-recipient UserEmailGenerationJobs
+  # which run strictly after fan_out!, so deferring is safe.
+  def claim!(frequency = "daily", triggered_by = "manual", audience: "all", special_instructions: nil, period_start: nil, period_end: nil, writing_voice_id: nil)
+    log "[DigestGenerationService].claim! - frequency=#{frequency} triggered_by=#{triggered_by} audience=#{audience}"
 
-    # 1. Determine period (use overrides if provided)
     period_end ||= Time.current
     period_start ||= self.class.default_period_start(period_end, frequency: frequency)
-    log "[DigestGenerationService].generate! - period: #{period_start.strftime('%b %d %H:%M')} to #{period_end.strftime('%b %d %H:%M')}"
 
-    # 2. Precompute post catalog
-    post_catalog = build_post_catalog(period_start, period_end, frequency)
-    log "[DigestGenerationService].generate! - #{post_catalog.size} posts in catalog"
-
-    # 3. Create DigestRun
-    run = DigestRun.create!(
+    DigestRun.create!(
       frequency: frequency,
       status: "generating",
       audience: audience,
       special_instructions: special_instructions,
       triggered_by: triggered_by,
-      post_catalog: post_catalog,
+      # post_catalog left at column default ([]); built in fan_out!
       period_start: period_start,
       period_end: period_end,
       generation_started_at: Time.current,
       writing_voice_id: writing_voice_id
     )
+  end
 
-    # 4. Find eligible users (with optional limit for partial generation)
-    users = eligible_users(frequency, audience)
-    if limit.present? && limit.to_i > 0
-      users = users.order(:id).limit(limit.to_i)
+  # Expensive: build the post catalog (deferred from claim!), resolve
+  # eligible subscribers, bulk-insert one UserEmail per subscriber, and fan
+  # out per-recipient generation jobs in bulk. Runs inside
+  # DigestRunGenerationJob, off the request thread.
+  #
+  # `newsroom:` is required when the run has no post_catalog yet (the
+  # normal claim! → job path) — DigestRun has no newsroom column, so the
+  # caller passes it. generate! (synchronous, has @newsroom) and the job
+  # (resolves Newsroom from a slug arg) both supply it.
+  #
+  # Idempotent: only proceeds when the run is still `generating` AND has no
+  # rows yet. A SolidQueue retry (deploy SIGTERM, watchdog) finds rows
+  # already inserted and no-ops rather than double-inserting subscribers.
+  def self.fan_out!(run, limit: nil, newsroom: nil)
+    return run unless run.status == "generating"
+    return run if run.user_emails.exists?
+
+    if Array(run.post_catalog).empty?
+      raise ArgumentError, "DigestGenerationService.fan_out!: run##{run.id} has no post_catalog and no newsroom: was passed to build one" unless newsroom
+      catalog = new(newsroom: newsroom).send(:build_post_catalog, run.period_start, run.period_end, run.frequency)
+      run.update!(post_catalog: catalog)
+      Rails.logger.info "[DigestGenerationService] DigestRun##{run.id} built post_catalog (#{catalog.size} posts) in fan_out!"
     end
-    run.update!(total_count: users.count)
-    log "[DigestGenerationService].generate! - #{users.count} eligible users"
 
-    if users.count == 0
+    users = eligible_users(run.frequency, run.audience).includes(:membership)
+    users = users.order(:id).limit(limit.to_i) if limit.present? && limit.to_i > 0
+    users = users.to_a
+    run.update!(total_count: users.size)
+
+    if users.empty?
       run.mark_ready_for_review!
       return run
     end
 
-    # 5. Bulk insert UserEmail records + fan out generation jobs
-    self.class.add_users_to_run!(run, users: users)
+    add_users_to_run!(run, users: users)
+    Rails.logger.info "[DigestGenerationService] DigestRun##{run.id} queued #{run.total_count} generation jobs"
+    run
+  end
 
-    log "[DigestGenerationService].generate! - queued #{run.total_count} generation jobs"
+  # Synchronous combined path. Kept for cron (DigestGenerationJob) and tests
+  # that want the whole thing inline; the controller uses claim! +
+  # DigestRunGenerationJob instead so the web request returns immediately.
+  def generate!(frequency = "daily", triggered_by = "manual", audience: "all", special_instructions: nil, period_start: nil, period_end: nil, limit: nil, writing_voice_id: nil)
+    run = claim!(
+      frequency, triggered_by,
+      audience: audience,
+      special_instructions: special_instructions,
+      period_start: period_start,
+      period_end: period_end,
+      writing_voice_id: writing_voice_id
+    )
+    self.class.fan_out!(run, limit: limit, newsroom: @newsroom)
     run
   end
 
@@ -108,7 +150,7 @@ class DigestGenerationService
   # Pass count: nil (default) to return ALL eligible users not in the run.
   def additional_eligible_users(digest_run, count: nil)
     existing_user_ids = digest_run.user_emails.pluck(:user_id)
-    scope = eligible_users(digest_run.frequency, digest_run.audience)
+    scope = self.class.eligible_users(digest_run.frequency, digest_run.audience)
       .where.not(id: existing_user_ids)
       .order(:id)
     scope = scope.limit(count) if count
@@ -140,8 +182,14 @@ class DigestGenerationService
     run.update!(total_count: run.total_count + new_count) unless run.total_count == new_count
 
     if queue_jobs
+      # Bulk-enqueue in batches. The old `find_each { perform_later }` did
+      # one solid_queue INSERT per subscriber — a 5k digest froze the
+      # request for 30s+. ActiveJob.perform_all_later -> SolidQueue
+      # enqueue_all is a single multi-row insert per batch.
       run.user_emails.where(user_id: users.map(&:id), status: "pending")
-        .find_each { |e| UserEmailGenerationJob.perform_later(e.id) }
+        .pluck(:id).each_slice(ENQUEUE_BATCH_SIZE) do |email_ids|
+          ActiveJob.perform_all_later(email_ids.map { |id| UserEmailGenerationJob.new(id) })
+        end
     end
 
     new_count
@@ -230,7 +278,9 @@ class DigestGenerationService
     end
   end
 
-  def eligible_users(frequency, audience)
+  # Class method (no @newsroom usage) so fan_out! can resolve subscribers
+  # from DigestRunGenerationJob without a newsroom in scope.
+  def self.eligible_users(frequency, audience)
     # TODO: revert to [frequency] only when we relaunch daily digests
     freq_filter = frequency == "weekly" ? %w[daily weekly] : [frequency]
     scope = User.real.not_blocked.where(email_frequency: freq_filter)

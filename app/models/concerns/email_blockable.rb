@@ -23,6 +23,11 @@ module EmailBlockable
   ALIGNS = %w[left center right].freeze
   DIVIDER_WEIGHTS = %w[thin thick].freeze
 
+  # regenerate! fans out one job per recipient in batches so a large run
+  # doesn't freeze the request enqueuing them one at a time. Mirrors
+  # EmailRunGenerationService::ENQUEUE_BATCH_SIZE.
+  REGENERATE_ENQUEUE_BATCH_SIZE = 1_000
+
   # Returns a fresh greeting + unsubscribe system-block pair.
   # The builder UI respects `locked: true` — these can't be dragged, deleted,
   # or edited. Seeded on new runs and inserted by the approval service when
@@ -159,8 +164,13 @@ module EmailBlockable
       raise "no generation job registered for #{self.class}"
     end
 
-    UserEmail.where(id: email_ids).find_each do |email|
-      job_class.perform_later(email.id)
+    # Bulk-enqueue in batches. The old `find_each { perform_later }` did one
+    # solid_queue INSERT per recipient — a 5k regenerate froze the request
+    # for 30s+ (same bug class as EmailRunGenerationService, fixed in the
+    # same PR). ActiveJob.perform_all_later -> SolidQueue enqueue_all is a
+    # single multi-row insert per batch.
+    email_ids.each_slice(REGENERATE_ENQUEUE_BATCH_SIZE) do |batch_ids|
+      ActiveJob.perform_all_later(batch_ids.map { |email_id| job_class.new(email_id) })
     end
 
     email_ids.size

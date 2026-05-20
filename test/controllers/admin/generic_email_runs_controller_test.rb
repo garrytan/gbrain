@@ -1,6 +1,8 @@
 require "test_helper"
 
 class Admin::GenericEmailRunsControllerTest < ActionDispatch::IntegrationTest
+  include ActiveJob::TestHelper
+
   setup do
     @admin = users(:admin_user)
     sign_in_as @admin
@@ -71,7 +73,7 @@ class Admin::GenericEmailRunsControllerTest < ActionDispatch::IntegrationTest
     assert_match(/Edit Email/, @response.body)
   end
 
-  test "generate delegates to EmailRunGenerationService" do
+  test "generate claims synchronously and enqueues fan-out off the request" do
     run = GenericEmailRun.create!(
       name: "Go",
       email_type: "initial_invite",
@@ -81,9 +83,14 @@ class Admin::GenericEmailRunsControllerTest < ActionDispatch::IntegrationTest
 
     mock_svc = mock("email_run_generation_service")
     EmailRunGenerationService.stubs(:new).with(run).returns(mock_svc)
-    mock_svc.expects(:generate!).returns(run.tap { |r| r.update!(status: "generating", total_count: 5) })
+    # Controller must call the cheap claim! (not the expensive generate!) and
+    # defer the heavy fan-out to a background job so it can redirect at once.
+    mock_svc.expects(:claim!).returns(run.tap { |r| r.update!(status: "generating") })
+    mock_svc.expects(:generate!).never
 
-    post generate_admin_generic_email_run_path(run)
+    assert_enqueued_with(job: EmailRunGenerationJob, args: [run.id]) do
+      post generate_admin_generic_email_run_path(run)
+    end
     assert_redirected_to admin_generic_email_run_path(run)
   end
 
@@ -134,9 +141,13 @@ class Admin::GenericEmailRunsControllerTest < ActionDispatch::IntegrationTest
 
     mock_svc = mock("email_run_generation_service")
     EmailRunGenerationService.stubs(:new).returns(mock_svc)
-    mock_svc.expects(:generate!).raises(EmailRunGenerationService::EmptyAudienceError, "No eligible recipients.")
+    # Empty audience is caught by the cheap claim! check, before any job is
+    # enqueued — so the admin still gets a synchronous 422 / builder flash.
+    mock_svc.expects(:claim!).raises(EmailRunGenerationService::EmptyAudienceError, "No eligible recipients.")
 
-    post generate_admin_generic_email_run_path(run), as: :json
+    assert_no_enqueued_jobs(only: EmailRunGenerationJob) do
+      post generate_admin_generic_email_run_path(run), as: :json
+    end
     assert_response :unprocessable_entity
   end
 

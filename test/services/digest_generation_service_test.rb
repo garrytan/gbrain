@@ -1,6 +1,8 @@
 require "test_helper"
 
 class DigestGenerationServiceTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   setup do
     # The service requires a newsroom (raises on nil). Set Current.newsroom
     # so existing tests that do `DigestGenerationService.new` resolve to GL
@@ -57,15 +59,20 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     assert_equal run.total_count, run.digest_emails.count
   end
 
-  test "fans out UserEmailGenerationJob per email" do
+  test "fans out UserEmailGenerationJob per email (bulk-enqueued, not per-row perform_later)" do
     service = DigestGenerationService.new
 
-    UserEmailGenerationJob.expects(:perform_later).at_least_once
+    # The freeze fix replaced find_each { perform_later } with batched
+    # ActiveJob.perform_all_later — assert the jobs land, not the mechanism.
+    UserEmailGenerationJob.expects(:perform_later).never
 
-    run = service.generate!("daily", "manual")
+    run = nil
+    assert_enqueued_with(job: UserEmailGenerationJob) do
+      run = service.generate!("daily", "manual")
+    end
 
-    # Jobs were enqueued for each email
     assert run.digest_emails.count > 0
+    assert_enqueued_jobs run.digest_emails.count, only: UserEmailGenerationJob
   end
 
   test "excludes rejected users" do
@@ -522,9 +529,14 @@ class DigestGenerationServiceTest < ActiveSupport::TestCase
     new_users = service.additional_eligible_users(run, count: 2)
     skip "Not enough eligible users for this test" if new_users.count == 0
 
-    UserEmailGenerationJob.expects(:perform_later).at_least_once
+    # Bulk-enqueued via ActiveJob.perform_all_later now, not per-row
+    # perform_later.
+    UserEmailGenerationJob.expects(:perform_later).never
 
-    added = DigestGenerationService.add_users_to_run!(run, users: new_users)
+    added = nil
+    assert_enqueued_with(job: UserEmailGenerationJob) do
+      added = DigestGenerationService.add_users_to_run!(run, users: new_users)
+    end
     assert added > 0
     run.reload
     assert_equal initial_count + added, run.digest_emails.count

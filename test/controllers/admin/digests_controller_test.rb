@@ -175,10 +175,16 @@ class Admin::DigestsControllerTest < ActionDispatch::IntegrationTest
   test "create with limit param creates limited run" do
     stub_digest_writer_response(subject: "Test", body: "Hi\n\n-Garry")
 
-    post admin_digests_path, params: { frequency: "daily", audience: "active", limit: "1" }, as: :json
+    # create now only claims (total_count filled in by the async fan-out
+    # job), so drive the job to assert the limit was honored.
+    perform_enqueued_jobs do
+      post admin_digests_path, params: { frequency: "daily", audience: "active", limit: "1" }, as: :json
+    end
     assert_response :success
     data = JSON.parse(response.body)
-    assert_equal 1, data["total_count"]
+    assert data["id"].present?
+    assert_equal "generating", data["status"]
+    assert_equal 1, DigestRun.find(data["id"]).total_count
   end
 
   test "regenerate with scope generated resets generated and failed emails" do

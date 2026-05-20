@@ -4,6 +4,16 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.34.20.0] - 2026-05-19
+
+### Fixed
+- **Email-run "Generate" and "Regenerate All" no longer freeze the page on large runs.** Clicking Generate on a big run (e.g. ~5,000 recipients) used to block the request for 30+ seconds while every recipient was resolved, a row inserted for each, and one background job enqueued per recipient — the browser sat on a loading bar before reaching the review page. The controller now does only a fast validation + atomic claim and hands the heavy work to a new background worker, redirecting to the review page immediately (recipients then populate and generate live there). Proven before→after on real 1,000-recipient runs: local 4,702 ms → 51 ms, staging 37,290 ms → 119 ms. The identical fan-out bug in **Regenerate All** was fixed the same way (batched bulk-enqueue instead of one enqueue per recipient).
+- **"Generate New Digest" no longer freezes the page either.** The Digest generator (`Admin::DigestsController#create` → `DigestGenerationService`) had the same bug in a separate code path: it resolved every subscriber, inserted a row per subscriber, and enqueued one job per subscriber synchronously in the request. It now claims synchronously (period + post catalog + create the run) and defers the ~5k-subscriber fan-out to the new `DigestRunGenerationJob`, redirecting to the digest reviewer immediately. Local before→after on 1,000 subscribers: 615 ms → 20 ms request time.
+
+### Changed
+- `EmailRunGenerationService#generate!` split into a synchronous `claim!` (event-readiness + static-subject + atomic status flip + cheap EXISTS audience check) and an off-thread `fan_out!` (resolve + bulk insert + batched `ActiveJob.perform_all_later`), driven by the new `EmailRunGenerationJob`. `EmailBlockable#regenerate!` now bulk-enqueues per-recipient jobs in batches.
+- `DigestGenerationService#generate!` split the same way into `claim!` + class-method `fan_out!` (driven by the new `DigestRunGenerationJob`); `eligible_users` promoted to a class method so the job needs no newsroom in scope; `add_users_to_run!` bulk-enqueues per-subscriber jobs in batches.
+
 ## [1.34.19.7] - 2026-05-20
 
 ### Changed

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class EmailBlockableTest < ActiveSupport::TestCase
+  include ActiveJob::TestHelper
+
   # Use GenericEmailRun as the test subject — it includes EmailBlockable.
   setup do
     @run = GenericEmailRun.create!(
@@ -233,8 +235,13 @@ class EmailBlockableTest < ActiveSupport::TestCase
     )
     @run.update!(status: "ready_for_review")
 
-    GenericEmailGenerationJob.stubs(:perform_later).returns(true)
-    @run.regenerate!(special_instructions: "Try again.")
+    # Fan-out must NOT go through per-row perform_later (the old N-enqueue
+    # freeze) — it's bulk-enqueued via ActiveJob.perform_all_later now.
+    GenericEmailGenerationJob.expects(:perform_later).never
+
+    assert_enqueued_with(job: GenericEmailGenerationJob, args: [email.id]) do
+      @run.regenerate!(special_instructions: "Try again.")
+    end
 
     assert_equal "generating", @run.reload.status
     email.reload

@@ -33,11 +33,17 @@ class Admin::GenericEmailRunsController < Admin::BaseController
     render "admin/generic_email_runs/builder"
   end
 
+  # Claim the run synchronously (cheap: validation + atomic status flip +
+  # EXISTS audience check) and hand the expensive recipient resolution +
+  # insert + fan-out to EmailRunGenerationJob. The admin redirects to the
+  # reviewer immediately instead of staring at a 30s+ frozen request while
+  # 5k UserEmails are inserted and 5k jobs enqueued one-by-one.
   def generate
-    run = EmailRunGenerationService.new(@run).generate!
+    run = EmailRunGenerationService.new(@run).claim!
+    EmailRunGenerationJob.perform_later(run.id)
     respond_to do |format|
       format.json { render json: { id: run.id, status: run.status, total_count: run.total_count } }
-      format.html { redirect_to admin_generic_email_run_path(run), notice: "Generating #{run.total_count} emails" }
+      format.html { redirect_to admin_generic_email_run_path(run), notice: "Generating emails — preparing recipients" }
     end
   rescue EmailRunGenerationService::Error => e
     respond_to do |format|

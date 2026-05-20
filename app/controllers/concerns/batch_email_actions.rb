@@ -11,6 +11,17 @@
 module BatchEmailActions
   extend ActiveSupport::Concern
 
+  # Cap the recipient list returned by index to a usable window. The React
+  # reviewer mounts on the digest show page and immediately fetches
+  # /admin/digests/:id/emails.json, AND polls it on an interval while the
+  # run is generating. At 5k recipients the uncapped response was the 15-20s
+  # post-redirect freeze (and every poll repeated it). Search/filter are
+  # already server-side (params[:q] / params[:filter]), so a cap doesn't hide
+  # data — admins narrow to find any specific recipient. Mirrors the
+  # REVIEW_LIST_LIMIT used by the GenericEmailRun reviewer (the Hotwire
+  # sibling that hit the same wall and was capped for the same reason).
+  LIST_LIMIT = 250
+
   included do
     before_action :set_batch_email, only: [:update, :approve, :skip, :unskip, :send_single, :reset, :regenerate, :preview]
     before_action :set_batch_email_with_context, only: [:show]
@@ -53,7 +64,8 @@ module BatchEmailActions
       scope = scope.joins(:user).where("users.name ILIKE ? OR users.email_address ILIKE ?", q, q)
     end
 
-    items = scope.order(:id).map { |e|
+    total_in_scope = scope.count
+    items = scope.order(:id).limit(LIST_LIMIT).map { |e|
       {
         id: e.id,
         user_id: e.user_id,
@@ -64,7 +76,12 @@ module BatchEmailActions
       }
     }
 
-    render json: { items: items, counts: counts }
+    render json: {
+      items: items,
+      counts: counts,
+      total_in_scope: total_in_scope,
+      list_limit: LIST_LIMIT
+    }
   end
 
   # GET .../emails/:id.json
