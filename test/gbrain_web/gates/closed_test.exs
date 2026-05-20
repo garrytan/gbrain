@@ -7,17 +7,15 @@ defmodule GBrainWeb.Gates.ClosedTest do
   behaviors:
 
     1. Signed-in user passes through.
-    2. Valid token cookie passes through.
-    3. Valid `X-Gate-Token` header passes through (no cookie set —
-       header path is stateless for headless agents).
-    4. Long-TTL token (exceeds gate policy) → wall (no special case
-       for header path).
+    2. Valid token cookie passes through (set by POST /gate/punch).
+    3. Valid `X-Gate-Token` header passes through (stateless path
+       for curl-based tools that don't want cookies).
+    4. Long-TTL token at a short-TTL gate → walled regardless.
     5. Anonymous + no token → wall.
 
   Deliberately does NOT support `?gate_token=…` query-param punch —
   URL params leak into browser history, server logs, and Referer
-  chains. The POST `/gate/punch` endpoint handles the human-paste
-  flow; this plug only reads cookies + headers.
+  chains.
   """
 
   use GBrainWeb.ConnCase, async: false
@@ -75,7 +73,7 @@ defmodule GBrainWeb.Gates.ClosedTest do
     end
   end
 
-  describe "call/2 — X-Gate-Token header" do
+  describe "call/2 — X-Gate-Token header (stateless curl path)" do
     test "valid token: passes through, no cookie set", %{conn: conn} do
       jwt = mint(900)
 
@@ -88,11 +86,11 @@ defmodule GBrainWeb.Gates.ClosedTest do
 
       refute out.halted
       assert get_resp_header(out, "location") == []
-      # Headless path is stateless — no cookie should be set.
+      # Stateless — no cookie should be set on a header punch.
       assert get_resp_header(out, "set-cookie") == []
     end
 
-    test "token signed for a different host: walled", %{conn: conn} do
+    test "wrong-host token: walled", %{conn: conn} do
       {:ok, wrong_host_jwt} =
         Token.mint(
           audience: "other-host.example.com",
@@ -112,7 +110,7 @@ defmodule GBrainWeb.Gates.ClosedTest do
       assert redirected_to(out) == "/closed"
     end
 
-    test "6h token at 30m gate: walled (bounded-blast-radius)", %{conn: conn} do
+    test "6h token at 30m gate: walled (bounded-blast-radius via header)", %{conn: conn} do
       six_hour_jwt = mint(6 * 60 * 60)
 
       out =

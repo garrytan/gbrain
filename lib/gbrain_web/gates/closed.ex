@@ -12,20 +12,22 @@ defmodule GBrainWeb.Gates.Closed do
 
     1. **Signed-in user.** Existing access stands — the gate only
        admits, doesn't block.
-    2. **Valid gate-token cookie.** Set by the punch endpoint and
-       persists for the cookie's max-age.
-    3. **Valid `X-Gate-Token: <jwt>` header.** Stateless headless-
-       agent path: every request carries the header; the gate
-       verifies and lets it through without setting any cookie.
-       Best for AI-driven browsers that control headers per request.
+    2. **Valid gate-token cookie.** Set by `POST /gate/punch`.
+       Persists for the cookie's max-age. Primary path for humans.
+    3. **Valid `X-Gate-Token` header.** Stateless per-request path
+       for curl-based tools that don't want to round-trip the punch
+       endpoint or carry cookies.
     4. **Otherwise.** Redirect to `/closed`.
 
-  ## How NOT to present a token
+  ## How tokens get presented
 
-  - **No query-string punch.** URL params leak into browser history,
-    server access logs, and `Referer:` chains. We deliberately do
-    not accept `?gate_token=...`. Use the header (for agents) or the
-    POST punch endpoint (for humans) instead.
+  - **Humans:** POST to `/gate/punch` (HTML form), gate verifies,
+    sets cookie, redirect.
+  - **curl / scripts:** send `X-Gate-Token: <jwt>` on every request.
+    No round-trip to punch, no cookie.
+
+  Deliberately not supported: query-param punch. URL params leak
+  into browser history, server access logs, and `Referer:` chains.
 
   ## Token policy
 
@@ -70,41 +72,34 @@ defmodule GBrainWeb.Gates.Closed do
   def call(conn, _opts) do
     cond do
       conn.assigns[:current_user] -> conn
-      cookie_grants?(conn) -> conn
-      header_grants?(conn) -> conn
+      token = cookie_token(conn) || header_token(conn) -> grant_or_wall(conn, token)
       true -> wall(conn)
     end
   end
 
-  defp cookie_grants?(conn) do
+  defp cookie_token(conn) do
     conn = fetch_cookies(conn, signed: [@cookie])
 
     case conn.cookies[@cookie] do
-      token when is_binary(token) and token != "" ->
-        verify_for(conn, token) == :ok
-
-      _ ->
-        false
+      t when is_binary(t) and t != "" -> t
+      _ -> nil
     end
   end
 
-  defp header_grants?(conn) do
+  defp header_token(conn) do
     case get_req_header(conn, @header) do
-      [token | _] when is_binary(token) and token != "" ->
-        case verify_for(conn, token) do
-          :ok ->
-            Logger.info(
-              "[gate.closed] header token accepted host=#{conn.host} ip=#{format_ip(conn)}"
-            )
+      [t | _] when is_binary(t) and t != "" -> t
+      _ -> nil
+    end
+  end
 
-            true
-
-          :error ->
-            false
-        end
-
-      _ ->
-        false
+  defp grant_or_wall(conn, token) do
+    case GBrain.Gates.Token.verify(token,
+           audience: conn.host,
+           max_ttl_seconds: @max_ttl_seconds
+         ) do
+      {:ok, _claims} -> conn
+      {:error, _reason} -> wall(conn)
     end
   end
 
@@ -112,21 +107,5 @@ defmodule GBrainWeb.Gates.Closed do
     conn
     |> redirect(to: "/closed")
     |> halt()
-  end
-
-  defp verify_for(conn, token) do
-    case GBrain.Gates.Token.verify(token,
-           audience: conn.host,
-           max_ttl_seconds: @max_ttl_seconds
-         ) do
-      {:ok, _claims} -> :ok
-      {:error, _reason} -> :error
-    end
-  end
-
-  defp format_ip(conn) do
-    conn.remote_ip |> :inet.ntoa() |> to_string()
-  rescue
-    _ -> "unknown"
   end
 end

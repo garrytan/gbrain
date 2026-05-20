@@ -12,15 +12,16 @@ defmodule Mix.Tasks.Gbrain.Gate.Mint do
 
       mix gbrain.gate.mint TARGET=staging TTL=15m LABEL=cypress-tests
 
-  Outputs the JWT to stdout. Two ways to present it — **never via URL
-  query param** (those leak into browser history, server logs, and
-  `Referer:` chains):
+  Outputs the JWT to stdout. Present it one of two ways:
 
-  - **Headless agents / scripts:** send `X-Gate-Token: <jwt>` header
-    on every request. The gate verifies per-request, no cookie needed.
-  - **Humans:** open `https://<host>/gate/punch` in a browser, paste
-    the token, submit. The gate verifies once and sets a signed
-    cookie scoped to the token's lifetime.
+  - **Humans:** POST to `/gate/punch` (paste-and-submit form). The
+    handler verifies, sets a signed cookie, redirects to `/`.
+  - **curl / scripts:** send `X-Gate-Token: <jwt>` on every request.
+    Stateless, no cookie needed.
+
+  Never via URL query param — those leak into browser history,
+  server logs, and `Referer:` chains. The gate deliberately ignores
+  `?gate_token=…`.
 
   ## Args
 
