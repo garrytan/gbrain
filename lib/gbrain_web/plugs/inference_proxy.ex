@@ -77,8 +77,9 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
 
     with {:ok, token} <- extract_token(conn),
          {:ok, consumer} <- find_consumer(token),
-         customer_key = resolve_customer_key(consumer, provider),
-         :ok <- authorize_billing_bucket(consumer, customer_key),
+         attachment = resolve_attachment(consumer, provider),
+         :ok <- authorize_attachment(consumer, attachment),
+         customer_key = customer_key_from(attachment),
          :ok <-
            check_cap(
              consumer,
@@ -109,6 +110,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
       :token_not_found -> reply_unauthorized(conn, "invalid or revoked inference token")
       {:shutoff, _row} -> reply_shutoff(conn)
       {:byok_missing_customer_key, consumer} -> reply_byok_missing_key(conn, consumer)
+      {:inference_unattached, consumer} -> reply_inference_unattached(conn, consumer)
       {:insufficient_credit, consumer} -> reply_out_of_credit(conn, consumer)
       {:error, {:body_too_large, _}} -> reply_error(conn, 413, "request body too large")
       {:error, {:body_read, _}} -> reply_error(conn, 400, "could not read request body")
@@ -116,34 +118,29 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     end
   end
 
-  # The authorization gate: refuse a call if the consumer's plan says
-  # "customer pays" (BYOK) but no customer_key resolved. Without this,
-  # the proxy silently falls back to the platform key — gbrain ends up
-  # subsidizing inference that was contractually the customer's. The
-  # gate sits BEFORE `check_cap` so the request doesn't even touch the
-  # spend buckets when this case fires.
+  # The authorization gate: every harness has an explicit attachment
+  # row pointing at a real key (customer or platform). Absence of a
+  # row = not authorized to spend money on inference. The kind of
+  # refusal depends on the plan: BYOK gets the /setup-key wizard copy,
+  # everything else gets the generic "unattached" message (defensive —
+  # shouldn't happen post-backfill).
   #
-  # The plan is read from the harness's entitlement (snapshotted at
-  # provision). If the entitlement is missing or the plan_id doesn't
-  # resolve (legacy / removed plan folder), we conservatively allow the
-  # call — those rows are bookkeeping anomalies, not BYOK-policy
-  # decisions, and the platform-allowance path applies.
-  defp authorize_billing_bucket(_consumer, customer_key) when not is_nil(customer_key) do
-    # Customer key present: pay-your-own path is satisfiable regardless
-    # of what the plan claims.
-    :ok
-  end
+  # Per docs/plans/explicit-inference-attachments.md.
+  defp authorize_attachment(_consumer, %{} = _attachment), do: :ok
 
-  defp authorize_billing_bucket({:harness, harness_id} = consumer, nil) do
+  defp authorize_attachment({:harness, harness_id} = consumer, nil) do
     if byok_plan?(harness_id) do
       {:byok_missing_customer_key, consumer}
     else
-      :ok
+      {:inference_unattached, consumer}
     end
   end
 
-  defp authorize_billing_bucket(_consumer, _customer_key), do: :ok
+  defp authorize_attachment(_consumer, nil), do: :ok
 
+  # Plan lookup kept ONLY to pick the right refusal copy — the
+  # attachment row is the actual security boundary; this just decides
+  # whether to say "paste your key" or "this brain isn't set up."
   defp byok_plan?(harness_id) do
     case GBrain.Repo.get_by(GBrain.Harnesses.Entitlement, harness_id: harness_id) do
       %GBrain.Harnesses.Entitlement{plan_id: plan_id}
@@ -157,6 +154,21 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
         false
     end
   end
+
+  # Extract the customer key from an attachment row, or `nil` for
+  # platform attachments. Downstream code (`check_cap`,
+  # `pre_flight_balance`, `forward_and_record`) treats `nil` as
+  # "platform paid"; this keeps that contract while letting the
+  # authorization step run off the attachment row.
+  defp customer_key_from(%{anthropic_key: %{custodian_org_id: org_id} = key})
+       when not is_nil(org_id),
+       do: key
+
+  defp customer_key_from(%{openai_key: %{custodian_org_id: org_id} = key})
+       when not is_nil(org_id),
+       do: key
+
+  defp customer_key_from(_), do: nil
 
   # BYOK calls skip the pre-flight: customer's own provider bills them
   # direct, so our buckets aren't on the hook for cost. Platform calls
@@ -173,11 +185,11 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     end
   end
 
-  # Returns the customer customer key row attached to this harness for this
-  # provider, or `nil`. `nil` means "use the env system key" — the
-  # mothership-paid default path.
-  defp resolve_customer_key({:harness, harness_id}, provider) do
-    Inference.Keys.resolve_for_harness(harness_id, provider)
+  # Resolve the per-(harness, provider) attachment row with the key
+  # preloaded. `nil` means "no attachment" → authorize_attachment/2
+  # turns that into a 402.
+  defp resolve_attachment({:harness, harness_id}, provider) do
+    Inference.Keys.resolve_attachment(harness_id, provider)
   end
 
   # === Auth + lookup =====================================================
@@ -266,7 +278,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # `paid_by_org_id` continues to be stamped from the customer key at
   # write time so BYOK attribution is durable:
   #
-  #   * customer-key call (key != nil) → paid_by_org_id = key.owner_org_id;
+  #   * customer-key call (key != nil) → paid_by_org_id = key.custodian_org_id;
   #     `Credits` skips the bucket debit (the customer's provider bills
   #     them direct).
   #   * System call (key == nil) → paid_by_org_id = nil (platform paid);
@@ -300,7 +312,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   end
 
   defp paid_by(nil), do: nil
-  defp paid_by(%{owner_org_id: org_id}), do: org_id
+  defp paid_by(%{custodian_org_id: org_id}), do: org_id
 
   # === Body handling =====================================================
 
@@ -715,6 +727,26 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
         "This brain is on a Bring Your Own Key plan. " <>
           "Add your Anthropic or OpenAI key at " <>
           setup_key_url(consumer) <> " to start using it."
+    })
+  end
+
+  # 402 when an attachment row is missing AND the plan isn't BYOK.
+  # After backfill has run on every target, this branch should be
+  # unreachable in steady state — it only fires when something has
+  # gone wrong (missed migration, failed provision, manual DB edit).
+  # Logged at error level so a single hit pages an operator.
+  defp reply_inference_unattached(conn, {:harness, harness_id} = consumer) do
+    Logger.error(
+      "[inference] harness=#{harness_id} has no inference attachment for the requested " <>
+        "provider — refused. Should not happen post-backfill; check the entitlement + " <>
+        "harness_*_keys tables for this brain."
+    )
+
+    json_resp(conn, 402, %{
+      error: "inference_unattached",
+      message:
+        "This brain isn't set up to use inference yet. " <>
+          "Open #{setup_key_url(consumer)} to configure it."
     })
   end
 
