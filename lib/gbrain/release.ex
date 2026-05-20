@@ -18,6 +18,20 @@ defmodule GBrain.Release do
     {:ok, _, _} = Ecto.Migrator.with_repo(repo, &Ecto.Migrator.run(&1, :down, to: version))
   end
 
+  @doc """
+  Stamp inference attachment rows for harnesses that don't have them.
+  Callable from a Mix-less release:
+
+      /app/bin/gbrain eval 'GBrain.Release.backfill_attachments(apply: true)'
+
+  See `GBrain.Inference.AttachmentsBackfill` for the rules.
+  """
+  def backfill_attachments(opts \\ []) do
+    load_app()
+    {:ok, _} = Application.ensure_all_started(@app)
+    GBrain.Inference.AttachmentsBackfill.run(opts)
+  end
+
   defp repos do
     Application.fetch_env!(@app, :ecto_repos)
   end
