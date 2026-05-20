@@ -78,6 +78,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
     with {:ok, token} <- extract_token(conn),
          {:ok, consumer} <- find_consumer(token),
          customer_key = resolve_customer_key(consumer, provider),
+         :ok <- authorize_billing_bucket(consumer, customer_key),
          :ok <-
            check_cap(
              consumer,
@@ -107,10 +108,53 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
       :token_missing -> reply_unauthorized(conn, "missing inference token")
       :token_not_found -> reply_unauthorized(conn, "invalid or revoked inference token")
       {:shutoff, _row} -> reply_shutoff(conn)
+      {:byok_missing_customer_key, consumer} -> reply_byok_missing_key(conn, consumer)
       {:insufficient_credit, consumer} -> reply_out_of_credit(conn, consumer)
       {:error, {:body_too_large, _}} -> reply_error(conn, 413, "request body too large")
       {:error, {:body_read, _}} -> reply_error(conn, 400, "could not read request body")
       {:error, reason} -> reply_bad_gateway(conn, reason)
+    end
+  end
+
+  # The authorization gate: refuse a call if the consumer's plan says
+  # "customer pays" (BYOK) but no customer_key resolved. Without this,
+  # the proxy silently falls back to the platform key — gbrain ends up
+  # subsidizing inference that was contractually the customer's. The
+  # gate sits BEFORE `check_cap` so the request doesn't even touch the
+  # spend buckets when this case fires.
+  #
+  # The plan is read from the harness's entitlement (snapshotted at
+  # provision). If the entitlement is missing or the plan_id doesn't
+  # resolve (legacy / removed plan folder), we conservatively allow the
+  # call — those rows are bookkeeping anomalies, not BYOK-policy
+  # decisions, and the platform-allowance path applies.
+  defp authorize_billing_bucket(_consumer, customer_key) when not is_nil(customer_key) do
+    # Customer key present: pay-your-own path is satisfiable regardless
+    # of what the plan claims.
+    :ok
+  end
+
+  defp authorize_billing_bucket({:harness, harness_id} = consumer, nil) do
+    if byok_plan?(harness_id) do
+      {:byok_missing_customer_key, consumer}
+    else
+      :ok
+    end
+  end
+
+  defp authorize_billing_bucket(_consumer, _customer_key), do: :ok
+
+  defp byok_plan?(harness_id) do
+    case GBrain.Repo.get_by(GBrain.Harnesses.Entitlement, harness_id: harness_id) do
+      %GBrain.Harnesses.Entitlement{plan_id: plan_id}
+      when is_binary(plan_id) and plan_id != "" ->
+        case GBrain.Plans.get(plan_id) do
+          %{inference: %{customer_key: true}} -> true
+          _ -> false
+        end
+
+      _ ->
+        false
     end
   end
 
@@ -654,6 +698,31 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
           "Add credits at " <> settings_url(consumer) <> " or wait for the next renewal."
     })
   end
+
+  # 402 with a clear "set up your provider key" message when a BYOK
+  # brain has no customer_key attached. The brain's openclaw runtime
+  # surfaces the message in chat; the URL drops the customer onto the
+  # key-setup wizard. Logged at warning level so a flood of these on
+  # any one brain shows up in `fly logs` without paging Sentry.
+  defp reply_byok_missing_key(conn, {:harness, harness_id} = consumer) do
+    Logger.warning(
+      "[inference] BYOK harness=#{harness_id} attempted inference without a customer key — refused"
+    )
+
+    json_resp(conn, 402, %{
+      error: "byok_missing_customer_key",
+      message:
+        "This brain is on a Bring Your Own Key plan. " <>
+          "Add your Anthropic or OpenAI key at " <>
+          setup_key_url(consumer) <> " to start using it."
+    })
+  end
+
+  defp setup_key_url({:harness, harness_id}) do
+    GBrainWeb.Endpoint.url() <> "/workspace/harnesses/#{harness_id}/setup-key"
+  end
+
+  defp setup_key_url(_), do: GBrainWeb.Endpoint.url() <> "/workspace"
 
   # Build the brain's Settings URL so the message body in the 402
   # response carries a clickable destination. The openclaw runtime

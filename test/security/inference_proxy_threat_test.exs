@@ -10,6 +10,7 @@ defmodule GBrainWeb.Plugs.InferenceProxy.ThreatTest do
 
   import GBrain.TestHelpers
   import ExUnit.CaptureLog
+  import Ecto.Query
 
   alias GBrain.Inference
   alias GBrain.Harnesses.Entitlement, as: HarnessEntitlement
@@ -111,6 +112,75 @@ defmodule GBrainWeb.Plugs.InferenceProxy.ThreatTest do
         })
 
       assert conn.status == 401
+    end
+  end
+
+  describe "billing-bucket authorization" do
+    # Pinned regression: a BYOK harness (plan with `inference.customer_key: true`)
+    # without a customer key attached must NOT fall through to the
+    # platform key. Before this gate, the proxy silently billed the
+    # platform allowance for every BYOK call where no key was on file
+    # — gratis-link customers ate gbrain's Anthropic / OpenAI bill.
+
+    test "BYOK harness with no customer key is refused (no platform fallback)",
+         %{conn: conn, harness: harness, token: token} do
+      # Promote the default entitlement (created by setup with no
+      # plan_id) to the BYOK plan. The harness has no customer_key
+      # attached because we never called `Inference.Keys.set_customer_key`
+      # on this org.
+      {:ok, _} = GBrain.Harnesses.record_entitlement(harness, nil, "bring-your-own-key")
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      # 402 — the brain has no key. The proxy MUST NOT have proceeded
+      # to upstream (which would have used the platform Anthropic key).
+      assert conn.status == 402
+
+      body = Jason.decode!(conn.resp_body)
+      assert body["error"] == "byok_missing_customer_key"
+      assert body["message"] =~ "Bring Your Own Key"
+      assert body["message"] =~ "/workspace/harnesses/#{harness.id}/setup-key"
+    end
+
+    test "no usage row is recorded when the BYOK gate refuses",
+         %{conn: conn, harness: harness, token: token} do
+      # Refusal MUST be free: no platform debit, no DB write for usage.
+      # Otherwise the org's allowance still bleeds the cost of being
+      # rejected.
+      {:ok, _} = GBrain.Harnesses.record_entitlement(harness, nil, "bring-your-own-key")
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      count =
+        Repo.aggregate(
+          from(u in GBrain.Inference.Usage, where: u.harness_id == ^harness.id),
+          :count
+        )
+
+      assert count == 0
+    end
+
+    test "platform-plan harness (Explorer) is NOT refused by the BYOK gate",
+         %{conn: conn, harness: harness, token: token} do
+      # Inverse safety: an Explorer brain (not BYOK) without a customer
+      # key must continue to be allowed past the BYOK gate — that gate
+      # only fires when the plan explicitly opted into BYOK. Whatever
+      # happens to the request afterward (upstream forwarding, etc.) is
+      # a separate concern.
+      {:ok, _} = GBrain.Harnesses.record_entitlement(harness, "sub_explorer", "explorer")
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      body = Jason.decode!(conn.resp_body)
+      refute body["error"] == "byok_missing_customer_key"
     end
   end
 end
