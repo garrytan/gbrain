@@ -6,6 +6,7 @@ defmodule Mix.Tasks.Gbrain.Attachments.BackfillTest do
   alias Mix.Tasks.Gbrain.Attachments.Backfill
   alias GBrain.Harnesses
   alias GBrain.Harnesses.Entitlement
+  alias GBrain.Inference.AttachmentsBackfill
   alias GBrain.Inference.Anthropic.{HarnessKey, Key}
   alias GBrain.Inference.OpenAI.HarnessKey, as: OpenAIAttachment
   alias GBrain.Repo
@@ -29,7 +30,7 @@ defmodule Mix.Tasks.Gbrain.Attachments.BackfillTest do
       harness = harness_fixture(org)
       {:ok, _} = Harnesses.record_entitlement(harness, "sub_x", "explorer")
 
-      assert %{id: "explorer"} = Backfill.plan_for(harness)
+      assert %{id: "explorer"} = AttachmentsBackfill.plan_for(harness)
     end
 
     test "falls back to explorer when plan_id is nil" do
@@ -37,14 +38,14 @@ defmodule Mix.Tasks.Gbrain.Attachments.BackfillTest do
       harness = harness_fixture(org)
       legacy_entitlement!(harness, nil)
 
-      assert %{id: "explorer"} = Backfill.plan_for(harness)
+      assert %{id: "explorer"} = AttachmentsBackfill.plan_for(harness)
     end
 
     test "falls back to explorer when no entitlement exists" do
       org = org_fixture()
       harness = harness_fixture(org)
 
-      assert %{id: "explorer"} = Backfill.plan_for(harness)
+      assert %{id: "explorer"} = AttachmentsBackfill.plan_for(harness)
     end
   end
 
