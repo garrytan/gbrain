@@ -106,6 +106,7 @@ defmodule GBrain do
       Timeline,
       Timeline.AgentLifecycle,
       Timeline.Approval,
+      Timeline.Backfill,
       Timeline.CreditAlert,
       Timeline.Event,
       Timeline.TextMessage,
