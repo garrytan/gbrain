@@ -458,6 +458,249 @@ defmodule GBrain.Targets.CLITest do
     end
   end
 
+  describe "edit/1 — editor flow" do
+    # These pin every branch in the decrypt → spawn-EDITOR → re-encrypt
+    # path: no-op, editor-failure, valid edit, invalid YAML, missing
+    # EDITOR binary. The "missing enc" early bail is covered above.
+    setup do
+      tmp_dir =
+        Path.join(System.tmp_dir!(), "gbrain-ed-flow-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(tmp_dir)
+      original = File.cwd!()
+      File.cd!(tmp_dir)
+
+      saved_editor = System.get_env("EDITOR")
+      saved_key = System.get_env("GBRAIN_TARGET_KEY")
+      # Clear an inherited GBRAIN_TARGET_KEY so read_target_key!/1
+      # falls through to the on-disk key we plant in seed/0.
+      System.delete_env("GBRAIN_TARGET_KEY")
+
+      on_exit(fn ->
+        File.cd!(original)
+        File.rm_rf!(tmp_dir)
+
+        if saved_editor,
+          do: System.put_env("EDITOR", saved_editor),
+          else: System.delete_env("EDITOR")
+
+        if saved_key,
+          do: System.put_env("GBRAIN_TARGET_KEY", saved_key),
+          else: System.delete_env("GBRAIN_TARGET_KEY")
+      end)
+
+      %{tmp_dir: tmp_dir, key: seed_encrypted_target!("stg", "foo: bar\n")}
+    end
+
+    test "no-op edit (hash match) leaves the ciphertext unchanged" do
+      original = File.read!(GBrain.Credentials.target_enc_path("stg"))
+      System.put_env("EDITOR", "true")
+
+      # The shell-info output isn't load-bearing — silence it so the
+      # ExUnit log stays clean.
+      ExUnit.CaptureIO.capture_io(fn -> CLI.edit("stg") end)
+
+      assert File.read!(GBrain.Credentials.target_enc_path("stg")) == original
+    end
+
+    test "editor that exits non-zero discards changes (ciphertext unchanged)" do
+      original = File.read!(GBrain.Credentials.target_enc_path("stg"))
+      # `false` is /usr/bin/false — exits 1.
+      System.put_env("EDITOR", "false")
+
+      ExUnit.CaptureIO.capture_io(fn -> CLI.edit("stg") end)
+
+      assert File.read!(GBrain.Credentials.target_enc_path("stg")) == original
+    end
+
+    test "editor that modifies the tmp file re-encrypts the new content", %{
+      tmp_dir: tmp_dir,
+      key: key
+    } do
+      original = File.read!(GBrain.Credentials.target_enc_path("stg"))
+
+      editor = Path.join(tmp_dir, "fake-editor.sh")
+      File.write!(editor, "#!/bin/sh\necho 'baz: qux' >> \"$1\"\n")
+      File.chmod!(editor, 0o755)
+      System.put_env("EDITOR", editor)
+
+      ExUnit.CaptureIO.capture_io(fn -> CLI.edit("stg") end)
+
+      updated = File.read!(GBrain.Credentials.target_enc_path("stg"))
+      assert updated != original
+
+      plaintext = GBrain.Credentials.decrypt!(updated, key)
+      assert plaintext =~ "foo: bar"
+      assert plaintext =~ "baz: qux"
+    end
+
+    test "invalid YAML output refuses to save (and original ciphertext is preserved)", %{
+      tmp_dir: tmp_dir
+    } do
+      original = File.read!(GBrain.Credentials.target_enc_path("stg"))
+
+      editor = Path.join(tmp_dir, "bad-yaml-editor.sh")
+      File.write!(editor, "#!/bin/sh\nprintf 'foo: [unclosed\\n' > \"$1\"\n")
+      File.chmod!(editor, 0o755)
+      System.put_env("EDITOR", editor)
+
+      assert_raise Mix.Error, ~r/not valid YAML/, fn ->
+        ExUnit.CaptureIO.capture_io(fn -> CLI.edit("stg") end)
+      end
+
+      # The original ciphertext is untouched — write_and_sync! never ran.
+      assert File.read!(GBrain.Credentials.target_enc_path("stg")) == original
+    end
+
+    test "raises a clear error when EDITOR points at a nonexistent binary" do
+      missing = "nonexistent-editor-#{System.unique_integer([:positive])}"
+      System.put_env("EDITOR", missing)
+
+      assert_raise Mix.Error, ~r/EDITOR command not found/, fn ->
+        ExUnit.CaptureIO.capture_io(fn -> CLI.edit("stg") end)
+      end
+    end
+
+    test "GBRAIN_TARGET_KEY in env is preferred over the on-disk key" do
+      # Delete the on-disk key so we know any successful decrypt came
+      # from the env var — this pins the first branch in
+      # `read_target_key!/1` (env wins over file).
+      key_b64 = File.read!(GBrain.Credentials.target_key_path("stg")) |> String.trim()
+      File.rm!(GBrain.Credentials.target_key_path("stg"))
+      System.put_env("GBRAIN_TARGET_KEY", key_b64)
+      System.put_env("EDITOR", "true")
+
+      original = File.read!(GBrain.Credentials.target_enc_path("stg"))
+
+      ExUnit.CaptureIO.capture_io(fn -> CLI.edit("stg") end)
+
+      assert File.read!(GBrain.Credentials.target_enc_path("stg")) == original
+    end
+
+    test "raises 'No master key' when neither env var nor key file is present" do
+      # Pins the third branch of `read_target_key!/1`. The setup
+      # already cleared GBRAIN_TARGET_KEY; deleting the file leaves
+      # no path to a key.
+      File.rm!(GBrain.Credentials.target_key_path("stg"))
+      System.put_env("EDITOR", "true")
+
+      assert_raise Mix.Error, ~r/No master key for target=stg/, fn ->
+        ExUnit.CaptureIO.capture_io(fn -> CLI.edit("stg") end)
+      end
+    end
+  end
+
+  describe "ensure_fly_token!/0 — .envrc fallback" do
+    # The namespaced + bare-token paths are pinned earlier from the
+    # process env. These tests exercise the `.envrc` reader branch
+    # (last fallback before the raise) and the line-tolerance
+    # behaviour copied from `config/runtime.exs`.
+    setup do
+      tmp_dir = Path.join(System.tmp_dir!(), "gbrain-envrc-#{System.unique_integer([:positive])}")
+      File.mkdir_p!(tmp_dir)
+      original = File.cwd!()
+      File.cd!(tmp_dir)
+
+      saved = %{
+        access: System.get_env("FLY_ACCESS_TOKEN"),
+        api: System.get_env("FLY_API_TOKEN"),
+        ns_staging: System.get_env("STAGING_FLY_ACCESS_TOKEN"),
+        target: Process.get(:gbrain_current_target)
+      }
+
+      System.delete_env("FLY_ACCESS_TOKEN")
+      System.delete_env("FLY_API_TOKEN")
+      System.delete_env("STAGING_FLY_ACCESS_TOKEN")
+      Process.delete(:gbrain_current_target)
+
+      on_exit(fn ->
+        File.cd!(original)
+        File.rm_rf!(tmp_dir)
+
+        for {k, v} <- [
+              {"FLY_ACCESS_TOKEN", saved.access},
+              {"FLY_API_TOKEN", saved.api},
+              {"STAGING_FLY_ACCESS_TOKEN", saved.ns_staging}
+            ] do
+          if v, do: System.put_env(k, v), else: System.delete_env(k)
+        end
+
+        if saved.target, do: Process.put(:gbrain_current_target, saved.target)
+      end)
+
+      :ok
+    end
+
+    test "reads the namespaced token out of .envrc when not in the live env" do
+      Process.put(:gbrain_current_target, "staging")
+
+      File.write!(".envrc", """
+      # Direnv-style file with a namespaced token.
+      export STAGING_FLY_ACCESS_TOKEN="envrc-staging-token"
+      """)
+
+      assert :ok = CLI.ensure_fly_token!()
+      assert System.get_env("FLY_ACCESS_TOKEN") == "envrc-staging-token"
+    end
+
+    test "reads bare FLY_ACCESS_TOKEN out of .envrc as a back-compat fallback" do
+      File.write!(".envrc", "FLY_ACCESS_TOKEN=envrc-bare-token\n")
+
+      assert :ok = CLI.ensure_fly_token!()
+      assert System.get_env("FLY_ACCESS_TOKEN") == "envrc-bare-token"
+    end
+
+    test "reads FLY_API_TOKEN out of .envrc when no FLY_ACCESS_TOKEN is set" do
+      File.write!(".envrc", "FLY_API_TOKEN=envrc-api-token\n")
+
+      assert :ok = CLI.ensure_fly_token!()
+      assert System.get_env("FLY_ACCESS_TOKEN") == "envrc-api-token"
+    end
+
+    test "skips comment lines, blank lines, and direnv helpers like `PATH_add`" do
+      # Mirrors the tolerance documented on `read_dotenv_var/1` — if we
+      # tripped on `PATH_add .` here we'd never reach the export line.
+      File.write!(".envrc", """
+
+      # A comment.
+      PATH_add .
+      export FLY_ACCESS_TOKEN='quoted-token'
+      """)
+
+      assert :ok = CLI.ensure_fly_token!()
+      assert System.get_env("FLY_ACCESS_TOKEN") == "quoted-token"
+    end
+
+    test "returns no token (and raises the missing-token error) when .envrc has no match" do
+      File.write!(".envrc", """
+      # No matching key — just unrelated direnv config.
+      PATH_add .
+      export SOME_OTHER_VAR=irrelevant
+      """)
+
+      assert_raise Mix.Error, ~r/No Fly token in the env/, fn ->
+        CLI.ensure_fly_token!()
+      end
+    end
+  end
+
+  # Plant a `targets/<target>/` layout with a real key + encrypted
+  # content so `edit/1` has something to decrypt. Returns the raw
+  # (decoded) key so the test can decrypt the post-edit ciphertext.
+  defp seed_encrypted_target!(target, plaintext) do
+    File.mkdir_p!(Path.join("targets", target))
+    key_b64 = GBrain.Credentials.generate_key()
+    File.write!(GBrain.Credentials.target_key_path(target), key_b64)
+    key = GBrain.Credentials.decode_key!(key_b64)
+
+    File.write!(
+      GBrain.Credentials.target_enc_path(target),
+      GBrain.Credentials.encrypt(plaintext, key)
+    )
+
+    key
+  end
+
   defp with_env(key, value, fun) do
     original = System.get_env(key)
 
