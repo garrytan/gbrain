@@ -195,10 +195,23 @@ defmodule GBrainWeb.Workspace.HarnessPersonLive do
 
   # ─── View helpers ────────────────────────────────────────────────
 
-  defp fact_word(1), do: "fact"
-  defp fact_word(_), do: "facts"
+  @doc """
+  Pluralisation for the fact counter — `"fact"` for 1, `"facts"` for
+  everything else. Public so the test suite can pin both branches
+  without going through a full render.
+  """
+  @spec fact_word(integer()) :: String.t()
+  def fact_word(1), do: "fact"
+  def fact_word(_), do: "facts"
 
-  defp notability_eyebrow(fact) do
+  @doc """
+  Tiny eyebrow string above each fact: `"Central · Event"`,
+  `"Passing · Commitment"`, etc. Returns `nil` when both notability
+  and kind are missing/unknown so the template can skip rendering.
+  Public so the per-shape mapping can be tested without a full LV.
+  """
+  @spec notability_eyebrow(map()) :: String.t() | nil
+  def notability_eyebrow(fact) when is_map(fact) do
     parts =
       [
         notability_word(fact["notability"]),
@@ -222,24 +235,41 @@ defmodule GBrainWeb.Workspace.HarnessPersonLive do
   defp kind_word("preference"), do: "Preference"
   defp kind_word(_), do: nil
 
-  defp fmt_date_compact(nil), do: ""
+  @doc """
+  Format an ISO-8601 timestamp as a short human date like
+  `"May 1, 2026"`. `nil` → `""`; unparseable strings pass through
+  unchanged so we don't silently swallow upstream data shape errors.
+  """
+  @spec fmt_date_compact(String.t() | nil) :: String.t()
+  def fmt_date_compact(nil), do: ""
 
-  defp fmt_date_compact(iso) when is_binary(iso) do
+  def fmt_date_compact(iso) when is_binary(iso) do
     case DateTime.from_iso8601(iso) do
       {:ok, dt, _} -> Calendar.strftime(dt, "%b %-d, %Y")
       _ -> iso
     end
   end
 
-  # `people-matt-mahan` → `Matt Mahan`
-  # `people-frank-m-taylor` → `Frank M Taylor`
-  defp person_title("people-" <> rest) do
+  @doc """
+  Convert a `people-*` slug into a display title. Particles
+  (`van`, `der`, `von`, `de`, `la`) stay lowercase; everything else
+  gets `String.capitalize/1`.
+
+      iex> person_title("people-matt-mahan")
+      "Matt Mahan"
+      iex> person_title("people-frank-m-taylor")
+      "Frank M Taylor"
+
+  Non-people slugs pass through unchanged.
+  """
+  @spec person_title(String.t()) :: String.t()
+  def person_title("people-" <> rest) do
     rest
     |> String.split("-")
     |> Enum.map_join(" ", &capitalize_word/1)
   end
 
-  defp person_title(slug), do: slug
+  def person_title(slug), do: slug
 
   @particles ~w(van der von de la)
   defp capitalize_word(""), do: ""
