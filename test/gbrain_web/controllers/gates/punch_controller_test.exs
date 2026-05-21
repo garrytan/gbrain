@@ -46,9 +46,12 @@ defmodule GBrainWeb.Gates.PunchControllerTest do
     end
 
     test "expired token → re-renders form with 'expired' copy", %{conn: conn} do
-      # Mint with TTL = 1, sleep past it.
-      {:ok, token} = Token.mint(audience: conn.host, ttl_seconds: 1, label: "test")
-      :timer.sleep(1_100)
+      # Mint a token whose `iat` is two hours in the past so it's
+      # already expired. Avoids a 1.1s sleep.
+      past_now = System.system_time(:second) - 7200
+
+      {:ok, token} =
+        Token.mint(audience: conn.host, ttl_seconds: 60, label: "test", now: past_now)
 
       conn = post(conn, "/gate/punch", %{"token" => token})
       body = html_response(conn, 200)

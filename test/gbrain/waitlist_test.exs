@@ -256,8 +256,13 @@ defmodule GBrain.WaitlistTest do
       u1 = user_fixture("a@list-by-status.test")
       u2 = user_fixture("b@list-by-status.test")
       {:ok, e1} = Waitlist.create_entry(u1, source: :post_signin)
-      :timer.sleep(1100)
       {:ok, e2} = Waitlist.create_entry(u2, source: :post_signin)
+
+      # Backdate e1 so the oldest-first ordering is unambiguous without sleeping.
+      one_minute_ago =
+        DateTime.utc_now() |> DateTime.add(-60, :second) |> DateTime.truncate(:second)
+
+      Repo.update_all(from(e in Entry, where: e.id == ^e1.id), set: [inserted_at: one_minute_ago])
 
       pending = Waitlist.list_by_status(:pending) |> Enum.filter(&(&1.id in [e1.id, e2.id]))
       ids = Enum.map(pending, & &1.id)

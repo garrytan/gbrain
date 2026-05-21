@@ -105,9 +105,10 @@ defmodule GBrain.CreditsTest do
 
       # Each worker requests $5 — at $1000 allowance we should see 200
       # allowance hits and N-200 customer-credit hits, never an
-      # over-drain on allowance.
+      # over-drain on allowance. 250 workers proves both buckets
+      # without blowing the sandbox connection queue.
       tasks =
-        for _ <- 1..400 do
+        for _ <- 1..250 do
           Task.async(fn ->
             Ecto.Adapters.SQL.Sandbox.allow(GBrain.Repo, self(), self())
             Credits.debit(period, org.id, 5)
@@ -120,7 +121,7 @@ defmodule GBrain.CreditsTest do
       cc_hits = Enum.count(results, &match?({:ok, {:customer_credits, _}}, &1))
 
       assert allowance_hits == 200, "expected 200 allowance hits, got #{allowance_hits}"
-      assert allowance_hits + cc_hits == 400
+      assert allowance_hits + cc_hits == 250
 
       period_reloaded = Repo.get(AllowancePeriod, period.id)
       # Exactly drained, never over

@@ -47,12 +47,16 @@ defmodule GBrain.HarnessesExtraTest do
     test "picks the harness with the newest inserted_at, not the alphabetic first" do
       org = org_fixture()
       # Insert in alphabetic order — the newest one should still win.
-      _older = harness_fixture(org, name: "Alpha")
-      # Force a strictly-later inserted_at by sleeping a millisecond
-      # (DateTime resolution is :microsecond, but the truncated
-      # changeset stores :second — bump a full second to be safe).
-      :timer.sleep(1_100)
+      older = harness_fixture(org, name: "Alpha")
       newer = harness_fixture(org, name: "Bravo")
+
+      # Backdate the older row so ordering is unambiguous without sleeping.
+      one_minute_ago =
+        DateTime.utc_now() |> DateTime.add(-60, :second) |> DateTime.truncate(:second)
+
+      Repo.update_all(from(h in Harness, where: h.id == ^older.id),
+        set: [inserted_at: one_minute_ago]
+      )
 
       assert %Harness{id: id} = Harnesses.most_recent_for_org(org)
       assert id == newer.id

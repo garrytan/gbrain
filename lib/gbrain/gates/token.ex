@@ -93,7 +93,10 @@ defmodule GBrain.Gates.Token do
         {:error, :no_gate_secret_configured}
 
       true ->
-        now = System.system_time(:second)
+        # `:now` is a test seam — production callers omit it and we use
+        # System.system_time/1. Tests pass a past `now` to build an
+        # already-expired token without sleeping.
+        now = Keyword.get(opts, :now, System.system_time(:second))
 
         claims = %{
           "aud" => audience,

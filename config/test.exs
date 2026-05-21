@@ -37,6 +37,16 @@ config :gbrain, :stripe,
   webhook_signing_required: false,
   webhook_secret: "whsec_test_only"
 
+# Default Stripe HTTP plug for tests — returns a 401 immediately so
+# any test that calls into GBrain.Billing.Stripe without first
+# stubbing it doesn't hit the real api.stripe.com (~2s per round-trip
+# for DNS + TLS even on a local network). Tests that DO stub Stripe
+# (via Req.Test.stub :stripe_client) override this on their conn.
+config :gbrain, :stripe_req_opts,
+  plug: fn conn ->
+    Plug.Conn.send_resp(conn, 401, ~s({"error":{"message":"no stripe stub"}}))
+  end
+
 # Configure your database
 #
 # The MIX_TEST_PARTITION environment variable can be used
