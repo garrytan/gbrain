@@ -1,36 +1,10 @@
 defmodule GBrain.Timeline do
   @moduledoc """
-  Brain timeline — typed events grouped chronologically per brain, and
-  optionally per thread (chat) within the brain.
-
-  See `docs/decisions/0001-brain-timeline-model.md` for the model:
-  events use delegated types, with a shell row in `timeline_events`
-  and a typed body in a per-type table chosen by `event_type`.
-
-  ## Public surface
-
-    * `list_for_display/2` — everything that goes into the LiveView
-      stream, with `:body` populated on each event.
-    * `context_for_turn/2` — the slice of events the agent should see
-      when assembling a prompt. Strictly text-message events from user
-      and agent actors. Approvals, lifecycle events, credit alerts —
-      all excluded.
-    * `create_text_message/2`, `create_approval/2`,
-      `create_credit_alert/2`, `create_agent_lifecycle/2` — one
-      function per event type. Each inserts shell + body in a single
-      transaction and returns `{:ok, %Event{body: body}}` on success.
-
-  ## Why creators are separate per event type
-
-  Each event type has its own body shape, its own validation rules, and
-  its own callers (the chat send path will call `create_text_message`;
-  billing will call `create_credit_alert`; the agent facade will call
-  `create_approval` from a `:turn_action_request` event; the lifecycle
-  pipeline will call `create_agent_lifecycle`). A single
-  `create_event(kind, attrs)` would force every caller through a typed
-  switch on `kind` and lose changeset specificity. Per-function
-  signatures keep each caller honest about which event it's actually
-  emitting.
+  Brain timeline — typed events chronologically per brain, optionally
+  per thread (chat) within the brain. See
+  `docs/decisions/0001-brain-timeline-model.md` for the model: events
+  use delegated types (shell row + per-type body table chosen by
+  `event_type`).
   """
 
   import Ecto.Query
@@ -63,6 +37,7 @@ defmodule GBrain.Timeline do
     |> order_by([e], desc: e.occurred_at, desc: e.id)
     |> limit(^limit)
     |> Repo.all()
+    |> Repo.preload(:actor_user)
     |> Enum.reverse()
     |> preload_bodies()
   end
@@ -104,11 +79,8 @@ defmodule GBrain.Timeline do
 
   # ── Body dispatcher (delegated-types preloader) ────────────────
 
-  # Batches one body-table query per type present in the result set.
-  # 4 event types → at most 4 queries (each `WHERE id IN (…)`), plus
-  # the 1 shell query. Adding a fifth type adds a fifth query, not N+1.
-  defp preload_bodies([]), do: []
-
+  # One query per event_type present in the result set (each is
+  # `WHERE id IN (…)`). Adding a new body type adds a query, not N+1.
   defp preload_bodies(events) do
     bodies_by_type =
       events

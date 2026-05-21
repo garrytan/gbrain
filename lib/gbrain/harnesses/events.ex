@@ -13,6 +13,7 @@ defmodule GBrain.Harnesses.Events do
   """
 
   alias GBrain.Harnesses.{Harness, Message}
+  alias GBrain.Timeline.Event, as: TimelineEvent
 
   @pubsub GBrain.PubSub
 
@@ -55,6 +56,13 @@ defmodule GBrain.Harnesses.Events do
   @spec broadcast_pending(Harness.t(), boolean()) :: :ok
   def broadcast_pending(%Harness{} = harness, pending?) when is_boolean(pending?) do
     Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :pending, pending?})
+    :ok
+  end
+
+  @doc "Broadcast a brain-timeline event row to the harness's topic."
+  @spec broadcast_timeline_event(Harness.t(), TimelineEvent.t()) :: :ok
+  def broadcast_timeline_event(%Harness{} = harness, %TimelineEvent{} = event) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :timeline_event, event})
     :ok
   end
 end

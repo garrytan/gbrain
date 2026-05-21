@@ -67,14 +67,38 @@ defmodule GBrain.TimelineTest do
       assert event.body.streaming
     end
 
-    test "rejects :user actor with no user_id", %{brain: brain} do
-      assert {:error, changeset} =
+    test "allows :user actor without user_id (ghost-attribution after FK nilify)", %{brain: brain} do
+      # Renderer falls back to "Someone" — see harness_chat_live_test.exs
+      # "user message whose user_id was nilified renders as 'Someone'".
+      assert {:ok, event} =
                Timeline.create_text_message(brain, %{
                  actor_kind: :user,
+                 content: "ghost"
+               })
+
+      assert event.actor_kind == :user
+      refute event.actor_user_id
+    end
+
+    test "rejects :agent actor with a user_id", %{user: user, brain: brain} do
+      assert {:error, changeset} =
+               Timeline.create_text_message(brain, %{
+                 actor_kind: :agent,
+                 actor_user_id: user.id,
                  content: "hi"
                })
 
-      assert {"is required when actor_kind is :user", _} = changeset.errors[:actor_user_id]
+      assert {"must be nil when actor_kind is :agent", _} = changeset.errors[:actor_user_id]
+    end
+
+    test "rejects :system actor with a user_id", %{user: user, brain: brain} do
+      assert {:error, changeset} =
+               Timeline.create_credit_alert(brain, %{
+                 level: :nudge,
+                 actor_user_id: user.id
+               })
+
+      assert {"must be nil when actor_kind is :system", _} = changeset.errors[:actor_user_id]
     end
   end
 
@@ -267,6 +291,88 @@ defmodule GBrain.TimelineTest do
       end
 
       assert length(Timeline.context_for_turn(brain, window: 3)) == 3
+    end
+  end
+
+  # ── Soft-delete + parent linkage ───────────────────────────────
+
+  describe "soft delete + threading" do
+    test "list_for_display/2 excludes rows with deleted_at set", %{user: user, brain: brain} do
+      {:ok, kept} =
+        Timeline.create_text_message(brain, %{
+          actor_kind: :user,
+          actor_user_id: user.id,
+          content: "keep"
+        })
+
+      {:ok, gone} =
+        Timeline.create_text_message(brain, %{
+          actor_kind: :user,
+          actor_user_id: user.id,
+          content: "delete me"
+        })
+
+      Repo.update_all(
+        from(e in Event, where: e.id == ^gone.id),
+        set: [deleted_at: DateTime.utc_now()]
+      )
+
+      assert [event] = Timeline.list_for_display(brain)
+      assert event.id == kept.id
+    end
+
+    test "context_for_turn/2 also excludes deleted rows", %{user: user, brain: brain} do
+      {:ok, kept} =
+        Timeline.create_text_message(brain, %{
+          actor_kind: :user,
+          actor_user_id: user.id,
+          content: "keep"
+        })
+
+      {:ok, gone} =
+        Timeline.create_text_message(brain, %{
+          actor_kind: :user,
+          actor_user_id: user.id,
+          content: "gone"
+        })
+
+      Repo.update_all(
+        from(e in Event, where: e.id == ^gone.id),
+        set: [deleted_at: DateTime.utc_now()]
+      )
+
+      assert [event] = Timeline.context_for_turn(brain)
+      assert event.id == kept.id
+    end
+
+    test "parent_event_id round-trips", %{user: user, brain: brain} do
+      {:ok, parent} =
+        Timeline.create_text_message(brain, %{
+          actor_kind: :user,
+          actor_user_id: user.id,
+          content: "ask"
+        })
+
+      {:ok, child} =
+        Timeline.create_text_message(brain, %{
+          actor_kind: :agent,
+          content: "answer",
+          parent_event_id: parent.id
+        })
+
+      assert child.parent_event_id == parent.id
+    end
+  end
+
+  # ── Empty-brain edge cases ─────────────────────────────────────
+
+  describe "empty brain" do
+    test "list_for_display/2 returns [] when nothing happened", %{brain: brain} do
+      assert [] = Timeline.list_for_display(brain)
+    end
+
+    test "context_for_turn/2 returns [] when nothing happened", %{brain: brain} do
+      assert [] = Timeline.context_for_turn(brain)
     end
   end
 

@@ -41,16 +41,22 @@ defmodule GBrain.Timeline.Approval do
     |> unique_constraint(:action_id)
   end
 
-  def resolve_changeset(body, attrs) do
+  @doc """
+  Build a changeset that flips a pending approval to `:approved` or
+  `:denied`, attributing the resolution to `user_id` at `now`.
+
+  Guard-enforced choice keeps callers honest — `:pending` and
+  `:expired` can't be expressed here at all. The sweeper uses
+  `expire_changeset/2` for `:expired`.
+  """
+  def resolve_changeset(body, choice, user_id, now \\ DateTime.utc_now())
+      when choice in [:approved, :denied] do
     body
-    |> cast(attrs, [:state, :resolved_by_user_id, :resolved_at])
-    |> validate_required([:state, :resolved_by_user_id, :resolved_at])
-    |> validate_inclusion(:state, [:approved, :denied])
+    |> change(state: choice, resolved_by_user_id: user_id, resolved_at: now)
     |> foreign_key_constraint(:resolved_by_user_id)
   end
 
-  def expire_changeset(body) do
-    body
-    |> change(%{state: :expired, resolved_at: DateTime.utc_now()})
+  def expire_changeset(body, now \\ DateTime.utc_now()) do
+    change(body, state: :expired, resolved_at: now)
   end
 end

@@ -20,9 +20,10 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   use GBrainWeb, :live_view
 
-  alias GBrain.{Credits, Harnesses, Plans, RateLimit}
+  alias GBrain.{Credits, Harnesses, Plans, RateLimit, Timeline}
   alias GBrain.Harnesses.{Chats, Harness, Lifecycle}
   alias GBrain.Harnesses.Message
+  alias GBrain.Timeline.Event, as: TimelineEvent
   alias GBrainWeb.Workspace.HarnessAccess
   import GBrainWeb.Workspace.HarnessSidebar.Components
   import GBrainWeb.HarnessComponents, only: [status_kind: 1, status_alert_class: 1]
@@ -60,6 +61,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
             end
 
             messages = Harnesses.list_messages(chat)
+            events = load_events(harness, chat)
 
             {:ok,
              socket
@@ -76,6 +78,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
              |> assign(:renaming?, false)
              |> assign(:rename_form, rename_form(chat))
              |> assign(:messages, messages)
+             |> assign(:events, events)
              |> assign(:awaiting_reply?, Harnesses.thinking?(harness))
              |> assign(:log, persisted_log(harness))
              |> assign(:compute_health, nil)
@@ -186,14 +189,45 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     else
       msg = ensure_user_loaded(msg)
 
+      events =
+        socket.assigns.events
+        |> sync_events_for_message(socket.assigns.harness, socket.assigns.chat, msg)
+
       socket =
         socket
         |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
+        |> assign(:events, events)
         |> then(fn s ->
           if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
         end)
 
       {:noreply, socket}
+    end
+  end
+
+  @impl true
+  def handle_info({:harness_event, :timeline_event, %TimelineEvent{} = event}, socket) do
+    chat = socket.assigns.chat
+
+    cond do
+      event.thread_id != chat.openclaw_session_id ->
+        # Belongs to a different chat; sidebar may want to refresh its
+        # last-active sort, but this view's stream is untouched.
+        {:noreply, assign(socket, :chats, Chats.list(socket.assigns.harness))}
+
+      true ->
+        event = preload_event_for_render(event)
+
+        socket =
+          socket
+          |> update(:events, fn evs -> append_unique_event(evs, event) end)
+          |> then(fn s ->
+            if event.event_type == :text_message and event.actor_kind == :agent,
+              do: assign(s, :awaiting_reply?, false),
+              else: s
+          end)
+
+        {:noreply, socket}
     end
   end
 
@@ -288,9 +322,16 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
             chat = socket.assigns.chat
             _ = maybe_auto_title(chat, content)
 
+            # Optimistic append on both data sources so the message
+            # shows inline immediately, without waiting on PubSub.
+            events =
+              socket.assigns.events
+              |> sync_events_for_message(socket.assigns.harness, chat, msg)
+
             {:noreply,
              socket
              |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
+             |> assign(:events, events)
              |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
              |> assign(:awaiting_reply?, true)}
 
@@ -360,6 +401,104 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     if Enum.any?(msgs, &(&1.id == id)), do: msgs, else: msgs ++ [msg]
   end
 
+  # Match a Message to its mirrored timeline event (created
+  # synchronously inside `Harnesses.Messages.create_*` via the
+  # dual-write) and append it onto the events stream. If no event
+  # exists yet — e.g., a code path that bypassed the mirror — create
+  # one on the spot so the LV's timeline view stays in sync with
+  # whatever's in `openclaw_messages`. Idempotent across both paths.
+  defp sync_events_for_message(events, harness, chat, %Message{} = msg) do
+    import Ecto.Query
+
+    found =
+      from(e in TimelineEvent,
+        where:
+          e.harness_id == ^harness.id and
+            e.thread_id == ^chat.openclaw_session_id and
+            e.event_type == :text_message and
+            e.occurred_at == ^msg.inserted_at,
+        limit: 1
+      )
+      |> GBrain.Repo.one()
+
+    event =
+      case found do
+        %TimelineEvent{} = ev ->
+          ev
+
+        nil ->
+          case mirror_message_to_event(harness, chat, msg) do
+            {:ok, ev} -> ev
+            _ -> nil
+          end
+      end
+
+    case event do
+      nil -> events
+      ev -> append_unique_event(events, preload_event_for_render(ev))
+    end
+  end
+
+  defp mirror_message_to_event(harness, chat, %Message{role: role} = msg) do
+    actor_kind =
+      case role do
+        :user -> :user
+        :assistant -> :agent
+        :system -> :system
+      end
+
+    Timeline.create_text_message(harness, %{
+      actor_kind: actor_kind,
+      actor_user_id: if(actor_kind == :user, do: msg.user_id, else: nil),
+      content: msg.content,
+      thread_id: chat.openclaw_session_id,
+      occurred_at: msg.inserted_at
+    })
+  end
+
+  # Read the chat's timeline. On the first mount where the brain has
+  # openclaw_messages but no timeline_events yet, run the backfill
+  # synchronously so the LV renders the history instead of "No
+  # messages yet." Idempotent; subsequent mounts skip on hit.
+  defp load_events(harness, chat) do
+    case Timeline.list_for_display(harness, thread: chat.openclaw_session_id) do
+      [] ->
+        _ = Timeline.Backfill.run(harness_id: harness.id)
+        Timeline.list_for_display(harness, thread: chat.openclaw_session_id)
+
+      events ->
+        events
+    end
+  end
+
+  defp append_unique_event(events, %TimelineEvent{id: id} = event) do
+    if Enum.any?(events, &(&1.id == id)), do: events, else: events ++ [event]
+  end
+
+  # PubSub broadcasts (or fresh creates) deliver a bare Event row —
+  # preload the actor_user and the delegated body so renderers can
+  # pattern-match without re-querying.
+  defp preload_event_for_render(%TimelineEvent{} = event) do
+    event
+    |> GBrain.Repo.preload(:actor_user)
+    |> maybe_attach_body()
+  end
+
+  defp maybe_attach_body(%TimelineEvent{body: %_struct{}} = event), do: event
+  defp maybe_attach_body(%TimelineEvent{} = event), do: attach_body(event)
+
+  defp attach_body(%TimelineEvent{event_type: type, body_id: body_id} = event) do
+    module =
+      case type do
+        :text_message -> GBrain.Timeline.TextMessage
+        :approval -> GBrain.Timeline.Approval
+        :credit_alert -> GBrain.Timeline.CreditAlert
+        :agent_lifecycle -> GBrain.Timeline.AgentLifecycle
+      end
+
+    %{event | body: GBrain.Repo.get!(module, body_id)}
+  end
+
   # `HealthMonitor` broadcasts `{:health_change, derived}` on the
   # unified `machine_health:<machine_id>` topic whenever the derived
   # status flips. Cold mount reads the row directly so the composer is
@@ -396,24 +535,8 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     end
   end
 
-  defp message_author(%Message{role: :assistant}, harness), do: harness.name
-
-  defp message_author(%Message{user: %{name: name}}, _harness) when is_binary(name),
-    do: name
-
-  defp message_author(%Message{user: %{email: email}}, _harness), do: email
-  defp message_author(_, _harness), do: "Someone"
-
   defp format_time(%DateTime{} = dt),
     do: dt |> DateTime.to_time() |> Time.truncate(:second) |> Time.to_iso8601()
-
-  # The agent emits markdown — bold, lists, fenced code. Routed through
-  # SafeMarkdown which renders via Earmark and then sanitizes the
-  # HTML — strips <script>, javascript:/data: URL schemes, on* event
-  # handlers, framing tags. Anyone can post in chat, including the
-  # agent itself, so the next viewer must not inherit untrusted HTML.
-  defp render_markdown(content) when is_binary(content),
-    do: GBrainWeb.Workspace.SafeMarkdown.render(content)
 
   # ── Worker-error display helpers ────────────────────────────────
 
@@ -593,7 +716,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
               <.chat_pane
                 harness={@harness}
                 chat={@chat}
-                messages={@messages}
+                events={@events}
                 awaiting_reply?={@awaiting_reply?}
                 chat_form={@chat_form}
                 renaming?={@renaming?}
@@ -663,7 +786,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   attr :harness, :map, required: true
   attr :chat, :map, required: true
-  attr :messages, :list, required: true
+  attr :events, :list, required: true
   attr :awaiting_reply?, :boolean, required: true
   attr :chat_form, :map, required: true
   attr :renaming?, :boolean, required: true
@@ -685,11 +808,15 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
           rename_form={@rename_form}
         />
 
-        <ul :if={@messages != []} class="space-y-10">
-          <.message :for={msg <- @messages} msg={msg} harness={@harness} />
+        <ul :if={@events != []} class="space-y-10">
+          <GBrainWeb.Workspace.TimelineComponents.timeline_event
+            :for={event <- @events}
+            event={event}
+            harness={@harness}
+          />
         </ul>
 
-        <div :if={@messages == []} class="text-center text-base-content/50 py-16">
+        <div :if={@events == []} class="text-center text-base-content/50 py-16">
           No messages yet. Say something to your brain.
         </div>
 
@@ -765,49 +892,6 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
         </.link>
       <% end %>
     </div>
-    """
-  end
-
-  attr :msg, :map, required: true
-  attr :harness, :map, required: true
-
-  defp message(%{msg: %{role: :system}} = assigns), do: system_message(assigns)
-
-  defp message(assigns) do
-    ~H"""
-    <li class="flex gap-3">
-      <.avatar role={@msg.role} initial={String.first(message_author(@msg, @harness))} />
-      <div class="flex-1 min-w-0">
-        <p class="text-xs text-base-content/60">
-          <span class="font-medium">{message_author(@msg, @harness)}</span>
-          <span class="ml-2 opacity-50">{format_time(@msg.inserted_at)}</span>
-        </p>
-        <%= if @msg.role == :assistant do %>
-          <div class="chat-prose mt-1 break-words">{render_markdown(@msg.content)}</div>
-        <% else %>
-          <p class="mt-1 whitespace-pre-wrap break-words">{@msg.content}</p>
-        <% end %>
-      </div>
-    </li>
-    """
-  end
-
-  # Slack-style inline system line: centered, subtle, with thin dividers
-  # bracketing the text. Never an avatar — system messages aren't from
-  # anyone in particular, they're metadata about the chat itself.
-  attr :msg, :map, required: true
-  attr :harness, :map, required: true
-
-  defp system_message(assigns) do
-    ~H"""
-    <li class="flex items-center gap-3 text-xs text-base-content/50">
-      <span class="flex-1 h-px bg-base-content/10"></span>
-      <span class="px-2 italic max-w-[70%] text-center break-words">
-        {@msg.content}
-        <span class="ml-2 opacity-60 not-italic">{format_time(@msg.inserted_at)}</span>
-      </span>
-      <span class="flex-1 h-px bg-base-content/10"></span>
-    </li>
     """
   end
 

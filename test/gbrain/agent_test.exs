@@ -52,6 +52,15 @@ defmodule GBrain.AgentTest do
       assert {:ok, _ref} = Agent.start_turn(brain, sample_context())
       refute_receive _, 50
     end
+
+    test "multiple set_script calls — last one wins", %{brain: brain} do
+      Fake.set_script([{:turn_done, %{final_text: "first"}}])
+      Fake.set_script([{:turn_done, %{final_text: "second"}}])
+
+      assert {:ok, ref} = Agent.start_turn(brain, sample_context())
+      assert_receive {:turn_done, ^ref, %{final_text: "second"}}
+      refute_receive {:turn_done, _ref, %{final_text: "first"}}, 50
+    end
   end
 
   describe "resolve_action/3" do
