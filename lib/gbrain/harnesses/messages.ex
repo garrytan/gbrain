@@ -18,6 +18,7 @@ defmodule GBrain.Harnesses.Messages do
   alias GBrain.Harnesses.{Chat, Chats, Events, Harness, Message, OpenClaw, PendingRegistry}
   alias GBrain.Machines
   alias GBrain.Repo
+  alias GBrain.Timeline
 
   @doc """
   Persist a user message in a specific chat thread, broadcast to
@@ -91,6 +92,7 @@ defmodule GBrain.Harnesses.Messages do
          |> Message.system_changeset()
          |> Repo.insert() do
       {:ok, msg} ->
+        _ = mirror_text_to_timeline(harness, chat, :system, nil, content, msg.inserted_at)
         Events.broadcast_message(harness, msg)
         {:ok, msg}
 
@@ -226,15 +228,50 @@ defmodule GBrain.Harnesses.Messages do
          }
          |> Message.user_changeset()
          |> Repo.insert() do
-      {:ok, msg} -> {:ok, Repo.preload(msg, :user)}
-      err -> err
+      {:ok, msg} ->
+        _ = mirror_text_to_timeline(harness, chat, :user, user.id, content, msg.inserted_at)
+        {:ok, Repo.preload(msg, :user)}
+
+      err ->
+        err
     end
   end
 
   defp create_assistant_message(harness, chat, content) do
-    %{harness_id: harness.id, chat_id: chat.id, content: content}
-    |> Message.assistant_changeset()
-    |> Repo.insert()
+    case %{harness_id: harness.id, chat_id: chat.id, content: content}
+         |> Message.assistant_changeset()
+         |> Repo.insert() do
+      {:ok, msg} ->
+        _ = mirror_text_to_timeline(harness, chat, :agent, nil, content, msg.inserted_at)
+        {:ok, msg}
+
+      err ->
+        err
+    end
+  end
+
+  # Mirror every chat-row insert into the timeline tables so the
+  # forthcoming LiveView (which reads `timeline_events`) sees the
+  # same conversation as the legacy `openclaw_messages` consumer.
+  # Failures are logged but never surface — the legacy write is the
+  # source of truth until the cutover commit flips the read side.
+  defp mirror_text_to_timeline(harness, chat, actor_kind, user_id, content, occurred_at) do
+    Timeline.create_text_message(harness, %{
+      actor_kind: actor_kind,
+      actor_user_id: user_id,
+      content: content,
+      thread_id: chat.openclaw_session_id,
+      occurred_at: occurred_at
+    })
+  rescue
+    e ->
+      require Logger
+
+      Logger.warning(
+        "[messages] timeline mirror failed for harness=#{harness.id}: #{Exception.message(e)}"
+      )
+
+      {:error, :mirror_failed}
   end
 
   defp ask_assistant_async(%Harness{} = harness, %Chat{} = chat, prompt) do
