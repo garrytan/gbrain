@@ -26,6 +26,14 @@ defmodule GBrainWeb.Endpoint do
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
 
+  # Harness ↔ mothership control plane (Phoenix Channel).
+  # Auth via the harness proxy token in connect params; see
+  # `GBrainWeb.Channels.HarnessControlSocket` and
+  # `docs/harness-control.md`.
+  socket "/harness-control", GBrainWeb.Channels.HarnessControlSocket,
+    websocket: true,
+    longpoll: false
+
   # Serve at "/" the static files from "priv/static" directory.
   #
   # When code reloading is disabled (e.g., in production),
