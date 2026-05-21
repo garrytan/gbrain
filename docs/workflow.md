@@ -62,8 +62,24 @@ Claude sessions; the form above is for terminals.
 
 ## Labels
 
+Two axes, both required on every issue: **type** (what kind of work)
+and **area** (what slice of the codebase). Optional **modifiers** like
+`follow-up` layer on top.
+
 `gh label list --repo overtonxyz/gbrain` is the source of truth. As of
 2026-05-20:
+
+**Type** — exactly one:
+
+| Label | Use for |
+|---|---|
+| `bug` | regression, broken behavior, incident root cause |
+| `enhancement` | new feature, new capability |
+| `refactor` | internal cleanup, no user-visible behavior change |
+| `chore` | maintenance (deps, configs, dotfiles) |
+| `documentation` | docs/, runbooks, plan docs |
+
+**Area** — one or more:
 
 | Label | Use for |
 |---|---|
@@ -75,10 +91,13 @@ Claude sessions; the form above is for terminals.
 | `ci` | workflow, lint, test pipeline |
 | `observability` | health probes, dashboards, alerts |
 | `tooling` | `./gb`, mix tasks, dev scripts |
-| `documentation` | docs/, runbooks, plan docs |
+
+**Modifier** — optional:
+
+| Label | Use for |
+|---|---|
 | `follow-up` | flagged-during-review, defer-after-merge |
-| `bug` | GitHub builtin, for regressions |
-| `enhancement` | GitHub builtin, for new features |
+| `flake` | known intermittent test failure |
 
 Add a new label by `gh label create <name> --repo overtonxyz/gbrain
 --color <hex>`. Keep it lowercase, no `area:` prefix (matches the

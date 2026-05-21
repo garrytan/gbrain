@@ -51,7 +51,18 @@ URL=$(gh issue create --repo overtonxyz/gbrain \
 gh project item-add 2 --owner overtonxyz --url "$URL"
 ```
 
-Standard area labels (mix multiple as needed):
+Every issue gets one **type** label + one or more **area** labels.
+Optional **modifier** like `follow-up`.
+
+**Type** — exactly one of:
+
+- `bug` — regression, broken behavior, incident root cause
+- `enhancement` — new feature, new capability
+- `refactor` — internal cleanup, no user-visible change
+- `chore` — maintenance (deps, configs, dotfiles)
+- `documentation` — docs/, runbooks, plan docs
+
+**Area** — one or more of:
 
 - `inference` — proxy, attachments, keys, allowances
 - `billing` — Stripe, credits, allowance periods, comp/trial
@@ -61,11 +72,11 @@ Standard area labels (mix multiple as needed):
 - `ci` — workflow, lint, test pipeline
 - `observability` — health probes, dashboards, alerts
 - `tooling` — `./gb`, mix tasks, dev scripts
-- `documentation` — docs/, runbooks, plan docs
-- `follow-up` — flagged-during-review, defer-after-merge
 
-Mark with `enhancement` for "new feature" or `bug` for regressions —
-those are the GitHub built-ins.
+**Modifier** — optional:
+
+- `follow-up` — flagged-during-review, defer-after-merge
+- `flake` — known intermittent test failure
 
 ## Body shape
 
