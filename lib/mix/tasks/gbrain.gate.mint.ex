@@ -101,7 +101,8 @@ defmodule Mix.Tasks.Gbrain.Gate.Mint do
     end
   end
 
-  defp parse_ttl!(s) when is_binary(s) do
+  @doc false
+  def parse_ttl!(s) when is_binary(s) do
     case Regex.run(~r/^(\d+)\s*([smh])?$/i, String.trim(s)) do
       [_, n, ""] -> String.to_integer(n)
       [_, n] -> String.to_integer(n)
@@ -110,17 +111,19 @@ defmodule Mix.Tasks.Gbrain.Gate.Mint do
     end
   end
 
-  defp unit_multiplier("s"), do: 1
-  defp unit_multiplier("S"), do: 1
-  defp unit_multiplier("m"), do: 60
-  defp unit_multiplier("M"), do: 60
-  defp unit_multiplier("h"), do: 3600
-  defp unit_multiplier("H"), do: 3600
+  @doc false
+  def unit_multiplier("s"), do: 1
+  def unit_multiplier("S"), do: 1
+  def unit_multiplier("m"), do: 60
+  def unit_multiplier("M"), do: 60
+  def unit_multiplier("h"), do: 3600
+  def unit_multiplier("H"), do: 3600
 
   # Pull PHX_HOST out of the target's fly.toml — that's the public
   # host the deployed app answers on, which is the same host the
   # gate plug compares against `aud` on every verify.
-  defp read_phx_host!(target) do
+  @doc false
+  def read_phx_host!(target) do
     fly_toml = Path.join(["targets", target, "fly.toml"])
 
     unless File.exists?(fly_toml) do
