@@ -15,8 +15,7 @@ defmodule GBrainWeb.Workspace.TimelineApprovalLive do
   use GBrainWeb, :live_component
 
   alias GBrain.Agent
-  alias GBrain.Repo
-  alias GBrain.Timeline.Approval
+  alias GBrain.HarnessControl.Approvals
 
   @impl true
   def render(assigns) do
@@ -77,16 +76,15 @@ defmodule GBrainWeb.Workspace.TimelineApprovalLive do
 
     %{event: event, harness: harness, current_user: user} = socket.assigns
 
+    # Two-track resolve:
+    #   1. HarnessControl.Approvals.resolve flips the DB row, audits,
+    #      and broadcasts on the RequestAwait topic — wakes any plugin
+    #      currently blocked in `request_and_wait/3` over the channel.
+    #   2. Agent.resolve_action notifies the agent runtime for the
+    #      voluntary `:turn_action_request` flow. No-op for plugin-
+    #      initiated approvals (no matching pending tool call).
     with :ok <- Agent.resolve_action(harness, event.body.action_id, choice),
-         {:ok, updated_body} <-
-           event.body
-           |> Approval.resolve_changeset(choice, user.id)
-           |> Repo.update() do
-      # Preload :resolved_by_user so the renderer can show the
-      # resolver's name; without this the just-updated struct carries
-      # %Ecto.Association.NotLoaded{} and the renderer falls through
-      # to "Someone."
-      updated_body = Repo.preload(updated_body, :resolved_by_user)
+         {:ok, updated_body} <- Approvals.resolve(event.body, choice, actor: {:user, user}) do
       {:noreply, assign(socket, :event, %{event | body: updated_body})}
     else
       _ -> {:noreply, socket}

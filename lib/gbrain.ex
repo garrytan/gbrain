@@ -103,6 +103,7 @@ defmodule GBrain do
       Target,
       Target.Manifest,
       Targets.CLI,
+      HarnessControl.Approvals,
       Timeline,
       Timeline.AgentLifecycle,
       Timeline.Approval,
