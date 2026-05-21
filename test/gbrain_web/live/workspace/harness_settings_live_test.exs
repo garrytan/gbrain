@@ -43,6 +43,32 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLiveTest do
 
       assert path == ~p"/workspace/orgs/#{org.id}"
     end
+
+    test "unknown harness id redirects to /workspace", %{conn: conn} do
+      # Signed-in user, but the id doesn't resolve. HarnessAccess
+      # returns {:redirect, "/workspace", _}, mount surfaces it.
+      user = user_fixture()
+
+      assert {:error, {:redirect, %{to: "/workspace"}}} =
+               live(session_as(conn, user), ~p"/workspace/harnesses/999999/settings")
+    end
+
+    test "user in another org is bounced to /workspace", %{conn: conn} do
+      # Harness belongs to org A; the visitor only belongs to org B.
+      # HarnessAccess.fetch_member_org/2 returns the "no access"
+      # redirect, which lands them in /workspace (not the org page,
+      # because they aren't a member of the harness's org).
+      org_a = org_fixture()
+      harness = harness_fixture(org_a)
+      outsider = user_fixture()
+      _org_b = org_fixture(%{creator: outsider})
+
+      assert {:error, {:redirect, %{to: "/workspace"}}} =
+               live(
+                 session_as(conn, outsider),
+                 ~p"/workspace/harnesses/#{harness.id}/settings"
+               )
+    end
   end
 
   describe "rename" do
@@ -85,6 +111,45 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLiveTest do
         |> render_submit()
 
       assert html =~ "can&#39;t be blank"
+      assert Harnesses.get(harness.id).name == "First Brain"
+    end
+
+    test "phx-change with an empty name surfaces a live validation error", %{
+      conn: conn,
+      harness: harness
+    } do
+      # Exercises the `validate_name` handle_event branch. Typing into
+      # the field should set aria-invalid + show the inline error
+      # without touching the DB.
+      {:ok, lv, _} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      html =
+        lv
+        |> form("form", harness: %{name: ""})
+        |> render_change()
+
+      assert html =~ "can&#39;t be blank"
+      assert html =~ ~s|aria-invalid="true"|
+      # Field is unchanged in the DB after a change-only event.
+      assert Harnesses.get(harness.id).name == "First Brain"
+    end
+
+    test "phx-change with a valid name re-renders without errors", %{
+      conn: conn,
+      harness: harness
+    } do
+      # The happy `validate_name` path: changeset has :validate action
+      # but no errors, so the form re-renders pre-filled and clean.
+      {:ok, lv, _} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      html =
+        lv
+        |> form("form", harness: %{name: "Renamed Live"})
+        |> render_change()
+
+      refute html =~ "can&#39;t be blank"
+      assert html =~ ~s|value="Renamed Live"|
+      # phx-change must not persist.
       assert Harnesses.get(harness.id).name == "First Brain"
     end
   end
@@ -206,6 +271,115 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLiveTest do
 
       assert html =~ "Billing"
       assert html =~ explorer.name
+    end
+
+    test "platform brain with a current period renders allowance + remaining", %{
+      conn: conn,
+      harness: harness
+    } do
+      # Stamp an entitlement + an active AllowancePeriod so the
+      # `if @period do` branch renders dates and the remaining-of-
+      # allowance line. Exercises the `dollars/1` helper for non-zero
+      # cents values too.
+      {:ok, _} = Harnesses.record_entitlement(harness, "sub_with_period", "explorer")
+
+      ent = Repo.get_by!(GBrain.Harnesses.Entitlement, harness_id: harness.id)
+      now = DateTime.utc_now()
+
+      {:ok, _period} =
+        GBrain.Credits.mint_period(ent, %{
+          period_start_at: DateTime.add(now, -1, :hour),
+          period_end_at: DateTime.add(now, 30, :day),
+          allowance_cents: 10_000,
+          consumed_cents: 2500,
+          stripe_invoice_id: "in_settings_#{harness.id}"
+        })
+
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      assert html =~ "This billing period"
+      assert html =~ "Budget this period"
+      # $100.00 allowance - $25.00 consumed = $75.00 remaining
+      assert html =~ "$75.00"
+      assert html =~ "remaining of $100.00"
+      # The "no budget configured" fallback must NOT show here.
+      refute html =~ "No budget configured for this period"
+    end
+
+    test "shows org credits dollar amount", %{conn: conn, org: org, harness: harness} do
+      # Top up the org's credit balance and confirm the Settings page
+      # surfaces it in the Billing section.
+      org
+      |> Ecto.Changeset.change(customer_credits_cents: 4250)
+      |> Repo.update!()
+
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      assert html =~ "Org credits"
+      assert html =~ "$42.50 available"
+    end
+
+    test "zero org credits renders as $0.00 (no crash on default)", %{
+      conn: conn,
+      harness: harness
+    } do
+      # A fresh org has customer_credits_cents == 0 (default). The
+      # `dollars/1` helper must format zero as $0.00 without erroring.
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      assert html =~ "Org credits"
+      assert html =~ "$0.00 available"
+    end
+  end
+
+  describe "page rendering" do
+    setup %{conn: conn} do
+      org = org_fixture()
+      harness = harness_fixture(org, %{name: "Page Brain"})
+      conn = session_as(conn, admin_user(org))
+      {:ok, conn: conn, org: org, harness: harness}
+    end
+
+    test "sets the page title to '<name> — Settings'", %{conn: conn, harness: harness} do
+      {:ok, lv, _html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      # page_title is asserted via the LiveView's assigns surface;
+      # `page_title/1` from LiveViewTest returns the live-managed
+      # title (after mount).
+      assert page_title(lv) =~ "Page Brain"
+      assert page_title(lv) =~ "Settings"
+    end
+
+    test "rename updates the page title to the new name", %{conn: conn, harness: harness} do
+      {:ok, lv, _} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      _ =
+        lv
+        |> form("form", harness: %{name: "Renamed Page Brain"})
+        |> render_submit()
+
+      assert page_title(lv) =~ "Renamed Page Brain"
+      assert page_title(lv) =~ "Settings"
+    end
+
+    test "renders the Details section with the created date", %{
+      conn: conn,
+      harness: harness
+    } do
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      expected = Calendar.strftime(harness.inserted_at, "%B %-d, %Y")
+      assert html =~ "Details"
+      assert html =~ "Created"
+      assert html =~ expected
+    end
+
+    test "renders the Settings header and Name section", %{conn: conn, harness: harness} do
+      {:ok, _lv, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/settings")
+
+      assert html =~ "Settings"
+      assert html =~ "Manage this agent."
+      assert html =~ "How this agent shows up in your workspace."
     end
   end
 end
