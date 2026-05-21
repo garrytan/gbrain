@@ -18,6 +18,11 @@ defmodule Mix.Tasks.MiscMixShellsTest do
   use GBrain.DataCase, async: false
 
   import ExUnit.CaptureIO
+  import GBrain.TestHelpers
+
+  alias GBrain.Harnesses.OpenClaw.Credential
+  alias GBrain.Machines.Machine
+  alias GBrain.Repo
 
   setup do
     prior_harness = System.get_env("HARNESS")
@@ -155,6 +160,72 @@ defmodule Mix.Tasks.MiscMixShellsTest do
       assert_raise Mix.Error, ~r/No harness with id/, fn ->
         Mix.Tasks.Gbrain.Openclaw.Probe.run([])
       end
+    end
+
+    test "harness has no machine row → Mix.raise" do
+      harness = harness_fixture(org_fixture())
+      System.put_env("HARNESS", Integer.to_string(harness.id))
+
+      assert_raise Mix.Error, ~r/no machine row/, fn ->
+        Mix.Tasks.Gbrain.Openclaw.Probe.run([])
+      end
+    end
+
+    test "harness has a machine but no credential row → Mix.raise about credentials" do
+      harness = harness_fixture(org_fixture())
+      {harness, _machine} = with_machine(harness)
+      System.put_env("HARNESS", Integer.to_string(harness.id))
+
+      assert_raise Mix.Error, ~r/has no openclaw_credentials row/, fn ->
+        Mix.Tasks.Gbrain.Openclaw.Probe.run([])
+      end
+    end
+
+    test "harness has a credential but machine has no endpoint_url → Mix.raise about endpoint_url" do
+      harness = harness_fixture(org_fixture())
+      {harness, _machine} = with_machine(harness)
+
+      %{harness_id: harness.id, auth_token: "shared-secret-#{harness.id}"}
+      |> Credential.create_changeset()
+      |> Repo.insert!()
+
+      System.put_env("HARNESS", Integer.to_string(harness.id))
+
+      assert_raise Mix.Error, ~r/no endpoint_url/, fn ->
+        Mix.Tasks.Gbrain.Openclaw.Probe.run([])
+      end
+    end
+
+    test "machine + credential + closed-port endpoint → Mix.raise \"Probe failed\"" do
+      harness = harness_fixture(org_fixture())
+      {harness, machine} = with_machine(harness)
+
+      # ws:// to a closed port. OpenclawGateway.open_ws will fail
+      # in :gun.await_up with :econnrefused (or :timeout — either
+      # way an {:error, _} reason that probe inspects into the
+      # raise message).
+      {:ok, _machine} =
+        machine
+        |> Machine.endpoint_url_changeset("ws://127.0.0.1:1/")
+        |> Repo.update()
+
+      %{harness_id: harness.id, auth_token: "shared-secret-#{harness.id}"}
+      |> Credential.create_changeset()
+      |> Repo.insert!()
+
+      System.put_env("HARNESS", Integer.to_string(harness.id))
+
+      # capture_io to swallow the "Probing brain …" banner the task
+      # prints before the WS call.
+      err =
+        capture_io(fn ->
+          assert_raise Mix.Error, ~r/Probe failed:/, fn ->
+            Mix.shell(Mix.Shell.IO)
+            Mix.Tasks.Gbrain.Openclaw.Probe.run([])
+          end
+        end)
+
+      assert err =~ "Probing brain ##{harness.id}"
     end
   end
 
