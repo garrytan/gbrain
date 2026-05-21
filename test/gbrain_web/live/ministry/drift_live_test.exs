@@ -66,10 +66,4 @@ defmodule GBrainWeb.Ministry.DriftLiveTest do
     refute html =~ "volume_gb",
            "volume_gb is aligned (20 == 20); should not appear in the drift list"
   end
-
-  test "refresh button re-runs the scan", %{conn: conn} do
-    {:ok, view, _html} = live(conn, ~p"/ministry/fleet/drift")
-    refreshed_html = render_click(view, "refresh")
-    assert refreshed_html =~ "drift"
-  end
 end

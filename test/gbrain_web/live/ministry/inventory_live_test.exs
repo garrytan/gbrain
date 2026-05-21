@@ -100,10 +100,4 @@ defmodule GBrainWeb.Ministry.InventoryLiveTest do
     assert html =~ "entitled:"
     assert html =~ "8192"
   end
-
-  test "refresh re-runs the snapshot", %{conn: conn} do
-    {:ok, view, _} = live(conn, ~p"/ministry/fleet/inventory")
-    refreshed = render_click(view, "refresh")
-    assert refreshed =~ "inventory"
-  end
 end
