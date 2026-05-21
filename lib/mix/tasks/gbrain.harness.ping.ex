@@ -148,7 +148,13 @@ defmodule Mix.Tasks.Gbrain.Harness.Ping do
     end
   end
 
-  defp format_ms(us), do: :erlang.float_to_binary(us / 1000, decimals: 2)
+  @doc """
+  Convert a microsecond duration to a millisecond string with two
+  decimal places. Public so the unit test pins the format without
+  having to scrape it out of stdout.
+  """
+  @spec format_ms(integer()) :: String.t()
+  def format_ms(us), do: :erlang.float_to_binary(us / 1000, decimals: 2)
 
   defp parse_harness_id do
     case System.get_env("HARNESS") do
