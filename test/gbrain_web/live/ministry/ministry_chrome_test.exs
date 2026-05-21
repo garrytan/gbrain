@@ -41,9 +41,13 @@ defmodule GBrainWeb.Ministry.ChromeTest do
   @ministry_paths %{
     "/ministry/" => ~r/overview|current state/i,
     "/ministry/fleet" => "fleet",
+    "/ministry/fleet/inventory" => "inventory",
+    "/ministry/fleet/drift" => ~r/drift|inventory/i,
     "/ministry/inference" => "inference",
     "/ministry/waitlist" => "waitlist",
-    "/ministry/invites" => "invites"
+    "/ministry/invites" => "invites",
+    "/ministry/invites/new" => ~r/invites|recipients|emails/i,
+    "/ministry/harnesses" => ~r/harnesses|brains/i
   }
 
   describe "anonymous → 404 (existence hidden)" do
