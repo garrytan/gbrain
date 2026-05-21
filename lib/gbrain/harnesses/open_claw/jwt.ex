@@ -23,9 +23,6 @@ defmodule GBrain.Harnesses.OpenClaw.JWT do
   RSA-key-as-HMAC-secret). The library handles signature checks +
   expiration as long as we don't reach for low-level "decode without
   verifying" methods.
-
-  See the openclaw-workspace-surfaces plan for the full design:
-  `docs/plans/openclaw-workspace-surfaces.md`.
   """
 
   alias GBrain.AgentControl

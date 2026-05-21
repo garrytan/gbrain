@@ -1,55 +1,60 @@
 ---
 name: issue
-description: File a GitHub issue for actionable work (with labels, project assignment, links back to its plan doc)
+description: File a GitHub issue (with type + area labels and project assignment) for actionable work
 user_invocable: true
 ---
 
 # Issue
 
-Actionable work lives in GitHub issues. Plan docs (`docs/plans/*.md`) carry
-the architectural narrative — the *why* and the *what shape*. Issues carry
-the unit of *what gets done next* — assignable, status-trackable, PR-closable.
+Actionable work lives in GitHub issues. The issue body carries the
+design — Why / Shape / Plan / Acceptance. The kanban board at
+<https://github.com/orgs/overtonxyz/projects/2> ("gbrain", org-level)
+is the visual queue.
 
-The kanban view of everything in-flight is here:
-**https://github.com/orgs/overtonxyz/projects/2** (org board "gbrain").
+We don't keep a `docs/plans/` directory. Plans are issues; if a piece
+of work needs more design than fits in an issue, link an ADR at
+`docs/decisions/<NNNN>-<slug>.md` from the issue body.
 
 ## When to file an issue
 
-- A plan doc has a milestone or phase that's ready to start.
-- A code review surfaces a follow-up that shouldn't block the PR.
-- A bug is reported that needs tracking past this session.
+- Work is ready to start (or could be picked up).
+- A bug surfaces that needs tracking past this session.
 - An incident's root cause needs a defense-in-depth measure.
+- A code review surfaces a follow-up that shouldn't block the PR.
 
 When NOT to file:
-- Something the current PR already does (use the PR description instead).
-- A new architectural direction — write a `docs/plans/*.md` plan doc first,
-  then file issues against its milestones.
-- Bikeshedding / generic "maybe later" — those die in the bottom of the
-  project board.
+
+- 20-minute changes — just do them.
+- Speculation ("maybe later") — that's how backlogs rot.
+- New architectural direction with no consensus — start a thread or
+  write a draft ADR first.
 
 ## Atomic units
 
-Each issue is **one PR's worth of work**. If the body needs subheadings
-beyond context + acceptance, split it. A 10-bullet checklist is a smell.
+Each issue is roughly **one PR's worth of work**. If the body grows
+past ~30 lines, either split or link an ADR for the long-form design.
 
 Title shape:
-- Bug: `bug: <one-line symptom>`
-- Feature: `<area>: <verb-phrase>` — e.g. `inference: trial-expiry proxy gate`
-- Refactor: `refactor: <thing> → <thing>`
-- Follow-up: include "follow-up" in the title OR add the `follow-up` label.
+- `<area>: <verb-phrase>` — e.g. `inference: trial-expiry proxy gate`
+- `bug: <one-line symptom>` for regressions
+- Include "follow-up" in the title OR add the `follow-up` label when
+  it's a flagged-but-not-blocker item.
 
 ## Filing flow
 
-Use `gh issue create`. Always set labels + add to the project board:
-
 ```bash
 URL=$(gh issue create --repo overtonxyz/gbrain \
-  --title "inference: trial-expiry proxy gate" \
-  --label "inference,billing,follow-up" \
-  --body "<body markdown>")
+  --title "<area>: <verb-phrase>" \
+  --label "<type>,<area>[,<modifier>]" \
+  --body "<3-block body>")
 
 gh project item-add 2 --owner overtonxyz --url "$URL"
 ```
+
+`gh project item-add` is not optional — issues that aren't on the
+board fall out of awareness.
+
+## Labels
 
 Every issue gets one **type** label + one or more **area** labels.
 Optional **modifier** like `follow-up`.
@@ -60,7 +65,7 @@ Optional **modifier** like `follow-up`.
 - `enhancement` — new feature, new capability
 - `refactor` — internal cleanup, no user-visible change
 - `chore` — maintenance (deps, configs, dotfiles)
-- `documentation` — docs/, runbooks, plan docs
+- `documentation` — docs/, runbooks
 
 **Area** — one or more of:
 
@@ -80,59 +85,58 @@ Optional **modifier** like `follow-up`.
 
 ## Body shape
 
-Three blocks, in this order, no fluff:
+Three blocks, in this order:
 
-1. **Why** — one paragraph. The user problem, the operator pain, the
-   architectural gap, the leak shape. Include incident dates when relevant.
+1. **Why** — one paragraph. User problem, operator pain, leak shape.
+   Include incident dates when relevant.
 
-2. **Shape** — concrete. Files to touch, modules to add, code sketch if it
-   helps. Not a full design — that's the plan doc — but enough that the
-   person picking it up knows the entry points.
+2. **Shape** — concrete. Files to touch, modules to add, code sketch.
+   Enough that someone picking it up knows the entry points. Not a
+   full design — that's the issue body or the ADR.
 
-3. **Plan** — a link to the plan doc + section. `docs/plans/foo.md § M2`.
-   Skip if there's no parent plan doc; otherwise this is mandatory so
-   reviewers can find the larger context.
+3. **Plan** — milestone breakdown if the work has multiple coherent
+   stages. Skip for single-PR work.
 
-Optional fourth block: **Acceptance** — bulleted list of what "done"
-means. Useful when "done" isn't obvious from the shape (e.g., includes
-backfill, requires a regression test, etc.).
+Optional fourth: **Acceptance** — what "done" means when it isn't
+obvious (backfill required, regression test required, etc.).
+
+If the design genuinely needs more than ~30 lines, link an ADR at
+`docs/decisions/<NNNN>-<slug>.md` and keep the issue body brief.
 
 ## Closing issues from PRs
 
-In your PR description, write `Closes #N` (or `Fixes #N` for bugs). When
-the PR merges, GitHub auto-closes the issue and moves the project-board
-card to Done.
+In your PR description:
 
-If a PR partially addresses an issue (lands one milestone of a multi-step
-plan), write `Refs #N` instead and explain in the PR body what's still
-left. The reviewer can decide whether to leave the issue open or split
-into a new one.
+- `Closes #N` — fully resolves. Auto-closes on merge.
+- `Fixes #N` — same, for bugs.
+- `Refs #N` — partially addresses; the issue stays open. Explain in
+  the PR body what's still left.
+
+The project-board card moves to Done on auto-close. No manual
+maintenance needed.
 
 ## Viewing what's open
 
 ```bash
-# Everything on the gbrain board
-gh project item-list 2 --owner overtonxyz --format json | jq '.items[] | "#\(.content.number) \(.content.title)"'
+# Everything on the board
+gh project item-list 2 --owner overtonxyz --format json \
+  | jq -r '.items[] | "#\(.content.number) \(.content.title)"'
 
-# Open issues filtered by area
+# Open issues by area
 gh issue list --repo overtonxyz/gbrain --label inference --state open
 
-# What's assigned to a specific person
+# Issues assigned to someone
 gh issue list --repo overtonxyz/gbrain --assignee <handle>
 ```
 
-The board's web view (https://github.com/orgs/overtonxyz/projects/2) is
-the visual kanban — Todo / In Progress / Done. Drag cards between columns
-or rely on PR-auto-close to move them.
+Or load <https://github.com/orgs/overtonxyz/projects/2> for the visual
+kanban.
 
 ## Don't
 
-- Don't open a plan doc *and* a parallel issue covering the same scope.
-  The plan doc is the narrative; the issues are the work. Issues link to
-  the plan doc, not the other way around.
-- Don't file omnibus issues ("implement billing"). Atomic units only.
-- Don't skip the project-board add — issues that aren't on the board
-  fall through the cracks. The board IS the work queue.
-- Don't add an issue to the project board manually via the web UI when
-  you're already in a terminal. `gh project item-add` is two lines and
-  doesn't context-switch.
+- Don't open `docs/plans/<X>.md` and a parallel issue. That directory
+  doesn't exist anymore; issues are the canonical home.
+- Don't file omnibus issues ("implement billing"). Atomic only.
+- Don't skip the project-board add. The board IS the queue.
+- Don't add an issue to the board manually via the web UI when you're
+  already in a terminal — `gh project item-add` is one line.

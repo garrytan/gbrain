@@ -170,7 +170,7 @@ The surface the pivot introduces. Signup is not Gmail-OAuth-as-account-creation 
 - `teams(id, slug, name, stripe_customer_id, stripe_subscription_id, inserted_at)` — the billing + ownership unit.
 - `team_members(id, team_id, user_id, role)` — role is `:owner | :member` to start. Owner can invite, change plan, delete team. Member can use the brain + read the work log.
 - `team_invites(id, team_id, email, token, invited_by_id, accepted_at, expires_at)` — invite-by-email flow.
-- `tenants.team_id` replaces `tenants.user_id` as the ownership FK. Coordinate with [data-model-cleanup.md](docs/plans/data-model-cleanup.md) so this and the Machine split land in one coherent pass.
+- `tenants.team_id` replaces `tenants.user_id` as the ownership FK. Coordinate with the data-model cleanup (issues #168 teams, #94 catalog rename) so this and the Machine split land in one coherent pass.
 
 **Signup LiveView chain:**
 

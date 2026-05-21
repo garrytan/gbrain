@@ -1,73 +1,73 @@
-# Workflow: plans, issues, and the project board
+# Workflow: issues, decisions, and the project board
 
-How we track work. Three places, one rule:
+How we track work. The model:
 
-- **`docs/plans/*.md`** — architectural narrative. The *why* and the
-  *what shape*. Lives in the repo, versioned with the code it describes.
-- **GitHub issues** — actionable units. Each one is roughly one PR's
-  worth of work. Assignable, status-trackable, closable from a PR.
-- **Project board** — the kanban view of every issue in flight.
-  Org-level at <https://github.com/orgs/overtonxyz/projects/2>, named
-  **gbrain**. Default Status field with Todo / In Progress / Done.
+- **GitHub issues** carry the *what we're going to do*. Atomic, assignable,
+  status-trackable. Each issue is roughly one PR's worth. Issue body
+  carries the design — Why / Shape / Acceptance.
+- **`docs/decisions/<NNNN>-<slug>.md`** (ADR-style) holds the
+  load-bearing *why we chose this and not that* for decisions that
+  genuinely need more than fits in an issue. Short. Dated. No
+  status tracking.
+- **The project board** (org-level, [gbrain at
+  overtonxyz/projects/2](https://github.com/orgs/overtonxyz/projects/2))
+  is the visual Kanban — Todo / In Progress / Done. Issues that aren't
+  on the board fall out of awareness; the board IS the queue.
+- **`docs/*.md`** is the "how it works right now" reference — code
+  rules, layering, terminology, runbooks. Versioned with the code,
+  accurate at any commit, no status to maintain.
 
-**Rule:** plan docs reference issues; issues reference plan docs. One
-direction each. Plans don't track status. Issues don't carry
-architectural context — they link out to the plan.
+We deliberately don't keep a `docs/plans/` directory anymore. Plans live
+as issues. The lifecycle of a plan is "open → in progress → closed,"
+not "exists as a doc → still exists → still exists."
 
-## When to file a plan doc
+## When to file an issue
 
-When the work is non-trivial enough that someone reviewing the
-implementation later will want to know *why this shape and not another*.
-A plan doc captures the decision space — alternatives considered, the
-choice made, the deliberate non-goals.
-
-Plan docs typically have:
-
-1. **Context / Why** — the problem this solves; the incident or constraint
-   driving it.
-2. **Design** — schema sketches, module boundaries, contract examples.
-3. **Phases / Milestones** — broken into atomic units (each a future issue).
-4. **What this deliberately does NOT do** — the non-goals.
-5. **Follow-ups** — items spun off as separate issues post-merge.
-
-Don't write a plan doc for a single-PR change. The PR description carries
-the *why* in that case.
-
-## When to file a GitHub issue
-
-- A plan-doc milestone is ready to start.
-- A code review surfaces a follow-up that shouldn't block the PR.
-- A bug needs tracking past this session.
+- A piece of work is ready to start (or could be picked up).
+- A bug is reported.
 - An incident's root cause needs a defense-in-depth measure.
+- A code review surfaces a follow-up that shouldn't block the PR.
 
-If you find yourself wanting an issue that's bigger than one PR, split
-it. If it's so small it's done in 20 minutes, just do it — don't file.
+If the work is so small it's done in 20 minutes, just do it — don't
+file. If it's so big it can't fit in one PR, split.
 
-## Filing flow (canonical)
+## When to write an ADR (decision doc)
+
+When the *why this and not that* is load-bearing for future maintenance
+AND wouldn't fit comfortably in an issue body. Genuine architectural
+decisions: storage format choices, framework selection, security
+posture changes.
+
+Most work doesn't need an ADR. The issue body's Why section is enough.
+
+ADRs live at `docs/decisions/<NNNN>-<slug>.md` where `NNNN` is a
+zero-padded sequence number. Shape: 1-2 paragraph context, the
+decision, alternatives considered, consequences. No status field — if
+the decision is reversed, write a new ADR that says so.
+
+## Filing flow
 
 ```bash
 URL=$(gh issue create --repo overtonxyz/gbrain \
   --title "<area>: <verb-phrase>" \
-  --label "<area>,<follow-up if applicable>" \
-  --body "<3-block body>")
+  --label "<type>,<area>[,<modifier>]" \
+  --body "<body markdown>")
 
 gh project item-add 2 --owner overtonxyz --url "$URL"
 ```
 
-`gh project item-add` is not optional — issues that aren't on the board
-fall out of operator awareness. The board IS the work queue.
+`gh project item-add` is not optional — the board IS the queue.
 
 The `/issue` skill (`.claude/skills/issue/SKILL.md`) automates this for
 Claude sessions; the form above is for terminals.
 
 ## Labels
 
-Two axes, both required on every issue: **type** (what kind of work)
-and **area** (what slice of the codebase). Optional **modifiers** like
-`follow-up` layer on top.
+Two axes, both required on every issue: **type** + **area**. Optional
+**modifier** layers on top.
 
 `gh label list --repo overtonxyz/gbrain` is the source of truth. As of
-2026-05-20:
+2026-05-21:
 
 **Type** — exactly one:
 
@@ -77,7 +77,7 @@ and **area** (what slice of the codebase). Optional **modifiers** like
 | `enhancement` | new feature, new capability |
 | `refactor` | internal cleanup, no user-visible behavior change |
 | `chore` | maintenance (deps, configs, dotfiles) |
-| `documentation` | docs/, runbooks, plan docs |
+| `documentation` | docs/, runbooks |
 
 **Area** — one or more:
 
@@ -99,9 +99,8 @@ and **area** (what slice of the codebase). Optional **modifiers** like
 | `follow-up` | flagged-during-review, defer-after-merge |
 | `flake` | known intermittent test failure |
 
-Add a new label by `gh label create <name> --repo overtonxyz/gbrain
---color <hex>`. Keep it lowercase, no `area:` prefix (matches the
-existing `ci` / `flake` convention).
+Add a label by `gh label create <name> --repo overtonxyz/gbrain --color
+<hex>`. Lowercase, no `area:` prefix.
 
 ## Issue body shape
 
@@ -110,12 +109,16 @@ Three blocks, in this order:
 1. **Why** — one paragraph. The user problem, the operator pain, the
    leak shape. Include incident dates when relevant.
 2. **Shape** — concrete. Files to touch, modules to add, code sketch.
-   Not a full design — that's the plan doc.
-3. **Plan** — link to the plan doc + section, e.g.
-   `docs/plans/foo.md § M2`. Mandatory when there's a parent plan.
+   Enough that someone picking it up knows the entry points.
+3. **Plan** — milestone breakdown if the work has multiple coherent
+   stages. Skip if it's a single PR.
 
 Optional fourth: **Acceptance** — what "done" means when it isn't
-obvious (e.g., backfill required, regression test required).
+obvious (e.g., requires backfill, requires regression test).
+
+If you find yourself writing more than ~30 lines of body, the work
+probably needs splitting OR genuinely needs an ADR linked from the
+issue.
 
 ## Closing from a PR
 
@@ -143,56 +146,42 @@ gh issue list --repo overtonxyz/gbrain --label inference --state open
 gh issue list --repo overtonxyz/gbrain --assignee <handle>
 ```
 
-Or load <https://github.com/orgs/overtonxyz/projects/2> for the visual
-kanban.
+Or load <https://github.com/orgs/overtonxyz/projects/2>.
 
 ## Keeping the surface area lean
 
-Stale docs are worse than missing docs. They mislead — and the cost
-of maintaining a fiction grows quietly as the codebase moves.
+Stale docs are worse than missing docs — they mislead, and the cost of
+maintaining a fiction grows quietly as the codebase moves.
 
-Prefer **less stuff that's true** over **more stuff that might be true**.
-Concrete rules:
+Rules:
 
-- **When a plan ships, delete the plan doc.** Git log preserves it
-  (`git log --all -- docs/plans/<name>.md`). Don't archive into a
-  `done/` subfolder — that's hoarding with extra steps. The PR that
-  ships the last milestone of a plan should also delete the plan
-  doc in the same commit.
-- **When an issue closes, sweep its plan doc.** If the plan is fully
-  done, delete it. If milestones remain, trim the doc to the still-
-  relevant design — drop the bullet lists of "what we'll do" that
-  are now issues.
-- **When a skill outlives its usefulness, delete it.** Skills that
-  describe a workflow we no longer follow are a tax on every Claude
-  session that has to read them. Delete, don't deprecate.
+- **Pointer comments expire.** Code/doc comments that say "see
+  `docs/X.md`" rot when X moves or gets deleted. Prefer to put the
+  load-bearing context in the code/doc itself.
 - **When a doc gets stale, fix it or delete it.** A doc that's
-  half-right is worse than a doc that doesn't exist — a reader has
-  to figure out which half to trust, and may not realize there are
-  two halves.
+  half-right is worse than no doc — readers have to figure out which
+  half to trust.
+- **When a skill outlives its usefulness, delete it.** Skills that
+  describe a workflow we no longer follow are a tax on every session
+  that has to read them.
 - **Don't add docs speculatively.** "Future contributors might want
-  to know X" is rarely worth carrying. Wait until someone actually
-  needs it, then write what they need.
-
-The expected lifecycle of a plan doc is **weeks**, not months. If a
-plan doc has been sitting unchanged for a quarter and its work isn't
-moving, file what's relevant as an issue and delete the doc. The
-issue can carry the residual design context; the plan doc can come
-back if scope grows again.
+  X" is rarely worth carrying. Wait until someone needs it, then
+  write it.
 
 For the doc tree at large, the test is: *if a new contributor reads
-this doc and the code, will they end up consistent or confused?* If
-the doc reads like a museum, delete it.
+this doc and the code, do they end up consistent or confused?* If the
+doc reads like a museum, delete it.
 
 ## What goes where: the cheat sheet
 
-| Type of thought | Lives in |
+| Thought | Lives in |
 |---|---|
-| "Here's a body of work we want to do, here's the design" | `docs/plans/<slug>.md` |
-| "Here's the next concrete unit of that work" | GitHub issue + project board |
-| "Here's what done looks like for the unit I just took" | Issue body — acceptance section |
-| "Here's why this code is shaped this way" | Plan doc + code comments |
+| "Here's a piece of work we want to do" | GitHub issue |
+| "Here's the design for that work" | The issue body (Why / Shape) |
+| "Here's a load-bearing why-not-that" | `docs/decisions/<NNNN>-<slug>.md` |
+| "Here's how this code works today" | `docs/<topic>.md` or moduledoc |
+| "Here's the operator playbook for X" | `docs/runbooks/<topic>.md` |
+| "Here's a code rule / convention" | `CLAUDE.md` or `docs/<topic>.md` |
 | "Here's what I shipped" | PR description + commit message |
-| "Here's the principle / rule we've learned" | Memory entry + this doc / CLAUDE.md |
-| "Here's a thing I'd file as an issue, but haven't yet" | Pending session task list (ephemeral) |
-| "Here's a temporary work-tracker for THIS session" | Session task list (ephemeral) |
+| "Here's a principle we've learned" | Memory entry + this doc / CLAUDE.md |
+| "Here's a thing I might do but haven't" | Don't write it down. Either file an issue or drop it. |

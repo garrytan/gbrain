@@ -42,11 +42,11 @@ Before merging the plan-file change:
 
 ## Architecture: attachment-as-data, plan-blind proxy
 
-Per `docs/plans/explicit-inference-attachments.md`. The inference
-proxy used to ask "is a customer key resolved?" — absence meant "fall
-back to platform." That single boolean had to encode three states
-(customer-pays, platform-pays, refuse), and the encoding was wrong by
-default.
+The inference proxy used to ask "is a customer key resolved?" —
+absence meant "fall back to platform." That single boolean had to
+encode three states (customer-pays, platform-pays, refuse), and the
+encoding was wrong by default. That gap leaked the platform Anthropic
+/ OpenAI bill against BYOK harnesses for ~two months in 2026-Q2.
 
 The current model: every harness has a per-provider attachment row
 pointing at a real key (custodian held by an org for customer keys,
@@ -60,8 +60,6 @@ stays a flat resolver; the data carries the policy.
 
 ## Related
 
-- `docs/plans/explicit-inference-attachments.md` — the refactor that
-  made attachment-as-data the model
 - `docs/secrets.md` — the related five-layer defense for keeping real
   provider keys out of tenant containers (separate concern)
 - `docs/harness-failure-modes.md` — when a new authz gap surfaces in

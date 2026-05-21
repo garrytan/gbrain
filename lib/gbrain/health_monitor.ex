@@ -35,13 +35,10 @@ defmodule GBrain.HealthMonitor do
   Why adaptive cadence is the right primitive: fleet management is
   the product. An unreachable machine sitting unprobed for 30s burns
   half a minute of customer-visible outage we could have used to
-  attempt recovery (see `docs/plans/fleet-manager.md`). A healthy
-  machine probed every 5s would multiply our DB write rate by 6x for
-  no benefit. Pick the cadence per-machine.
+  attempt recovery. A healthy machine probed every 5s would multiply
+  our DB write rate by 6x for no benefit. Pick the cadence per-machine.
 
-  See `docs/healthcheck.md` for the full system. See
-  `docs/plans/healthcheck.md` for the why-it-looks-like-this and
-  `docs/plans/fleet-manager.md` for where this is heading.
+  See `docs/healthcheck.md` for the full system.
   """
 
   use GenServer

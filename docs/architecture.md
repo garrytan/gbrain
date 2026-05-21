@@ -51,7 +51,7 @@ The two planes also exchange **three flows** at runtime:
 
 - **Notes + cron: mothership → harness (HTTP, on demand).** For workspace UI reads, the mothership calls the `openclaw-to-gbrain-host` plugin's HTTP server inside the harness at `/gbrain/notes` and `/gbrain/cron`, gated by a per-request HS256 JWT. Pooled connections, ~10-15ms warm.
 
-- **Reasoning stream: mothership → harness (WS, long-lived).** For each `:running` harness mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the harness's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer. See `docs/plans/agent-reasoning-stream.md` for the design.
+- **Reasoning stream: mothership → harness (WS, long-lived).** For each `:running` harness mothership opens a long-lived WS via `OpenclawGateway.subscribe` to the harness's gateway and streams `sessions.messages.subscribe` events (tool calls, intermediate thoughts) into `openclaw_messages` rows tagged `:agent_event`. The chat LiveView renders them inline, refresh-survives, multi-viewer.
 
 ## Health observability
 
