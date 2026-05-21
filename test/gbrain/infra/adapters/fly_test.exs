@@ -122,6 +122,44 @@ defmodule GBrain.Infra.Adapters.FlyTest do
         Fly.build_create_machine_body("brain-7", Keyword.delete(@opts, :image))
       end
     end
+
+    test "accepts env entries in both {k, v} tuple and [k, v] list form" do
+      # Fly's `env` config wants a map. Internally `env_to_map/1` accepts
+      # either tuple-pairs or two-element lists — both shapes show up in
+      # callers, and exercising both pins the list-form clause that
+      # would otherwise be uncovered.
+      opts = [
+        image: "x:latest",
+        size: "shared-cpu-1x",
+        memory_mb: 1024,
+        env: [{"FROM_TUPLE", "1"}, ["FROM_LIST", "2"]]
+      ]
+
+      assert %{"config" => %{"env" => env}} =
+               Fly.build_create_machine_body("brain-7", opts)
+
+      assert env == %{"FROM_TUPLE" => "1", "FROM_LIST" => "2"}
+    end
+  end
+
+  describe "build_create_machine_body/2 — required-opt errors" do
+    @opts [
+      image: "registry.fly.io/runtime:latest",
+      size: "shared-cpu-1x",
+      memory_mb: 1024
+    ]
+
+    test "raises when :size is missing" do
+      assert_raise RuntimeError, ~r/:size opt is required/, fn ->
+        Fly.build_create_machine_body("brain-1", Keyword.delete(@opts, :size))
+      end
+    end
+
+    test "raises when :memory_mb is missing" do
+      assert_raise RuntimeError, ~r/:memory_mb opt is required/, fn ->
+        Fly.build_create_machine_body("brain-1", Keyword.delete(@opts, :memory_mb))
+      end
+    end
   end
 
   describe "build_create_machine_body/2 — health checks" do
@@ -287,6 +325,23 @@ defmodule GBrain.Infra.Adapters.FlyTest do
         "state" => "started",
         "events" => [
           %{"type" => "noise", "timestamp" => "not-a-time"},
+          %{"type" => "start", "timestamp" => 1_714_323_727_500}
+        ]
+      }
+
+      assert %{events: [event]} = Fly.snapshot_from_machine(body)
+      assert event.type == "start"
+    end
+
+    test "drops events whose timestamp is out of DateTime range" do
+      # Timestamps past year 9999 trip DateTime.from_unix's bounds
+      # check. The parser drops them rather than letting the failure
+      # bubble up. (Defensive — Fly has no realistic reason to ever
+      # send one, but the snapshot must not crash on garbage.)
+      body = %{
+        "state" => "started",
+        "events" => [
+          %{"type" => "bogus", "timestamp" => 253_402_300_801_000},
           %{"type" => "start", "timestamp" => 1_714_323_727_500}
         ]
       }

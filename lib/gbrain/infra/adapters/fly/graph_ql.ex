@@ -172,11 +172,19 @@ defmodule GBrain.Infra.Adapters.Fly.GraphQL do
   defp default_transport(query, vars) do
     body = %{"query" => query, "variables" => vars}
 
-    case Req.post(@endpoint, json: body, headers: headers()) do
+    case Req.post(@endpoint, [json: body, headers: headers()] ++ req_opts()) do
       {:ok, %{status: 200, body: body}} -> {:ok, body}
       {:ok, %{status: status, body: body}} -> {:error, %{status: status, body: body}}
       {:error, _} = err -> err
     end
+  end
+
+  # Per-call Req opts pulled from app env so tests can inject a
+  # `plug: {Req.Test, name}` adapter without touching the call sites.
+  # Mirrors the same injection point as the Machines REST client in
+  # `GBrain.Infra.Adapters.Fly` — production reads `[]`.
+  defp req_opts do
+    Application.get_env(:gbrain, :fly_req_opts, [])
   end
 
   defp headers do
