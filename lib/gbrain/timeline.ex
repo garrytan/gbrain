@@ -101,10 +101,16 @@ defmodule GBrain.Timeline do
     end)
   end
 
-  defp body_module(:text_message), do: TextMessage
-  defp body_module(:approval), do: Approval
-  defp body_module(:credit_alert), do: CreditAlert
-  defp body_module(:agent_lifecycle), do: AgentLifecycle
+  @doc """
+  The body schema module for a given `event_type` atom. Public so
+  the invariant tests in `test/gbrain/timeline/invariants_test.exs`
+  can walk every type and confirm each has a clause.
+  """
+  @spec body_module(atom()) :: module()
+  def body_module(:text_message), do: TextMessage
+  def body_module(:approval), do: Approval
+  def body_module(:credit_alert), do: CreditAlert
+  def body_module(:agent_lifecycle), do: AgentLifecycle
 
   # ── Creators ────────────────────────────────────────────────────
 
