@@ -129,4 +129,68 @@ defmodule GBrainWeb.LayoutsTest do
       refute html =~ "· admin"
     end
   end
+
+  describe "dev_routes?/0 + title_prefix/0 (compile-env helpers)" do
+    test "dev_routes?/0 returns a boolean" do
+      assert is_boolean(Layouts.dev_routes?())
+    end
+
+    test "title_prefix/0 is a string (empty or 🚧 prefix)" do
+      pref = Layouts.title_prefix()
+      assert is_binary(pref)
+      assert pref == "" or pref =~ "🚧"
+    end
+  end
+
+  describe "flash_group/1" do
+    test "renders both info + error wells + reconnect surfaces" do
+      html = render_component(&Layouts.flash_group/1, %{flash: %{}})
+
+      assert html =~ "client-error"
+      assert html =~ "server-error"
+      assert html =~ "Attempting to reconnect"
+    end
+
+    test "honors an info flash" do
+      html = render_component(&Layouts.flash_group/1, %{flash: %{"info" => "saved"}})
+      assert html =~ "saved"
+    end
+
+    test "honors an error flash" do
+      html = render_component(&Layouts.flash_group/1, %{flash: %{"error" => "boom"}})
+      assert html =~ "boom"
+    end
+  end
+
+  describe "theme_toggle/1" do
+    test "renders three theme buttons" do
+      html = render_component(&Layouts.theme_toggle/1, %{})
+
+      assert html =~ ~s(data-phx-theme="system")
+      assert html =~ ~s(data-phx-theme="light")
+      assert html =~ ~s(data-phx-theme="dark")
+    end
+  end
+
+  describe "dev_toolbar_shown?/1" do
+    test "true when session flag is true" do
+      conn =
+        Phoenix.ConnTest.build_conn()
+        |> Phoenix.ConnTest.init_test_session(%{dev_toolbar_shown: true})
+
+      assert Layouts.dev_toolbar_shown?(conn)
+    end
+
+    test "false when session flag missing or false" do
+      conn =
+        Phoenix.ConnTest.build_conn()
+        |> Phoenix.ConnTest.init_test_session(%{})
+
+      refute Layouts.dev_toolbar_shown?(conn)
+    end
+
+    test "false for non-conn fallback (e.g. socket)" do
+      refute Layouts.dev_toolbar_shown?(nil)
+    end
+  end
 end
