@@ -63,8 +63,8 @@ defmodule GBrainWeb.Workspace.HarnessLatelyLive do
   defp load_feed(socket) do
     opts =
       [limit: @default_limit, order: :newest]
-      |> maybe_put(:notability, atomize(socket.assigns.active_notability))
-      |> maybe_put(:kind, atomize(socket.assigns.active_kind))
+      |> maybe_put(:notability, notability_atom(socket.assigns.active_notability))
+      |> maybe_put(:kind, kind_atom(socket.assigns.active_kind))
 
     case Harnesses.list_facts(socket.assigns.harness, opts) do
       {:ok, facts} ->
@@ -86,8 +86,24 @@ defmodule GBrainWeb.Workspace.HarnessLatelyLive do
   defp maybe_put(opts, _key, nil), do: opts
   defp maybe_put(opts, key, value), do: Keyword.put(opts, key, value)
 
-  defp atomize(nil), do: nil
-  defp atomize(value) when is_binary(value), do: String.to_existing_atom(value)
+  # Hardcoded string→atom mappings for the URL params we already
+  # validated against `@notability_keys` / `@kind_keys`. Using
+  # `String.to_existing_atom/1` here was a latent crash: the
+  # `:medium`/`:commitment`/`:belief`/`:preference` atoms aren't
+  # referenced anywhere else in the app's runtime, so the LV would
+  # blow up the first time a user visited a filter URL with one of
+  # those values from a cold BEAM.
+  defp notability_atom(nil), do: nil
+  defp notability_atom("high"), do: :high
+  defp notability_atom("medium"), do: :medium
+  defp notability_atom("low"), do: :low
+
+  defp kind_atom(nil), do: nil
+  defp kind_atom("fact"), do: :fact
+  defp kind_atom("event"), do: :event
+  defp kind_atom("commitment"), do: :commitment
+  defp kind_atom("belief"), do: :belief
+  defp kind_atom("preference"), do: :preference
 
   defp group_by_day(facts) do
     facts
