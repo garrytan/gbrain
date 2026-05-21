@@ -260,13 +260,23 @@ defmodule Mix.Tasks.Gbrain.EmailRecipe.Migrate do
   # behavior: sleep INTERVAL_S between fires (with ±150s jitter).
   # New behavior: openclaw cron fires on a clock schedule. We pick the
   # closest standard interval.
-  defp interval_to_cron(seconds) when seconds <= 600, do: "*/10 * * * *"
-  defp interval_to_cron(seconds) when seconds <= 1200, do: "*/15 * * * *"
-  defp interval_to_cron(seconds) when seconds <= 2400, do: "*/30 * * * *"
-  defp interval_to_cron(seconds) when seconds <= 5400, do: "0 * * * *"
-  defp interval_to_cron(_seconds), do: "0 */3 * * *"
+  #
+  # Public for testing — pure mapping, worth pinning each clause so a
+  # well-intentioned bucket-resize doesn't silently shift every brain's
+  # cadence on re-migration.
+  @doc false
+  def interval_to_cron(seconds) when seconds <= 600, do: "*/10 * * * *"
+  def interval_to_cron(seconds) when seconds <= 1200, do: "*/15 * * * *"
+  def interval_to_cron(seconds) when seconds <= 2400, do: "*/30 * * * *"
+  def interval_to_cron(seconds) when seconds <= 5400, do: "0 * * * *"
+  def interval_to_cron(_seconds), do: "0 */3 * * *"
 
-  defp email_ingest_runner_body do
+  # Public for testing — the body of the runner script written into
+  # the container. Pinning its shape stops us from accidentally
+  # dropping the `set -euo pipefail`, the log path, or one of the two
+  # gbrain-email-collector invocations.
+  @doc false
+  def email_ingest_runner_body do
     """
     #!/usr/bin/env bash
     # Written by mix gbrain.email_recipe.migrate. Invoked by
