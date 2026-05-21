@@ -65,14 +65,13 @@ defmodule GBrain.Timeline.Event do
     |> foreign_key_constraint(:parent_event_id)
   end
 
-  # :user actor_kind requires actor_user_id; :agent and :system do
-  # not carry one. Catching this at the changeset level avoids garbage
-  # rows where a "user" event has no user.
+  # :agent and :system never carry an actor_user_id (no human is the
+  # actor). :user normally carries one, but `users` rows can be
+  # deleted with ON DELETE nilify_all on the FK — historic rows then
+  # render as ghost-attribution ("Someone") rather than crash, so we
+  # don't reject :user with nil actor_user_id at the changeset.
   defp validate_actor_consistency(changeset) do
     case {get_field(changeset, :actor_kind), get_field(changeset, :actor_user_id)} do
-      {:user, nil} ->
-        add_error(changeset, :actor_user_id, "is required when actor_kind is :user")
-
       {kind, uid} when kind in [:agent, :system] and not is_nil(uid) ->
         add_error(changeset, :actor_user_id, "must be nil when actor_kind is :#{kind}")
 

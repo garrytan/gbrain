@@ -67,14 +67,17 @@ defmodule GBrain.TimelineTest do
       assert event.body.streaming
     end
 
-    test "rejects :user actor with no user_id", %{brain: brain} do
-      assert {:error, changeset} =
+    test "allows :user actor without user_id (ghost-attribution after FK nilify)", %{brain: brain} do
+      # Renderer falls back to "Someone" — see harness_chat_live_test.exs
+      # "user message whose user_id was nilified renders as 'Someone'".
+      assert {:ok, event} =
                Timeline.create_text_message(brain, %{
                  actor_kind: :user,
-                 content: "hi"
+                 content: "ghost"
                })
 
-      assert {"is required when actor_kind is :user", _} = changeset.errors[:actor_user_id]
+      assert event.actor_kind == :user
+      refute event.actor_user_id
     end
 
     test "rejects :agent actor with a user_id", %{user: user, brain: brain} do

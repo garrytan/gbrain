@@ -256,13 +256,20 @@ defmodule GBrain.Harnesses.Messages do
   # Failures are logged but never surface — the legacy write is the
   # source of truth until the cutover commit flips the read side.
   defp mirror_text_to_timeline(harness, chat, actor_kind, user_id, content, occurred_at) do
-    Timeline.create_text_message(harness, %{
-      actor_kind: actor_kind,
-      actor_user_id: user_id,
-      content: content,
-      thread_id: chat.openclaw_session_id,
-      occurred_at: occurred_at
-    })
+    case Timeline.create_text_message(harness, %{
+           actor_kind: actor_kind,
+           actor_user_id: user_id,
+           content: content,
+           thread_id: chat.openclaw_session_id,
+           occurred_at: occurred_at
+         }) do
+      {:ok, event} ->
+        Events.broadcast_timeline_event(harness, event)
+        {:ok, event}
+
+      err ->
+        err
+    end
   rescue
     e ->
       require Logger

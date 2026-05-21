@@ -37,6 +37,7 @@ defmodule GBrain.Timeline do
     |> order_by([e], desc: e.occurred_at, desc: e.id)
     |> limit(^limit)
     |> Repo.all()
+    |> Repo.preload(:actor_user)
     |> Enum.reverse()
     |> preload_bodies()
   end

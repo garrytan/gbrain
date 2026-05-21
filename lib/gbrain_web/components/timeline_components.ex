@@ -17,6 +17,10 @@ defmodule GBrainWeb.Workspace.TimelineComponents do
   attr :event, :map, required: true
   attr :harness, :map, required: true
 
+  def timeline_event(%{event: %Event{event_type: :text_message, actor_kind: :system}} = assigns) do
+    system_text_message(assigns)
+  end
+
   def timeline_event(%{event: %Event{event_type: :text_message}} = assigns) do
     text_message(assigns)
   end
@@ -65,6 +69,24 @@ defmodule GBrainWeb.Workspace.TimelineComponents do
           <p class="mt-1 whitespace-pre-wrap break-words">{@event.body.content}</p>
         <% end %>
       </div>
+    </li>
+    """
+  end
+
+  # ── System-actor text message (Slack-style inline note) ───────
+
+  defp system_text_message(assigns) do
+    ~H"""
+    <li
+      class="flex items-center gap-3 text-xs text-base-content/55"
+      id={"event-#{@event.id}"}
+    >
+      <span class="flex-1 h-px bg-base-content/10"></span>
+      <span class="px-2 italic max-w-[80%] text-center break-words">
+        {@event.body.content}
+        <span class="ml-2 opacity-60 not-italic">{format_time(@event.occurred_at)}</span>
+      </span>
+      <span class="flex-1 h-px bg-base-content/10"></span>
     </li>
     """
   end
