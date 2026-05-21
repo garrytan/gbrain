@@ -82,6 +82,7 @@ Optional **modifier** like `follow-up`.
 
 - `follow-up` — flagged-during-review, defer-after-merge
 - `flake` — known intermittent test failure
+- `stale` — applied by a `/stale` audit; auto-closes in 7 days
 
 ## Body shape
 

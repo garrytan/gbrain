@@ -98,6 +98,7 @@ Two axes, both required on every issue: **type** + **area**. Optional
 |---|---|
 | `follow-up` | flagged-during-review, defer-after-merge |
 | `flake` | known intermittent test failure |
+| `stale` | marked by a `/stale` audit; auto-closes in 7 days (see Staleness lifecycle below) |
 
 Add a label by `gh label create <name> --repo overtonxyz/gbrain --color
 <hex>`. Lowercase, no `area:` prefix.
@@ -147,6 +148,49 @@ gh issue list --repo overtonxyz/gbrain --assignee <handle>
 ```
 
 Or load <https://github.com/orgs/overtonxyz/projects/2>.
+
+## Staleness lifecycle
+
+Issues drift — a code path gets refactored, an incident resolves
+another way, a plan gets overtaken by a better idea. Drifted issues
+take attention from real work.
+
+The flow:
+
+1. **An agent (or operator) audits** open issues periodically via
+   the `/stale` skill (`.claude/skills/stale/SKILL.md`).
+2. **Drifted issues get the `stale` label + a reason comment** that
+   explains specifically why the premise no longer holds. The
+   reason comment is mandatory — without it the auto-close leaves
+   no breadcrumbs for the next reader.
+3. **7-day grace window.** Anyone (human or agent) can reopen the
+   conversation by removing the `stale` label, editing the body to
+   reflect current reality, or commenting. Any update cancels the
+   auto-close.
+4. **Auto-close on day 8.** The `.github/workflows/stale.yml`
+   workflow runs daily; issues that have been `stale` for 7+ days
+   close with a reference to the original reason comment.
+
+When you see a `stale`-labeled issue:
+
+- Read the most recent comment first — that's the reason.
+- Decide: confirm (do nothing, it closes) or push back (remove
+  label + update body).
+
+What gets marked:
+
+- Issues whose premise has been invalidated by shipped work.
+- Issues superseded by newer issues or by a PR that solved the
+  same problem differently.
+- Issues whose Shape section references files / modules / decisions
+  that no longer exist.
+
+What doesn't:
+
+- Issues with an open PR closing them. The work's in flight.
+- Issues filed within the last week. Filer's intent is still fresh.
+- Anything `parked` / `wontfix` — explicitly shelved labels stand
+  on their own.
 
 ## Keeping the surface area lean
 
