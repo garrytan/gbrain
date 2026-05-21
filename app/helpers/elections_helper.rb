@@ -111,6 +111,16 @@ module ElectionsHelper
         "Democratic club rooted in San Francisco's westside neighborhoods, organizing families around housing, homelessness, public safety, and government oversight.",
         "Publishes a complete June 2026 slate spanning California Assembly, statewide offices, U.S. Congress, SF local races, and city propositions.",
         "Emphasizes oversight, accountability, and small-business conditions — the practical, neighborhood-level governance Garry's List champions."
+      ] },
+      { slug: "chinese-american-democratic-club", label: "Chinese American Democratic Club (CADC)", bullets: [
+        "Founded in 1956, San Francisco's oldest Chinese American Democratic club — a durable institution mobilizing AAPI voters around pragmatic, community-rooted governance and developing the next generation of civic leaders.",
+        "Publishes a full ranked-choice endorsement slate every election, from statewide constitutional offices through U.S. Congress, the California Legislature, and local SF supervisor, judicial, and school-board races.",
+        "Endorsement record favors accountable, results-focused leaders — backing Matt Mahan for Governor, Catherine Stefani and Matt Haney for Assembly, and a moderate District 4 supervisor slate."
+      ] },
+      { slug: "blueprint-sf", label: "Blueprint SF", bullets: [
+        "A grassroots community of San Franciscans who put pragmatism and competence ahead of ideology, advocating for a safe, well-run, and vibrant city. A project of Neighbors for a Better San Francisco.",
+        "Organizes around three pillars that map directly onto Garry's List: Road to Recovery (public safety, addiction, and homelessness), Good Government (fiscal responsibility), and a Vision of Vibrancy (thriving neighborhoods).",
+        "Publishes a focused June 2026 voter guide on the San Francisco races and measures that decide quality-of-life outcomes, backing accountable supervisor, school-board, and judicial candidates."
       ] }
     ]
   end

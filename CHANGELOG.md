@@ -4,6 +4,18 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.35.2.0] - 2026-05-21
+
+### Added
+- **Two new voter-guide partners on `/elections`: the Chinese American Democratic Club (CADC) and Blueprint SF.** Both appear in the partner logo grid on the voter guide and in the methodology page, with logos pulled from their own sites (CADC's red dragon mark, Blueprint's blue capitol-dome mark, in `public/partners/`).
+- **29 CADC and Blueprint SF endorsements attached to existing June 2026 California Primary candidacies and ballot measures** (22 candidate endorsements + 7 ballot-measure positions) — every endorsement maps onto a candidate or measure already in the guide, so no new races/people/measures were created:
+  - CADC (source: `sfcadc.org/6_2_26_endorsements`): Matt Mahan (Governor), Fiona Ma (Lt. Governor), Malia Cohen (Controller), Rob Bonta (Attorney General), Patrick Wolff (Insurance Commissioner), Matt Haney (AD-17), Catherine Stefani (AD-19), Marie Hurabiell + Connie Chan (CA-11, co-endorsed), Kevin Mullin (CA-15), Phoebe Maffei (SF Superior Court Seat 16), Phil Kim + Virginia Cheung (SF Board of Education, co-endorsed), and a ranked Board of Supervisors D4 slate (Albert Chow #1, Alan Wong #2, Natalie Gee #3). Measures: No on SF Props A/B/D, Yes on Prop C.
+  - Blueprint SF (source: `sfblueprint.org` June 2026 voter guide): Phil Kim (Board of Education), Phoebe Maffei (SF Superior Court Seat 16), Stephen Sherrill + Lori Brooke (Board of Supervisors D2, co-endorsed), and a ranked Board of Supervisors D4 slate (Alan Wong #1, Albert Chow #2). Measures: Yes on SF Prop B, No on Props C/D.
+- **`lib/tasks/20260521_210051_voter_guide_cadc_blueprint_sf.rake`** — idempotent, transaction-wrapped, dry-run-capable post-deploy task that seeds the two `Organization` rows and upserts the endorsements. Endorsement upserts are row-safe (strip only the seeding org's prior entry before re-appending) and re-runnable with zero writes. Falls back to looking the election up by name so it runs on non-prod databases where the election id differs.
+
+### Changed
+- **Reused the pre-existing stale `blueprint-sf` organization stub** ("Blueprint for a Better San Francisco", dead `blueprintforsf.org` domain, no logo, no endorsements) — refreshed it to the live `sfblueprint.org` site, current "Blueprint SF" branding, logo, and partner metadata rather than creating a duplicate org row.
+
 ## [1.35.1.1] - 2026-05-20
 
 ### Changed
