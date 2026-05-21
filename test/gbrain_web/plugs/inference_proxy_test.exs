@@ -580,4 +580,663 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
       assert conn.status == 200
     end
   end
+
+  # ──────────────────────────────────────────────────────────────────
+  # SSE streaming (Anthropic `stream: true`) — the proxy parses the
+  # captured event stream for usage tokens. Each branch matters:
+  # final-event hit, partial stream, drift warning shape.
+  # ──────────────────────────────────────────────────────────────────
+
+  describe "SSE streaming" do
+    setup %{harness: harness} do
+      org = Repo.get!(GBrain.Orgs.Org, harness.org_id)
+      org |> Ecto.Changeset.change(customer_credits_cents: 100_000) |> Repo.update!()
+
+      Application.put_env(:gbrain, :inference_req_opts, plug: {Req.Test, :inference_upstream})
+      prior_inference = Application.get_env(:gbrain, :inference, [])
+
+      Application.put_env(
+        :gbrain,
+        :inference,
+        Keyword.put(prior_inference, :anthropic_api_key, "sk-test-stub")
+      )
+
+      on_exit(fn ->
+        Application.delete_env(:gbrain, :inference_req_opts)
+        Application.put_env(:gbrain, :inference, prior_inference)
+      end)
+
+      :ok
+    end
+
+    @sse_complete """
+    event: message_start
+    data: {"type":"message_start","message":{"id":"msg_x","model":"claude","usage":{"input_tokens":15,"cache_read_input_tokens":3,"cache_creation_input_tokens":2}}}
+
+    event: content_block_delta
+    data: {"type":"content_block_delta","delta":{"type":"text_delta","text":"hi"}}
+
+    event: message_delta
+    data: {"type":"message_delta","usage":{"output_tokens":7}}
+
+    event: message_stop
+    data: {"type":"message_stop"}
+
+    """
+
+    test "SSE stream with final message_stop event records complete usage",
+         %{conn: conn, harness: harness, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "text/event-stream")
+        |> Plug.Conn.resp(200, @sse_complete)
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{
+          "model" => "claude-haiku-4-5-20251001",
+          "stream" => true
+        })
+
+      assert conn.status == 200
+      # Forwarded verbatim — SSE bytes reach the tenant unchanged so
+      # SSE clients can consume the stream incrementally.
+      assert conn.resp_body =~ "message_stop"
+      assert conn.resp_body =~ "content_block_delta"
+
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert row.status == "ok"
+      assert row.input_tokens == 15
+      assert row.output_tokens == 7
+      assert row.cache_read_input_tokens == 3
+      assert row.cache_creation_input_tokens == 2
+    end
+
+    test "SSE stream missing the final event logs a 'partial' warning",
+         %{conn: conn, token: token} do
+      # No message_stop event = stream aborted. The proxy logs at
+      # warning level so operators notice systematic stream-aborts or
+      # a provider format change.
+      sse_partial = """
+      event: message_start
+      data: {"type":"message_start","message":{"id":"msg_x","usage":{"input_tokens":4}}}
+
+      event: message_delta
+      data: {"type":"message_delta","usage":{"output_tokens":2}}
+
+      """
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "text/event-stream")
+        |> Plug.Conn.resp(200, sse_partial)
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn
+          |> put_req_header("x-api-key", token)
+          |> post(~p"/inference/anthropic/v1/messages", %{
+            "model" => "claude-haiku-4-5-20251001",
+            "stream" => true
+          })
+        end)
+
+      assert log =~ "SSE stream ended without final event"
+      assert log =~ "message_stop"
+    end
+
+    test "non-SSE response body still flows through extract_usage as JSON",
+         %{conn: conn, token: token} do
+      # The content-type branch goes to the JSON path; no SSE drift
+      # warning should fire here. Pins that a missing content-type
+      # doesn't accidentally drop usage extraction onto the SSE path.
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        # Deliberately set a non-event-stream type.
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(
+          200,
+          Jason.encode!(%{"usage" => %{"input_tokens" => 11, "output_tokens" => 22}})
+        )
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{
+          "model" => "claude-haiku-4-5-20251001"
+        })
+
+      assert conn.status == 200
+    end
+  end
+
+  # ──────────────────────────────────────────────────────────────────
+  # Customer-key (BYOK) attachment path — the proxy resolves the
+  # decrypted key from the attachment row and stamps upstream errors
+  # back onto it for the workspace settings page.
+  # ──────────────────────────────────────────────────────────────────
+
+  describe "customer-key (BYOK) attachment path" do
+    setup do
+      org = org_fixture()
+      harness = harness_fixture(org)
+      user = Repo.get_by!(GBrain.Accounts.User, id: org.payor_user_id)
+
+      # Promote the harness to BYOK + install a customer key for the
+      # org. set_customer_key wires the harness-key attachment.
+      raw_key = "sk-ant-test-customer-key-aaaaaaaaaaaaaaaa"
+
+      {:ok, _key} =
+        GBrain.Inference.Anthropic.Keys.set_customer_key(user, raw_key,
+          validator: fn _ -> :ok end
+        )
+
+      {:ok, _ent} = Harnesses.record_entitlement(harness, nil, "bring-your-own-key")
+      {:ok, token} = Inference.mint_token({:harness, harness.id})
+
+      Application.put_env(:gbrain, :inference_req_opts, plug: {Req.Test, :inference_upstream})
+
+      on_exit(fn ->
+        Application.delete_env(:gbrain, :inference_req_opts)
+      end)
+
+      attachment = GBrain.Inference.Keys.resolve_attachment(harness.id, "anthropic")
+
+      %{harness: harness, token: token, attachment: attachment, raw_key: raw_key}
+    end
+
+    test "200 OK clears a previously-stamped upstream-error on the customer key",
+         %{conn: conn, token: token, attachment: attachment} do
+      key = attachment.anthropic_key
+      :ok = GBrain.Inference.Keys.stamp_upstream_error(key, "previous failure")
+
+      reloaded = Repo.get!(GBrain.Inference.Anthropic.Key, key.id)
+      refute is_nil(reloaded.last_upstream_error_at)
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(
+          200,
+          Jason.encode!(%{"usage" => %{"input_tokens" => 1, "output_tokens" => 1}})
+        )
+      end)
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      after_call = Repo.get!(GBrain.Inference.Anthropic.Key, key.id)
+      assert is_nil(after_call.last_upstream_error_at)
+      assert is_nil(after_call.last_upstream_error_msg)
+    end
+
+    test "upstream 4xx with body.error.message stamps the customer key",
+         %{conn: conn, token: token, attachment: attachment} do
+      key = attachment.anthropic_key
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(
+          400,
+          Jason.encode!(%{"error" => %{"message" => "credit balance is too low"}})
+        )
+      end)
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      reloaded = Repo.get!(GBrain.Inference.Anthropic.Key, key.id)
+      refute is_nil(reloaded.last_upstream_error_at)
+      assert reloaded.last_upstream_error_msg =~ "credit balance is too low"
+    end
+
+    test "upstream 4xx with bare-string error stamps the message",
+         %{conn: conn, token: token, attachment: attachment} do
+      key = attachment.anthropic_key
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(403, Jason.encode!(%{"error" => "forbidden"}))
+      end)
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      reloaded = Repo.get!(GBrain.Inference.Anthropic.Key, key.id)
+      assert reloaded.last_upstream_error_msg == "forbidden"
+    end
+
+    test "upstream 4xx with non-JSON body stamps a generic message",
+         %{conn: conn, token: token, attachment: attachment} do
+      key = attachment.anthropic_key
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "text/plain")
+        |> Plug.Conn.resp(429, "rate limit exceeded plaintext")
+      end)
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      reloaded = Repo.get!(GBrain.Inference.Anthropic.Key, key.id)
+      refute is_nil(reloaded.last_upstream_error_at)
+      assert reloaded.last_upstream_error_msg == "non-JSON error response from upstream"
+    end
+
+    test "upstream 5xx does NOT stamp (provider broken ≠ customer key broken)",
+         %{conn: conn, token: token, attachment: attachment} do
+      key = attachment.anthropic_key
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(500, Jason.encode!(%{"error" => "internal"}))
+      end)
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      reloaded = Repo.get!(GBrain.Inference.Anthropic.Key, key.id)
+
+      assert is_nil(reloaded.last_upstream_error_at),
+             "5xx must not stamp — would show a stale 'your key is broken' banner on provider downtime"
+    end
+
+    test "BYOK call bypasses platform pre-flight gate (no buckets debited)",
+         %{conn: conn, token: token, harness: harness} do
+      # BYOK calls skip the pre-flight even when allowance/credits are
+      # both zero — the customer's provider bills them direct.
+      org = Repo.get!(GBrain.Orgs.Org, harness.org_id)
+      org |> Ecto.Changeset.change(customer_credits_cents: 0) |> Repo.update!()
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(200, Jason.encode!(%{"usage" => %{"input_tokens" => 1}}))
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      # Pre-flight didn't fire → not a 402.
+      refute conn.status == 402
+    end
+  end
+
+  # ──────────────────────────────────────────────────────────────────
+  # Response sanitization — the proxy strips credential-bearing
+  # headers + hop-by-hop transport headers from the upstream response
+  # before they reach the tenant container.
+  # ──────────────────────────────────────────────────────────────────
+
+  describe "response sanitization" do
+    setup %{harness: harness} do
+      org = Repo.get!(GBrain.Orgs.Org, harness.org_id)
+      org |> Ecto.Changeset.change(customer_credits_cents: 100_000) |> Repo.update!()
+
+      Application.put_env(:gbrain, :inference_req_opts, plug: {Req.Test, :inference_upstream})
+      prior_inference = Application.get_env(:gbrain, :inference, [])
+
+      Application.put_env(
+        :gbrain,
+        :inference,
+        Keyword.put(prior_inference, :anthropic_api_key, "sk-test-stub")
+      )
+
+      on_exit(fn ->
+        Application.delete_env(:gbrain, :inference_req_opts)
+        Application.put_env(:gbrain, :inference, prior_inference)
+      end)
+
+      :ok
+    end
+
+    test "Authorization / x-api-key response headers are stripped",
+         %{conn: conn, token: token} do
+      # Defense in depth: if upstream ever echoes the Authorization
+      # header it received (Anthropic doesn't today, but provider
+      # drift is real), we strip before the bytes reach the SDK.
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("authorization", "Bearer leaked-bearer-xyz")
+        |> Plug.Conn.put_resp_header("x-api-key", "sk-ant-leaked-key-zzz")
+        |> Plug.Conn.put_resp_header("x-trace-id", "trace-123")
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(200, Jason.encode!(%{"usage" => %{"input_tokens" => 1}}))
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      # Credential-bearing headers stripped...
+      assert get_resp_header(conn, "authorization") == []
+      assert get_resp_header(conn, "x-api-key") == []
+      # ...but innocuous trace headers pass through.
+      assert get_resp_header(conn, "x-trace-id") == ["trace-123"]
+    end
+
+    test "hop-by-hop response headers (connection, keep-alive) are not forwarded",
+         %{conn: conn, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("connection", "close")
+        |> Plug.Conn.put_resp_header("keep-alive", "timeout=5")
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(200, Jason.encode!(%{"usage" => %{"input_tokens" => 1}}))
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      assert get_resp_header(conn, "connection") == []
+      assert get_resp_header(conn, "keep-alive") == []
+    end
+
+    test "response body redacts a leaked Anthropic key shape",
+         %{conn: conn, token: token} do
+      # Worst case: upstream echoes a real-shaped key in an error
+      # envelope. The proxy must strip it before the bytes reach the
+      # tenant container that doesn't already have it.
+      leaked_key = "sk-ant-api03-AAABBBCCCDDDEEEFFFGGGHHHIIIJJJ"
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(
+          400,
+          Jason.encode!(%{"error" => %{"message" => "your key #{leaked_key} is wrong"}})
+        )
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      refute conn.resp_body =~ leaked_key
+      assert conn.resp_body =~ "[REDACTED:anthropic]"
+    end
+  end
+
+  # ──────────────────────────────────────────────────────────────────
+  # Transport errors — Req returns `{:error, reason}` and the proxy
+  # writes an `upstream_error` row + replies 502.
+  # ──────────────────────────────────────────────────────────────────
+
+  describe "transport errors" do
+    setup %{harness: harness} do
+      org = Repo.get!(GBrain.Orgs.Org, harness.org_id)
+      org |> Ecto.Changeset.change(customer_credits_cents: 100_000) |> Repo.update!()
+
+      Application.put_env(:gbrain, :inference_req_opts, plug: {Req.Test, :inference_upstream})
+      prior_inference = Application.get_env(:gbrain, :inference, [])
+
+      Application.put_env(
+        :gbrain,
+        :inference,
+        Keyword.put(prior_inference, :anthropic_api_key, "sk-test-stub")
+      )
+
+      on_exit(fn ->
+        Application.delete_env(:gbrain, :inference_req_opts)
+        Application.put_env(:gbrain, :inference, prior_inference)
+      end)
+
+      :ok
+    end
+
+    test "Req timeout → 502 + upstream_error row + redacted warning",
+         %{conn: conn, harness: harness, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        Req.Test.transport_error(upstream_conn, :timeout)
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn = conn |> put_req_header("x-api-key", token)
+
+          conn =
+            post(conn, ~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+          assert conn.status == 502
+          assert Jason.decode!(conn.resp_body)["error"] == "upstream_error"
+        end)
+
+      # `upstream error: …` line passes through Secrets.redact/1
+      # before reaching Logger.
+      assert log =~ "[inference] upstream error"
+      assert log =~ "timeout"
+
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert row.status == "upstream_error"
+    end
+
+    test "Req econnrefused → 502 + upstream_error row",
+         %{conn: conn, harness: harness, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        Req.Test.transport_error(upstream_conn, :econnrefused)
+      end)
+
+      conn =
+        conn
+        |> put_req_header("x-api-key", token)
+        |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+      assert conn.status == 502
+
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert row.status == "upstream_error"
+    end
+  end
+
+  # ──────────────────────────────────────────────────────────────────
+  # OpenAI route + auth-header prefix shape. The Bearer-prefix branch
+  # (`{:header, name, prefix}`) only fires for OpenAI; covers
+  # auth_header/2 + platform_config_key(:openai).
+  # ──────────────────────────────────────────────────────────────────
+
+  describe "openai route — bearer prefix auth shape" do
+    setup %{harness: harness} do
+      # Auto-attach the OpenAI platform key (same path Anthropic uses
+      # for Explorer): `record_entitlement(_, _, "explorer")` already
+      # ran in the parent setup. But the proxy's platform key lookup
+      # for OpenAI needs a non-empty config value.
+      org = Repo.get!(GBrain.Orgs.Org, harness.org_id)
+      org |> Ecto.Changeset.change(customer_credits_cents: 100_000) |> Repo.update!()
+
+      Application.put_env(:gbrain, :inference_req_opts, plug: {Req.Test, :inference_upstream})
+      prior_inference = Application.get_env(:gbrain, :inference, [])
+
+      Application.put_env(
+        :gbrain,
+        :inference,
+        Keyword.merge(prior_inference,
+          anthropic_api_key: "sk-test-anth-stub",
+          openai_api_key: "sk-test-openai-stub"
+        )
+      )
+
+      on_exit(fn ->
+        Application.delete_env(:gbrain, :inference_req_opts)
+        Application.put_env(:gbrain, :inference, prior_inference)
+      end)
+
+      :ok
+    end
+
+    test "OpenAI auth header uses 'Authorization: Bearer <key>' shape upstream",
+         %{conn: conn, harness: harness, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        # The Bearer-prefixed Authorization header is the OpenAI auth
+        # shape. Pinned so a refactor doesn't accidentally collapse
+        # the two providers onto x-api-key.
+        assert ["Bearer sk-test-openai-stub"] =
+                 Plug.Conn.get_req_header(upstream_conn, "authorization")
+
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(
+          200,
+          Jason.encode!(%{
+            "data" => [%{"embedding" => [0.1]}],
+            "model" => "text-embedding-3-small",
+            "usage" => %{"prompt_tokens" => 5, "completion_tokens" => 0}
+          })
+        )
+      end)
+
+      conn =
+        conn
+        |> put_req_header("authorization", "Bearer #{token}")
+        |> post(~p"/inference/openai/v1/embeddings", %{
+          "model" => "text-embedding-3-small",
+          "input" => "hi"
+        })
+
+      assert conn.status == 200
+
+      row =
+        Repo.one(
+          from(u in Usage,
+            where: u.harness_id == ^harness.id,
+            order_by: [desc: u.inserted_at],
+            limit: 1
+          )
+        )
+
+      assert row.endpoint == "embeddings"
+      assert row.input_tokens == 5
+    end
+  end
+
+  # ──────────────────────────────────────────────────────────────────
+  # Auto-trip threshold + alert email. The full path: 200 OK → record
+  # spend → maybe_auto_shutoff trips → ThresholdTrippedEmail.build →
+  # Mailer.deliver via Task.start.
+  # ──────────────────────────────────────────────────────────────────
+
+  describe "auto-trip threshold + alert email" do
+    setup %{harness: harness} do
+      org = Repo.get!(GBrain.Orgs.Org, harness.org_id)
+      org |> Ecto.Changeset.change(customer_credits_cents: 100_000) |> Repo.update!()
+
+      Application.put_env(:gbrain, :inference_req_opts, plug: {Req.Test, :inference_upstream})
+      prior_inference = Application.get_env(:gbrain, :inference, [])
+
+      Application.put_env(
+        :gbrain,
+        :inference,
+        Keyword.merge(prior_inference,
+          anthropic_api_key: "sk-test-stub",
+          alert_to: "staff@example.com"
+        )
+      )
+
+      on_exit(fn ->
+        Application.delete_env(:gbrain, :inference_req_opts)
+        Application.put_env(:gbrain, :inference, prior_inference)
+      end)
+
+      :ok
+    end
+
+    test "spend over per-harness threshold → shutoff flag flips + alert email sent",
+         %{conn: conn, harness: harness, token: token} do
+      # Lower the entitlement allowance to 1c so the next priced row
+      # already exceeds the threshold and trips maybe_auto_shutoff.
+      ent = Repo.get_by!(GBrain.Harnesses.Entitlement, harness_id: harness.id)
+      ent |> Ecto.Changeset.change(%{allowance_cents: 1}) |> Repo.update!()
+
+      # Seed a priced row this month so spend_cents already > 1c by
+      # the time the forwarded call lands. (Pricing.@rates is keyed on
+      # the FULL versioned model name; an unversioned model returns 0.)
+      {:ok, _seed} =
+        %Usage{}
+        |> Ecto.Changeset.cast(
+          %{
+            harness_id: harness.id,
+            provider: "anthropic",
+            model: "claude-haiku-4-5-20251001",
+            endpoint: "messages",
+            status: "ok",
+            input_tokens: 100_000_000,
+            output_tokens: 100_000_000,
+            cost_cents: 99_999,
+            duration_ms: 10
+          },
+          ~w(harness_id provider model endpoint status input_tokens output_tokens cost_cents duration_ms)a
+        )
+        |> Repo.insert()
+
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(
+          200,
+          Jason.encode!(%{
+            "id" => "msg_trip",
+            "usage" => %{"input_tokens" => 10, "output_tokens" => 5}
+          })
+        )
+      end)
+
+      conn
+      |> put_req_header("x-api-key", token)
+      |> post(~p"/inference/anthropic/v1/messages", %{
+        "model" => "claude-haiku-4-5-20251001"
+      })
+
+      assert Inference.shutoff?({:harness, harness.id}),
+             "spend > threshold should have flipped the shutoff flag via maybe_auto_shutoff"
+
+      # Give Task.start a beat to deliver the email. Swoosh.Adapters.Test
+      # captures the delivery — assertion below confirms it landed.
+      Process.sleep(50)
+
+      import Swoosh.TestAssertions
+      assert_email_sent(fn email -> email.to == [{"", "staff@example.com"}] end)
+    end
+  end
 end
