@@ -67,10 +67,14 @@ defmodule GBrainWeb.Workspace.HarnessPeopleLive do
     end)
   end
 
-  defp first_letter(<<c::utf8, _::binary>>),
+  @doc """
+  First letter of a name, upcased, for the article's avatar/letter
+  glyph. Returns `"?"` for blank or non-binary input.
+  """
+  def first_letter(<<c::utf8, _::binary>>),
     do: <<c::utf8>> |> String.upcase()
 
-  defp first_letter(_), do: "?"
+  def first_letter(_), do: "?"
 
   # ─── Render ──────────────────────────────────────────────────────
 
@@ -172,30 +176,58 @@ defmodule GBrainWeb.Workspace.HarnessPeopleLive do
     """
   end
 
-  defp fact_word(1), do: "fact"
-  defp fact_word(_), do: "facts"
+  @doc """
+  Singular/plural for "N fact[s] on record". `1` → `"fact"`, anything
+  else (including 0 and floats) → `"facts"`.
+  """
+  def fact_word(1), do: "fact"
+  def fact_word(_), do: "facts"
 
-  defp people_title([]), do: "No one yet"
-  defp people_title([_]), do: "One person on record"
-  defp people_title(people), do: "#{length(people)} people on record"
+  @doc """
+  The directory's page title. Branches on list size:
 
-  defp fmt_date(nil), do: ""
+    * `[]` → "No one yet"
+    * `[_]` → "One person on record"
+    * many → "N people on record"
+  """
+  def people_title([]), do: "No one yet"
+  def people_title([_]), do: "One person on record"
+  def people_title(people), do: "#{length(people)} people on record"
 
-  defp fmt_date(iso) when is_binary(iso) do
+  @doc """
+  Long-form date for a `valid_from` ISO-8601 string. Nil renders empty,
+  unparseable input echoes the raw string (so a `valid_from` shaped
+  like `"around 1995"` doesn't disappear), parseable input renders as
+  `"May 20, 2026"`.
+  """
+  def fmt_date(nil), do: ""
+
+  def fmt_date(iso) when is_binary(iso) do
     case DateTime.from_iso8601(iso) do
       {:ok, dt, _} -> Calendar.strftime(dt, "%B %-d, %Y")
       _ -> iso
     end
   end
 
-  defp entity_display_name(slug) when is_binary(slug) do
+  @doc """
+  Humanise an entity slug for display. Strips the `people-` prefix,
+  splits on `-`, capitalises every word except known particles (`of`,
+  `the`, `de`, `la`, `van`, `von`, …). Non-binary input → `""`.
+
+      iex> entity_display_name("people-garry-tan")
+      "Garry Tan"
+
+      iex> entity_display_name("people-juan-de-la-cruz")
+      "Juan de la Cruz"
+  """
+  def entity_display_name(slug) when is_binary(slug) do
     slug
     |> strip_known_prefix()
     |> String.split("-")
     |> Enum.map_join(" ", &capitalize_word/1)
   end
 
-  defp entity_display_name(_), do: ""
+  def entity_display_name(_), do: ""
 
   defp strip_known_prefix("people-" <> rest), do: rest
   defp strip_known_prefix(slug), do: slug
