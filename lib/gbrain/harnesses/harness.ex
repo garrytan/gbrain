@@ -20,6 +20,12 @@ defmodule GBrain.Harnesses.Harness do
     field :previous_proxy_token_hash, :binary
     field :previous_proxy_token_expires_at, :utc_datetime_usec
 
+    # Stamped the first time `mix gbrain.timeline.backfill` (or the
+    # LV's last-resort lazy backfill) finishes for this brain. Once
+    # set, no further backfill ever runs for this brain. See
+    # docs/decisions/0001-brain-timeline-model.md.
+    field :timeline_backfilled_at, :utc_datetime_usec
+
     belongs_to :org, GBrain.Orgs.Org
     has_one :entitlement, GBrain.Harnesses.Entitlement
     has_many :chats, GBrain.Harnesses.Chat

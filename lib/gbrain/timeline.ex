@@ -112,14 +112,25 @@ defmodule GBrain.Timeline do
   Insert a text-message event (shell + body).
 
   Required attrs: `:actor_kind` (`:user` requires `:actor_user_id`),
-  `:content`. Optional: `:streaming`, `:thread_id`, `:occurred_at`,
-  `:parent_event_id`.
+  `:content`. Optional: `:completed_at` (set to mark the body final;
+  leave nil for in-flight streaming rows), `:thread_id`,
+  `:occurred_at`, `:parent_event_id`.
   """
   @spec create_text_message(Harness.t(), map() | keyword()) ::
           {:ok, Event.t()} | {:error, Ecto.Changeset.t()}
   def create_text_message(%Harness{} = brain, attrs) do
     attrs = Map.new(attrs)
-    body_cs = TextMessage.changeset(%TextMessage{}, Map.take(attrs, [:content, :streaming]))
+
+    # Treat omitted :completed_at as "this is a final-state message"
+    # (the common case — every user typed message and assistant final
+    # reply enters with completion set). Streaming callers pass
+    # `completed_at: nil` explicitly.
+    body_attrs =
+      attrs
+      |> Map.take([:content, :completed_at])
+      |> Map.put_new(:completed_at, attrs[:occurred_at] || DateTime.utc_now())
+
+    body_cs = TextMessage.changeset(%TextMessage{}, body_attrs)
     do_create(brain, :text_message, body_cs, attrs)
   end
 

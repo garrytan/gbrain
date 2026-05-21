@@ -59,10 +59,23 @@ defmodule GBrain.Harnesses.Events do
     :ok
   end
 
-  @doc "Broadcast a brain-timeline event row to the harness's topic."
+  @doc """
+  Broadcast a brain-timeline event row to the harness's topic.
+
+  Preloads `:actor_user` so subscribers don't have to round-trip the
+  DB to render an avatar/name. The body is already attached by the
+  Timeline context's creators; this just hydrates the actor side.
+  """
   @spec broadcast_timeline_event(Harness.t(), TimelineEvent.t()) :: :ok
   def broadcast_timeline_event(%Harness{} = harness, %TimelineEvent{} = event) do
-    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :timeline_event, event})
+    hydrated = GBrain.Repo.preload(event, :actor_user)
+
+    Phoenix.PubSub.broadcast(
+      @pubsub,
+      topic(harness),
+      {:harness_event, :timeline_event, hydrated}
+    )
+
     :ok
   end
 end

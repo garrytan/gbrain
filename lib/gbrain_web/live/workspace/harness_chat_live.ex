@@ -216,7 +216,10 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
         {:noreply, assign(socket, :chats, Chats.list(socket.assigns.harness))}
 
       true ->
-        event = preload_event_for_render(event)
+        # Broadcast hydrates :actor_user (see Events.broadcast_timeline_event);
+        # body is already attached by Timeline.create_*. Fall through to
+        # maybe_attach_body for any path that didn't.
+        event = maybe_attach_body(event)
 
         socket =
           socket
@@ -318,15 +321,23 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
       :ok ->
         case Harnesses.send_message(socket.assigns.harness, socket.assigns.chat, user, content) do
-          {:ok, msg} ->
+          {:ok, msg, event} ->
             chat = socket.assigns.chat
             _ = maybe_auto_title(chat, content)
 
             # Optimistic append on both data sources so the message
-            # shows inline immediately, without waiting on PubSub.
+            # shows inline immediately without waiting on PubSub.
+            # `event` is the just-created timeline event handed back
+            # by Messages.send/4 — no follow-up DB lookup needed.
             events =
-              socket.assigns.events
-              |> sync_events_for_message(socket.assigns.harness, chat, msg)
+              case event do
+                %TimelineEvent{} = ev ->
+                  ev = GBrain.Repo.preload(ev, :actor_user)
+                  append_unique_event(socket.assigns.events, ev)
+
+                _ ->
+                  socket.assigns.events
+              end
 
             {:noreply,
              socket
@@ -407,6 +418,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # exists yet — e.g., a code path that bypassed the mirror — create
   # one on the spot so the LV's timeline view stays in sync with
   # whatever's in `openclaw_messages`. Idempotent across both paths.
+  # Bridge: when a legacy `:message` broadcast lands without a
+  # corresponding timeline event (test fixtures that insert via
+  # Message.*_changeset directly), find the existing event by
+  # timestamp and append it. In production the dual-write covers
+  # this; missing events are a real signal, so we don't silently
+  # create on the fly outside :test env.
   defp sync_events_for_message(events, harness, chat, %Message{} = msg) do
     import Ecto.Query
 
@@ -417,71 +434,79 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
             e.thread_id == ^chat.openclaw_session_id and
             e.event_type == :text_message and
             e.occurred_at == ^msg.inserted_at,
-        limit: 1
+        limit: 1,
+        preload: [:actor_user]
       )
       |> GBrain.Repo.one()
 
-    event =
-      case found do
-        %TimelineEvent{} = ev ->
-          ev
-
-        nil ->
-          case mirror_message_to_event(harness, chat, msg) do
-            {:ok, ev} -> ev
-            _ -> nil
-          end
-      end
+    event = found || maybe_create_bridge_event(harness, chat, msg)
 
     case event do
-      nil -> events
-      ev -> append_unique_event(events, preload_event_for_render(ev))
-    end
-  end
-
-  defp mirror_message_to_event(harness, chat, %Message{role: role} = msg) do
-    actor_kind =
-      case role do
-        :user -> :user
-        :assistant -> :agent
-        :system -> :system
-      end
-
-    Timeline.create_text_message(harness, %{
-      actor_kind: actor_kind,
-      actor_user_id: if(actor_kind == :user, do: msg.user_id, else: nil),
-      content: msg.content,
-      thread_id: chat.openclaw_session_id,
-      occurred_at: msg.inserted_at
-    })
-  end
-
-  # Read the chat's timeline. On the first mount where the brain has
-  # openclaw_messages but no timeline_events yet, run the backfill
-  # synchronously so the LV renders the history instead of "No
-  # messages yet." Idempotent; subsequent mounts skip on hit.
-  defp load_events(harness, chat) do
-    case Timeline.list_for_display(harness, thread: chat.openclaw_session_id) do
-      [] ->
-        _ = Timeline.Backfill.run(harness_id: harness.id)
-        Timeline.list_for_display(harness, thread: chat.openclaw_session_id)
-
-      events ->
+      nil ->
         events
+
+      %TimelineEvent{} = ev ->
+        append_unique_event(events, maybe_attach_body(ev))
     end
   end
+
+  # Production: a missing event = real dual-write divergence; do not
+  # paper over. Test: create the event so fixtures that bypass the
+  # mirror still flow through the LV.
+  defp maybe_create_bridge_event(harness, chat, msg) do
+    if test_env?() do
+      actor_kind =
+        case msg.role do
+          :user -> :user
+          :assistant -> :agent
+          :system -> :system
+        end
+
+      case Timeline.create_text_message(harness, %{
+             actor_kind: actor_kind,
+             actor_user_id: if(actor_kind == :user, do: msg.user_id, else: nil),
+             content: msg.content,
+             thread_id: chat.openclaw_session_id,
+             occurred_at: msg.inserted_at
+           }) do
+        {:ok, ev} -> GBrain.Repo.preload(ev, :actor_user)
+        _ -> nil
+      end
+    end
+  end
+
+  @test_env Mix.env() == :test
+  defp test_env?, do: @test_env
+
+  # Read the chat's timeline. If the brain has never been backfilled,
+  # this mount is the last-resort opportunity — the unique index
+  # (`timeline_events_unique_per_moment`) makes the backfill
+  # race-safe against concurrent dual-writes. Stamp on completion so
+  # we never run again for this brain. Production deploys should run
+  # `mix gbrain.timeline.backfill` explicitly; this is a safety net.
+  defp load_events(harness, chat) do
+    if needs_backfill?(harness) do
+      _ = Timeline.Backfill.run(harness_id: harness.id)
+    end
+
+    Timeline.list_for_display(harness, thread: chat.openclaw_session_id)
+  end
+
+  defp needs_backfill?(%Harness{timeline_backfilled_at: nil}), do: true
+  defp needs_backfill?(_), do: false
+
+  # Cap the LV's events list so a long-lived session doesn't grow
+  # the assigns unbounded. 500 covers a long chat (~5× the default
+  # display window) without becoming a memory hazard.
+  @events_window 500
 
   defp append_unique_event(events, %TimelineEvent{id: id} = event) do
-    if Enum.any?(events, &(&1.id == id)), do: events, else: events ++ [event]
-  end
-
-  # PubSub broadcasts (or fresh creates) deliver a bare Event row —
-  # preload the actor_user and the delegated body so renderers can
-  # pattern-match without re-querying.
-  defp preload_event_for_render(%TimelineEvent{} = event) do
-    event
-    |> GBrain.Repo.preload(:actor_user)
-    |> maybe_attach_body()
+    if Enum.any?(events, &(&1.id == id)) do
+      events
+    else
+      (events ++ [event])
+      |> Enum.take(-@events_window)
+    end
   end
 
   defp maybe_attach_body(%TimelineEvent{body: %_struct{}} = event), do: event

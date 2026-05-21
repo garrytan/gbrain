@@ -32,7 +32,7 @@ defmodule GBrain.Harnesses.Messages do
   `GBrain.Harnesses.Chats.auto_title_async/2`.
   """
   @spec send(Harness.t(), Chat.t(), User.t(), String.t()) ::
-          {:ok, Message.t()} | {:error, term()}
+          {:ok, Message.t(), GBrain.Timeline.Event.t() | nil} | {:error, term()}
   def send(%Harness{} = harness, %Chat{} = chat, %User{} = user, content)
       when is_binary(content) do
     content = String.trim(content)
@@ -46,7 +46,7 @@ defmodule GBrain.Harnesses.Messages do
 
       true ->
         case create_user_message(harness, chat, user, content) do
-          {:ok, msg} ->
+          {:ok, msg, event} ->
             _ = Chats.touch(chat)
             Events.broadcast_message(harness, msg)
 
@@ -58,7 +58,7 @@ defmodule GBrain.Harnesses.Messages do
             })
 
             ask_assistant_async(harness, chat, content)
-            {:ok, msg}
+            {:ok, msg, event}
 
           {:error, _} = err ->
             err
@@ -229,8 +229,12 @@ defmodule GBrain.Harnesses.Messages do
          |> Message.user_changeset()
          |> Repo.insert() do
       {:ok, msg} ->
-        _ = mirror_text_to_timeline(harness, chat, :user, user.id, content, msg.inserted_at)
-        {:ok, Repo.preload(msg, :user)}
+        event =
+          mirrored_event(
+            mirror_text_to_timeline(harness, chat, :user, user.id, content, msg.inserted_at)
+          )
+
+        {:ok, Repo.preload(msg, :user), event}
 
       err ->
         err
@@ -250,6 +254,9 @@ defmodule GBrain.Harnesses.Messages do
     end
   end
 
+  defp mirrored_event({:ok, event}), do: event
+  defp mirrored_event(_), do: nil
+
   # Mirror every chat-row insert into the timeline tables so the
   # forthcoming LiveView (which reads `timeline_events`) sees the
   # same conversation as the legacy `openclaw_messages` consumer.
@@ -261,24 +268,56 @@ defmodule GBrain.Harnesses.Messages do
            actor_user_id: user_id,
            content: content,
            thread_id: chat.openclaw_session_id,
-           occurred_at: occurred_at
+           occurred_at: occurred_at,
+           completed_at: occurred_at
          }) do
       {:ok, event} ->
         Events.broadcast_timeline_event(harness, event)
         {:ok, event}
 
-      err ->
+      {:error, %Ecto.Changeset{}} = err ->
+        # Validation failures here are silent drift between the legacy
+        # changeset and the timeline schema — surface as a real signal,
+        # not a warning that nobody reads.
+        capture_mirror_failure(harness, "timeline mirror rejected by changeset", %{
+          actor_kind: actor_kind,
+          chat_id: chat.id,
+          changeset_errors: inspect(elem(err, 1).errors)
+        })
+
         err
     end
   rescue
-    e ->
+    e in Ecto.ConstraintError ->
+      # Concurrent dual-write + lazy-backfill collision against the
+      # (harness_id, thread_id, occurred_at, event_type) unique index.
+      # Expected; do nothing — the row we'd have inserted is already
+      # there.
       require Logger
+      Logger.debug("[messages] timeline mirror dedup hit: #{Exception.message(e)}")
+      {:error, :duplicate}
 
-      Logger.warning(
-        "[messages] timeline mirror failed for harness=#{harness.id}: #{Exception.message(e)}"
-      )
+    e ->
+      capture_mirror_failure(harness, "timeline mirror raised", %{
+        exception: Exception.format(:error, e, [])
+      })
 
       {:error, :mirror_failed}
+  end
+
+  defp capture_mirror_failure(harness, message, extra) do
+    require Logger
+
+    Logger.warning("[messages] #{message} harness=#{harness.id} extra=#{inspect(extra)}")
+
+    if Code.ensure_loaded?(Sentry) do
+      Sentry.capture_message(message,
+        extra: Map.put(extra, :harness_id, harness.id),
+        level: :error
+      )
+    end
+
+    :ok
   end
 
   defp ask_assistant_async(%Harness{} = harness, %Chat{} = chat, prompt) do

@@ -59,7 +59,9 @@ defmodule GBrainWeb.Workspace.TimelineComponents do
         <p class="text-xs text-base-content/60">
           <span class="font-medium">{@author}</span>
           <span class="ml-2 opacity-50">{format_time(@event.occurred_at)}</span>
-          <span :if={@event.body.streaming} class="ml-2 italic opacity-50">streaming…</span>
+          <span :if={is_nil(@event.body.completed_at)} class="ml-2 italic opacity-50">
+            streaming…
+          </span>
         </p>
         <%= if @event.actor_kind == :agent do %>
           <div class="chat-prose mt-1 break-words">
