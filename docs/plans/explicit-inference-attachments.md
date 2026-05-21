@@ -157,3 +157,126 @@ needs explicit per-deploy go.
 - Doesn't gate by model. The attachment says "this brain routes
   through this key"; model selection is a separate layer.
 - Doesn't address trial-expiry / comp-ceiling gates (see follow-ups).
+
+## Follow-ups (queued, not blocking the deploy)
+
+Tracked here because the session task list that surfaced them isn't
+durable. Cross-link from `docs/authorization-policies.md` for the
+two that are already half-documented there.
+
+### 1. BYOK platform-debit fail-loud sentinel
+
+**Why:** the proxy gate (PR #73, now subsumed into the custodian
+model) prevents future leaks at one layer. Defense in depth: if
+another code path ever debits the platform allowance against a BYOK
+harness, we want to know in 60 seconds — not two months. The
+2026-Q2 leak ran undiscovered because nothing alarmed.
+
+**Shape:** a `:logger` handler, sibling to
+`GBrain.Secrets.LoggerAlarm`. Scans every `Credits.record_inference/3`
+write. If `paid_from == "platform"` AND the harness's current plan
+declares `inference.customer_key: true`, fire a `Logger.error` with
+structured metadata. The handler posts a fatal Sentry event with a
+throttle (one per minute per harness via ETS, same pattern as
+`LoggerAlarm`).
+
+**Files (sketch):**
+- New: `lib/gbrain/inference/byok_debit_alarm.ex`
+- Attach in `lib/gbrain/application.ex` next to `LoggerAlarm.attach()`
+- Test: `test/security/byok_debit_alarm_test.exs` — synthetic
+  platform debit on a BYOK harness via direct
+  `Credits.record_inference/3` call (bypassing the proxy gate),
+  assert a `Logger.error` of the right shape fires.
+
+### 2. Trial-expiry proxy gate
+
+**Why:** `Entitlement.trial_ends_at` is the cleanup signal for comp
+brains, but nothing today refuses inference once the trial expires.
+The `Workers.DeleteHarness` worker eventually GCs the machine, but
+in the window between "trial expired" and "machine destroyed,"
+inference is still served.
+
+**Shape:** extend `authorize_attachment/2` (or sit beside it):
+
+    defp authorize_trial_active({:harness, id} = consumer, _attachment) do
+      case Repo.get_by(Entitlement, harness_id: id) do
+        %Entitlement{trial_ends_at: %DateTime{} = ends_at} ->
+          if DateTime.compare(ends_at, DateTime.utc_now()) == :lt do
+            {:trial_expired, consumer}
+          else
+            :ok
+          end
+        _ -> :ok
+      end
+    end
+
+**Test:** add a row in `test/security/inference_proxy_threat_test.exs`
+under "attachment-based authorization." Trial brain with
+`trial_ends_at` in the past → 402 `trial_expired`. Future or nil
+`trial_ends_at` → not refused.
+
+**Doc:** flip the row in `docs/authorization-policies.md` from
+"Not yet enforced" to a real enforcement reference.
+
+### 3. Comp-ceiling refusal
+
+**Why:** comp brains have `stripe.price_cents == 0` and depend on a
+manual `mint_period` to seed their `AllowancePeriod`. If the mint
+step is missed, the proxy currently falls through to platform debit
+with no cap.
+
+**Shape (two options, pick one):**
+- a. Proxy refuses platform debit when the consumer's plan is a comp
+  tier AND no current `AllowancePeriod` exists. Operator has to
+  mint a period before inference can flow.
+- b. Provision-time eager mint: when a comp entitlement lands,
+  `Credits.mint_period/2` runs immediately rather than waiting for
+  the webhook. Simpler, but couples provisioning to billing logic.
+
+Option (a) is the defensive choice (matches "refuse rather than
+silently mis-bill"). Option (b) is the ergonomic one.
+
+**Test:** new threat test — comp brain with no `AllowancePeriod` →
+402; comp brain with a fresh period → not refused.
+
+### 4. CI test job swallows test failures via `| tee`
+
+**Why:** the workflow runs
+`mix coveralls.json --slowest 10 2>&1 | tee test-output.log`.
+The pipe's exit code is the LAST command (`tee`), which returns 0
+regardless. Test failures don't fail the job. PR #76's broken
+`Backfill.plan_for/1` test slipped through because of this. PR #78
+fixed the test; the pipeline is still broken.
+
+**Shape:** swap the pipe for `set -o pipefail` (bash builtin), or
+capture the exit code explicitly:
+
+    set -o pipefail
+    mix coveralls.json --slowest 10 2>&1 | tee test-output.log
+
+or
+
+    mix coveralls.json --slowest 10 2>&1 | tee test-output.log
+    exit ${PIPESTATUS[0]}
+
+**Files:** `.github/workflows/ci.yml`, the `test` job step.
+
+**Verification:** introduce a failing test in a branch, push, verify
+the test job goes red. Revert.
+
+### 5. BYOK no-key wizard / unattached-brain UX
+
+**Why:** flagged during the staging demo walkthrough. Two rough
+edges:
+
+- The `/setup-key` wizard is functional but ugly — same as it was
+  before this work. No layout polish, no error-recovery flow if the
+  customer's key is rejected by the provider.
+- The "unattached non-BYOK brain" state (Explorer with no
+  attachment, theoretically post-failed-backfill) has no
+  customer-facing recovery path. Chat surfaces a generic error;
+  there's nowhere for the user to go.
+
+**Shape:** scope as a separate `docs/plans/setup-key-polish.md`
+when someone gets to it. Not blocked by anything in this plan, and
+the safety property holds either way (proxy refuses; nothing leaks).

@@ -94,7 +94,8 @@ Two corollaries that follow from this:
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target end-to-end. **Start here when you've forgotten which `mix targets.*` task to run when.**
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning`.**
 - **[docs/runbooks/harness-runtime-invariants.md](docs/runbooks/harness-runtime-invariants.md)** — Hard-won rules the harness runtime container must satisfy. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.**
-- **[docs/plans/](docs/plans/)** — Per-project scoping docs. Add a plan, get alignment, then execute.
+- **[docs/plans/](docs/plans/)** — Per-project scoping docs. Carries the *why* and *shape* of a body of work. Pair every plan doc with one or more GitHub issues that track the actionable units.
+- **[docs/workflow.md](docs/workflow.md)** — How plans, GitHub issues, and the org-level project board fit together. **Read before filing new work.**
 
 ## Quick start
 
