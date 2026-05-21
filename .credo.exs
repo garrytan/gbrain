@@ -104,7 +104,12 @@
           # in test files. Long sleeps slow the suite; backdate
           # timestamps or inject a clock instead. See
           # credo_checks/no_long_sleeps_in_tests.ex.
-          {GBrainCredo.NoLongSleepsInTests, []}
+          {GBrainCredo.NoLongSleepsInTests, []},
+
+          # Project-local check — Application.put_env in a test file
+          # without a matching on_exit cleanup leaks the value into
+          # later tests. See credo_checks/put_env_requires_on_exit.ex.
+          {GBrainCredo.PutEnvRequiresOnExit, []}
         ],
         disabled: []
       }
