@@ -26,6 +26,10 @@ config :gbrain, :provision_sleep, fn _ -> :ok end
 config :gbrain, :openclaw_pairing_module, GBrain.Harnesses.OpenClaw.Pairing.Stub
 config :gbrain, :openclaw_notes_http_client, GBrain.Harnesses.OpenClaw.Notes.StubClient
 
+# Brain-timeline agent runtime. Tests script events on the Fake
+# adapter via `GBrain.Agents.Fake.set_script/1`.
+config :gbrain, :agent_adapter, GBrain.Agents.Fake
+
 # Stripe webhook signing bypass for tests — we exercise the dispatch
 # pipeline with synthetic events, not real Stripe-signed bodies.
 # Production keeps signing_required = true.
