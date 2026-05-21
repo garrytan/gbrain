@@ -98,7 +98,13 @@
           # Project-local check — every `references/2` in a migration
           # must pass `on_delete:` explicitly. See
           # credo_checks/explicit_fk_on_delete.ex.
-          {GBrainCredo.ExplicitFkOnDelete, []}
+          {GBrainCredo.ExplicitFkOnDelete, []},
+
+          # Project-local check — Process.sleep / :timer.sleep > 100ms
+          # in test files. Long sleeps slow the suite; backdate
+          # timestamps or inject a clock instead. See
+          # credo_checks/no_long_sleeps_in_tests.ex.
+          {GBrainCredo.NoLongSleepsInTests, []}
         ],
         disabled: []
       }

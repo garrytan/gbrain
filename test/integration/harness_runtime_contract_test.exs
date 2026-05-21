@@ -341,10 +341,14 @@ defmodule GBrain.BrainRuntimeContractTest do
         when is_binary(request_id) ->
           :ok = approve_in_container(container, auth_token, request_id)
           # Settle so the gateway commits the approval.
+          # Real-container pairing — the sleep IS the right tool here.
+          # credo:disable-for-next-line GBrainCredo.NoLongSleepsInTests
           Process.sleep(500)
           do_pair_loop(container, endpoint_url, auth_token, deadline)
 
         {:error, _} ->
+          # Backoff between pairing retries against a live container.
+          # credo:disable-for-next-line GBrainCredo.NoLongSleepsInTests
           Process.sleep(2_000)
           do_pair_loop(container, endpoint_url, auth_token, deadline)
       end
