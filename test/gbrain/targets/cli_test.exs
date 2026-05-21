@@ -102,9 +102,28 @@ defmodule GBrain.Targets.CLITest do
   end
 
   describe "flyctl_path!/0" do
-    test "returns the resolved binary path if flyctl or fly is on PATH" do
-      # We expect either to be available in dev; if neither is, the
-      # function raises, which the next test pins.
+    setup do
+      # The test config sets :flyctl_path to /usr/bin/true so the suite
+      # doesn't shell out to a real flyctl. Save and clear it for these
+      # tests so we can exercise the PATH-resolution fallback.
+      prior = Application.get_env(:gbrain, :flyctl_path)
+      Application.delete_env(:gbrain, :flyctl_path)
+
+      on_exit(fn ->
+        if prior, do: Application.put_env(:gbrain, :flyctl_path, prior)
+      end)
+
+      :ok
+    end
+
+    test "returns the :flyctl_path app-env override when set" do
+      Application.put_env(:gbrain, :flyctl_path, "/explicit/override")
+      assert CLI.flyctl_path!() == "/explicit/override"
+    end
+
+    test "falls back to PATH lookup when :flyctl_path is unset" do
+      Application.delete_env(:gbrain, :flyctl_path)
+
       case System.find_executable("flyctl") || System.find_executable("fly") do
         nil ->
           assert_raise Mix.Error, ~r/flyctl is not on PATH/, fn -> CLI.flyctl_path!() end

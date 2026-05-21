@@ -37,6 +37,13 @@ config :gbrain, :stripe,
   webhook_signing_required: false,
   webhook_secret: "whsec_test_only"
 
+# Point flyctl at /usr/bin/true so any test path that touches the
+# real shell-out (`flyctl wireguard websockets enable` etc.) returns
+# instantly instead of hitting the live binary (~1.2s/invocation on
+# the dev machine). Tests that care about flyctl behavior either
+# override this or use the existing `:plug`/process-dict stubs.
+config :gbrain, :flyctl_path, "/usr/bin/true"
+
 # Default Stripe HTTP plug for tests — returns a 401 immediately so
 # any test that calls into GBrain.Billing.Stripe without first
 # stubbing it doesn't hit the real api.stripe.com (~2s per round-trip

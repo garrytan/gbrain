@@ -367,7 +367,8 @@ defmodule GBrain.Targets.CLI do
   """
   @spec flyctl_path!() :: String.t()
   def flyctl_path! do
-    System.find_executable("flyctl") ||
+    Application.get_env(:gbrain, :flyctl_path) ||
+      System.find_executable("flyctl") ||
       System.find_executable("fly") ||
       Mix.raise("""
       flyctl is not on PATH. Install it from https://fly.io/docs/flyctl/install/
