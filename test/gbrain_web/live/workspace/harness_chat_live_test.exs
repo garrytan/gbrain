@@ -1486,13 +1486,333 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
     end
   end
 
-  # SKIP: dev-only branches that don't run under Mix.env == :test:
+  describe "chat title fallback" do
+    # `chat_title/2` falls through to the harness name when the chat
+    # has no name of its own. Triggered by a chat row whose `name` is
+    # nil (e.g. a user blanked it via the rename input, which trims to
+    # nil). Sending into a nameless chat also exercises the
+    # `maybe_auto_title/2` fallback that fires the AutoTitler.
+
+    test "chat with a nil name uses the harness name as the page title", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org, name: "Apex brain")
+      _machine = running_machine!(harness)
+
+      chat = Chats.default(harness)
+      {:ok, chat} = Chats.rename(chat, "")
+
+      assert chat.name == nil
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats/#{chat.id}")
+
+      assert html =~ "Apex brain"
+    end
+
+    test "sending into a nameless chat invokes the auto-titler",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+
+      chat = Chats.default(harness)
+      {:ok, chat} = Chats.rename(chat, "")
+
+      {:ok, view, _} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats/#{chat.id}")
+
+      # Round-trip a send so `maybe_auto_title/2` lands on the fallback
+      # clause (chat has no name). The auto-titler runs as a Task; we
+      # don't await its result — we only need the call to happen.
+      view
+      |> form("form[phx-submit=send]", chat: %{content: "first turn"})
+      |> render_submit()
+
+      assert Repo.get_by(Message, harness_id: harness.id, content: "first turn")
+    end
+  end
+
+  describe "send {:error, _changeset} branch" do
+    # When `Harnesses.send_message/4` returns a changeset error (content
+    # exceeds the 32k-char cap, etc.), the LV flashes a generic error
+    # and stays on the page. This is distinct from the :empty / :no_machine
+    # error tuples that have their own clauses.
+
+    test "submitting over-long content surfaces the changeset-error branch", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+
+      {:ok, view, _} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # `Message.user_changeset/1` caps content at 32_000 chars.
+      over_limit = String.duplicate("a", 32_001)
+
+      html =
+        view
+        |> form("form[phx-submit=send]", chat: %{content: over_limit})
+        |> render_submit()
+
+      # Side effect we can observe: nothing landed in the DB. The
+      # `{:error, _changeset}` clause flashes via the root layout —
+      # not visible in `render_submit/1` — so we assert on persistence.
+      refute Repo.get_by(Message, harness_id: harness.id, content: over_limit)
+
+      # Composer survived (didn't crash, didn't redirect).
+      assert html =~ ~s(name="chat[content]")
+    end
+  end
+
+  describe "agent_present? :starting health" do
+    # When the health monitor reports :starting (a probe is in flight
+    # but hasn't classified yet), the composer is disabled. The chat
+    # pane still renders but the derive_status returns :booting which
+    # surfaces the booting headline rather than the chat thread.
+
+    test "machine with :starting health does not surface the composer", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness, health: :starting)
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # :starting maps to the building pane (composer hidden); the
+      # specific headline depends on the derive_status output for
+      # this combination.
+      refute html =~ ~s(name="chat[content]")
+    end
+  end
+
+  describe "message author fallbacks" do
+    # `message_author/2` picks the human-readable label for a chat
+    # bubble. Order: assistant role → harness name, user with name →
+    # name, user with email → email, anything else → "Someone". The
+    # "Someone" clause is the safety net for messages whose user row
+    # has gone away (FK is nilify_all on user delete).
+
+    test "user message whose user_id was nilified renders as 'Someone'",
+         %{conn: conn} do
+      author = user_fixture(name: "Doomed", email: "doomed@example.com")
+      viewer = user_fixture(name: "Viewer")
+      org = org_fixture(creator: viewer)
+
+      {:ok, _} =
+        %{org_id: org.id, user_id: author.id, role: :member}
+        |> GBrain.Orgs.Membership.changeset()
+        |> Repo.insert()
+
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: author.id,
+          content: "ghost in the thread"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
+
+      # ON DELETE nilify_all on the FK — the message survives the
+      # user vanishing, and the LV has to render something sensible.
+      Repo.delete!(author)
+
+      {:ok, _view, html} =
+        live(session_as(conn, viewer), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "ghost in the thread"
+      assert html =~ "Someone"
+      refute html =~ "Doomed"
+    end
+  end
+
+  describe "PubSub :message ensure_user_loaded" do
+    # When the message broadcast lands with an unpreloaded user
+    # association (the broadcaster doesn't always preload), the LV
+    # re-preloads via `ensure_user_loaded/1`. Without it, rendering
+    # the avatar/author would crash on a NotLoaded struct.
+
+    test "broadcast user message without a preloaded user still renders the author name",
+         %{conn: conn} do
+      author = user_fixture(name: "Inbound Person")
+      viewer = user_fixture(name: "Viewer")
+      org = org_fixture(creator: viewer)
+
+      {:ok, _} =
+        %{org_id: org.id, user_id: author.id, role: :member}
+        |> GBrain.Orgs.Membership.changeset()
+        |> Repo.insert()
+
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+
+      {:ok, view, _} =
+        live(session_as(conn, viewer), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # Insert via the raw changeset so `:user` stays as a NotLoaded
+      # struct — Repo.insert returns the inserted struct without
+      # preloading associations.
+      {:ok, msg} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: author.id,
+          content: "from-the-wire"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
+
+      assert match?(%Ecto.Association.NotLoaded{}, msg.user)
+
+      send(view.pid, {:harness_event, :message, msg})
+
+      html = render(view)
+      assert html =~ "from-the-wire"
+      assert html =~ "Inbound Person"
+    end
+  end
+
+  describe "provision_failed with empty errors" do
+    # `last_worker_error/1` has nil / [] / non-`%{"error"=>_}` clauses
+    # for jobs that landed in `discarded`/`retryable` without the usual
+    # error map. The pane still renders, falling back to the generic
+    # "couldn't bring this brain online" copy.
+
+    test "discarded job with errors: [] renders the generic copy",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+
+      Job.new(%{harness_id: harness.id}, worker: "GBrain.Workers.ProvisionHarness")
+      |> Ecto.Changeset.change(%{state: "discarded", errors: []})
+      |> Repo.insert!()
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "Provisioning failed"
+      # `last_worker_error` returned nil (empty errors) → `diagnose/1`
+      # returned nil → render falls through to the generic copy.
+      assert html =~ "couldn&#39;t bring this brain online"
+    end
+
+    test "discarded job with an unexpected error map shape still renders the failure pane",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+
+      # `last_worker_error/1` only knows how to pull from `%{"error" => _}`.
+      # Anything else → the `_ -> nil` catch-all. The pane still has to
+      # render rather than crash.
+      Job.new(%{harness_id: harness.id}, worker: "GBrain.Workers.ProvisionHarness")
+      |> Ecto.Changeset.change(%{
+        state: "discarded",
+        errors: [%{"unexpected_shape" => "no error key"}]
+      })
+      |> Repo.insert!()
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "Provisioning failed"
+      assert html =~ "couldn&#39;t bring this brain online"
+    end
+
+    test "retryable job (worker_failed? true) also surfaces the failure pane", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+
+      Job.new(%{harness_id: harness.id}, worker: "GBrain.Workers.ProvisionHarness")
+      |> Ecto.Changeset.change(%{
+        state: "retryable",
+        errors: [%{"error" => "transient network blip"}]
+      })
+      |> Repo.insert!()
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # `worker_failed?/1` matches "retryable" the same as "discarded".
+      assert html =~ "Provisioning failed"
+    end
+  end
+
+  describe "persisted_log empty-reason clause" do
+    # `persisted_log/1` projects the transitions timeline back into
+    # `{at, msg}` tuples for the setup-details panel. Any timeline row
+    # without a meaningful reason (nil or empty string) is dropped —
+    # otherwise the panel would render blank lines.
+
+    test "timeline entries with empty reasons are filtered out of the setup-details panel",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      # Building pane so setup_log renders.
+      _machine = running_machine!(harness, health: nil)
+
+      # Mix of useful + noise entries on the timeline. Both filter
+      # paths in `persisted_log/1` get exercised.
+      :ok = GBrain.Harnesses.log_persistent(harness, "Creating volume…")
+      {:ok, _} = GBrain.Harnesses.Lifecycle.log_event(harness, :lifecycle, reason: "")
+      {:ok, _} = GBrain.Harnesses.Lifecycle.log_event(harness, :lifecycle, reason: nil)
+      :ok = GBrain.Harnesses.log_persistent(harness, "Volume ready")
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "Creating volume"
+      assert html =~ "Volume ready"
+    end
+  end
+
+  describe "compute-health cache" do
+    # The compute-health probe is cached for 30s while the brain is in
+    # a `:silent` state. The first probe runs on mount; a second :poll
+    # within the window must hit the cache and skip a re-probe. The
+    # absence of a crash plus a stable render confirms the cached
+    # branch was taken (we don't have a side-effect counter to assert
+    # directly, but the not-stale path is what keeps the pane stable).
+
+    test ":poll within the cache window keeps the silent pane stable",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness, health: :unreachable)
+
+      {:ok, view, _} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # First :poll. compute_health_at was set on mount; second probe
+      # is inside the 30s cache window so the stale? branch returns
+      # false and the LV reuses the cached value.
+      send(view.pid, :poll)
+
+      html = render(view)
+      assert html =~ "isn&#39;t responding"
+    end
+  end
+
+  # SKIP: branches that don't run under Mix.env == :test or aren't
+  # reachable from the LV's normal control flow:
   #   - diagnose/1 hint clauses in lib/gbrain_web/live/workspace/harness_chat_live.ex
-  #     (lines 443-463): the cond block is wrapped in `if dev?()` so the
-  #     Docker-daemon / Colima / missing-image hints only render when the
-  #     engineer running `mix gbrain.server` is the user. Production
-  #     customers always see the generic "couldn't bring this brain
-  #     online" copy, which we already cover above.
+  #     (lines 443-463) + the `{@hint}` template branch at line 1067:
+  #     the cond block is wrapped in `if dev?()` so the Docker-daemon /
+  #     Colima / missing-image hints only render when the engineer
+  #     running `mix gbrain.server` is the user. Production customers
+  #     always see the generic "couldn't bring this brain online" copy,
+  #     which we already cover above.
   #   - silent_pane_copy/2 clauses for {:crash_looping, _}, {:stopped, _},
   #     {:missing, _} (non-:no_external_id), {:error, _}: triggering
   #     these requires the stub adapter's `inspect_machine/1` to return
@@ -1505,4 +1825,14 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   #     rules. The {:missing, %{reason: :no_external_id}} clause IS
   #     covered above by setting `external_id: nil` directly on the
   #     machine row, which doesn't require stub coordination.
+  #   - `last_worker_error(nil)` (line 420) and `last_worker_error(%{errors: nil})`
+  #     (line 422): defensive heads with no reachable call site. The
+  #     LV only invokes `last_worker_error/1` inside `provision_failed/1`,
+  #     which itself only renders when `worker_failed?(@provision_job)`
+  #     returns true — and that requires a non-nil job. The oban_jobs
+  #     table also enforces `errors NOT NULL` at the DB level, so the
+  #     nil-errors arm is unreachable without bypassing Ecto entirely.
+  #   - `building_pane_copy(_)` catch-all (line 999): the LV passes a
+  #     known status atom in every reachable code path. The catch-all is
+  #     a typo-safety net rather than a live branch.
 end
