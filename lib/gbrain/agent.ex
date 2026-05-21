@@ -38,8 +38,7 @@ defmodule GBrain.Agent do
           required(:system_prompt) => String.t(),
           required(:history) => [struct()],
           required(:brain_name) => String.t(),
-          required(:thread_id) => String.t() | nil,
-          optional(any()) => any()
+          required(:thread_id) => String.t() | nil
         }
 
   @callback start_turn(brain :: Harness.t(), context :: turn_context()) ::
