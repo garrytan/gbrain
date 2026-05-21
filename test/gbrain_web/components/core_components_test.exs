@@ -142,4 +142,65 @@ defmodule GBrainWeb.CoreComponentsTest do
       assert is_binary(html)
     end
   end
+
+  describe "icon/1" do
+    test "hero-* name renders a span with the class" do
+      html = render_component(&CoreComponents.icon/1, %{name: "hero-check"})
+      assert html =~ ~s(class="hero-check)
+      assert html =~ "<span"
+    end
+
+    test "honors a custom class" do
+      html =
+        render_component(&CoreComponents.icon/1, %{name: "hero-exclamation", class: "size-8"})
+
+      assert html =~ "hero-exclamation"
+      assert html =~ "size-8"
+    end
+  end
+
+  describe "translate_error/1" do
+    test "interpolates %{key} placeholders from opts" do
+      assert CoreComponents.translate_error({"must be at most %{count} chars", count: 10}) ==
+               "must be at most 10 chars"
+    end
+
+    test "leaves the message unchanged when opts is empty" do
+      assert CoreComponents.translate_error({"is invalid", []}) == "is invalid"
+    end
+  end
+
+  describe "translate_errors/2" do
+    test "extracts + interpolates errors for a specific field" do
+      errors = [
+        email: {"is required", []},
+        email: {"must be at most %{count} chars", count: 10},
+        password: {"too short", []}
+      ]
+
+      assert CoreComponents.translate_errors(errors, :email) ==
+               ["is required", "must be at most 10 chars"]
+    end
+
+    test "returns [] when no errors for that field" do
+      assert CoreComponents.translate_errors([], :email) == []
+      assert CoreComponents.translate_errors([password: {"x", []}], :email) == []
+    end
+  end
+
+  describe "show/1 + hide/1" do
+    test "show/1 returns a JS struct with a show op" do
+      js = CoreComponents.show("#foo")
+      assert %Phoenix.LiveView.JS{ops: ops} = js
+      assert Enum.any?(ops, fn [name | _] -> name == "show" end)
+      assert inspect(ops) =~ "#foo"
+    end
+
+    test "hide/1 returns a JS struct with a hide op" do
+      js = CoreComponents.hide("#foo")
+      assert %Phoenix.LiveView.JS{ops: ops} = js
+      assert Enum.any?(ops, fn [name | _] -> name == "hide" end)
+      assert inspect(ops) =~ "#foo"
+    end
+  end
 end
