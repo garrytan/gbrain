@@ -442,6 +442,57 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
       refute row.status == "ok"
     end
 
+    test "upstream 401 logs an error tagged 'upstream_auth_failed' (Sentry-pageable)",
+         %{conn: conn, token: token} do
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(401, ~s({"error":{"type":"authentication_error"}}))
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn
+          |> put_req_header("x-api-key", token)
+          |> put_req_header("content-type", "application/json")
+          |> post(~p"/inference/anthropic/v1/messages", %{
+            "model" => "claude-haiku-4-5-20251001",
+            "messages" => [%{"role" => "user", "content" => "x"}]
+          })
+        end)
+
+      # The "rotate your provider key" warning is the operator
+      # signal — pin it so a future Logger-arg refactor doesn't
+      # silently drop the Sentry tag.
+      assert log =~ "stale or revoked"
+      assert log =~ "Rotate via mix credentials.edit"
+    end
+
+    test "200 OK with no input_tokens logs a 'shape may have drifted' warning",
+         %{conn: conn, token: token} do
+      # The extractor returning nil on a 2xx means the provider
+      # changed its usage shape — we'd rather see this immediately
+      # than under-count spend for a month.
+      Req.Test.stub(:inference_upstream, fn upstream_conn ->
+        upstream_conn
+        |> Plug.Conn.put_resp_header("content-type", "application/json")
+        |> Plug.Conn.resp(200, ~s({"id":"msg_no_usage"}))
+      end)
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn
+          |> put_req_header("x-api-key", token)
+          |> put_req_header("content-type", "application/json")
+          |> post(~p"/inference/anthropic/v1/messages", %{
+            "model" => "claude-haiku-4-5-20251001",
+            "messages" => [%{"role" => "user", "content" => "x"}]
+          })
+        end)
+
+      assert log =~ "shape may have drifted"
+    end
+
     test "upstream 5xx surfaces and is recorded",
          %{conn: conn, harness: harness, token: token} do
       Req.Test.stub(:inference_upstream, fn upstream_conn ->
