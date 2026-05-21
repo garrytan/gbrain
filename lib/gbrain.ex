@@ -32,6 +32,7 @@ defmodule GBrain do
       Accounts.EmailSignIn,
       Accounts.User,
       Mailer,
+      Agent,
       AgentControl,
       Harnesses,
       Harnesses.AdminBus,
