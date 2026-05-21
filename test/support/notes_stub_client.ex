@@ -212,8 +212,14 @@ defmodule GBrain.Harnesses.OpenClaw.Notes.StubClient do
     }
 
   # Find or claim ownership for the calling test, then mutate its state.
+  #
+  # Resolves the owner through the `$callers` chain first — so a process
+  # spawned by the test (the LV channel) hitting a recording path
+  # (`record_call`) writes into the *test's* state, not its own. Without
+  # this, the LV process claims its own empty state on first write and
+  # subsequent reads from the same process see no stubs.
   defp update_state(fun) when is_function(fun, 1) do
-    owner = ensure_owner()
+    owner = resolve_owner()
 
     NimbleOwnership.get_and_update(@ownership, owner, __MODULE__, fn current ->
       next = fun.(current || empty_state())
@@ -222,6 +228,19 @@ defmodule GBrain.Harnesses.OpenClaw.Notes.StubClient do
     |> case do
       {:ok, _} -> :ok
       {:error, reason} -> raise "StubClient state update failed: #{inspect(reason)}"
+    end
+  end
+
+  # Walk `$callers` and pick whichever pid already owns __MODULE__ in
+  # NimbleOwnership. If none of the callers own it, fall back to
+  # claiming ownership for self (the original ensure_owner behaviour —
+  # right for the first put_* call from a test process).
+  defp resolve_owner do
+    callers = [self() | Process.get(:"$callers", [])]
+
+    case NimbleOwnership.fetch_owner(@ownership, callers, __MODULE__) do
+      {:ok, owner} -> owner
+      :error -> ensure_owner()
     end
   end
 
