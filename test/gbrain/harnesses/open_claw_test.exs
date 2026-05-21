@@ -85,7 +85,7 @@ defmodule GBrain.Harnesses.OpenClawTest do
       # Trigger the async assistant call. The Stub adapter has no agent
       # bound in this process, so the task will quickly fail and clear
       # the pending flag in its `after` block.
-      assert {:ok, _msg} = Messages.send(harness, chat_for(harness), user, "ping")
+      assert {:ok, _msg, _event} = Messages.send(harness, chat_for(harness), user, "ping")
 
       # The mark_pending happens synchronously inside send_message before
       # the task is spawned, so this should observe the true state at
@@ -142,7 +142,7 @@ defmodule GBrain.Harnesses.OpenClawTest do
 
       :ok = GBrain.Harnesses.subscribe(harness)
 
-      assert {:ok, %Message{role: :user, content: "Hello"}} =
+      assert {:ok, %Message{role: :user, content: "Hello"}, _event} =
                Messages.send(harness, chat_for(harness), user, "Hello")
 
       assert_receive {:harness_event, :message, %Message{role: :user, content: "Hello"}}, 500

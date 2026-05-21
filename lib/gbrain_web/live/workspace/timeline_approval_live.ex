@@ -82,6 +82,11 @@ defmodule GBrainWeb.Workspace.TimelineApprovalLive do
            event.body
            |> Approval.resolve_changeset(choice, user.id)
            |> Repo.update() do
+      # Preload :resolved_by_user so the renderer can show the
+      # resolver's name; without this the just-updated struct carries
+      # %Ecto.Association.NotLoaded{} and the renderer falls through
+      # to "Someone."
+      updated_body = Repo.preload(updated_body, :resolved_by_user)
       {:noreply, assign(socket, :event, %{event | body: updated_body})}
     else
       _ -> {:noreply, socket}

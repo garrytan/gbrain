@@ -16,7 +16,7 @@ defmodule GBrain.Timeline.Backfill do
 
   import Ecto.Query
 
-  alias GBrain.Harnesses.{Chat, Message}
+  alias GBrain.Harnesses.{Chat, Harness, Message}
   alias GBrain.Repo
   alias GBrain.Timeline.{Event, TextMessage}
 
@@ -34,12 +34,34 @@ defmodule GBrain.Timeline.Backfill do
 
     rows = fetch_source_rows(harness_id)
 
-    Enum.reduce(rows, %{migrated: 0, skipped: 0}, fn row, acc ->
-      case migrate_one(row, dry_run?) do
-        :migrated -> %{acc | migrated: acc.migrated + 1}
-        :skipped -> %{acc | skipped: acc.skipped + 1}
-      end
-    end)
+    result =
+      Enum.reduce(rows, %{migrated: 0, skipped: 0}, fn row, acc ->
+        case migrate_one(row, dry_run?) do
+          :migrated -> %{acc | migrated: acc.migrated + 1}
+          :skipped -> %{acc | skipped: acc.skipped + 1}
+        end
+      end)
+
+    unless dry_run?, do: stamp_completed(harness_id)
+
+    result
+  end
+
+  # Stamp `harnesses.timeline_backfilled_at` once a brain's rows are
+  # all migrated. Subsequent backfill calls + the LV's lazy-backfill
+  # gate both check this column and skip on hit.
+  defp stamp_completed(nil) do
+    Repo.update_all(
+      from(h in Harness, where: is_nil(h.timeline_backfilled_at)),
+      set: [timeline_backfilled_at: DateTime.utc_now()]
+    )
+  end
+
+  defp stamp_completed(harness_id) do
+    Repo.update_all(
+      from(h in Harness, where: h.id == ^harness_id and is_nil(h.timeline_backfilled_at)),
+      set: [timeline_backfilled_at: DateTime.utc_now()]
+    )
   end
 
   defp fetch_source_rows(nil) do
@@ -87,27 +109,38 @@ defmodule GBrain.Timeline.Backfill do
   end
 
   defp do_migrate(row) do
-    Repo.transaction(fn ->
-      # Direct struct insert on the body — bypasses TextMessage's
-      # changeset validations so legacy rows with empty / over-length
-      # content still migrate intact.
-      {:ok, body} = Repo.insert(%TextMessage{content: row.content || "", streaming: false})
+    # Backfilled rows preserve the source timestamps so forensics on
+    # body.inserted_at line up with the chat history. Bypasses
+    # changeset validations so legacy rows with empty / over-length
+    # content still migrate intact.
+    body = %TextMessage{
+      content: row.content || "",
+      completed_at: row.occurred_at,
+      inserted_at: row.occurred_at,
+      updated_at: row.occurred_at
+    }
 
-      {:ok, _event} =
-        %{
-          harness_id: row.harness_id,
-          actor_kind: actor_kind(row.role),
-          actor_user_id: actor_user_id(row.role, row.user_id),
-          event_type: :text_message,
-          thread_id: row.thread_id,
-          body_id: body.id,
-          occurred_at: row.occurred_at
-        }
-        |> Event.changeset()
-        |> Repo.insert()
-    end)
+    case Repo.transaction(fn ->
+           {:ok, inserted_body} = Repo.insert(body)
 
-    :migrated
+           %{
+             harness_id: row.harness_id,
+             actor_kind: actor_kind(row.role),
+             actor_user_id: actor_user_id(row.role, row.user_id),
+             event_type: :text_message,
+             thread_id: row.thread_id,
+             body_id: inserted_body.id,
+             occurred_at: row.occurred_at
+           }
+           |> Event.changeset()
+           |> Repo.insert(
+             on_conflict: :nothing,
+             conflict_target: [:harness_id, :thread_id, :occurred_at, :event_type]
+           )
+         end) do
+      {:ok, _} -> :migrated
+      {:error, _} -> :skipped
+    end
   end
 
   defp actor_kind(:user), do: :user

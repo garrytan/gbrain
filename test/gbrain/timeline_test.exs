@@ -37,10 +37,10 @@ defmodule GBrain.TimelineTest do
       assert event.thread_id == "main"
       assert %TextMessage{} = event.body
       assert event.body.content == "hi"
-      refute event.body.streaming
+      assert event.body.completed_at
     end
 
-    test ":agent event defaults to streaming=false and has no actor_user", %{brain: brain} do
+    test ":agent event defaults to completed (final state) and has no actor_user", %{brain: brain} do
       assert {:ok, event} =
                Timeline.create_text_message(brain, %{
                  actor_kind: :agent,
@@ -49,22 +49,23 @@ defmodule GBrain.TimelineTest do
 
       assert event.actor_kind == :agent
       refute event.actor_user_id
-      refute event.body.streaming
+      assert event.body.completed_at
     end
 
-    test ":agent streaming row can be created with empty content + streaming=true", %{
+    test ":agent streaming row can be created with completed_at: nil", %{
       brain: brain
     } do
       # Path the agent facade takes when a turn first emits a token —
-      # row exists immediately, content accumulates as chunks land.
+      # row exists immediately, completed_at stays nil while content
+      # accumulates, then gets stamped on :turn_done.
       assert {:ok, event} =
                Timeline.create_text_message(brain, %{
                  actor_kind: :agent,
                  content: "x",
-                 streaming: true
+                 completed_at: nil
                })
 
-      assert event.body.streaming
+      refute event.body.completed_at
     end
 
     test "allows :user actor without user_id (ghost-attribution after FK nilify)", %{brain: brain} do

@@ -1,9 +1,16 @@
 defmodule GBrain.Timeline.TextMessage do
   @moduledoc """
   Body for `event_type: :text_message` — the chat-grade message body
-  (user-typed or agent-emitted). While the agent is streaming a reply,
-  `streaming` is true and `content` is appended to as chunks arrive;
-  on `:turn_done` it flips to false and the content is final.
+  (user-typed or agent-emitted).
+
+  `completed_at` models the monotonic transition "in-flight → done":
+
+    - `nil`     → the agent is streaming, content is being appended
+    - set       → the content is final
+
+  A sweeper can find stuck streams via
+  `WHERE completed_at IS NULL AND inserted_at < NOW() - <ttl>` (partial
+  index `timeline_text_messages_in_flight_idx` covers this).
   """
 
   use Ecto.Schema
@@ -13,15 +20,19 @@ defmodule GBrain.Timeline.TextMessage do
 
   schema "timeline_text_messages" do
     field :content, :string
-    field :streaming, :boolean, default: false
+    field :completed_at, :utc_datetime_usec
 
     timestamps(type: :utc_datetime_usec)
   end
 
   def changeset(body \\ %__MODULE__{}, attrs) do
     body
-    |> cast(attrs, [:content, :streaming])
+    |> cast(attrs, [:content, :completed_at])
     |> validate_required([:content])
     |> validate_length(:content, min: 1, max: 64_000)
   end
+
+  @doc "Convenience: true if the body has reached its final state."
+  def completed?(%__MODULE__{completed_at: nil}), do: false
+  def completed?(%__MODULE__{}), do: true
 end

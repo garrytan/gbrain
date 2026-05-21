@@ -40,5 +40,15 @@ defmodule GBrain.Agents.OpenClaw do
   def resolve_action(_brain, _action_id, _choice), do: {:error, :not_implemented}
 
   @impl true
-  def health(_brain), do: :starting
+  def health(%GBrain.Harnesses.Harness{} = brain) do
+    case GBrain.Harnesses.derive_status(brain) do
+      :ready -> :healthy
+      :booting -> :starting
+      :provisioning -> :starting
+      :pending -> :starting
+      _ -> :down
+    end
+  end
+
+  def health(_), do: :starting
 end
