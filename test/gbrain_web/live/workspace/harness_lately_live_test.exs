@@ -75,6 +75,12 @@ defmodule GBrainWeb.Workspace.HarnessLatelyLiveTest do
     |> Repo.insert!()
   end
 
+  # ISO-8601 stamps for the happy-path stub responses. Kept at module
+  # scope so the describe blocks below can share them.
+  defp iso_utc(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+  defp today_dt, do: DateTime.utc_now()
+  defp days_ago_dt(n), do: DateTime.utc_now() |> DateTime.add(-n * 86_400, :second)
+
   defp setup_harness_with_user(conn) do
     user = user_fixture()
     org = org_fixture(creator: user)
@@ -418,26 +424,257 @@ defmodule GBrainWeb.Workspace.HarnessLatelyLiveTest do
     end
   end
 
-  describe "stub propagation — happy path documentation" do
-    # SKIP: needs gbrain MCP stub propagation across the LV mount
-    # process. The other tests in this file cover the load-failure
-    # branch which is what users actually see when the in-harness
-    # plugin is unreachable. When the StubClient learns to ride the
-    # `$callers` chain through Phoenix.LiveViewTest's mount-process
-    # boundary, replace this with happy-path day-grouping +
-    # empty-state assertions.
-    test "stages a recall stub but the LV still falls through to the load-error branch",
-         %{conn: conn} do
-      {conn, harness, _machine} = setup_harness_with_user(conn)
+  describe "happy path — stubbed recall renders the day-grouped feed" do
+    # PR #139 made the StubClient walk `$callers` so a stub staged in
+    # the test process is visible to the LV mount process. These pin
+    # the success branch of `load_feed/1` — day grouping, day labels
+    # ("Today" / "Yesterday" / weekday / month-day / month-day-year),
+    # the per-fact left-column kind word, the fact body, entity link
+    # rendering, and the source_session ingest snippet.
+    #
+    # The Stub adapter keys URL ports off `machine.id` (see
+    # `test/support/machine_adapter_stub.ex`), so `put_gbrain_call/3`
+    # must use `machine.id` — the existing `harness.id`-keyed stubs
+    # were silently a no-op.
 
-      StubClient.put_gbrain_call(harness.id, "recall", %{"facts" => []})
+    test "today + yesterday facts render under correctly-labeled day headings",
+         %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Council voted 9-2 to approve the budget.",
+            "valid_from" => iso_utc(today_dt()),
+            "notability" => "high",
+            "kind" => "event"
+          },
+          %{
+            "fact" => "The mayor announced the new transit plan.",
+            "valid_from" => iso_utc(days_ago_dt(1)),
+            "notability" => "medium",
+            "kind" => "event"
+          }
+        ]
+      })
 
       {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/lately")
 
-      # Documenting current reality: stub doesn't propagate, so we
-      # land in the load-error branch and never render the empty
-      # state.
-      assert html =~ "still warming up" or html =~ "Couldn&#39;t reach this brain"
+      # Both fact bodies rendered.
+      assert html =~ "Council voted 9-2 to approve the budget."
+      assert html =~ "The mayor announced the new transit plan."
+
+      # Day labels — `day_label/1` returns "Today" / "Yesterday" for
+      # diff 0 and 1.
+      assert html =~ "Today"
+      assert html =~ "Yesterday"
+
+      # Notability-driven left-column word — "high" → "central".
+      assert html =~ "central"
+
+      # No load-error region.
+      refute html =~ "Couldn&#39;t reach this brain"
+      refute html =~ "still warming up"
+
+      # The unfiltered empty-state copy must NOT render.
+      refute html =~ "Once a meeting or document gets written"
+    end
+
+    test "empty `recall` result renders the unfiltered empty-state copy", %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+      StubClient.put_gbrain_call(machine.id, "recall", %{"facts" => []})
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/lately")
+
+      # Empty-state heading + body.
+      assert html =~ "Nothing yet."
+      assert html =~ "Once a meeting or document gets written into this brain"
+      # And NOT the filtered empty-state copy.
+      refute html =~ "Nothing here yet."
+      # And no load error — we got a clean reply.
+      refute html =~ "Couldn&#39;t reach this brain"
+      refute html =~ "still warming up"
+    end
+
+    test "empty filtered result renders the filtered empty-state copy", %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+      StubClient.put_gbrain_call(machine.id, "recall", %{"facts" => []})
+
+      {:ok, _view, html} =
+        live(conn, ~p"/workspace/harnesses/#{harness.id}/lately?notability=high")
+
+      # Filtered-empty heading + body, swapping copy from the
+      # unfiltered case.
+      assert html =~ "Nothing here yet."
+      assert html =~ "The brain hasn&#39;t extracted anything matching this label yet."
+      refute html =~ "Once a meeting or document gets written"
+    end
+
+    test "facts from a week+ ago render with weekday/month-day labels", %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+
+      old = days_ago_dt(40)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Long ago a thing happened.",
+            "valid_from" => iso_utc(old),
+            "notability" => "low",
+            "kind" => "fact"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/lately")
+
+      assert html =~ "Long ago a thing happened."
+      # `day_label/1` for an in-year date >= 7 days ago renders as
+      # "%B %-d" (e.g. "April 11"). Just assert the month name is
+      # present — that proves the non-Today/Yesterday/weekday branch
+      # ran. Use the formatter to avoid month-rollover flake.
+      assert html =~ Calendar.strftime(old, "%B")
+      # "low" notability → "passing" left-column word.
+      assert html =~ "passing"
+    end
+
+    test "kind-only fact (notability missing) uses kind for left-column word", %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Alice committed to ship the report.",
+            "valid_from" => iso_utc(today_dt()),
+            "kind" => "commitment"
+          },
+          %{
+            "fact" => "Bob holds that the policy is sound.",
+            "valid_from" => iso_utc(today_dt()),
+            "kind" => "belief"
+          },
+          %{
+            "fact" => "Carol prefers the morning slot.",
+            "valid_from" => iso_utc(today_dt()),
+            "kind" => "preference"
+          },
+          %{
+            "fact" => "A nameless statement.",
+            "valid_from" => iso_utc(today_dt())
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/lately")
+
+      assert html =~ "commitment"
+      assert html =~ "belief"
+      assert html =~ "preference"
+      # Fall-through clause when neither notability nor a known kind
+      # matches.
+      assert html =~ "noted"
+    end
+
+    test "fact with entity_slug + source_session renders attribution + ingest snippet",
+         %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Garry started a fund.",
+            "valid_from" => iso_utc(today_dt()),
+            "notability" => "high",
+            "kind" => "event",
+            "entity_slug" => "people-garry-tan",
+            "source_session" => "abcdef1234567890"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/lately")
+
+      # Entity link present — people-* slug routes to the people
+      # detail screen, not Timeline.
+      assert html =~ "/workspace/harnesses/#{harness.id}/people/people-garry-tan"
+      # Display name has the "people-" prefix stripped + title-cased.
+      assert html =~ "Garry Tan"
+      # Ingest snippet truncated to 8 chars.
+      assert html =~ "ingest abcdef12"
+      refute html =~ "abcdef1234567890"
+    end
+
+    test "fact with non-person entity_slug routes to Timeline scoped to the entity",
+         %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Acme Inc grew revenue 30%.",
+            "valid_from" => iso_utc(today_dt()),
+            "kind" => "fact",
+            "entity_slug" => "organizations-acme-inc"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/lately")
+
+      # Non-people entities route to Timeline scoped to the entity.
+      assert html =~ "/workspace/harnesses/#{harness.id}/timeline?entity=organizations-acme-inc"
+      assert html =~ "Acme Inc"
+    end
+
+    test "kind=event label-link patches into the kind filter URL", %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Vote happened.",
+            "valid_from" => iso_utc(today_dt()),
+            "kind" => "event"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/lately")
+
+      # The label link patches to ?kind=event.
+      assert html =~ "/workspace/harnesses/#{harness.id}/lately?kind=event"
+    end
+
+    test "filter applied + matching fact → fact renders + Back-to-everything link present",
+         %{conn: conn} do
+      {conn, harness, machine} = setup_harness_with_user(conn)
+
+      # Recall is called with `notability: :high` when the filter is
+      # set, but the StubClient is keyed by tool name only — it
+      # serves whatever we staged regardless of args. Stage a single
+      # high-notability fact; we expect to see it AND the filter
+      # chrome.
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Load-bearing claim about the budget.",
+            "valid_from" => iso_utc(today_dt()),
+            "notability" => "high",
+            "kind" => "event"
+          }
+        ]
+      })
+
+      {:ok, _view, html} =
+        live(conn, ~p"/workspace/harnesses/#{harness.id}/lately?notability=high")
+
+      assert html =~ "Load-bearing claim about the budget."
+      assert html =~ "The central facts"
+      assert html =~ "← Back to everything"
+      # `central` left-column word marks the row as currently-active
+      # (no `text-base-content/55` muted color). We can at least
+      # assert the word renders.
+      assert html =~ "central"
     end
   end
 end

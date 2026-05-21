@@ -23,6 +23,7 @@ defmodule GBrainWeb.Workspace.HarnessTimelineLiveTest do
 
   alias GBrain.Harnesses.Harness
   alias GBrain.Harnesses.OpenClaw.Credential
+  alias GBrain.Harnesses.OpenClaw.Notes.StubClient
   alias GBrain.Machines.Machine
   alias GBrain.Repo
 
@@ -70,6 +71,28 @@ defmodule GBrainWeb.Workspace.HarnessTimelineLiveTest do
 
     {conn, Repo.reload!(harness)}
   end
+
+  # Variant that surfaces the machine for stub keying. Happy-path
+  # tests need `machine.id` because the Stub adapter encodes
+  # `28_000 + machine.id` in the host port, which is the key the
+  # StubClient reads off of the URL.
+  defp setup_authorized_with_machine(conn) do
+    user = user_fixture()
+    org = org_fixture(creator: user)
+    harness = harness_fixture(org)
+    machine = running_machine!(harness)
+    _ = insert_credential!(harness)
+
+    conn =
+      conn
+      |> Phoenix.ConnTest.init_test_session(%{})
+      |> Plug.Conn.put_session(:user_id, user.id)
+
+    {conn, Repo.reload!(harness), machine}
+  end
+
+  defp iso_utc(%DateTime{} = dt), do: DateTime.to_iso8601(dt)
+  defp dt_in_year(year), do: DateTime.new!(Date.new!(year, 6, 15), ~T[12:00:00], "Etc/UTC")
 
   defp session_as(conn, user) do
     conn
@@ -281,6 +304,238 @@ defmodule GBrainWeb.Workspace.HarnessTimelineLiveTest do
       assert patched =~ "Showing"
       # Eyebrow flips when filtered.
       assert patched =~ "#{harness.name} · Timeline"
+    end
+  end
+
+  describe "happy path — stubbed recall renders the year-grouped feed" do
+    # PR #139 made the StubClient walk `$callers` so a stub staged in
+    # the test process is visible to the LV mount process. These pin
+    # the success branch of `load_timeline/1` — year grouping +
+    # ordering, per-fact body, formatted date, entity link routing
+    # (people-* → /people/<slug>; other → /timeline?entity=...),
+    # year-jumper aside visibility, and the populated-empty
+    # entity-scoped empty state.
+    #
+    # Stub keys: `machine.id` (Stub adapter encodes the machine id in
+    # the host port the StubClient parses out).
+
+    test "two years of facts render the year-jumper aside + both year headings + entries",
+         %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Council approved the 2025 budget.",
+            "valid_from" => iso_utc(dt_in_year(2025)),
+            "notability" => "high",
+            "kind" => "event"
+          },
+          %{
+            "fact" => "Council approved the 2024 budget.",
+            "valid_from" => iso_utc(dt_in_year(2024)),
+            "notability" => "high",
+            "kind" => "event"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline")
+
+      # Both year headings render. Use the `id="year-..."` anchor so
+      # we're asserting against the section the jumper targets, not
+      # incidental "2025" mentions.
+      assert html =~ ~s|id="year-2025"|
+      assert html =~ ~s|id="year-2024"|
+
+      # Both fact bodies render.
+      assert html =~ "Council approved the 2025 budget."
+      assert html =~ "Council approved the 2024 budget."
+
+      # Year-jumper aside renders (only when length(@years) > 1).
+      assert html =~ ~s(aria-label="Jump to year")
+      assert html =~ ~s(href="#year-2025")
+      assert html =~ ~s(href="#year-2024")
+
+      # No empty-state / load-error.
+      refute html =~ "Nothing on the timeline yet"
+      refute html =~ "Couldn&#39;t reach this brain"
+    end
+
+    test "single-year facts do NOT render the year-jumper aside", %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Solo fact in one year.",
+            "valid_from" => iso_utc(dt_in_year(2024)),
+            "kind" => "event"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline")
+
+      assert html =~ "Solo fact in one year."
+      assert html =~ ~s|id="year-2024"|
+      # The aside is conditional on >1 year groups.
+      refute html =~ ~s(aria-label="Jump to year")
+    end
+
+    test "empty `recall` result renders unfiltered empty-state copy", %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+      StubClient.put_gbrain_call(machine.id, "recall", %{"facts" => []})
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline")
+
+      assert html =~ "Nothing on the timeline yet."
+      assert html =~ "Once statements with dates get extracted"
+      refute html =~ "Couldn&#39;t reach this brain"
+    end
+
+    test "empty filtered result renders entity-scoped empty-state copy", %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+      StubClient.put_gbrain_call(machine.id, "recall", %{"facts" => []})
+
+      {:ok, _view, html} =
+        live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline?entity=people-jane-doe")
+
+      # Filtered-empty heading names the entity.
+      assert html =~ "Nothing on file for Jane Doe yet."
+      # The unfiltered empty heading is gone.
+      refute html =~ "Nothing on the timeline yet."
+    end
+
+    test "fact with people-* entity_slug renders the people-detail link", %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Jane shipped the project.",
+            "valid_from" => iso_utc(dt_in_year(2025)),
+            "kind" => "event",
+            "entity_slug" => "people-jane-doe"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline")
+
+      # `entity_link/2` routes people-* slugs to the people detail
+      # screen (Timeline doesn't itself host a people detail).
+      assert html =~ "/workspace/harnesses/#{harness.id}/people/people-jane-doe"
+      assert html =~ "Jane Doe"
+    end
+
+    test "fact with non-person entity_slug renders the timeline entity-filter link",
+         %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Acme Inc grew revenue 30%.",
+            "valid_from" => iso_utc(dt_in_year(2025)),
+            "kind" => "fact",
+            "entity_slug" => "organizations-acme-inc"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline")
+
+      # Non-people entities scope Timeline rather than navigating to
+      # a separate detail screen.
+      assert html =~ "/workspace/harnesses/#{harness.id}/timeline?entity=organizations-acme-inc"
+      assert html =~ "Acme Inc"
+    end
+
+    test "fact whose entity_slug equals the active filter omits the entity attribution",
+         %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+
+      # When you're scoped to people-jane-doe, every row's
+      # `entity_slug` will be people-jane-doe; rendering the link to
+      # "Jane Doe" beneath every fact is noise. The LV's `:if`
+      # suppresses the attribution paragraph in that case.
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Jane shipped the project.",
+            "valid_from" => iso_utc(dt_in_year(2025)),
+            "kind" => "event",
+            "entity_slug" => "people-jane-doe"
+          }
+        ]
+      })
+
+      {:ok, _view, html} =
+        live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline?entity=people-jane-doe")
+
+      # The fact body still renders.
+      assert html =~ "Jane shipped the project."
+      # The per-row attribution link to the people-detail screen is
+      # suppressed (we're already on the filtered view scoped to
+      # that entity).
+      refute html =~ "/workspace/harnesses/#{harness.id}/people/people-jane-doe"
+      # "Jane Doe" still appears — once — in the page chrome (title +
+      # "Showing" chip). The suppression we're asserting is about
+      # the per-row link, not the chrome.
+      assert html =~ "Jane Doe"
+    end
+
+    test "fmt_date_compact renders a human-formatted date on each row", %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+
+      dt = dt_in_year(2025)
+
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "A dated thing.",
+            "valid_from" => iso_utc(dt),
+            "kind" => "event"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline")
+
+      # `fmt_date_compact/1` uses "%b %-d, %Y" — "Jun 15, 2025" for
+      # `dt_in_year(2025)`. Assert against the formatter to avoid
+      # locale flake.
+      assert html =~ Calendar.strftime(dt, "%b %-d, %Y")
+    end
+
+    test "fact whose `valid_from` is missing/unparseable still renders without crash",
+         %{conn: conn} do
+      {conn, harness, machine} = setup_authorized_with_machine(conn)
+
+      # `year_of/1` returns nil on missing/unparseable timestamps,
+      # `group_by_year/1` happily groups them under nil, and
+      # `Enum.sort_by(.., :desc)` orders them last. Pin that this
+      # doesn't crash the LV.
+      StubClient.put_gbrain_call(machine.id, "recall", %{
+        "facts" => [
+          %{
+            "fact" => "Undated statement.",
+            "kind" => "fact"
+          },
+          %{
+            "fact" => "Also undated.",
+            "valid_from" => "not-an-iso-string",
+            "kind" => "fact"
+          }
+        ]
+      })
+
+      {:ok, _view, html} = live(conn, ~p"/workspace/harnesses/#{harness.id}/timeline")
+
+      assert html =~ "Undated statement."
+      assert html =~ "Also undated."
+      refute html =~ "Nothing on the timeline yet"
     end
   end
 end
