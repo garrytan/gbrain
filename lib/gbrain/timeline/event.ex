@@ -41,6 +41,11 @@ defmodule GBrain.Timeline.Event do
     field :edited_at, :utc_datetime_usec
     field :deleted_at, :utc_datetime_usec
 
+    # Populated by `GBrain.Timeline.list_for_display/2` and friends.
+    # The concrete type depends on `event_type`; see body schemas under
+    # `GBrain.Timeline.*`.
+    field :body, :any, virtual: true
+
     timestamps(type: :utc_datetime_usec)
   end
 
