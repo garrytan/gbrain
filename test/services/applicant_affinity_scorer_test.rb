@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ApplicantAffinityScorerTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:regular_user)
     @user.create_membership!(status: "draft")
@@ -39,7 +41,7 @@ class ApplicantAffinityScorerTest < ActiveSupport::TestCase
         }
       }]
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(@score_response)
+    stub_anthropic_adapter(@score_response)
 
     # Stub preprocessing dependencies
     WebSearchService.stubs(:available?).returns(true)
@@ -135,8 +137,7 @@ class ApplicantAffinityScorerTest < ActiveSupport::TestCase
   test "LLM searches web then scores in multi-turn loop" do
     ChatTools::WebSearchTool.any_instance.stubs(:call).returns("Found 1 result: Test User ran for office in 2024")
 
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(
+    AnthropicAdapter.any_instance.stubs(:chat).returns(
         # First turn: LLM decides to search
         {
           content: "Let me verify this applicant's claims...",
@@ -162,8 +163,7 @@ class ApplicantAffinityScorerTest < ActiveSupport::TestCase
   # ============================================
 
   test "fallback to single-shot when loop finishes without score_applicant" do
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(
+    AnthropicAdapter.any_instance.stubs(:chat).returns(
         # Loop: LLM just responds with text, no tool calls
         { content: "This applicant seems aligned...", metadata: {} }
       )
@@ -193,7 +193,7 @@ class ApplicantAffinityScorerTest < ActiveSupport::TestCase
   end
 
   test "score is clamped to -100..100" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tu_score",

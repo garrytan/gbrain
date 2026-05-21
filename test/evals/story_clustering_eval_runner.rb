@@ -74,8 +74,6 @@ class StoryClusteringEvalRunner
     revision_instructions = @test_case.dig("config", "revision_instructions")
 
     # Unstub AnthropicAdapter for real LLM call
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     result = service.compute!(newsroom: Newsroom.default, revision_instructions: revision_instructions)
 
     # Collect resulting stories

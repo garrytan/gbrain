@@ -1,6 +1,8 @@
 require "test_helper"
 
 class HeroImageSelectorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @post = posts(:published_post)
     @bundle = @post.content_bundle
@@ -55,7 +57,7 @@ class HeroImageSelectorTest < ActiveSupport::TestCase
 
   def stub_rankings_response(rankings:, rationale: "Best candidate")
     json = { rankings: rankings, rationale: rationale }.to_json
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: json,
       stop_reason: "end_turn",
       metadata: {}
@@ -116,7 +118,7 @@ class HeroImageSelectorTest < ActiveSupport::TestCase
     photo = create_photo_media
     ai = create_ai_media
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "I think the photo is better but here's no valid json",
       stop_reason: "end_turn",
       metadata: {}

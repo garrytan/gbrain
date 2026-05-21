@@ -183,8 +183,6 @@ class XThreadToolsTest < ActiveSupport::TestCase
   test "search_knowledge formats results using chunk_text" do
     chunk = content_chunks(:la_fire_permits_tweet)
     ContentChunk.stubs(:search).returns([chunk])
-    # Also stub the scoped version
-    ContentChunk.any_instance.stubs(:search).returns([chunk])
 
     tool = XThreadTools::SearchKnowledgeTool.new(user: @user)
     result = tool.call({ "query" => "fire permits" })
@@ -327,7 +325,6 @@ class XThreadToolsTest < ActiveSupport::TestCase
 
     tool = XThreadTools::SearchGarryTakesTool.new(user: @user)
     # Stub the complex join query to return our chunk
-    ContentChunk.any_instance.stubs(:search).returns([chunk])
     ContentSource.stubs(:where).returns(ContentSource.none)
     # Simpler approach: stub the whole chain
     mock_scope = mock("scope")

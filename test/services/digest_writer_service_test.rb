@@ -1,6 +1,8 @@
 require "test_helper"
 
 class DigestWriterServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @run = digest_runs(:ready_for_review_run)
     @run.update!(post_catalog: [
@@ -64,7 +66,7 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
   end
 
   test "falls back to static email on malformed response" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "I can't generate this",
       tool_use: nil
     })
@@ -521,7 +523,7 @@ class DigestWriterServiceTest < ActiveSupport::TestCase
   def stub_digest_writer_response(subject:, body:, article_selections: [], personal_references: {}, action_group_cta: nil)
     input = { subject: subject, body: body, personal_references: personal_references, article_selections: article_selections }
     input[:action_group_cta] = action_group_cta if action_group_cta
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "write_digest_email",
         input: input

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class BackfillHostileReplyMemoriesServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
 
@@ -36,7 +38,7 @@ class BackfillHostileReplyMemoriesServiceTest < ActiveSupport::TestCase
   end
 
   test "re-extracts behavioral memories for replies without them" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"content":"Used profanity directed at Garry","category":"behavior","confidence":85}]'
     })
 
@@ -69,7 +71,7 @@ class BackfillHostileReplyMemoriesServiceTest < ActiveSupport::TestCase
   end
 
   test "skips replies when extraction returns no behavioral signals" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "[]" })
+    stub_anthropic_adapter({ content: "[]" })
 
     stats = BackfillHostileReplyMemoriesService.run
 

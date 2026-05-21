@@ -1,6 +1,8 @@
 require "test_helper"
 
 class StoryRegenerationServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @story = stories(:wealth_tax)
     @service = StoryRegenerationService.new(@story)
@@ -96,7 +98,7 @@ class StoryRegenerationServiceTest < ActiveSupport::TestCase
   end
 
   test "handles missing tool response gracefully" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ tool_use: nil })
+    stub_anthropic_adapter({ tool_use: nil })
 
     original_title = @story.title
     @service.regenerate!
@@ -106,7 +108,7 @@ class StoryRegenerationServiceTest < ActiveSupport::TestCase
   end
 
   test "handles invalid tool response gracefully" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{ name: "regenerate_story", input: { title: "", tldr: nil } }]
     })
 
@@ -152,7 +154,7 @@ class StoryRegenerationServiceTest < ActiveSupport::TestCase
   private
 
   def stub_llm_response(title:, tldr:, representative_post_id:, post_commentaries: [])
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "regenerate_story",
         input: { title: title, tldr: tldr, representative_post_id: representative_post_id, post_commentaries: post_commentaries }

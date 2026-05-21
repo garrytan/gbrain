@@ -1,6 +1,8 @@
 require "test_helper"
 
 class AutoClassifyPostJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @post = posts(:draft_post)
     @post.post_classifications.destroy_all
@@ -9,8 +11,8 @@ class AutoClassifyPostJobTest < ActiveSupport::TestCase
   test "classifies a post with channels returned by LLM" do
     housing = channels(:housing)
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
-      text: "[\"#{housing.name}\"]"
+    stub_anthropic_adapter(
+      { text: "[\"#{housing.name}\"]" }
     )
 
     AutoClassifyPostJob.perform_now(@post.id)
@@ -27,8 +29,8 @@ class AutoClassifyPostJobTest < ActiveSupport::TestCase
     housing = channels(:housing)
     sf_bay_area = channels(:sf_bay_area)
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
-      text: "[\"#{housing.name}\", \"#{sf_bay_area.name}\"]"
+    stub_anthropic_adapter(
+      { text: "[\"#{housing.name}\", \"#{sf_bay_area.name}\"]" }
     )
 
     AutoClassifyPostJob.perform_now(@post.id)
@@ -48,8 +50,8 @@ class AutoClassifyPostJobTest < ActiveSupport::TestCase
   end
 
   test "handles LLM returning invalid channel names gracefully" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
-      text: "[\"nonexistent_channel\", \"also_fake\"]"
+    stub_anthropic_adapter(
+      { text: "[\"nonexistent_channel\", \"also_fake\"]" }
     )
 
     AutoClassifyPostJob.perform_now(@post.id)
@@ -59,8 +61,8 @@ class AutoClassifyPostJobTest < ActiveSupport::TestCase
   end
 
   test "handles LLM returning non-JSON gracefully" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
-      text: "I think this post is about housing policy."
+    stub_anthropic_adapter(
+      { text: "I think this post is about housing policy." }
     )
 
     assert_nothing_raised do
@@ -90,8 +92,8 @@ class AutoClassifyPostJobTest < ActiveSupport::TestCase
 
   test "limits to 3 channels max" do
     channels_list = Channel.real.active.pluck(:name).first(5)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
-      text: channels_list.to_json
+    stub_anthropic_adapter(
+      { text: channels_list.to_json }
     )
 
     AutoClassifyPostJob.perform_now(@post.id)

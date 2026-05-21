@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ChunkRerankingServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @source = ContentSource.create!(
       source_url: "https://example.com/rerank-test-#{SecureRandom.hex(4)}",
@@ -36,7 +38,7 @@ class ChunkRerankingServiceTest < ActiveSupport::TestCase
   end
 
   test "reorders chunks by relevance score" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: nil,
       tool_use: [{
         name: "rank_chunks",
@@ -75,7 +77,7 @@ class ChunkRerankingServiceTest < ActiveSupport::TestCase
   end
 
   test "returns original order when tool_use is nil" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Some text",
       tool_use: nil
     })
@@ -87,7 +89,7 @@ class ChunkRerankingServiceTest < ActiveSupport::TestCase
   end
 
   test "handles missing indices gracefully" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: nil,
       tool_use: [{
         name: "rank_chunks",
@@ -109,7 +111,7 @@ class ChunkRerankingServiceTest < ActiveSupport::TestCase
   end
 
   test "handles partial rankings (not all chunks scored)" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: nil,
       tool_use: [{
         name: "rank_chunks",

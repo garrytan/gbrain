@@ -1,12 +1,14 @@
 require "test_helper"
 
 class ProcessFollowUpsJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:verified_user)
     FollowUp.delete_all
 
     # Stub LLM to return follow-ups
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"prompt": "Did you follow up on that?", "topic_category": "civic", "priority": 1}]'
     })
   end

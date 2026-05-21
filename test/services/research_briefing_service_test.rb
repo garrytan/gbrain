@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ResearchBriefingServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @bundle = content_bundles(:thread_bundle)
     @research = {
@@ -85,7 +87,7 @@ class ResearchBriefingServiceTest < ActiveSupport::TestCase
       }]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(@mock_briefing_response)
+    stub_anthropic_adapter(@mock_briefing_response)
   end
 
   test "generate! returns structured briefing hash" do
@@ -159,7 +161,7 @@ class ResearchBriefingServiceTest < ActiveSupport::TestCase
   end
 
   test "generate! returns nil when tool_use is empty" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "I can't do this", tool_use: nil })
+    stub_anthropic_adapter({ content: "I can't do this", tool_use: nil })
 
     service = ResearchBriefingService.new(@bundle, research: @research, outline: @outline)
     result = service.generate!
@@ -184,7 +186,7 @@ class ResearchBriefingServiceTest < ActiveSupport::TestCase
         }
       }]
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(minimal_response)
+    stub_anthropic_adapter(minimal_response)
 
     service = ResearchBriefingService.new(@bundle, research: @research, outline: @outline)
     result = service.generate!

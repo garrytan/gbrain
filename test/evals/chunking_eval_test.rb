@@ -4,6 +4,8 @@ require "test_helper"
 require_relative "chunking_eval_runner"
 
 class ChunkingEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
   parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
 
@@ -20,7 +22,6 @@ class ChunkingEvalTest < ActiveSupport::TestCase
       @@config_printed ||= (EvalCache.print_config_banner; true)
 
       # Unstub for real API calls
-      AnthropicAdapter.any_instance.unstub(:chat)
       EmbeddingService.unstub(:embed)
       EmbeddingService.unstub(:embed_batch)
     end

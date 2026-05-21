@@ -1,6 +1,8 @@
 require "test_helper"
 
 class WelcomeEmailGeneratorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:regular_user)
     @user.membership&.destroy

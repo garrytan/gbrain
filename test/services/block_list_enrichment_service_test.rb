@@ -1,6 +1,8 @@
 require "test_helper"
 
 class BlockListEnrichmentServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @account = blocked_accounts(:hydrated_account)
     # Reset target account
@@ -94,7 +96,7 @@ class BlockListEnrichmentServiceTest < ActiveSupport::TestCase
   end
 
   def stub_diarization(summary)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: summary,
       tool_use: nil,
       metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 100, output_tokens: 50 }

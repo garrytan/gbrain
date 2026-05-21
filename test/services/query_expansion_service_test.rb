@@ -1,8 +1,10 @@
 require "test_helper"
 
 class QueryExpansionServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   test "returns original query plus alternatives when LLM returns tool_use" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: nil,
       tool_use: [{
         name: "expand_query",
@@ -50,7 +52,7 @@ class QueryExpansionServiceTest < ActiveSupport::TestCase
   end
 
   test "returns just original when tool_use is nil" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Some text response",
       tool_use: nil
     })
@@ -60,7 +62,7 @@ class QueryExpansionServiceTest < ActiveSupport::TestCase
   end
 
   test "caps at MAX_QUERIES total" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: nil,
       tool_use: [{
         name: "expand_query",
@@ -81,7 +83,7 @@ class QueryExpansionServiceTest < ActiveSupport::TestCase
   end
 
   test "deduplicates identical queries" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: nil,
       tool_use: [{
         name: "expand_query",

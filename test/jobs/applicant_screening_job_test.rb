@@ -1,10 +1,12 @@
 require "test_helper"
 
 class ApplicantScreeningJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:regular_user)
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "score_applicant",

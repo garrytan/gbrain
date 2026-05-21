@@ -1,6 +1,8 @@
 require "test_helper"
 
 class WelcomeEmailGenerationJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:regular_user)
     @user.membership&.destroy
@@ -42,7 +44,7 @@ class WelcomeEmailGenerationJobTest < ActiveSupport::TestCase
     # Create placeholder (as callers should)
     UserEmail.create!(user: @user, email_type: "welcome", status: "generating")
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_welcome_email",
@@ -122,7 +124,7 @@ class WelcomeEmailGenerationJobTest < ActiveSupport::TestCase
       error_message: "API timeout"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_welcome_email",
@@ -161,7 +163,7 @@ class WelcomeEmailGenerationJobTest < ActiveSupport::TestCase
   test "passes corrections kwarg to generator" do
     UserEmail.create!(user: @user, email_type: "welcome", status: "generating")
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_welcome_email",

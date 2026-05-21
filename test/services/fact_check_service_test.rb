@@ -1,7 +1,13 @@
 require "test_helper"
 
 class FactCheckServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
+    # Default chat stub (uses_factory_llm_stubs! skips the global). Per-test
+    # LlmClient.any_instance.stubs(:chat) overrides this where needed.
+    stub_anthropic_adapter
+
     @body = <<~BODY
       San Francisco's Board of Supervisors voted 8-3 to approve the new housing policy on January 15, 2026.
       The policy is expected to create 50,000 new housing units over the next decade.

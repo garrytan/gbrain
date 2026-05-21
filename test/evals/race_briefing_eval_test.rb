@@ -16,6 +16,8 @@ require "test_helper"
 #   5. No AI refusal/hedging patterns
 #   6. Voice is direct per VoiceJudge rubric
 class RaceBriefingEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: 1, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
@@ -120,7 +122,6 @@ class RaceBriefingEvalTest < ActiveSupport::TestCase
     end
   else
     setup do
-      AnthropicAdapter.any_instance.unstub(:chat)
       @election = Election.find_or_create_by!(date: Date.new(Date.current.year, 11, 3)) do |e|
         e.name = "November #{Date.current.year} General Election"
       end

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class KnowledgeGapServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user1 = users(:verified_user)
     @user2 = users(:regular_user)
@@ -28,7 +30,7 @@ class KnowledgeGapServiceTest < ActiveSupport::TestCase
         }
       ].to_json
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(@llm_response)
+    stub_anthropic_adapter(@llm_response)
   end
 
   test "happy path - unlinked memories yield clustered results with correct counts" do
@@ -66,7 +68,7 @@ class KnowledgeGapServiceTest < ActiveSupport::TestCase
   end
 
   test "LLM returns nonexistent memory_ids - graceful handling" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: [{ "entity_name" => "Ghost", "entity_type" => "issue", "memory_ids" => [999999], "summary" => "n/a" }].to_json
     })
 
@@ -77,7 +79,7 @@ class KnowledgeGapServiceTest < ActiveSupport::TestCase
   end
 
   test "handles JSON wrapped in markdown code fences" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "```json\n[{\"entity_name\": \"BART\", \"entity_type\": \"issue\", \"memory_ids\": [#{@mem1.id}, #{@mem3.id}], \"summary\": \"BART discussion\"}]\n```"
     })
 
@@ -89,7 +91,7 @@ class KnowledgeGapServiceTest < ActiveSupport::TestCase
   end
 
   test "malformed JSON returns empty" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "not json at all" })
+    stub_anthropic_adapter({ content: "not json at all" })
 
     service = KnowledgeGapService.new(since: 1.day.ago)
     results = service.detect

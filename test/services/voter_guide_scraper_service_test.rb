@@ -1,6 +1,8 @@
 require "test_helper"
 
 class VoterGuideScraperServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @election = Election.find_or_create_by!(date: Date.new(2026, 11, 3)) do |e|
       e.name = "November 3, 2026 Election"
@@ -55,7 +57,7 @@ class VoterGuideScraperServiceTest < ActiveSupport::TestCase
     }
 
     FirecrawlService.stubs(:scrape).returns({ content: markdown })
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     service = VoterGuideScraperService.new(organization: @org, election: @election)
     result = service.scrape_and_store!
@@ -89,7 +91,7 @@ class VoterGuideScraperServiceTest < ActiveSupport::TestCase
     }
 
     FirecrawlService.stubs(:scrape).returns({ content: "some markdown" })
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     service = VoterGuideScraperService.new(organization: @org, election: @election)
     result = service.scrape_and_store!
@@ -122,7 +124,7 @@ class VoterGuideScraperServiceTest < ActiveSupport::TestCase
     }
 
     FirecrawlService.stubs(:scrape).returns({ content: "markdown" })
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     service = VoterGuideScraperService.new(organization: @org, election: @election)
 
@@ -157,7 +159,7 @@ class VoterGuideScraperServiceTest < ActiveSupport::TestCase
     }
 
     FirecrawlService.stubs(:scrape).returns({ content: "markdown" })
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     service = VoterGuideScraperService.new(organization: @org, election: @election)
     result = service.scrape_and_store!
@@ -182,7 +184,7 @@ class VoterGuideScraperServiceTest < ActiveSupport::TestCase
     }
 
     FirecrawlService.stubs(:scrape).returns({ content: "markdown" })
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     service = VoterGuideScraperService.new(organization: @org, election: @election)
     result = service.scrape_and_store!

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class OutreachEmailGeneratorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
 
@@ -28,7 +30,7 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
   end
 
   test "generates step_1 outreach email with subject and body" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_outreach_email",
@@ -51,7 +53,7 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
   end
 
   test "generates reject email with body only" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_outreach_email",
@@ -106,7 +108,7 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
       error_message: "Previous error"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_outreach_email",
@@ -162,7 +164,7 @@ class OutreachEmailGeneratorTest < ActiveSupport::TestCase
       status: "cancelled"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_outreach_email",

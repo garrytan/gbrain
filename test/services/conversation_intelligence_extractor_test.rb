@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
 
@@ -41,7 +43,7 @@ class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
   end
 
   test "extracts profile data from conversation" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "extract_profile_data",
@@ -76,7 +78,7 @@ class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
       "why_join" => { "value" => "Existing reason", "confidence" => "medium", "extracted_at" => "2025-01-01T00:00:00Z" }
     })
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "extract_profile_data",
@@ -96,7 +98,7 @@ class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
   end
 
   test "skips blank extracted fields" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "extract_profile_data",
@@ -132,7 +134,7 @@ class ConversationIntelligenceExtractorTest < ActiveSupport::TestCase
   end
 
   test "extracts conversation_tone for hostile reply" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "extract_profile_data",

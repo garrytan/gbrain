@@ -1,6 +1,8 @@
 require "test_helper"
 
 class PostGenerationServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   test "format_available_tweets filters out pure retweets" do
     # Create the original tweet
     original_tweet = ContentSource.create!(
@@ -902,7 +904,7 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
       @bundle.content_bundle_items.create!(content_source: @root_tweet, role: :root, position: 0)
 
       # Stub LLM to avoid real API calls
-      AnthropicAdapter.any_instance.stubs(:chat).returns({
+      stub_anthropic_adapter({
         content: [{ type: "text", text: "stubbed" }]
       })
     end
@@ -1109,7 +1111,7 @@ class PostGenerationServiceTest < ActiveSupport::TestCase
       )
       @bundle.content_bundle_items.create!(content_source: @root_tweet, role: :root, position: 0)
 
-      AnthropicAdapter.any_instance.stubs(:chat).returns({
+      stub_anthropic_adapter({
         content: [{ type: "text", text: "stubbed" }]
       })
     end

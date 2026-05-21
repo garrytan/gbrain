@@ -15,6 +15,8 @@ require_relative "source_finder_eval_runner"
 #   EVAL_VERBOSE=1 bin/test-lane --eval test/evals/source_finder_eval_test.rb -n /housing_sources/
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/test-lane --eval test/evals/source_finder_eval_test.rb
 class SourceFinderEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   # Force immediate output (no buffering) so progress is visible in real-time
   $stdout.sync = true
 
@@ -32,7 +34,6 @@ class SourceFinderEvalTest < ActiveSupport::TestCase
     setup do
       @@start_time ||= Time.current
       # Unstub Anthropic for real LLM calls (Sonnet for judge, if quality_check expectations exist)
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ProcessUserReplyJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   include ActiveJob::TestHelper
 
   setup do
@@ -12,7 +14,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Agrees with housing bill","category":"issue","confidence":75},{"content":"Has followed Wiener for years","category":"politician","confidence":60}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_difference "UserMemory.count", 2 do
       ProcessUserReplyJob.perform_now(@reply.id)
@@ -29,7 +31,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
 
   test "sets processing_status to processed even with empty extraction" do
     mock_response = { content: "[]" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_no_difference "UserMemory.count" do
       ProcessUserReplyJob.perform_now(@reply.id)
@@ -57,7 +59,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Test memory","category":"invalid_category","confidence":50}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_difference "UserMemory.count", 1 do
       ProcessUserReplyJob.perform_now(@reply.id)
@@ -73,7 +75,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
 
   test "handles malformed JSON response gracefully" do
     mock_response = { content: "This is not JSON at all" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_no_difference "UserMemory.count" do
       ProcessUserReplyJob.perform_now(@reply.id)
@@ -88,7 +90,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     mock_response = {
       content: 'Here are the extracted memories: [{"content":"Lives in Sunset district","category":"personal","confidence":80}] Hope that helps!'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_difference "UserMemory.count", 1 do
       ProcessUserReplyJob.perform_now(@reply.id)
@@ -104,7 +106,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Likes coffee","category":"personal"}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_difference "UserMemory.count", 1 do
       ProcessUserReplyJob.perform_now(@reply.id)
@@ -134,7 +136,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Is a housing advocate in Oakland","category":"civic","confidence":75}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_difference "UserMemory.count", 1 do
       ProcessUserReplyJob.perform_now(cold_reply.id)
@@ -175,7 +177,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     )
 
     mock_response = { content: '[{"content":"Cares about housing policy","category":"issue","confidence":75}]' }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
     GenerateResponseJob.expects(:perform_later).never
 
     assert_enqueued_with(job: OutreachRescorerJob) do
@@ -210,7 +212,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     )
 
     mock_response = { content: '[]' }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
     GenerateResponseJob.expects(:perform_later).never
 
     assert_enqueued_with(job: OutreachRescorerJob) do
@@ -220,7 +222,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
 
   test "non-outreach reply still goes through GenerateResponseJob" do
     mock_response = { content: '[{"content":"Test","category":"personal","confidence":60}]' }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_enqueued_with(job: GenerateResponseJob) do
       ProcessUserReplyJob.perform_now(@reply.id)
@@ -229,7 +231,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
 
   test "skips GenerateResponseJob when draft already exists" do
     mock_response = { content: '[{"content":"Test memory","category":"personal","confidence":60}]' }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     # Create an existing response email (draft) for the reply
     parent_email = @reply.user_email
@@ -292,7 +294,7 @@ class ProcessUserReplyJobTest < ActiveSupport::TestCase
     )
 
     mock_response = { content: '[{"content":"Test","category":"personal","confidence":60}]' }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
     GenerateResponseJob.expects(:perform_later).never
 
     # Should queue rescoring for the APPLICANT, not the sender

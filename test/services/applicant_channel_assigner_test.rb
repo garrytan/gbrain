@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ApplicantChannelAssignerTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:verified_user)
     @membership = @user.membership
@@ -15,7 +17,7 @@ class ApplicantChannelAssignerTest < ActiveSupport::TestCase
   end
 
   test "assigns channels from essays via LLM" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "assign_channels",
         input: {
@@ -44,7 +46,7 @@ class ApplicantChannelAssignerTest < ActiveSupport::TestCase
   end
 
   test "handles empty channel assignments" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "assign_channels",
         input: { channels: [] }
@@ -59,7 +61,7 @@ class ApplicantChannelAssignerTest < ActiveSupport::TestCase
   end
 
   test "skips channels that don't exist" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "assign_channels",
         input: {
@@ -80,7 +82,7 @@ class ApplicantChannelAssignerTest < ActiveSupport::TestCase
   end
 
   test "skips ignored channel" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "assign_channels",
         input: {
@@ -151,7 +153,7 @@ class ApplicantChannelAssignerTest < ActiveSupport::TestCase
   end
 
   test "caps confidence at 100" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "assign_channels",
         input: {
@@ -180,7 +182,7 @@ class ApplicantChannelAssignerTest < ActiveSupport::TestCase
       reasoning: "User explicitly set this"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "assign_channels",
         input: {
@@ -200,7 +202,7 @@ class ApplicantChannelAssignerTest < ActiveSupport::TestCase
   end
 
   test "handles malformed LLM response" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "I can't process this",
       tool_use: nil
     })

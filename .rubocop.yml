@@ -1,6 +1,19 @@
 # Omakase Ruby styling for Rails
 inherit_gem: { rubocop-rails-omakase: rubocop.yml }
 
+# Custom project cops
+require:
+  - ./lib/rubocop/cop/garrys_list/no_any_instance_llm_stub
+
+# Custom GarrysList cop config
+GarrysList/NoAnyInstanceLlmStub:
+  Enabled: true
+  Include:
+    - "test/**/*.rb"
+  Exclude:
+    # Fixtures intentionally exhibit the anti-pattern for the audit script tests.
+    - "test/fixtures/audit_llm_never_patterns/**/*.rb"
+
 # House style: override Omakase defaults to match existing codebase conventions
 
 # Override: codebase uses compact array brackets

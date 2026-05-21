@@ -11,6 +11,8 @@ require_relative "support/eval_cache"
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/news_bias_eval_test.rb 2>&1 | tee /tmp/news_bias_eval.txt &
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/news_bias_eval_test.rb -n /chronicle/ 2>&1 | tee /tmp/news_bias_eval.txt &
 class NewsBiasEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 4).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
@@ -28,8 +30,6 @@ class NewsBiasEvalTest < ActiveSupport::TestCase
       @@config_printed ||= (EvalCache.print_config_banner; true)
 
       # Unstub for real LLM calls
-      AnthropicAdapter.any_instance.unstub(:chat)
-      LlmClient.any_instance.unstub(:chat)
     end
 
     # Dynamically define tests from YAML files

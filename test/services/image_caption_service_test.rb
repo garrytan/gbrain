@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ImageCaptionServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @post = posts(:published_post)
     @post.content = ActionText::Content.new("San Francisco needs more housing. The YIMBY movement is gaining ground.")
@@ -9,7 +11,7 @@ class ImageCaptionServiceTest < ActiveSupport::TestCase
   end
 
   def stub_caption_response(caption)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: caption,
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-20250514", input_tokens: 500, output_tokens: 50, latency_ms: 200 }

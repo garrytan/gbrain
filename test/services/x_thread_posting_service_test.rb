@@ -402,20 +402,9 @@ class XThreadPostingServiceTest < ActiveSupport::TestCase
   # ─── Rate limit retry ──────────────────────────────────────────
 
   test "retries on rate limit and succeeds on second attempt" do
-    call_count = 0
     mock_429_response = { "x-rate-limit-reset" => (Time.now.to_i + 5).to_s }
 
-    XApiService.any_instance.stubs(:create_tweet).with { |_| true }.returns(nil).tap do |stub|
-      stub.stubs(:call).with { |*_args|
-        call_count += 1
-        if call_count == 1
-          raise XApiService::RateLimitError.new("Rate limited", mock_429_response, retry_count: 0)
-        end
-        true
-      }
-    end
-
-    # Use a simpler approach: first call raises, second succeeds
+    # First call raises rate limit, subsequent calls succeed.
     call_count = 0
     XApiService.any_instance.stubs(:create_tweet).with { |_|
       call_count += 1

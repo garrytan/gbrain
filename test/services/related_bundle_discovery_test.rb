@@ -1,6 +1,8 @@
 require "test_helper"
 
 class RelatedBundleDiscoveryTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     # Shared content source (article) that creates overlap between bundles
     @shared_source = ContentSource.create!(

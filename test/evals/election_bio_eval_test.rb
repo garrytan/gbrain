@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ElectionBioEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: 1, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
@@ -106,7 +108,6 @@ class ElectionBioEvalTest < ActiveSupport::TestCase
     end
   else
     setup do
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     test "generates substantive bios from available data" do

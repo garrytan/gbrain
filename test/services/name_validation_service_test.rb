@@ -1,6 +1,8 @@
 require "test_helper"
 
 class NameValidationServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   # ─── non_latin_name? class method ──────────────────────────
 
   test "non_latin_name? returns true for Chinese characters" do
@@ -170,19 +172,19 @@ class NameValidationServiceTest < ActiveSupport::TestCase
   end
 
   test "validate fails open on nil tool_use response" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "response", tool_use: nil })
+    stub_anthropic_adapter({ content: "response", tool_use: nil })
     result = NameValidationService.validate("Jane Smith")
     assert result[:valid]
   end
 
   test "validate fails open on empty tool_use array" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ tool_use: [] })
+    stub_anthropic_adapter({ tool_use: [] })
     result = NameValidationService.validate("Jane Smith")
     assert result[:valid]
   end
 
   test "validate fails open on tool_use with nil input" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{ name: "validate_name", input: nil }]
     })
     result = NameValidationService.validate("Jane Smith")
@@ -234,7 +236,7 @@ class NameValidationServiceTest < ActiveSupport::TestCase
   end
 
   def stub_llm_response(valid:, reason:, message:)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{
         name: "validate_name",
         input: { valid: valid, reason: reason, message: message }

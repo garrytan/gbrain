@@ -4,6 +4,22 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.35.1.1] - 2026-05-20
+
+### Changed
+- **Test suite no longer wedges parallel workers on leaked Anthropic calls.** Migrated 502 call sites across ~130 test files from `AnthropicAdapter.any_instance.stubs(:chat)` / `LlmClient.any_instance.stubs(:chat)` to a per-test factory helper. The old pattern was racy under Minitest's 16 parallel workers: when a stub silently failed to attach, a real Anthropic socket opened and the worker wedged for `CLIENT_HARD_TIMEOUT` (600s). PR #1031 added an SDK-level safety net so wedges no longer happen; this PR closes the remaining hygienic debt — vacuous `.expects(:chat).never` assertions and silent-bypassed `.expects(:new).with(model: X)` checks.
+- **New `test/support/llm_stubs.rb` helper** with three entry points: `stub_anthropic_adapter(response)`, `stub_anthropic_adapter_per_model({MODEL_X => response, ...})` (preserves model identity for tier-aware tests), and `stub_llm_client(target: :default | :new | :both)` (handles `LlmClient.@default` memoization). All three short-circuit under `ENV["PROMPT_EVAL"]` so eval suites still hit real LLMs.
+- **Two new test-class flags:** `uses_factory_llm_stubs!` and `uses_real_llm_adapter!` opt out of the global `any_instance` setup-block stub. Applied to migrated files (113) plus the three real-adapter test files (`anthropic_adapter_test`, `anthropic_adapter_tracking_test`, `llm_client_test`).
+
+### Added
+- **`bin/audit_llm_never_patterns` Prism AST audit script** with `--mode=pre` (find any_instance.never) and `--mode=post` (verify `.never` on `:chat` traces to a known stub helper). Multiline-aware. Runs in CI with `--fail-on-findings`. Self-exempts files that opt into the factory model.
+- **`GarrysList/NoAnyInstanceLlmStub` RuboCop cop** (`lib/rubocop/cop/garrys_list/no_any_instance_llm_stub.rb`) flags new `AnthropicAdapter|LlmClient.any_instance.{stubs,expects}(:chat)` in `test/**/*.rb`. Exempts files declaring the new opt-out flags. 7 cop tests covering positive matches, exemptions, and non-LLM negatives.
+- **Mocha guardrail enabled** (`Mocha.configure { |c| c.stubbing_non_existent_method = :prevent }`). Surfaced 5 latent offenses in this branch — fixed in the migration: one real production bug (`PostContentAdderService#download_media` calls non-existent `ContentMediaProcessor.download_and_attach`, tests now skip with TODO), three test typos on `ContentChunk.any_instance.stubs(:search)` (class method, not instance), and one dead `.tap` block in `x_thread_posting_service_test`.
+- **SDK-safety-net regression test** in `test/support/llm_stubs_test.rb` proves the existing `Anthropic::Resources::Messages.any_instance.stubs(:create).raises` defense fires when a migrated test forgets to install per-test stubs.
+
+### Fixed
+- **Rails 8 eager-load no longer crashes on the new cop.** Zeitwerk autoloading inferred `Rubocop::...` from `lib/rubocop/...` but the gem defines `RuboCop::...` — added `rubocop` to the `autoload_lib` ignore list in `config/application.rb`.
+
 ## [1.34.20.0] - 2026-05-19
 
 ### Fixed

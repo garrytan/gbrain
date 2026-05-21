@@ -1,6 +1,8 @@
 require "test_helper"
 
 class MemoryExtractionServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   # ─────────────────────────────────────────────────────────
   # Successful extraction
   # ─────────────────────────────────────────────────────────
@@ -9,7 +11,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Supports SB 423 housing bill","category":"issue","confidence":80},{"content":"Lives in the Sunset district","category":"personal","confidence":75}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(
       text: "I'm a big supporter of SB 423. I've lived in the Sunset for 10 years.",
@@ -28,7 +30,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Prefers transit over driving","category":"behavior","confidence":65}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(
       text: "I take BART every day, never drive.",
@@ -47,7 +49,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
 
   test "returns empty array for generic pleasantries" do
     mock_response = { content: "[]" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(
       text: "Thanks! Great article.",
@@ -66,7 +68,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
     mock_response = {
       content: "```json\n[{\"content\":\"Supports housing reform\",\"category\":\"issue\",\"confidence\":80}]\n```"
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(
       text: "I support housing reform.",
@@ -80,7 +82,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
 
   test "returns empty array for malformed JSON" do
     mock_response = { content: "This is not JSON at all" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(
       text: "Some text",
@@ -94,7 +96,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
     mock_response = {
       content: 'Here are the extracted memories: [{"content":"Votes in every election","category":"voting","confidence":70}] Hope that helps!'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(
       text: "I vote in every single election.",
@@ -108,7 +110,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
 
   test "returns empty array for nil content in response" do
     mock_response = { content: nil }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(text: "test", context: "comment")
     assert_equal [], result
@@ -173,7 +175,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Used profanity directed at Garry","category":"behavior","confidence":85}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(
       text: "Ok well fuck you very much too.",
@@ -212,7 +214,7 @@ class MemoryExtractionServiceTest < ActiveSupport::TestCase
 
   test "handles JSON parse error gracefully" do
     mock_response = { content: "[{broken json" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = MemoryExtractionService.extract(text: "test", context: "comment")
     assert_equal [], result

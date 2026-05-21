@@ -1,6 +1,8 @@
 require "test_helper"
 
 class Admin::UserMapControllerTest < ActionDispatch::IntegrationTest
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     sign_in_as(@admin)

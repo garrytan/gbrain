@@ -11,6 +11,8 @@ require_relative "fact_check_apply_eval_runner"
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/fact_check_apply_eval_test.rb 2>&1 | tee /tmp/apply_eval.txt &
 #   PROMPT_EVAL=1 bin/test-lane --eval test/evals/fact_check_apply_eval_test.rb -n /apply_known_error/
 class FactCheckApplyEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   # Lightweight — 3 cases × ~2 Sonnet calls each. 8 workers for consistency.
@@ -27,7 +29,6 @@ class FactCheckApplyEvalTest < ActiveSupport::TestCase
     setup do
       @@start_time ||= Time.current
       # Unstub Anthropic for real LLM calls (LlmTextPatcher uses Sonnet)
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

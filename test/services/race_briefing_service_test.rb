@@ -1,6 +1,8 @@
 require "test_helper"
 
 class RaceBriefingServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @election = Election.find_or_create_by!(date: Date.new(2026, 11, 3)) do |e|
       e.name = "November 3, 2026 Election"
@@ -40,7 +42,7 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
       }]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+    stub_anthropic_adapter(sonnet_response)
 
     service = RaceBriefingService.new(race: @race)
     service.generate!
@@ -68,7 +70,7 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
       }]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+    stub_anthropic_adapter(sonnet_response)
 
     # Remove the org from tracking (NULL = not tracked)
     @org.update!(voter_guide_urls: nil)
@@ -89,7 +91,7 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
       }]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+    stub_anthropic_adapter(sonnet_response)
 
     service = RaceBriefingService.new(race: @race)
     service.generate!
@@ -104,7 +106,7 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
   end
 
   test "generate! handles Sonnet failure gracefully" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ tool_use: nil })
+    stub_anthropic_adapter({ tool_use: nil })
 
     service = RaceBriefingService.new(race: @race)
     service.generate!
@@ -122,7 +124,7 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
       }]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+    stub_anthropic_adapter(sonnet_response)
 
     service = RaceBriefingService.new(race: @race)
     service.generate!
@@ -145,7 +147,7 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
       }]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+    stub_anthropic_adapter(sonnet_response)
 
     RaceBriefingService.new(race: @race).generate!
 
@@ -164,7 +166,7 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
       }]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+    stub_anthropic_adapter(sonnet_response)
 
     RaceBriefingService.new(race: @race).generate!
 
@@ -185,7 +187,7 @@ class RaceBriefingServiceTest < ActiveSupport::TestCase
       }]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(sonnet_response)
+    stub_anthropic_adapter(sonnet_response)
 
     RaceBriefingService.new(race: @race).generate!
 

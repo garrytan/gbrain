@@ -11,6 +11,8 @@ require_relative "support/eval_cache"
 # scoring accuracy, RAG integration, and deduplication.
 
 class MeetingStoryExtractionEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   CASES_DIR = Rails.root.join("test/evals/cases/meeting_story_extraction")
 
   unless ENV["PROMPT_EVAL"] == "1"
@@ -20,7 +22,6 @@ class MeetingStoryExtractionEvalTest < ActiveSupport::TestCase
   else
     setup do
       @@config_printed ||= (EvalCache.print_config_banner; true)
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     Dir.glob("#{CASES_DIR}/*.yml").each do |file|

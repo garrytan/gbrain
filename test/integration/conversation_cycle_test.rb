@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ConversationCycleTest < ActionDispatch::IntegrationTest
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     @user = users(:regular_user)
@@ -32,7 +34,7 @@ class ConversationCycleTest < ActionDispatch::IntegrationTest
 
   test "full conversation cycle: welcome → reply → response with threading" do
     # Step 1: Generate welcome email
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_welcome_email",
@@ -77,7 +79,7 @@ class ConversationCycleTest < ActionDispatch::IntegrationTest
     assert_equal welcome_email.conversation_id, reply.conversation_id
 
     # Step 4: Generate response to the reply
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_reply",

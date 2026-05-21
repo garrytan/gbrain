@@ -18,6 +18,8 @@ require_relative "support/eval_cache"
 #   Case 5 (negative): Backward-looking only — 0 alerts
 
 class CivicAlertExtractionEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   CASES_DIR = Rails.root.join("test/evals/cases/civic_alert_extraction")
 
   unless ENV["PROMPT_EVAL"] == "1"
@@ -27,7 +29,6 @@ class CivicAlertExtractionEvalTest < ActiveSupport::TestCase
   else
     setup do
       @@config_printed ||= (EvalCache.print_config_banner; true)
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     Dir.glob("#{CASES_DIR}/*.yml").each do |file|

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class BallotpediaScraperServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     @import = BallotpediaImport.create!(
@@ -17,7 +19,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
     })
 
     # Stub AnthropicAdapter to return extracted data via tool_use
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_two_races)
+    stub_anthropic_adapter(haiku_response_two_races)
   end
 
   # ── Happy path ──
@@ -49,7 +51,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   # ── Office miss ──
 
   test "auto-creates unknown office and imports both races" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_bad_office)
+    stub_anthropic_adapter(haiku_response_with_bad_office)
 
     @service.process_import!(@import)
 
@@ -148,7 +150,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   # ── Multi-election page ──
 
   test "handles page with races from multiple dates as separate elections" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_multi_election)
+    stub_anthropic_adapter(haiku_response_multi_election)
 
     @service.process_import!(@import)
 
@@ -160,7 +162,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "sets race_type based on extracted election type" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_multi_election)
+    stub_anthropic_adapter(haiku_response_multi_election)
 
     @service.process_import!(@import)
 
@@ -219,7 +221,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       user: @admin,
       urls: ["https://ballotpedia.org/City_elections_in_San_Francisco"]
     )
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_changed_election_type)
+    stub_anthropic_adapter(haiku_response_changed_election_type)
     @service.process_import!(import2)
 
     import2.reload
@@ -229,7 +231,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "marks ballot measure as updated when attributes change" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    stub_anthropic_adapter(haiku_response_with_measures)
     @service.process_import!(@import)
 
     # Second import with changed status
@@ -237,7 +239,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       user: @admin,
       urls: ["https://ballotpedia.org/City_elections_in_San_Francisco"]
     )
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_measure_updated_status)
+    stub_anthropic_adapter(haiku_response_measure_updated_status)
     @service.process_import!(import2)
 
     import2.reload
@@ -247,7 +249,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "ballot measures import_status on first import is created" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    stub_anthropic_adapter(haiku_response_with_measures)
     @service.process_import!(@import)
 
     @import.reload
@@ -258,7 +260,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "ballot measures import_status on re-import with same data is unchanged" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    stub_anthropic_adapter(haiku_response_with_measures)
     @service.process_import!(@import)
 
     import2 = BallotpediaImport.create!(
@@ -298,7 +300,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   # ── Ballot measure imports ──
 
   test "imports ballot measures from a measure page" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    stub_anthropic_adapter(haiku_response_with_measures)
 
     @service.process_import!(@import)
 
@@ -327,7 +329,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "handles pages with both races and measures" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_races_and_measures)
+    stub_anthropic_adapter(haiku_response_races_and_measures)
 
     @service.process_import!(@import)
 
@@ -342,7 +344,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "idempotent re-import of measures" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    stub_anthropic_adapter(haiku_response_with_measures)
 
     @service.process_import!(@import)
     measures_before = BallotMeasure.count
@@ -357,7 +359,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "handles unknown jurisdiction gracefully for measures" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_unknown_jurisdiction_measure)
+    stub_anthropic_adapter(haiku_response_unknown_jurisdiction_measure)
 
     @service.process_import!(@import)
 
@@ -375,7 +377,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
 
   test "enrichment populates candidacy bio and structured data from candidate page" do
     # Use response with ballotpedia_url on candidates
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls)
+    stub_anthropic_adapter(haiku_response_with_candidate_urls)
     @service.stubs(:sleep)
 
     # Stub the candidate page scrape (second FirecrawlService call)
@@ -440,7 +442,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "scrape failure during enrichment does not fail the import" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_candidate_urls)
+    stub_anthropic_adapter(haiku_response_with_candidate_urls)
     @service.stubs(:sleep)
 
     # Race page succeeds, candidate page fails
@@ -662,7 +664,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       url: "https://ballotpedia.org/SF_Prop_D"
     })
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_measure_summary_response)
+    stub_anthropic_adapter(haiku_measure_summary_response)
 
     result = @service.enrich_measure(measure)
 
@@ -702,7 +704,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
       url: "https://ballotpedia.org/SF_Prop_D"
     })
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_measure_summary_response)
+    stub_anthropic_adapter(haiku_measure_summary_response)
 
     result = @service.enrich_measure(measure)
 
@@ -725,7 +727,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "process_url calls enrich_measures for imported measures with ballotpedia_url" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response_with_measures)
+    stub_anthropic_adapter(haiku_response_with_measures)
     @service.stubs(:sleep)
 
     # Stub the measure page scrape
@@ -803,7 +805,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   # ── Jurisdiction code stripping from office titles (regression tests) ──
 
   test "import_extracted strips (ca_la) from office title" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
+    stub_anthropic_adapter(
       haiku_response_with_raw_jurisdiction_code("Mayor (ca_la)", "ca_la")
     )
     FirecrawlService.stubs(:scrape).returns({
@@ -821,7 +823,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "import_extracted strips (ca) from office title" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
+    stub_anthropic_adapter(
       haiku_response_with_raw_jurisdiction_code("Mayor (ca)", "ca_fresno")
     )
     FirecrawlService.stubs(:scrape).returns({
@@ -837,7 +839,7 @@ class BallotpediaScraperServiceTest < ActiveSupport::TestCase
   end
 
   test "import_extracted strips (ca_sj) from Board of Supervisors title with district" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns(
+    stub_anthropic_adapter(
       haiku_response_with_raw_jurisdiction_code("Board of Supervisors (ca_sj)", "ca_sj", district_number: 1)
     )
     FirecrawlService.stubs(:scrape).returns({

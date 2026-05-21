@@ -10,6 +10,8 @@ require_relative "conversation_intelligence_eval_runner"
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/conversation_intelligence_eval_test.rb
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/test-lane --eval test/evals/conversation_intelligence_eval_test.rb
 class ConversationIntelligenceEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   # Haiku tool-call extraction. 4 workers is plenty.
@@ -26,8 +28,6 @@ class ConversationIntelligenceEvalTest < ActiveSupport::TestCase
     setup do
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
-      AnthropicAdapter.any_instance.unstub(:chat)
-
       # Each test needs a fresh user with membership (no essays needed)
       FeatureFlag.find_or_create_by!(key: "conversational_onboarding") { |f| f.description = "Test" }.update!(enabled: true)
 

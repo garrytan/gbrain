@@ -3,6 +3,8 @@
 require "test_helper"
 
 class PostGenerationErrorHandlingTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   def setup
     @bundle = content_bundles(:thread_bundle)
 

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class HighlightAnalysisServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @service = HighlightAnalysisService.new
     @words = [
@@ -13,7 +15,7 @@ class HighlightAnalysisServiceTest < ActiveSupport::TestCase
   end
 
   test "returns highlight options from Claude" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: nil,
       tool_use: [{
         name: "propose_highlights",
@@ -69,7 +71,7 @@ class HighlightAnalysisServiceTest < ActiveSupport::TestCase
   end
 
   test "raises AnalysisError when no tool_use returned" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Some text response",
       tool_use: nil
     })

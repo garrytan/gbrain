@@ -1,6 +1,8 @@
 require "application_system_test_case"
 
 class Admin::AiImageGenerationTest < ApplicationSystemTestCase
+  uses_factory_llm_stubs!
+
   # Minimal 1x1 transparent PNG for test attachments
   TINY_PNG = Base64.decode64(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
@@ -27,7 +29,7 @@ class Admin::AiImageGenerationTest < ApplicationSystemTestCase
 
     # Stub AnthropicAdapter for concept generation (ImageConceptService uses Claude)
     concept_json = '{"concepts": ["A luminous bridge of golden doors spanning a misty bay", "Floating houses ascending like lanterns above rolling hills", "A garden of crystal towers growing from cracked earth"]}'
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: concept_json })
+    stub_anthropic_adapter({ content: concept_json })
 
     # Stub DALL-E image generation
     images_stub = stub

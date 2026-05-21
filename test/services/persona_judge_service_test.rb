@@ -3,6 +3,8 @@
 require "test_helper"
 
 class PersonaJudgeServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   test "pg_prompt includes title and body" do
     prompt = PersonaJudgeService.pg_prompt(title: "Test Title", body: "Test Body")
     assert_includes prompt, "Test Title"
@@ -32,7 +34,7 @@ class PersonaJudgeServiceTest < ActiveSupport::TestCase
 
   test "evaluate calls AnthropicAdapter and extracts score" do
     mock_response = { content: "Good writing, clear thinking.\n{\"pg_approval\": 0.75}" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = PersonaJudgeService.evaluate(:pg_approval, title: "Title", body: "Body")
     assert_equal 0.75, result[:score]
@@ -49,7 +51,7 @@ class PersonaJudgeServiceTest < ActiveSupport::TestCase
 
   test "evaluate handles malformed JSON gracefully" do
     mock_response = { content: "Great piece. {not valid json}" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = PersonaJudgeService.evaluate(:pg_approval, title: "T", body: "B")
     assert_nil result[:score]

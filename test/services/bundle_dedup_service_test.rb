@@ -1,6 +1,8 @@
 require "test_helper"
 
 class BundleDedupServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   include ActiveJob::TestHelper
 
   setup do
@@ -551,7 +553,6 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     assert result.flagged?, "Should flag published target without calling LLM, got: #{result.action}"
     assert_match(/published/, result.reason)
   ensure
-    LlmClient.any_instance.unstub(:chat)
   end
 
   test "cosine-only match with admin-editing target flags without calling LLM" do
@@ -568,7 +569,6 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     bundle.reload
     assert bundle.merge_candidate?, "Should flag as merge candidate"
   ensure
-    LlmClient.any_instance.unstub(:chat)
   end
 
   test "display_date update_column does not touch updated_at" do
@@ -685,7 +685,6 @@ class BundleDedupServiceTest < ActiveSupport::TestCase
     end
     yield
   ensure
-    LlmClient.any_instance.unstub(:chat)
   end
 
   # Helper: create a bundle that shares both @article_source and @article_source_2

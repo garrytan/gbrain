@@ -1,6 +1,8 @@
 require "test_helper"
 
 class LlmTextPatcherTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @body = <<~BODY
       San Francisco's Board of Supervisors voted 8-3 to approve the new housing policy on January 15, 2026.
@@ -60,7 +62,7 @@ class LlmTextPatcherTest < ActiveSupport::TestCase
 
     edited_paragraph = 'The policy is expected to create 50,000 new housing units over the next decade, [according to the SF Chronicle](https://sfchronicle.com/housing). Mayor Breed called it "the most significant housing legislation in a generation."'
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: edited_paragraph })
+    stub_anthropic_adapter({ content: edited_paragraph })
 
     result = LlmTextPatcher.apply_llm_patch(@body, item)
 
@@ -84,7 +86,7 @@ class LlmTextPatcherTest < ActiveSupport::TestCase
 
     edited_paragraph = "The median home price in San Francisco is currently $1.5 million, according to local reports."
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: edited_paragraph })
+    stub_anthropic_adapter({ content: edited_paragraph })
 
     result = LlmTextPatcher.apply_llm_patch(@body, item)
 
@@ -106,7 +108,7 @@ class LlmTextPatcherTest < ActiveSupport::TestCase
 
     # LLM returns the original paragraph unchanged
     original_paragraph = 'The policy is expected to create 50,000 new housing units over the next decade. Mayor Breed called it "the most significant housing legislation in a generation."'
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: original_paragraph })
+    stub_anthropic_adapter({ content: original_paragraph })
 
     result = LlmTextPatcher.apply_llm_patch(@body, item)
 
@@ -219,7 +221,7 @@ class LlmTextPatcherTest < ActiveSupport::TestCase
 
     # LLM returns dramatically shortened version (fragment)
     fragment = "The city council passed a housing policy."
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: fragment })
+    stub_anthropic_adapter({ content: fragment })
 
     result = LlmTextPatcher.apply_llm_patch(body, item)
 
@@ -241,7 +243,7 @@ class LlmTextPatcherTest < ActiveSupport::TestCase
     }
 
     # LLM returns much shorter version — but paragraph is short, so allowed
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "8-3 vote." })
+    stub_anthropic_adapter({ content: "8-3 vote." })
 
     result = LlmTextPatcher.apply_llm_patch(body, item)
 
@@ -277,7 +279,7 @@ class LlmTextPatcherTest < ActiveSupport::TestCase
     }
 
     edited = "Second paragraph with a claim about 50,000 units, [per the report](https://example.com)."
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: edited })
+    stub_anthropic_adapter({ content: edited })
 
     result = LlmTextPatcher.apply_llm_patch(body, item)
 
@@ -298,7 +300,7 @@ class LlmTextPatcherTest < ActiveSupport::TestCase
     }
 
     edited = "The median home price in San Francisco is currently $1.4 million, [according to the Housing Report](https://example.com/data)."
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: edited })
+    stub_anthropic_adapter({ content: edited })
 
     result = LlmTextPatcher.apply_llm_patch(@body, item)
 

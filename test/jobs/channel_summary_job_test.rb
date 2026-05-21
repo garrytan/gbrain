@@ -3,6 +3,8 @@
 require "test_helper"
 
 class ChannelSummaryJobTest < ActiveJob::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @channel = channels(:housing)
   end
@@ -34,7 +36,7 @@ class ChannelSummaryJobTest < ActiveJob::TestCase
     mock_response = {
       content: "San Francisco politicians are tackling budget and housing issues. Mayor Breed's $14 billion budget prioritizes public safety, while supervisors prepare to vote on housing reform measures."
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     # Run the job
     ChannelSummaryJob.perform_now(@channel.id)

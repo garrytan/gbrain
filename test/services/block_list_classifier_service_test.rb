@@ -1,6 +1,8 @@
 require "test_helper"
 
 class BlockListClassifierServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @account = blocked_accounts(:hydrated_account)
     # Mark all other accounts as already classified so only @account is pending
@@ -77,8 +79,7 @@ class BlockListClassifierServiceTest < ActiveSupport::TestCase
   private
 
   def stub_classifier_response(classifications)
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{ "name" => "classify_accounts", "input" => { "classifications" => classifications } }],
       metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 100, output_tokens: 50 }

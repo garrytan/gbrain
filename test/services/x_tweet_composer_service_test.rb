@@ -1,6 +1,8 @@
 require "test_helper"
 
 class XTweetComposerServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @post = posts(:published_post)
     @post.update!(
@@ -13,7 +15,7 @@ class XTweetComposerServiceTest < ActiveSupport::TestCase
   # ─── Happy path: returns valid tweet text ──────────────────────
 
   test "compose! returns tweet text from LLM" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "SF voters may recall their mayor. This is historic.", "strategy": "tldr"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -29,7 +31,7 @@ class XTweetComposerServiceTest < ActiveSupport::TestCase
 
   test "compose! truncates text exceeding 255 chars" do
     long_text = "A" * 300
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "{\"tweet_text\": \"#{long_text}\", \"strategy\": \"custom\"}",
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -44,7 +46,7 @@ class XTweetComposerServiceTest < ActiveSupport::TestCase
   # ─── Handles LLM failures ─────────────────────────────────────
 
   test "compose! raises on unparseable JSON" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "I can't generate a tweet right now.",
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -56,7 +58,7 @@ class XTweetComposerServiceTest < ActiveSupport::TestCase
   end
 
   test "compose! raises on empty tweet text" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "", "strategy": "tldr"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -80,7 +82,7 @@ class XTweetComposerServiceTest < ActiveSupport::TestCase
   test "compose! works with post that has no TLDR" do
     @post.update!(structured_content: {})
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "SF Mayor faces recall. Historic moment.", "strategy": "title"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -93,7 +95,7 @@ class XTweetComposerServiceTest < ActiveSupport::TestCase
   # ─── Handles markdown code fences ──────────────────────────────
 
   test "compose! strips markdown code fences from response" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "```json\n{\"tweet_text\": \"Clean tweet text.\", \"strategy\": \"custom\"}\n```",
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }

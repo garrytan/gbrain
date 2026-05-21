@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ClusterBriefingToolTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   # Test helper class that includes the concern.
   # Must have @llm and include VerboseLogging (concern requirements).
   class TestClusterer
@@ -16,8 +18,6 @@ class ClusterBriefingToolTest < ActiveSupport::TestCase
   end
 
   setup do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     @mock_llm = mock("llm_client")
     @clusterer = TestClusterer.new(llm: @mock_llm)
   end

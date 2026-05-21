@@ -192,7 +192,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     @user.social_connections.create!(provider: "x", uid: "123", username: "testuser", verified_at: Time.current)
 
     # Stub LLM for scoring step
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{ name: "score_applicant", input: { affinity_score: 42, reasoning: "Test", flags: [], recommendation: "approve" } }]
     })
@@ -243,7 +243,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
     @user.social_connections.create!(provider: "linkedin", uid: "li_123", username: "testuser", verified_at: Time.current)
 
     # Stub LLM for scoring step
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{ name: "score_applicant", input: { affinity_score: 42, reasoning: "Test", flags: [], recommendation: "approve" } }]
     })
@@ -328,7 +328,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       verified_at: Time.current
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{ name: "score_applicant", input: { affinity_score: 42, reasoning: "Test", flags: [], recommendation: "approve" } }]
     })
@@ -1765,7 +1765,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       affinity_reasoning: "Good", admin_summary: "Good."
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "", tool_use: [{ name: "write_outreach_email", input: { subject: "Welcome", body: "You're in!\n\n-Garry" } }],
       usage: { input_tokens: 500, output_tokens: 50 }
     })
@@ -1785,7 +1785,7 @@ class Admin::MembershipsControllerTest < ActionDispatch::IntegrationTest
       affinity_reasoning: "Good", admin_summary: "Good."
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "", tool_use: [{ name: "write_outreach_email", input: { body: "Not a fit.\n\n-Garry" } }],
       usage: { input_tokens: 500, output_tokens: 30 }
     })

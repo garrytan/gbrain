@@ -1,6 +1,8 @@
 require "test_helper"
 
 class SourceAuditServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   SAMPLE_BODY = <<~BODY
     The San Francisco Board of Supervisors voted 8-3 to approve the housing reform package on January 15, 2026.
     According to the SF Chronicle, this represents a major shift in city policy. The budget allocates $2.3 million
@@ -297,7 +299,6 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "rejects search result when snippet does not support claim" do
-    LlmClient.any_instance.unstub(:chat)
     stub_claim_extraction
     LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "NO" })
 
@@ -347,7 +348,6 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   test "verification fails open on Haiku error" do
-    LlmClient.any_instance.unstub(:chat)
     stub_claim_extraction
     LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.raises(StandardError.new("API timeout"))
 
@@ -363,7 +363,6 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   test "verification fails open on empty Haiku response" do
-    LlmClient.any_instance.unstub(:chat)
     stub_claim_extraction
     LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "" })
 
@@ -379,7 +378,6 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   test "accepts mixed-case YES from verification LLM" do
-    LlmClient.any_instance.unstub(:chat)
     stub_claim_extraction
     LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "Yes, this snippet supports the claim." })
 
@@ -401,7 +399,6 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   test "Captain result rejected when snippet does not support claim" do
-    LlmClient.any_instance.unstub(:chat)
     stub_claim_extraction
     LlmClient.any_instance.stubs(:chat).with { |args| !args.key?(:tools) }.returns({ content: "NO" })
 
@@ -476,7 +473,6 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "0 claims extracted returns empty audit with unchanged body" do
-    LlmClient.any_instance.unstub(:chat)
     # Return tool_use with empty claims array
     LlmClient.any_instance.stubs(:chat).with do |args|
       args[:tools]&.any? { |t| t[:name] == "report_unsourced_claims" }
@@ -506,7 +502,6 @@ class SourceAuditServiceTest < ActiveSupport::TestCase
   end
 
   test "claim extraction returns malformed response with no tool_use" do
-    LlmClient.any_instance.unstub(:chat)
     # Return plain text content, no tool_use key
     LlmClient.any_instance.stubs(:chat).with do |args|
       args[:tools]&.any? { |t| t[:name] == "report_unsourced_claims" }

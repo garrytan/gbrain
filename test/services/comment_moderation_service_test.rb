@@ -1,6 +1,8 @@
 require "test_helper"
 
 class CommentModerationServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     @user = users(:verified_user)
@@ -75,7 +77,7 @@ class CommentModerationServiceTest < ActiveSupport::TestCase
   end
 
   test "returns default score 50 when tool_use is nil" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ tool_use: nil })
+    stub_anthropic_adapter({ tool_use: nil })
 
     result = CommentModerationService.new(@comment).score
 
@@ -104,7 +106,7 @@ class CommentModerationServiceTest < ActiveSupport::TestCase
   private
 
   def stub_moderation_response(score:, reasoning:)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_tool_response(score: score, reasoning: reasoning))
+    stub_anthropic_adapter(mock_tool_response(score: score, reasoning: reasoning))
   end
 
   def mock_tool_response(score:, reasoning:)

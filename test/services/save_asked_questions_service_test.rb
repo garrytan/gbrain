@@ -1,6 +1,8 @@
 require "test_helper"
 
 class SaveAskedQuestionsServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:verified_user)
     @email = UserEmail.create!(
@@ -15,7 +17,7 @@ class SaveAskedQuestionsServiceTest < ActiveSupport::TestCase
     mock_response = {
       content: '["what neighborhood they live in", "what issue got them fired up"]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_difference "UserMemory.count", 2 do
       SaveAskedQuestionsService.new(@email).extract!
@@ -29,7 +31,7 @@ class SaveAskedQuestionsServiceTest < ActiveSupport::TestCase
 
   test "handles empty response" do
     mock_response = { content: "[]" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_no_difference "UserMemory.count" do
       SaveAskedQuestionsService.new(@email).extract!
@@ -38,7 +40,7 @@ class SaveAskedQuestionsServiceTest < ActiveSupport::TestCase
 
   test "handles malformed JSON" do
     mock_response = { content: "No questions found here." }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_no_difference "UserMemory.count" do
       SaveAskedQuestionsService.new(@email).extract!
@@ -63,7 +65,7 @@ class SaveAskedQuestionsServiceTest < ActiveSupport::TestCase
     mock_response = {
       content: '["what neighborhood they live in", 42, null, {"bad": "object"}, "what issue matters"]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_difference "UserMemory.count", 2 do
       SaveAskedQuestionsService.new(@email).extract!
@@ -77,7 +79,7 @@ class SaveAskedQuestionsServiceTest < ActiveSupport::TestCase
     assert_equal "Actually, where do you live?\n\n-Garry", @email.body
 
     mock_response = { content: '["where they live"]' }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     assert_difference "UserMemory.count", 1 do
       SaveAskedQuestionsService.new(@email).extract!

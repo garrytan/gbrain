@@ -1,6 +1,8 @@
 require "test_helper"
 
 class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @post = posts(:published_post)
     @post.update_columns(
@@ -8,6 +10,11 @@ class GenerateFeaturedImageJobTest < ActiveSupport::TestCase
       featured_content_media_id: nil
     )
     @bundle = @post.content_bundle || create_bundle_for_post(@post)
+
+    # Catch-all default for any AnthropicAdapter chat call not covered by a
+    # more-specific .with(...) matcher below. Required because this class
+    # uses uses_factory_llm_stubs! to opt out of the global setup-block stub.
+    stub_anthropic_adapter
 
     # Stub all external services by default
     stub_concept_generation(["A golden key melting into sand", "A house of cards built from bills", "A cracked foundation with a flower"])

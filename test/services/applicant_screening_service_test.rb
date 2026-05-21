@@ -1,13 +1,15 @@
 require "test_helper"
 
 class ApplicantScreeningServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:regular_user)
     # Ensure user has a membership for essay data
     @user.membership || @user.create_membership!(status: "draft")
 
     # Stub the LLM to return a scoring tool response
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "score_applicant",
@@ -1089,7 +1091,6 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     ])
 
     # LLM should NOT be called — unstub to prove it
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.expects(:chat).never
 
     service = ApplicantScreeningService.new(@user)
@@ -1114,8 +1115,6 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     screening.update!(identity_block_matches: [
       { "id" => 999, "value" => "badguy@evil.com", "block_type" => "email_block", "reason" => "Known bad" }
     ])
-
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.expects(:chat).never
 
     service = ApplicantScreeningService.new(@user)
@@ -1164,8 +1163,6 @@ class ApplicantScreeningServiceTest < ActiveSupport::TestCase
     IdentityBlock.create!(value: @user.email_address, block_type: :email_block,
       blocked_by: users(:admin_user), reason: "Late block")
     IdentityBlock.bust_cache!
-
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.expects(:chat).never
 
     service.rescore!

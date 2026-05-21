@@ -1,6 +1,8 @@
 require "test_helper"
 
 class MediaTextExtractorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @service = MediaTextExtractor.new(verbose: false)
   end

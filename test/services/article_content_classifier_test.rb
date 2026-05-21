@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ArticleContentClassifierTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   LONG_CONTENT = ("San Francisco's housing policy has made great progress this year. " * 10).freeze
 
   setup do

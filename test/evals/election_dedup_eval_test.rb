@@ -6,6 +6,8 @@ require "test_helper"
 #
 # Run: EVAL_VERBOSE=1 bin/test-lane --eval test/evals/election_dedup_eval_test.rb
 class ElectionDedupEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: 1, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
@@ -88,7 +90,6 @@ class ElectionDedupEvalTest < ActiveSupport::TestCase
     end
   else
     setup do
-      AnthropicAdapter.any_instance.unstub(:chat)
       @election = Election.create!(name: "Eval Test Election", date: Date.new(2099, 6, 3))
       @jurisdiction = Jurisdiction.find_or_create_by!(code: "ca_sf", name: "San Francisco", jurisdiction_type: "municipal")
     end

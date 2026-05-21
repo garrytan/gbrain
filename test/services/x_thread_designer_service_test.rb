@@ -1,6 +1,8 @@
 require "test_helper"
 
 class XThreadDesignerServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @x_thread = x_threads(:draft_thread)
     @x_thread.update!(generation_status: nil) # Reset for design
@@ -9,8 +11,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   # ─── Constructor ───────────────────────────────────────────────
 
   test "initializes with Opus model" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({
       content: "I'll design a thread.",
@@ -59,8 +59,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   # ─── design! with create_thread tool call ──────────────────────
 
   test "design extracts thread from create_thread tool call" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     # Simulate: LLM calls create_thread on first iteration
     create_thread_input = {
       "tweets" => [
@@ -107,8 +105,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   test "design sets generation_status to generating then generated" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     statuses = []
 
     # Track status changes
@@ -151,8 +147,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   test "design saves generation_prompt for debugging" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({ content: "No tools.", tool_use: nil })
     AnthropicAdapter.stubs(:new).returns(adapter_mock)
@@ -169,8 +163,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # 4d: Explicitly stubs loop AND nudge — both return text, no tools
   test "design marks failed when LLM never calls create_thread (loop + nudge)" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     # Loop call returns a search tool_use first (to trigger nudge path),
     # then text only (loop ends), then nudge call also returns text only
@@ -203,8 +195,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   test "design marks failed on exception" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).raises(RuntimeError, "API connection failed")
     AnthropicAdapter.stubs(:new).returns(adapter_mock)
@@ -217,8 +207,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   test "design marks failed on empty response" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({ content: nil, tool_use: nil })
     AnthropicAdapter.stubs(:new).returns(adapter_mock)
@@ -232,8 +220,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   # ─── Grok service injection ────────────────────────────────────
 
   test "injects grok_service into GrokXSearchTool during tool execution" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     # Make LLM call grok_x_search then create_thread
     adapter_mock = mock("adapter")
     call_count = 0
@@ -283,8 +269,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   # ─── Exa service injection ────────────────────────────────────
 
   test "injects exa_service into ExaWebSearchTool during tool execution" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns(
       {
@@ -371,8 +355,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # 4b: Loop does research but never calls create_thread → nudge succeeds
   test "nudge succeeds when loop ends without create_thread" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     create_thread_input = {
       "tweets" => [
         { "text" => "Housing in SF is broken 🧵" },
@@ -421,8 +403,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # 4c: Nudge also fails — returns text without tool call
   test "nudge failure still marks thread as failed" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns(
       {
@@ -452,8 +432,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # 4e: Tool raises exception mid-loop — outer rescue catches it
   test "tool exception mid-loop is caught by outer rescue" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns(
       {
@@ -479,8 +457,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # 4f: Tool returns error string mid-loop — LLM recovers and calls create_thread
   test "LLM recovers from tool error string and creates thread" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns(
       # Iteration 1: call search_knowledge
@@ -532,8 +508,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   #   3. Nudge: [original user prompt, assistant tool_use, user tool_result, nudge instruction]
   #
   test "nudge receives full conversation context from loop" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     nudge_messages_captured = nil
     call_count = 0
 
@@ -608,8 +582,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # 4h: Nudge only offers create_thread tool (no research tools)
   test "nudge only offers create_thread tool not research tools" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     nudge_tools_captured = nil
     call_count = 0
 
@@ -852,8 +824,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   # ─── assemble! ──────────────────────────────────────────────
 
   test "assemble! creates thread from atoms via LLM" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({
       content: "Creating thread.",
@@ -886,8 +856,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   test "assemble! marks failed when LLM never calls create_thread" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     # Both initial and nudge calls return text only
     adapter_mock.stubs(:chat).returns({ content: "Here's a thread...", tool_use: nil })
@@ -901,8 +869,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   test "assemble! saves atoms to x_thread" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({
       content: "Creating.",
@@ -926,8 +892,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   test "assemble! catches exceptions and marks failed" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).raises(RuntimeError, "Connection refused")
     AnthropicAdapter.stubs(:new).returns(adapter_mock)
@@ -1204,8 +1168,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
 
   # Integration test: assemble! auto-injects URL when LLM forgets it
   test "assemble! auto-injects article URL when LLM omits it from last tweet" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({
       content: "Creating thread.",
@@ -1304,8 +1266,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   # ─── design! atom injection ──────────────────────────────────
 
   test "design! injects atom context when atoms are present" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     @x_thread.update!(atoms: [
       { "type" => "stat", "content" => "$6.5B/yr forced liquidation", "media_id" => 42 },
       { "type" => "banger_take", "content" => "This is the French wealth tax all over again" }
@@ -1326,8 +1286,6 @@ class XThreadDesignerServiceTest < ActiveSupport::TestCase
   end
 
   test "design! omits atom section when atoms are empty" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     @x_thread.update!(atoms: [])
 
     adapter_mock = mock("adapter")

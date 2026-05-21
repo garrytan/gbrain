@@ -1,10 +1,12 @@
 require "test_helper"
 
 class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   # ─── Step evaluation tests ─────────────────────────────────
 
   test "evaluate_step with quality content returns pass and comment from LLM" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "evaluate_step",
@@ -23,7 +25,7 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
   end
 
   test "evaluate_step with garbage content returns fail with question and no comment" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "evaluate_step",
@@ -44,7 +46,6 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
 
   test "evaluate_step with short content returns fail without LLM call" do
     # Unstub to verify LLM is NOT called
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.expects(:chat).never
 
     result = MembershipApplicationEvaluator.evaluate_step("civic_issues", "short", "Housing")
@@ -52,11 +53,10 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
     assert_not result[:pass]
   ensure
     # Re-stub for other tests
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Stubbed", tool_use: nil })
+    stub_anthropic_adapter({ content: "Stubbed", tool_use: nil })
   end
 
   test "evaluate_step essays with short essay returns fail without LLM" do
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.expects(:chat).never
 
     result = MembershipApplicationEvaluator.evaluate_step(
@@ -68,7 +68,7 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
     assert_not result[:pass]
     assert_match(/complete all four/, result[:question])
   ensure
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Stubbed", tool_use: nil })
+    stub_anthropic_adapter({ content: "Stubbed", tool_use: nil })
   end
 
   test "evaluate_step essays with malformed JSON returns fail" do
@@ -144,7 +144,6 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
   end
 
   test "evaluate_step with copied content returns fail without LLM call" do
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.expects(:chat).never
 
     result = MembershipApplicationEvaluator.evaluate_step(
@@ -154,11 +153,10 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
     assert_not result[:pass]
     assert_match(/Don't just paste the answers/, result[:question])
   ensure
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Stubbed", tool_use: nil })
+    stub_anthropic_adapter({ content: "Stubbed", tool_use: nil })
   end
 
   test "evaluate_step essays batch with one copied essay returns fail without LLM call" do
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.expects(:chat).never
 
     result = MembershipApplicationEvaluator.evaluate_step(
@@ -174,7 +172,7 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
     assert_not result[:pass]
     assert_match(/Don't just paste the answers/, result[:question])
   ensure
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Stubbed", tool_use: nil })
+    stub_anthropic_adapter({ content: "Stubbed", tool_use: nil })
   end
 
   # ─── GL values & voice guidance tests ─────────────────────
@@ -245,7 +243,7 @@ class MembershipApplicationEvaluatorTest < ActiveSupport::TestCase
   # ─── Full evaluation tests ─────────────────────────────────
 
   test "full evaluation passing returns affinity signals" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "evaluate_application",

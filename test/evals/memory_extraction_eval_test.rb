@@ -10,6 +10,8 @@ require_relative "memory_extraction_eval_runner"
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/memory_extraction_eval_test.rb
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/test-lane --eval test/evals/memory_extraction_eval_test.rb
 class MemoryExtractionEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 4).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
@@ -25,7 +27,6 @@ class MemoryExtractionEvalTest < ActiveSupport::TestCase
     setup do
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

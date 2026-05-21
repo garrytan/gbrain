@@ -1,6 +1,8 @@
 require "test_helper"
 
 class BundlePromotionEvaluatorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @worthy_source = ContentSource.create!(
       source_type: :tweet,

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class YouShouldMeetServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @event = events(:launch_party)
     # Make verified_user confirmed (fixture has awaiting_reply)
@@ -62,7 +64,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
 
   test "generate! handles malformed LLM response gracefully" do
     # Return response with no tool_use
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "I can't do that",
       tool_use: nil,
       stop_reason: "end_turn"
@@ -86,7 +88,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
     )
 
     # Phase 1 returns nil (no tool_use) — clustering failed
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "I can't cluster these",
       tool_use: nil,
       stop_reason: "end_turn"
@@ -124,8 +126,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
 
     failed_summary = { content: "Error", tool_use: nil, stop_reason: "end_turn" }
 
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(theme_response)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(theme_response)
       .then.returns(failed_summary)
 
     service = YouShouldMeetService.new(event: @event)
@@ -379,9 +380,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
 
     embedding_a = Array.new(1536) { |i| i.even? ? 0.5 : -0.5 }
     embedding_b = Array.new(1536) { |i| i.even? ? -0.5 : 0.5 }
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(theme_response)
+    stub_anthropic_adapter(theme_response)
     EmbeddingService.stubs(:embed_batch).returns([embedding_a, embedding_b])
 
     service = YouShouldMeetService.new(event: @event)
@@ -394,8 +393,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
   end
 
   test "define_themes returns nil when LLM returns no tool_use" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Error", tool_use: nil, stop_reason: "end_turn" })
+    stub_anthropic_adapter({ content: "Error", tool_use: nil, stop_reason: "end_turn" })
 
     service = YouShouldMeetService.new(event: @event)
     result = service.send(:define_themes, User.where(id: [users(:admin_user).id]))
@@ -419,10 +417,8 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
 
     # Identical embeddings = distance 0 (always too similar)
     identical = Array.new(1536) { 0.5 }
-
-    AnthropicAdapter.any_instance.unstub(:chat)
     # Returns similar themes every time (MAX_THEME_VALIDATION_ATTEMPTS + 1 fallback call)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(always_similar_response)
+    stub_anthropic_adapter(always_similar_response)
     EmbeddingService.stubs(:embed_batch).returns([identical, identical])
 
     service = YouShouldMeetService.new(event: @event)
@@ -467,10 +463,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
     # Distinct embeddings
     embedding_a = Array.new(1536) { |i| i.even? ? 0.5 : -0.5 }
     embedding_b = Array.new(1536) { |i| i.even? ? -0.5 : 0.5 }
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(similar_themes)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(similar_themes)
       .then.returns(distinct_themes)
 
     call_count = 0
@@ -906,7 +899,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
       }],
       stop_reason: "tool_use"
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(empty_response)
+    stub_anthropic_adapter(empty_response)
 
     service = YouShouldMeetService.new(event: @event)
     service.instance_variable_set(:@phase2_warnings, Concurrent::Array.new)
@@ -974,9 +967,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
       }],
       stop_reason: "tool_use"
     }
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(response)
+    stub_anthropic_adapter(response)
 
     service = YouShouldMeetService.new(event: @event)
     llm = LlmClient.new(adapter: AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET))
@@ -1065,8 +1056,7 @@ class YouShouldMeetServiceTest < ActiveSupport::TestCase
       .then.returns([embedding, embedding])                      # profiles (2 attendees)
 
     # LLM calls: theme definition → summary
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(theme_response)
+    AnthropicAdapter.any_instance.stubs(:chat).returns(theme_response)
       .then.returns(stub_summary_for(admin, verified))
   end
 

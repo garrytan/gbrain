@@ -1,6 +1,8 @@
 require "test_helper"
 
 class AutoDraftJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   include ActiveJob::TestHelper
 
   setup do
@@ -30,7 +32,7 @@ class AutoDraftJobTest < ActiveSupport::TestCase
     )
 
     # Stub LLM
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_outreach_email",

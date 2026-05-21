@@ -1,6 +1,8 @@
 require "test_helper"
 
 class AdminEditMemoryExtractorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     @email = UserEmail.create!(
@@ -18,7 +20,7 @@ class AdminEditMemoryExtractorTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Knows Kevin personally","category":"personal","confidence":85}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = AdminEditMemoryExtractor.new(@email).extract!
 
@@ -32,7 +34,7 @@ class AdminEditMemoryExtractorTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Knows the mayor","category":"influence"}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = AdminEditMemoryExtractor.new(@email).extract!
 
@@ -87,7 +89,7 @@ class AdminEditMemoryExtractorTest < ActiveSupport::TestCase
 
   test "handles malformed JSON" do
     mock_response = { content: "Not valid JSON at all" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = AdminEditMemoryExtractor.new(@email).extract!
     assert_equal [], result
@@ -95,7 +97,7 @@ class AdminEditMemoryExtractorTest < ActiveSupport::TestCase
 
   test "handles empty JSON array" do
     mock_response = { content: "[]" }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     result = AdminEditMemoryExtractor.new(@email).extract!
     assert_equal [], result

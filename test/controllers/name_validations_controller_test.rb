@@ -1,8 +1,10 @@
 require "test_helper"
 
 class NameValidationsControllerTest < ActionDispatch::IntegrationTest
+  uses_factory_llm_stubs!
+
   test "POST with valid name returns valid" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       tool_use: [{ name: "validate_name", input: { valid: true, reason: "valid", message: "" } }]
     })
     post validate_name_path, params: { name: "Jane Smith" }

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ImageConceptServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @post = posts(:published_post)
     # Ensure post has ActionText content
@@ -10,7 +12,7 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
 
   def stub_adapter_response(concepts)
     json_body = { "concepts" => concepts }.to_json
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: json_body,
       stop_reason: "end_turn",
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50 }
@@ -54,7 +56,7 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
   end
 
   test "handles JSON wrapped in markdown code fences with language tag" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "```json\n{\"concepts\": [\"A detailed visual scene of a golden key dissolving into sand on a barren landscape\"]}\n```",
       stop_reason: "end_turn",
       metadata: {}
@@ -66,7 +68,7 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
   end
 
   test "handles JSON wrapped in bare markdown code fences" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "```\n{\"concepts\": [\"A detailed visual scene of a golden key dissolving into sand on a barren landscape\"]}\n```",
       stop_reason: "end_turn",
       metadata: {}
@@ -78,7 +80,7 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
   end
 
   test "raises on invalid JSON from model" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "not valid json{{{",
       stop_reason: "end_turn",
       metadata: {}
@@ -99,7 +101,7 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
       "A third visual scene describing textures lighting and composition"
     ]
     json_body = { "concepts" => concepts }.to_json
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: json_body,
       stop_reason: "end_turn",
       metadata: {}
@@ -260,7 +262,7 @@ class ImageConceptServiceTest < ActiveSupport::TestCase
   end
 
   test "raises ConceptGenerationError on empty response from adapter" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       stop_reason: "end_turn",
       metadata: {}

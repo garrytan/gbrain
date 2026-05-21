@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ContentAtomMinerServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @post = posts(:published_post)
     # Set up outline and research_context with representative data

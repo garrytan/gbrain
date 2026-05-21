@@ -10,6 +10,10 @@ ActiveRecord.maintain_test_schema = false
 
 require "rails/test_help"
 require "mocha/minitest"
+# Mocha guardrail: raises if a test stubs a method that doesn't exist on the
+# target. Catches helper-API drift (typos in :chat, renamed methods, missing
+# constants) immediately rather than during the rare failure path.
+Mocha.configure { |c| c.stubbing_non_existent_method = :prevent }
 require "ostruct"
 require_relative "test_helpers/session_test_helper"
 require_relative "test_helpers/outlet_test_helper"
@@ -19,6 +23,7 @@ require_relative "support/failure_scenario_helper"
 require_relative "support/api_fixture_helpers"
 require_relative "support/test_run_reporter"
 require_relative "support/test_diagnostics"
+require_relative "support/llm_stubs"
 require_relative "evals/support/eval_logger"
 
 # Track current test name for memory sampling attribution
@@ -131,6 +136,12 @@ module ActiveSupport
     include AuthorizationTestHelper
     include GateTestHelper
 
+    # LLM stub helpers + per-file opt-out flag (commit 6 adds the setup gate
+    # that reads this flag; commit 16 removes the global any_instance stub).
+    class_attribute :_skip_global_llm_stubs, default: false
+    include LlmStubs
+    extend LlmStubs::ClassMethods
+
     # Add more helper methods to be used by all tests here...
 
     # Helper: build a 1536-dim embedding with value in first two dims, rest zeros.
@@ -165,11 +176,13 @@ module ActiveSupport
       count
     end
 
-    # Shared stub helper for digest writer tests
+    # Shared stub helper for digest writer tests.
+    # Delegates to stub_anthropic_adapter so it inherits the factory-mock
+    # contract and the PROMPT_EVAL gate.
     def stub_digest_writer_response(subject:, body:, article_selections: [], personal_references: {}, action_group_cta: nil)
       input = { subject: subject, body: body, personal_references: personal_references, article_selections: article_selections }
       input[:action_group_cta] = action_group_cta if action_group_cta
-      AnthropicAdapter.any_instance.stubs(:chat).returns({
+      stub_anthropic_adapter({
         tool_use: [{
           name: "write_digest_email",
           input: input
@@ -178,9 +191,9 @@ module ActiveSupport
       })
     end
 
-    # Shared stub helper for event email writer tests
+    # Shared stub helper for event email writer tests.
     def stub_event_email_writer_response(subject:, body:, personal_references: {})
-      AnthropicAdapter.any_instance.stubs(:chat).returns({
+      stub_anthropic_adapter({
         tool_use: [{
           name: "write_event_email",
           input: { subject: subject, body: body, personal_references: personal_references }
@@ -189,9 +202,9 @@ module ActiveSupport
       })
     end
 
-    # Shared stub helper for welcome email generator tests
+    # Shared stub helper for welcome email generator tests.
     def stub_welcome_email_response(subject:, body:)
-      AnthropicAdapter.any_instance.stubs(:chat).returns({
+      stub_anthropic_adapter({
         tool_use: [{
           name: "write_welcome_email",
           input: { subject: subject, body: body }
@@ -298,11 +311,17 @@ module ActiveSupport
         # Stub Groq query simplifier (Captain search optimization)
         GroqQuerySimplifier.any_instance.stubs(:simplify).returns(nil)
 
-        # Stub LLM adapters (not LlmClient - it's just a wrapper)
-        AnthropicAdapter.any_instance.stubs(:chat).returns({
-          content: "Stubbed LLM response",
-          tool_use: nil
-        })
+        # Stub LLM adapters (not LlmClient - it's just a wrapper).
+        # Skipped for test classes that declare uses_factory_llm_stubs! /
+        # uses_real_llm_adapter! — those classes either install their own
+        # factory mocks per-test or exercise the real adapter against the
+        # SDK-level safety net below.
+        unless self.class._skip_global_llm_stubs
+          AnthropicAdapter.any_instance.stubs(:chat).returns({
+            content: "Stubbed LLM response",
+            tool_use: nil
+          })
+        end
 
         # Belt-and-suspenders: even if a test bypasses AnthropicAdapter#chat
         # (reaches into Anthropic::Client directly, or hits a different

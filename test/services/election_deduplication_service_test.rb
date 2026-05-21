@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ElectionDeduplicationServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @election = Election.create!(name: "Test Election", date: Date.new(2026, 6, 3))
     @jurisdiction = Jurisdiction.find_or_create_by!(code: "ca_sf", name: "San Francisco", jurisdiction_type: "municipal")

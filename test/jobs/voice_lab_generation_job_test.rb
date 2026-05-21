@@ -3,6 +3,8 @@
 require "test_helper"
 
 class VoiceLabGenerationJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   test "performs generation for pending run" do
     run = VoiceLabRun.create!(
       user: users(:garry_tan),
@@ -14,7 +16,7 @@ class VoiceLabGenerationJobTest < ActiveSupport::TestCase
       concept: "Test concept"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "# Test\n\nTest output.",
       metadata: { model: "claude-haiku-4-5-20251001", input_tokens: 50, output_tokens: 20, latency_ms: 300 }
     })

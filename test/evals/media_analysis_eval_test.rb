@@ -10,6 +10,8 @@ require_relative "media_analysis_eval_runner"
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/media_analysis_eval_test.rb 2>&1 | tee /tmp/media_analysis_eval.txt &
 #   PROMPT_EVAL=1 bin/test-lane --eval test/evals/media_analysis_eval_test.rb -n /youtube_city_council/
 class MediaAnalysisEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   # Force immediate output (no buffering) so progress is visible in real-time
   $stdout.sync = true
 
@@ -28,7 +30,6 @@ class MediaAnalysisEvalTest < ActiveSupport::TestCase
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
       # Unstub Anthropic for real LLM calls
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     sign_in_as(@admin)
@@ -196,8 +198,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   # ─── Edit tweet ────────────────────────────────────────────────
 
   test "edit_tweet rewrite_to_fit" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Short tweet" })
+    stub_anthropic_adapter({ content: "Short tweet" })
 
     post edit_tweet_admin_x_thread_path(@thread, format: :json),
       params: { position: 0, action_type: "rewrite_to_fit" }
@@ -208,8 +209,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "edit_tweet split" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Part A\n---\nPart B" })
+    stub_anthropic_adapter({ content: "Part A\n---\nPart B" })
 
     post edit_tweet_admin_x_thread_path(@thread, format: :json),
       params: { position: 0, action_type: "split" }
@@ -277,8 +277,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   # ═══════════════════════════════════════════════════════════
 
   test "edit_tweet regenerate action works" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Regenerated tweet text" })
+    stub_anthropic_adapter({ content: "Regenerated tweet text" })
 
     post edit_tweet_admin_x_thread_path(@thread, format: :json),
       params: { position: 0, action_type: "regenerate" }
@@ -395,7 +394,6 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "edit_tweet with service error returns 500" do
-    AnthropicAdapter.any_instance.unstub(:chat)
     AnthropicAdapter.any_instance.stubs(:chat).raises(RuntimeError, "LLM service down")
 
     assert_raises(RuntimeError) do
@@ -697,7 +695,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   # ─── Quick Compose ────────────────────────────────────────────
 
   test "quick_compose creates single-tweet XThread" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "Breaking: test tweet", "strategy": "custom"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -718,7 +716,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "quick_compose sets auto_approve_post for draft posts" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "Draft post tweet", "strategy": "custom"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -733,7 +731,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "quick_compose does not set auto_approve for published posts" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "Published post tweet", "strategy": "custom"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -766,7 +764,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "quick_compose with target_account org creates org thread" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "Org tweet text", "strategy": "custom"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -841,7 +839,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   # ─── Single Mode ──────────────────────────────────────────────
 
   test "quick_compose sets posting_mode to single" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "Single mode tweet", "strategy": "custom"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -856,7 +854,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "regenerate for single mode is synchronous" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "Regenerated single tweet", "strategy": "custom"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -876,7 +874,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   end
 
   test "update_posting_mode to single composes synchronously" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "Switched to single", "strategy": "custom"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }
@@ -956,7 +954,7 @@ class Admin::XThreadsControllerTest < ActionDispatch::IntegrationTest
   test "regenerate for single mode respects max_tweet_chars" do
     @thread.update_columns(posting_mode: "single", max_tweet_chars: 200)
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"tweet_text": "Short tweet", "strategy": "custom"}',
       tool_use: nil,
       metadata: { model: "claude-sonnet-4-6", input_tokens: 100, output_tokens: 50, latency_ms: 500 }

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class PostWorthinessEvaluatorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @x_account = x_accounts(:garrytan)
     @tweet_counter = 9900000000000000000  # Use high IDs to avoid fixture conflicts

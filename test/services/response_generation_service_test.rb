@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ResponseGenerationServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   include ActiveJob::TestHelper
 
   setup do
@@ -12,7 +14,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
   # ============================================
 
   test "generates response email when LLM calls write_reply tool" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tu_1",
@@ -50,8 +52,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
   test "generates response after LLM researches with tools then calls write_reply" do
     ChatTools::SearchKnowledgeTool.any_instance.stubs(:call).returns("Found: Housing article about YIMBY policies")
 
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(
+    AnthropicAdapter.any_instance.stubs(:chat).returns(
         # First call: LLM searches for knowledge
         {
           content: "Let me look that up...",
@@ -93,8 +94,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
   # ============================================
 
   test "falls back to single-shot when tool loop finishes without write_reply" do
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(
+    AnthropicAdapter.any_instance.stubs(:chat).returns(
         # Tool loop: LLM just responds with text, no tool calls
         { content: "Here's what I think...", metadata: {} }
       )
@@ -154,7 +154,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
   end
 
   test "sets correct conversation_id on response email" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tu_1",
@@ -274,7 +274,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
     @reply.stubs(:response_email).returns(nil).then.returns(existing_draft)
 
     # Stub LLM to produce a result so the service tries to create
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tu_1",
@@ -312,7 +312,7 @@ class ResponseGenerationServiceTest < ActiveSupport::TestCase
       received_at: Time.current
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tu_1",

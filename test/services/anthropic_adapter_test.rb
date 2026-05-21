@@ -1,6 +1,11 @@
 require "test_helper"
 
 class AnthropicAdapterTest < ActiveSupport::TestCase
+  # Exercises the real AnthropicAdapter class against the SDK-level safety net
+  # (Anthropic::Resources::Messages stubbed to raise). Skip the global
+  # AnthropicAdapter.any_instance.stubs(:chat) so we test real behavior.
+  uses_real_llm_adapter!
+
   test "defines model constants" do
     assert_equal "claude-sonnet-4-6", AnthropicAdapter::MODEL_SONNET
     assert_equal "claude-opus-4-6", AnthropicAdapter::MODEL_OPUS

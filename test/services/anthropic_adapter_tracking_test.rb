@@ -1,6 +1,10 @@
 require "test_helper"
 
 class AnthropicAdapterTrackingTest < ActiveSupport::TestCase
+  # Exercises real AnthropicAdapter cost/token tracking; skip the global
+  # any_instance chat stub which would intercept the real .chat path.
+  uses_real_llm_adapter!
+
   setup do
     @adapter = AnthropicAdapter.new(model: AnthropicAdapter::MODEL_SONNET)
     @mock_response = stub(

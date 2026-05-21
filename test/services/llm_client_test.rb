@@ -1,6 +1,10 @@
 require "test_helper"
 
 class LlmClientTest < ActiveSupport::TestCase
+  # Exercises real LlmClient wrapper behavior; skip the global any_instance
+  # chat stub so the wrapper's delegation can be observed directly.
+  uses_real_llm_adapter!
+
   test "initializes with default adapter" do
     client = LlmClient.new
     assert_kind_of LlmClient, client

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ChatMessageClassifierServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @service = ChatMessageClassifierService.new(verbose: false)
     # Use a fresh conversation to avoid fixture messages interfering
@@ -43,7 +45,7 @@ class ChatMessageClassifierServiceTest < ActiveSupport::TestCase
     )
 
     # Stub LLM to return housing channel
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"index": 1, "channel": "housing", "confidence": "high", "reasoning": "about housing"}]'
     })
 
@@ -67,7 +69,7 @@ class ChatMessageClassifierServiceTest < ActiveSupport::TestCase
       content: "Tell me about crime stats"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"index": 1, "channel": "public_safety", "confidence": "high", "reasoning": "crime topic"}]'
     })
 
@@ -110,7 +112,7 @@ class ChatMessageClassifierServiceTest < ActiveSupport::TestCase
       content: "What's for lunch?"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"index": 1, "channel": null, "confidence": "low", "reasoning": "not political"}]'
     })
 
@@ -130,7 +132,7 @@ class ChatMessageClassifierServiceTest < ActiveSupport::TestCase
     msg1 = ChatMessage.create!(chat_conversation: @conversation, role: "user", content: "Housing question")
     msg2 = ChatMessage.create!(chat_conversation: conv2, role: "user", content: "Crime question")
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"index": 1, "channel": "housing", "confidence": "high", "reasoning": "housing"}, {"index": 2, "channel": "public_safety", "confidence": "high", "reasoning": "crime"}]'
     })
 

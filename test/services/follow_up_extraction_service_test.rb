@@ -1,6 +1,8 @@
 require "test_helper"
 
 class FollowUpExtractionServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:verified_user)
     # Use conversation :two to avoid fixture follow-ups linked to :one
@@ -35,7 +37,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
         ]
       JSON
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(@llm_response)
+    stub_anthropic_adapter(@llm_response)
   end
 
   test "extracts follow-ups from ChatConversation" do
@@ -99,7 +101,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "empty array from LLM returns no follow-ups" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "[]" })
+    stub_anthropic_adapter({ content: "[]" })
 
     service = FollowUpExtractionService.new(source: @conversation)
     result = service.extract!
@@ -108,7 +110,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "handles JSON wrapped in markdown code fences" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "```json\n[{\"prompt\": \"Did you attend the meeting?\", \"context\": \"User wanted to go\", \"topic_category\": \"civic\", \"priority\": 1}]\n```"
     })
 
@@ -120,7 +122,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "malformed JSON returns empty array" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "not valid json at all" })
+    stub_anthropic_adapter({ content: "not valid json at all" })
 
     service = FollowUpExtractionService.new(source: @conversation)
     result = service.extract!
@@ -129,7 +131,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "invalid topic_category falls back to personal" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"prompt": "Test question?", "topic_category": "bogus_category", "priority": 0}]'
     })
 
@@ -141,7 +143,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "nil topic_category stays nil" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"prompt": "Test question?", "priority": 0}]'
     })
 
@@ -153,7 +155,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "priority out of range is clamped" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"prompt": "High priority?", "topic_category": "issue", "priority": 10}]'
     })
 
@@ -164,7 +166,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "negative priority is clamped to 0" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"prompt": "Low priority?", "topic_category": "issue", "priority": -5}]'
     })
 
@@ -185,7 +187,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
 
   test "limits to 3 follow-ups even if LLM returns more" do
     four_items = 4.times.map { |i| { "prompt" => "Question #{i}?", "priority" => 0 } }
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: four_items.to_json })
+    stub_anthropic_adapter({ content: four_items.to_json })
 
     service = FollowUpExtractionService.new(source: @conversation)
     result = service.extract!
@@ -200,7 +202,7 @@ class FollowUpExtractionServiceTest < ActiveSupport::TestCase
   end
 
   test "skips follow-ups with blank prompts" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '[{"prompt": "", "topic_category": "issue"}, {"prompt": "Valid question?", "topic_category": "civic"}]'
     })
 

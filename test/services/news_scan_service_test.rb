@@ -1,11 +1,11 @@
 require "test_helper"
 
 class NewsScanServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     # Unstub so we can set up more specific stubs
     ExaService.any_instance.unstub(:search)
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     @service = NewsScanService.new(verbose: false)
     @housing = channels(:housing)
     @public_safety = channels(:public_safety)
@@ -81,7 +81,7 @@ class NewsScanServiceTest < ActiveSupport::TestCase
     stub_exa_empty(except: /Housing/)
 
     # Stub LLM to return a cluster
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tool_1",
@@ -185,7 +185,7 @@ class NewsScanServiceTest < ActiveSupport::TestCase
       { title: "A3", url: "https://example.com/3", text: "T3" }
     ])
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tool_1",
@@ -257,7 +257,7 @@ class NewsScanServiceTest < ActiveSupport::TestCase
       { title: "A3", url: "https://example.com/s3", text: "T3" }
     ])
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tool_1",
@@ -410,7 +410,7 @@ class NewsScanServiceTest < ActiveSupport::TestCase
   end
 
   def stub_llm_empty
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "No clusters to produce.",
       tool_use: nil,
       stop_reason: "end_turn",

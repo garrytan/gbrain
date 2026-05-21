@@ -12,6 +12,8 @@ require "test_helper"
 # Stubs FirecrawlService and AnthropicAdapter with canned responses so the
 # test is fast and deterministic.
 class BallotpediaDiscoveryPipelineTest < ActionDispatch::IntegrationTest
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     @scraper = BallotpediaScraperService.new(verbose: false)
@@ -148,7 +150,7 @@ class BallotpediaDiscoveryPipelineTest < ActionDispatch::IntegrationTest
   end
 
   def stub_haiku(response)
-    AnthropicAdapter.any_instance.stubs(:chat).returns(response)
+    stub_anthropic_adapter(response)
   end
 
   def assert_no_contamination_patterns(races)

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class MediaAnalysisServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @source = ContentSource.create!(
       source_type: :youtube_video,
@@ -30,7 +32,7 @@ class MediaAnalysisServiceTest < ActiveSupport::TestCase
       "notable_claims" => [{ "claim" => "$5M needed for housing", "speaker" => "Smith", "verifiable" => true }]
     }.to_json
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: valid_json })
+    stub_anthropic_adapter({ content: valid_json })
 
     result = MediaAnalysisService.analyze!(@media)
 
@@ -43,7 +45,7 @@ class MediaAnalysisServiceTest < ActiveSupport::TestCase
   test "analyze! handles markdown-wrapped JSON" do
     wrapped_json = "```json\n{\"summary\": \"Test summary\", \"key_beats\": []}\n```"
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: wrapped_json })
+    stub_anthropic_adapter({ content: wrapped_json })
 
     result = MediaAnalysisService.analyze!(@media)
 
@@ -55,7 +57,7 @@ class MediaAnalysisServiceTest < ActiveSupport::TestCase
     # Prefix text before JSON
     bad_response = "Here is my analysis:\n{\"summary\": \"Extracted summary\", \"key_beats\": []}"
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: bad_response })
+    stub_anthropic_adapter({ content: bad_response })
 
     result = MediaAnalysisService.analyze!(@media)
 
@@ -63,7 +65,7 @@ class MediaAnalysisServiceTest < ActiveSupport::TestCase
   end
 
   test "analyze! stores error on completely unparseable response" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "This is not JSON at all" })
+    stub_anthropic_adapter({ content: "This is not JSON at all" })
 
     result = MediaAnalysisService.analyze!(@media)
 
@@ -72,7 +74,7 @@ class MediaAnalysisServiceTest < ActiveSupport::TestCase
   end
 
   test "analyze! stores error on empty response" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "" })
+    stub_anthropic_adapter({ content: "" })
 
     result = MediaAnalysisService.analyze!(@media)
 
@@ -92,7 +94,7 @@ class MediaAnalysisServiceTest < ActiveSupport::TestCase
   end
 
   test "analyze! sets analysis_completed_at on success" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"summary": "Test", "key_beats": []}'
     })
 
@@ -153,7 +155,7 @@ class MediaAnalysisServiceTest < ActiveSupport::TestCase
       visual_description: "A photo showing a protest outside city hall with signs about housing costs"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: '{"summary": "Protest about housing", "key_beats": [], "story_angles": []}'
     })
 

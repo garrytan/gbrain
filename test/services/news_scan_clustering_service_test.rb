@@ -1,10 +1,10 @@
 require "test_helper"
 
 class NewsScanClusteringServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     # Unstub for these tests — we mock at a lower level
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     @scan = NewsScan.create!
     @channel = channels(:housing)
     @service = NewsScanClusteringService.new(verbose: false)
@@ -117,7 +117,7 @@ class NewsScanClusteringServiceTest < ActiveSupport::TestCase
   end
 
   test "cluster! returns empty array when LLM returns no tool response" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "I can't produce clusters.",
       tool_use: nil,
       stop_reason: "end_turn",
@@ -130,7 +130,7 @@ class NewsScanClusteringServiceTest < ActiveSupport::TestCase
   end
 
   test "cluster! returns empty array when LLM returns invalid format" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{ id: "tool_1", name: "produce_briefing", input: { "clusters" => "not an array" } }],
       stop_reason: "tool_use",
@@ -206,7 +206,7 @@ class NewsScanClusteringServiceTest < ActiveSupport::TestCase
   test "cluster_for_story! returns empty array when LLM returns no response" do
     story = Story.create!(title: "SF Mayor Race", status: "published")
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Can't cluster.", tool_use: nil, stop_reason: "end_turn", metadata: {}
     })
 
@@ -275,7 +275,7 @@ class NewsScanClusteringServiceTest < ActiveSupport::TestCase
   private
 
   def stub_llm_response(clusters:)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "tool_1",

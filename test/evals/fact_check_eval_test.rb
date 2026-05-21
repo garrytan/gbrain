@@ -11,6 +11,8 @@ require_relative "fact_check_eval_runner"
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/test-lane --eval test/evals/fact_check_eval_test.rb
 #   PROMPT_EVAL=1 bin/test-lane --eval test/evals/fact_check_eval_test.rb -n /known_factual_error/
 class FactCheckEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   # Force immediate output (no buffering) so progress is visible in real-time
   $stdout.sync = true
 
@@ -29,7 +31,6 @@ class FactCheckEvalTest < ActiveSupport::TestCase
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
       # Unstub Anthropic for real LLM calls
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

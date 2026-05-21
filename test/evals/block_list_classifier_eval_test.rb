@@ -6,6 +6,8 @@ require "test_helper"
 #
 # Run: EVAL_VERBOSE=1 bin/test-lane --eval test/evals/block_list_classifier_eval_test.rb
 class BlockListClassifierEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: 1, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
@@ -40,7 +42,6 @@ class BlockListClassifierEvalTest < ActiveSupport::TestCase
   else
     setup do
       # Unstub AnthropicAdapter for real LLM calls
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     test "classifier produces valid structured output for all fixture accounts" do

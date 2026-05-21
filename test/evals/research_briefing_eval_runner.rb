@@ -174,8 +174,6 @@ class ResearchBriefingEvalRunner
     start = Time.current
 
     # Unstub Anthropic for real API calls
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     service = ResearchBriefingService.new(bundle, research: research, outline: outline)
     briefing = service.generate!
 
@@ -230,8 +228,6 @@ class ResearchBriefingEvalRunner
     criteria = (expectation["criteria"] || {}).transform_keys(&:to_sym).transform_values(&:to_f)
 
     # Unstub for judge call too
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     judge = ResearchBriefingJudge.new
     result = judge.evaluate(@test_case, briefing, criteria)
     @last_judge_scores = result[:scores]

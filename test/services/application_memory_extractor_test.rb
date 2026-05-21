@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:verified_user)
     @membership = @user.membership
@@ -17,7 +19,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
         {"content":"Admires Scott Wiener for SB-35 legislation","category":"politician","confidence":85,"channel_name":"Scott Wiener"}
       ]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = ApplicationMemoryExtractor.new(@user).extract!
 
@@ -39,7 +41,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Supports more housing construction","category":"issue","confidence":80,"channel_name":"housing"}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = ApplicationMemoryExtractor.new(@user).extract!
 
@@ -54,7 +56,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Admires Scott Wiener for pragmatic housing legislation","category":"politician","confidence":80}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = ApplicationMemoryExtractor.new(@user).extract!
 
@@ -110,7 +112,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
   end
 
   test "handles malformed JSON gracefully" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Here are some thoughts but no JSON" })
+    stub_anthropic_adapter({ content: "Here are some thoughts but no JSON" })
 
     assert_no_difference "UserMemory.count" do
       result = ApplicationMemoryExtractor.new(@user).extract!
@@ -119,7 +121,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
   end
 
   test "handles empty JSON array" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "[]" })
+    stub_anthropic_adapter({ content: "[]" })
 
     assert_no_difference "UserMemory.count" do
       result = ApplicationMemoryExtractor.new(@user).extract!
@@ -135,7 +137,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
         {"content":null,"category":"personal","confidence":50}
       ]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = ApplicationMemoryExtractor.new(@user).extract!
     assert_equal 1, memories.size
@@ -146,7 +148,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"Some fact","category":"invalid_category","confidence":70}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = ApplicationMemoryExtractor.new(@user).extract!
     assert_equal 1, memories.size
@@ -160,7 +162,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
         {"content":"Low confidence fact","category":"personal","confidence":-10}
       ]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = ApplicationMemoryExtractor.new(@user).extract!
     assert_equal 2, memories.size
@@ -172,7 +174,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
     mock_response = {
       content: '[{"content":"No confidence specified","category":"personal"}]'
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(mock_response)
+    stub_anthropic_adapter(mock_response)
 
     memories = ApplicationMemoryExtractor.new(@user).extract!
     assert_equal 1, memories.size
@@ -180,6 +182,7 @@ class ApplicationMemoryExtractorTest < ActiveSupport::TestCase
   end
 
   test "uses Haiku model" do
+    stub_anthropic_adapter({ content: "[]" })
     constructed_model = nil
     original_new = AnthropicAdapter.method(:new)
     AnthropicAdapter.stubs(:new).with { |kwargs|

@@ -10,6 +10,8 @@ require_relative "research_briefing_eval_runner"
 #   EVAL_VERBOSE=1 bin/test-lane --eval test/evals/research_briefing_eval_test.rb 2>&1 | tee /tmp/briefing_eval.txt &
 #   EVAL_VERBOSE=1 bin/test-lane --eval test/evals/research_briefing_eval_test.rb -n /housing_policy/
 class ResearchBriefingEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 4).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
@@ -26,7 +28,6 @@ class ResearchBriefingEvalTest < ActiveSupport::TestCase
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
       # Unstub Anthropic for real LLM calls
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

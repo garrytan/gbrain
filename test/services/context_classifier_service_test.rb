@@ -3,6 +3,8 @@
 require "test_helper"
 
 class ContextClassifierServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @post = posts(:published_post)
   end
@@ -34,7 +36,7 @@ class ContextClassifierServiceTest < ActiveSupport::TestCase
   end
 
   test "classify returns nil when tool_use is empty" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: nil,
       metadata: { input_tokens: 100, output_tokens: 50 }
@@ -58,7 +60,7 @@ class ContextClassifierServiceTest < ActiveSupport::TestCase
   private
 
   def stub_classify_response(article_type, confidence, notes)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         id: "toolu_test",

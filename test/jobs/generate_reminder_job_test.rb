@@ -1,6 +1,8 @@
 require "test_helper"
 
 class GenerateReminderJobTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:verified_user)
 
@@ -37,7 +39,7 @@ class GenerateReminderJobTest < ActiveSupport::TestCase
   end
 
   test "generates reminder body from LLM" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "",
       tool_use: [{
         name: "write_reply",

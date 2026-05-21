@@ -77,8 +77,6 @@ class StoryRegenerationEvalRunner
     story = create_test_data
 
     # Run real regeneration service
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     service = StoryRegenerationService.new(story)
     revision_instructions = @test_case["revision_instructions"]
     service.regenerate!(revision_instructions: revision_instructions)

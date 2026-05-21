@@ -11,6 +11,8 @@ require_relative "membership_gate_eval_runner"
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/rails test test/evals/membership_gate_eval_test.rb
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/rails test test/evals/membership_gate_eval_test.rb -n /yimby/ 2>&1 | tee /tmp/gate_eval.txt &
 class MembershipGateEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   # No DB needed — evaluate_step is a pure class method.
   # Keep transactional_tests ON (default) so parallel workers don't trigger
   # fixture truncation which deadlocks on FK constraints in dev data.
@@ -34,7 +36,6 @@ class MembershipGateEvalTest < ActiveSupport::TestCase
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
       # Unstub Anthropic for real LLM calls
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

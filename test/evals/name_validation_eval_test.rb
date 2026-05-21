@@ -11,6 +11,8 @@ require_relative "name_validation_eval_runner"
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/test-lane --eval test/evals/name_validation_eval_test.rb
 #   PROMPT_EVAL=1 EVAL_VERBOSE=1 bin/test-lane --eval test/evals/name_validation_eval_test.rb -n /famous/
 class NameValidationEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   # Haiku calls are fast (~2s). 8 workers keeps the API saturated.
@@ -28,7 +30,6 @@ class NameValidationEvalTest < ActiveSupport::TestCase
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
       # Unstub Anthropic for real LLM calls
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

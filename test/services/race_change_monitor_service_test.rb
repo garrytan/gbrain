@@ -1,6 +1,8 @@
 require "test_helper"
 
 class RaceChangeMonitorServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @election = elections(:november_2026)
     @race = races(:sf_mayor_2026)
@@ -57,7 +59,7 @@ class RaceChangeMonitorServiceTest < ActiveSupport::TestCase
         }
       }]
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     result = @service.monitor!(election: @election)
     assert result[:alerts_created] >= 1
@@ -97,7 +99,7 @@ class RaceChangeMonitorServiceTest < ActiveSupport::TestCase
         }
       }]
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     result = @service.monitor!(election: @election)
     assert result[:alerts_created] >= 1
@@ -140,7 +142,7 @@ class RaceChangeMonitorServiceTest < ActiveSupport::TestCase
         }
       }]
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     before_count = RaceChangeAlert.where(race: @race, person_name: "Daniel Lurie").count
     @service.monitor!(election: @election)
@@ -182,7 +184,7 @@ class RaceChangeMonitorServiceTest < ActiveSupport::TestCase
         }
       }]
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     @service.monitor!(election: @election)
 
@@ -219,7 +221,7 @@ class RaceChangeMonitorServiceTest < ActiveSupport::TestCase
         }
       }]
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     @service.monitor!(election: @election)
 
@@ -247,7 +249,7 @@ class RaceChangeMonitorServiceTest < ActiveSupport::TestCase
         input: { "changes" => [] }
       }]
     }
-    AnthropicAdapter.any_instance.stubs(:chat).returns(haiku_response)
+    stub_anthropic_adapter(haiku_response)
 
     result = @service.monitor!(election: @election)
     assert_equal 0, result[:alerts_created]

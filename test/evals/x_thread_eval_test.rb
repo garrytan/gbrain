@@ -4,6 +4,8 @@ require "test_helper"
 require_relative "x_thread_eval_runner"
 
 class XThreadEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0)
@@ -20,7 +22,6 @@ class XThreadEvalTest < ActiveSupport::TestCase
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
       # Unstub Anthropic for real LLM calls
-      AnthropicAdapter.any_instance.unstub(:chat)
       # Unstub Grok for real search (if EVAL_GROK=1, otherwise leave stubbed)
       unless ENV["EVAL_GROK"] == "1"
         GrokSearchService.any_instance.stubs(:x_search).returns([])

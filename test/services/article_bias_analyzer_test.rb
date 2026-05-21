@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   LONG_CONTENT = ("San Francisco's housing policy has made great progress this year. " * 10).freeze
 
   setup do
@@ -65,8 +67,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
 
     # Stub both passes using sequence
     call_seq = sequence("llm_calls")
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(@extraction_response).then
+    AnthropicAdapter.any_instance.stubs(:chat).returns(@extraction_response).then
       .returns(@judgment_response)
   end
 
@@ -119,8 +120,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
 
   test "bias_score is clamped to -100..100" do
     @judgment_response[:tool_use].first[:input][:bias_score] = 200
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(@extraction_response).then
+    AnthropicAdapter.any_instance.stubs(:chat).returns(@extraction_response).then
       .returns(@judgment_response)
 
     result = ArticleBiasAnalyzer.new(@source).analyze!
@@ -129,8 +129,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
 
   test "quality_score is clamped to 0..100" do
     @judgment_response[:tool_use].first[:input][:quality_score] = -10
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(@extraction_response).then
+    AnthropicAdapter.any_instance.stubs(:chat).returns(@extraction_response).then
       .returns(@judgment_response)
 
     result = ArticleBiasAnalyzer.new(@source).analyze!
@@ -150,7 +149,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "raises Error when extraction returns no tool_use" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "I can't analyze this",
       tool_use: nil,
       metadata: { input_tokens: 100, output_tokens: 50 }
@@ -162,8 +161,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
   end
 
   test "raises Error when judgment returns no tool_use" do
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(@extraction_response).then
+    AnthropicAdapter.any_instance.stubs(:chat).returns(@extraction_response).then
       .returns({ content: "", tool_use: nil, metadata: {} })
 
     assert_raises(ArticleBiasAnalyzer::Error) do
@@ -245,8 +243,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
     @judgment_response[:tool_use].first[:input][:loaded_language] = []
     @judgment_response[:tool_use].first[:input][:unsubstantiated_claims] = []
     @judgment_response[:tool_use].first[:input][:key_concerns] = []
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(@extraction_response).then
+    AnthropicAdapter.any_instance.stubs(:chat).returns(@extraction_response).then
       .returns(@judgment_response)
 
     result = ArticleBiasAnalyzer.new(@source).analyze!
@@ -259,8 +256,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
   test "handles nil arrays in judgment response gracefully" do
     @judgment_response[:tool_use].first[:input][:logical_fallacies] = nil
     @judgment_response[:tool_use].first[:input][:loaded_language] = nil
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(@extraction_response).then
+    AnthropicAdapter.any_instance.stubs(:chat).returns(@extraction_response).then
       .returns(@judgment_response)
 
     result = ArticleBiasAnalyzer.new(@source).analyze!
@@ -295,8 +291,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
     blog_source.update_columns(raw_content: LONG_CONTENT)
 
     # Stub both passes
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(@extraction_response).then
+    AnthropicAdapter.any_instance.stubs(:chat).returns(@extraction_response).then
       .returns(@judgment_response)
 
     result = ArticleBiasAnalyzer.new(blog_source).analyze!
@@ -333,8 +328,7 @@ class ArticleBiasAnalyzerTest < ActiveSupport::TestCase
   test "analyze! returns empty arrays when extraction has no mentions" do
     @extraction_response[:tool_use].first[:input].delete(:mentioned_figures)
     @extraction_response[:tool_use].first[:input].delete(:mentioned_entities)
-    AnthropicAdapter.any_instance.stubs(:chat)
-      .returns(@extraction_response).then
+    AnthropicAdapter.any_instance.stubs(:chat).returns(@extraction_response).then
       .returns(@judgment_response)
 
     result = ArticleBiasAnalyzer.new(@source).analyze!

@@ -3,6 +3,8 @@
 require "test_helper"
 
 class VoiceLabServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @user = users(:garry_tan)
     @voice = writing_voices(:garry_voice)
@@ -15,7 +17,7 @@ class VoiceLabServiceTest < ActiveSupport::TestCase
       concept: "Housing policy in SF"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "# Housing Crisis\n\nSan Francisco needs more housing.",
       content_blocks: [],
       tool_use: nil,
@@ -45,7 +47,7 @@ class VoiceLabServiceTest < ActiveSupport::TestCase
       concept: "Tech industry trends"
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Tech is changing fast.",
       metadata: { model: "claude-sonnet-4-6", input_tokens: 200, output_tokens: 100, latency_ms: 1000 }
     })

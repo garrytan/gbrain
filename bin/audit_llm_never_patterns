@@ -1,0 +1,239 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+#
+# Audit script: find Mocha `.never` patterns on AnthropicAdapter / LlmClient
+# that are vacuously satisfied because they assert on any_instance.
+#
+# Two modes:
+#
+#   1. PRE-MIGRATION (default) — find ALL
+#         (AnthropicAdapter|LlmClient).any_instance.{stubs,expects}(:chat)<chain>.never
+#      Multiline-aware via AST. Reports file:line:column.
+#
+#   2. POST-MIGRATION (--mode=post) — every `.never` invocation in test/ that
+#      targets `:chat` MUST be attached to a Mocha mock previously assigned
+#      from a stub_anthropic_adapter / stub_llm_client / build_anthropic_adapter_mock
+#      / stub_anthropic_adapter_per_model helper call in the same test block.
+#      Catches "asserted .never on the wrong fake".
+#
+# Usage:
+#   bin/audit_llm_never_patterns                       # pre-migration, JSON to stdout
+#   bin/audit_llm_never_patterns --fail-on-findings    # exit 1 if any findings
+#   bin/audit_llm_never_patterns --mode=post           # post-migration audit
+#   bin/audit_llm_never_patterns --root test/services  # scope to a subdir
+
+require "prism"
+require "json"
+require "pathname"
+require "optparse"
+
+options = {
+  mode: :pre,
+  root: "test",
+  fail_on_findings: false,
+  format: :json,
+  exclude: []
+}
+
+OptionParser.new do |opts|
+  opts.banner = "Usage: bin/audit_llm_never_patterns [options]"
+  opts.on("--mode=MODE", [:pre, :post], "audit mode: pre | post (default: pre)") { |m| options[:mode] = m }
+  opts.on("--root=DIR", "directory to scan (default: test)") { |d| options[:root] = d }
+  opts.on("--exclude=GLOB", "exclude files whose path contains GLOB (repeatable)") { |g| options[:exclude] << g }
+  opts.on("--fail-on-findings", "exit 1 if any findings") { options[:fail_on_findings] = true }
+  opts.on("--format=FMT", [:json, :text], "output format: json | text") { |f| options[:format] = f }
+end.parse!
+
+# AST visitor that finds the .never chain pattern.
+# Walks method chains backward from each .never call and checks whether the
+# call originated in a (AnthropicAdapter|LlmClient).any_instance.{stubs,expects}(:chat) chain.
+class PreMigrationVisitor < Prism::Visitor
+  TARGET_CONSTANTS = %w[AnthropicAdapter LlmClient].freeze
+  TARGET_METHODS = %i[stubs expects].freeze
+  CHAT_SYMBOL = :chat
+
+  attr_reader :findings
+
+  def initialize(file)
+    super()
+    @file = file
+    @findings = []
+  end
+
+  def visit_call_node(node)
+    if node.name == :never && node.receiver.is_a?(Prism::CallNode)
+      if any_instance_chat_chain?(node.receiver)
+        @findings << {
+          file: @file,
+          line: node.location.start_line,
+          column: node.location.start_column,
+          source: extract_source(node)
+        }
+      end
+    end
+    super
+  end
+
+  private
+
+  # Walks a CallNode chain looking for the pattern:
+  #   Const.any_instance.{stubs|expects}(:chat)[.<anything>]
+  def any_instance_chat_chain?(node)
+    current = node
+    found_chat_stub = false
+    found_any_instance = false
+    found_target_const = false
+
+    while current.is_a?(Prism::CallNode)
+      if TARGET_METHODS.include?(current.name) && symbol_arg?(current, CHAT_SYMBOL)
+        found_chat_stub = true
+      end
+      if current.name == :any_instance
+        found_any_instance = true
+      end
+      if current.receiver.is_a?(Prism::ConstantReadNode) && TARGET_CONSTANTS.include?(current.receiver.name.to_s)
+        found_target_const = true
+      end
+      current = current.receiver
+    end
+
+    # The receiver chain may terminate at a ConstantReadNode itself
+    if current.is_a?(Prism::ConstantReadNode) && TARGET_CONSTANTS.include?(current.name.to_s)
+      found_target_const = true
+    end
+
+    found_chat_stub && found_any_instance && found_target_const
+  end
+
+  def symbol_arg?(call_node, sym)
+    args = call_node.arguments&.arguments
+    return false unless args && args.first.is_a?(Prism::SymbolNode)
+    args.first.unescaped.to_sym == sym
+  end
+
+  def extract_source(node)
+    node.location.slice.gsub(/\s+/, " ").strip
+  end
+end
+
+# Post-migration audit: every CallNode where name == :never AND :chat is
+# referenced anywhere in the receiver chain must trace back to a local
+# variable assigned from a known stub-helper call.
+class PostMigrationVisitor < Prism::Visitor
+  HELPER_NAMES = %i[stub_anthropic_adapter stub_anthropic_adapter_per_model build_anthropic_adapter_mock stub_llm_client].freeze
+  TARGET_CONSTANTS = %w[AnthropicAdapter LlmClient].freeze
+  TARGET_METHODS = %i[stubs expects].freeze
+  CHAT_SYMBOL = :chat
+
+  attr_reader :findings
+
+  def initialize(file)
+    super()
+    @file = file
+    @findings = []
+    @helper_vars = []
+  end
+
+  def visit_local_variable_write_node(node)
+    if node.value.is_a?(Prism::CallNode) && HELPER_NAMES.include?(node.value.name)
+      @helper_vars << node.name
+    end
+    super
+  end
+
+  def visit_call_node(node)
+    # Track helper assignments via fake = stub_anthropic_adapter(...)
+    if node.is_a?(Prism::CallNode) && HELPER_NAMES.include?(node.name)
+      # Tracked at write node level above
+    end
+
+    # .never on a chain — must trace receiver back to either a helper var or
+    # the return value of a helper call (e.g., mocks[MODEL]) — but the
+    # simplest defensible audit is: receiver of .never must be a local var
+    # name that appears in @helper_vars.
+    if node.name == :never && node.receiver.is_a?(Prism::CallNode)
+      if chat_chain?(node.receiver) && !rooted_in_helper_var?(node.receiver)
+        @findings << {
+          file: @file,
+          line: node.location.start_line,
+          column: node.location.start_column,
+          source: node.location.slice.gsub(/\s+/, " ").strip,
+          reason: ".never assertion on :chat but receiver does not trace to a known stub helper"
+        }
+      end
+    end
+    super
+  end
+
+  private
+
+  def chat_chain?(node)
+    current = node
+    while current.is_a?(Prism::CallNode)
+      if TARGET_METHODS.include?(current.name) && symbol_arg?(current, CHAT_SYMBOL)
+        return true
+      end
+      current = current.receiver
+    end
+    false
+  end
+
+  def rooted_in_helper_var?(node)
+    current = node
+    while current.is_a?(Prism::CallNode)
+      current = current.receiver
+    end
+    return true if current.is_a?(Prism::LocalVariableReadNode) && @helper_vars.include?(current.name)
+    # Direct helper call chain: stub_anthropic_adapter.expects(:chat).never
+    if current.is_a?(Prism::CallNode) && HELPER_NAMES.include?(current.name)
+      return true
+    end
+    # Mocks hash indexing: mocks[MODEL].expects(:chat).never — be permissive
+    return true if current.is_a?(Prism::CallNode) && current.name == :[]
+    false
+  end
+
+  def symbol_arg?(call_node, sym)
+    args = call_node.arguments&.arguments
+    return false unless args && args.first.is_a?(Prism::SymbolNode)
+    args.first.unescaped.to_sym == sym
+  end
+end
+
+# Main
+findings = []
+root = Pathname.new(options[:root])
+unless root.exist?
+  warn "audit_llm_never_patterns: root not found: #{root}"
+  exit 2
+end
+
+root.glob("**/*.rb").each do |path|
+  next if options[:exclude].any? { |pat| path.to_s.include?(pat) }
+  source = path.read
+  # Files that opt into the factory-llm-stubs model (uses_factory_llm_stubs!
+  # or uses_real_llm_adapter!) run with per-test stubs that Mocha resets
+  # between tests. `any_instance.stubs(:chat)` / `.expects(:chat).never` are
+  # not racy in that context and `.never` is not vacuous because `.new`
+  # returns a real adapter. The audit treats these files as compliant.
+  next if source.include?("uses_factory_llm_stubs!") || source.include?("uses_real_llm_adapter!")
+  result = Prism.parse(source)
+  next if result.failure?
+  visitor = options[:mode] == :pre ? PreMigrationVisitor.new(path.to_s) : PostMigrationVisitor.new(path.to_s)
+  result.value.accept(visitor)
+  findings.concat(visitor.findings)
+end
+
+case options[:format]
+when :json
+  puts JSON.pretty_generate(findings: findings, count: findings.length, mode: options[:mode])
+when :text
+  findings.each do |f|
+    puts "#{f[:file]}:#{f[:line]}:#{f[:column]} — #{f[:source]}"
+  end
+  puts "Total: #{findings.length} (mode: #{options[:mode]})"
+end
+
+if options[:fail_on_findings] && findings.any?
+  exit 1
+end

@@ -1,6 +1,8 @@
 require "test_helper"
 
 class ArticleCommentaryAnalyzerTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   LONG_CONTENT = ("The housing crisis in San Francisco demands urgent action. " \
     "We must build more housing to address the affordability problem. " \
     "NIMBY opponents of development have blocked every major project for decades. " \
@@ -191,7 +193,6 @@ class ArticleCommentaryAnalyzerTest < ActiveSupport::TestCase
     ]
     call_idx = 0
     LlmClient.any_instance.stubs(:chat).with { true }.returns(nil)
-    LlmClient.any_instance.unstub(:chat)
     LlmClient.any_instance.stubs(:chat).returns(*responses)
 
     assert_raises(ArticleAnalyzerBase::Error) do

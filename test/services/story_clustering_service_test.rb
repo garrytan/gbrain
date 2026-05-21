@@ -1,6 +1,8 @@
 require "test_helper"
 
 class StoryClusteringServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @service = StoryClusteringService.new
   end
@@ -629,7 +631,7 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
   # ─────────────────────────────────────────────────────────
 
   test "handles nil tool response gracefully" do
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "no tool", tool_use: nil })
+    stub_anthropic_adapter({ content: "no tool", tool_use: nil })
 
     result = @service.compute!(newsroom: Newsroom.default)
     assert_equal 0, result[:created]
@@ -772,6 +774,6 @@ class StoryClusteringServiceTest < ActiveSupport::TestCase
       ]
     }
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns(tool_response)
+    stub_anthropic_adapter(tool_response)
   end
 end

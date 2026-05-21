@@ -11,6 +11,8 @@ require_relative "event_email_eval_runner"
 #   PROMPT_EVAL=1 EVAL_CACHE=1 bin/test-lane --eval test/evals/event_email_eval_test.rb
 #   PROMPT_EVAL=1 bin/test-lane --eval test/evals/event_email_eval_test.rb -n /yimby_founder_invite/
 class EventEmailEvalTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   $stdout.sync = true
 
   parallelize(workers: ENV.fetch("PARALLEL_WORKERS", 8).to_i, threshold: 0) if ENV["PROMPT_EVAL"] == "1"
@@ -26,7 +28,6 @@ class EventEmailEvalTest < ActiveSupport::TestCase
     setup do
       @@start_time ||= Time.current
       @@config_printed ||= (EvalCache.print_config_banner; true)
-      AnthropicAdapter.any_instance.unstub(:chat)
     end
 
     teardown do

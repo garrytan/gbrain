@@ -1,6 +1,8 @@
 require "test_helper"
 
 class XThreadEditServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @x_thread = x_threads(:draft_thread)
     @service = XThreadEditService.new(@x_thread)
@@ -9,8 +11,6 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   # ─── rewrite_to_fit! ───────────────────────────────────────────
 
   test "rewrite_to_fit uses Sonnet model" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({ content: "Short rewritten tweet" })
 
@@ -20,8 +20,6 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "rewrite_to_fit calls chat with messages array containing user role" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.expects(:chat).with { |kwargs|
       msgs = kwargs[:messages]
@@ -38,8 +36,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "rewrite_to_fit updates tweet text in DB and returns thread" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "New short text" })
+    stub_anthropic_adapter({ content: "New short text" })
 
     result = @service.rewrite_to_fit!(position: 0)
 
@@ -51,8 +48,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "rewrite_to_fit strips surrounding quotes from response" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: '"Quoted response text"' })
+    stub_anthropic_adapter({ content: '"Quoted response text"' })
 
     result = @service.rewrite_to_fit!(position: 0)
     assert_equal "Quoted response text", result.tweets[0]["text"]
@@ -74,8 +70,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "rewrite_to_fit preserves other tweets unchanged" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Changed text" })
+    stub_anthropic_adapter({ content: "Changed text" })
 
     original_tweet_1 = @x_thread.tweets[1]["text"]
     original_tweet_2 = @x_thread.tweets[2]["text"]
@@ -90,8 +85,6 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   # ─── split! ────────────────────────────────────────────────────
 
   test "split uses Sonnet model" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({ content: "Part one\n---\nPart two" })
 
@@ -101,8 +94,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "split parses --- delimited response into multiple tweets" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "First split tweet\n---\nSecond split tweet\n---\nThird split tweet"
     })
 
@@ -116,8 +108,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "split renumbers all positions sequentially" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Part A\n---\nPart B"
     })
 
@@ -129,8 +120,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "split falls back to double-newline parsing when no --- delimiter" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "First part of the thread\n\nSecond part follows up"
     })
 
@@ -152,8 +142,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "split new tweets have correct JSONB structure" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Split A\n---\nSplit B"
     })
 
@@ -170,8 +159,6 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   # ─── regenerate! ───────────────────────────────────────────────
 
   test "regenerate uses Opus model" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.stubs(:chat).returns({ content: "Fresh regenerated take" })
 
@@ -181,8 +168,6 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "regenerate calls chat with thread context and article info" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-
     adapter_mock = mock("adapter")
     adapter_mock.expects(:chat).with { |kwargs|
       msgs = kwargs[:messages]
@@ -199,8 +184,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "regenerate updates single tweet and preserves others" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Brand new tweet" })
+    stub_anthropic_adapter({ content: "Brand new tweet" })
 
     original_tweet_1 = @x_thread.tweets[1]["text"]
 
@@ -220,8 +204,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "regenerate strips surrounding quotes from response" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "'Single quoted response'" })
+    stub_anthropic_adapter({ content: "'Single quoted response'" })
 
     result = @service.regenerate!(position: 0)
     assert_equal "Single quoted response", result.tweets[0]["text"]
@@ -239,8 +222,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "can operate on middle tweet in thread" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Updated middle" })
+    stub_anthropic_adapter({ content: "Updated middle" })
 
     result = @service.rewrite_to_fit!(position: 1)
     assert_equal "Updated middle", result.tweets[1]["text"]
@@ -249,8 +231,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   end
 
   test "can split middle tweet preserving surrounding tweets" do
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Split first\n---\nSplit second"
     })
 
@@ -269,9 +250,7 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
   test "failed thread allows editing unposted tweets" do
     thread = x_threads(:failed_thread)
     service = XThreadEditService.new(thread)
-
-    AnthropicAdapter.any_instance.unstub(:chat)
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "Fixed tweet" })
+    stub_anthropic_adapter({ content: "Fixed tweet" })
 
     # Position 1 is unposted in the failed_thread fixture
     result = service.rewrite_to_fit!(position: 1)
@@ -317,8 +296,6 @@ class XThreadEditServiceTest < ActiveSupport::TestCase
     voice.update_column(:channel_voices, { "x_thread" => "Short, spicy, founder takes." })
     @x_thread.update_column(:writing_voice_id, voice.id)
     service = XThreadEditService.new(@x_thread.reload)
-
-    AnthropicAdapter.any_instance.unstub(:chat)
     adapter_mock = mock("adapter")
     adapter_mock.expects(:chat).with { |kwargs|
       content = kwargs[:messages][0][:content]

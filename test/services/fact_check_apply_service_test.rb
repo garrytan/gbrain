@@ -1,6 +1,8 @@
 require "test_helper"
 
 class FactCheckApplyServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     @post = Post.create!(
@@ -78,7 +80,7 @@ class FactCheckApplyServiceTest < ActiveSupport::TestCase
     })
 
     edited_paragraph = 'The policy is expected to create 50,000 new housing units over the next decade, [per the SF Chronicle](https://sfchronicle.com/housing).'
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: edited_paragraph })
+    stub_anthropic_adapter({ content: edited_paragraph })
 
     decisions = { "advisory_1" => "accepted" }
     result = FactCheckApplyService.new(@post, decisions: decisions, user: @admin).apply

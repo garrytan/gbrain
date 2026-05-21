@@ -147,7 +147,7 @@ class Admin::HighlighterControllerTest < ActionDispatch::IntegrationTest
     ContentMedia.any_instance.stubs(:attached_file).returns(mock_blob)
 
     # Stub Claude response
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: nil,
       tool_use: [{
         name: "propose_highlights",

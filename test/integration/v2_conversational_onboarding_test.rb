@@ -3,6 +3,8 @@ require "test_helper"
 # Integration tests for v2 conversational onboarding flow.
 # Covers: auto-generation, simulate_reply pipeline, scoring, approve/reject.
 class V2ConversationalOnboardingTest < ActionDispatch::IntegrationTest
+  uses_factory_llm_stubs!
+
   setup do
     @admin = users(:admin_user)
     sign_in_as(@admin)
@@ -14,7 +16,7 @@ class V2ConversationalOnboardingTest < ActionDispatch::IntegrationTest
     @flag.update!(enabled: true)
 
     # Stub LLM calls used during the pipeline
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "Stubbed LLM response",
       tool_use: [{
         "name" => "write_outreach_email",

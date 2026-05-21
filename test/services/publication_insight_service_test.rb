@@ -1,6 +1,8 @@
 require "test_helper"
 
 class PublicationInsightServiceTest < ActiveSupport::TestCase
+  uses_factory_llm_stubs!
+
   setup do
     # Use isolated publication to avoid fixture pollution (growsf_pub has 2 existing analyses)
     @publication = Publication.create!(
@@ -16,7 +18,7 @@ class PublicationInsightServiceTest < ActiveSupport::TestCase
   test "generate! with 20+ articles creates completed insight with observations" do
     create_articles(22)
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "1. Pattern one about sourcing.\n2. Pattern two about bias.\n3. Pattern three about quality."
     })
 
@@ -56,7 +58,7 @@ class PublicationInsightServiceTest < ActiveSupport::TestCase
       generated_at: 60.days.ago
     )
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({
+    stub_anthropic_adapter({
       content: "1. Fresh pattern.\n2. New finding.\n3. Updated observation."
     })
 
@@ -82,7 +84,7 @@ class PublicationInsightServiceTest < ActiveSupport::TestCase
       • Fifth observation using unicode bullet.
     TEXT
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: llm_response })
+    stub_anthropic_adapter({ content: llm_response })
 
     insight = PublicationInsightService.new(@publication).generate!
 
@@ -97,7 +99,7 @@ class PublicationInsightServiceTest < ActiveSupport::TestCase
   test "generate! when LLM returns empty content stores empty observations" do
     create_articles(20)
 
-    AnthropicAdapter.any_instance.stubs(:chat).returns({ content: "" })
+    stub_anthropic_adapter({ content: "" })
 
     insight = PublicationInsightService.new(@publication).generate!
 
