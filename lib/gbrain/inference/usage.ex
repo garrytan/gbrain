@@ -33,9 +33,7 @@ defmodule GBrain.Inference.Usage do
 
   Both are written in the same transaction as the
   `allowance_periods.consumed_cents` UPDATE and the `inference_daily`
-  UPSERT, via `GBrain.Credits.record_inference/_` (Phase 2b).
-
-  See `docs/plans/stripe-metering.md` and `docs/plans/inference-keys.md`.
+  UPSERT, via `GBrain.Credits.record_inference/_`.
   """
 
   use Ecto.Schema

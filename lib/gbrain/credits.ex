@@ -22,8 +22,6 @@ defmodule GBrain.Credits do
 
   Higher-level orchestration (Ecto.Multi that combines this with
   inference_usage INSERT + inference_daily UPSERT) lands in Phase 2.
-
-  See `docs/plans/stripe-metering.md`.
   """
 
   alias GBrain.Credits.{AllowancePeriod, CreditTransaction}

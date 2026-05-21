@@ -4,7 +4,7 @@ A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garr
 
 **Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach orgs what they can do with one of these. DIY gbrain is free — the business is packaging powerful agent tech so an organization can use it together without each member setting it up.
 
-**First use cases we're designing around:** editorial research on SF government meetings (for Garry's List), and planning/zoning alerts for Silicon Valley real estate developers. Both are "agent crawls public sources on a schedule, writes markdown notes, surfaces what matters to the team." See [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md) for the pivot notes; personal-harness use cases (Gmail/Calendar ingestion, people-notes) are parked but not removed.
+**First use cases we're designing around:** editorial research on SF government meetings (for Garry's List), and planning/zoning alerts for Silicon Valley real estate developers. Both are "agent crawls public sources on a schedule, writes markdown notes, surfaces what matters to the team." Personal-harness use cases (Gmail/Calendar ingestion, people-notes) are parked but not removed.
 
 ## The signup flow (read before touching onboarding)
 

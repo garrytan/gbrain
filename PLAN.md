@@ -8,7 +8,7 @@ We collect money from a team, spin up a dedicated Fly Machine per team, and make
 
 **Core thesis:** gbrain is powerful but requires a terminal and deep knowledge. We remove both. A team that wants a shared research agent signs up, invites members, picks what to watch, and the brain runs. If that flow is effortless, gbrain is awesome and we're the reason the team gets to use it together. If it's not, there's no reason to pay us.
 
-**First use cases (see [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md)):** editorial research on SF government meetings (Garry's List) and planning/zoning alerts for Silicon Valley real estate developers. Features are designed off these, not the other way around. Personal-brain use cases (Gmail ingestion, people-notes, weekly digests) are parked — same infra will run them later when we reactivate.
+**First use cases:** editorial research on SF government meetings (Garry's List) and planning/zoning alerts for Silicon Valley real estate developers. Features are designed off these, not the other way around. Personal-brain use cases (Gmail ingestion, people-notes, weekly digests) are parked — same infra will run them later when we reactivate.
 
 ---
 

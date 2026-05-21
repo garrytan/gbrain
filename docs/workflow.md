@@ -146,6 +146,44 @@ gh issue list --repo overtonxyz/gbrain --assignee <handle>
 Or load <https://github.com/orgs/overtonxyz/projects/2> for the visual
 kanban.
 
+## Keeping the surface area lean
+
+Stale docs are worse than missing docs. They mislead — and the cost
+of maintaining a fiction grows quietly as the codebase moves.
+
+Prefer **less stuff that's true** over **more stuff that might be true**.
+Concrete rules:
+
+- **When a plan ships, delete the plan doc.** Git log preserves it
+  (`git log --all -- docs/plans/<name>.md`). Don't archive into a
+  `done/` subfolder — that's hoarding with extra steps. The PR that
+  ships the last milestone of a plan should also delete the plan
+  doc in the same commit.
+- **When an issue closes, sweep its plan doc.** If the plan is fully
+  done, delete it. If milestones remain, trim the doc to the still-
+  relevant design — drop the bullet lists of "what we'll do" that
+  are now issues.
+- **When a skill outlives its usefulness, delete it.** Skills that
+  describe a workflow we no longer follow are a tax on every Claude
+  session that has to read them. Delete, don't deprecate.
+- **When a doc gets stale, fix it or delete it.** A doc that's
+  half-right is worse than a doc that doesn't exist — a reader has
+  to figure out which half to trust, and may not realize there are
+  two halves.
+- **Don't add docs speculatively.** "Future contributors might want
+  to know X" is rarely worth carrying. Wait until someone actually
+  needs it, then write what they need.
+
+The expected lifecycle of a plan doc is **weeks**, not months. If a
+plan doc has been sitting unchanged for a quarter and its work isn't
+moving, file what's relevant as an issue and delete the doc. The
+issue can carry the residual design context; the plan doc can come
+back if scope grows again.
+
+For the doc tree at large, the test is: *if a new contributor reads
+this doc and the code, will they end up consistent or confused?* If
+the doc reads like a museum, delete it.
+
 ## What goes where: the cheat sheet
 
 | Type of thought | Lives in |

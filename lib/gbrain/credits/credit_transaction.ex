@@ -16,8 +16,6 @@ defmodule GBrain.Credits.CreditTransaction do
   - `:refunded` — Stripe refunded a charge; amount_cents is negative.
   - `:admin_grant` — operator added credits via `mix gbrain.billing.grant`
     or the ministry UI.
-
-  See `docs/plans/stripe-metering.md`.
   """
   use Ecto.Schema
   import Ecto.Changeset

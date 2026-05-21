@@ -15,8 +15,6 @@ defmodule GBrain.Inference.Daily do
 
   `allowance_period_id` is nullable for rows that pre-date the
   period-mint flow; new rows always carry it.
-
-  See `docs/plans/stripe-metering.md`.
   """
   use Ecto.Schema
   import Ecto.Changeset

@@ -24,8 +24,7 @@ defmodule Mix.Tasks.Gbrain.Openclaw.Probe do
       openclaw.json picks up the same token mothership has stored.
     * `:rpc_error, %{"code" => "PAIRING_REQUIRED", ...}` — first
       connect from this device wasn't auto-approved on a non-loopback
-      bind. Pre-pairing at provision time (milestone 3) is the fix;
-      see `docs/plans/harness-control-channel.md`.
+      bind. Pre-pairing at provision time is the fix.
 
       mix gbrain.openclaw.probe HARNESS=3
   """

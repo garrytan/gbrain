@@ -105,7 +105,7 @@ Mix env credentials (`config/credentials/dev.yml.enc`, `config/credentials/test.
 - `GBRAIN_TARGET_KEY=<base64key>` is the master key (a Fly secret in deployed envs; read from `targets/<name>/credentials.key` locally).
 - When `GBRAIN_TARGET` is unset, the runtime falls back to the mix-env layout — what dev and test rely on.
 
-**Why targets carry through to tenant Fly resources.** The Fly adapter constructs every shared app name as `gbrain-machines-<target>` and every Fly machine name inside it as `gbrain-machine-<machines.id>`. That means a staging mothership, by the structural shape of the names it generates, can never address production resources. See [`docs/plans/fly-adapter.md`](plans/fly-adapter.md) for the multi-tenant isolation design.
+**Why targets carry through to tenant Fly resources.** The Fly adapter constructs every shared app name as `gbrain-machines-<target>` and every Fly machine name inside it as `gbrain-machine-<machines.id>`. That means a staging mothership, by the structural shape of the names it generates, can never address production resources.
 
 **Mix tasks for managing target assets:**
 
@@ -218,8 +218,6 @@ Every harness at any moment is one `(adapter, agent)` combo. These two axes are 
 The adapter axis lives on `machines`; the agent axis lives on `harnesses.agent`. The agent is on the harness (not the machine) because it's persistent across machine recreates: same volume + new container = same agent. Per-agent state never goes into a polymorphic `agent_*` table with a `:type` column — separate tables per agent, per the rule in CLAUDE.md.
 
 **Connecting** = `Machines.http_get/http_post/…` (the facade resolves the address). **Operating** = use the agent's protocol client. Application code never assembles URLs, never sees headers or transport opts — that's the facade's job.
-
-See [docs/plans/harness-control-channel.md](plans/harness-control-channel.md) for the full Phase 2 protocol/transport/auth design that lives on top of this split.
 
 ## Compute facade and the adapter
 
