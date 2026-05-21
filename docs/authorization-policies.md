@@ -18,8 +18,8 @@ leak of 2026-Q2 was exactly that shape).
 | `Key.platform?(key)` / `Key.customer?(key)` | Discriminates the key row used for routing | Proxy reads attachment.key and branches via `customer_key_from/1` (treats platform as nil → forward_and_record uses env bytes; customer → use the decrypted key) | `test/gbrain/inference/anthropic/keys_test.exs` "resolve_attachment/1" + "attach_for_plan/2" |
 | `inference.allowance_cents` | Per-period spend cap | `Inference.Allowance.AllowancePeriod` enforces during `check_cap`/`pre_flight_balance` in the proxy | `test/gbrain_web/plugs/inference_proxy_test.exs` "pre-flight credit gate" + "shutoff bailout" |
 | `Entitlement.inference_shutoff_at` (ops-set) | Hard pause inference for this brain | `Inference.shutoff?/1` checked first thing in `check_cap` | `test/gbrain_web/plugs/inference_proxy_test.exs` "shutoff bailout" |
-| `Entitlement.trial_ends_at` (comp / trial) | Trial expires; brain should stop accepting inference | **Not yet enforced.** Tracked as follow-up. Should join `authorize_attachment/2` or sit beside it. | TBD |
-| `plan.stripe.price_cents == 0` (comp tier) | No subscription; allowance comes from manual mint | Provisioner stamps `allowance_cents`; proxy refuses without a current `AllowancePeriod`. If period-mint webhook is missing, brain falls through to platform debit with no cap. Tracked as follow-up. | TBD |
+| `Entitlement.trial_ends_at` (comp / trial) | Trial expires; brain should stop accepting inference | **Not yet enforced.** Tracked as [#84](https://github.com/overtonxyz/gbrain/issues/84). Should join `authorize_attachment/2` or sit beside it. | TBD (filed in #84) |
+| `plan.stripe.price_cents == 0` (comp tier) | No subscription; allowance comes from manual mint | Provisioner stamps `allowance_cents`; proxy refuses without a current `AllowancePeriod`. If period-mint webhook is missing, brain falls through to platform debit with no cap. Tracked as [#85](https://github.com/overtonxyz/gbrain/issues/85). | TBD (filed in #85) |
 
 ## When you add a new plan attribute
 
@@ -42,11 +42,11 @@ Before merging the plan-file change:
 
 ## Architecture: attachment-as-data, plan-blind proxy
 
-Per `docs/plans/explicit-inference-attachments.md`. The inference
-proxy used to ask "is a customer key resolved?" — absence meant "fall
-back to platform." That single boolean had to encode three states
-(customer-pays, platform-pays, refuse), and the encoding was wrong by
-default.
+The inference proxy used to ask "is a customer key resolved?" —
+absence meant "fall back to platform." That single boolean had to
+encode three states (customer-pays, platform-pays, refuse), and the
+encoding was wrong by default. That gap leaked the platform Anthropic
+/ OpenAI bill against BYOK harnesses for ~two months in 2026-Q2.
 
 The current model: every harness has a per-provider attachment row
 pointing at a real key (custodian held by an org for customer keys,
@@ -60,8 +60,6 @@ stays a flat resolver; the data carries the policy.
 
 ## Related
 
-- `docs/plans/explicit-inference-attachments.md` — the refactor that
-  made attachment-as-data the model
 - `docs/secrets.md` — the related five-layer defense for keeping real
   provider keys out of tenant containers (separate concern)
 - `docs/harness-failure-modes.md` — when a new authz gap surfaces in

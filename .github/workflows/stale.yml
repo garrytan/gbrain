@@ -1,0 +1,46 @@
+name: stale
+
+# Auto-close issues that have been sitting in the `stale` label for 7+
+# days. The label is applied MANUALLY by an agent/operator audit (see
+# `.claude/skills/stale/SKILL.md`) — this workflow doesn't decide what's
+# stale, only what's been stale long enough to close.
+#
+# `days-before-issue-stale: -1` disables auto-marking. We only close
+# what's already labeled.
+
+on:
+  schedule:
+    # Daily at 17:00 UTC (~10am Pacific). Keep it off the deploy hours.
+    - cron: '0 17 * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+  pull-requests: read
+
+jobs:
+  stale:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/stale@v9
+        with:
+          stale-issue-label: stale
+          # Only manual marking counts as "stale" — never auto-mark
+          # by inactivity. -1 disables the auto-stale pass.
+          days-before-issue-stale: -1
+          # Close 7 days after the `stale` label landed.
+          days-before-issue-close: 7
+          close-issue-message: |
+            Auto-closing — this issue carried the `stale` label for 7+ days
+            with no follow-up.
+
+            The triage comment that landed when the label was added explains
+            why. If that reasoning was wrong or the world has changed,
+            reopen, remove the `stale` label, and update the body.
+          # Don't touch PRs.
+          days-before-pr-stale: -1
+          days-before-pr-close: -1
+          # Don't stale-bump issues that are already on the kanban board
+          # — those are explicitly tracked work.
+          remove-stale-when-updated: true
+          operations-per-run: 100

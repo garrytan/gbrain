@@ -71,8 +71,6 @@ defmodule GBrain.Inference.Keys do
   Called from `Harnesses.record_entitlement/3` once the plan is known.
   Idempotent — if an attachment already exists for (harness, provider),
   this is a no-op.
-
-  See docs/plans/explicit-inference-attachments.md.
   """
   @spec attach_for_plan(Harness.t(), map() | nil) :: :ok
   def attach_for_plan(%Harness{} = harness, plan) do

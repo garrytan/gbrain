@@ -193,8 +193,7 @@ defmodule GBrain.Harnesses do
       end
 
     # Stamp the inference attachments. Idempotent: only inserts when no
-    # row exists for (harness, provider). See
-    # docs/plans/explicit-inference-attachments.md.
+    # row exists for (harness, provider).
     with {:ok, _ent} <- result,
          %Harness{} = harness <- Repo.get(Harness, harness_id) do
       :ok = GBrain.Inference.Keys.attach_for_plan(harness, plan)

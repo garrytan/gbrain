@@ -69,3 +69,16 @@ These can break shared state or lose work:
 
 Everything else (commit format, scope naming, body wrapping, push
 cadence) — use judgment.
+
+## PRs that close issues
+
+Reference issues in the PR description so the project board auto-updates:
+
+- `Closes #N` — fully resolves the issue; auto-closes on merge, card
+  moves to Done.
+- `Fixes #N` — same, for bugs.
+- `Refs #N` — partially addresses; the issue stays open. Explain in
+  the PR body what's still left.
+
+See [`docs/workflow.md`](workflow.md) for the full plans / issues /
+project-board model.

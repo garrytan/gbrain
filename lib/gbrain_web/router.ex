@@ -24,7 +24,7 @@ defmodule GBrainWeb.Router do
   # from active gates (e.g., the waitlist gate pre-launch). Public
   # scopes (marketing landing, /branding, /trust/*, OAuth, webhooks)
   # don't include this — gates never see them. See
-  # GBrainWeb.Plugs.Gates and `docs/plans/waitlist.md`.
+  # GBrainWeb.Plugs.Gates.
   pipeline :gated do
     plug GBrainWeb.Plugs.Gates
   end

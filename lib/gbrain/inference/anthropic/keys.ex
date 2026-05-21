@@ -17,8 +17,6 @@ defmodule GBrain.Inference.Anthropic.Keys do
     * `resolve_attachment/1` — proxy hot path. Returns the attachment
       row for a harness with the key preloaded; the proxy branches on
       `Key.platform?/customer?`.
-
-  See docs/plans/explicit-inference-attachments.md.
   """
 
   import Ecto.Query

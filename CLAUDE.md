@@ -4,7 +4,7 @@ A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garr
 
 **Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach orgs what they can do with one of these. DIY gbrain is free — the business is packaging powerful agent tech so an organization can use it together without each member setting it up.
 
-**First use cases we're designing around:** editorial research on SF government meetings (for Garry's List), and planning/zoning alerts for Silicon Valley real estate developers. Both are "agent crawls public sources on a schedule, writes markdown notes, surfaces what matters to the team." See [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md) for the pivot notes; personal-harness use cases (Gmail/Calendar ingestion, people-notes) are parked but not removed.
+**First use cases we're designing around:** editorial research on SF government meetings (for Garry's List), and planning/zoning alerts for Silicon Valley real estate developers. Both are "agent crawls public sources on a schedule, writes markdown notes, surfaces what matters to the team." Personal-harness use cases (Gmail/Calendar ingestion, people-notes) are parked but not removed.
 
 ## The signup flow (read before touching onboarding)
 
@@ -94,7 +94,8 @@ Two corollaries that follow from this:
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target end-to-end. **Start here when you've forgotten which `mix targets.*` task to run when.**
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning`.**
 - **[docs/runbooks/harness-runtime-invariants.md](docs/runbooks/harness-runtime-invariants.md)** — Hard-won rules the harness runtime container must satisfy. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.**
-- **[docs/plans/](docs/plans/)** — Per-project scoping docs. Add a plan, get alignment, then execute.
+- **[docs/workflow.md](docs/workflow.md)** — How GitHub issues, ADRs, and the org-level project board fit together. **Read before filing new work.** TL;DR: actionable work is issues on the [gbrain board](https://github.com/orgs/overtonxyz/projects/2); long-form design lives in `docs/decisions/<NNNN>-<slug>.md` only when an issue body isn't enough.
+- **[docs/decisions/](docs/decisions/)** — ADR-style decision records for load-bearing why-this-and-not-that calls. Most work doesn't need one.
 
 ## Quick start
 

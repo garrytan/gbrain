@@ -5,9 +5,7 @@ measure, where the state lives, how it surfaces in the UI, and what
 each operator-facing status word actually means.
 
 > **Audience.** Engineers + operators + AI agents touching health code,
-> reading dashboards, or triaging incidents. The companion *scoping*
-> doc is [`docs/plans/healthcheck.md`](plans/healthcheck.md); read
-> that for the why-we-built-it-this-way.
+> reading dashboards, or triaging incidents.
 
 ## TL;DR
 
@@ -528,8 +526,6 @@ cadence.
 
 ## See also
 
-- [`docs/plans/healthcheck.md`](plans/healthcheck.md) — scoping doc with
-  implementation order and decision rationale.
 - [`docs/architecture.md`](architecture.md) — where health fits in the
   layered architecture.
 - [`docs/harness-failure-modes.md`](harness-failure-modes.md) — failure

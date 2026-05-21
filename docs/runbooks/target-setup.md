@@ -201,9 +201,8 @@ as `FLY_API_TOKEN` (next step).
 
 The five-layer safety in `GBrain.Infra.Adapters.Fly.Safety` is what
 stops the control plane from getting destroyed by an over-privileged
-token — see [`docs/plans/fly-adapter.md`](../plans/fly-adapter.md).
-That's why we're comfortable using the same broadly-scoped token
-operator-side and runtime-side.
+token. That's why we're comfortable using the same broadly-scoped
+token operator-side and runtime-side.
 
 If you want a separate token for the mothership (rotation hygiene,
 or an audit trail that distinguishes mothership traffic from

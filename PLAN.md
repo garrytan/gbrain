@@ -8,7 +8,7 @@ We collect money from a team, spin up a dedicated Fly Machine per team, and make
 
 **Core thesis:** gbrain is powerful but requires a terminal and deep knowledge. We remove both. A team that wants a shared research agent signs up, invites members, picks what to watch, and the brain runs. If that flow is effortless, gbrain is awesome and we're the reason the team gets to use it together. If it's not, there's no reason to pay us.
 
-**First use cases (see [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md)):** editorial research on SF government meetings (Garry's List) and planning/zoning alerts for Silicon Valley real estate developers. Features are designed off these, not the other way around. Personal-brain use cases (Gmail ingestion, people-notes, weekly digests) are parked — same infra will run them later when we reactivate.
+**First use cases:** editorial research on SF government meetings (Garry's List) and planning/zoning alerts for Silicon Valley real estate developers. Features are designed off these, not the other way around. Personal-brain use cases (Gmail ingestion, people-notes, weekly digests) are parked — same infra will run them later when we reactivate.
 
 ---
 
@@ -170,7 +170,7 @@ The surface the pivot introduces. Signup is not Gmail-OAuth-as-account-creation 
 - `teams(id, slug, name, stripe_customer_id, stripe_subscription_id, inserted_at)` — the billing + ownership unit.
 - `team_members(id, team_id, user_id, role)` — role is `:owner | :member` to start. Owner can invite, change plan, delete team. Member can use the brain + read the work log.
 - `team_invites(id, team_id, email, token, invited_by_id, accepted_at, expires_at)` — invite-by-email flow.
-- `tenants.team_id` replaces `tenants.user_id` as the ownership FK. Coordinate with [data-model-cleanup.md](docs/plans/data-model-cleanup.md) so this and the Machine split land in one coherent pass.
+- `tenants.team_id` replaces `tenants.user_id` as the ownership FK. Coordinate with the data-model cleanup (issues #168 teams, #94 catalog rename) so this and the Machine split land in one coherent pass.
 
 **Signup LiveView chain:**
 

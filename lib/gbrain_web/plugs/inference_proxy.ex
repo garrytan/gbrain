@@ -124,8 +124,6 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # refusal depends on the plan: BYOK gets the /setup-key wizard copy,
   # everything else gets the generic "unattached" message (defensive —
   # shouldn't happen post-backfill).
-  #
-  # Per docs/plans/explicit-inference-attachments.md.
   defp authorize_attachment(_consumer, %{} = _attachment), do: :ok
 
   defp authorize_attachment({:harness, harness_id} = consumer, nil) do

@@ -7,7 +7,7 @@ defmodule GBrain.Fleet do
     * `Fleet.Recovery` — automatic restart → recreate → escalate ladder
       for machines whose health probes fail past the threshold.
 
-  Future phases under `docs/plans/fleet-manager.md` will land:
+  Future phases (tracked as GitHub issues — see `inventory` label):
 
     * `Fleet.Drift` — image-pin vs running-image divergence detection.
     * `Fleet.Upgrades` — wave-based rolling reconciliation.

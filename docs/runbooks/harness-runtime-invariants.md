@@ -183,7 +183,6 @@ the other.
 - [`docs/runbooks/runtime-image.md`](runtime-image.md) — build/publish/verify pipeline
 - [`docs/harness-debug.md`](../brain-debug.md) — when something's broken on a *specific* brain (info / ask / exec mix tasks)
 - [`docs/architecture.md`](../architecture.md) — adapter pattern, lifecycle states
-- [`docs/plans/staging-recovery-2026-04-28.md`](../plans/staging-recovery-2026-04-28.md) — the incident this runbook crystallized from
 - `lib/gbrain/harnesses/lifecycle.ex` — single-writer for `Machine.status`
 - `lib/gbrain/infra/adapters/docker.ex` + `adapters/fly.ex` — both wrap exec as gbrain
 - `docker/runtimes/openclaw/entrypoint.sh` — the runuser pattern
