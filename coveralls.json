@@ -1,0 +1,12 @@
+{
+  "_comment": "ExCoveralls config — minimum_coverage gate locks in 80% so CI fails when overall coverage drops below the floor. The suite is at ~83.7% as of session 2026-05-21; 80% gives a 3.7-point buffer for legitimate code-without-tests drops (cleanup PRs, dead-code removal) without flagging.",
+
+  "coverage_options": {
+    "minimum_coverage": 80
+  },
+
+  "skip_files": [
+    "test/",
+    "deps/"
+  ]
+}
