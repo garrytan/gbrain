@@ -104,6 +104,19 @@ obvious (backfill required, regression test required, etc.).
 If the design genuinely needs more than ~30 lines, link an ADR at
 `docs/decisions/<NNNN>-<slug>.md` and keep the issue body brief.
 
+## Status (Todo / In Progress / Done)
+
+The board's Status field moves automatically as work progresses:
+
+- New issue → **Todo** (set when the item is added to the project)
+- PR opens referencing the issue (`Closes #N` / `Fixes #N` / `Refs #N`)
+  → **In Progress**
+- PR merges, or issue closes → **Done**
+
+Working on something with no PR yet (investigation, design spike)?
+Drag the card to In Progress manually so the board reflects reality.
+Don't manually move to Done — let the close-trigger handle it.
+
 ## Closing issues from PRs
 
 In your PR description:

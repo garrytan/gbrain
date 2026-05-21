@@ -121,6 +121,34 @@ If you find yourself writing more than ~30 lines of body, the work
 probably needs splitting OR genuinely needs an ADR linked from the
 issue.
 
+## The Status field (the kanban columns)
+
+The board has three Status columns: **Todo / In Progress / Done**. The
+view at <https://github.com/orgs/overtonxyz/projects/2/views/2> is the
+visual queue.
+
+You almost never set Status manually. Project workflows handle the
+transitions:
+
+| When | Status moves to |
+|---|---|
+| Issue gets added to the project | Todo |
+| A PR linked to the issue opens (`Closes #N`, `Fixes #N`, `Refs #N`) | In Progress |
+| The PR merges (or the issue closes for any reason) | Done |
+
+So the board reads naturally: every Todo card is unstarted, every In
+Progress card has at least one open PR aimed at it, every Done card
+shipped.
+
+**If you're working on an issue without an open PR yet** (early
+investigation, design spike), drag the card to In Progress manually
+so it shows up in the right column. The automation won't override
+your manual move.
+
+**Don't manually move cards to Done** — let the PR-merge or
+issue-close trigger handle it. Manual Done moves leave behind open
+issues that look closed on the board, which is the worst-of-both.
+
 ## Closing from a PR
 
 In the PR description:
