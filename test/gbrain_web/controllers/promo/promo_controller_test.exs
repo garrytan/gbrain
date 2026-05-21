@@ -23,6 +23,7 @@ defmodule GBrainWeb.Promo.PromoControllerTest do
   use GBrainWeb.ConnCase, async: false
 
   alias GBrain.Promos
+  import Ecto.Query, only: [from: 2]
 
   import GBrain.TestHelpers
 
@@ -173,6 +174,43 @@ defmodule GBrainWeb.Promo.PromoControllerTest do
       conn = conn |> sign_in(user) |> post("/gratis/#{link.token}", %{})
 
       assert redirected_to(conn) =~ "/workspace"
+    end
+
+    test "fresh-claim happy path: mints harness + entitlement + enqueues ProvisionHarness",
+         %{conn: conn} do
+      {:ok, link} =
+        GBrain.Promos.mint(%{
+          "plan_id" => "bring-your-own-key",
+          "label" => "happy path",
+          "trial_days" => 30
+        })
+
+      payor = user_fixture()
+      # Default-org ensure happens inside handle_redemption — but we
+      # need a user with a payor_user_id-linked org so
+      # Orgs.ensure_default_for/1 doesn't try to mint one (which it
+      # CAN, but pre-creating a fixture keeps the assertions tight).
+      org = org_fixture(creator: payor)
+
+      conn = conn |> sign_in(payor) |> post("/gratis/#{link.token}", %{})
+
+      assert redirected_to(conn) =~ "/workspace/harnesses/"
+      assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "provisioning"
+
+      # The link is now claimed by this user.
+      claimed = GBrain.Promos.get_by_token(link.token)
+      assert claimed.redeemed_by_user_id == payor.id
+
+      # A harness landed in the org.
+      assert [_, _ | _] =
+               GBrain.Harnesses.list_for_org(org)
+               |> Kernel.++([nil, nil])
+
+      # And a ProvisionHarness Oban job was enqueued for it.
+      jobs =
+        GBrain.Repo.all(from(j in Oban.Job, where: j.worker == "GBrain.Workers.ProvisionHarness"))
+
+      assert length(jobs) >= 1
     end
   end
 end

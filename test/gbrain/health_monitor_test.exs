@@ -222,4 +222,21 @@ defmodule GBrain.HealthMonitorTest do
       refute log =~ "plugin port probe failed"
     end
   end
+
+  describe "handle_cast({:probe_now, ...}) — out-of-band probe" do
+    # Calls handle_cast/2 directly to avoid starting the supervised
+    # singleton (which would compete with the supervision tree).
+
+    test "no-op when the harness id doesn't resolve" do
+      assert {:noreply, %{}} =
+               HealthMonitor.handle_cast({:probe_now, {:harness, -1}}, %{})
+    end
+
+    test "no-op when the harness has no machine" do
+      harness = harness_fixture(org_fixture())
+
+      assert {:noreply, %{}} =
+               HealthMonitor.handle_cast({:probe_now, {:harness, harness.id}}, %{})
+    end
+  end
 end

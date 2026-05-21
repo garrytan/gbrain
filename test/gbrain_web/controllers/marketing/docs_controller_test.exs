@@ -86,6 +86,24 @@ defmodule GBrainWeb.Marketing.DocsControllerTest do
     end
   end
 
+  describe "404 paths" do
+    test "unknown section → 404", %{conn: conn} do
+      conn = get(conn, "/docs/totally-unknown")
+      assert response(conn, 404)
+    end
+
+    test "unknown page within a real section → 404", %{conn: conn} do
+      conn = get(conn, "/docs/brain/this-page-does-not-exist")
+      assert response(conn, 404)
+    end
+
+    test "unknown page with .md suffix → 404 (not a 500 from raw-markdown branch)",
+         %{conn: conn} do
+      conn = get(conn, "/docs/brain/does-not-exist.md")
+      assert response(conn, 404)
+    end
+  end
+
   # ── helpers ──────────────────────────────────────────────────────
 
   defp page_url(section, %Sitepress.Page{url_path: "/"}), do: "/docs/#{section}"

@@ -4,6 +4,7 @@ defmodule Mix.Tasks.Gbrain.Attachments.BackfillTest do
   import GBrain.TestHelpers
 
   alias Mix.Tasks.Gbrain.Attachments.Backfill
+  alias GBrain.Inference.AttachmentsBackfill
   alias GBrain.Harnesses
   alias GBrain.Harnesses.Entitlement
   alias GBrain.Inference.AttachmentsBackfill

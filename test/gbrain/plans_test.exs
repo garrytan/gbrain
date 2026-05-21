@@ -57,4 +57,38 @@ defmodule GBrain.PlansTest do
       assert plan.body_html =~ "<", "plan #{plan.id} body_html has no HTML tags"
     end
   end
+
+  describe "docker_image/1 — runtime-image override" do
+    setup do
+      prior = Application.get_env(:gbrain, :runtime_image_overrides, %{})
+      on_exit(fn -> Application.put_env(:gbrain, :runtime_image_overrides, prior) end)
+      :ok
+    end
+
+    test "returns the plan's image when no override is configured" do
+      Application.put_env(:gbrain, :runtime_image_overrides, %{})
+
+      plan = %{docker: %{image: "registry.fly.io/gbrain-runtime-openclaw:abc123"}}
+      assert Plans.docker_image(plan) == "registry.fly.io/gbrain-runtime-openclaw:abc123"
+    end
+
+    test "swaps the image via :runtime_image_overrides (target-specific URL)" do
+      Application.put_env(:gbrain, :runtime_image_overrides, %{
+        "registry.fly.io/gbrain-runtime-openclaw:abc123" =>
+          "registry.fly.io/gbrain-runtime-openclaw-prod:abc123"
+      })
+
+      plan = %{docker: %{image: "registry.fly.io/gbrain-runtime-openclaw:abc123"}}
+
+      assert Plans.docker_image(plan) ==
+               "registry.fly.io/gbrain-runtime-openclaw-prod:abc123"
+    end
+
+    test "non-matching image passes through unchanged" do
+      Application.put_env(:gbrain, :runtime_image_overrides, %{"a" => "b"})
+
+      plan = %{docker: %{image: "c"}}
+      assert Plans.docker_image(plan) == "c"
+    end
+  end
 end

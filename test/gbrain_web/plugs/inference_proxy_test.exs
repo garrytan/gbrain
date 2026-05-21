@@ -54,6 +54,20 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
       assert conn.status == 401
     end
 
+    test "OpenAI embeddings route also rejects unauth (separate controller action)",
+         %{conn: conn} do
+      conn = post(conn, ~p"/inference/openai/v1/embeddings", %{})
+      assert conn.status == 401
+    end
+
+    test "OpenAI bare embeddings route (no /v1) also rejects unauth",
+         %{conn: conn} do
+      # The SDK might be configured without `/v1` in baseURL; both
+      # paths route to openai_embeddings.
+      conn = post(conn, ~p"/inference/openai/embeddings", %{})
+      assert conn.status == 401
+    end
+
     test "unknown token → 401", %{conn: conn} do
       conn =
         conn
@@ -182,6 +196,67 @@ defmodule GBrainWeb.Plugs.InferenceProxyTest do
   # stub Req or hit api.anthropic.com to assert anything past the auth
   # gate). Happy-path upstream forwarding gets verified during the
   # staging smoke test (see docs/healthcheck.md → boot timeline).
+
+  describe "attachment authorization gate" do
+    # The default setup attaches Explorer (:platform), which passes the
+    # authorization gate. These tests bypass that to exercise the
+    # refusal branches.
+
+    test "BYOK harness with no customer key → 402 + byok_missing_customer_key + setup-key URL" do
+      org = org_fixture()
+      h = harness_fixture(org)
+      {:ok, _} = Harnesses.record_entitlement(h, nil, "bring-your-own-key")
+
+      # record_entitlement on a BYOK harness with no org customer key
+      # leaves the harness UNATTACHED — that's exactly the case
+      # `:byok_missing_customer_key` is supposed to catch.
+      {:ok, token} = Inference.mint_token({:harness, h.id})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn =
+            build_conn()
+            |> put_req_header("x-api-key", token)
+            |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+          assert conn.status == 402
+          body = Jason.decode!(conn.resp_body)
+          assert body["error"] == "byok_missing_customer_key"
+          assert body["message"] =~ "/workspace/harnesses/#{h.id}/setup-key"
+          # No internal vocab in user-facing copy.
+          refute body["message"] =~ "attachment"
+          refute body["message"] =~ "custodian"
+        end)
+
+      assert log =~ "BYOK harness=#{h.id} attempted inference without a customer key"
+    end
+
+    test "non-BYOK brain with no attachment row → 402 + inference_unattached + error log" do
+      # Set up a harness with NO entitlement so record_entitlement
+      # doesn't fire an :platform attachment — this is the "broken
+      # state" the second 402 branch defends against.
+      org = org_fixture()
+      h = harness_fixture(org)
+      {:ok, token} = Inference.mint_token({:harness, h.id})
+
+      log =
+        ExUnit.CaptureLog.capture_log(fn ->
+          conn =
+            build_conn()
+            |> put_req_header("x-api-key", token)
+            |> post(~p"/inference/anthropic/v1/messages", %{"model" => "claude-haiku-4-5"})
+
+          assert conn.status == 402
+          body = Jason.decode!(conn.resp_body)
+          assert body["error"] == "inference_unattached"
+          assert body["message"] =~ "/workspace/harnesses/#{h.id}/setup-key"
+        end)
+
+      # `inference_unattached` logs at error level — it should never
+      # happen post-backfill, so a single hit pages an operator.
+      assert log =~ "harness=#{h.id} has no inference attachment"
+    end
+  end
 
   describe "pre-flight credit gate" do
     test "402 when both buckets are below the pre-flight minimum",

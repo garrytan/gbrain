@@ -203,4 +203,70 @@ defmodule GBrain.WaitlistTest do
       {:ok, %Entry{id: ^id, status: :approved}} = Waitlist.ensure_entry(user)
     end
   end
+
+  describe "approve_invitee/2" do
+    test "creates and approves an entry when no entry exists" do
+      user = user_fixture("invitee-1@example.com")
+      inviter = user_fixture("admin-1@example.com")
+
+      assert {:ok, %Entry{status: :approved, approved_by_id: approver_id, source: :post_signin}} =
+               Waitlist.approve_invitee(user, by: inviter)
+
+      assert approver_id == inviter.id
+    end
+
+    test "approves an existing :pending entry" do
+      user = user_fixture("pending-1@example.com")
+      {:ok, %Entry{id: id, status: :pending}} = Waitlist.create_entry(user, source: :post_signin)
+
+      inviter = user_fixture("admin-2@example.com")
+
+      assert {:ok, %Entry{id: ^id, status: :approved}} =
+               Waitlist.approve_invitee(user, by: inviter)
+    end
+
+    test "no-op for an already-approved entry" do
+      user = user_fixture("done@example.com")
+      inviter = user_fixture("admin-3@example.com")
+      {:ok, _} = Waitlist.approve_invitee(user, by: inviter)
+      {:ok, second} = Waitlist.approve_invitee(user, by: inviter)
+      assert second.status == :approved
+    end
+
+    test "accepts by_id: integer instead of by: %User{}" do
+      user = user_fixture("inv2@example.com")
+      inviter = user_fixture("admin-4@example.com")
+      assert {:ok, %Entry{approved_by_id: id}} = Waitlist.approve_invitee(user, by_id: inviter.id)
+      assert id == inviter.id
+    end
+  end
+
+  describe "mark_notified/1" do
+    test "stamps notified_at" do
+      user = user_fixture("notify@example.com")
+      {:ok, entry} = Waitlist.create_entry(user, source: :post_signin)
+      assert is_nil(entry.notified_at)
+
+      assert {:ok, %Entry{notified_at: %DateTime{}}} = Waitlist.mark_notified(entry)
+    end
+  end
+
+  describe "list_by_status/1" do
+    test "returns entries matching the requested status, oldest first" do
+      u1 = user_fixture("a@list-by-status.test")
+      u2 = user_fixture("b@list-by-status.test")
+      {:ok, e1} = Waitlist.create_entry(u1, source: :post_signin)
+      :timer.sleep(1100)
+      {:ok, e2} = Waitlist.create_entry(u2, source: :post_signin)
+
+      pending = Waitlist.list_by_status(:pending) |> Enum.filter(&(&1.id in [e1.id, e2.id]))
+      ids = Enum.map(pending, & &1.id)
+      # Oldest first: e1 then e2.
+      assert ids == [e1.id, e2.id]
+    end
+
+    test "rejects unknown statuses (function clause guard)" do
+      assert_raise FunctionClauseError, fn -> Waitlist.list_by_status(:totally_new) end
+    end
+  end
 end

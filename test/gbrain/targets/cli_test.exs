@@ -147,6 +147,18 @@ defmodule GBrain.Targets.CLITest do
         CLI.mothership_app_name!("nowhere")
       end
     end
+
+    test "raises if fly.toml exists but has no `app = \"…\"` line" do
+      File.write!("targets/fakeprod/fly.toml", """
+      # missing app = line
+      [build]
+        image = "gbrain:latest"
+      """)
+
+      assert_raise Mix.Error, ~r/Could not find an `app = .*` line/s, fn ->
+        CLI.mothership_app_name!("fakeprod")
+      end
+    end
   end
 
   describe "ensure_fly_token!/0" do

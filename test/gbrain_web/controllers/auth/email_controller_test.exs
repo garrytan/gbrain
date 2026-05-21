@@ -284,6 +284,29 @@ defmodule GBrainWeb.Auth.EmailControllerTest do
     end
   end
 
+  # ── Static interstitials ─────────────────────────────────────────
+
+  describe "GET /auth/email/sent" do
+    test "renders the 'check your inbox' screen (200)", %{conn: conn} do
+      conn = get(conn, ~p"/auth/email/sent")
+      assert html_response(conn, 200)
+    end
+  end
+
+  describe "GET /auth/email/invalid" do
+    test "renders the invalid-link page (200)", %{conn: conn} do
+      conn = get(conn, ~p"/auth/email/invalid")
+      assert html_response(conn, 200)
+    end
+  end
+
+  describe "GET /auth/email/wrong-browser" do
+    test "renders the wrong-browser explanation (200)", %{conn: conn} do
+      conn = get(conn, ~p"/auth/email/wrong-browser")
+      assert html_response(conn, 200)
+    end
+  end
+
   # ── /sign-in routing ─────────────────────────────────────────────
 
   describe "GET /sign-in" do

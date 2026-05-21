@@ -223,6 +223,52 @@ defmodule GBrain.HarnessesExtraTest do
     end
   end
 
+  describe "relink/1" do
+    test "{:error, :no_machine} when the harness has no machine attached" do
+      h = harness_fixture(org_fixture())
+      assert {:error, :no_machine} = Harnesses.relink(h)
+    end
+
+    test "{:error, :not_supported_in_dev} for a docker-adapter machine" do
+      h = harness_fixture(org_fixture())
+      {h, _m} = with_machine(h, %{adapter: :docker, status: :running, external_id: "mach-x"})
+
+      assert {:error, :not_supported_in_dev} = Harnesses.relink(h)
+    end
+  end
+
+  describe "recover_runtime/1" do
+    test "{:error, :no_machine} when the harness has no machine" do
+      h = harness_fixture(org_fixture())
+      assert {:error, :no_machine} = Harnesses.recover_runtime(h)
+    end
+  end
+
+  describe "get_backlinks/2" do
+    test "always returns {:ok, []} (gbrain MCP has no backlinks tool yet)" do
+      h = harness_fixture(org_fixture())
+      assert {:ok, []} = Harnesses.get_backlinks(h, "any-slug")
+      assert {:ok, []} = Harnesses.get_backlinks(h, "another")
+    end
+  end
+
+  describe "attach_mcp_server/4" do
+    test "{:error, :no_machine} when the harness has no machine" do
+      h = harness_fixture(org_fixture())
+      # exec/2 returns :no_machine on a harness without a runtime; the
+      # attach_mcp_server wrapper just builds the JSON + delegates.
+      assert {:error, :no_machine} =
+               Harnesses.attach_mcp_server(h, "memex", "https://example.com/sse", "tok-abc")
+    end
+  end
+
+  describe "exec/2" do
+    test "{:error, :no_machine} when the harness has no machine" do
+      h = harness_fixture(org_fixture())
+      assert {:error, :no_machine} = Harnesses.exec(h, ["echo", "hi"])
+    end
+  end
+
   describe "log_persistent/2" do
     test "no-op-but-broadcast when the harness has no machine yet" do
       h = harness_fixture(org_fixture())

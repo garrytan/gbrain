@@ -71,5 +71,71 @@ defmodule GBrain.Content.LoaderTest do
         Loader.parse!(path)
       end
     end
+
+    test "raises when title is an empty string (distinct from missing)" do
+      path = write_page("empty_title", "---\ntitle: \"\"\n---\n\nBody.\n")
+
+      assert_raise RuntimeError, ~r/empty required field: title/, fn ->
+        Loader.parse!(path)
+      end
+    end
+
+    test "comment lines and blank lines in frontmatter are ignored" do
+      path =
+        write_page("commented", """
+        ---
+        # this is a comment
+        title: Has Comments
+
+        subtitle: Survived the comments
+        ---
+
+        Body.
+        """)
+
+      page = Loader.parse!(path)
+      assert page.title == "Has Comments"
+      assert page.subtitle == "Survived the comments"
+    end
+
+    test "single-quoted and double-quoted string values are unquoted" do
+      path =
+        write_page("quoted", """
+        ---
+        title: "Double Quoted"
+        subtitle: 'Single Quoted'
+        ---
+
+        Body.
+        """)
+
+      page = Loader.parse!(path)
+      assert page.title == "Double Quoted"
+      assert page.subtitle == "Single Quoted"
+    end
+
+    test "malformed frontmatter line raises with the line content" do
+      path =
+        write_page("bad", """
+        ---
+        title: OK
+        not-a-valid-line
+        ---
+
+        Body.
+        """)
+
+      assert_raise RuntimeError, ~r/couldn't parse frontmatter line/, fn ->
+        Loader.parse!(path)
+      end
+    end
+
+    test "empty body produces empty body_html (Earmark short-circuit)" do
+      path = write_page("nobody", "---\ntitle: No Body\n---\n")
+
+      page = Loader.parse!(path)
+      assert page.body_md == ""
+      assert page.body_html == ""
+    end
   end
 end

@@ -202,6 +202,72 @@ defmodule GBrain.CredentialsExtraTest do
     end
   end
 
+  describe "load_target/1 — round-trip via RELEASE_ROOT + GBRAIN_TARGET_KEY" do
+    setup do
+      tmp =
+        Path.join(System.tmp_dir!(), "gbrain-target-#{System.unique_integer([:positive])}")
+
+      File.mkdir_p!(Path.join([tmp, "targets", "staging"]))
+
+      prior_root = System.get_env("RELEASE_ROOT")
+      prior_key = System.get_env("GBRAIN_TARGET_KEY")
+      System.put_env("RELEASE_ROOT", tmp)
+
+      on_exit(fn ->
+        if prior_root,
+          do: System.put_env("RELEASE_ROOT", prior_root),
+          else: System.delete_env("RELEASE_ROOT")
+
+        if prior_key,
+          do: System.put_env("GBRAIN_TARGET_KEY", prior_key),
+          else: System.delete_env("GBRAIN_TARGET_KEY")
+
+        File.rm_rf!(tmp)
+      end)
+
+      %{tmp: tmp}
+    end
+
+    test "reads encrypted yaml from targets/<t>/credentials.yml.enc using the env key",
+         %{tmp: tmp} do
+      key_b64 = Credentials.generate_key()
+      raw_key = Credentials.decode_key!(key_b64)
+
+      yaml = "stripe:\n  api_key: \"sk_test_target\"\n"
+      ciphertext = Credentials.encrypt(yaml, raw_key)
+      File.write!(Path.join([tmp, "targets", "staging", "credentials.yml.enc"]), ciphertext)
+
+      System.put_env("GBRAIN_TARGET_KEY", key_b64)
+
+      assert %{"stripe" => %{"api_key" => "sk_test_target"}} =
+               Credentials.load_target("staging")
+    end
+
+    test "falls back to the on-disk credentials.key when GBRAIN_TARGET_KEY isn't set",
+         %{tmp: tmp} do
+      System.delete_env("GBRAIN_TARGET_KEY")
+
+      key_b64 = Credentials.generate_key()
+      raw_key = Credentials.decode_key!(key_b64)
+
+      yaml = "stripe:\n  api_key: \"sk_test_target_disk\"\n"
+      ciphertext = Credentials.encrypt(yaml, raw_key)
+      File.write!(Path.join([tmp, "targets", "staging", "credentials.yml.enc"]), ciphertext)
+      File.write!(Path.join([tmp, "targets", "staging", "credentials.key"]), key_b64)
+
+      assert %{"stripe" => %{"api_key" => "sk_test_target_disk"}} =
+               Credentials.load_target("staging")
+    end
+
+    test "raises when the encrypted file is missing" do
+      System.delete_env("GBRAIN_TARGET_KEY")
+
+      assert_raise RuntimeError, ~r/No encrypted credentials file/, fn ->
+        Credentials.load_target("nonesuch")
+      end
+    end
+  end
+
   describe "load/1 + key_path/1 + enc_path/1 + dir/0 + fetch_key!/1 (back-compat shims)" do
     setup do
       tmp =

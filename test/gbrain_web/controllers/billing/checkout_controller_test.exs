@@ -7,6 +7,7 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
   import GBrain.TestHelpers
 
   alias GBrain.Billing.StripeStub
+  import Ecto.Query, only: [from: 2]
 
   setup do
     prior = Application.get_env(:gbrain, :stripe_module)
@@ -182,6 +183,81 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
 
       assert redirected_to(conn) == "/"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "Something went wrong"
+    end
+  end
+
+  describe "GET /checkout/success — happy path" do
+    test "paid session + pending_harness + matching user → mints harness, queues provision, redirects",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+
+      StripeStub.expect(
+        :retrieve_checkout_session,
+        {:ok,
+         %{
+           "payment_status" => "paid",
+           "client_reference_id" => "#{user.id}:#{org.id}:explorer",
+           "subscription" => "sub_paid_finalize",
+           "customer" => "cus_paid_finalize"
+         }}
+      )
+
+      pending = %{"org_id" => org.id, "name" => "Civic Watch"}
+
+      conn =
+        conn
+        |> session_as(user)
+        |> Plug.Test.init_test_session(%{
+          user_id: user.id,
+          pending_harness: pending
+        })
+        |> get(~p"/checkout/success?session_id=cs_test_happy")
+
+      assert redirected_to(conn) =~ "/workspace/harnesses/"
+      assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "provisioning"
+
+      # A harness landed in the org.
+      [harness] = GBrain.Harnesses.list_for_org(org)
+      assert harness.name == "Civic Watch"
+
+      # And a ProvisionHarness Oban job was enqueued.
+      jobs =
+        GBrain.Repo.all(from(j in Oban.Job, where: j.worker == "GBrain.Workers.ProvisionHarness"))
+
+      assert length(jobs) >= 1
+    end
+
+    test "replay (same subscription_id) → :already_provisioned redirect, no duplicate",
+         %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      h = harness_fixture(org)
+
+      # Stamp the existing harness's entitlement so the controller's
+      # get_brain_by_subscription lookup hits.
+      {:ok, _} = GBrain.Harnesses.record_entitlement(h, "sub_replay", "explorer")
+
+      StripeStub.expect(
+        :retrieve_checkout_session,
+        {:ok,
+         %{
+           "payment_status" => "paid",
+           "client_reference_id" => "#{user.id}:#{org.id}:explorer",
+           "subscription" => "sub_replay",
+           "customer" => "cus_replay"
+         }}
+      )
+
+      conn =
+        conn
+        |> session_as(user)
+        |> get(~p"/checkout/success?session_id=cs_test_replay")
+
+      assert redirected_to(conn) == ~p"/workspace/harnesses/#{h.id}/chats"
+
+      # No new harness minted — still just the one.
+      assert [_] = GBrain.Harnesses.list_for_org(org)
     end
   end
 

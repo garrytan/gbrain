@@ -204,6 +204,56 @@ defmodule GBrain.MachinesTest do
     end
   end
 
+  describe "audit_drift/0 + reconcile_orphans/0" do
+    test "audit_drift delegates to the adapter with the current known machine ids" do
+      {:ok, m1} = Machines.create(%{adapter: :docker, status: :pending})
+      {:ok, m2} = Machines.create(%{adapter: :docker, status: :pending})
+
+      # The Stub adapter returns :not_applicable regardless; we just
+      # want to verify the call was dispatched + ids were collected
+      # without crashing on the empty-machines edge case.
+      assert {:ok, :not_applicable} = Machines.audit_drift()
+
+      # Both machines actually landed in the DB.
+      assert GBrain.Repo.get(Machine, m1.id)
+      assert GBrain.Repo.get(Machine, m2.id)
+    end
+
+    test "reconcile_orphans returns [] when audit_drift is :not_applicable (Docker)" do
+      assert {:ok, []} = Machines.reconcile_orphans()
+    end
+
+    test "reconcile_orphans returns [] when there are no orphans" do
+      # We have to use a non-stub adapter that returns a drift map for
+      # this to exercise the orphans-empty path; pin via a tiny inline
+      # adapter that returns the drift shape.
+      defmodule NoOrphansAdapter do
+        @behaviour GBrain.Infra.MachineAdapter
+
+        defdelegate create_volume(name, opts), to: Stub
+        defdelegate create_machine(name, opts), to: Stub
+        defdelegate destroy_volume(id, opts), to: Stub
+        defdelegate destroy_machine(id, opts), to: Stub
+        defdelegate start_machine(id, opts), to: Stub
+        defdelegate stop_machine(id, opts), to: Stub
+        defdelegate restart_machine(id, opts), to: Stub
+        defdelegate get_status(id, opts), to: Stub
+        defdelegate machine_health(id, opts), to: Stub
+        defdelegate endpoint(name, opts, port), to: Stub
+        defdelegate exec(id, cmd, opts), to: Stub
+        defdelegate inspect_machine(id, opts), to: Stub
+        defdelegate list_org_apps(), to: Stub
+        def audit_drift(_), do: {:ok, %{orphans: [], missing: [], unknown: []}}
+      end
+
+      prev = Application.get_env(:gbrain, :machine_adapter)
+      Application.put_env(:gbrain, :machine_adapter, NoOrphansAdapter)
+      on_exit(fn -> Application.put_env(:gbrain, :machine_adapter, prev) end)
+
+      assert {:ok, []} = Machines.reconcile_orphans()
+    end
+  end
+
   describe "tenant env allow-list" do
     # These tests pin the contract between mothership and tenant. The
     # allow-list is the chokepoint that keeps real provider keys, Fly

@@ -246,6 +246,15 @@ defmodule GBrain.Infra.Adapters.Fly.GraphQLTest do
       assert query =~ "ipAddresses"
       assert vars == %{"appName" => "gbrain-tenant-staging-2"}
     end
+
+    test "returns :unexpected_graphql_body when the response shape isn't recognized" do
+      # Defends against Fly silently changing the schema — a body we
+      # don't understand should surface clearly, not crash deeper.
+      transport = fn _q, _v -> {:ok, %{"data" => %{"something_else" => 1}}} end
+
+      assert {:error, {:unexpected_graphql_body, %{"data" => _}}} =
+               GraphQL.list_ip_addresses("x", transport: transport)
+    end
   end
 
   # ── helpers ────────────────────────────────────────────────────

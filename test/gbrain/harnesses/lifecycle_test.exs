@@ -107,6 +107,18 @@ defmodule GBrain.Harnesses.LifecycleTest do
       assert {:error, %Ecto.Changeset{}} = Lifecycle.mark_running(harness)
       assert {:ok, %Machine{status: :destroyed}} = Lifecycle.mark_destroyed(harness)
     end
+
+    test "mark_stopped/2 transitions :running → :stopped (operator halt)" do
+      harness = setup_harness_with_machine(:running)
+      assert {:ok, %Machine{status: :stopped}} = Lifecycle.mark_stopped(harness, reason: "halt")
+    end
+
+    test "mark_upgrading/2 transitions :running → :upgrading" do
+      harness = setup_harness_with_machine(:running)
+
+      assert {:ok, %Machine{status: :upgrading}} =
+               Lifecycle.mark_upgrading(harness, reason: "image bump")
+    end
   end
 
   describe "timeline/2" do

@@ -219,4 +219,36 @@ defmodule GBrain.OrgsTest do
       assert_receive {:org_event, :status, :deleted}, 500
     end
   end
+
+  describe "work_email_domain/1" do
+    test "returns the domain for a likely-work address" do
+      assert Orgs.work_email_domain("brad@overton.xyz") == "overton.xyz"
+      assert Orgs.work_email_domain("name@acme-corp.com") == "acme-corp.com"
+    end
+
+    test "returns nil for public-provider addresses (the allow-list)" do
+      # Public-provider domains shouldn't pre-fill the auto-approve
+      # field on the invite-link wizard — a user typing "@gmail.com"
+      # would otherwise create a hilariously-wide auto-join domain.
+      for personal <- ~w(gmail.com yahoo.com outlook.com hotmail.com proton.me) do
+        assert Orgs.work_email_domain("user@#{personal}") == nil,
+               "expected #{personal} to be public/personal, got non-nil"
+      end
+    end
+
+    test "case-insensitive on the domain part" do
+      assert Orgs.work_email_domain("brad@OVERTON.xyz") == "overton.xyz"
+    end
+
+    test "accepts a %User{} struct" do
+      user = %GBrain.Accounts.User{email: "brad@overton.xyz"}
+      assert Orgs.work_email_domain(user) == "overton.xyz"
+    end
+
+    test "returns nil for nil / malformed inputs" do
+      assert Orgs.work_email_domain(nil) == nil
+      assert Orgs.work_email_domain("no-at-sign") == nil
+      assert Orgs.work_email_domain(:atom) == nil
+    end
+  end
 end
