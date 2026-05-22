@@ -58,11 +58,13 @@ allowlist_paths=(
   'package-lock\.json$'
   'bun\.lockb$'
   '\.github/scripts/secret-scan\.sh$'
-  # Tests of the secret-detection logic itself — they deliberately
-  # contain pattern-shaped fixtures (`sk-…`, `sk_live_…`, `rk_live_…`)
-  # so that GBrain.Secrets.scan/1 has something to match against.
+  # Tests with deliberate pattern-shaped fixtures — secret-scan logic
+  # tests need to feed `GBrain.Secrets.scan/1` real-looking patterns;
+  # the inference proxy tests use fake `sk-ant-…` keys to exercise
+  # the customer-key path without hitting a real provider.
   '^test/gbrain/secrets_test\.exs$'
   '^test/gbrain/secrets/logger_alarm_test\.exs$'
+  '^test/gbrain_web/plugs/inference_proxy_test\.exs$'
 )
 
 # Paths that must NEVER appear in the repo, regardless of content.
