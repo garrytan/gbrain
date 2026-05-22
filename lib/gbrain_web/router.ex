@@ -326,6 +326,7 @@ defmodule GBrainWeb.Router do
       live "/gratis", PromoInvitesLive, :index
       live "/gratis/new", PromoInviteNewLive, :new
       live "/gratis/:id", PromoInviteShowLive, :show
+      live "/system", SystemLive, :index
     end
   end
 

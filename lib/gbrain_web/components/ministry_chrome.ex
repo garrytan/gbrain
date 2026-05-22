@@ -41,7 +41,7 @@ defmodule GBrainWeb.MinistryChrome do
     %{key: :fleet, label: "fleet", href: "/ministry/fleet"},
     %{key: :gratis, label: "gratis", href: "/ministry/gratis"},
     %{key: :waitlist, label: "waitlist", href: "/ministry/waitlist"},
-    %{key: :system, label: "system", href: "/ministry/oban"}
+    %{key: :system, label: "system", href: "/ministry/system"}
   ]
 
   @doc """

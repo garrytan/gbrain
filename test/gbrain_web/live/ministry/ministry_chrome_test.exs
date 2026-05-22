@@ -47,7 +47,8 @@ defmodule GBrainWeb.Ministry.ChromeTest do
     "/ministry/waitlist" => "waitlist",
     "/ministry/gratis" => "gratis",
     "/ministry/gratis/new" => ~r/gratis|recipients|emails/i,
-    "/ministry/harnesses" => ~r/harnesses|brains/i
+    "/ministry/harnesses" => ~r/harnesses|brains/i,
+    "/ministry/system" => ~r/system|node|oban/i
   }
 
   describe "anonymous → 404 (existence hidden)" do
