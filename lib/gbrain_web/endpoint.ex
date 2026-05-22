@@ -6,17 +6,25 @@ defmodule GBrainWeb.Endpoint do
   use Sentry.PlugCapture
   use Phoenix.Endpoint, otp_app: :gbrain
 
-  # The session will be stored in the cookie and signed,
-  # this means its contents can be read but not tampered with.
-  # Set :encryption_salt if you would also like to encrypt it.
+  # Session cookie: signed (so it can't be tampered with) AND encrypted
+  # (so its payload isn't readable client-side). The two salts are
+  # public-ish app-unique inputs to Phoenix's KDF — the real
+  # confidentiality + integrity comes from `secret_key_base`, which is
+  # loaded from credentials in `runtime.exs`. Hardcoding these salts is
+  # fine for the same reason: an attacker with codebase access still
+  # can't forge or decrypt cookies without `secret_key_base`.
+  #
   # `:secure` ties to whether the endpoint enforces HTTPS — i.e. prod.
   # Setting it true in dev would silently drop the cookie on http://
   # localhost. `:http_only` is always safe; no Plug.Conn user of the
   # session needs JS access.
+  #
+  # See docs/identity-model.md for why encryption matters here.
   @session_options [
     store: :cookie,
     key: "_gbrain_key",
     signing_salt: "U2hSE9DX",
+    encryption_salt: "2668sVgZ",
     same_site: "Lax",
     http_only: true,
     secure: Mix.env() == :prod
