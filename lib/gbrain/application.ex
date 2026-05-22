@@ -26,6 +26,15 @@ defmodule GBrain.Application do
     GBrain.Secrets.check_boot_env!()
     GBrain.Secrets.drop_boot_secrets()
 
+    # In-process counters surfaced on /ministry/system. Always on —
+    # cheap (one persistent_term + one :counters ref), and we want
+    # the dev surface to behave the same shape as prod's. The
+    # :logger handler bumps `:logger_error` / `:logger_warning` on
+    # every error/warning log emission so the system page can show
+    # "errors since boot" without standing up a real metric backend.
+    GBrain.Telemetry.Counters.attach()
+    :logger.add_handler(:gbrain_counters, GBrain.Telemetry.Counters, %{})
+
     # Sentry's :logger handler catches anything logged at :error or
     # above (Oban worker crashes, GenServer terminates, raw
     # Logger.error calls) and forwards it as a Sentry event. Gated to
