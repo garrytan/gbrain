@@ -16,9 +16,8 @@ defmodule GBrainWeb.Auth.SignupGate do
   plug, because OAuth callbacks have to stay reachable to consume
   Google's `?code=`. We need the email in hand before deciding.
 
-    * `GBrainWeb.Auth.OAuthController.google_callback/2` — sign-in path
-      (not the link-an-additional-account path; link only widens an
-      existing account).
+    * `GBrainWeb.Auth.OAuthController.google_callback/2` — every OAuth
+      callback runs through the sign-in path.
     * `GBrainWeb.Auth.EmailController.request/2` — before sending the
       magic-link email.
 

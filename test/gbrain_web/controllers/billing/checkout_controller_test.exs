@@ -24,7 +24,7 @@ defmodule GBrainWeb.Billing.CheckoutControllerTest do
   end
 
   defp session_as(conn, user) do
-    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+    sign_in(conn, user)
   end
 
   describe "GET /checkout/harness — tier picker" do

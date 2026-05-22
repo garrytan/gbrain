@@ -18,9 +18,8 @@ defmodule GBrainWeb.Auth.OvertonOnly do
   production without exposing the tool publicly.
   """
 
-  import Plug.Conn
-
   alias GBrain.Accounts.User
+  alias GBrainWeb.Auth.SessionCookie
 
   @domain "overton.xyz"
 
@@ -45,8 +44,7 @@ defmodule GBrainWeb.Auth.OvertonOnly do
   def init(opts), do: opts
 
   def call(conn, _opts) do
-    user_id = get_session(conn, "user_id") || get_session(conn, :user_id)
-    user = user_id && GBrain.Accounts.get_user(user_id)
+    user = SessionCookie.current_user(conn)
 
     cond do
       gate_open?() ->
@@ -63,8 +61,7 @@ defmodule GBrainWeb.Auth.OvertonOnly do
   # ── LiveView on_mount hook ─────────────────────────────────────────
 
   def on_mount(:require_overton, _params, session, socket) do
-    user_id = session["user_id"] || session[:user_id]
-    user = user_id && GBrain.Accounts.get_user(user_id)
+    user = SessionCookie.user_from_socket_session(session)
 
     cond do
       gate_open?() ->

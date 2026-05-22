@@ -1,22 +1,55 @@
 defmodule GBrainWeb.Plugs.FetchCurrentUser do
   @moduledoc """
-  Loads the signed-in user (if any) from the session and assigns it as
-  `:current_user`. Plain `nil` when no one is signed in. Templates and
-  controllers can read `assigns[:current_user]` instead of dipping into
-  the session directly.
+  Resolves the active session from the device cookie and assigns:
 
-  LiveViews get the same value via `LiveHelpers.on_mount/4`.
+    * `:current_user`    — the signed-in user, or `nil`
+    * `:current_session` — the `Accounts.Session` row, or `nil`
+
+  The cookie carries `:session` (active session id) and `:sessions`
+  (every signed-in id on this device). This plug reads `:session`,
+  looks up the row, and resolves the user. Stale active ids (revoked
+  row) are dropped from the cookie so the next request starts fresh.
+
+  LiveViews get the same `:current_user` via `LiveHelpers.on_mount/4`.
   """
 
   import Plug.Conn
 
   alias GBrain.Accounts
+  alias GBrain.Accounts.Session
+  alias GBrainWeb.Auth.SessionCookie
 
   def init(opts), do: opts
 
   def call(conn, _opts) do
-    user_id = get_session(conn, :user_id)
-    user = user_id && Accounts.get_user(user_id)
-    assign(conn, :current_user, user)
+    case Accounts.get_active_session(SessionCookie.active_id(conn)) do
+      %Session{} = session ->
+        _ = Accounts.touch_session(session)
+        user = Accounts.get_user(session.user_id)
+
+        conn
+        |> assign(:current_user, user)
+        |> assign(:current_session, session)
+
+      nil ->
+        conn
+        |> assign(:current_user, nil)
+        |> assign(:current_session, nil)
+        |> drop_stale_active()
+    end
+  end
+
+  defp drop_stale_active(conn) do
+    case SessionCookie.active_id(conn) do
+      nil ->
+        conn
+
+      stale_id ->
+        remaining = SessionCookie.list(conn) |> Enum.reject(&(&1 == stale_id))
+
+        conn
+        |> put_session(:sessions, remaining)
+        |> delete_session(:session)
+    end
   end
 end

@@ -6,7 +6,7 @@ defmodule GBrainWeb.Billing.PortalControllerTest do
   alias GBrain.Customers
 
   defp session_as(conn, user) do
-    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+    sign_in(conn, user)
   end
 
   describe "GET /billing/portal" do

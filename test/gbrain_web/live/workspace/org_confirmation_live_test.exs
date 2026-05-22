@@ -6,7 +6,7 @@ defmodule GBrainWeb.Workspace.OrgConfirmationLiveTest do
   alias GBrain.Orgs
 
   defp session_as(conn, user) do
-    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+    sign_in(conn, user)
   end
 
   describe "access control" do

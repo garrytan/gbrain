@@ -27,6 +27,7 @@ defmodule GBrainWeb.Dev.AssumeController do
 
   alias GBrain.Accounts
   alias GBrain.Accounts.AssumeToken
+  alias GBrainWeb.Auth.SessionCookie
 
   def visit(conn, %{"token" => token} = params) do
     unless enabled?() do
@@ -57,7 +58,7 @@ defmodule GBrainWeb.Dev.AssumeController do
 
               conn
               |> clear_session()
-              |> put_session(:user_id, user.id)
+              |> SessionCookie.sign_in(user)
               |> redirect(to: target)
           end
 

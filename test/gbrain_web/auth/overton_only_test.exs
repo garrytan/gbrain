@@ -63,7 +63,7 @@ defmodule GBrainWeb.Auth.OvertonOnlyTest do
 
       out =
         conn
-        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+        |> Plug.Test.init_test_session(test_auth_session(user))
         |> OvertonOnly.call([])
 
       assert out.assigns[:current_user].id == user.id
@@ -75,7 +75,7 @@ defmodule GBrainWeb.Auth.OvertonOnlyTest do
 
       assert_raise Phoenix.Router.NoRouteError, fn ->
         conn
-        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+        |> Plug.Test.init_test_session(test_auth_session(user))
         |> OvertonOnly.call([])
       end
     end
@@ -112,7 +112,7 @@ defmodule GBrainWeb.Auth.OvertonOnlyTest do
       socket = %Phoenix.LiveView.Socket{}
 
       assert {:cont, %Phoenix.LiveView.Socket{} = out} =
-               OvertonOnly.on_mount(:require_overton, %{}, %{"user_id" => user.id}, socket)
+               OvertonOnly.on_mount(:require_overton, %{}, test_auth_session(user), socket)
 
       assert out.assigns.current_user.id == user.id
     end
@@ -123,7 +123,7 @@ defmodule GBrainWeb.Auth.OvertonOnlyTest do
       socket = %Phoenix.LiveView.Socket{}
 
       assert {:halt, _out} =
-               OvertonOnly.on_mount(:require_overton, %{}, %{"user_id" => user.id}, socket)
+               OvertonOnly.on_mount(:require_overton, %{}, test_auth_session(user), socket)
     end
 
     test "gate_open?: true → :cont regardless of email domain" do

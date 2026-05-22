@@ -38,12 +38,6 @@ defmodule GBrainWeb.Promo.PromoControllerTest do
     %{link: link}
   end
 
-  defp sign_in(conn, %{id: user_id}) do
-    conn
-    |> Plug.Test.init_test_session(%{})
-    |> Plug.Conn.put_session("user_id", user_id)
-  end
-
   describe "GET /gratis/:token (show)" do
     test "unknown token → 404", %{conn: conn} do
       conn = get(conn, "/gratis/nope-does-not-exist")

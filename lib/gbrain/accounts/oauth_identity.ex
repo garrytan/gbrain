@@ -30,5 +30,6 @@ defmodule GBrain.Accounts.OAuthIdentity do
     ])
     |> validate_required([:provider, :sub, :user_id])
     |> unique_constraint([:provider, :sub])
+    |> unique_constraint([:user_id, :provider])
   end
 end

@@ -131,7 +131,7 @@ defmodule GBrainWeb.DevControllerTest do
 
       assert Phoenix.ConnTest.redirected_to(conn) == "/"
       assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "Signed in as #{email}"
-      assert get_session(conn, :user_id) != nil
+      assert active_session_user_id(conn) != nil
     end
   end
 
@@ -142,7 +142,7 @@ defmodule GBrainWeb.DevControllerTest do
       conn =
         conn
         |> with_flash_conn()
-        |> put_session(:user_id, user.id)
+        |> sign_in(user)
         |> GBrainWeb.DevController.logout(%{})
 
       assert Phoenix.ConnTest.redirected_to(conn) == "/dev"

@@ -17,6 +17,7 @@ defmodule GBrainWeb.DevController do
   import Plug.Conn
 
   alias GBrain.{Accounts, Orgs}
+  alias GBrainWeb.Auth.SessionCookie
 
   @doc """
   Lightweight user list for the cmd+K identity-switcher. Returned as
@@ -82,7 +83,7 @@ defmodule GBrainWeb.DevController do
     {:ok, _org} = Orgs.ensure_default_for(user)
 
     conn
-    |> put_session(:user_id, user.id)
+    |> SessionCookie.sign_in(user)
     |> put_flash(:info, "Signed in as #{user.email}")
     |> redirect(to: "/")
   end
@@ -99,7 +100,7 @@ defmodule GBrainWeb.DevController do
     GBrainWeb.DevOnly.ensure!()
 
     conn
-    |> configure_session(drop: true)
+    |> SessionCookie.sign_out_all()
     |> redirect(to: "/dev")
   end
 

@@ -6,66 +6,9 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
 
   @tokens %{access_token: "t", refresh_token: "r", expires_in: 3600}
 
-  defp sign_in!(conn, profile) do
-    {:ok, user} = Accounts.sign_in_with_oauth(:google, profile, @tokens)
-    {user, Plug.Test.init_test_session(conn, %{"user_id" => user.id})}
-  end
-
   defp stub_google(profile, tokens \\ @tokens) do
     GoogleStub.stub_exchange_code({:ok, tokens})
     GoogleStub.stub_fetch_profile({:ok, profile})
-  end
-
-  describe "GET /auth/google — intent" do
-    test "sets intent=sign_in when not signed in", %{conn: conn} do
-      conn =
-        conn
-        |> Plug.Test.init_test_session(%{})
-        |> get(~p"/auth/google")
-
-      assert get_session(conn, :oauth_intent) == "sign_in"
-    end
-
-    test "sets intent=link when already signed in (D1=B)", %{conn: conn} do
-      {:ok, user} =
-        Accounts.sign_in_with_oauth(
-          :google,
-          %{sub: "s1", email: "a@example.com", email_verified: true, name: nil, picture: nil},
-          %{access_token: "t", refresh_token: "r", expires_in: 60}
-        )
-
-      conn =
-        conn
-        |> Plug.Test.init_test_session(%{"user_id" => user.id})
-        |> get(~p"/auth/google")
-
-      assert get_session(conn, :oauth_intent) == "link"
-    end
-
-    test "sets intent=link when signed in with ?link=true", %{conn: conn} do
-      {:ok, user} =
-        Accounts.sign_in_with_oauth(
-          :google,
-          %{sub: "s2", email: "b@example.com", email_verified: true, name: nil, picture: nil},
-          %{access_token: "t", refresh_token: "r", expires_in: 60}
-        )
-
-      conn =
-        conn
-        |> Plug.Test.init_test_session(%{"user_id" => user.id})
-        |> get(~p"/auth/google?link=true")
-
-      assert get_session(conn, :oauth_intent) == "link"
-    end
-
-    test "?link=true while signed out still falls back to sign_in (safe)", %{conn: conn} do
-      conn =
-        conn
-        |> Plug.Test.init_test_session(%{})
-        |> get(~p"/auth/google?link=true")
-
-      assert get_session(conn, :oauth_intent) == "sign_in"
-    end
   end
 
   describe "GET /auth/google" do
@@ -107,7 +50,7 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
     end
   end
 
-  describe "GET /auth/google/callback — dispatch" do
+  describe "GET /auth/google/callback — sign-in" do
     @profile_one %{
       sub: "sub-one",
       email: "one@example.com",
@@ -123,132 +66,97 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
       picture: nil
     }
 
-    test "sign_in path with a nameless profile diverts through /welcome", %{conn: conn} do
-      # Google currently always sets `name`, but the dispatch is the
-      # same for both providers: any signed-in user without a name
-      # routes through /welcome before continuing. This is the OAuth
-      # half of the cross-provider unification — the email half is
-      # covered in email_controller_test.exs.
+    test "creates a user and opens a session", %{conn: conn} do
+      stub_google(@profile_one)
+
+      conn =
+        conn
+        |> Plug.Test.init_test_session(%{oauth_state: "s1", oauth_ability: ""})
+        |> get(~p"/auth/google/callback?code=ok&state=s1")
+
+      assert redirected_to(conn) == "/"
+      assert get_session(conn, :session) != nil
+      assert get_session(conn, :sessions) |> length() == 1
+
+      user = Accounts.get_user_by_email("one@example.com")
+      assert user != nil
+      assert [identity] = Accounts.list_oauth_identities(user.id, :google)
+      assert identity.sub == "sub-one"
+
+      # ensure_default_for/1 is called from PostSignIn so the user
+      # lands on a workspace (their personal org for example.com)
+      # without any further action. Regression guard for the auto-
+      # join wiring.
+      assert [%{org: %GBrain.Orgs.Org{} = org} | _] = GBrain.Orgs.list_for_user(user)
+      assert org.auto_join_domain == "example.com"
+    end
+
+    test "a nameless profile diverts through /welcome", %{conn: conn} do
       nameless = %{@profile_one | name: nil, sub: "sub-nameless", email: "noname@example.com"}
       stub_google(nameless)
 
       conn =
         conn
-        |> Plug.Test.init_test_session(%{
-          oauth_state: "s1",
-          oauth_ability: "",
-          oauth_intent: "sign_in"
-        })
+        |> Plug.Test.init_test_session(%{oauth_state: "s1", oauth_ability: ""})
         |> get(~p"/auth/google/callback?code=ok&state=s1")
 
       assert redirected_to(conn) == "/welcome"
-      assert get_session(conn, :user_id) != nil
+      assert get_session(conn, :session) != nil
       assert get_session(conn, :post_onboarding_path) == "/"
 
       user = Accounts.get_user_by_email("noname@example.com")
       assert is_nil(user.name)
     end
 
-    test "sign_in path creates a user and sets :user_id in session", %{conn: conn} do
+    test "signing in a second account adds to the cookie's :sessions list", %{conn: conn} do
+      # First sign-in: account One.
       stub_google(@profile_one)
 
       conn =
         conn
+        |> Plug.Test.init_test_session(%{oauth_state: "s1", oauth_ability: ""})
+        |> get(~p"/auth/google/callback?code=ok&state=s1")
+
+      first_session_id = get_session(conn, :session)
+      assert first_session_id != nil
+
+      # Second sign-in on the same browser: account Two. The new
+      # session id appends to :sessions and becomes active. No
+      # "already linked" error — that path is gone.
+      stub_google(@profile_two)
+
+      conn =
+        conn
+        |> recycle()
         |> Plug.Test.init_test_session(%{
-          oauth_state: "s1",
+          oauth_state: "s2",
           oauth_ability: "",
-          oauth_intent: "sign_in"
+          sessions: [first_session_id],
+          session: first_session_id
         })
-        |> get(~p"/auth/google/callback?code=ok&state=s1")
+        |> get(~p"/auth/google/callback?code=ok&state=s2")
 
-      assert redirected_to(conn) == "/"
-      assert get_session(conn, :user_id) != nil
-      user = Accounts.get_user_by_email("one@example.com")
-      assert user != nil
-      assert [identity] = Accounts.list_oauth_identities(user.id, :google)
-      assert identity.sub == "sub-one"
-      # Intent cleared on exit.
-      assert get_session(conn, :oauth_intent) == nil
+      second_session_id = get_session(conn, :session)
+      assert second_session_id != nil
+      assert second_session_id != first_session_id
 
-      # ensure_default_for/1 is called from handle_callback after sign-in,
-      # so the user lands on a workspace (their personal org for example.com)
-      # without any further action. Regression guard for the auto-join wiring.
-      assert [%{org: %GBrain.Orgs.Org{} = org} | _] = GBrain.Orgs.list_for_user(user)
-      assert org.auto_join_domain == "example.com"
+      assert get_session(conn, :sessions) == [first_session_id, second_session_id]
+
+      # Both users exist; neither was merged into the other.
+      assert Accounts.get_user_by_email("one@example.com") != nil
+      assert Accounts.get_user_by_email("two@example.com") != nil
     end
 
-    test "link path attaches a second Gmail to the current user", %{conn: conn} do
-      {user, conn} = sign_in!(conn, @profile_one)
-      stub_google(@profile_two)
-
-      conn =
-        conn
-        |> Plug.Conn.put_session(:oauth_state, "s1")
-        |> Plug.Conn.put_session(:oauth_ability, "")
-        |> Plug.Conn.put_session(:oauth_intent, "link")
-        |> get(~p"/auth/google/callback?code=ok&state=s1")
-
-      assert redirected_to(conn) == "/workspace/account"
-      assert Phoenix.Flash.get(conn.assigns.flash, :info) =~ "two@example.com"
-
-      emails = user.id |> Accounts.list_oauth_identities(:google) |> Enum.map(& &1.email)
-      assert "one@example.com" in emails
-      assert "two@example.com" in emails
-    end
-
-    test "link path refuses when the Google account is on another user", %{conn: conn} do
-      # Profile two is already linked to a different user.
-      {_other, _} = sign_in!(conn, @profile_two)
-      {_self, conn} = sign_in!(build_conn(), @profile_one)
-
-      stub_google(@profile_two)
-
-      conn =
-        conn
-        |> Plug.Conn.put_session(:oauth_state, "s1")
-        |> Plug.Conn.put_session(:oauth_ability, "")
-        |> Plug.Conn.put_session(:oauth_intent, "link")
-        |> get(~p"/auth/google/callback?code=ok&state=s1")
-
-      assert redirected_to(conn) == "/workspace/account"
-      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "already connected to another"
-    end
-
-    test "link path refuses when session user is gone (no silent signup)", %{conn: conn} do
-      stub_google(@profile_two)
-
-      conn =
-        conn
-        |> Plug.Test.init_test_session(%{
-          # user_id points at a nonexistent user
-          user_id: 999_999,
-          oauth_state: "s1",
-          oauth_ability: "",
-          oauth_intent: "link"
-        })
-        |> get(~p"/auth/google/callback?code=ok&state=s1")
-
-      assert redirected_to(conn) == "/"
-      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "session expired"
-      # Did NOT create a new user for the second profile.
-      assert Accounts.get_user_by_email("two@example.com") == nil
-      assert get_session(conn, :user_id) == nil
-    end
-
-    test "intent session flag is cleared on every exit path", %{conn: conn} do
+    test "session keys are cleared on every exit path", %{conn: conn} do
       stub_google(@profile_one)
 
       conn =
         conn
-        |> Plug.Test.init_test_session(%{
-          oauth_state: "s1",
-          oauth_ability: "",
-          oauth_intent: "sign_in"
-        })
+        |> Plug.Test.init_test_session(%{oauth_state: "s1", oauth_ability: ""})
         |> get(~p"/auth/google/callback?code=ok&state=s1")
 
-      assert get_session(conn, :oauth_intent) == nil
       assert get_session(conn, :oauth_state) == nil
+      assert get_session(conn, :oauth_ability) == nil
     end
 
     test "rejects sign-in when Google says the email is not verified", %{conn: conn} do
@@ -257,33 +165,13 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
 
       conn =
         conn
-        |> Plug.Test.init_test_session(%{
-          oauth_state: "s1",
-          oauth_ability: "",
-          oauth_intent: "sign_in"
-        })
+        |> Plug.Test.init_test_session(%{oauth_state: "s1", oauth_ability: ""})
         |> get(~p"/auth/google/callback?code=ok&state=s1")
 
       assert redirected_to(conn) == "/"
       assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "verified email"
       assert Accounts.get_user_by_email("one@example.com") == nil
-      assert get_session(conn, :user_id) == nil
-    end
-
-    test "rejects link when Google says the email is not verified", %{conn: conn} do
-      {_user, conn} = sign_in!(conn, @profile_one)
-      stub_google(%{@profile_two | email_verified: false})
-
-      conn =
-        conn
-        |> Plug.Conn.put_session(:oauth_state, "s1")
-        |> Plug.Conn.put_session(:oauth_ability, "")
-        |> Plug.Conn.put_session(:oauth_intent, "link")
-        |> get(~p"/auth/google/callback?code=ok&state=s1")
-
-      assert Phoenix.Flash.get(conn.assigns.flash, :error) =~ "verified email"
-      # Did NOT attach unverified identity
-      assert Accounts.get_user_by_email("two@example.com") == nil
+      assert get_session(conn, :session) == nil
     end
 
     test "redirects to return_to after successful sign-in", %{conn: conn} do
@@ -294,7 +182,6 @@ defmodule GBrainWeb.Auth.OAuthControllerTest do
         |> Plug.Test.init_test_session(%{
           oauth_state: "s1",
           oauth_ability: "",
-          oauth_intent: "sign_in",
           oauth_return_to: "/workspace/join/abc123"
         })
         |> get(~p"/auth/google/callback?code=ok&state=s1")

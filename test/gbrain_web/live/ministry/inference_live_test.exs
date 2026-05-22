@@ -33,7 +33,7 @@ defmodule GBrainWeb.Ministry.InferenceLiveTest do
     conn =
       conn
       |> Phoenix.ConnTest.init_test_session(%{})
-      |> Plug.Conn.put_session(:user_id, user.id)
+      |> sign_in(user)
 
     %{conn: conn, user: user}
   end

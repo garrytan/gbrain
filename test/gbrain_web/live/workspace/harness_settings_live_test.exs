@@ -10,7 +10,7 @@ defmodule GBrainWeb.Workspace.HarnessSettingsLiveTest do
   alias GBrain.Repo
 
   defp session_as(conn, user) do
-    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+    sign_in(conn, user)
   end
 
   defp admin_user(org), do: Accounts.get_user(org.payor_user_id)

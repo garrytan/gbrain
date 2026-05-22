@@ -8,7 +8,7 @@ defmodule GBrainWeb.Auth.SessionControllerTest do
 
     conn =
       conn
-      |> Plug.Test.init_test_session(%{"user_id" => user.id})
+      |> Plug.Test.init_test_session(test_auth_session(user))
       |> delete("/session")
 
     assert redirected_to(conn) == "/"

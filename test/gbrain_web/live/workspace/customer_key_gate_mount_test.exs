@@ -16,7 +16,7 @@ defmodule GBrainWeb.Workspace.CustomerKeyGateMountTest do
   # directly.
 
   defp session_as(conn, user) do
-    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+    sign_in(conn, user)
   end
 
   defp entitle_to_customer_key!(harness) do

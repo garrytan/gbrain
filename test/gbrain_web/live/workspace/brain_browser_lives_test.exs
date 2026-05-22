@@ -60,7 +60,7 @@ defmodule GBrainWeb.Workspace.BrainBrowserLivesTest do
     conn =
       conn
       |> Phoenix.ConnTest.init_test_session(%{})
-      |> Plug.Conn.put_session(:user_id, user.id)
+      |> sign_in(user)
 
     {conn, Repo.reload!(harness)}
   end
@@ -96,7 +96,7 @@ defmodule GBrainWeb.Workspace.BrainBrowserLivesTest do
       conn =
         conn
         |> Phoenix.ConnTest.init_test_session(%{})
-        |> Plug.Conn.put_session(:user_id, user.id)
+        |> sign_in(user)
 
       for {path, _suffix} <- @browser_paths do
         assert {:error, {:redirect, _}} =

@@ -13,7 +13,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   alias Oban.Job
 
   defp session_as(conn, user) do
-    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+    sign_in(conn, user)
   end
 
   # Insert a running machine for the brain. status :running + external_id

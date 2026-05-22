@@ -49,22 +49,12 @@ defmodule GBrainWeb.Auth.WelcomeController do
   # ── helpers ──────────────────────────────────────────────────────
 
   defp with_current_user(conn, fun) do
-    case get_session(conn, :user_id) do
+    case conn.assigns[:current_user] do
       nil ->
         redirect(conn, to: ~p"/sign-in")
 
-      user_id ->
-        case Accounts.get_user(user_id) do
-          nil ->
-            # User row vanished out from under the session — drop the
-            # stale cookie and start over.
-            conn
-            |> configure_session(drop: true)
-            |> redirect(to: ~p"/sign-in")
-
-          user ->
-            fun.(user)
-        end
+      user ->
+        fun.(user)
     end
   end
 
