@@ -28,7 +28,7 @@ defmodule GBrainWeb.Ministry.OrgBillingLiveTest do
   end
 
   defp signed_in(conn, user_id) do
-    Plug.Test.init_test_session(conn, %{"user_id" => user_id})
+    sign_in(conn, GBrain.Accounts.get_user(user_id))
   end
 
   describe "auth" do

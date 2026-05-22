@@ -12,7 +12,7 @@ defmodule GBrainWeb.Auth.WelcomeControllerTest do
   end
 
   defp signed_in(conn, user, extra \\ %{}) do
-    Plug.Test.init_test_session(conn, Map.merge(%{"user_id" => user.id}, extra))
+    Plug.Test.init_test_session(conn, Map.merge(test_auth_session(user), extra))
   end
 
   describe "GET /welcome" do
@@ -21,12 +21,13 @@ defmodule GBrainWeb.Auth.WelcomeControllerTest do
       assert redirected_to(conn) == ~p"/sign-in"
     end
 
-    test "stale user_id with no matching row drops the session and bounces to /sign-in", %{
-      conn: conn
-    } do
+    test "stale session id with no matching row bounces to /sign-in", %{conn: conn} do
       conn =
         conn
-        |> Plug.Test.init_test_session(%{"user_id" => 99_999_999})
+        |> Plug.Test.init_test_session(%{
+          "sessions" => [99_999_999],
+          "session" => 99_999_999
+        })
         |> get(~p"/welcome")
 
       assert redirected_to(conn) == ~p"/sign-in"

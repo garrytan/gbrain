@@ -27,40 +27,29 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       assert redirected_to(conn) == "/"
     end
 
-    test "lists linked Gmails and shows add-another link", %{conn: conn} do
+    test "lists the user's single Google identity and an add-another link", %{conn: conn} do
+      # Per docs/identity-model.md a user has at most one identity
+      # per provider. The page shows that single identity and an
+      # "Add another Google account" affordance — which now starts
+      # a sign-in for a separate user that joins this device's
+      # :sessions list (no linking).
       {:ok, user} =
         Accounts.sign_in_with_oauth(:google, profile("s1", "one@example.com"), @tokens)
 
-      {:ok, _} =
-        Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
-
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "one@example.com"
-      assert html =~ "two@example.com"
-      assert html =~ "Add Google account"
-      assert html =~ "/auth/google?link=true"
-    end
-
-    test "Disconnect link points at the confirmation route for non-last identities", %{conn: conn} do
-      {:ok, user} =
-        Accounts.sign_in_with_oauth(:google, profile("s1", "one@example.com"), @tokens)
-
-      {:ok, second} =
-        Accounts.link_oauth_identity(user, :google, profile("s2", "two@example.com"), @tokens)
-
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
-      {:ok, _view, html} = live(conn, ~p"/workspace/account")
-
-      assert html =~ "/workspace/account/identities/#{second.id}/confirmation"
+      assert html =~ "Sign in with another Google account"
+      assert html =~ "/auth/google"
+      refute html =~ "/auth/google?link=true"
     end
 
     test "refuses the Disconnect link when only one identity is left", %{conn: conn} do
       {:ok, user} =
         Accounts.sign_in_with_oauth(:google, profile("s1", "only@example.com"), @tokens)
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "Your last identity can"
@@ -88,7 +77,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
           validator: fn _ -> :ok end
         )
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       %{conn: conn, user: user, org: org, key: key}
     end
 
@@ -138,7 +127,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       {:ok, user} =
         Accounts.sign_in_with_oauth(:google, profile("prof-user", "prof@example.com"), @tokens)
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       %{conn: conn, user: user}
     end
 
@@ -194,7 +183,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       {:ok, _customer} = Customers.ensure_for_user(user, "cus_test_empty_key")
       _org = org_fixture(creator: user)
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       %{conn: conn, user: user}
     end
 
@@ -225,7 +214,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       {:ok, _customer} = Customers.ensure_for_user(user, "cus_test_clear")
       _org = org_fixture(creator: user)
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       %{conn: conn, user: user}
     end
 
@@ -306,7 +295,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
 
       {:ok, _customer} = Customers.ensure_for_user(user, "cus_test_fmt")
       _org = org_fixture(creator: user)
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       %{conn: conn, user: user}
     end
 
@@ -388,7 +377,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       {:ok, user} =
         Accounts.sign_in_with_oauth(:google, profile("solo", "solo@example.com"), @tokens)
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "You&#39;re not a member of any workspaces yet."
@@ -405,7 +394,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       # role_label(:member) clause.
       {:ok, _} = GBrain.Orgs.add_member(org_b, user, :member)
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "Alpha Org"
@@ -428,7 +417,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       [identity] = Accounts.list_oauth_identities(user.id, :google)
       backdate_identity!(identity, DateTime.add(DateTime.utc_now(), -7 * 60, :second))
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "Connected 7m ago"
@@ -441,7 +430,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       [identity] = Accounts.list_oauth_identities(user.id, :google)
       backdate_identity!(identity, DateTime.add(DateTime.utc_now(), -4 * 3600, :second))
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "Connected 4h ago"
@@ -454,7 +443,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       [identity] = Accounts.list_oauth_identities(user.id, :google)
       backdate_identity!(identity, DateTime.add(DateTime.utc_now(), -5 * 86_400, :second))
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "Connected 5d ago"
@@ -469,7 +458,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       ancient = DateTime.add(DateTime.utc_now(), -90 * 86_400, :second)
       backdate_identity!(identity, ancient)
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
 
       assert html =~ "Connected " <> Calendar.strftime(ancient, "%b %-d, %Y")
@@ -488,7 +477,7 @@ defmodule GBrainWeb.Workspace.AccountLiveTest do
       {:ok, user} =
         Accounts.sign_in_with_oauth(:google, profile("nob", "nobill@example.com"), @tokens)
 
-      conn = Plug.Test.init_test_session(conn, %{"user_id" => user.id})
+      conn = sign_in(conn, user)
 
       # Without a Customer row, neither section renders.
       {:ok, _view, html} = live(conn, ~p"/workspace/account")

@@ -9,12 +9,6 @@ defmodule GBrainWeb.Auth.SignInControllerTest do
 
   import GBrain.TestHelpers
 
-  defp sign_in(conn, %{id: user_id}) do
-    conn
-    |> Plug.Test.init_test_session(%{})
-    |> Plug.Conn.put_session(:user_id, user_id)
-  end
-
   describe "GET /sign-in" do
     test "anonymous → renders the sign-in form (200)", %{conn: conn} do
       conn = get(conn, "/sign-in")

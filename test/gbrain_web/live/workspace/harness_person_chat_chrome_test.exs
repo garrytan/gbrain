@@ -26,7 +26,7 @@ defmodule GBrainWeb.Workspace.HarnessPersonChatChromeTest do
   defp signed_in(conn, user) do
     conn
     |> Phoenix.ConnTest.init_test_session(%{})
-    |> Plug.Conn.put_session(:user_id, user.id)
+    |> sign_in(user)
   end
 
   describe "HarnessPersonLive" do

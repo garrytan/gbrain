@@ -19,7 +19,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
     conn =
       conn
       |> Phoenix.ConnTest.init_test_session(%{})
-      |> Plug.Conn.put_session(:user_id, admin.id)
+      |> sign_in(admin)
 
     on_exit(fn -> Application.delete_env(:gbrain, :admin_emails) end)
 
@@ -176,7 +176,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
       conn =
         conn
         |> Phoenix.ConnTest.init_test_session(%{})
-        |> Plug.Conn.put_session(:user_id, stranger.id)
+        |> sign_in(stranger)
 
       conn = get(conn, ~p"/ministry/gratis/#{link.id}")
       assert conn.status == 404

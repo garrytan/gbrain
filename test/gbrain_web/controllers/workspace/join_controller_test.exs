@@ -11,10 +11,6 @@ defmodule GBrainWeb.Workspace.JoinControllerTest do
     {org, link.token}
   end
 
-  defp sign_in(conn, user) do
-    Plug.Test.init_test_session(conn, %{"user_id" => user.id})
-  end
-
   describe "GET /workspace/join/:token" do
     test "404-style redirect when the token is unknown", %{conn: conn} do
       conn = get(conn, ~p"/workspace/join/no-such-token")

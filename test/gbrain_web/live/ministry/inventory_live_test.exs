@@ -14,7 +14,7 @@ defmodule GBrainWeb.Ministry.InventoryLiveTest do
     conn =
       conn
       |> Phoenix.ConnTest.init_test_session(%{})
-      |> Plug.Conn.put_session(:user_id, user.id)
+      |> sign_in(user)
 
     on_exit(fn -> Application.delete_env(:gbrain, :admin_emails) end)
 

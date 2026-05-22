@@ -12,7 +12,7 @@ defmodule GBrainWeb.Workspace.HarnessSetupKeyLiveTest do
   # the same code path).
 
   defp session_as(conn, user) do
-    Phoenix.ConnTest.init_test_session(conn, %{user_id: user.id})
+    sign_in(conn, user)
   end
 
   describe "mount" do

@@ -78,7 +78,7 @@ defmodule GBrainWeb.Internal.PlatesWorkshopLiveTest do
 
     conn
     |> Phoenix.ConnTest.init_test_session(%{})
-    |> Plug.Conn.put_session(:user_id, user.id)
+    |> sign_in(user)
   end
 
   defp socket_assigns(view), do: :sys.get_state(view.pid).socket.assigns

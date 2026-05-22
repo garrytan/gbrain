@@ -10,12 +10,6 @@ defmodule GBrainWeb.Workspace.HarnessChatControllerTest do
 
   alias GBrain.Harnesses.Chats
 
-  defp sign_in(conn, %{id: user_id}) do
-    conn
-    |> Plug.Test.init_test_session(%{})
-    |> Plug.Conn.put_session("user_id", user_id)
-  end
-
   describe "POST /workspace/harnesses/:id/chats (create)" do
     test "anonymous → flash + redirect to /", %{conn: conn} do
       harness = harness_fixture(org_fixture())

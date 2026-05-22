@@ -2,25 +2,24 @@ defmodule GBrain.Accounts do
   @moduledoc """
   User accounts, OAuth identities, and setup sessions.
 
-  Users are created implicitly via OAuth — there's no signup form. One user
-  can have many OAuth identities per provider (e.g., two Gmails linked to
-  one account). Identity key is the provider's stable `sub` claim.
+  Users are created implicitly via OAuth — there's no signup form. Per
+  `docs/identity-model.md`, **each OAuth account is its own user** and
+  a user has at most one identity per provider. A device that wants to
+  be signed in as multiple users carries multiple session ids in its
+  cookie's `:sessions` list; see `GBrainWeb.Auth.SessionCookie`.
 
   ```
-  OAuth callback routes
-  ─────────────────────
-  not signed in       → sign_in_with_oauth/3
-                          ├─ match by (provider, sub)   → update tokens, return user
-                          ├─ match user by email        → attach new identity to user
-                          └─ else                       → create user + identity
-
-  signed in + link    → link_oauth_identity/4
-                          ├─ (provider, sub) on another user → {:error, :already_linked}
-                          ├─ (provider, sub) on same user    → update tokens (idempotent)
-                          └─ else                             → attach identity to current user
-
-  signed in, re-auth  → link_oauth_identity/4 with current user (D1=B behavior)
+  Every OAuth callback                  → sign_in_with_oauth/3
+                                            ├─ match by (provider, sub)   → update tokens, return user
+                                            ├─ match user by email        → attach identity (legitimate migration: e.g. email-only user adds Google)
+                                            └─ else                       → create user + identity
   ```
+
+  There is no "link this OAuth identity to my current user" path. The
+  conflict case — email matches an existing user that already has an
+  identity for this provider — is rare (sub rotation when a Google
+  account is destroyed and recreated under the same address) and
+  returns an error.
   """
 
   import Ecto.Query
@@ -90,62 +89,30 @@ defmodule GBrain.Accounts do
       Repo.transaction(fn ->
         case get_identity_by_sub(provider, sub) do
           nil ->
+            # New (provider, sub). Resolve the user by email — either
+            # an existing match (e.g., magic-link user OAuthing on the
+            # same address for the first time) or a brand-new user.
             user =
               case get_user_by_email(email) do
                 nil -> insert_user!(email, profile[:name], profile[:picture])
                 existing -> existing
               end
 
-            upsert_identity!(user, provider, profile, tokens)
+            # Honour UNIQUE(user_id, provider): if the user already
+            # has an identity for this provider, rotate its sub +
+            # tokens rather than inserting a second row. Rare path —
+            # only fires when Google re-issues a sub for the same
+            # address (account deleted and recreated).
+            case get_identity_for_user_provider(user.id, provider) do
+              nil -> insert_identity!(user, provider, profile, tokens)
+              existing -> rotate_identity_sub!(existing, profile, tokens)
+            end
+
             user
 
           identity ->
             refresh_identity_tokens!(identity, profile, tokens)
             Repo.get!(User, identity.user_id)
-        end
-      end)
-    end
-  end
-
-  @doc """
-  Link path. Already signed in → attach (or refresh) an identity on the current user.
-
-  Refuses to move identities between users: if the (provider, sub) pair is already
-  linked to a different user, returns `{:error, :already_linked}`.
-
-  Also refuses unverified emails (see `sign_in_with_oauth/3` for the same
-  rationale).
-
-  Returns `{:ok, identity}` or `{:error, :already_linked | :email_not_verified | changeset}`.
-  """
-  @spec link_oauth_identity(User.t(), atom(), profile(), map()) ::
-          {:ok, OAuthIdentity.t()}
-          | {:error, :already_linked | :email_not_verified | Ecto.Changeset.t()}
-  def link_oauth_identity(%User{id: user_id} = user, provider, profile, tokens) do
-    with :ok <- ensure_verified_email(profile) do
-      %{sub: sub} = profile
-
-      # Race fix: concurrent links of the same (provider, sub) by two users
-      # would both see nil from get_identity_by_sub, both run upsert, and the
-      # loser would get back a row owned by the winner's user_id (because
-      # the ON CONFLICT replace list excludes :user_id). We close the window
-      # by verifying ownership post-upsert inside a transaction.
-      Repo.transaction(fn ->
-        case get_identity_by_sub(provider, sub) do
-          nil ->
-            identity = upsert_identity!(user, provider, profile, tokens)
-
-            if identity.user_id == user_id do
-              identity
-            else
-              Repo.rollback(:already_linked)
-            end
-
-          %OAuthIdentity{user_id: ^user_id} = identity ->
-            refresh_identity_tokens!(identity, profile, tokens)
-
-          %OAuthIdentity{} ->
-            Repo.rollback(:already_linked)
         end
       end)
     end
@@ -309,7 +276,11 @@ defmodule GBrain.Accounts do
     |> Repo.insert!()
   end
 
-  defp upsert_identity!(user, provider, profile, tokens) do
+  defp get_identity_for_user_provider(user_id, provider) do
+    Repo.get_by(OAuthIdentity, user_id: user_id, provider: to_string(provider))
+  end
+
+  defp insert_identity!(user, provider, profile, tokens) do
     attrs = %{
       provider: to_string(provider),
       user_id: user.id,
@@ -322,11 +293,22 @@ defmodule GBrain.Accounts do
 
     %OAuthIdentity{}
     |> OAuthIdentity.changeset(attrs)
-    |> Repo.insert!(
-      on_conflict:
-        {:replace, [:email, :access_token, :refresh_token, :token_expires_at, :updated_at]},
-      conflict_target: [:provider, :sub]
-    )
+    |> Repo.insert!()
+  end
+
+  # The user already has an identity for this provider but Google
+  # came back with a different sub. Rotate the existing row's sub
+  # (and refresh tokens + email) instead of inserting a duplicate.
+  defp rotate_identity_sub!(identity, profile, tokens) do
+    identity
+    |> OAuthIdentity.changeset(%{
+      sub: profile.sub,
+      email: profile.email,
+      access_token: tokens.access_token,
+      refresh_token: tokens.refresh_token,
+      token_expires_at: token_expiry(tokens[:expires_in])
+    })
+    |> Repo.update!()
   end
 
   defp refresh_identity_tokens!(identity, profile, tokens) do

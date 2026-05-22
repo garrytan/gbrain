@@ -13,13 +13,15 @@ defmodule GBrainWeb.Auth.PostSignInTest do
 
   defp fresh_conn, do: Phoenix.ConnTest.build_conn() |> Plug.Test.init_test_session(%{})
 
+  defp active_session_user(conn), do: active_session_user_id(conn)
+
   describe "complete/3 — destination routing" do
     test "named user → root when no return_to or ability" do
       user = insert_user!(email: "a@b.com", name: "Bob")
       conn = PostSignIn.complete(fresh_conn(), user)
 
       assert redirected_to(conn) == ~p"/"
-      assert get_session(conn, :user_id) == user.id
+      assert active_session_user(conn) == user.id
     end
 
     test "named user → return_to when provided as an absolute internal path" do
@@ -46,7 +48,7 @@ defmodule GBrainWeb.Auth.PostSignInTest do
       conn = PostSignIn.complete(fresh_conn(), user, return_to: "/checkout/harness")
 
       assert redirected_to(conn) == ~p"/welcome"
-      assert get_session(conn, :user_id) == user.id
+      assert active_session_user(conn) == user.id
       assert get_session(conn, :post_onboarding_path) == "/checkout/harness"
     end
 

@@ -91,7 +91,7 @@ defmodule GBrainWeb.Workspace.HarnessLatelyLiveTest do
     conn =
       conn
       |> Phoenix.ConnTest.init_test_session(%{})
-      |> Plug.Conn.put_session(:user_id, user.id)
+      |> sign_in(user)
 
     {conn, Repo.reload!(harness), machine}
   end
@@ -113,7 +113,7 @@ defmodule GBrainWeb.Workspace.HarnessLatelyLiveTest do
       conn =
         conn
         |> Phoenix.ConnTest.init_test_session(%{})
-        |> Plug.Conn.put_session(:user_id, user.id)
+        |> sign_in(user)
 
       assert {:error, {:redirect, %{to: "/workspace"}}} =
                live(conn, ~p"/workspace/harnesses/#{harness.id}/lately")
@@ -126,7 +126,7 @@ defmodule GBrainWeb.Workspace.HarnessLatelyLiveTest do
       conn =
         conn
         |> Phoenix.ConnTest.init_test_session(%{})
-        |> Plug.Conn.put_session(:user_id, user.id)
+        |> sign_in(user)
 
       assert {:error, {:redirect, %{to: "/workspace"}}} =
                live(conn, "/workspace/harnesses/99999999/lately")

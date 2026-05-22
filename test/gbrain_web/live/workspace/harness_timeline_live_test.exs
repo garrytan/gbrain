@@ -67,7 +67,7 @@ defmodule GBrainWeb.Workspace.HarnessTimelineLiveTest do
     conn =
       conn
       |> Phoenix.ConnTest.init_test_session(%{})
-      |> Plug.Conn.put_session(:user_id, user.id)
+      |> sign_in(user)
 
     {conn, Repo.reload!(harness)}
   end
@@ -86,7 +86,7 @@ defmodule GBrainWeb.Workspace.HarnessTimelineLiveTest do
     conn =
       conn
       |> Phoenix.ConnTest.init_test_session(%{})
-      |> Plug.Conn.put_session(:user_id, user.id)
+      |> sign_in(user)
 
     {conn, Repo.reload!(harness), machine}
   end
@@ -97,7 +97,7 @@ defmodule GBrainWeb.Workspace.HarnessTimelineLiveTest do
   defp session_as(conn, user) do
     conn
     |> Phoenix.ConnTest.init_test_session(%{})
-    |> Plug.Conn.put_session(:user_id, user.id)
+    |> sign_in(user)
   end
 
   describe "mount → auth" do

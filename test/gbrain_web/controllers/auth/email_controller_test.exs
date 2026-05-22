@@ -150,7 +150,7 @@ defmodule GBrainWeb.Auth.EmailControllerTest do
 
       conn =
         conn
-        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+        |> Plug.Test.init_test_session(test_auth_session(user))
         |> submit_email("other@example.com")
 
       assert redirected_to(conn) == ~p"/"
@@ -196,13 +196,13 @@ defmodule GBrainWeb.Auth.EmailControllerTest do
       conn = recycle(conn) |> post(claim_path(url))
 
       assert redirected_to(conn) == ~p"/welcome"
-      assert get_session(conn, :user_id)
+      assert active_session_user_id(conn)
       assert get_session(conn, :post_onboarding_path) == "/"
 
       user = Accounts.get_user_by_email("newuser@example.com")
       assert user
       assert is_nil(user.name)
-      assert user.id == get_session(conn, :user_id)
+      assert user.id == active_session_user_id(conn)
     end
 
     test "existing named user: straight to /", %{conn: conn} do
@@ -225,7 +225,7 @@ defmodule GBrainWeb.Auth.EmailControllerTest do
       conn = recycle(conn) |> post(claim_path(url))
 
       assert redirected_to(conn) == ~p"/"
-      assert get_session(conn, :user_id) == existing_id
+      assert active_session_user_id(conn) == existing_id
       refute get_session(conn, :post_onboarding_path)
     end
 
@@ -241,7 +241,7 @@ defmodule GBrainWeb.Auth.EmailControllerTest do
       conn = recycle(conn) |> post(claim_path(url))
 
       assert redirected_to(conn) == ~p"/welcome"
-      assert get_session(conn, :user_id) == user.id
+      assert active_session_user_id(conn) == user.id
     end
 
     test "replay from the same browser succeeds (single-use is not enforced — the cookie is the capability)",
@@ -280,7 +280,7 @@ defmodule GBrainWeb.Auth.EmailControllerTest do
 
       # Now the legitimate browser completes the claim.
       conn = recycle(conn) |> post(claim_path(url))
-      assert get_session(conn, :user_id)
+      assert active_session_user_id(conn)
     end
   end
 
@@ -326,7 +326,7 @@ defmodule GBrainWeb.Auth.EmailControllerTest do
 
       conn =
         conn
-        |> Plug.Test.init_test_session(%{"user_id" => user.id})
+        |> Plug.Test.init_test_session(test_auth_session(user))
         |> get(~p"/sign-in")
 
       assert redirected_to(conn) == ~p"/"

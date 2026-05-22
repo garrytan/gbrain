@@ -37,7 +37,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
   defp signed_in(conn, user) do
     conn
     |> Phoenix.ConnTest.init_test_session(%{})
-    |> Plug.Conn.put_session(:user_id, user.id)
+    |> sign_in(user)
   end
 
   defp insert_promo!(attrs) do
