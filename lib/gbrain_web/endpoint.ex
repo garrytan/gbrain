@@ -30,6 +30,12 @@ defmodule GBrainWeb.Endpoint do
     secure: Mix.env() == :prod
   ]
 
+  @doc false
+  # Exposed for the session-config regression test. Not part of the
+  # public surface; if you need session config in app code, you're
+  # almost certainly in the wrong layer.
+  def __session_options__, do: @session_options
+
   socket "/live", Phoenix.LiveView.Socket,
     websocket: [connect_info: [session: @session_options]],
     longpoll: [connect_info: [session: @session_options]]
