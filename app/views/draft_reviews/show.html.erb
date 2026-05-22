@@ -38,7 +38,7 @@
 
   <%# Draft review banner %>
   <div class="bg-white border border-fog-dark/40 rounded-lg px-5 py-4 mb-6 shadow-sm">
-    <p class="text-earth-dark text-base mb-1"><strong>This post is a draft and not published yet.</strong> Garry's List would like to invite you to comment on it.</p>
+    <p class="text-earth-dark text-base mb-1"><strong>This post is a draft and not published yet.</strong> <%= @post.newsroom.outlet.site_name %> would like to invite you to comment on it.</p>
     <p class="text-earth-dark/70 text-sm">Click and drag to highlight text and leave comments. We care about sourcing, fact checking, and getting the argument right. Please help us. Do not forward or share this link.</p>
     <% unless authenticated? %>
       <p class="text-sm">

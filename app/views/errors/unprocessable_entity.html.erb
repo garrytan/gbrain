@@ -1,0 +1,11 @@
+<% content_for :title do %>Action rejected — <%= outlet.site_name %><% end %>
+
+<section class="max-w-md mx-auto text-center px-6 py-24">
+  <div class="font-display text-7xl sm:text-8xl font-semibold leading-none text-bridge mb-6">422</div>
+  <h1 class="font-display text-2xl font-semibold text-earth-dark mb-4">Action rejected</h1>
+  <p class="text-base text-hills mb-6">Your request couldn't be processed. This usually means the form expired or the data didn't match what we expected. Try again from the start.</p>
+  <p>
+    <%= link_to "Back to #{outlet.site_name}", "/",
+          class: "font-bold underline underline-offset-2 text-bridge hover:text-bridge-dark" %>
+  </p>
+</section>

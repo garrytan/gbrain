@@ -1,8 +1,8 @@
 xml.instruct! :xml, version: "1.0", encoding: "UTF-8"
 xml.rss version: "2.0", "xmlns:atom" => "http://www.w3.org/2005/Atom" do
   xml.channel do
-    xml.title "Garry's List"
-    xml.description "Civic engagement for the Bay Area and California"
+    xml.title outlet.site_name
+    xml.description outlet.tagline
     xml.link root_url
     xml.language "en-us"
     xml.lastBuildDate @posts.first&.updated_at&.to_fs(:rfc822)

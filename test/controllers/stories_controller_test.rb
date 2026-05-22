@@ -112,7 +112,10 @@ class StoriesControllerTest < ActionDispatch::IntegrationTest
 
     assert_response :success
     assert_match(/Standalone Essay About Nothing/, response.body)
-    assert_match(/More from Garry's List/, response.body)
+    # Header now interpolates `outlet.site_name` (so RA gets "More from Root
+    # Access"). On the default GL test host the apostrophe ends up HTML-escaped.
+    expected_name = ERB::Util.html_escape(Current.outlet&.site_name || Outlets::GarrysList.site_name)
+    assert_match(/More from #{Regexp.escape(expected_name)}/, response.body)
   end
 
   test "index shows empty state when no stories or posts" do

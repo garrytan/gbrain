@@ -463,6 +463,25 @@ class PostsControllerTest < ActionDispatch::IntegrationTest
     assert_includes response.body, @old_post.title
   end
 
+  test "feed title and description are outlet-aware (not hardcoded GL)" do
+    # On GL host the feed uses GL's outlet name + tagline.
+    host! Outlets::GarrysList.host
+    get feed_posts_path(format: :rss)
+    assert_response :success
+    assert_includes response.body, "<title>#{Outlets::GarrysList.site_name}</title>"
+    assert_includes response.body, "<description>#{Outlets::GarrysList.tagline}</description>"
+  end
+
+  test "feed renders Root Access branding on the RA host" do
+    host! Outlets::RootAccess.host
+    get feed_posts_path(format: :rss)
+    assert_response :success
+    assert_includes response.body, "<title>#{Outlets::RootAccess.site_name}</title>"
+    assert_includes response.body, "<description>#{Outlets::RootAccess.tagline}</description>"
+    # No GL branding leaking into RA's feed.
+    refute_includes response.body, "Civic engagement for the Bay Area"
+  end
+
   test "feed excludes draft and hidden posts" do
     Post.create!(title: "Draft Invisible", status: "draft", visibility: "public", author: @admin)
     Post.create!(title: "Hidden Invisible", status: "hidden", visibility: "public", author: @admin)

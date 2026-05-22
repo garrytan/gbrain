@@ -77,12 +77,13 @@ module Garryslist
       "Permissions-Policy" => "camera=(), microphone=(), geolocation=()"
     )
 
-    # Route exceptions through the app's own routes so ErrorsController can
-    # render outlet-aware 404 pages (RA gets its 8-bit treatment, GL gets
-    # the standard treatment). Without this, Rails serves `public/404.html`
-    # statically — same page on every host, ignoring branding.
-    # public/404.html stays as the ultimate fallback if ErrorsController
-    # itself blows up.
+    # Route exceptions through the app's own routes so ErrorsController
+    # can render outlet-aware error pages (RA gets its 8-bit treatment,
+    # GL gets the standard treatment) for 404 / 422 / 429 / 500. Without
+    # this, Rails would serve `public/<status>.html` statically — same
+    # page on every host, ignoring branding. Those statics have been
+    # deleted; if ErrorsController itself blows up (DB down, etc.) the
+    # user gets Rails' minimal text fallback.
     config.exceptions_app = ->(env) { Rails.application.routes.call(env) }
   end
 end

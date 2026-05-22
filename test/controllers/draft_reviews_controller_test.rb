@@ -15,6 +15,35 @@ class DraftReviewsControllerTest < ActionDispatch::IntegrationTest
     assert_response :success
   end
 
+  # ─── Banner uses the post's outlet, not hardcoded "Garry's List" ─
+  # Reviewers on an RA draft should see "Root Access would like to
+  # invite you to comment", not "Garry's List would like to invite you".
+
+  test "show: banner names the post's outlet (GL fixture)" do
+    get review_path(@token)
+    assert_response :success
+    # ERB escapes the apostrophe in "Garry's List" → "Garry&#39;s List".
+    # Use assert_select on the banner copy + the outlet name separately.
+    assert_select "p strong", text: /This post is a draft/
+    expected_name = ERB::Util.html_escape(@draft_post.newsroom.outlet.site_name)
+    assert_match(/#{Regexp.escape(expected_name)} would like to invite you/, response.body)
+  end
+
+  test "show: banner names RA when the post belongs to RA" do
+    ra_newsroom = newsrooms(:root_access)
+    ra_draft = Post.create!(
+      title: "RA Draft", status: "draft", visibility: "public",
+      author: @admin, newsroom: ra_newsroom, display_date: Time.current
+    )
+    ra_token = Post.generate_review_token(post_id: ra_draft.id)
+
+    get review_path(ra_token)
+    assert_response :success
+    assert_match(/Root Access would like to invite you/, response.body)
+    refute_match(/(Garry's List|Garry&#39;s List) would like to invite you/, response.body,
+      "must not leak GL branding onto an RA draft review banner")
+  end
+
   test "show: expired/invalid token renders 422" do
     get review_path("garbage-token-value")
     assert_response :unprocessable_entity

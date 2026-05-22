@@ -1,0 +1,11 @@
+<% content_for :title do %>Server error — <%= outlet.site_name %><% end %>
+
+<section class="max-w-md mx-auto text-center px-6 py-24">
+  <div class="font-display text-7xl sm:text-8xl font-semibold leading-none text-bridge mb-6">500</div>
+  <h1 class="font-display text-2xl font-semibold text-earth-dark mb-4">Something broke on our end</h1>
+  <p class="text-base text-hills mb-6">A team member has been notified. Try refreshing, or come back in a minute.</p>
+  <p>
+    <%= link_to "Back to #{outlet.site_name}", "/",
+          class: "font-bold underline underline-offset-2 text-bridge hover:text-bridge-dark" %>
+  </p>
+</section>

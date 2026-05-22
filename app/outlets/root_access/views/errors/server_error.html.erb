@@ -1,0 +1,12 @@
+<% content_for :title do %>500 — <%= outlet.site_name %><% end %>
+
+<div class="ra-page">
+  <main class="ra-error">
+    <div class="ra-error-code">500</div>
+    <h1 class="ra-error-headline">System failure.</h1>
+    <p class="ra-error-body">Something on our end crashed. The team has been notified. Refresh, or come back in a minute.</p>
+    <p class="ra-error-back">
+      <a href="/">&lsaquo;&lsaquo; Back to <%= outlet.site_name %></a>
+    </p>
+  </main>
+</div>

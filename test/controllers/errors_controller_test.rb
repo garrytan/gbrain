@@ -59,4 +59,60 @@ class ErrorsControllerTest < ActionDispatch::IntegrationTest
     body = JSON.parse(response.body)
     assert_equal "not_found", body["error"]
   end
+
+  # ─── 422 / 429 / 500 follow the same outlet-aware pattern ───────
+  # Same controller, same template-lookup pipeline, same outlet branding.
+  # One smoke test per status × host pair (GL default + RA themed).
+
+  test "GET /422 renders the unprocessable_entity view on GL" do
+    host! Outlets::GarrysList.host
+    get "/422"
+    assert_response :unprocessable_entity
+    assert_match(/422/, response.body)
+    assert_match(/Action rejected/i, response.body)
+  end
+
+  test "GET /422 renders the RA-themed template on RA" do
+    host! Outlets::RootAccess.host
+    get "/422"
+    assert_response :unprocessable_entity
+    assert_match(/Bad signal/i, response.body, "expected RA template — 'Bad signal.'")
+    assert_match(/Root Access/i, response.body)
+  end
+
+  test "GET /429 renders the too_many_requests view on GL" do
+    host! Outlets::GarrysList.host
+    get "/429"
+    assert_response :too_many_requests
+    assert_match(/429/, response.body)
+    assert_match(/Slow down/i, response.body)
+  end
+
+  test "GET /429 renders the RA-themed template on RA" do
+    host! Outlets::RootAccess.host
+    get "/429"
+    assert_response :too_many_requests
+    assert_match(/Too many transmissions/i, response.body)
+  end
+
+  test "GET /500 renders the server_error view on GL" do
+    host! Outlets::GarrysList.host
+    get "/500"
+    assert_response :internal_server_error
+    assert_match(/500/, response.body)
+    assert_match(/Something broke on our end/i, response.body)
+  end
+
+  test "GET /500 renders the RA-themed template on RA" do
+    host! Outlets::RootAccess.host
+    get "/500"
+    assert_response :internal_server_error
+    assert_match(/System failure/i, response.body)
+  end
+
+  test "422 returns JSON when requested" do
+    get "/422", headers: { "Accept" => "application/json" }
+    assert_response :unprocessable_entity
+    assert_equal "unprocessable_entity", JSON.parse(response.body)["error"]
+  end
 end

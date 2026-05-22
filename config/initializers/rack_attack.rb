@@ -137,7 +137,39 @@ class Rack::Attack
     retry_after = match_data[:period] - (now % match_data[:period])
 
     if request.env["HTTP_ACCEPT"]&.include?("text/html")
-      html = File.read(Rails.root.join("public/429.html"))
+      # Rack::Attack runs as middleware, BEFORE Rails routing — we can't
+      # easily reach into ErrorsController + outlet view path from here.
+      # Serve a tiny brand-neutral page. Direct hits to GET /429 still go
+      # through ErrorsController#too_many_requests and render the outlet-
+      # aware version. The throttled-response path (this) is the rare
+      # case where a single page intentionally bypasses outlet branding.
+      html = <<~HTML
+        <!doctype html>
+        <html lang="en">
+          <head>
+            <meta charset="utf-8">
+            <title>Slow down</title>
+            <meta name="viewport" content="initial-scale=1, width=device-width">
+            <meta name="robots" content="noindex, nofollow">
+            <style>
+              body { font-family: -apple-system, system-ui, sans-serif; display: grid; place-items: center; min-height: 100dvh; margin: 0; padding: 1.5rem; color: #2F2C27; background: #F5F3F0; }
+              main { max-width: 28rem; text-align: center; }
+              h1 { font-size: 1.5rem; margin: 0 0 0.5rem; }
+              p { color: #6B6355; margin: 0; }
+              @media (prefers-color-scheme: dark) {
+                body { background: #2F2C27; color: #E2DFDA; }
+                p { color: #B5B0A9; }
+              }
+            </style>
+          </head>
+          <body>
+            <main>
+              <h1>Slow down</h1>
+              <p>You're hitting us a little fast. Wait a moment and try again.</p>
+            </main>
+          </body>
+        </html>
+      HTML
       [
         429,
         {

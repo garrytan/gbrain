@@ -1029,9 +1029,18 @@ Rails.application.routes.draw do
   end
 
   # Error pages. Reached via `config.exceptions_app = routes` (set in
-  # config/application.rb) — Rails dispatches a sub-request to /404 on any
-  # ActionController::RoutingError so the outlet-aware ErrorsController
-  # renders an outlet-themed page (RA gets its 8-bit treatment via
-  # app/outlets/root_access/views/errors/not_found.html.erb).
-  match "/404", to: "errors#not_found", via: :all
+  # config/application.rb) — Rails dispatches a sub-request to /<status>
+  # on the corresponding exception class so the outlet-aware
+  # ErrorsController renders an outlet-themed page (RA gets its 8-bit
+  # treatment via app/outlets/root_access/views/errors/<name>.html.erb).
+  #
+  # public/*.html statics for these statuses are deleted — they would
+  # otherwise be served by `ActionDispatch::Static` on direct GET and
+  # shadow the dynamic templates. If Rails itself can't render the
+  # dynamic page (DB down, app boot failure), the user sees Rails'
+  # minimal text fallback.
+  match "/404", to: "errors#not_found",            via: :all
+  match "/422", to: "errors#unprocessable_entity", via: :all
+  match "/429", to: "errors#too_many_requests",    via: :all
+  match "/500", to: "errors#server_error",         via: :all
 end

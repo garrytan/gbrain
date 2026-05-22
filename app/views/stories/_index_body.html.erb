@@ -46,7 +46,7 @@
   <%# === ORPHAN POSTS === %>
   <% if @orphan_posts.any? %>
     <div class="mt-10">
-      <h2 class="font-display text-xl text-earth-dark mb-4">More from Garry's List</h2>
+      <h2 class="font-display text-xl text-earth-dark mb-4">More from <%= outlet.site_name %></h2>
       <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-4">
         <% @orphan_posts.limit(8).each do |post| %>
           <%= link_to post_path(post), class: "group block" do %>
