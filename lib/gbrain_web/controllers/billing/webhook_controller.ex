@@ -28,9 +28,11 @@ defmodule GBrainWeb.Billing.WebhookController do
   - `invoice.paid` — mark current period funded; first-invoice handler
     sets fraud_hold_until.
   - `invoice.payment_failed` — log; richer dunning UX is a later phase.
-  - `customer.subscription.deleted` — log; the current period stays
-    valid through `period_end_at` (Stripe's "cancel at period end"
-    default), so nothing actively kills.
+  - `customer.subscription.deleted` — null out `stripe_subscription_id`
+    on the matching entitlement so it drops out of MRR. The current
+    allowance period stays valid through `period_end_at` (Stripe's
+    "cancel at period end" default) — we're not killing inference,
+    just stopping the revenue-counting clock.
   - `payment_intent.succeeded` — deposits a credit pack into
     `customer_credits_cents` via `Credits.add_customer_credits/2`.
     Distinguishes pack purchases vs subscription invoice intents by
@@ -41,6 +43,7 @@ defmodule GBrainWeb.Billing.WebhookController do
   """
   use GBrainWeb, :controller
 
+  import Ecto.Query
   require Logger
 
   alias GBrain.Billing.StripeSignature
@@ -214,9 +217,18 @@ defmodule GBrainWeb.Billing.WebhookController do
   end
 
   defp handle_subscription_deleted(%{"data" => %{"object" => sub}}) do
+    sub_id = sub["id"]
+
+    {cleared, _} =
+      GBrain.Repo.update_all(
+        from(e in GBrain.Harnesses.Entitlement, where: e.stripe_subscription_id == ^sub_id),
+        set: [stripe_subscription_id: nil]
+      )
+
     Logger.info(
-      "[billing/webhook] customer.subscription.deleted: subscription=#{sub["id"]} " <>
-        "— current allowance period stays valid until period_end_at"
+      "[billing/webhook] customer.subscription.deleted: subscription=#{sub_id} — " <>
+        "cleared stripe_subscription_id on #{cleared} entitlement(s). " <>
+        "Current allowance period stays valid until period_end_at."
     )
 
     :ok
