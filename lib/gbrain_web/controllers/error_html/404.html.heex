@@ -35,16 +35,52 @@
 
           <p class="mt-6 text-base text-base-content/70 leading-relaxed">
             The link may be old, mistyped, or pointing at something only
-            signed-in members can see. Try signing in and reloading — most
-            addresses inside a workspace need an account.
+            signed-in members can see. Most addresses inside a workspace need
+            an account.
           </p>
 
+          <% accounts = GBrainWeb.ErrorHTML.other_accounts(assigns[:conn]) %>
+          <% csrf = GBrainWeb.ErrorHTML.csrf_token() %>
+
+          <div :if={accounts != [] and csrf} class="mt-10">
+            <p class="text-xs uppercase tracking-[0.18em] text-base-content/55">
+              Try one of your other accounts
+            </p>
+            <ul class="mt-3 flex flex-col gap-2">
+              <li :for={{session, user} <- accounts}>
+                <form action={~p"/workspace/account/switch"} method="post" class="contents">
+                  <input type="hidden" name="_csrf_token" value={csrf} />
+                  <input type="hidden" name="session_id" value={session.id} />
+                  <button
+                    type="submit"
+                    class="w-full text-left flex items-center gap-3 px-4 py-3 rounded border border-base-content/15 hover:bg-base-content/5 transition-colors min-h-[44px]"
+                  >
+                    <span class="flex-1 min-w-0 truncate">
+                      <span class="text-base">{user.name || user.email}</span>
+                      <span
+                        :if={user.name}
+                        class="ml-2 text-sm text-base-content/55"
+                      >
+                        {user.email}
+                      </span>
+                    </span>
+                    <span
+                      class="text-sm uppercase tracking-[0.18em] text-base-content/55"
+                      aria-hidden="true"
+                    >
+                      switch →
+                    </span>
+                  </button>
+                </form>
+              </li>
+            </ul>
+          </div>
+
           <div class="mt-10 flex flex-wrap items-center gap-3">
-            <.link
-              href={~p"/sign-in"}
-              class="btn btn-primary btn-lg rounded-full"
-            >
-              Sign in
+            <.link href={~p"/sign-in"} class="btn btn-primary btn-lg rounded-full">
+              {if accounts == [] or csrf == nil,
+                do: "Sign in",
+                else: "Sign in to another account"}
             </.link>
             <.link
               href={~p"/"}
