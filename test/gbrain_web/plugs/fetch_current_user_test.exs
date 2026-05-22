@@ -68,8 +68,9 @@ defmodule GBrainWeb.Plugs.FetchCurrentUserTest do
     test "bumps last_seen_at on a fresh request" do
       user = user_fixture()
       {:ok, session} = Accounts.create_session(user)
-      # Knock last_seen_at back so the touch threshold fires.
-      back = DateTime.add(DateTime.utc_now(), -120, :second)
+      # Knock last_seen_at back further than the throttle window
+      # (10 min) so touch_session decides to write.
+      back = DateTime.add(DateTime.utc_now(), -15 * 60, :second)
 
       from(s in GBrain.Accounts.Session, where: s.id == ^session.id)
       |> GBrain.Repo.update_all(set: [last_seen_at: back])
@@ -91,8 +92,27 @@ defmodule GBrainWeb.Plugs.FetchCurrentUserTest do
       |> FetchCurrentUser.call(nil)
 
       post = Accounts.get_active_session(session.id).last_seen_at
-      # Within the throttle window (60s) — no write.
+      # Within the throttle window (10 min) — no write.
       assert post == pre
+    end
+
+    test "an idle session (last_seen_at > 30 days ago) resolves as anonymous" do
+      user = user_fixture()
+      {:ok, session} = Accounts.create_session(user)
+      # Push last_seen_at back 31 days.
+      idle = DateTime.add(DateTime.utc_now(), -31 * 24 * 60 * 60, :second)
+
+      from(s in GBrain.Accounts.Session, where: s.id == ^session.id)
+      |> GBrain.Repo.update_all(set: [last_seen_at: idle])
+
+      conn =
+        conn_with_session(sessions: [session.id], session: session.id)
+        |> FetchCurrentUser.call(nil)
+
+      # Treated like a revoked session: no current_user, cookie pruned.
+      assert conn.assigns.current_user == nil
+      assert get_session(conn, :session) == nil
+      assert get_session(conn, :sessions) == []
     end
   end
 end

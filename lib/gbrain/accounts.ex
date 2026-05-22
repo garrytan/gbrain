@@ -342,6 +342,24 @@ defmodule GBrain.Accounts do
   # The cookie carries session ids; rows here carry the user pointer +
   # revocation + per-session audit. A user has many sessions (one per
   # device they're signed in on).
+  #
+  # Lifecycle policy:
+  #
+  #   * A session is alive while `revoked_at` is NULL AND `last_seen_at`
+  #     is newer than `@idle_timeout_seconds` ago.
+  #   * Active sessions extend themselves automatically — every request
+  #     bumps `last_seen_at` (throttled to one write per session per
+  #     `@touch_interval_seconds`). So an in-use session never expires.
+  #   * 30 days of pure idle → the row is no longer returned by the
+  #     read path. The user signs in again. The row stays in the table
+  #     (audit trail) but is effectively dead.
+  #
+  # Both intervals are hardcoded for V1. They'll get pulled into a
+  # config when there's a real reason to vary them per target / per
+  # plan.
+
+  @touch_interval_seconds 10 * 60
+  @idle_timeout_seconds 30 * 24 * 60 * 60
 
   @doc """
   Create a new session for `user`. Options:
@@ -364,18 +382,18 @@ defmodule GBrain.Accounts do
   end
 
   @doc """
-  Fetch a still-alive session by id. Returns `nil` for missing or
-  revoked sessions — the session-resolving plug treats both as
-  "sign-in expired."
+  Fetch a still-alive session by id. Returns `nil` for missing,
+  revoked, or idle sessions — the session-resolving plug treats all
+  three as "sign-in expired."
   """
   @spec get_active_session(integer() | String.t() | nil) :: Session.t() | nil
   def get_active_session(nil), do: nil
 
   def get_active_session(id) do
-    case Repo.get(Session, id) do
-      %Session{revoked_at: nil} = session -> session
-      _ -> nil
-    end
+    Session
+    |> where([s], s.id == ^id)
+    |> alive_session()
+    |> Repo.one()
   end
 
   @doc """
@@ -384,18 +402,19 @@ defmodule GBrain.Accounts do
   """
   @spec list_sessions_for_user(User.t()) :: [Session.t()]
   def list_sessions_for_user(%User{id: user_id}) do
-    from(s in Session,
-      where: s.user_id == ^user_id and is_nil(s.revoked_at),
-      order_by: [desc: s.last_seen_at, desc: s.id]
-    )
+    Session
+    |> where([s], s.user_id == ^user_id)
+    |> alive_session()
+    |> order_by([s], desc: s.last_seen_at, desc: s.id)
     |> Repo.all()
   end
 
   @doc """
   Hydrate a list of session ids (from the device cookie's `:sessions`
   field) into `{session, user}` pairs for every id that's still alive.
-  Revoked or missing rows are filtered out. Preserves the input
-  ordering — the cookie owns the ordering, this just looks up rows.
+  Revoked, idle, or missing rows are filtered out. Preserves the
+  input ordering — the cookie owns the ordering, this just looks up
+  rows.
 
   Used by the workspace switcher to render every user the browser is
   signed in as.
@@ -405,16 +424,25 @@ defmodule GBrain.Accounts do
 
   def list_sessions_with_users(ids) when is_list(ids) do
     rows =
-      from(s in Session,
-        where: s.id in ^ids and is_nil(s.revoked_at),
-        join: u in User,
-        on: u.id == s.user_id,
-        select: {s, u}
-      )
+      Session
+      |> where([s], s.id in ^ids)
+      |> alive_session()
+      |> join(:inner, [s], u in User, on: u.id == s.user_id)
+      |> select([s, u], {s, u})
       |> Repo.all()
       |> Map.new(fn {%Session{id: id} = s, %User{} = u} -> {id, {s, u}} end)
 
     for id <- ids, Map.has_key?(rows, id), do: Map.fetch!(rows, id)
+  end
+
+  # Composable filter: a session is "alive" when it's not revoked AND
+  # has been seen within the idle timeout. Both conditions land in a
+  # single SQL query.
+  defp alive_session(query) do
+    threshold = DateTime.add(DateTime.utc_now(), -@idle_timeout_seconds, :second)
+
+    query
+    |> where([s], is_nil(s.revoked_at) and s.last_seen_at > ^threshold)
   end
 
   @doc """
@@ -448,7 +476,6 @@ defmodule GBrain.Accounts do
   `@touch_interval_seconds` since the last bump. Avoids a write per
   request; aim is "best-effort last-active timestamp," not exact.
   """
-  @touch_interval_seconds 60
   @spec touch_session(Session.t()) :: :ok
   def touch_session(%Session{} = session) do
     now = DateTime.utc_now()
