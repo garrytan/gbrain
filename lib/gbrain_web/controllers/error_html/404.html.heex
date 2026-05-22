@@ -28,6 +28,14 @@
 
       <main id="main-content" class="flex-1 flex items-center">
         <div class="max-w-md mx-auto w-full px-6 py-16">
+          <img
+            src={~p"/branding/errors/404.png"}
+            alt=""
+            aria-hidden="true"
+            class="w-full mb-8 mix-blend-multiply opacity-90"
+            loading="lazy"
+          />
+
           <p class="text-xs tracking-[0.2em] uppercase opacity-60">404</p>
           <h1 class="display text-4xl md:text-5xl mt-3 leading-[1.05] tracking-tight">
             We couldn't find that page.
@@ -51,6 +59,11 @@
                 <form action={~p"/workspace/account/switch"} method="post" class="contents">
                   <input type="hidden" name="_csrf_token" value={csrf} />
                   <input type="hidden" name="session_id" value={session.id} />
+                  <input
+                    type="hidden"
+                    name="next"
+                    value={assigns[:conn] && assigns[:conn].request_path}
+                  />
                   <button
                     type="submit"
                     class="w-full text-left flex items-center gap-3 px-4 py-3 rounded border border-base-content/15 hover:bg-base-content/5 transition-colors min-h-[44px]"

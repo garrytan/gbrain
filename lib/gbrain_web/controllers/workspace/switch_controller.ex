@@ -18,13 +18,36 @@ defmodule GBrainWeb.Workspace.SwitchController do
 
   alias GBrainWeb.Auth.SessionCookie
 
-  def create(conn, %{"session_id" => session_id}) do
+  def create(conn, %{"session_id" => session_id} = params) do
     conn
     |> SessionCookie.set_active(session_id)
-    |> redirect(to: ~p"/")
+    |> redirect(to: safe_redirect_target(params))
   end
 
   def create(conn, _params) do
     redirect(conn, to: ~p"/workspace/account")
   end
+
+  # Honor a `next` query/form param so callers can land the user
+  # back where they came from — e.g. the 404 page's "switch to my
+  # other account" affordance puts the originating URL here so the
+  # user lands on that URL with the new active session instead of
+  # falling back to home.
+  #
+  # `next` must be a local path. Anything that smells like an
+  # external URL (scheme, double-slash, missing leading slash) is
+  # ignored — we don't want to be an open-redirect oracle for
+  # phishing. `/` is the post-switch default if `next` is missing
+  # or rejected.
+  defp safe_redirect_target(%{"next" => next}) when is_binary(next) do
+    if local_path?(next), do: next, else: "/"
+  end
+
+  defp safe_redirect_target(_), do: "/"
+
+  defp local_path?("/" <> rest) do
+    not String.starts_with?(rest, "/") and not String.contains?(rest, ":")
+  end
+
+  defp local_path?(_), do: false
 end
