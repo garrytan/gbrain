@@ -62,15 +62,23 @@ defmodule GBrain.Accounts do
       insert_user!(email, email |> String.split("@") |> List.first() |> String.capitalize(), nil)
   end
 
-  # ── Sign-in / Link ──────────────────────────────────────────────
+  # ── Sign-in ─────────────────────────────────────────────────────
 
   @doc """
-  Sign-in path. Not logged in → find or create a user and identity.
+  Resolve (or create) the user behind an OAuth callback. Every OAuth
+  callback runs through here; there is no "link this identity to my
+  current user" path (see module doc + `docs/identity-model.md`).
 
-  Identity lookup order:
-    1. Match by (provider, sub) — existing identity. Update tokens, return its user.
-    2. Match user by email — attach a new identity to that user.
-    3. Otherwise create user + identity.
+  Lookup order:
+
+    1. Match by (provider, sub) — existing identity for this exact
+       OAuth account. Refresh tokens, return its user.
+    2. No (provider, sub) match yet:
+       a. Match user by email — legitimate migration (e.g., a magic-
+          link user OAuthing on the same address). Attach the new
+          identity, OR if the user already has a different identity
+          for this provider, rotate that row's sub.
+       b. No match anywhere — create user + identity.
 
   Refuses any profile whose `email_verified` claim isn't `true` — we never
   want to attach an unverified email to a user account because the rest of
