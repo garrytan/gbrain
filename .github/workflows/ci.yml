@@ -417,28 +417,67 @@ jobs:
           restore-keys: |
             mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
       - run: mix deps.get
-      - run: mix deps.audit --format json > audit.json || true
+      # Compile every dep before invoking audit. A warm cache can leave
+      # source-only deps that get compiled lazily when `mix deps.audit`
+      # starts, dumping "==> dep" lines onto stdout above the JSON we
+      # actually want. Pre-compiling separates those streams.
+      - run: mix deps.compile
+      - run: mix deps.audit --format json > audit.json 2> audit.err || true
+      - run: cat audit.err
       - name: post PR comment
         if: github.event_name == 'pull_request'
         uses: actions/github-script@v7
         with:
           script: |
             const fs = require('fs');
-            let body = '## Dep audit\n\n';
-            try {
-              const data = JSON.parse(fs.readFileSync('audit.json', 'utf8'));
-              const vulns = data.vulnerabilities || [];
-              if (vulns.length === 0) {
-                body += '_No known vulnerabilities._';
-              } else {
-                body += vulns.map(v => {
-                  const a = v.advisory || {};
-                  return `- **${v.package}** ${v.version} — ${a.title || a.id || 'vulnerability'}`;
-                }).join('\n');
-              }
-            } catch (e) {
-              body += '_audit output unparseable — see workflow logs_';
+
+            const sevWeight = { critical: 0, high: 1, medium: 2, moderate: 2, low: 3, info: 4 };
+            const sevBadge = { critical: '🔴', high: '🟠', medium: '🟡', moderate: '🟡', low: '⚪', info: '⚪' };
+
+            function renderVulns(vulns) {
+              vulns.sort((a, b) => {
+                const sa = sevWeight[(a.advisory?.severity || '').toLowerCase()] ?? 9;
+                const sb = sevWeight[(b.advisory?.severity || '').toLowerCase()] ?? 9;
+                return sa - sb;
+              });
+              const rows = vulns.map(v => {
+                const a = v.advisory || {};
+                const sev = (a.severity || 'unknown').toLowerCase();
+                const badge = sevBadge[sev] || '⚪';
+                const fixed = (a.first_patched_versions || []).join(', ') || '—';
+                const title = a.title || a.id || 'vulnerability';
+                const pkg = v.package || (v.dependency && v.dependency.package) || a.package || 'unknown';
+                const version = v.version || (v.dependency && v.dependency.version) || '';
+                const link = a.url ? `[advisory](${a.url})` : (a.id || '');
+                return `| ${badge} ${sev} | \`${pkg}\` ${version} | ${title} | ${fixed} | ${link} |`;
+              });
+              return [
+                '| sev | package | title | fixed in | link |',
+                '| --- | --- | --- | --- | --- |',
+                ...rows
+              ].join('\n');
             }
+
+            let body = '## Dep audit\n\n';
+            const raw = fs.existsSync('audit.json') ? fs.readFileSync('audit.json', 'utf8').trim() : '';
+            const err = fs.existsSync('audit.err') ? fs.readFileSync('audit.err', 'utf8').trim() : '';
+
+            if (!raw) {
+              body += '_`mix deps.audit` produced no output. Stderr:_\n\n```\n' + (err || '(empty)') + '\n```';
+            } else {
+              try {
+                const data = JSON.parse(raw);
+                const vulns = data.vulnerabilities || [];
+                if (vulns.length === 0) {
+                  body += '✅ No known vulnerabilities.';
+                } else {
+                  body += `Found **${vulns.length}** vulnerable dependenc${vulns.length === 1 ? 'y' : 'ies'}.\n\n` + renderVulns(vulns);
+                }
+              } catch (e) {
+                body += '_Failed to parse audit output (' + e.message + '). Raw:_\n\n```\n' + raw.slice(0, 2000) + '\n```';
+              }
+            }
+
             await github.rest.issues.createComment({
               issue_number: context.issue.number,
               owner: context.repo.owner,
