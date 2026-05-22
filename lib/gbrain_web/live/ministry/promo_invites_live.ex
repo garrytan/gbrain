@@ -12,6 +12,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLive do
   alias GBrain.Promos
 
   import GBrainWeb.MinistryChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryComponents
 
   @impl true
   def mount(_params, _session, socket) do
@@ -38,30 +39,25 @@ defmodule GBrainWeb.Ministry.PromoInvitesLive do
         </.link>
       </:actions>
 
-      <div class="px-8 py-8">
-        <p :if={@links == []} class="text-sm text-base-content/55">
-          No invites minted yet.
-          <.link navigate={~p"/ministry/gratis/new"} class="underline underline-offset-4">
-            Mint your first batch →
-          </.link>
-        </p>
+      <.page_body>
+        <.empty
+          :if={@links == []}
+          msg="No invites minted yet."
+          link_label="Mint your first batch →"
+          link_to={~p"/ministry/gratis/new"}
+        />
 
-        <table
-          :if={@links != []}
-          class="w-full text-sm border-separate border-spacing-y-1"
-        >
-          <thead class="text-sm uppercase tracking-[0.18em] text-base-content/55">
-            <tr>
-              <th class="text-left font-normal py-2 w-16">id</th>
-              <th class="text-left font-normal py-2">label</th>
-              <th class="text-left font-normal py-2 w-32">plan</th>
-              <th class="text-left font-normal py-2 w-20">trial</th>
-              <th class="text-left font-normal py-2 w-44">minted</th>
-              <th class="text-left font-normal py-2">status</th>
-              <th class="text-left font-normal py-2 w-16"></th>
-            </tr>
-          </thead>
-          <tbody>
+        <.data_table :if={@links != []} min_width="56rem">
+          <:head>
+            <th class="text-left font-normal py-2 w-16">id</th>
+            <th class="text-left font-normal py-2">label</th>
+            <th class="text-left font-normal py-2 w-32">plan</th>
+            <th class="text-left font-normal py-2 w-20">trial</th>
+            <th class="text-left font-normal py-2 w-44">minted</th>
+            <th class="text-left font-normal py-2">status</th>
+            <th class="text-left font-normal py-2 w-16"></th>
+          </:head>
+          <:body>
             <tr :for={link <- @links} class="hover:bg-base-content/5">
               <td class="py-2 tabular-nums text-base-content/70">{link.id}</td>
               <td class="py-2 truncate max-w-md">
@@ -78,7 +74,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLive do
                 {format_at(link.inserted_at)}
               </td>
               <td class="py-2">
-                <.status_badge link={link} />
+                <.redemption_status link={link} />
               </td>
               <td class="py-2">
                 <.link
@@ -89,16 +85,16 @@ defmodule GBrainWeb.Ministry.PromoInvitesLive do
                 </.link>
               </td>
             </tr>
-          </tbody>
-        </table>
-      </div>
+          </:body>
+        </.data_table>
+      </.page_body>
     </.chrome>
     """
   end
 
   attr :link, :any, required: true
 
-  defp status_badge(%{link: %{redeemed_at: %DateTime{}}} = assigns) do
+  defp redemption_status(%{link: %{redeemed_at: %DateTime{}}} = assigns) do
     ~H"""
     <span class="text-success text-sm">
       redeemed {format_at(@link.redeemed_at)}
@@ -109,7 +105,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLive do
     """
   end
 
-  defp status_badge(assigns) do
+  defp redemption_status(assigns) do
     ~H"""
     <span class="text-base-content/55 text-sm">outstanding</span>
     """

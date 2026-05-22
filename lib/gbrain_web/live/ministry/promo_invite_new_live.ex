@@ -190,7 +190,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLive do
         </.link>
       </:actions>
 
-      <div class="px-8 py-8">
+      <div class="px-4 sm:px-8 py-6 sm:py-8">
         <%= case @state do %>
           <% :input -> %>
             <.input_form

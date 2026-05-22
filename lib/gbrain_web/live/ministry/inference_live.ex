@@ -24,6 +24,7 @@ defmodule GBrainWeb.Ministry.InferenceLive do
   alias GBrain.Inference.Reports
 
   import GBrainWeb.MinistryChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryComponents
 
   @windows [
     {"24h", 86_400},
@@ -133,134 +134,102 @@ defmodule GBrainWeb.Ministry.InferenceLive do
         </button>
       </:actions>
 
-      <div class="px-8 py-8 space-y-12">
+      <.page_body class="space-y-12">
         <section aria-labelledby="totals-heading">
-          <div class="flex items-baseline gap-3 mb-4">
-            <h2 id="totals-heading" class="display text-xl tracking-tight">totals</h2>
-            <span class="text-sm text-base-content/45 ml-2">
-              platform = out of our pockets · customer = out of theirs
-            </span>
-          </div>
+          <.section_header
+            id="totals-heading"
+            title="totals"
+            hint="platform = out of our pockets · customer = out of theirs"
+          />
 
-          <div class="overflow-x-auto">
-            <table class="w-full text-sm">
-              <thead class="uppercase tracking-[0.18em] text-base-content/55">
-                <tr class="border-b border-base-content/10">
-                  <th class="text-left font-normal py-2 pr-8">window</th>
-                  <th class="text-right font-normal py-2 px-4">platform</th>
-                  <th class="text-right font-normal py-2 px-4">customer</th>
-                  <th class="text-right font-normal py-2 px-4 text-base-content/40">total</th>
-                  <th class="text-right font-normal py-2 pl-4">calls</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr :for={w <- @windows} class="border-b border-base-content/5">
-                  <td class="py-3 pr-8 uppercase tracking-[0.18em] text-base-content/70">
-                    last {w.label}
-                  </td>
-                  <td class={[
-                    "text-right py-3 px-4 tabular-nums",
-                    cost_class(w.totals.platform_cents, :platform)
-                  ]}>
-                    ${cents_to_dollars(w.totals.platform_cents)}
-                  </td>
-                  <td class="text-right py-3 px-4 tabular-nums text-base-content/80">
-                    ${cents_to_dollars(w.totals.customer_cents)}
-                  </td>
-                  <td class="text-right py-3 px-4 tabular-nums text-base-content/45">
-                    ${cents_to_dollars(w.totals.platform_cents + w.totals.customer_cents)}
-                  </td>
-                  <td class="text-right py-3 pl-4 tabular-nums text-base-content/70">
-                    {w.totals.calls}
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <.data_table>
+            <:head>
+              <th class="text-left font-normal py-2 pr-8">window</th>
+              <th class="text-right font-normal py-2 px-4">platform</th>
+              <th class="text-right font-normal py-2 px-4">customer</th>
+              <th class="text-right font-normal py-2 px-4 text-base-content/40">total</th>
+              <th class="text-right font-normal py-2 pl-4">calls</th>
+            </:head>
+            <:body>
+              <tr :for={w <- @windows} class="border-b border-base-content/5">
+                <td class="py-3 pr-8 uppercase tracking-[0.18em] text-base-content/70">
+                  last {w.label}
+                </td>
+                <.currency_cell
+                  amount={w.totals.platform_cents}
+                  accent_when_nonzero={:warning}
+                  class="py-3 px-4"
+                />
+                <.currency_cell amount={w.totals.customer_cents} class="py-3 px-4" />
+                <td class="text-right py-3 px-4 tabular-nums text-base-content/45">
+                  ${cents_to_dollars(w.totals.platform_cents + w.totals.customer_cents)}
+                </td>
+                <td class="text-right py-3 pl-4 tabular-nums text-base-content/70">
+                  {w.totals.calls}
+                </td>
+              </tr>
+            </:body>
+          </.data_table>
         </section>
 
         <section :for={w <- @windows} aria-label={"per-brain spend, last #{w.label}"}>
-          <div class="flex items-baseline gap-3 mb-4">
-            <h2 class="display text-xl tracking-tight">per brain</h2>
-            <span class="text-sm text-base-content/45 ml-2 uppercase tracking-[0.18em]">
-              last {w.label}
-            </span>
-          </div>
+          <.section_header title="per brain" hint={"last #{w.label}"} />
 
-          <p :if={w.per_harness == []} class="text-sm text-base-content/55">
-            No inference in this window.
-          </p>
+          <.empty :if={w.per_harness == []} msg="No inference in this window." />
 
-          <div :if={w.per_harness != []} class="overflow-x-auto">
-            <table class="w-full text-sm border-separate border-spacing-y-1">
-              <thead class="uppercase tracking-[0.18em] text-base-content/55">
-                <tr>
-                  <th class="text-left font-normal py-2 w-24">harness</th>
-                  <th class="text-left font-normal py-2">name</th>
-                  <th class="text-left font-normal py-2 w-20">billed</th>
-                  <th class="text-right font-normal py-2 w-20">calls</th>
-                  <th class="text-right font-normal py-2 w-24 px-3">platform</th>
-                  <th class="text-right font-normal py-2 w-24 px-3">customer</th>
-                  <th class="py-2 w-24"></th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr :for={row <- w.per_harness} class="hover:bg-base-content/5">
-                  <td class="py-2 text-base-content/80 tabular-nums">#{row.harness_id}</td>
-                  <td class="py-2 text-base-content/80">
-                    {harness_name(@harness_index, row.harness_id)}
-                  </td>
-                  <td class="py-2">
-                    <.billed_to_badge customer_paid?={row.customer_paid?} />
-                  </td>
-                  <td class="text-right py-2 text-base-content/70 tabular-nums">
-                    {row.calls}
-                  </td>
-                  <td class={[
-                    "text-right py-2 px-3 tabular-nums",
-                    cost_class(row.platform_cents, :platform)
-                  ]}>
-                    ${cents_to_dollars(row.platform_cents)}
-                  </td>
-                  <td class="text-right py-2 px-3 tabular-nums text-base-content/80">
-                    ${cents_to_dollars(row.customer_cents)}
-                  </td>
-                  <td class="py-2 text-right">
-                    <.link
-                      navigate={~p"/ministry/harnesses/#{row.harness_id}/activity"}
-                      class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
-                    >
-                      activity →
-                    </.link>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+          <.data_table :if={w.per_harness != []}>
+            <:head>
+              <th class="text-left font-normal py-2 w-24">harness</th>
+              <th class="text-left font-normal py-2">name</th>
+              <th class="text-left font-normal py-2 w-20">billed</th>
+              <th class="text-right font-normal py-2 w-20">calls</th>
+              <th class="text-right font-normal py-2 w-24 px-3">platform</th>
+              <th class="text-right font-normal py-2 w-24 px-3">customer</th>
+              <th class="py-2 w-24"></th>
+            </:head>
+            <:body>
+              <tr :for={row <- w.per_harness} class="hover:bg-base-content/5">
+                <td class="py-2 text-base-content/80 tabular-nums">#{row.harness_id}</td>
+                <td class="py-2 text-base-content/80">
+                  {harness_name(@harness_index, row.harness_id)}
+                </td>
+                <td class="py-2">
+                  <.badge
+                    tone={if row.customer_paid?, do: :muted, else: :warning}
+                    label={if row.customer_paid?, do: "customer", else: "platform"}
+                  />
+                </td>
+                <td class="text-right py-2 text-base-content/70 tabular-nums">
+                  {row.calls}
+                </td>
+                <.currency_cell amount={row.platform_cents} accent_when_nonzero={:warning} />
+                <.currency_cell amount={row.customer_cents} />
+                <td class="py-2 text-right">
+                  <.link
+                    navigate={~p"/ministry/harnesses/#{row.harness_id}/activity"}
+                    class="text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
+                  >
+                    activity →
+                  </.link>
+                </td>
+              </tr>
+            </:body>
+          </.data_table>
         </section>
 
         <section aria-labelledby="shutoffs-heading">
-          <div class="flex items-baseline gap-3 mb-4">
-            <h2 id="shutoffs-heading" class="display text-xl tracking-tight">shutoffs</h2>
-          </div>
+          <.section_header id="shutoffs-heading" title="shutoffs" />
 
-          <p :if={@shutoff == []} class="text-sm text-base-content/55">
-            No harnesses are shut off.
-          </p>
+          <.empty :if={@shutoff == []} msg="No harnesses are shut off." />
 
-          <table
-            :if={@shutoff != []}
-            class="w-full text-sm border-separate border-spacing-y-1"
-          >
-            <thead class="uppercase tracking-[0.18em] text-base-content/55">
-              <tr>
-                <th class="text-left font-normal py-2">harness</th>
-                <th class="text-left font-normal py-2">name</th>
-                <th class="text-left font-normal py-2">shut off at</th>
-                <th class="text-left font-normal py-2">reason</th>
-              </tr>
-            </thead>
-            <tbody>
+          <.data_table :if={@shutoff != []}>
+            <:head>
+              <th class="text-left font-normal py-2">harness</th>
+              <th class="text-left font-normal py-2">name</th>
+              <th class="text-left font-normal py-2">shut off at</th>
+              <th class="text-left font-normal py-2">reason</th>
+            </:head>
+            <:body>
               <tr :for={s <- @shutoff} class="hover:bg-base-content/5">
                 <td class="py-2 text-base-content/80 tabular-nums">#{s.harness_id}</td>
                 <td class="py-2 text-base-content/80">{s.name}</td>
@@ -269,10 +238,10 @@ defmodule GBrainWeb.Ministry.InferenceLive do
                 </td>
                 <td class="py-2 text-base-content/70">{s.reason || "—"}</td>
               </tr>
-            </tbody>
-          </table>
+            </:body>
+          </.data_table>
         </section>
-      </div>
+      </.page_body>
     </.chrome>
     """
   end
@@ -288,24 +257,4 @@ defmodule GBrainWeb.Ministry.InferenceLive do
     do: Calendar.strftime(dt, "%Y-%m-%d %H:%M UTC")
 
   defp format_dt(_), do: "—"
-
-  # Platform cost is the only "watch this" number on the page — when
-  # nonzero it's literally a line on our credit-card statement. Pull
-  # it forward with weight; otherwise sit it quietly with the rest.
-  defp cost_class(0, :platform), do: "text-base-content/40"
-  defp cost_class(_cents, :platform), do: "text-warning font-medium"
-
-  attr :customer_paid?, :boolean, required: true
-
-  defp billed_to_badge(assigns) do
-    ~H"""
-    <span class={[
-      "inline-flex items-center gap-1 text-sm uppercase tracking-[0.18em]",
-      if(@customer_paid?, do: "text-base-content/70", else: "text-warning")
-    ]}>
-      <span class="inline-block w-1 h-1 rounded-full bg-current" aria-hidden="true"></span>
-      {if @customer_paid?, do: "customer", else: "platform"}
-    </span>
-    """
-  end
 end

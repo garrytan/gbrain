@@ -102,7 +102,7 @@ defmodule GBrainWeb.Ministry.HarnessActivityLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col bg-base-100 text-base-content font-mono">
-      <header class="border-b border-base-content/15 px-6 py-4 flex items-baseline justify-between">
+      <header class="border-b border-base-content/15 px-4 sm:px-6 py-4 flex items-baseline justify-between">
         <div>
           <h1 class="text-lg">
             <.link navigate={~p"/ministry/harnesses"} class="opacity-60 hover:opacity-100">
@@ -121,7 +121,7 @@ defmodule GBrainWeb.Ministry.HarnessActivityLive do
         </p>
       </header>
 
-      <main id="main-content" class="flex-1 overflow-y-auto px-6 py-4 space-y-6">
+      <main id="main-content" class="flex-1 overflow-y-auto px-4 sm:px-6 py-4 space-y-6">
         <%!-- Diagnostics — the static "what is this thing" facts an
               operator wants when a user reports a problem. Mirrors the
               sections `mix gbrain.harness.info` prints, plus the exact
