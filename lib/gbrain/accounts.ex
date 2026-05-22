@@ -402,6 +402,32 @@ defmodule GBrain.Accounts do
   end
 
   @doc """
+  Hydrate a list of session ids (from the device cookie's `:sessions`
+  field) into `{session, user}` pairs for every id that's still alive.
+  Revoked or missing rows are filtered out. Preserves the input
+  ordering — the cookie owns the ordering, this just looks up rows.
+
+  Used by the workspace switcher to render every user the browser is
+  signed in as.
+  """
+  @spec list_sessions_with_users([integer()]) :: [{Session.t(), User.t()}]
+  def list_sessions_with_users([]), do: []
+
+  def list_sessions_with_users(ids) when is_list(ids) do
+    rows =
+      from(s in Session,
+        where: s.id in ^ids and is_nil(s.revoked_at),
+        join: u in User,
+        on: u.id == s.user_id,
+        select: {s, u}
+      )
+      |> Repo.all()
+      |> Map.new(fn {%Session{id: id} = s, %User{} = u} -> {id, {s, u}} end)
+
+    for id <- ids, Map.has_key?(rows, id), do: Map.fetch!(rows, id)
+  end
+
+  @doc """
   Revoke one session by id. No-op if missing or already revoked.
   """
   @spec revoke_session(integer() | String.t()) :: :ok

@@ -18,18 +18,19 @@ defmodule GBrainWeb.Workspace.AccountLive do
   import GBrainWeb.Workspace.UI
 
   @impl true
-  def mount(_params, _session, socket) do
+  def mount(_params, session, socket) do
     case socket.assigns[:current_user] do
       nil ->
         {:ok, redirect(socket, to: ~p"/")}
 
       user ->
-        {:ok, assign_state(socket, user)}
+        {:ok, assign_state(socket, user, session)}
     end
   end
 
-  defp assign_state(socket, user) do
+  defp assign_state(socket, user, session) do
     customer = Customers.get_for_user(user)
+    {device_sessions, active_session_id} = load_device_sessions(session)
 
     {active_provider, active_key} =
       case user |> Inference.Keys.list_active_for_user() |> List.first() do
@@ -55,7 +56,20 @@ defmodule GBrainWeb.Workspace.AccountLive do
     )
     |> assign(:inference_form_error, nil)
     |> assign(:current_user_is_admin?, admin_for_current_org?(socket, user))
+    |> assign(:device_sessions, device_sessions)
+    |> assign(:active_session_id, active_session_id)
   end
+
+  # The cookie carries the device's :sessions list + :session active id.
+  # Hydrate them into {session, user} pairs so the switcher can render
+  # the other accounts signed in on this browser.
+  defp load_device_sessions(session) when is_map(session) do
+    ids = session["sessions"] || session[:sessions] || []
+    active = session["session"] || session[:session]
+    {Accounts.list_sessions_with_users(ids), active}
+  end
+
+  defp load_device_sessions(_), do: {[], nil}
 
   defp admin_for_current_org?(socket, user) do
     case socket.assigns[:current_org] do
@@ -293,16 +307,64 @@ defmodule GBrainWeb.Workspace.AccountLive do
           </.divided_list>
         </section>
 
+        <%!-- Signed in on this device ------------------------------ --%>
+        <section
+          :if={length(@device_sessions) > 1}
+          class="mt-16 pt-8 border-t border-base-content/10"
+        >
+          <div class="flex items-baseline justify-between gap-4">
+            <h2 class="display text-lg">Signed in on this device</h2>
+            <.tertiary_link href={~p"/auth/google"} class="text-sm">
+              + Add account
+            </.tertiary_link>
+          </div>
+          <p class="mt-2 text-sm text-base-content/65 max-w-prose">
+            Every account this browser is signed in as. Click one to
+            switch — no re-auth required.
+          </p>
+
+          <.divided_list>
+            <li
+              :for={{sess, sess_user} <- @device_sessions}
+              class="flex items-center justify-between gap-4 py-4"
+            >
+              <div class="min-w-0">
+                <p class="display truncate">{sess_user.name || sess_user.email}</p>
+                <p class="text-sm text-base-content/55">
+                  {sess_user.email}<span :if={sess.id == @active_session_id}> · Active now</span>
+                </p>
+              </div>
+              <.form
+                :if={sess.id != @active_session_id}
+                for={%{}}
+                action={~p"/workspace/account/switch"}
+                method="post"
+                class="shrink-0"
+              >
+                <input type="hidden" name="session_id" value={sess.id} />
+                <button
+                  type="submit"
+                  class="text-sm text-base-content/55 hover:text-base-content transition-colors"
+                >
+                  Switch
+                </button>
+              </.form>
+            </li>
+          </.divided_list>
+        </section>
+
         <%!-- Connected Google accounts ------------------------------- --%>
         <section class="mt-16 pt-8 border-t border-base-content/10">
           <div class="flex items-baseline justify-between gap-4">
             <h2 class="display text-lg">Sign-in identities</h2>
-            <.tertiary_link href={~p"/auth/google?link=true"} class="text-sm">
-              + Add Google account
+            <.tertiary_link href={~p"/auth/google"} class="text-sm">
+              + Sign in with another Google account
             </.tertiary_link>
           </div>
           <p class="mt-2 text-sm text-base-content/65 max-w-prose">
-            Add more Google accounts so any of them can sign you in.
+            Google accounts that sign you in to <span class="font-medium">{@user.email}</span>.
+            A different Google account creates a separate user on this device — flip between
+            them in "Signed in on this device" above.
           </p>
 
           <.divided_list>

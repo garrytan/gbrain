@@ -7,10 +7,11 @@ defmodule GBrainWeb.Workspace.AccountIdentityConfirmationLive do
   identity must belong to the signed-in user; lookup is scoped to
   `current_user.id` so a stray id can't reach someone else's row.
 
-  `:click` challenge — disconnecting is reversible (re-link via
-  `/auth/google?link=true`). The "last identity" guard is a safety
-  net in `Accounts.remove_oauth_identity/2`; we also pre-check on
-  mount so the page can refuse to render when there's only one left.
+  `:click` challenge — disconnecting is reversible (signing in
+  through Google again attaches a fresh identity to the matching
+  user-by-email). The "last identity" guard is a safety net in
+  `Accounts.remove_oauth_identity/2`; we also pre-check on mount so
+  the page can refuse to render when there's only one left.
   """
 
   use GBrainWeb, :live_view

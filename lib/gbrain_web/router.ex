@@ -222,6 +222,12 @@ defmodule GBrainWeb.Router do
     get "/harnesses/:harness_id/chats/new", HarnessChatController, :create
     post "/harnesses/:harness_id/chats", HarnessChatController, :create
     delete "/harnesses/:harness_id/chats/:chat_id", HarnessChatController, :delete
+
+    # Account-switcher endpoints. Lives outside the LiveView session
+    # block: switching the active user has to mutate the cookie (which
+    # an LV can't do mid-session), and signing out individual session
+    # rows is a state mutation that wants a real request/response cycle.
+    post "/account/switch", SwitchController, :create
   end
 
   scope "/workspace", GBrainWeb.Workspace do
