@@ -22,7 +22,7 @@ defmodule GBrainWeb.Ministry.InventoryLiveTest do
   end
 
   test "renders empty state when no brains exist", %{conn: conn} do
-    {:ok, _view, html} = live(conn, ~p"/ministry/fleet/inventory")
+    {:ok, _view, html} = live(conn, ~p"/ministry/machines/inventory")
     assert html =~ "No brains in the system"
   end
 
@@ -60,7 +60,7 @@ defmodule GBrainWeb.Ministry.InventoryLiveTest do
       })
       |> GBrain.Repo.update()
 
-    {:ok, _view, html} = live(conn, ~p"/ministry/fleet/inventory")
+    {:ok, _view, html} = live(conn, ~p"/ministry/machines/inventory")
 
     assert html =~ "alpha"
     assert html =~ "Acme"
@@ -93,7 +93,7 @@ defmodule GBrainWeb.Ministry.InventoryLiveTest do
       |> Machine.resource_spec_changeset(%{memory_mb: 4096})
       |> GBrain.Repo.update()
 
-    {:ok, _view, html} = live(conn, ~p"/ministry/fleet/inventory")
+    {:ok, _view, html} = live(conn, ~p"/ministry/machines/inventory")
 
     assert html =~ "4096"
     # Drift surfaces the entitled value in the diff cell.

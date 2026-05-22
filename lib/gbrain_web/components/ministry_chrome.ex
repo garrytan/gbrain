@@ -38,7 +38,7 @@ defmodule GBrainWeb.MinistryChrome do
     %{key: :overview, label: "overview", href: "/ministry"},
     %{key: :harnesses, label: "harnesses", href: "/ministry/harnesses"},
     %{key: :inference, label: "inference", href: "/ministry/inference"},
-    %{key: :fleet, label: "fleet", href: "/ministry/fleet"},
+    %{key: :machines, label: "machines", href: "/ministry/machines"},
     %{key: :gratis, label: "gratis", href: "/ministry/gratis"},
     %{key: :waitlist, label: "waitlist", href: "/ministry/waitlist"},
     %{key: :system, label: "system", href: "/ministry/system"}
@@ -227,24 +227,24 @@ defmodule GBrainWeb.MinistryChrome do
   # near the top of its content so the operator can move laterally
   # without bouncing back to the sidebar.
   #
-  # Originally extracted from the fleet section (cockpit / inventory
-  # / drift) — see `@fleet_subnav` below for that section's items.
+  # Originally extracted from the machines section (cockpit / inventory
+  # / drift) — see `@machines_subnav` below for that section's items.
   # Other sections that grow a sub-tab pattern declare their own list
   # and pass it via `:items`.
 
-  @fleet_subnav [
-    %{key: :cockpit, label: "cockpit", href: "/ministry/fleet"},
-    %{key: :inventory, label: "inventory", href: "/ministry/fleet/inventory"},
-    %{key: :drift, label: "drift", href: "/ministry/fleet/drift"}
+  @machines_subnav [
+    %{key: :cockpit, label: "cockpit", href: "/ministry/machines"},
+    %{key: :inventory, label: "inventory", href: "/ministry/machines/inventory"},
+    %{key: :drift, label: "drift", href: "/ministry/machines/drift"}
   ]
 
   @doc """
   Generalized switcher strip. Pass a section label, a list of
   `%{key, label, href}` items, and the currently-active key.
 
-      <.subnav label="fleet:" items={fleet_subnav_items()} active={:inventory} />
+      <.subnav label="machines:" items={machines_subnav_items()} active={:inventory} />
 
-  `:label` is the leading muted prefix (e.g. `fleet:`). Drop it to
+  `:label` is the leading muted prefix (e.g. `machines:`). Drop it to
   render a label-less switcher.
   """
   attr :label, :string, default: nil
@@ -279,19 +279,19 @@ defmodule GBrainWeb.MinistryChrome do
   end
 
   @doc """
-  Convenience for the fleet section — wraps `subnav/1` with the
-  fleet section's items so callers in `FleetLive`, `InventoryLive`,
+  Convenience for the machines section — wraps `subnav/1` with the
+  machines section's items so callers in `MachinesLive`, `InventoryLive`,
   `DriftLive` don't have to re-declare the list.
 
-      <.fleet_subnav active={:inventory} />
+      <.machines_subnav active={:inventory} />
   """
   attr :active, :atom, required: true
 
-  def fleet_subnav(assigns) do
-    assigns = assign(assigns, :items, @fleet_subnav)
+  def machines_subnav(assigns) do
+    assigns = assign(assigns, :items, @machines_subnav)
 
     ~H"""
-    <.subnav label="fleet:" items={@items} active={@active} aria_label="Fleet sections" />
+    <.subnav label="machines:" items={@items} active={@active} aria_label="Machines sections" />
     """
   end
 

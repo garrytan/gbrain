@@ -316,12 +316,16 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/skills", HarnessSkillsLive, :show
       live "/inference", InferenceLive, :index
       live "/orgs/:org_id/billing", OrgBillingLive, :show
-      # Fleet is a section: cockpit + sub-pages share /ministry/fleet/*
-      # so the URL reflects the nav grouping and the operator can
-      # bookmark the section root.
-      live "/fleet", FleetLive, :show
-      live "/fleet/inventory", InventoryLive, :index
-      live "/fleet/drift", DriftLive, :index
+      # Machines is a section: cockpit + sub-pages share
+      # /ministry/machines/* so the URL reflects the nav grouping and
+      # the operator can bookmark the section root. The data shown
+      # comes from `GBrain.Fleet` (fleet-wide queries across the
+      # machines table) — context name stays `Fleet` because it
+      # describes the cross-machine query layer; the web surface
+      # matches what readers see in the schema (`Machine`).
+      live "/machines", MachinesLive, :show
+      live "/machines/inventory", InventoryLive, :index
+      live "/machines/drift", DriftLive, :index
       live "/waitlist", WaitlistLive, :index
       live "/gratis", PromoInvitesLive, :index
       live "/gratis/new", PromoInviteNewLive, :new
