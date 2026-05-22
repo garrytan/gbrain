@@ -334,21 +334,29 @@ defmodule GBrainWeb.Workspace.AccountLive do
                   {sess_user.email}<span :if={sess.id == @active_session_id}> · Active now</span>
                 </p>
               </div>
-              <.form
-                :if={sess.id != @active_session_id}
-                for={%{}}
-                action={~p"/workspace/account/switch"}
-                method="post"
-                class="shrink-0"
-              >
-                <input type="hidden" name="session_id" value={sess.id} />
-                <button
-                  type="submit"
-                  class="text-sm text-base-content/55 hover:text-base-content transition-colors"
+              <div class="flex items-center gap-4 shrink-0">
+                <.form
+                  :if={sess.id != @active_session_id}
+                  for={%{}}
+                  action={~p"/workspace/account/switch"}
+                  method="post"
                 >
-                  Switch
-                </button>
-              </.form>
+                  <input type="hidden" name="session_id" value={sess.id} />
+                  <button
+                    type="submit"
+                    class="text-sm text-base-content/55 hover:text-base-content transition-colors"
+                  >
+                    Switch
+                  </button>
+                </.form>
+                <.link
+                  href={~p"/workspace/account/sessions/#{sess.id}"}
+                  method="delete"
+                  class="text-sm text-base-content/55 hover:text-error transition-colors"
+                >
+                  Sign out
+                </.link>
+              </div>
             </li>
           </.divided_list>
         </section>
@@ -545,13 +553,21 @@ defmodule GBrainWeb.Workspace.AccountLive do
           <p class="mt-3 text-base-content/70">
             Signed in as <span class="font-medium">{@user.email}</span>.
           </p>
-          <.link
-            href={~p"/session"}
-            method="delete"
-            class="mt-4 inline-block text-sm text-base-content/70 hover:text-error transition-colors"
-          >
-            Sign out
-          </.link>
+          <div class="mt-4 flex flex-col sm:flex-row gap-4 sm:items-center">
+            <.link
+              href={~p"/session"}
+              method="delete"
+              class="text-sm text-base-content/70 hover:text-error transition-colors"
+            >
+              Sign out of this browser
+            </.link>
+            <.link
+              navigate={~p"/workspace/account/sessions/sign-out-everywhere/confirmation"}
+              class="text-sm text-base-content/70 hover:text-error transition-colors"
+            >
+              Sign out everywhere
+            </.link>
+          </div>
         </section>
       </main>
     </div>

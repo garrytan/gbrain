@@ -228,6 +228,16 @@ defmodule GBrainWeb.Router do
     # an LV can't do mid-session), and signing out individual session
     # rows is a state mutation that wants a real request/response cycle.
     post "/account/switch", SwitchController, :create
+
+    get "/account/sessions/sign-out-everywhere/confirmation",
+        SessionsController,
+        :confirm_sign_out_everywhere
+
+    post "/account/sessions/sign-out-everywhere",
+         SessionsController,
+         :sign_out_everywhere
+
+    delete "/account/sessions/:id", SessionsController, :delete
   end
 
   scope "/workspace", GBrainWeb.Workspace do
