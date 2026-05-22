@@ -17,6 +17,7 @@ defmodule GBrainWeb.Ministry.WaitlistLive do
   alias GBrain.Waitlist.Entry
 
   import GBrainWeb.MinistryChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryComponents
 
   @impl true
   def mount(_params, _session, socket) do
@@ -59,77 +60,69 @@ defmodule GBrainWeb.Ministry.WaitlistLive do
       page_title="waitlist"
       page_subtitle={"#{length(@pending)} pending, #{length(@approved)} approved"}
     >
-      <div class="px-8 py-8 space-y-12">
-        <section>
-          <h2 class="text-xs uppercase tracking-wider opacity-55 mb-3">Pending</h2>
+      <.page_body class="space-y-12">
+        <section aria-labelledby="pending-heading">
+          <.section_header id="pending-heading" title="pending" />
 
-          <p :if={@pending == []} class="text-sm opacity-55">
-            No pending entries.
-          </p>
+          <.empty :if={@pending == []} msg="No pending entries." />
 
-          <table
-            :if={@pending != []}
-            class="text-xs w-full border-separate border-spacing-y-1"
-          >
-            <thead class="text-[10px] uppercase tracking-wider opacity-55">
-              <tr>
-                <th class="text-left">email</th>
-                <th class="text-left">name</th>
-                <th class="text-left">joined</th>
-                <th class="text-left">source</th>
-                <th class="text-right"></th>
-              </tr>
-            </thead>
-            <tbody>
+          <.data_table :if={@pending != []}>
+            <:head>
+              <th class="text-left font-normal py-2">email</th>
+              <th class="text-left font-normal py-2">name</th>
+              <th class="text-left font-normal py-2">joined</th>
+              <th class="text-left font-normal py-2">source</th>
+              <th class="text-right font-normal py-2"></th>
+            </:head>
+            <:body>
               <tr :for={entry <- @pending} class="hover:bg-base-content/5">
-                <td>{entry.user.email}</td>
-                <td>{entry.user.name || "—"}</td>
-                <td>{Calendar.strftime(entry.inserted_at, "%Y-%m-%d %H:%M")}</td>
-                <td>{entry.source}</td>
-                <td class="text-right">
+                <td class="py-2">{entry.user.email}</td>
+                <td class="py-2 text-base-content/70">{entry.user.name || "—"}</td>
+                <td class="py-2 text-base-content/70 tabular-nums">
+                  {Calendar.strftime(entry.inserted_at, "%Y-%m-%d %H:%M")}
+                </td>
+                <td class="py-2 text-base-content/70">{entry.source}</td>
+                <td class="py-2 text-right">
                   <button
                     phx-click="approve"
                     phx-value-id={entry.id}
-                    class="btn btn-xs btn-primary rounded-full"
+                    class="inline-flex items-center justify-center min-h-[44px] px-4 rounded bg-base-content text-base-100 hover:bg-base-content/90 text-sm font-medium tracking-tight transition-colors"
                   >
                     Approve
                   </button>
                 </td>
               </tr>
-            </tbody>
-          </table>
+            </:body>
+          </.data_table>
         </section>
 
-        <section>
-          <h2 class="text-xs uppercase tracking-wider opacity-55 mb-3">Approved</h2>
+        <section aria-labelledby="approved-heading">
+          <.section_header id="approved-heading" title="approved" />
 
-          <p :if={@approved == []} class="text-sm opacity-55">
-            No approved entries yet.
-          </p>
+          <.empty :if={@approved == []} msg="No approved entries yet." />
 
-          <table
-            :if={@approved != []}
-            class="text-xs w-full border-separate border-spacing-y-1"
-          >
-            <thead class="text-[10px] uppercase tracking-wider opacity-55">
-              <tr>
-                <th class="text-left">email</th>
-                <th class="text-left">name</th>
-                <th class="text-left">approved</th>
-                <th class="text-left">by</th>
-              </tr>
-            </thead>
-            <tbody>
+          <.data_table :if={@approved != []}>
+            <:head>
+              <th class="text-left font-normal py-2">email</th>
+              <th class="text-left font-normal py-2">name</th>
+              <th class="text-left font-normal py-2">approved</th>
+              <th class="text-left font-normal py-2">by</th>
+            </:head>
+            <:body>
               <tr :for={entry <- @approved} class="hover:bg-base-content/5">
-                <td>{entry.user.email}</td>
-                <td>{entry.user.name || "—"}</td>
-                <td>{Calendar.strftime(entry.approved_at, "%Y-%m-%d %H:%M")}</td>
-                <td>{(entry.approved_by && entry.approved_by.email) || "—"}</td>
+                <td class="py-2">{entry.user.email}</td>
+                <td class="py-2 text-base-content/70">{entry.user.name || "—"}</td>
+                <td class="py-2 text-base-content/70 tabular-nums">
+                  {Calendar.strftime(entry.approved_at, "%Y-%m-%d %H:%M")}
+                </td>
+                <td class="py-2 text-base-content/70">
+                  {(entry.approved_by && entry.approved_by.email) || "—"}
+                </td>
               </tr>
-            </tbody>
-          </table>
+            </:body>
+          </.data_table>
         </section>
-      </div>
+      </.page_body>
     </.chrome>
     """
   end

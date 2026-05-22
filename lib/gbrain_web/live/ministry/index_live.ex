@@ -17,6 +17,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
 
   import Ecto.Query
   import GBrainWeb.MinistryChrome, only: [chrome: 1, ticker_strip: 1, ticker_stat: 1]
+  import GBrainWeb.MinistryComponents, only: [section_header: 1]
 
   @impl true
   def mount(_params, _session, socket) do
@@ -95,11 +96,13 @@ defmodule GBrainWeb.Ministry.IndexLive do
         inference_7d_cents={@inference_7d_cents}
       />
 
-      <section aria-labelledby="growth-heading" class="px-8 pt-10 pb-12">
-        <div class="flex items-baseline gap-3 mb-6">
-          <h2 id="growth-heading" class="display text-2xl tracking-tight">growth</h2>
-          <span class="text-sm text-base-content/45 ml-2">last 12 weeks, weekly buckets</span>
-        </div>
+      <section aria-labelledby="growth-heading" class="px-4 sm:px-8 pt-8 sm:pt-10 pb-12">
+        <.section_header
+          id="growth-heading"
+          title="growth"
+          hint="last 12 weeks, weekly buckets"
+          size={:lg}
+        />
 
         <div class="grid gap-px md:grid-cols-2 bg-base-content/15 border-y border-base-content/15">
           <.big_chart

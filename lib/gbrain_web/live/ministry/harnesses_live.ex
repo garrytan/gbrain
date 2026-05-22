@@ -24,6 +24,7 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
   alias GBrain.Repo
   import Ecto.Query
   import GBrainWeb.MinistryChrome, only: [chrome: 1]
+  import GBrainWeb.MinistryComponents
 
   @impl true
   def mount(_params, _session, socket) do
@@ -76,30 +77,23 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
       page_title="harnesses"
       page_subtitle={"#{length(@harnesses)} across all orgs · 7d burn shown"}
     >
-      <div class="px-8 py-8">
-        <p :if={@harnesses == []} class="text-sm text-base-content/55">
-          No brains in the system.
-        </p>
+      <.page_body>
+        <.empty :if={@harnesses == []} msg="No brains in the system." />
 
-        <table
-          :if={@harnesses != []}
-          class="w-full text-sm border-separate border-spacing-y-1"
-        >
-          <thead class="text-sm uppercase tracking-[0.18em] text-base-content/55">
-            <tr>
-              <th class="text-left font-normal py-2 w-16">id</th>
-              <th class="text-left font-normal py-2">name</th>
-              <th class="text-left font-normal py-2 w-20">org</th>
-              <th class="text-left font-normal py-2 w-24">plan</th>
-              <th class="text-left font-normal py-2 w-44">inference</th>
-              <th class="text-left font-normal py-2 w-32">status</th>
-              <th class="text-right font-normal py-2 w-24 px-3">platform 7d</th>
-              <th class="text-right font-normal py-2 w-24 px-3">customer 7d</th>
-              <th class="text-right font-normal py-2 w-20 px-3">calls 7d</th>
-              <th class="text-left font-normal py-2 w-24"></th>
-            </tr>
-          </thead>
-          <tbody>
+        <.data_table :if={@harnesses != []} min_width="60rem">
+          <:head>
+            <th class="text-left font-normal py-2 w-16">id</th>
+            <th class="text-left font-normal py-2">name</th>
+            <th class="text-left font-normal py-2 w-20">org</th>
+            <th class="text-left font-normal py-2 w-24">plan</th>
+            <th class="text-left font-normal py-2 w-44">inference</th>
+            <th class="text-left font-normal py-2 w-32">status</th>
+            <th class="text-right font-normal py-2 w-24 px-3">platform 7d</th>
+            <th class="text-right font-normal py-2 w-24 px-3">customer 7d</th>
+            <th class="text-right font-normal py-2 w-20 px-3">calls 7d</th>
+            <th class="text-left font-normal py-2 w-24"></th>
+          </:head>
+          <:body>
             <tr :for={harness <- @harnesses} class="hover:bg-base-content/5">
               <td class="py-2 tabular-nums text-base-content/70">{harness.id}</td>
               <td class="py-2">{harness.name}</td>
@@ -114,8 +108,11 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
                   {Harnesses.derive_status(harness)}
                 </span>
               </td>
-              <.burn_cell amount={burn_for(@burn_by_harness, harness.id, :platform_cents)} />
-              <.burn_cell amount={burn_for(@burn_by_harness, harness.id, :customer_cents)} />
+              <.currency_cell
+                amount={burn_for(@burn_by_harness, harness.id, :platform_cents)}
+                accent_when_nonzero={:warning}
+              />
+              <.currency_cell amount={burn_for(@burn_by_harness, harness.id, :customer_cents)} />
               <td class="py-2 px-3 text-right tabular-nums text-base-content/70">
                 {calls_for(@burn_by_harness, harness.id)}
               </td>
@@ -128,23 +125,10 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
                 </.link>
               </td>
             </tr>
-          </tbody>
-        </table>
-      </div>
+          </:body>
+        </.data_table>
+      </.page_body>
     </.chrome>
-    """
-  end
-
-  attr :amount, :integer, required: true
-
-  defp burn_cell(assigns) do
-    ~H"""
-    <td class={[
-      "py-2 px-3 text-right tabular-nums",
-      if(@amount == 0, do: "text-base-content/30", else: "text-base-content/80")
-    ]}>
-      ${cents_to_dollars(@amount)}
-    </td>
     """
   end
 
@@ -248,9 +232,5 @@ defmodule GBrainWeb.Ministry.HarnessesLive do
       nil -> "—"
       row -> Integer.to_string(row.calls)
     end
-  end
-
-  defp cents_to_dollars(cents) when is_integer(cents) do
-    :erlang.float_to_binary(cents / 100, decimals: 2)
   end
 end

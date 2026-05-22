@@ -114,7 +114,7 @@ defmodule GBrainWeb.Ministry.OrgBillingLive do
   def render(assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <main id="main-content" class="flex-1 max-w-6xl mx-auto w-full px-6 pt-8 pb-16">
+      <main id="main-content" class="flex-1 max-w-6xl mx-auto w-full px-4 sm:px-6 pt-6 sm:pt-8 pb-16">
         <p class="text-xs tracking-[0.2em] uppercase opacity-60">Ministry · billing</p>
         <h1 class="display text-4xl tracking-tight mt-2">{@org.name}</h1>
         <p class="mt-2 text-sm text-base-content/65">
