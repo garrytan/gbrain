@@ -617,6 +617,36 @@ defmodule GBrainWeb.Billing.WebhookControllerTest do
       stored = Repo.one(StripeWebhookEvent)
       assert stored.event_type == "customer.subscription.deleted"
     end
+
+    test "clears stripe_subscription_id on the matching entitlement so MRR drops",
+         %{conn: conn} do
+      # MRR is defined as "entitlements with stripe_subscription_id set"
+      # (see Harnesses.current_mrr_cents/0). When Stripe tells us the sub
+      # is gone, the column needs to null so the row stops contributing.
+      org = GBrain.TestHelpers.org_fixture()
+      harness = GBrain.TestHelpers.harness_fixture(org)
+      {:ok, ent} = GBrain.Harnesses.record_entitlement(harness, "sub_cancel_me", "explorer")
+      assert ent.stripe_subscription_id == "sub_cancel_me"
+      mrr_before = GBrain.Harnesses.current_mrr_cents()
+      assert mrr_before > 0
+
+      event = %{
+        "id" => "evt_sub_del_clears",
+        "type" => "customer.subscription.deleted",
+        "data" => %{"object" => %{"id" => "sub_cancel_me", "status" => "canceled"}}
+      }
+
+      conn = post_event(conn, event)
+      assert conn.status == 200
+
+      reloaded = Repo.get!(GBrain.Harnesses.Entitlement, ent.id)
+      assert is_nil(reloaded.stripe_subscription_id)
+      # plan_id stays — the entitlement still describes what the brain
+      # is shaped as; only the revenue-counting clock stops.
+      assert reloaded.plan_id == "explorer"
+
+      assert GBrain.Harnesses.current_mrr_cents() == mrr_before - 20_000
+    end
   end
 
   describe "payment_intent.payment_failed" do

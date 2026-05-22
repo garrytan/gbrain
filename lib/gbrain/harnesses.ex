@@ -1052,8 +1052,13 @@ defmodule GBrain.Harnesses do
   @doc """
   Weekly time-series of new MRR added — the sum of each new
   entitlement's plan price (in cents) bucketed by the week the
-  entitlement was created. customer-key / comp entitlements (`price_cents:
-  0`) contribute zero. Mirrors `new_per_week/1`'s shape.
+  entitlement was created.
+
+  MRR is defined here as **entitlements with an active Stripe
+  subscription**. Comp brains (provisioned via `mix gbrain.harness.provision`
+  or `Promo`) have `plan_id` set but `stripe_subscription_id` NULL —
+  they don't contribute revenue and don't appear in this series.
+  BYOK plans price at zero so they don't contribute either way.
   """
   @spec new_mrr_per_week(pos_integer()) :: [%{week_start: Date.t(), cents: non_neg_integer()}]
   def new_mrr_per_week(weeks \\ 12) when weeks > 0 do
@@ -1066,6 +1071,7 @@ defmodule GBrain.Harnesses do
       from(e in Entitlement,
         where: e.inserted_at >= ^since_dt,
         where: not is_nil(e.plan_id),
+        where: not is_nil(e.stripe_subscription_id),
         select: %{
           week_start: type(fragment("date_trunc('week', ?)::date", e.inserted_at), :date),
           plan_id: e.plan_id,
@@ -1093,19 +1099,33 @@ defmodule GBrain.Harnesses do
   end
 
   @doc """
-  Sum of `plan.stripe.price_cents` over every entitlement whose plan
-  is priced. The simplest "what we'd collect this month if nobody
-  cancels" — comp / customer-key entitlements (price 0) contribute
-  zero. Returns cents.
+  Sum of `plan.stripe.price_cents` over every entitlement with an
+  active Stripe subscription. The simplest "what we'd collect this
+  month if nobody cancels."
 
-  Note: a harness destroy currently leaves the entitlement orphaned
-  rather than deleted, but in practice harnesses don't get destroyed
-  without the operator also clearing the entitlement, so this is a
-  reasonable approximation until cancellation flow is real.
+  The Stripe subscription is the structural definition of "money
+  flows." Comp brains (`stripe_subscription_id IS NULL` — provisioned
+  via `mix gbrain.harness.provision` or `Promo.redeem/2`) carry a
+  `plan_id` so backfill / provisioner branching works, but no
+  invoice ever lands in our Stripe account. They're excluded here.
+
+  BYOK plans price at zero so they don't contribute either way; the
+  filter on `stripe_subscription_id` is what keeps comp Explorer /
+  Researcher / Savant out of the number.
+
+  When `customer.subscription.deleted` fires from Stripe, the
+  webhook handler clears `stripe_subscription_id` on the matching
+  entitlement — at which point that row stops contributing here.
+  See `GBrainWeb.Billing.WebhookController.handle_subscription_deleted/1`.
+
+  Returns cents.
   """
   @spec current_mrr_cents() :: non_neg_integer()
   def current_mrr_cents do
-    from(e in Entitlement, where: not is_nil(e.plan_id), select: e.plan_id)
+    from(e in Entitlement,
+      where: not is_nil(e.plan_id) and not is_nil(e.stripe_subscription_id),
+      select: e.plan_id
+    )
     |> Repo.all()
     |> Enum.reduce(0, fn id, acc ->
       case GBrain.Plans.get(id) do

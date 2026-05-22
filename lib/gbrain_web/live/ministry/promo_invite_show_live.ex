@@ -1,6 +1,6 @@
 defmodule GBrainWeb.Ministry.PromoInviteShowLive do
   @moduledoc """
-  Detail page for a single promo link at `/ministry/invites/:id`.
+  Detail page for a single promo link at `/ministry/gratis/:id`.
   Shows the URL the recipient was sent, mint metadata, and redemption
   status. Read-only: revocation is out of scope until we hit a real
   need to invalidate an outstanding URL.
@@ -21,7 +21,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLive do
             {:ok,
              socket
              |> put_flash(:error, "That invite doesn't exist.")
-             |> push_navigate(to: ~p"/ministry/invites")}
+             |> push_navigate(to: ~p"/ministry/gratis")}
 
           link ->
             link = GBrain.Repo.preload(link, :redeemed_by)
@@ -38,7 +38,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLive do
         {:ok,
          socket
          |> put_flash(:error, "That invite doesn't exist.")
-         |> push_navigate(to: ~p"/ministry/invites")}
+         |> push_navigate(to: ~p"/ministry/gratis")}
     end
   end
 
@@ -46,16 +46,16 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLive do
   def render(assigns) do
     ~H"""
     <.chrome
-      section={:invites}
+      section={:gratis}
       page_title={"invite ##{@link.id}"}
       page_subtitle={@link.label || "(no label)"}
     >
       <:actions>
         <.link
-          navigate={~p"/ministry/invites"}
+          navigate={~p"/ministry/gratis"}
           class="text-sm uppercase tracking-[0.18em] text-base-content/65 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors min-h-[44px] px-2 flex items-center"
         >
-          ← back to invites
+          ← back to gratis
         </.link>
       </:actions>
 

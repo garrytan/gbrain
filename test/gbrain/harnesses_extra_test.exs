@@ -296,4 +296,44 @@ defmodule GBrain.HarnessesExtraTest do
       assert to_string(t.source) == "provision_worker"
     end
   end
+
+  describe "current_mrr_cents/0 — comp entitlements never appear in MRR" do
+    test "counts only entitlements with a Stripe subscription id" do
+      # The structural definition of MRR: stripe_subscription_id IS NOT
+      # NULL. Comp brains have plan_id set so the proxy / backfill
+      # work, but no money flows. The MRR query must not count them.
+      org = org_fixture()
+      paid = harness_fixture(org)
+      comp = harness_fixture(org)
+
+      {:ok, _} = Harnesses.record_entitlement(paid, "sub_real_paying_customer", "explorer")
+      {:ok, _} = Harnesses.record_entitlement(comp, nil, "explorer")
+
+      assert Harnesses.current_mrr_cents() == 20_000
+
+      # Clearing the Stripe sub on a previously paid entitlement (the
+      # subscription.deleted webhook does this) drops it from MRR
+      # immediately.
+      {:ok, ent} = Harnesses.record_entitlement(paid, nil, "explorer")
+      assert is_nil(ent.stripe_subscription_id)
+
+      assert Harnesses.current_mrr_cents() == 0
+    end
+
+    test "new_mrr_per_week excludes comp entitlements from its buckets" do
+      org = org_fixture()
+
+      h_real = harness_fixture(org)
+      h_comp = harness_fixture(org)
+
+      {:ok, _} = Harnesses.record_entitlement(h_real, "sub_real_for_week", "explorer")
+      {:ok, _} = Harnesses.record_entitlement(h_comp, nil, "explorer")
+
+      weeks = Harnesses.new_mrr_per_week(2)
+      total = Enum.reduce(weeks, 0, fn %{cents: c}, acc -> acc + c end)
+
+      # Only the paid brain contributes.
+      assert total == 20_000
+    end
+  end
 end

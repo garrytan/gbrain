@@ -40,7 +40,7 @@ defmodule GBrainWeb.MinistryChrome do
     %{key: :inference, label: "inference", href: "/ministry/inference"},
     %{key: :fleet, label: "fleet", href: "/ministry/fleet"},
     %{key: :jobs, label: "jobs", href: "/ministry/oban"},
-    %{key: :invites, label: "invites", href: "/ministry/invites"},
+    %{key: :gratis, label: "gratis", href: "/ministry/gratis"},
     %{key: :waitlist, label: "waitlist", href: "/ministry/waitlist"}
   ]
 

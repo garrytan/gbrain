@@ -1,6 +1,6 @@
 defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
   @moduledoc """
-  Pins the three-state bulk-mint flow at /ministry/invites/new:
+  Pins the three-state bulk-mint flow at /ministry/gratis/new:
 
       :input    — paste textarea + plan/trial picker
       :preview  — per-email draft table (no DB writes yet)
@@ -44,7 +44,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
 
   describe "initial mount (:input state)" do
     test "renders textarea, plan picker, and submit button", %{conn: conn} do
-      {:ok, _view, html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, _view, html} = live(conn, ~p"/ministry/gratis/new")
 
       # Textarea for raw emails
       assert html =~ ~s(name="raw_emails")
@@ -62,14 +62,14 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "no PromoLink rows exist on mount", %{conn: conn} do
-      {:ok, _view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, _view, _html} = live(conn, ~p"/ministry/gratis/new")
       assert Repo.aggregate(PromoLink, :count, :id) == 0
     end
   end
 
   describe "preview event (:input → :preview)" do
     test "valid paste transitions to preview with one row per unique email", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       html =
         view
@@ -95,7 +95,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "comma- and space-separated emails parse the same", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       html =
         view
@@ -111,7 +111,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "garbage tokens are filtered, valid ones survive", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       html =
         view
@@ -129,7 +129,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "single-email pluralization (no trailing s)", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       html =
         view
@@ -148,7 +148,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
 
   describe "preview validation errors (stays on :input)" do
     test "empty textarea shows error", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       html =
         view
@@ -162,7 +162,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "only-garbage textarea shows the same error", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       html =
         view
@@ -178,7 +178,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "unknown plan_id is rejected", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       # Hand-craft the event so we bypass the <select> option allow-list
       # validation in form/3 — we're proving the LV refuses unknown
@@ -195,7 +195,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "trial_days below 1 is rejected", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       html =
         view
@@ -211,7 +211,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "trial_days above 365 is rejected", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       html =
         view
@@ -228,7 +228,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
 
   describe "back event (:preview → :input)" do
     test "back returns to the input form with raw_emails still populated", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       view
       |> form("form",
@@ -250,7 +250,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
 
   describe "cancel event (:sent → :input reset)" do
     test "cancel from the results screen resets back to empty input", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       view
       |> form("form",
@@ -282,7 +282,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     } do
       assert Repo.aggregate(PromoLink, :count, :id) == 0
 
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       view
       |> form("form",
@@ -349,7 +349,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     test "send screen offers 'send another batch' (cancel) and back-to-invites link", %{
       conn: conn
     } do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       view
       |> form("form",
@@ -363,13 +363,13 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
 
       assert html =~ "Send another batch"
       assert html =~ "Back to invites"
-      assert html =~ ~s(href="/ministry/invites")
+      assert html =~ ~s(href="/ministry/gratis")
     end
   end
 
   describe "plan-changed / trial-days-changed events" do
     test "plan-changed updates the assign so a re-submit uses the new plan", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       # Flip plan via the dedicated event the LV exposes
       render_hook(view, "plan-changed", %{"value" => "explorer"})
@@ -390,7 +390,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLiveTest do
     end
 
     test "trial-days-changed with garbage value falls back to the default", %{conn: conn} do
-      {:ok, view, _html} = live(conn, ~p"/ministry/invites/new")
+      {:ok, view, _html} = live(conn, ~p"/ministry/gratis/new")
 
       # Garbage value triggers the default fallback (14)
       render_hook(view, "trial-days-changed", %{"value" => "not-a-number"})
