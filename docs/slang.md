@@ -27,6 +27,12 @@ The customer-side vocabulary lives in [terminology.md](terminology.md) (engineer
 | **skill** | "ability" / "ability" / "what your brain can do" | We sell **abilities** to customers. The OpenClaw concept underneath is called a `skill`. Different word for different audience. |
 | **ornament** | (drop — it's just a glyph) | The small decorative glyph (◐, ✎, ⟡) on plans/abilities. Internal label. |
 
+## Verbs
+
+| Slang verb (internal) | What it means | Notes |
+|---|---|---|
+| **press a plate** | Generate one of the brand's hand-drawn ink illustrations and place it on a page. The metaphor is from letterpress: a metal plate gets inked, pressed onto paper, that's the impression. | The runtime is `mix gbrain.brand.sketch --subject "…" --out priv/static/branding/<dir>/<slug>.png` (or the interactive workshop at `/branding/plates/new`). Output is engraving-style ink art on a transparent background, sized per `--size square|landscape|portrait`. Every page that gets one references it as `~p"/branding/<dir>/<slug>.png"`. The illustrations themselves are called **plates** (singular **plate**); we don't have a slang verb for them in customer copy because customers don't have plates, the product just has art. |
+
 ## When you catch a leak
 
 1. Fix the offending string in the same PR you noticed it in. Don't open a separate "scrub jargon" ticket — that's how the next leak sneaks past.
