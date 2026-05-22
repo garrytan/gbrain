@@ -18,10 +18,12 @@ module Gl
       set_address set_user_name set_user_district
       update_user_profile save_memory
       ingest_url
+      propose_change_set propose_change_set_from_instruction
+      apply_change_set revert_change_set
     ].freeze
 
     # Workflow-internal tools excluded entirely (consumed by higher-level services)
-    EXCLUDED_TOOLS = %w[write_reply score_applicant].freeze
+    EXCLUDED_TOOLS = %w[write_reply score_applicant fetch_url].freeze
 
     def initialize(user:, allow_writes: false, session_id: nil)
       @user = user
@@ -175,6 +177,15 @@ module Gl
       # MCP tools (post discovery + async polling)
       tools << ChatTools::FindPostTool if defined?(ChatTools::FindPostTool)
       tools << ChatTools::GetJobStatusTool if defined?(ChatTools::GetJobStatusTool)
+
+      # ChangeSet edit bridge — generalized AI-proposes/operator-approves DB
+      # edits. Auto-registers with MCP via McpToolAdapter.build_tools.
+      tools << ChatTools::LookupTool if defined?(ChatTools::LookupTool)
+      tools << ChatTools::ProposeChangeSetTool if defined?(ChatTools::ProposeChangeSetTool)
+      tools << ChatTools::ProposeChangeSetFromInstructionTool if defined?(ChatTools::ProposeChangeSetFromInstructionTool)
+      tools << ChatTools::ApplyChangeSetTool if defined?(ChatTools::ApplyChangeSetTool)
+      tools << ChatTools::RevertChangeSetTool if defined?(ChatTools::RevertChangeSetTool)
+      tools << ChatTools::ListChangeSetsTool if defined?(ChatTools::ListChangeSetsTool)
 
       # PostWriterTools — require post_id in input, resolved at call time.
       # These are the same tools exposed via MCP; adding them here ensures

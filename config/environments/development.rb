@@ -13,6 +13,10 @@ Rails.application.configure do
   # at the local Rails server to test outlet-specific views (404 page, etc.).
   config.hosts << "root.ycombinator.com"
   config.hosts << "root.ycstage.com"
+  # Allow a Docker container (e.g. a local gbrain harness) to reach this
+  # dev server over host.docker.internal — needed to drive the change-set
+  # edit bridge end-to-end against a local Garry's List.
+  config.hosts << "host.docker.internal"
 
   # Make code changes take effect immediately without server restart.
   config.enable_reloading = true

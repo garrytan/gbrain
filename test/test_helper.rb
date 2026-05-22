@@ -69,7 +69,11 @@ module ExternalHttpTestGuard
 
   def request(req, body = nil, &block)
     host = address.to_s
-    if EXTERNAL_HOST_PATTERNS.any? { |pat| host =~ pat }
+    # Eval tests (PROMPT_EVAL=1) legitimately make real LLM API calls — that
+    # is the whole point of the suite. The guard only exists to catch LEAKED
+    # external calls in ordinary tests, so it must stand down under PROMPT_EVAL
+    # (otherwise every live eval fails with a wrapped APIConnectionError).
+    if ENV["PROMPT_EVAL"].blank? && EXTERNAL_HOST_PATTERNS.any? { |pat| host =~ pat }
       raise RuntimeError,
         "External HTTP leak in test '#{TestDiagnostics.current_test_name}' → " \
         "#{host}#{req.path rescue '?'}. Stub at the service layer " \

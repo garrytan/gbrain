@@ -1010,6 +1010,21 @@ Rails.application.routes.draw do
     resources :article_views, only: :create
     get "tools", to: "tools#index"
     post "tools/call", to: "tools#call"
+
+    # ChangeSet confirm surface. apply/revert are NOT brain/MCP tools —
+    # only the operator's Confirm click in hosted-gbrain (server-side,
+    # Bearer-authed) reaches these, so the AI can never write directly.
+    resources :change_sets, only: [:show] do
+      member do
+        post :apply
+        post :revert
+        post :reject
+      end
+    end
+
+    # Generic operator image upload — returns a stable GL URL the brain
+    # can reference when proposing a logo/photo change.
+    resources :uploads, only: :create
   end
 
   # MCP server endpoint (Streamable HTTP transport)

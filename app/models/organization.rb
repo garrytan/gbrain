@@ -4,6 +4,8 @@ class Organization < ApplicationRecord
   #
   # == Key Columns ==
   # active: boolean (nullable).
+  # bullets: jsonb (NOT NULL, default []). Methodology bullet points shown on
+  #   /elections/methodology. Editable via the ChangeSet bridge.
   # core_issues: jsonb (nullable).
   # description: text (nullable).
   # gl_affinity_score: integer (nullable).

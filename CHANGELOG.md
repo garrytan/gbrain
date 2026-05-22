@@ -4,6 +4,24 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.36.0.0] - 2026-05-22
+
+### Added
+- **ChangeSet edit bridge — an AI assistant can propose Garry's List database edits, and a human operator confirms them.** The AI (over MCP) can only PROPOSE a typed batch of edits; nothing is written until a person reviews the change on a confirmation card and clicks Confirm. Every edit is reversible — applying captures an exact inverse, so a change set can be reverted in one click.
+  - **Typed-op engine** (`ChangeSetOpExecutor` + 7 op classes): `update`, `create`, `delete`, `restore`, `jsonb_array_upsert`, `jsonb_array_remove`, `jsonb_set`. Cross-op `{ref: N}` placeholders let one op reference a row another op creates. `delete` snapshots its cascade (child rows + jsonb endorsement entries) so revert restores them.
+  - **`ChangeSet` model** — `apply!` / `revert!` / `dry_run!`, all in a single transaction (all ops commit or none). Bulk/destructive gating: a hard cap of 50 ops; a delete, a large batch (>15 ops), or a write to an auth column (e.g. `users.admin`) requires the operator to type a confirmation word.
+  - **`propose_change_set_from_instruction`** — an MCP tool that turns a plain-English instruction into a proposed change set via a propose agent (with `lookup` for existing records and `fetch_url` for adding an org/person from a link).
+  - **`/api/change_sets/:id` confirm surface** — Bearer-authed (per-user `ApiKey` with `change_sets:read` / `change_sets:write` scopes) show / apply / revert / reject endpoints, idempotent, that a host UI calls on a human click. Apply/revert are never exposed as AI tools.
+  - **`POST /api/uploads`** — operator image upload (logos, candidate photos), stored via ActiveStorage on S3 and served through CloudFront — the same durable path as every other Garry's List image.
+  - Migrations: `change_sets` table, `organizations.bullets`, and `lock_version` on the editable voter-guide tables for optimistic-locking safety.
+
+### Changed
+- **Any Garry's List table and column is editable through the bridge**, except system/infrastructure tables (`schema_migrations`, `ar_internal_metadata`, `change_sets`, `sessions`, and `solid_*`). The safety model is propose + human confirm, not a fixed allowlist. The protected-table gate resolves the model and checks its real table name, so a non-canonical alias cannot slip past it.
+- The MCP write-tool surface is a fail-closed allowlist — a new write tool is unreachable by the AI until it is deliberately added.
+
+### Fixed
+- The test suite's external-HTTP guard now stands down under `PROMPT_EVAL=1`, so live eval suites can make real LLM API calls instead of failing with wrapped connection errors.
+
 ## [1.35.2.0] - 2026-05-21
 
 ### Added
@@ -63,6 +81,68 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Added
 - **New eval suite `email_gmail_look` to prevent newsletter regressions.** Hybrid design: deterministic body-fragment regex rules (no DOCTYPE, no `<body>`, no positive padding, no explicit underline on `<a>`, no pixel font-size ≥14px, no `max-width` container, no top-level `<table>` outside `gmail_quote` blockquotes) catch every smoking gun cheaply and reliably. An LLM gestalt judge runs as a backstop for newsletter signals that resist regex (header logos, social icons, branded footers). Covers `DigestMailer#digest` and `UserMailer#{welcome,outreach,response}`. Run with `PROMPT_EVAL=1 bin/test-lane --eval test/evals/email_gmail_look_eval_test.rb`. `account_merged` is intentionally out of scope (it uses a different formal sign-off shape — separate decision).
 
+
+### Added
+- **Outlet-aware 404 page.** `public/404.html` was a static file with hardcoded GL branding, served identically on every host. Replaced with a dynamic `ErrorsController` wired via `config.exceptions_app = routes`. Each outlet renders its own 404: RA gets an 8-bit "Signal lost." treatment in its own palette (dark bg, orange accent, JetBrains Mono); GL gets the standard look via the shared layout's outlet vars. New templates live at `app/views/errors/not_found.html.erb` (default) and `app/outlets/root_access/views/errors/not_found.html.erb` (RA-themed), picked up automatically by the outlet's prepended view path.
+
+### Fixed
+- **"View on Site" in the post editor preview no longer 404s for draft posts.** It was using `post_url(@post, host: outlet.host)`, but the public `/posts/:slug` route is restricted to published posts by design. For drafts it now routes through the existing token-gated `/review/:token` URL on the outlet's host so editors can see what readers will see during review. Published/hidden posts continue to hit the public URL.
+- **RA OG image was GL's bear logo.** The OG meta tag was already outlet-aware (`outlet.og_image` → `root_access/images/og.png`), but the file at that path was a placeholder copy of GL's bear logo. Social previews of RA posts without a featured image were showing GL branding on what should be a YC publication. Replaced with a base RA OG (dark bg, orange "ROOT ACCESS" in mono caps, cream tagline). 1200×630. Not pixel-art (RA's signature) but on-palette and clearly RA — a designer can refine.
+
+## [1.34.19.4] - 2026-05-19
+
+### Fixed
+- **RA post title→subtitle spacing finally works.** The previous three bumps (`mb-5` → `mb-6 sm:mb-7` → `mb-8 sm:mb-10`) all rendered correctly in the HTML but were silently stomped on the live page. Root cause: RA's stylesheet had `h1, h2, h3 { margin: 0 }` at the top level, **unlayered**. Tailwind v4 puts utilities in `@layer utilities`, and per the CSS cascade unlayered rules **always win over any layer regardless of specificity**. So a `.mb-8` class on an `<h1>` lost to RA's unlayered `margin: 0` even though the class has higher specificity. Wrapped RA's element resets (`a`, `ul`, `h1/h2/h3`) in `@layer base` so utilities can override them. Also dropped the inline `line-height` style on the title/subtitle in favor of `leading-[1.15]` / `leading-[1.3]` Tailwind classes — no more style-attribute escape hatches in this view.
+
+## [1.34.19.3] - 2026-05-19
+
+### Fixed
+- **Post title and subtitle now actually have visible breathing room.** The previous bump (v1.34.19.1) raised the bottom-margin to `mb-6 sm:mb-7` (24/28px) but kept `line-height: 1.05` on the headline. With leading that tight, the serif descenders (the `y` in "Friday.") sit at the very bottom of the line-box and visually eat into the margin space — so the deck still looked mashed against the title, especially on Root Access with its mono-font subtitle. Loosened headline leading to `1.15` (descenders now fit inside the line-box) and bumped margin to `mb-8 sm:mb-10` (32/40px). Real visual gap is now ~45px+ between descender bottom and subtitle text top.
+
+## [1.34.19.2] - 2026-05-19
+
+### Fixed
+- **Newsroom post editor always shows a body textarea, even when content is blank.** The Content tab had a conditional that fell through to `form.rich_text_area :content` (a Trix editor) for posts with no `content_bundle` and no `structured_content` — but the newsroom layout doesn't load Trix's JS or CSS, so those posts rendered with no editor at all. The branch was dead code anyway (0 production posts use the ActionText `content` path). Always render the markdown TLDR + body textareas. New `Post#body=` / `Post#tldr=` merge-writers on `structured_content` let the form use `form.text_area :body` instead of the awkward `name: "post[structured_content][body]"` hand-nesting.
+- **"View on Site" link in the post preview now points at the outlet's host.** It was using `post_path(@post)` which resolves against the current admin host (`garryslist.org`) — so a Root Access post's preview link pointed at the wrong site, hitting GL's gate instead of RA's. Switched to `post_url(@post, host: @post.newsroom.outlet.host)`, matching the existing pattern in `DraftReviewsController#show`.
+
+## [1.34.19.1] - 2026-05-19
+
+### Changed
+- **More breathing room between post title and subtitle.** Bumped the bottom-margin on both the headline and deck from `mb-5` (20px) to `mb-6 sm:mb-7` (24/28px). With the 5xl serif title's tight `line-height: 1.05`, descenders were visually mashed against the subtitle — especially on Root Access where the mono-font deck sits high in its line box. Affects all outlets (GL, RA, GG) since `_show_body.html.erb` is shared.
+
+## [1.34.19.0] - 2026-05-18
+
+### Added
+- **Stale draft-review links redirect to the published post.** When a reviewer opens a `/review/:token` link for a post that's already been published (or moved to `hidden`), they now land on the public post with a one-shot flash notice instead of a dead-end "Review Unavailable" error page. Works cross-newsroom: redirects to the post's own outlet host with `?from_review=1`, and the destination controller surfaces the flash from the query param so the message survives the host change (cookie-backed flash would die across domains).
+
+### Fixed
+- **Byline order non-determinism.** `BylinesController#update` was filtering submitted `author_ids` through `where(id: input).pluck(:id)`, which dropped the input order — PostgreSQL returns rows in undefined order without an explicit `ORDER BY`. Editors saw the byline order shift on save depending on storage-order luck. Filter now preserves the order the editor selected.
+- **macOS dev no longer fires false Sentry alerts** from `TcpConnection.maybe_apply!`. Switched the setsockopt level from `Socket::SOL_TCP` (Linux-only constant) to `Socket::IPPROTO_TCP` (same value, universally defined). `SOL_TCP` was raising `NameError` on Mac, which bypassed the platform-rescue clause and triggered the generic Sentry capture path.
+
+### Changed
+- **Test suite hardened against parallel-worker LLM hangs.** Two boot-time guards in `test_helper.rb`: a belt-and-suspenders stub on `Anthropic::Resources::Messages` so any leaked Anthropic call raises immediately instead of opening a real 10-minute-timeout socket, and a `Net::HTTP` `Module#prepend` guard that blocks calls to known external LLM APIs (Anthropic, OpenAI, Exa, Perplexity, Groq, Resend, Crustdata, Supadata, Vision, Firecrawl) with a clear failure naming the leaking test. Full-suite runs that previously hung for 50+ minutes now finish in ~2.5 minutes.
+- **`OutreachStepServiceTest` stubs `AnthropicAdapter.for_channel`** (deterministic factory stub) instead of `AnthropicAdapter.any_instance.stubs(:chat)`. The `any_instance` form was racy under parallel workers and was the source of one of the multi-minute hangs.
+- **Stale references cleared in eval + chat-tools tests.** `post_generation_eval_runner_test` now calls the renamed `create_ephemeral_bundle` method; `chat_eval_runner` no longer lists the deleted `endorsements_lookup_tool.rb` in `PROMPT_SOURCE_FILES`; `response_generation_service_test` lowers its `RESPONSE_TOOLS.length` lower bound to match the post-endorsement-removal count.
+- **`ResendDiagnosticServiceTest` default-stubs `production_credentials`** so tests don't try to decrypt `config/credentials/production.yml.enc` on dev machines whose keys have rotated.
+
+## [1.34.18.3] - 2026-05-16
+
+### Added
+- **Thrive LA's full LA city/county slate** on the June 2026 voter guide (skipped in #1027 because the races weren't in election 136): Mayor, City Attorney, Controller, 8 City Council districts, County Assessor, County Sheriff, LAUSD Board District 4, 9 Superior Court judge offices, and 4 LA ballot measures (Prop CB/TC/TT, Measure ER) — each with Thrive LA's endorsed candidate(s) fully formed (party, role_title, bio) and the Thrive LA endorsement attached. Mayor also records Nithya Raman as a Thrive LA `opposed` position.
+- **Thien Ho's CA-06 congressional race** (with incumbent Ami Bera as documented opponent). Researched his endorsers: none are Garry's List partner orgs, so the CA-06 candidacies accurately carry no partner endorsement.
+- Idempotent post-deploy rake `t20260516_161500_voter_guide_la_slate_and_ca06` (transaction-wrapped, dry-run verified: 24 races, 29 people, 29 candidacies, 4 measures). No seed edits, no migrations, mirrors the #1019 CA-14 race-creation pattern.
+
+## [1.34.18.2] - 2026-05-15
+
+### Added
+- **Five new voter-guide partners.** Thrive LA, Vibrant LA, Silicon Valley Biz PAC, Eastern Neighborhoods Democratic Club (ENDC), and Westside Family Democratic Club join `/elections`, each with self-hosted logos and "Why Garry's List supports…" methodology bullets.
+- **June 2026 partner endorsements.** A post-deploy rake (`t20260515_214500_voter_guide_la_sf_partners`) upserts the new partners and their endorsements: Thrive LA (5 statewide), SV Biz PAC (3 San Jose council), ENDC (11 candidates + Props A/C/D), Westside Family Dems (7 candidates + Props A/B/C/D). Row-locked JSONB upsert, idempotent, preserves every other org's endorsements. PROD_DB dry-run verified 5 org upserts + 26 candidacy + 7 measure writes.
+
+### Changed
+- **Compact partner logo grid.** `/elections` grid goes to up-to-10 columns with tighter gaps/padding and smaller captions so all ~20 partners fit without a wall of logos.
+- **21st Century Alliance partner card** now links to their `/candidates` slate page instead of the bare homepage (same surface-the-slate fix applied to Ed Lee Dems and SF Realtors).
+
+## [1.34.19.5] - 2026-05-19
 
 ### Added
 - **Outlet-aware 404 page.** `public/404.html` was a static file with hardcoded GL branding, served identically on every host. Replaced with a dynamic `ErrorsController` wired via `config.exceptions_app = routes`. Each outlet renders its own 404: RA gets an 8-bit "Signal lost." treatment in its own palette (dark bg, orange accent, JetBrains Mono); GL gets the standard look via the shared layout's outlet vars. New templates live at `app/views/errors/not_found.html.erb` (default) and `app/outlets/root_access/views/errors/not_found.html.erb` (RA-themed), picked up automatically by the outlet's prepended view path.

@@ -34,11 +34,38 @@ module Gl
       seen.values
     end
 
+    # MCP write-tool exposure is an ALLOWLIST — fail closed (Brad review).
+    #
+    # A write tool (one listed in Gl::ToolRunner::WRITE_TOOLS) reaches the
+    # MCP surface ONLY if it is named here. A new write `ChatTool` is
+    # therefore unreachable by the AI until someone deliberately adds it —
+    # the safe failure. The old denylist had the opposite, dangerous shape:
+    # a forgotten entry meant a new write tool auto-exposed.
+    #
+    # In particular this is what keeps `apply_change_set` / `revert_change_set`
+    # / raw `propose_change_set` off the brain's surface: they are write
+    # tools and are simply absent here. The brain may only propose via
+    # `propose_change_set_from_instruction`; apply/revert happen exclusively
+    # through the operator's Confirm path → Api::ChangeSetsController.
+    #
+    # Read-only tools auto-expose — they cannot mutate state, so there is
+    # no fail-open risk in defaulting them on.
+    MCP_EXPOSED_WRITE_TOOLS = %w[
+      propose_change_set_from_instruction
+      ingest_url
+      set_address set_user_name set_user_district
+      update_user_profile save_memory
+    ].freeze
+
     def self.chat_tools
       runner = Gl::ToolRunner.new(user: nil, allow_writes: false)
-      runner.tool_definitions.map do |defn|
-        build_mcp_tool(defn, type: :chat)
-      end
+      write_tools = Gl::ToolRunner::WRITE_TOOLS
+      runner.tool_definitions
+            .reject do |defn|
+              write_tools.include?(defn[:name]) &&
+                !MCP_EXPOSED_WRITE_TOOLS.include?(defn[:name])
+            end
+            .map { |defn| build_mcp_tool(defn, type: :chat) }
     end
 
     def self.post_writer_tools
@@ -103,13 +130,18 @@ module Gl
         result = if type == :post_writer
           execute_post_writer_tool(tool_class, string_args, user, scopes)
         else
-          execute_chat_tool(tool_name, string_args, user)
+          execute_chat_tool(tool_name, string_args, user, scopes)
         end
 
         MCP::Tool::Response.new([MCP::Content::Text.new(result.to_s)])
       end.tap do |klass|
-        klass.define_singleton_method(:execute_chat_tool) do |name, args, user|
-          runner = Gl::ToolRunner.new(user: user, allow_writes: false)
+        klass.define_singleton_method(:execute_chat_tool) do |name, args, user, scopes = []|
+          can_write = scopes.include?("write")
+          if Gl::ToolRunner::WRITE_TOOLS.include?(name) && !can_write
+            next "Error: write scope required for #{name}. Token has scopes: #{scopes.join(', ')}"
+          end
+
+          runner = Gl::ToolRunner.new(user: user, allow_writes: can_write)
           runner.call(name, args)
         end
 

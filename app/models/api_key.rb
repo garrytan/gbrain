@@ -45,6 +45,12 @@
 #   - Scopes are a single string, not an array column. Split on whitespace.
 #
 class ApiKey < ApplicationRecord
+  # Every scope a key may carry. `read`/`write` gate the MCP tool surface;
+  # `change_sets:read`/`change_sets:write` gate Api::ChangeSetsController.
+  # A scope outside this set is almost always a typo (it silently makes
+  # the key useless until first call) — validate against it at mint time.
+  VALID_SCOPES = %w[read write change_sets:read change_sets:write].freeze
+
   belongs_to :user
 
   validates :name, presence: true

@@ -676,6 +676,7 @@ CREATE TABLE public.candidacies (
     id BIGSERIAL PRIMARY KEY,
     is_incumbent boolean DEFAULT false,
     is_write_in boolean DEFAULT false,
+    lock_version integer DEFAULT 0 NOT NULL,
     party character varying,
     person_id bigint NOT NULL,
     photo_url character varying,
@@ -868,6 +869,37 @@ CREATE TABLE public.content_bundles (
     updated_at timestamp(6) without time zone NOT NULL,
     worthiness_evaluated_at timestamp(6) without time zone
 );
+
+-- Name: change_sets; Type: TABLE
+
+CREATE TABLE public.change_sets (
+    applied_at timestamp(6) without time zone,
+    applied_by_id bigint,
+    blast_radius integer,
+    created_at timestamp(6) without time zone NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    instruction text,
+    inverse_ops jsonb DEFAULT '[]'::jsonb,
+    lock_version integer DEFAULT 0 NOT NULL,
+    ops jsonb DEFAULT '[]'::jsonb NOT NULL,
+    reverted_at timestamp(6) without time zone,
+    source character varying,
+    status character varying DEFAULT 'proposed'::character varying NOT NULL,
+    summary text,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+-- Name: index_change_sets_on_applied_by_id; Type: INDEX
+
+CREATE INDEX index_change_sets_on_applied_by_id ON public.change_sets USING btree (applied_by_id);
+
+-- Name: index_change_sets_on_source; Type: INDEX
+
+CREATE INDEX index_change_sets_on_source ON public.change_sets USING btree (source);
+
+-- Name: index_change_sets_on_status; Type: INDEX
+
+CREATE INDEX index_change_sets_on_status ON public.change_sets USING btree (status);
 
 -- Name: content_chunks; Type: TABLE
 
@@ -1896,12 +1928,14 @@ CREATE TABLE public.offices (
 CREATE TABLE public.organizations (
     accent_color character varying,
     active boolean DEFAULT true,
+    bullets jsonb DEFAULT '[]'::jsonb NOT NULL,
     core_issues jsonb DEFAULT '[]'::jsonb,
     created_at timestamp(6) without time zone NOT NULL,
     description text,
     gl_affinity_score integer DEFAULT 0,
     group_type character varying,
     id BIGSERIAL PRIMARY KEY,
+    lock_version integer DEFAULT 0 NOT NULL,
     logo_url character varying,
     membership_url character varying,
     mission_statement text,
@@ -1971,6 +2005,7 @@ CREATE TABLE public.people (
     data_sources jsonb DEFAULT '{}'::jsonb,
     id BIGSERIAL PRIMARY KEY,
     interest_group_ratings jsonb DEFAULT '{}'::jsonb,
+    lock_version integer DEFAULT 0 NOT NULL,
     name character varying NOT NULL,
     party character varying,
     photo_url character varying,
@@ -2213,6 +2248,7 @@ CREATE TABLE public.races (
     election_id bigint NOT NULL,
     id BIGSERIAL PRIMARY KEY,
     jurisdiction character varying,
+    lock_version integer DEFAULT 0 NOT NULL,
     name character varying,
     ocd_id character varying,
     office_id bigint,
@@ -6904,6 +6940,11 @@ ALTER TABLE ONLY public.writing_contexts
 ALTER TABLE ONLY public.content_chunks
     ADD CONSTRAINT fk_rails_fe7df650c9 FOREIGN KEY (content_source_id) REFERENCES public.content_sources(id);
 
+-- Name: fk_rails_36fa99b62b; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.change_sets
+    ADD CONSTRAINT fk_rails_36fa99b62b FOREIGN KEY (applied_by_id) REFERENCES public.users(id);
+
 -- PostgreSQL database dump complete
 
 SET search_path TO "$user", public;
@@ -7392,5 +7433,9 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260507222200')
 ,('20260507230815')
 ,('20260508021348')
+,('20260515213101')
+,('20260515213127')
+,('20260515213616')
+,('20260515213629')
 ;
 

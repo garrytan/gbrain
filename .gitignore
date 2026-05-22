@@ -92,3 +92,6 @@ OVERNIGHT_LOG.md
 
 # Claude Code runtime state
 .claude/scheduled_tasks.lock
+
+# Operator uploads via the ChangeSet edit bridge (UploadedFileStorage)
+/public/uploads/remote_edits/

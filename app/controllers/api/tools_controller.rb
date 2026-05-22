@@ -2,7 +2,10 @@ class Api::ToolsController < Api::BaseController
   # Write tools allowed over the API — subset of ToolRunner::WRITE_TOOLS.
   # Member-facing write tools (set_address, set_user_name, etc.) are blocked
   # because they'd modify the admin user record, not a member's.
-  API_WRITE_TOOLS = %w[ingest_url].freeze
+  # ChangeSet apply/revert are NOT API-callable tools — they live only at
+  # Api::ChangeSetsController (operator Confirm click). The brain may only
+  # propose via propose_change_set_from_instruction.
+  API_WRITE_TOOLS = %w[ingest_url propose_change_set_from_instruction].freeze
 
   def index
     # Index doesn't need an admin user — tool definitions are class-level metadata.
