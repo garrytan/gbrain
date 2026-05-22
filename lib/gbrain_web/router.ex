@@ -323,9 +323,9 @@ defmodule GBrainWeb.Router do
       live "/fleet/inventory", InventoryLive, :index
       live "/fleet/drift", DriftLive, :index
       live "/waitlist", WaitlistLive, :index
-      live "/invites", PromoInvitesLive, :index
-      live "/invites/new", PromoInviteNewLive, :new
-      live "/invites/:id", PromoInviteShowLive, :show
+      live "/gratis", PromoInvitesLive, :index
+      live "/gratis/new", PromoInviteNewLive, :new
+      live "/gratis/:id", PromoInviteShowLive, :show
     end
   end
 

@@ -1,6 +1,6 @@
 defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
   @moduledoc """
-  Render + listing coverage for `/ministry/invites`. This LV is
+  Render + listing coverage for `/ministry/gratis`. This LV is
   display-only (no event handlers) — the tests below pin the auth
   gate, the empty-list copy, and every per-row branch (outstanding
   vs redeemed, label fallback, ordering, navigate targets).
@@ -55,20 +55,20 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
 
   describe "auth" do
     test "anonymous → 404 (admin section is invisible)", %{conn: conn} do
-      assert get(conn, ~p"/ministry/invites").status == 404
+      assert get(conn, ~p"/ministry/gratis").status == 404
     end
 
     test "non-admin signed-in user → 404", %{conn: conn} do
       stranger = user_fixture()
       conn = signed_in(conn, stranger)
-      assert get(conn, ~p"/ministry/invites").status == 404
+      assert get(conn, ~p"/ministry/gratis").status == 404
     end
   end
 
   describe "empty list" do
     test "renders the empty-state copy + 'mint your first batch' CTA",
          %{conn: conn, admin: admin} do
-      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/invites")
+      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/gratis")
 
       assert html =~ "No invites minted yet"
       assert html =~ "Mint your first batch"
@@ -77,12 +77,12 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
       refute html =~ ~s(<thead)
     end
 
-    test "the page-action '+ New invites' link points at /invites/new",
+    test "the page-action '+ New gratis' link points at /gratis/new",
          %{conn: conn, admin: admin} do
-      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/invites")
+      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/gratis")
 
-      assert html =~ "+ New invites"
-      assert html =~ ~s(href="/ministry/invites/new")
+      assert html =~ "+ New gratis"
+      assert html =~ ~s(href="/ministry/gratis/new")
     end
   end
 
@@ -96,7 +96,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
           trial_days: 14
         )
 
-      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/invites")
+      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/gratis")
 
       # Table chrome is present now that we have rows.
       assert html =~ ~s(<thead)
@@ -105,7 +105,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
       assert html =~ "14d"
       assert html =~ to_string(link.id)
       # Each row links to its detail page.
-      assert html =~ ~s(href="/ministry/invites/#{link.id}")
+      assert html =~ ~s(href="/ministry/gratis/#{link.id}")
       refute html =~ "No invites minted yet"
     end
 
@@ -113,7 +113,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
          %{conn: conn, admin: admin} do
       insert_promo!(label: nil, plan_id: "bring-your-own-key", trial_days: 30)
 
-      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/invites")
+      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/gratis")
       assert html =~ "(no label)"
     end
 
@@ -134,7 +134,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
           updated_at: ~U[2026-05-01 00:00:00.000000Z]
         )
 
-      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/invites")
+      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/gratis")
 
       newer_pos = :binary.match(html, "newer-batch") |> elem(0)
       older_pos = :binary.match(html, "older-batch") |> elem(0)
@@ -149,7 +149,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
          %{conn: conn, admin: admin} do
       insert_promo!(label: "still-out")
 
-      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/invites")
+      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/gratis")
       assert html =~ "outstanding"
       refute html =~ "redeemed"
     end
@@ -165,7 +165,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
         redeemed_by_user_id: redeemer.id
       )
 
-      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/invites")
+      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/gratis")
 
       assert html =~ "redeemed 2026-04-15 09:30 UTC"
       assert html =~ redeemer.email
@@ -184,7 +184,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLiveTest do
         redeemed_by_user_id: redeemer.id
       )
 
-      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/invites")
+      {:ok, _view, html} = live(signed_in(conn, admin), ~p"/ministry/gratis")
 
       assert html =~ "outstanding"
       assert html =~ "redeemed 2026-03-01 12:00 UTC"

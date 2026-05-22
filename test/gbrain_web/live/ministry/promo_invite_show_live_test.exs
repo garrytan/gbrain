@@ -1,6 +1,6 @@
 defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
   @moduledoc """
-  Coverage for the per-invite detail page at `/ministry/invites/:id`.
+  Coverage for the per-invite detail page at `/ministry/gratis/:id`.
   Exercises the not-found / non-integer redirect branches and both
   redeemed / unredeemed status renders.
   """
@@ -42,19 +42,19 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
   end
 
   describe "not-found / invalid id branches" do
-    test "nonexistent id redirects to /ministry/invites", %{conn: conn} do
-      assert {:error, {:live_redirect, %{to: "/ministry/invites", flash: flash}}} =
-               live(conn, ~p"/ministry/invites/999999")
+    test "nonexistent id redirects to /ministry/gratis", %{conn: conn} do
+      assert {:error, {:live_redirect, %{to: "/ministry/gratis", flash: flash}}} =
+               live(conn, ~p"/ministry/gratis/999999")
 
       assert flash["error"] =~ "doesn't exist"
     end
 
-    test "non-integer id redirects to /ministry/invites", %{conn: conn} do
+    test "non-integer id redirects to /ministry/gratis", %{conn: conn} do
       # The mount clause `Integer.parse(id)` returns :error for "abc"
       # (or anything that doesn't start with digits); we should still
       # redirect cleanly rather than crash.
-      assert {:error, {:live_redirect, %{to: "/ministry/invites", flash: flash}}} =
-               live(conn, ~p"/ministry/invites/abc")
+      assert {:error, {:live_redirect, %{to: "/ministry/gratis", flash: flash}}} =
+               live(conn, ~p"/ministry/gratis/abc")
 
       assert flash["error"] =~ "doesn't exist"
     end
@@ -63,8 +63,8 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
          %{conn: conn} do
       # `Integer.parse("12abc")` returns `{12, "abc"}` — the mount only
       # accepts `{n, ""}`, so this should hit the not-found branch.
-      assert {:error, {:live_redirect, %{to: "/ministry/invites"}}} =
-               live(conn, ~p"/ministry/invites/12abc")
+      assert {:error, {:live_redirect, %{to: "/ministry/gratis"}}} =
+               live(conn, ~p"/ministry/gratis/12abc")
     end
   end
 
@@ -82,14 +82,14 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
     end
 
     test "renders the redemption URL with host + token", %{conn: conn, link: link} do
-      {:ok, _lv, html} = live(conn, ~p"/ministry/invites/#{link.id}")
+      {:ok, _lv, html} = live(conn, ~p"/ministry/gratis/#{link.id}")
 
       host = GBrainWeb.Endpoint.url() |> String.trim_trailing("/")
       assert html =~ "#{host}/gratis/#{link.token}"
     end
 
     test "renders plan, trial, label, and minted-at metadata", %{conn: conn, link: link} do
-      {:ok, _lv, html} = live(conn, ~p"/ministry/invites/#{link.id}")
+      {:ok, _lv, html} = live(conn, ~p"/ministry/gratis/#{link.id}")
 
       assert html =~ "bring-your-own-key"
       assert html =~ "30 days"
@@ -102,7 +102,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
     end
 
     test "renders 'Outstanding. Not yet redeemed.' status", %{conn: conn, link: link} do
-      {:ok, _lv, html} = live(conn, ~p"/ministry/invites/#{link.id}")
+      {:ok, _lv, html} = live(conn, ~p"/ministry/gratis/#{link.id}")
       assert html =~ "Outstanding. Not yet redeemed."
       refute html =~ "Redeemed "
     end
@@ -110,7 +110,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
     test "renders an em dash for a nil label", %{conn: conn} do
       link = insert_link!(%{label: nil, token: "no-label-tok"})
 
-      {:ok, _lv, html} = live(conn, ~p"/ministry/invites/#{link.id}")
+      {:ok, _lv, html} = live(conn, ~p"/ministry/gratis/#{link.id}")
       # The page subtitle falls back to "(no label)" and the label
       # row in the metadata grid renders an em dash.
       assert html =~ "(no label)"
@@ -118,7 +118,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
     end
 
     test "page title includes the link id", %{conn: conn, link: link} do
-      {:ok, lv, _html} = live(conn, ~p"/ministry/invites/#{link.id}")
+      {:ok, lv, _html} = live(conn, ~p"/ministry/gratis/#{link.id}")
       assert page_title(lv) =~ "##{link.id}"
     end
   end
@@ -144,7 +144,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
     end
 
     test "renders the 'Redeemed <when>.' line", %{conn: conn, link: link, redeemed_at: at} do
-      {:ok, _lv, html} = live(conn, ~p"/ministry/invites/#{link.id}")
+      {:ok, _lv, html} = live(conn, ~p"/ministry/gratis/#{link.id}")
 
       assert html =~ "Redeemed "
       # The mount formats via `Calendar.strftime(dt, "%Y-%m-%d %H:%M UTC")`.
@@ -153,7 +153,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
     end
 
     test "renders the redeemer's email", %{conn: conn, link: link, redeemer: redeemer} do
-      {:ok, _lv, html} = live(conn, ~p"/ministry/invites/#{link.id}")
+      {:ok, _lv, html} = live(conn, ~p"/ministry/gratis/#{link.id}")
       assert html =~ redeemer.email
     end
 
@@ -161,7 +161,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
          %{conn: conn, link: link} do
       # The URL is shown for record-keeping; once redeemed, /gratis/<token>
       # routes the original redeemer back to their harness.
-      {:ok, _lv, html} = live(conn, ~p"/ministry/invites/#{link.id}")
+      {:ok, _lv, html} = live(conn, ~p"/ministry/gratis/#{link.id}")
       host = GBrainWeb.Endpoint.url() |> String.trim_trailing("/")
       assert html =~ "#{host}/gratis/#{link.token}"
     end
@@ -178,7 +178,7 @@ defmodule GBrainWeb.Ministry.PromoInviteShowLiveTest do
         |> Phoenix.ConnTest.init_test_session(%{})
         |> Plug.Conn.put_session(:user_id, stranger.id)
 
-      conn = get(conn, ~p"/ministry/invites/#{link.id}")
+      conn = get(conn, ~p"/ministry/gratis/#{link.id}")
       assert conn.status == 404
     end
   end

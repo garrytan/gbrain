@@ -1,6 +1,6 @@
 defmodule GBrainWeb.Ministry.PromoInviteNewLive do
   @moduledoc """
-  Mint-and-send flow at `/ministry/invites/new`. Paste a list of
+  Mint-and-send flow at `/ministry/gratis/new`. Paste a list of
   emails, review the message, send — one unique promo URL per
   recipient. Tokens are minted only on Send, so cancelling at the
   preview step leaves no DB clutter.
@@ -30,7 +30,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLive do
   def mount(_params, _session, socket) do
     {:ok,
      socket
-     |> assign(:page_title, "ministry · new invites")
+     |> assign(:page_title, "ministry · new gratis")
      |> reset_to_input()}
   end
 
@@ -177,16 +177,16 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLive do
   def render(assigns) do
     ~H"""
     <.chrome
-      section={:invites}
-      page_title="new invites"
+      section={:gratis}
+      page_title="new gratis"
       page_subtitle="bulk-mint single-use promo URLs and email each recipient their own link"
     >
       <:actions>
         <.link
-          navigate={~p"/ministry/invites"}
+          navigate={~p"/ministry/gratis"}
           class="text-sm uppercase tracking-[0.18em] text-base-content/65 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors min-h-[44px] px-2 flex items-center"
         >
-          ← back to invites
+          ← back to gratis
         </.link>
       </:actions>
 
@@ -366,7 +366,7 @@ defmodule GBrainWeb.Ministry.PromoInviteNewLive do
 
       <div class="flex gap-3">
         <.link
-          navigate={~p"/ministry/invites"}
+          navigate={~p"/ministry/gratis"}
           class="inline-flex items-center justify-center min-h-[44px] px-5 rounded bg-base-content text-base-100 hover:bg-base-content/90 text-sm font-medium tracking-tight transition-colors"
         >
           Back to invites

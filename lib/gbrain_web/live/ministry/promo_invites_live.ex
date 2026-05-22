@@ -1,10 +1,10 @@
 defmodule GBrainWeb.Ministry.PromoInvitesLive do
   @moduledoc """
-  Index page for /ministry/invites — every promo link the operator has
+  Index page for /ministry/gratis — every promo link the operator has
   ever minted, newest first, with redemption status. The "New" CTA in
-  the top-right opens `/ministry/invites/new` for bulk minting.
+  the top-right opens `/ministry/gratis/new` for bulk minting.
 
-  Click a row to drill into `/ministry/invites/:id`.
+  Click a row to drill into `/ministry/gratis/:id`.
   """
 
   use GBrainWeb, :live_view
@@ -25,23 +25,23 @@ defmodule GBrainWeb.Ministry.PromoInvitesLive do
   def render(assigns) do
     ~H"""
     <.chrome
-      section={:invites}
-      page_title="invites"
+      section={:gratis}
+      page_title="gratis"
       page_subtitle="every promo link minted, newest first"
     >
       <:actions>
         <.link
-          navigate={~p"/ministry/invites/new"}
+          navigate={~p"/ministry/gratis/new"}
           class="inline-flex items-center justify-center min-h-[44px] px-4 rounded bg-base-content text-base-100 hover:bg-base-content/90 text-sm font-medium tracking-tight transition-colors"
         >
-          + New invites
+          + New gratis
         </.link>
       </:actions>
 
       <div class="px-8 py-8">
         <p :if={@links == []} class="text-sm text-base-content/55">
           No invites minted yet.
-          <.link navigate={~p"/ministry/invites/new"} class="underline underline-offset-4">
+          <.link navigate={~p"/ministry/gratis/new"} class="underline underline-offset-4">
             Mint your first batch →
           </.link>
         </p>
@@ -66,7 +66,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLive do
               <td class="py-2 tabular-nums text-base-content/70">{link.id}</td>
               <td class="py-2 truncate max-w-md">
                 <.link
-                  navigate={~p"/ministry/invites/#{link.id}"}
+                  navigate={~p"/ministry/gratis/#{link.id}"}
                   class="hover:underline underline-offset-4 decoration-base-content/30"
                 >
                   {link.label || "(no label)"}
@@ -82,7 +82,7 @@ defmodule GBrainWeb.Ministry.PromoInvitesLive do
               </td>
               <td class="py-2">
                 <.link
-                  navigate={~p"/ministry/invites/#{link.id}"}
+                  navigate={~p"/ministry/gratis/#{link.id}"}
                   class="text-sm text-base-content/70 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
                 >
                   view →

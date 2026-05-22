@@ -45,8 +45,8 @@ defmodule GBrainWeb.Ministry.ChromeTest do
     "/ministry/fleet/drift" => ~r/drift|inventory/i,
     "/ministry/inference" => "inference",
     "/ministry/waitlist" => "waitlist",
-    "/ministry/invites" => "invites",
-    "/ministry/invites/new" => ~r/invites|recipients|emails/i,
+    "/ministry/gratis" => "gratis",
+    "/ministry/gratis/new" => ~r/gratis|recipients|emails/i,
     "/ministry/harnesses" => ~r/harnesses|brains/i
   }
 
