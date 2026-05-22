@@ -53,7 +53,13 @@ defmodule Mix.Tasks.Migrations.Check do
     {opts, _} = OptionParser.parse!(args, strict: @switches)
     refuse_in_dev_unless_forced!(opts)
 
-    Mix.Task.run("app.start")
+    # Just load the app, don't start it. Starting boots every child
+    # in the supervision tree (Oban, etc.), and Oban 2.22+ refuses to
+    # start when its schema isn't migrated — which is exactly the
+    # state CI runs this task in (fresh DB, no migrations yet).
+    # `Ecto.Migrator.with_repo/2` starts the repo on its own.
+    Mix.Task.run("loadpaths")
+    Application.load(:gbrain)
     repo = GBrain.Repo
 
     Mix.shell().info("migrations.check: applying all migrations")
