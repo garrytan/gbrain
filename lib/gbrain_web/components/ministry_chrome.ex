@@ -63,7 +63,7 @@ defmodule GBrainWeb.MinistryChrome do
 
   def chrome(assigns) do
     ~H"""
-    <div class="min-h-dvh flex bg-base-100 text-base-content font-mono [font-variant-numeric:tabular-nums]">
+    <div class="min-h-dvh flex flex-col md:flex-row bg-base-100 text-base-content font-mono [font-variant-numeric:tabular-nums]">
       <.sidebar section={@section} />
 
       <div class="flex-1 min-w-0 flex flex-col">
@@ -125,10 +125,17 @@ defmodule GBrainWeb.MinistryChrome do
       </div>
     </aside>
 
-    <details class="md:hidden border-b border-base-content/15" aria-label="Admin navigation">
-      <summary class="px-6 py-4 text-sm uppercase tracking-[0.18em] cursor-pointer">
-        ministry <span class="text-base-content/40">▸</span>
-        <span class="text-base-content/70">{section_label(@section)}</span>
+    <details
+      class="md:hidden border-b border-base-content/15 bg-base-200/40"
+      aria-label="Admin navigation"
+    >
+      <summary class="px-4 py-4 text-sm uppercase tracking-[0.18em] cursor-pointer list-none [&::-webkit-details-marker]:hidden flex items-center gap-2 min-h-[44px]">
+        <span class="display-italic text-base normal-case tracking-normal text-base-content/65 mr-1">
+          the ministry
+        </span>
+        <span class="text-base-content/30" aria-hidden="true">›</span>
+        <span>{section_label(@section)}</span>
+        <span class="ml-auto text-base-content/40 text-xs" aria-hidden="true">menu</span>
       </summary>
       <ul class="px-2 py-2 flex flex-col gap-0.5 border-t border-base-content/10">
         <li :for={item <- sections()}>
