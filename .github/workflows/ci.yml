@@ -417,10 +417,11 @@ jobs:
           restore-keys: |
             mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
       - run: mix deps.get
-      # Force mix_audit to compile before invoking it — a cache restore
-      # can leave deps loaded but un-compiled, in which case the next
-      # step writes nothing to stdout (so the comment said "unparseable").
-      - run: mix deps.compile mix_audit
+      # Compile every dep before invoking audit. A warm cache can leave
+      # source-only deps that get compiled lazily when `mix deps.audit`
+      # starts, dumping "==> dep" lines onto stdout above the JSON we
+      # actually want. Pre-compiling separates those streams.
+      - run: mix deps.compile
       - run: mix deps.audit --format json > audit.json 2> audit.err || true
       - run: cat audit.err
       - name: post PR comment
