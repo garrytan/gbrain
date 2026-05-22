@@ -639,6 +639,8 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # the resolution is an operator action (clear_shutoff), not time.
   # 60s is a reasonable "back off and let a human notice" default.
   defp reply_shutoff(conn) do
+    GBrain.Telemetry.Counters.bump(:rate_limit_429)
+
     conn
     |> put_resp_header("retry-after", "60")
     |> json_resp(429, %{error: "inference_shutoff"})
@@ -671,6 +673,8 @@ defmodule GBrainWeb.Plugs.InferenceProxy do
   # key-setup wizard. Logged at warning level so a flood of these on
   # any one brain shows up in `fly logs` without paging Sentry.
   defp reply_byok_missing_key(conn, {:harness, harness_id} = consumer) do
+    GBrain.Telemetry.Counters.bump(:byok_missing_key_402)
+
     Logger.warning(
       "[inference] BYOK harness=#{harness_id} attempted inference without a customer key — refused"
     )
