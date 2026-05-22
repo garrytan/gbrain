@@ -15,7 +15,8 @@ defmodule GBrainWeb.Auth.PostSignIn do
        PostSignIn.complete(conn, user, ability:, return_to:)
             │
             ├─ Renew the session cookie (anti-fixation).
-            ├─ Stamp :user_id on the session.
+            ├─ Create a sessions row + append id to the cookie's
+            │   :sessions list, set as :session (the active one).
             ├─ Ensure waitlist + default org (best-effort).
             │
             ▼
@@ -37,6 +38,7 @@ defmodule GBrainWeb.Auth.PostSignIn do
 
   alias GBrain.Accounts.User
   alias GBrain.Orgs
+  alias GBrainWeb.Auth.SessionCookie
 
   @doc """
   Complete the sign-in for `user` on `conn` and redirect to wherever
@@ -51,10 +53,15 @@ defmodule GBrainWeb.Auth.PostSignIn do
     return_to = Keyword.get(opts, :return_to)
     destination = destination_path(ability, return_to)
 
+    # Renew rotates the cookie's session id (anti-fixation), then we
+    # append a new row to the user's :sessions list and set it as the
+    # active :session. After renew, :sessions starts empty unless the
+    # browser was already signed in as another user — in which case
+    # those ids carry forward and the new id is appended.
     conn =
       conn
       |> configure_session(renew: true)
-      |> put_session(:user_id, user.id)
+      |> SessionCookie.sign_in(user)
 
     ensure_org_and_waitlist(user)
 

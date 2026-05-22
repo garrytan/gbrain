@@ -6,7 +6,7 @@ defmodule GBrainWeb.Auth.SignInController do
   use GBrainWeb, :controller
 
   def show(conn, params) do
-    if get_session(conn, :user_id) do
+    if conn.assigns[:current_user] do
       # Already signed in — skip the form and forward to where they
       # were going (or the workspace home).
       target = sanitize_return_to(params["return_to"]) || ~p"/"

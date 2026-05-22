@@ -18,9 +18,8 @@ defmodule GBrainWeb.Ministry.Auth do
   Both share `admin?/1`. Don't reimplement the predicate elsewhere.
   """
 
-  import Plug.Conn
-
   alias GBrain.Accounts.User
+  alias GBrainWeb.Auth.SessionCookie
 
   @doc """
   Predicate: does this user belong to the admin allow-list?
@@ -49,8 +48,7 @@ defmodule GBrainWeb.Ministry.Auth do
   def init(opts), do: opts
 
   def call(conn, _opts) do
-    user_id = get_session(conn, "user_id") || get_session(conn, :user_id)
-    user = user_id && GBrain.Accounts.get_user(user_id)
+    user = SessionCookie.current_user(conn)
 
     if admin?(user) do
       Plug.Conn.assign(conn, :current_user, user)
@@ -62,8 +60,7 @@ defmodule GBrainWeb.Ministry.Auth do
   # ── LiveView on_mount hook ─────────────────────────────────────────
 
   def on_mount(:require_admin, _params, session, socket) do
-    user_id = session["user_id"] || session[:user_id]
-    user = user_id && GBrain.Accounts.get_user(user_id)
+    user = SessionCookie.user_from_socket_session(session)
 
     if admin?(user) do
       {:cont, Phoenix.Component.assign(socket, :current_user, user)}

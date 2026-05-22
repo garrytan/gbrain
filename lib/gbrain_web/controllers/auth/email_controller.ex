@@ -72,7 +72,7 @@ defmodule GBrainWeb.Auth.EmailController do
     return_to = sanitize_return_to(params["return_to"])
 
     cond do
-      get_session(conn, :user_id) ->
+      conn.assigns[:current_user] ->
         # Already signed in. Don't mint a sign-in token they can't
         # use; just send them to where they were going.
         conn

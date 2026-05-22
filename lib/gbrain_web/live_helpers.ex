@@ -6,17 +6,18 @@ defmodule GBrainWeb.LiveHelpers do
   import Phoenix.Component
 
   alias GBrain.{Accounts, Orgs}
+  alias GBrainWeb.Auth.SessionCookie
 
   @doc """
-  Reads the session and assigns:
-    * `:current_user` — the logged-in user (from user_id in session)
+  Reads the session cookie and assigns:
+    * `:current_user` — the logged-in user (from the active session id
+      in the cookie)
     * `:current_org` — the user's first org (mirrors `Plugs.CurrentOrg`
       for the controller pipeline) so LV layouts can link to it without
       every LV having to load it
   """
   def on_mount(:assign_current_user, _params, session, socket) do
-    user_id = session["user_id"]
-    user = user_id && Accounts.get_user(user_id)
+    user = SessionCookie.user_from_socket_session(session)
 
     org =
       case user do
