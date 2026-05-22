@@ -73,7 +73,7 @@ defmodule GBrainWeb.Ministry.FleetLive do
 
       <.fleet_subnav active={:cockpit} />
 
-      <div class="px-8 py-8 space-y-10">
+      <div class="px-4 sm:px-8 py-6 sm:py-8 space-y-8 sm:space-y-10">
         <section aria-labelledby="health-counts">
           <h2 id="health-counts" class="text-xs uppercase tracking-wider opacity-55 mb-3">
             derived health
@@ -96,17 +96,19 @@ defmodule GBrainWeb.Ministry.FleetLive do
 
           <div :if={Map.get(@drift_counts, :drifted, 0) > 0} class="mt-4 text-xs">
             <p class="opacity-55 mb-2">drifted tenants:</p>
-            <table class="w-full">
-              <tbody>
-                <tr :for={r <- drifted_only(@drift_rows)} class="hover:bg-base-content/5">
-                  <td class="pr-4">{r.kind}</td>
-                  <td class="pr-4">#{r.owner_id}</td>
-                  <td class="pr-4">{r.owner_name}</td>
-                  <td class="pr-4">{r.running || "<nil>"}</td>
-                  <td>→ {r.expected || "<nil>"}</td>
-                </tr>
-              </tbody>
-            </table>
+            <div class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
+              <table class="w-full min-w-[40rem]">
+                <tbody>
+                  <tr :for={r <- drifted_only(@drift_rows)} class="hover:bg-base-content/5">
+                    <td class="pr-4 whitespace-nowrap">{r.kind}</td>
+                    <td class="pr-4 whitespace-nowrap">#{r.owner_id}</td>
+                    <td class="pr-4 whitespace-nowrap">{r.owner_name}</td>
+                    <td class="pr-4 whitespace-nowrap">{r.running || "<nil>"}</td>
+                    <td class="whitespace-nowrap">→ {r.expected || "<nil>"}</td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </section>
 
@@ -115,24 +117,26 @@ defmodule GBrainWeb.Ministry.FleetLive do
             recoveries in flight ({length(@in_flight)})
           </h2>
           <p :if={@in_flight == []} class="text-sm opacity-55">none</p>
-          <table :if={@in_flight != []} class="text-xs w-full">
-            <thead class="text-[10px] uppercase opacity-55">
-              <tr>
-                <th class="text-left pr-4">machine</th>
-                <th class="text-left pr-4">attempt</th>
-                <th class="text-left pr-4">action</th>
-                <th class="text-left">started</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={r <- @in_flight}>
-                <td class="pr-4">#{r.machine_id}</td>
-                <td class="pr-4">{r.attempt_count}</td>
-                <td class="pr-4">{r.action}</td>
-                <td>{Calendar.strftime(r.started_at, "%H:%M:%S")}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div :if={@in_flight != []} class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
+            <table class="text-xs w-full min-w-[28rem]">
+              <thead class="text-[10px] uppercase opacity-55">
+                <tr>
+                  <th class="text-left pr-4 whitespace-nowrap">machine</th>
+                  <th class="text-left pr-4 whitespace-nowrap">attempt</th>
+                  <th class="text-left pr-4 whitespace-nowrap">action</th>
+                  <th class="text-left whitespace-nowrap">started</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr :for={r <- @in_flight}>
+                  <td class="pr-4 whitespace-nowrap">#{r.machine_id}</td>
+                  <td class="pr-4 whitespace-nowrap">{r.attempt_count}</td>
+                  <td class="pr-4 whitespace-nowrap">{r.action}</td>
+                  <td class="whitespace-nowrap">{Calendar.strftime(r.started_at, "%H:%M:%S")}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section aria-labelledby="escalations">
@@ -142,24 +146,28 @@ defmodule GBrainWeb.Ministry.FleetLive do
           <p :if={@escalations == []} class="text-sm opacity-55">
             none — recovery ladder isn't bottoming out
           </p>
-          <table :if={@escalations != []} class="text-xs w-full">
-            <thead class="text-[10px] uppercase opacity-55">
-              <tr>
-                <th class="text-left pr-4">machine</th>
-                <th class="text-left pr-4">attempt</th>
-                <th class="text-left pr-4">when</th>
-                <th class="text-left">reason</th>
-              </tr>
-            </thead>
-            <tbody>
-              <tr :for={e <- @escalations} class="text-error/90">
-                <td class="pr-4">#{e.machine_id}</td>
-                <td class="pr-4">{e.attempt_count}</td>
-                <td class="pr-4">{Calendar.strftime(e.started_at, "%m-%d %H:%M")}</td>
-                <td class="truncate">{e.reason || "—"}</td>
-              </tr>
-            </tbody>
-          </table>
+          <div :if={@escalations != []} class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
+            <table class="text-xs w-full min-w-[32rem]">
+              <thead class="text-[10px] uppercase opacity-55">
+                <tr>
+                  <th class="text-left pr-4 whitespace-nowrap">machine</th>
+                  <th class="text-left pr-4 whitespace-nowrap">attempt</th>
+                  <th class="text-left pr-4 whitespace-nowrap">when</th>
+                  <th class="text-left">reason</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr :for={e <- @escalations} class="text-error/90">
+                  <td class="pr-4 whitespace-nowrap">#{e.machine_id}</td>
+                  <td class="pr-4 whitespace-nowrap">{e.attempt_count}</td>
+                  <td class="pr-4 whitespace-nowrap">
+                    {Calendar.strftime(e.started_at, "%m-%d %H:%M")}
+                  </td>
+                  <td class="truncate">{e.reason || "—"}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
         </section>
 
         <section aria-labelledby="caps">

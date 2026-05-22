@@ -85,12 +85,12 @@ defmodule GBrainWeb.Ministry.InventoryLive do
         />
       </.ticker_strip>
 
-      <p class="px-8 pt-4 text-sm text-base-content/55">
+      <p class="px-4 sm:px-8 pt-4 text-sm text-base-content/55">
         snapshotted {Calendar.strftime(@refreshed_at, "%Y-%m-%d %H:%M:%S UTC")}
       </p>
 
       <%!-- Distribution panels --%>
-      <section aria-labelledby="distributions-heading" class="px-8 pt-8 pb-8">
+      <section aria-labelledby="distributions-heading" class="px-4 sm:px-8 pt-6 sm:pt-8 pb-6 sm:pb-8">
         <h2 id="distributions-heading" class="display text-lg mb-4">distribution</h2>
 
         <div class="grid grid-cols-1 md:grid-cols-2 gap-x-10 gap-y-8">
@@ -102,56 +102,58 @@ defmodule GBrainWeb.Ministry.InventoryLive do
       </section>
 
       <%!-- Full table --%>
-      <section aria-labelledby="inventory-heading" class="px-8 pb-12">
+      <section aria-labelledby="inventory-heading" class="px-4 sm:px-8 pb-12">
         <h2 id="inventory-heading" class="display text-lg mb-4">all brains</h2>
 
         <p :if={@rows == []} class="text-sm text-base-content/55">No brains in the system.</p>
 
-        <table :if={@rows != []} class="w-full text-sm border-separate border-spacing-y-1">
-          <thead class="text-sm uppercase tracking-[0.18em] text-base-content/55">
-            <tr>
-              <th class="text-left font-normal py-2 w-12">id</th>
-              <th class="text-left font-normal py-2">name</th>
-              <th class="text-left font-normal py-2">org</th>
-              <th class="text-left font-normal py-2">image</th>
-              <th class="text-left font-normal py-2">size</th>
-              <th class="text-right font-normal py-2 px-3">memory</th>
-              <th class="text-right font-normal py-2 px-3">volume</th>
-              <th class="text-left font-normal py-2">status</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr :for={row <- @rows} class="hover:bg-base-content/5">
-              <td class="py-2 tabular-nums text-base-content/70">{row.harness.id}</td>
-              <td class="py-2">
-                <.link
-                  navigate={~p"/ministry/harnesses/#{row.harness.id}/activity"}
-                  class="hover:text-primary transition-colors"
-                >
-                  {row.harness.name || "—"}
-                </.link>
-              </td>
-              <td class="py-2 text-base-content/70">
-                {row.org && row.org.name}
-              </td>
-              <td class="py-2 font-mono text-xs">
-                <.diff_cell entitled={row.entitled.docker_image} running={row.running.image_ref} />
-              </td>
-              <td class="py-2 font-mono text-xs">
-                <.diff_cell entitled={row.entitled.fly_size} running={row.running.fly_size} />
-              </td>
-              <td class="py-2 text-right tabular-nums font-mono text-xs px-3">
-                <.diff_cell entitled={row.entitled.memory_mb} running={row.running.memory_mb} />
-              </td>
-              <td class="py-2 text-right tabular-nums font-mono text-xs px-3">
-                <.diff_cell entitled={row.entitled.volume_gb} running={row.running.volume_gb} />
-              </td>
-              <td class="py-2 text-base-content/70">
-                {row.running.status || "—"}
-              </td>
-            </tr>
-          </tbody>
-        </table>
+        <div :if={@rows != []} class="overflow-x-auto -mx-4 sm:mx-0 px-4 sm:px-0">
+          <table class="w-full text-sm border-separate border-spacing-y-1 min-w-[56rem]">
+            <thead class="text-sm uppercase tracking-[0.18em] text-base-content/55">
+              <tr>
+                <th class="text-left font-normal py-2 w-12">id</th>
+                <th class="text-left font-normal py-2">name</th>
+                <th class="text-left font-normal py-2">org</th>
+                <th class="text-left font-normal py-2">image</th>
+                <th class="text-left font-normal py-2">size</th>
+                <th class="text-right font-normal py-2 px-3">memory</th>
+                <th class="text-right font-normal py-2 px-3">volume</th>
+                <th class="text-left font-normal py-2">status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr :for={row <- @rows} class="hover:bg-base-content/5">
+                <td class="py-2 tabular-nums text-base-content/70">{row.harness.id}</td>
+                <td class="py-2">
+                  <.link
+                    navigate={~p"/ministry/harnesses/#{row.harness.id}/activity"}
+                    class="hover:text-primary transition-colors"
+                  >
+                    {row.harness.name || "—"}
+                  </.link>
+                </td>
+                <td class="py-2 text-base-content/70">
+                  {row.org && row.org.name}
+                </td>
+                <td class="py-2 font-mono text-xs">
+                  <.diff_cell entitled={row.entitled.docker_image} running={row.running.image_ref} />
+                </td>
+                <td class="py-2 font-mono text-xs">
+                  <.diff_cell entitled={row.entitled.fly_size} running={row.running.fly_size} />
+                </td>
+                <td class="py-2 text-right tabular-nums font-mono text-xs px-3">
+                  <.diff_cell entitled={row.entitled.memory_mb} running={row.running.memory_mb} />
+                </td>
+                <td class="py-2 text-right tabular-nums font-mono text-xs px-3">
+                  <.diff_cell entitled={row.entitled.volume_gb} running={row.running.volume_gb} />
+                </td>
+                <td class="py-2 text-base-content/70">
+                  {row.running.status || "—"}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </section>
     </.chrome>
     """
