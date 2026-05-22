@@ -22,7 +22,7 @@ defmodule GBrain.Accounts.Session do
 
   schema "sessions" do
     field :user_agent, :string
-    field :ip, :string
+    field :signed_in_from_ip, :string
     field :revoked_at, :utc_datetime_usec
     field :last_seen_at, :utc_datetime_usec
 
@@ -35,7 +35,7 @@ defmodule GBrain.Accounts.Session do
     now = DateTime.utc_now()
 
     %__MODULE__{}
-    |> cast(attrs, [:user_id, :user_agent, :ip])
+    |> cast(attrs, [:user_id, :user_agent, :signed_in_from_ip])
     |> validate_required([:user_id])
     |> put_change(:last_seen_at, now)
     |> foreign_key_constraint(:user_id)

@@ -49,7 +49,7 @@ orgs
   -- unchanged.
 
 sessions
-  id, user_id, user_agent, ip, created_at, last_seen_at, revoked_at
+  id, user_id, user_agent, signed_in_from_ip, created_at, last_seen_at, revoked_at
   -- one row per signed-in instance. A user has many sessions (one per
   -- device they're currently signed in on). A device may hold many sessions
   -- in its cookie (one per user signed in on that browser).
@@ -78,7 +78,7 @@ encrypted payload is opaque outside the server.
 | **Sign out this account on this device** | Drop the session row, drop the id from `cookie.sessions`. If it was `cookie.session`, fall back to the next live one (or to `/sign-in` if list is empty). |
 | **Sign out of one account everywhere** | `UPDATE sessions SET revoked_at = NOW() WHERE user_id = ? AND revoked_at IS NULL`. Other devices' cookies still hold those session ids, but the next request from each verifies and drops them. |
 | **Sign out of every account on this device** | Drop the cookie entirely. (Sessions on the server stay revocable from elsewhere.) |
-| **"Your active sessions" view** | `SELECT * FROM sessions WHERE user_id = ? AND revoked_at IS NULL` → render with user_agent + last_seen_at + ip. Per-user view; no cross-account visibility. |
+| **"Your active sessions" view** | `SELECT * FROM sessions WHERE user_id = ? AND revoked_at IS NULL` → render with user_agent + last_seen_at + signed_in_from_ip. Per-user view; no cross-account visibility. |
 
 ## Why this shape
 
@@ -173,9 +173,9 @@ from oauth_identities). The deltas needed here:
 3. **Add `UNIQUE (user_id, provider)` to identities.** Enforces one
    identity per provider per user. Migration is a no-op data-wise
    (already true in practice).
-4. **New `sessions` table.** id PK, user_id FK, user_agent, ip,
-   created_at, last_seen_at, revoked_at. Indexes on user_id and
-   (user_id, revoked_at).
+4. **New `sessions` table.** id PK, user_id FK, user_agent,
+   signed_in_from_ip, created_at, last_seen_at, revoked_at. Indexes
+   on user_id and (user_id, revoked_at).
 5. **New `Accounts.Sessions` context.** `create/2`, `get_active/1`,
    `revoke/1`, `revoke_all_for_user/1`, `list_for_user/1`.
 6. **New plug `GBrainWeb.Plugs.ResolveSession`.** Replaces the

@@ -364,8 +364,8 @@ defmodule GBrain.Accounts do
   @doc """
   Create a new session for `user`. Options:
 
-    * `:user_agent` — captured at sign-in (string)
-    * `:ip`         — captured at sign-in (string)
+    * `:user_agent`         — captured at sign-in (string)
+    * `:signed_in_from_ip`  — captured at sign-in (string)
 
   The returned session's `:id` is what the cookie carries.
   """
@@ -375,7 +375,7 @@ defmodule GBrain.Accounts do
     %{
       user_id: user_id,
       user_agent: Keyword.get(opts, :user_agent),
-      ip: Keyword.get(opts, :ip)
+      signed_in_from_ip: Keyword.get(opts, :signed_in_from_ip)
     }
     |> Session.create_changeset()
     |> Repo.insert()

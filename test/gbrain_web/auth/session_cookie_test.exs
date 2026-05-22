@@ -54,7 +54,7 @@ defmodule GBrainWeb.Auth.SessionCookieTest do
       session = Accounts.get_active_session(id)
       assert session.user_agent == "TestAgent/1.0"
       # The conn's remote_ip is the loopback tuple in tests
-      assert session.ip == "127.0.0.1"
+      assert session.signed_in_from_ip == "127.0.0.1"
     end
   end
 

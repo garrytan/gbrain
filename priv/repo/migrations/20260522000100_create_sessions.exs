@@ -14,11 +14,11 @@ defmodule GBrain.Repo.Migrations.CreateSessions do
     create table(:sessions) do
       add :user_id, references(:users, on_delete: :delete_all), null: false
       add :user_agent, :text
-      # IP stored as a string. Postgres has an `inet` type but Ecto
-      # doesn't ship a built-in mapping; rather than pull a dep
-      # (EctoNetwork), store the human-readable form. Indexed only
-      # via user_id; we don't query by IP.
-      add :ip, :string
+      # The IP this session was *opened from*. Not updated on
+      # subsequent activity — last_seen_at is "when," this is
+      # "where the cookie was issued." Stored as a string (no inet
+      # type — we don't query by IP).
+      add :signed_in_from_ip, :string
 
       # Set on revoke. `WHERE revoked_at IS NULL` is the "still alive"
       # filter on every session-resolving read.

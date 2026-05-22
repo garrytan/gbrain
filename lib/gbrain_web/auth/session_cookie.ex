@@ -40,7 +40,7 @@ defmodule GBrainWeb.Auth.SessionCookie do
     {:ok, %Session{id: id}} =
       Accounts.create_session(user,
         user_agent: get_req_header(conn, "user-agent") |> List.first(),
-        ip: remote_ip(conn)
+        signed_in_from_ip: remote_ip(conn)
       )
 
     sessions = list(conn) ++ [id]
