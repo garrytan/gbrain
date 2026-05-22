@@ -63,7 +63,7 @@ defmodule GBrainWeb.Ministry.DriftLive do
 
       <.fleet_subnav active={:drift} />
 
-      <section class="px-8 pt-8 pb-12">
+      <section class="px-4 sm:px-8 pt-6 sm:pt-8 pb-12">
         <p class="text-sm text-base-content/55 mb-6">
           snapshotted {Calendar.strftime(@refreshed_at, "%Y-%m-%d %H:%M:%S UTC")}
         </p>

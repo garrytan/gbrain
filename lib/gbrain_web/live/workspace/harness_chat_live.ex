@@ -823,7 +823,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     <div
       id="chat-thread"
       phx-hook="ChatScroll"
-      class="absolute inset-0 overflow-y-auto px-6 pt-8"
+      class="absolute inset-0 overflow-y-auto overflow-x-hidden px-6 pt-8"
     >
       <div class="max-w-3xl mx-auto">
         <.chat_header
@@ -1010,7 +1010,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     assigns = assign(assigns, :copy, building_pane_copy(assigns.status))
 
     ~H"""
-    <div class="absolute inset-0 overflow-y-auto px-6 py-12">
+    <div class="absolute inset-0 overflow-y-auto overflow-x-hidden px-6 py-12">
       <div class="max-w-3xl mx-auto">
         <.provision_failed
           :if={worker_failed?(@provision_job)}
@@ -1131,7 +1131,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     assigns = assign(assigns, :pane, silent_pane_copy(assigns.status, assigns.compute_health))
 
     ~H"""
-    <div class="absolute inset-0 overflow-y-auto px-6 py-12">
+    <div class="absolute inset-0 overflow-y-auto overflow-x-hidden px-6 py-12">
       <div class="max-w-3xl mx-auto space-y-6">
         <div class={["rounded-lg border p-6", status_alert_class(@status)]}>
           <p class="font-medium">{@pane.headline}</p>

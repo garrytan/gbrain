@@ -177,7 +177,7 @@ defmodule GBrainWeb.MinistryChrome do
 
   defp page_header(assigns) do
     ~H"""
-    <header class="px-8 pt-8 pb-6 border-b border-base-content/10 flex items-end justify-between gap-6 flex-wrap">
+    <header class="px-4 sm:px-8 pt-6 sm:pt-8 pb-5 sm:pb-6 border-b border-base-content/10 flex items-end justify-between gap-4 sm:gap-6 flex-wrap">
       <div>
         <h1 class="display text-3xl tracking-tight leading-none">{@title}</h1>
         <p :if={@subtitle} class="mt-2 text-sm text-base-content/55">{@subtitle}</p>
@@ -195,7 +195,7 @@ defmodule GBrainWeb.MinistryChrome do
     assigns = assign(assigns, :now, now())
 
     ~H"""
-    <footer class="px-8 py-4 border-t border-base-content/10">
+    <footer class="px-4 sm:px-8 py-4 border-t border-base-content/10">
       <div class="flex items-center gap-4 text-sm text-base-content/55 flex-wrap">
         <span class="uppercase tracking-[0.18em]">read-only snapshot</span>
         <span class="text-base-content/25" aria-hidden="true">│</span>
@@ -248,7 +248,7 @@ defmodule GBrainWeb.MinistryChrome do
   def subnav(assigns) do
     ~H"""
     <nav
-      class="px-8 pt-4 pb-3 border-b border-base-content/10 flex items-center gap-5 text-sm overflow-x-auto"
+      class="px-4 sm:px-8 pt-4 pb-3 border-b border-base-content/10 flex items-center gap-4 sm:gap-5 text-sm overflow-x-auto"
       aria-label={@aria_label}
     >
       <span :if={@label} class="uppercase tracking-[0.18em] text-base-content/45">{@label}</span>
@@ -303,7 +303,7 @@ defmodule GBrainWeb.MinistryChrome do
   def ticker_strip(assigns) do
     ~H"""
     <div
-      class="px-8 py-4 border-b border-base-content/10 flex items-baseline gap-0 text-sm overflow-x-auto"
+      class="px-4 sm:px-8 py-4 border-b border-base-content/10 flex items-baseline gap-0 text-sm overflow-x-auto"
       aria-label={@aria_label}
     >
       {render_slot(@inner_block)}
