@@ -25,7 +25,7 @@ defmodule GBrain.Accounts do
 
   import Ecto.Query
   alias GBrain.Repo
-  alias GBrain.Accounts.{User, OAuthIdentity, SetupSession}
+  alias GBrain.Accounts.{Session, User, OAuthIdentity, SetupSession}
   alias GBrain.OAuth.Google
 
   @type profile :: Google.profile()
@@ -344,6 +344,118 @@ defmodule GBrain.Accounts do
 
   defp token_expiry(seconds) when is_integer(seconds) do
     DateTime.utc_now() |> DateTime.add(seconds, :second) |> DateTime.truncate(:microsecond)
+  end
+
+  # ── Sessions ──────────────────────────────────────────────────
+  #
+  # Sessions back the device → user binding (see docs/identity-model.md).
+  # The cookie carries session ids; rows here carry the user pointer +
+  # revocation + per-session audit. A user has many sessions (one per
+  # device they're signed in on).
+
+  @doc """
+  Create a new session for `user`. Options:
+
+    * `:user_agent` — captured at sign-in (string)
+    * `:ip`         — captured at sign-in (string)
+
+  The returned session's `:id` is what the cookie carries.
+  """
+  @spec create_session(User.t(), keyword()) ::
+          {:ok, Session.t()} | {:error, Ecto.Changeset.t()}
+  def create_session(%User{id: user_id}, opts \\ []) do
+    %{
+      user_id: user_id,
+      user_agent: Keyword.get(opts, :user_agent),
+      ip: Keyword.get(opts, :ip)
+    }
+    |> Session.create_changeset()
+    |> Repo.insert()
+  end
+
+  @doc """
+  Fetch a still-alive session by id. Returns `nil` for missing or
+  revoked sessions — the session-resolving plug treats both as
+  "sign-in expired."
+  """
+  @spec get_active_session(integer() | String.t() | nil) :: Session.t() | nil
+  def get_active_session(nil), do: nil
+
+  def get_active_session(id) do
+    case Repo.get(Session, id) do
+      %Session{revoked_at: nil} = session -> session
+      _ -> nil
+    end
+  end
+
+  @doc """
+  List a user's active sessions, newest first. Backs the "your active
+  sessions" view on the account page.
+  """
+  @spec list_sessions_for_user(User.t()) :: [Session.t()]
+  def list_sessions_for_user(%User{id: user_id}) do
+    from(s in Session,
+      where: s.user_id == ^user_id and is_nil(s.revoked_at),
+      order_by: [desc: s.last_seen_at, desc: s.id]
+    )
+    |> Repo.all()
+  end
+
+  @doc """
+  Revoke one session by id. No-op if missing or already revoked.
+  """
+  @spec revoke_session(integer() | String.t()) :: :ok
+  def revoke_session(id) do
+    from(s in Session, where: s.id == ^id and is_nil(s.revoked_at))
+    |> Repo.update_all(set: [revoked_at: DateTime.utc_now()])
+
+    :ok
+  end
+
+  @doc """
+  Revoke every session for `user` — "sign out of this account on every
+  device." Returns the number of sessions revoked.
+  """
+  @spec revoke_all_sessions_for_user(User.t()) :: integer()
+  def revoke_all_sessions_for_user(%User{id: user_id}) do
+    {count, _} =
+      from(s in Session,
+        where: s.user_id == ^user_id and is_nil(s.revoked_at)
+      )
+      |> Repo.update_all(set: [revoked_at: DateTime.utc_now()])
+
+    count
+  end
+
+  @doc """
+  Bump `last_seen_at` on a session, but only if it's been more than
+  `@touch_interval_seconds` since the last bump. Avoids a write per
+  request; aim is "best-effort last-active timestamp," not exact.
+  """
+  @touch_interval_seconds 60
+  @spec touch_session(Session.t()) :: :ok
+  def touch_session(%Session{} = session) do
+    now = DateTime.utc_now()
+    threshold = DateTime.add(now, -@touch_interval_seconds, :second)
+
+    case session.last_seen_at do
+      %DateTime{} = last ->
+        if DateTime.compare(last, threshold) == :gt do
+          :ok
+        else
+          bump_last_seen(session.id, now)
+        end
+
+      _ ->
+        bump_last_seen(session.id, now)
+    end
+  end
+
+  defp bump_last_seen(session_id, now) do
+    from(s in Session, where: s.id == ^session_id)
+    |> Repo.update_all(set: [last_seen_at: now])
+
+    :ok
   end
 
   # ── Setup Sessions ────────────────────────────────────────────

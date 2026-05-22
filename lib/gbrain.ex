@@ -30,6 +30,7 @@ defmodule GBrain do
       Accounts,
       Accounts.AssumeToken,
       Accounts.EmailSignIn,
+      Accounts.Session,
       Accounts.User,
       Mailer,
       Agent,
