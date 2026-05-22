@@ -28,7 +28,7 @@ defmodule GBrainWeb.Ministry.DriftLiveTest do
   end
 
   test "renders empty state when no drift exists", %{conn: conn} do
-    {:ok, _view, html} = live(conn, ~p"/ministry/fleet/drift")
+    {:ok, _view, html} = live(conn, ~p"/ministry/machines/drift")
     assert html =~ "No drift detected"
   end
 
@@ -56,7 +56,7 @@ defmodule GBrainWeb.Ministry.DriftLiveTest do
       |> Machine.resource_spec_changeset(%{memory_mb: 4096, volume_gb: 20})
       |> GBrain.Repo.update()
 
-    {:ok, _view, html} = live(conn, ~p"/ministry/fleet/drift")
+    {:ok, _view, html} = live(conn, ~p"/ministry/machines/drift")
 
     assert html =~ "1 brain"
     assert html =~ "memory_mb"

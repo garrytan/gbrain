@@ -40,9 +40,9 @@ defmodule GBrainWeb.Ministry.ChromeTest do
 
   @ministry_paths %{
     "/ministry/" => ~r/overview|current state/i,
-    "/ministry/fleet" => "fleet",
-    "/ministry/fleet/inventory" => "inventory",
-    "/ministry/fleet/drift" => ~r/drift|inventory/i,
+    "/ministry/machines" => ~r/machines|cockpit/i,
+    "/ministry/machines/inventory" => "inventory",
+    "/ministry/machines/drift" => ~r/drift|inventory/i,
     "/ministry/inference" => "inference",
     "/ministry/waitlist" => "waitlist",
     "/ministry/gratis" => "gratis",

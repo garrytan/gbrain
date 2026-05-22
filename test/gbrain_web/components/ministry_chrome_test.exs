@@ -59,19 +59,19 @@ defmodule GBrainWeb.MinistryChromeTest do
     end
   end
 
-  describe "fleet_subnav/1" do
-    test "is a thin wrapper around subnav with the fleet items pre-populated" do
-      html = render_component(&MinistryChrome.fleet_subnav/1, active: :inventory)
+  describe "machines_subnav/1" do
+    test "is a thin wrapper around subnav with the machines items pre-populated" do
+      html = render_component(&MinistryChrome.machines_subnav/1, active: :inventory)
 
       assert html =~ "cockpit"
       assert html =~ "inventory"
       assert html =~ "drift"
-      assert html =~ ~s(href="/ministry/fleet")
-      assert html =~ ~s(href="/ministry/fleet/inventory")
-      assert html =~ ~s(href="/ministry/fleet/drift")
+      assert html =~ ~s(href="/ministry/machines")
+      assert html =~ ~s(href="/ministry/machines/inventory")
+      assert html =~ ~s(href="/ministry/machines/drift")
       # The :inventory item is active.
       assert Regex.match?(
-               ~r/<a[^>]+href="\/ministry\/fleet\/inventory"[^>]+aria-current="page"/,
+               ~r/<a[^>]+href="\/ministry\/machines\/inventory"[^>]+aria-current="page"/,
                html
              )
     end

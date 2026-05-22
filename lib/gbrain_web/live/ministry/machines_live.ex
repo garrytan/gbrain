@@ -1,4 +1,4 @@
-defmodule GBrainWeb.Ministry.FleetLive do
+defmodule GBrainWeb.Ministry.MachinesLive do
   @moduledoc """
   Cross-fleet operator dashboard. One panel per dimension:
 
@@ -18,11 +18,11 @@ defmodule GBrainWeb.Ministry.FleetLive do
   alias GBrain.Fleet
   alias GBrain.Fleet.{BlastRadius, Stats}
 
-  import GBrainWeb.MinistryChrome, only: [chrome: 1, fleet_subnav: 1]
+  import GBrainWeb.MinistryChrome, only: [chrome: 1, machines_subnav: 1]
 
   @impl true
   def mount(_params, _session, socket) do
-    {:ok, assign_snapshot(socket, "admin · fleet")}
+    {:ok, assign_snapshot(socket, "admin · machines")}
   end
 
   @impl true
@@ -58,8 +58,8 @@ defmodule GBrainWeb.Ministry.FleetLive do
   def render(assigns) do
     ~H"""
     <.chrome
-      section={:fleet}
-      page_title="fleet · cockpit"
+      section={:machines}
+      page_title="machines · cockpit"
       page_subtitle={"snapshot at " <> Calendar.strftime(@refreshed_at, "%Y-%m-%d %H:%M:%S UTC")}
     >
       <:actions>
@@ -71,7 +71,7 @@ defmodule GBrainWeb.Ministry.FleetLive do
         </button>
       </:actions>
 
-      <.fleet_subnav active={:cockpit} />
+      <.machines_subnav active={:cockpit} />
 
       <div class="px-4 sm:px-8 py-6 sm:py-8 space-y-8 sm:space-y-10">
         <section aria-labelledby="health-counts">
