@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.36.0.1] - 2026-05-23
+
+### Fixed
+- **Blueprint SF partner link on /elections** — point Blueprint SF's `website_url` at the June 2026 voter guide (`https://www.sfblueprint.org/blog/blueprint-sfs-june-2026-voter-guide`) instead of the generic landing page. The `/elections` and `/elections/methodology` partner chips render `org.website_url`, so the previous URL sent clicks to the org homepage rather than the actual guide. Shipped as the one-off rake task `t20260523_194756_blueprint_sf_website_url:run` — run post-deploy on prod.
+
 ## [1.36.0.0] - 2026-05-22
 
 ### Added
