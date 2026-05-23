@@ -28,6 +28,7 @@ defmodule GBrainWeb.Plugs.FetchCurrentUser do
         user = Accounts.get_user(session.user_id)
 
         conn
+        |> roll_session_cookie()
         |> assign(:current_user, user)
         |> assign(:current_session, session)
 
@@ -36,6 +37,26 @@ defmodule GBrainWeb.Plugs.FetchCurrentUser do
         |> assign(:current_user, nil)
         |> assign(:current_session, nil)
         |> drop_stale_active()
+    end
+  end
+
+  # Plug.Session only re-emits Set-Cookie when the session payload
+  # changed during the request. We need that to happen on every
+  # authenticated request so the cookie's Max-Age window keeps
+  # sliding forward — otherwise we'd still log the user out 120 days
+  # after their *first* sign-in, regardless of activity.
+  #
+  # Throttled to one cookie write per minute per request: granular
+  # enough that "rolling" is true for any human-paced session,
+  # coarse enough that bursty LiveView polling doesn't put a
+  # Set-Cookie header on every frame.
+  defp roll_session_cookie(conn) do
+    minute = System.system_time(:second) |> div(60)
+
+    if Plug.Conn.get_session(conn, :_t) == minute do
+      conn
+    else
+      Plug.Conn.put_session(conn, :_t, minute)
     end
   end
 

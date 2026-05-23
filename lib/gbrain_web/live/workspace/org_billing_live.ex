@@ -74,39 +74,6 @@ defmodule GBrainWeb.Workspace.OrgBillingLive do
     |> assign(:current_user_is_admin?, Orgs.admin?(org, user))
     |> assign(:brain_lines, brain_lines_for_org(org.id))
     |> assign(:recent_transactions, recent_transactions(org.id))
-    |> assign(:threshold_input, dollars_string(org.auto_recharge_below_cents))
-  end
-
-  @impl true
-  def handle_event("toggle_auto_recharge", _params, socket) do
-    new_value = !socket.assigns.org.auto_recharge_enabled
-
-    {:ok, org} =
-      socket.assigns.org
-      |> Ecto.Changeset.change(auto_recharge_enabled: new_value)
-      |> Repo.update()
-
-    {:noreply, assign(socket, :org, org)}
-  end
-
-  @impl true
-  def handle_event("update_threshold", %{"threshold_dollars" => str}, socket) do
-    case parse_dollars(str) do
-      {:ok, cents} ->
-        {:ok, org} =
-          socket.assigns.org
-          |> Ecto.Changeset.change(auto_recharge_below_cents: cents)
-          |> Repo.update()
-
-        {:noreply,
-         socket
-         |> assign(:org, org)
-         |> assign(:threshold_input, dollars_string(cents))
-         |> put_flash(:info, "Auto-recharge threshold saved.")}
-
-      :error ->
-        {:noreply, put_flash(socket, :error, "Enter a whole-dollar amount.")}
-    end
   end
 
   # ── data helpers ────────────────────────────────────────────────────
@@ -145,19 +112,6 @@ defmodule GBrainWeb.Workspace.OrgBillingLive do
   end
 
   # ── formatters ──────────────────────────────────────────────────────
-
-  defp dollars_string(cents) when is_integer(cents), do: Integer.to_string(div(cents, 100))
-
-  defp parse_dollars(str) when is_binary(str) do
-    str = String.trim(str)
-
-    case Integer.parse(str) do
-      {n, ""} when n >= 0 -> {:ok, n * 100}
-      _ -> :error
-    end
-  end
-
-  defp parse_dollars(_), do: :error
 
   defp dollars(cents) when is_integer(cents) do
     sign = if cents < 0, do: "-", else: ""
@@ -228,68 +182,40 @@ defmodule GBrainWeb.Workspace.OrgBillingLive do
           </form>
         </section>
 
-        <section class="mt-12" aria-labelledby="auto-recharge-heading">
-          <h2 id="auto-recharge-heading" class="display text-xl tracking-tight">Auto-recharge</h2>
-          <p class="mt-1 text-sm text-base-content/65 max-w-prose">
-            When your credit balance drops below this amount, we'll automatically
-            buy another $100 on your saved card. Turn off if you'd rather we
-            pause your brain instead.
+        <%= if @current_user_is_admin? do %>
+          <section class="mt-12" aria-labelledby="settings-heading">
+            <h2 id="settings-heading" class="display text-xl tracking-tight">
+              Settings
+            </h2>
+            <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <.billing_card
+                title="Auto-recharge"
+                subtitle={
+                  if @org.auto_recharge_enabled,
+                    do:
+                      "On. Recharges when balance drops below " <>
+                        dollars(@org.auto_recharge_below_cents) <> ".",
+                    else: "Off. Brain pauses when credits run out."
+                }
+                navigate={~p"/workspace/orgs/#{@org.id}/billing/auto-recharge"}
+              />
+              <.billing_card
+                title="Manage subscription on Stripe"
+                subtitle="Update your card, view past invoices, or cancel."
+                navigate={~p"/billing/portal"}
+              />
+            </ul>
+          </section>
+        <% end %>
+
+        <%= if @org.credit_frozen do %>
+          <p class="mt-6 text-sm text-error">
+            Credit operations are paused on this workspace {if @org.credit_frozen_reason,
+              do: "(#{@org.credit_frozen_reason})",
+              else: ""}.
+            Contact support to clear.
           </p>
-
-          <div class="mt-5 flex flex-col sm:flex-row gap-6 sm:items-end">
-            <div>
-              <p class="text-sm text-base-content/55 mb-1">Status</p>
-              <button
-                type="button"
-                phx-click="toggle_auto_recharge"
-                aria-pressed={"#{@org.auto_recharge_enabled}"}
-                class={[
-                  "min-h-[44px] px-5 rounded-full border text-sm font-medium transition-colors",
-                  if(@org.auto_recharge_enabled,
-                    do: "bg-base-content text-base-100 border-base-content",
-                    else: "border-base-content/30 text-base-content hover:border-base-content/60"
-                  )
-                ]}
-              >
-                {if @org.auto_recharge_enabled,
-                  do: "On — recharge automatically",
-                  else: "Off — pause when out"}
-              </button>
-            </div>
-
-            <form
-              phx-submit="update_threshold"
-              class="flex items-end gap-3"
-            >
-              <div>
-                <label for="threshold_input" class="block text-sm text-base-content/55 mb-1">
-                  Recharge when below
-                </label>
-                <div class="flex items-center gap-2">
-                  <span class="text-base text-base-content/65">$</span>
-                  <input
-                    type="text"
-                    id="threshold_input"
-                    name="threshold_dollars"
-                    value={@threshold_input}
-                    inputmode="numeric"
-                    class="block w-24 rounded-md border border-base-content/20 bg-base-100 px-3 py-2 text-base focus:border-base-content/55 focus:outline-none focus:ring-1 focus:ring-base-content/20"
-                  />
-                </div>
-              </div>
-              <.primary_button>Save</.primary_button>
-            </form>
-          </div>
-
-          <%= if @org.credit_frozen do %>
-            <p class="mt-4 text-sm text-error">
-              Credit operations are paused on this workspace {if @org.credit_frozen_reason,
-                do: "(#{@org.credit_frozen_reason})",
-                else: ""}.
-              Contact support to clear.
-            </p>
-          <% end %>
-        </section>
+        <% end %>
 
         <section class="mt-12" aria-labelledby="brains-heading">
           <h2 id="brains-heading" class="display text-xl tracking-tight">Brain allowances</h2>
@@ -354,14 +280,28 @@ defmodule GBrainWeb.Workspace.OrgBillingLive do
             </li>
           </ul>
         </section>
-
-        <section class="mt-12">
-          <.tertiary_link navigate={~p"/billing/portal"}>
-            Manage subscription on Stripe →
-          </.tertiary_link>
-        </section>
       </main>
     </div>
+    """
+  end
+
+  attr :title, :string, required: true
+  attr :subtitle, :string, required: true
+  attr :navigate, :string, required: true
+
+  defp billing_card(assigns) do
+    ~H"""
+    <li>
+      <.link
+        navigate={@navigate}
+        class="group block p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all min-h-[44px]"
+      >
+        <p class="display text-xl tracking-tight group-hover:text-primary transition-colors">
+          {@title}
+        </p>
+        <p class="text-sm text-base-content/55 mt-1">{@subtitle}</p>
+      </.link>
+    </li>
     """
   end
 end

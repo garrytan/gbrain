@@ -255,6 +255,8 @@ defmodule GBrainWeb.Router do
       ] do
       live "/", HomeLive, :index
       live "/account", AccountLive, :show
+      live "/account/profile", AccountProfileLive, :show
+      live "/account/api-key", AccountApiKeyLive, :show
 
       live "/account/identities/:id/confirmation",
            AccountIdentityConfirmationLive,
@@ -282,7 +284,10 @@ defmodule GBrainWeb.Router do
       live "/harnesses/:harness_id/confirmation", HarnessConfirmationLive, :show
       live "/orgs/:org_id", OrgDashboardLive, :show
       live "/orgs/:org_id/settings", OrgSettingsLive, :show
+      live "/orgs/:org_id/settings/rename", OrgRenameLive, :show
+      live "/orgs/:org_id/settings/brains", OrgBrainsLive, :show
       live "/orgs/:org_id/billing", OrgBillingLive, :show
+      live "/orgs/:org_id/billing/auto-recharge", OrgAutoRechargeLive, :show
       live "/orgs/:org_id/confirmation", OrgConfirmationLive, :show
       live "/orgs/:org_id/members", OrgMembersLive, :index
       live "/orgs/:org_id/members/invite-links/new", InviteLinkNewLive, :new

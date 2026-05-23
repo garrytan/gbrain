@@ -19,6 +19,21 @@ defmodule GBrainWeb.Endpoint do
   # localhost. `:http_only` is always safe; no Plug.Conn user of the
   # session needs JS access.
   #
+  # `:max_age` makes the cookie persistent across browser restarts.
+  # Without it Plug.Session emits a session cookie that dies when the
+  # browser closes, forcing users to re-sign-in every morning. The
+  # cookie still just points at a `sessions` row id — server-side
+  # revocation (sign-out, password change, admin kill) takes effect
+  # immediately regardless of cookie lifetime.
+  #
+  # The number is the *outer* envelope. `FetchCurrentUser` writes a
+  # rolling-touch key on every authenticated request, so an active
+  # user's cookie effectively never reaches this max. The DB-side row
+  # has its own 30-day idle timeout (`Accounts.@idle_timeout_seconds`)
+  # — that's the real "have you been around lately" check; the cookie
+  # max_age just outlives normal activity gaps so the rolling reset
+  # has time to fire.
+  #
   # See docs/identity-model.md for why encryption matters here.
   @session_options [
     store: :cookie,
@@ -27,7 +42,8 @@ defmodule GBrainWeb.Endpoint do
     encryption_salt: "2668sVgZ",
     same_site: "Lax",
     http_only: true,
-    secure: Mix.env() == :prod
+    secure: Mix.env() == :prod,
+    max_age: 120 * 24 * 60 * 60
   ]
 
   @doc false

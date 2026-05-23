@@ -75,7 +75,7 @@ defmodule GBrainWeb.Workspace.AccountIdentityConfirmationLive do
             {:noreply,
              socket
              |> put_flash(:info, "Disconnected #{removed.email}.")
-             |> redirect(to: ~p"/workspace/account")}
+             |> redirect(to: ~p"/workspace/account/profile")}
 
           {:error, :last_identity} ->
             # Race window: another tab disconnected the other identity
@@ -86,11 +86,11 @@ defmodule GBrainWeb.Workspace.AccountIdentityConfirmationLive do
                :error,
                "Your last Google account can't be disconnected. Link another first."
              )
-             |> redirect(to: ~p"/workspace/account")}
+             |> redirect(to: ~p"/workspace/account/profile")}
         end
 
       _ ->
-        {:noreply, redirect(socket, to: ~p"/workspace/account")}
+        {:noreply, redirect(socket, to: ~p"/workspace/account/profile")}
     end
   end
 

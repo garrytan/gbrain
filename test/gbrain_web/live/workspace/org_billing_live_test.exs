@@ -66,28 +66,42 @@ defmodule GBrainWeb.Workspace.OrgBillingLiveTest do
       assert html =~ "Add $100 credits"
     end
 
-    test "auto-recharge button reflects current state and toggles on click",
+    test "auto-recharge card links to the dedicated sub-page (not an inline toggle)",
          %{conn: conn, org: org} do
-      {:ok, view, _html} = live(conn, ~p"/workspace/orgs/#{org.id}/billing")
+      {:ok, _view, html} = live(conn, ~p"/workspace/orgs/#{org.id}/billing")
 
-      assert render(view) =~ "On — recharge automatically"
-
-      view |> element("button[phx-click=toggle_auto_recharge]") |> render_click()
-
-      assert render(view) =~ "Off — pause when out"
-      reloaded = Repo.get(Orgs.Org, org.id)
-      assert reloaded.auto_recharge_enabled == false
+      assert html =~ "Auto-recharge"
+      assert html =~ "/workspace/orgs/#{org.id}/billing/auto-recharge"
+      # Inline form / toggle moved to its own page. The phx event names
+      # for the auto-recharge handlers should not appear on this surface.
+      refute html =~ "phx-submit=\"update_threshold\""
+      refute html =~ "phx-click=\"toggle_auto_recharge\""
     end
 
-    test "threshold form persists a new dollar amount", %{conn: conn, org: org} do
-      {:ok, view, _html} = live(conn, ~p"/workspace/orgs/#{org.id}/billing")
+    test "auto-recharge card subtitle reflects on/off state", %{conn: conn, org: org} do
+      {:ok, _view, html_on} = live(conn, ~p"/workspace/orgs/#{org.id}/billing")
+      assert html_on =~ "Recharges when balance drops below"
 
-      view
-      |> form("form[phx-submit=update_threshold]", %{threshold_dollars: "50"})
-      |> render_submit()
+      org
+      |> Ecto.Changeset.change(auto_recharge_enabled: false)
+      |> Repo.update!()
 
-      reloaded = Repo.get(Orgs.Org, org.id)
-      assert reloaded.auto_recharge_below_cents == 5000
+      {:ok, _view, html_off} = live(conn, ~p"/workspace/orgs/#{org.id}/billing")
+      assert html_off =~ "Off. Brain pauses when credits run out."
+    end
+
+    test "non-admin doesn't see admin-only settings cards", %{conn: _conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+      member = user_fixture()
+      {:ok, _} = Orgs.add_member(org, member, :member)
+
+      conn = session_as(build_conn(), member)
+      {:ok, _view, html} = live(conn, ~p"/workspace/orgs/#{org.id}/billing")
+
+      # Settings heading is admin-gated.
+      refute html =~ "Auto-recharge"
+      refute html =~ "Manage subscription on Stripe"
     end
 
     test "credit_frozen shows the support-contact line", %{conn: conn, org: org} do

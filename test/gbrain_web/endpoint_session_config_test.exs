@@ -19,6 +19,9 @@ defmodule GBrainWeb.EndpointSessionConfigTest do
                             top-level navigations so OAuth redirects
                             still work)
     * `secure` in prod    — cookie only sent over HTTPS
+    * `max_age` set       — persistent cookie so users don't have to
+                            re-sign-in every browser restart. Server
+                            still revokes via `sessions` row.
 
   No `domain:` is set on purpose — Phoenix cookies are host-scoped,
   so a compromised sibling subdomain (cookie injection from
@@ -39,6 +42,12 @@ defmodule GBrainWeb.EndpointSessionConfigTest do
     # secure flips with the env; we test that it's :prod-gated rather
     # than asserting on the resolved value (the test runs under :test).
     assert Keyword.get(opts, :secure) == (Mix.env() == :prod)
+
+    # Cookie must survive browser restart (otherwise users re-sign-in
+    # every morning). At least a week; if a future change drops the
+    # field, this test catches it before customers complain again.
+    max_age = Keyword.get(opts, :max_age)
+    assert is_integer(max_age) and max_age >= 7 * 24 * 60 * 60
 
     # host-scoped — never set a Domain attribute
     refute Keyword.has_key?(opts, :domain)

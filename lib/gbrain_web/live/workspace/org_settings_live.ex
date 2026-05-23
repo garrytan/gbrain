@@ -1,15 +1,26 @@
 defmodule GBrainWeb.Workspace.OrgSettingsLive do
   @moduledoc """
-  Org settings page — admin-only — exposes a rename form for the org
-  and surfaces read-only metadata (created date, member count). Sits
-  alongside `/workspace/orgs/:id/members` as the second admin tab on
-  the workspace header.
+  Org settings hub at `/workspace/orgs/:id/settings`. Admin-only.
+
+  The page is a card grid that fans out to every management surface
+  for the workspace — brains, members + invitation links, billing,
+  API key, rename. Each card opens its own page so this surface
+  stays scannable.
+
+  Layout, in scan order:
+
+    * **Hero** — workspace title "_<Name>_ Account" with a vitals
+      strip beneath (created date, member count, brain count). Reads
+      different from the cards below by design: it's the *summary*,
+      they're the actions.
+    * **Settings** — card grid linking to per-resource pages.
+    * **Danger zone** — delete-workspace, gated behind a
+      confirmation page.
   """
 
   use GBrainWeb, :live_view
 
-  alias GBrain.Orgs
-  alias GBrain.Orgs.Org
+  alias GBrain.{Harnesses, Orgs}
   alias GBrainWeb.Workspace.Layout
   import GBrainWeb.Workspace.UI
 
@@ -55,45 +66,14 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
 
   defp assign_state(socket, org, user) do
     members = Orgs.list_members(org)
+    brains = Harnesses.list_for_org(org)
 
     socket
     |> assign(:page_title, "#{org.name} — Settings")
     |> assign(:user, user)
     |> assign(:org, org)
     |> assign(:member_count, length(members))
-    |> assign(:name_form, name_form(org))
-  end
-
-  @impl true
-  def handle_event("validate_name", %{"org" => params}, socket) do
-    changeset =
-      socket.assigns.org
-      |> Org.update_changeset(params)
-      |> Map.put(:action, :validate)
-
-    {:noreply, assign(socket, :name_form, to_form(changeset))}
-  end
-
-  @impl true
-  def handle_event("rename", %{"org" => params}, socket) do
-    case Orgs.update(socket.assigns.org, params) do
-      {:ok, org} ->
-        {:noreply,
-         socket
-         |> assign(:org, org)
-         |> assign(:page_title, "#{org.name} — Settings")
-         |> assign(:name_form, name_form(org))
-         |> put_flash(:info, "Renamed.")}
-
-      {:error, changeset} ->
-        {:noreply, assign(socket, :name_form, to_form(changeset))}
-    end
-  end
-
-  defp name_form(org) do
-    org
-    |> Org.update_changeset(%{})
-    |> to_form()
+    |> assign(:brain_count, length(brains))
   end
 
   @impl true
@@ -108,69 +88,92 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
         other_memberships={@other_memberships}
       />
 
-      <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
-        <.page_header
-          eyebrow={@org.name}
-          eyebrow_navigate={~p"/workspace/orgs/#{@org.id}"}
-          title="Settings"
-        >
-          <:subtitle>Manage this workspace.</:subtitle>
-        </.page_header>
+      <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
+        <%!-- Hero — workspace title + vitals strip. Visually
+              distinct from the settings cards below: bigger type, a
+              tighter info layout, no rule above. ----------------- --%>
+        <section>
+          <h1 class="display text-4xl md:text-5xl tracking-tight leading-[1.05]">
+            <.link
+              navigate={~p"/workspace/orgs/#{@org.id}"}
+              class="underline underline-offset-[6px] decoration-base-content/20 hover:decoration-base-content/60 transition-colors"
+            >
+              {@org.name}
+            </.link>
+            <span class="text-base-content/45">Account</span>
+          </h1>
 
-        <section class="mt-12" aria-labelledby="settings-name">
-          <h2 id="settings-name" class="display text-xl tracking-tight">Name</h2>
-          <p class="text-sm text-base-content/60 mt-1">
-            How this workspace shows up to everyone in it.
-          </p>
-
-          <.form
-            for={@name_form}
-            phx-change="validate_name"
-            phx-submit="rename"
-            class="mt-4 flex flex-col sm:flex-row gap-3 sm:items-start"
-          >
-            <div class="flex-1">
-              <input
-                type="text"
-                id={@name_form[:name].id}
-                name={@name_form[:name].name}
-                value={Phoenix.HTML.Form.input_value(@name_form, :name)}
-                autocomplete="off"
-                spellcheck="false"
-                aria-label="Workspace name"
-                aria-invalid={@name_form[:name].errors != [] && "true"}
-                aria-describedby={@name_form[:name].errors != [] && "name-error"}
-                class="block w-full rounded-md border border-base-content/20 bg-base-100 px-3.5 py-2.5 text-base focus:border-base-content/55 focus:outline-none focus:ring-1 focus:ring-base-content/20 transition-colors"
-              />
-              <p
-                :for={{msg, _} <- @name_form[:name].errors}
-                id="name-error"
-                class="mt-1.5 text-xs text-error"
-              >
-                {msg}
-              </p>
+          <dl class="mt-6 grid grid-cols-3 gap-x-6 gap-y-2 text-sm border-y border-base-content/10 py-4">
+            <div>
+              <dt class="text-base-content/55 uppercase tracking-[0.18em] text-xs">
+                Brains
+              </dt>
+              <dd class="display text-2xl tracking-tight mt-1 tabular-nums">
+                {@brain_count}
+              </dd>
             </div>
-            <.primary_button>Save</.primary_button>
-          </.form>
-        </section>
-
-        <section class="mt-14" aria-labelledby="settings-details">
-          <h2 id="settings-details" class="display text-xl tracking-tight">Details</h2>
-          <dl class="mt-4 grid grid-cols-[max-content_1fr] gap-x-8 gap-y-3 text-sm">
-            <dt class="text-base-content/55">Created</dt>
-            <dd>{Calendar.strftime(@org.inserted_at, "%B %-d, %Y")}</dd>
-            <dt class="text-base-content/55">Members</dt>
-            <dd>
-              <.link
-                navigate={~p"/workspace/orgs/#{@org.id}/members"}
-                class="hover:underline"
-              >
-                {@member_count} {if @member_count == 1, do: "member", else: "members"}
-              </.link>
-            </dd>
+            <div>
+              <dt class="text-base-content/55 uppercase tracking-[0.18em] text-xs">
+                Members
+              </dt>
+              <dd class="display text-2xl tracking-tight mt-1 tabular-nums">
+                {@member_count}
+              </dd>
+            </div>
+            <div>
+              <dt class="text-base-content/55 uppercase tracking-[0.18em] text-xs">
+                Since
+              </dt>
+              <dd class="display text-2xl tracking-tight mt-1">
+                {Calendar.strftime(@org.inserted_at, "%b %Y")}
+              </dd>
+            </div>
           </dl>
         </section>
 
+        <%!-- Settings card grid — fans out to per-resource pages.
+              Same shape as the harness card on the org dashboard. - --%>
+        <section
+          aria-labelledby="settings-heading"
+          class="mt-16 pt-8 border-t border-base-content/10"
+        >
+          <h2 id="settings-heading" class="display text-2xl tracking-tight">
+            Settings
+          </h2>
+          <p class="mt-2 text-sm text-base-content/55 max-w-prose">
+            Each opens its own page so the surface stays scannable.
+          </p>
+
+          <ul class="mt-4 grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <.settings_card
+              title="Brains"
+              subtitle="Spin up, rename, retire the agents in this workspace."
+              navigate={~p"/workspace/orgs/#{@org.id}/settings/brains"}
+            />
+            <.settings_card
+              title="Members"
+              subtitle="The people in this workspace, plus the invitation links you've minted."
+              navigate={~p"/workspace/orgs/#{@org.id}/members"}
+            />
+            <.settings_card
+              title="Billing"
+              subtitle="Subscription, credits, auto-recharge, brain allowances."
+              navigate={~p"/workspace/orgs/#{@org.id}/billing"}
+            />
+            <.settings_card
+              title="API key"
+              subtitle="Your own Anthropic or OpenAI key for inference. Per-user."
+              navigate={~p"/workspace/account/api-key"}
+            />
+            <.settings_card
+              title="Rename workspace"
+              subtitle={"Right now: " <> @org.name <> "."}
+              navigate={~p"/workspace/orgs/#{@org.id}/settings/rename"}
+            />
+          </ul>
+        </section>
+
+        <%!-- Danger zone -------------------------------------------- --%>
         <.danger_zone
           label="Delete workspace"
           navigate={~p"/workspace/orgs/#{@org.id}/confirmation?intent=destroy"}
@@ -182,6 +185,26 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
         </.danger_zone>
       </main>
     </div>
+    """
+  end
+
+  attr :title, :string, required: true
+  attr :subtitle, :string, required: true
+  attr :navigate, :string, required: true
+
+  defp settings_card(assigns) do
+    ~H"""
+    <li>
+      <.link
+        navigate={@navigate}
+        class="group block p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all min-h-[44px]"
+      >
+        <p class="display text-xl tracking-tight group-hover:text-primary transition-colors">
+          {@title}
+        </p>
+        <p class="text-sm text-base-content/55 mt-1">{@subtitle}</p>
+      </.link>
+    </li>
     """
   end
 end

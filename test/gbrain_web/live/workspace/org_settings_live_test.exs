@@ -54,50 +54,48 @@ defmodule GBrainWeb.Workspace.OrgSettingsLiveTest do
     end
   end
 
-  describe "rename" do
-    setup %{conn: conn} do
-      admin = user_fixture()
-      org = org_fixture(creator: admin, name: "Old Name")
-      {:ok, conn: session_as(conn, admin), admin: admin, org: org}
-    end
-
-    test "renames the org and shows a flash", %{conn: conn, org: org} do
-      {:ok, view, _html} = live(conn, ~p"/workspace/orgs/#{org.id}/settings")
-
-      html =
-        view
-        |> form("form", org: %{name: "New Name"})
-        |> render_submit()
-
-      assert html =~ "New Name"
-      assert Orgs.get(org.id).name == "New Name"
-    end
-
-    test "blank name is rejected", %{conn: conn, org: org} do
-      {:ok, view, _html} = live(conn, ~p"/workspace/orgs/#{org.id}/settings")
-
-      html =
-        view
-        |> form("form", org: %{name: ""})
-        |> render_submit()
-
-      # Inline error renders.
-      assert html =~ "can&#39;t be blank"
-      # Persisted name unchanged.
-      assert Orgs.get(org.id).name == "Old Name"
-    end
-  end
-
-  describe "details" do
-    test "shows member count and creation date", %{conn: conn} do
+  describe "settings hub" do
+    test "renders the vitals strip (brain count, member count, since)", %{conn: conn} do
       admin = user_fixture()
       org = org_fixture(creator: admin)
       member = user_fixture()
       {:ok, _} = Orgs.add_member(org, member, :member)
 
       {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/settings")
-      assert html =~ "2 members"
-      assert html =~ Calendar.strftime(org.inserted_at, "%B %-d, %Y")
+
+      # The hero shows three vital stats. Member count is 2 here
+      # (admin + the added member); brain count is 0 in the fixture.
+      assert html =~ "Brains"
+      assert html =~ "Members"
+      assert html =~ "Since"
+      # Strftime month abbrev for the "Since" stat, e.g. "May 2026"
+      assert html =~ Calendar.strftime(org.inserted_at, "%b %Y")
+    end
+
+    test "links out to per-resource pages via cards", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/settings")
+
+      # Every management surface is reachable from the cards grid.
+      # The rename form has its own page now (matches the
+      # /workspace/account/profile pattern). The Brains card lands
+      # on the management-list view, not the chat dashboard.
+      assert html =~ "/workspace/orgs/#{org.id}/settings/brains"
+      assert html =~ "/workspace/orgs/#{org.id}/members"
+      assert html =~ "/workspace/orgs/#{org.id}/billing"
+      assert html =~ "/workspace/orgs/#{org.id}/settings/rename"
+      assert html =~ "/workspace/account/api-key"
+    end
+
+    test "no inline rename form — that lives at /settings/rename", %{conn: conn} do
+      admin = user_fixture()
+      org = org_fixture(creator: admin)
+
+      {:ok, _view, html} = live(session_as(conn, admin), ~p"/workspace/orgs/#{org.id}/settings")
+
+      refute html =~ ~s|phx-submit="rename"|
     end
   end
 end
