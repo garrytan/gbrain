@@ -1,0 +1,42 @@
+#!/usr/bin/env bash
+#
+# Strip non-deterministic content from `priv/repo/structure.sql` so
+# the file is byte-stable across:
+#
+#   - re-runs of `mix ecto.dump` on the same DB (pg_dump 16+ injects a
+#     random `\restrict <token>` / `\unrestrict <token>` pair on every
+#     run as part of its security feature for binding-restoration)
+#   - different pg_dump minor versions (the `-- Dumped from / by`
+#     banner reads e.g. `17.9 (Homebrew)` locally and `16.14 (Debian)`
+#     in CI)
+#   - pg17 vs pg16 (pg17 emits `SET transaction_timeout = 0;`, pg16
+#     doesn't; only really happens to local devs on Homebrew pg17)
+#
+# Called by `mix structure.refresh` and by the `schema drift` CI job.
+# Both sides must produce the same normalized output or the gate
+# false-alarms on cosmetic drift.
+
+set -euo pipefail
+
+FILE="${1:-priv/repo/structure.sql}"
+
+if [ ! -f "$FILE" ]; then
+  echo "normalize-structure-sql: $FILE not found" >&2
+  exit 1
+fi
+
+# In-place strip. macOS sed wants `-i ''`; GNU sed wants `-i` with no
+# arg. Detect by trying GNU syntax first, falling back to BSD.
+if sed --version >/dev/null 2>&1; then
+  SED_INPLACE=(-i)
+else
+  SED_INPLACE=(-i "")
+fi
+
+sed "${SED_INPLACE[@]}" \
+  -e '/^\\restrict /d' \
+  -e '/^\\unrestrict /d' \
+  -e '/^-- Dumped from database version/d' \
+  -e '/^-- Dumped by pg_dump version/d' \
+  -e '/^SET transaction_timeout = 0;/d' \
+  "$FILE"

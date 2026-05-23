@@ -218,6 +218,10 @@ defmodule GBrainWeb.Router do
   scope "/workspace", GBrainWeb.Workspace do
     pipe_through [:browser, :gated]
 
+    # Org switcher — sets :active_org_id in the session. Switches
+    # which workspace (org) the current user is looking at.
+    post "/switch", OrgSwitchController, :create
+
     get "/harnesses/:harness_id/chat", HarnessChatController, :legacy_redirect
     get "/harnesses/:harness_id/chats/new", HarnessChatController, :create
     post "/harnesses/:harness_id/chats", HarnessChatController, :create

@@ -273,6 +273,24 @@ defmodule GBrain.MixProject do
       ],
       "ecto.setup": ["ecto.create", "ecto.migrate", "run priv/repo/seeds.exs"],
       "ecto.reset": ["ecto.drop", "ecto.setup"],
+      # `mix structure.refresh` regenerates `priv/repo/structure.sql`
+      # from the current migration set. Run after adding/changing a
+      # migration, then commit the snapshot. CI's `schema-drift` gate
+      # fails any PR where the snapshot is out of date.
+      #
+      # The trailing `cmd ./bin/normalize-structure-sql` step strips
+      # non-deterministic content pg_dump emits (random `\restrict`
+      # tokens, the `-- Dumped from version X.Y` banner, the pg17-only
+      # `SET transaction_timeout = 0;` line). Without normalization,
+      # the snapshot drifts every run + diverges between dev (typically
+      # pg17) and CI (pg16) over cosmetic lines that don't reflect
+      # actual schema changes. CI runs the same normalize step before
+      # the diff so the two sides are comparing apples to apples.
+      "structure.refresh": [
+        "cmd MIX_ENV=test mix ecto.reset",
+        "cmd MIX_ENV=test mix ecto.dump",
+        "cmd ./bin/normalize-structure-sql"
+      ],
       test: ["ecto.create --quiet", "ecto.migrate --quiet", "test"],
       "assets.setup": ["tailwind.install --if-missing", "esbuild.install --if-missing"],
       "assets.build": ["compile", "tailwind gbrain", "esbuild gbrain"],

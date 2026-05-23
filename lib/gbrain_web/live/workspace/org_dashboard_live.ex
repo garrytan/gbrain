@@ -117,7 +117,11 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
   def render(%{mode: :not_found} = assigns) do
     ~H"""
     <div class="min-h-dvh flex flex-col">
-      <Layout.header current_user={@user} />
+      <Layout.header
+        current_user={@user}
+        current_membership={@current_membership}
+        other_memberships={@other_memberships}
+      />
 
       <main id="main-content" class="flex-1 max-w-3xl mx-auto w-full px-6 pt-12 pb-16">
         <.page_header eyebrow="Workspace" title="We couldn't find that workspace">
@@ -190,6 +194,8 @@ defmodule GBrainWeb.Workspace.OrgDashboardLive do
         current_user={@user}
         current_org={@org}
         current_user_is_admin?={@is_admin}
+        current_membership={@current_membership}
+        other_memberships={@other_memberships}
         on_dashboard?={true}
       />
 

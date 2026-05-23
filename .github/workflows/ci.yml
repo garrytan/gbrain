@@ -215,6 +215,127 @@ jobs:
       - run: mix migrations.check
 
   # ────────────────────────────────────────────────────────────
+  # Schema drift — fail when `priv/repo/structure.sql` (the
+  # committed snapshot of what the migrated DB looks like) doesn't
+  # match what running the migrations actually produces. Catches:
+  #
+  #   - migrations changed in-place without re-dumping
+  #   - a new migration added without committing the new snapshot
+  #   - the schema.sql artifact tampered with by hand
+  #
+  # When this fails the fix is local:
+  #
+  #     MIX_ENV=test mix ecto.reset
+  #     MIX_ENV=test mix ecto.dump
+  #     git add priv/repo/structure.sql && git commit
+  # ────────────────────────────────────────────────────────────
+
+  schema-drift:
+    name: schema drift (structure.sql)
+    runs-on: ubuntu-latest
+    needs: compile
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGHOST: localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - name: install postgres client (for pg_dump)
+        run: sudo apt-get update && sudo apt-get install -y postgresql-client
+      - run: mix deps.get
+      - run: mix ecto.create --quiet
+      - run: mix ecto.migrate
+      - run: mix ecto.dump
+      - run: ./bin/normalize-structure-sql
+      - name: assert structure.sql is up to date
+        run: |
+          if ! git diff --exit-code -- priv/repo/structure.sql; then
+            echo "::error::priv/repo/structure.sql is out of date."
+            echo "Regenerate locally with:"
+            echo "  mix structure.refresh"
+            echo "Then commit the change."
+            exit 1
+          fi
+
+  # ────────────────────────────────────────────────────────────
+  # Schema audit — verifies every Ecto schema field maps to a real
+  # DB column (and vice versa). Catches the drift class
+  # `structure.sql` can't:
+  #
+  #   - schema declares a field without a migration (uncovered
+  #     fields would rot silently to prod otherwise)
+  #   - migration creates a column that no schema reads (dead
+  #     column or forgotten cleanup)
+  #
+  # Allowlist of intentionally-schemaless tables (oban_*, the
+  # assume-token audit table) lives in the mix task itself with
+  # a `why` comment per entry.
+  # ────────────────────────────────────────────────────────────
+
+  schema-audit:
+    name: schema audit (fields ↔ columns)
+    runs-on: ubuntu-latest
+    needs: compile
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_USER: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      PGUSER: postgres
+      PGPASSWORD: postgres
+      PGHOST: localhost
+    steps:
+      - uses: actions/checkout@v4
+      - uses: erlef/setup-beam@v1
+        with:
+          elixir-version: ${{ env.ELIXIR_VERSION }}
+          otp-version: ${{ env.OTP_VERSION }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            deps
+            _build
+          key: mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-${{ hashFiles('**/mix.lock') }}
+          restore-keys: |
+            mix-${{ env.MIX_ENV }}-${{ env.OTP_VERSION }}-${{ env.ELIXIR_VERSION }}-
+      - run: mix deps.get
+      - run: mix ecto.create --quiet
+      - run: mix ecto.migrate
+      - run: mix gbrain.schema.audit
+
+  # ────────────────────────────────────────────────────────────
   # Autofix — never blocks. Pushes a bot commit to the PR branch
   # if formatting drifts. Only runs on PRs from within the repo
   # (not forks, where the token can't push back).

@@ -157,6 +157,13 @@ Every Dockerfile under `docker/runtimes/<id>/` must include a `HEALTHCHECK` dire
 
 Every migration's `down/0` must either undo the `up/0` cleanly, or raise `Ecto.MigrationError` with a message starting `"irreversible: …"` explaining why. CI runs `mix migrations.check`.
 
+Adding/editing a migration also requires regenerating `priv/repo/structure.sql` — the snapshot of what running every migration produces. The CI `schema-drift` gate runs migrations on a fresh DB, re-dumps, and fails the PR if the committed snapshot differs from the regenerated one. To refresh locally:
+
+```bash
+mix structure.refresh
+git add priv/repo/structure.sql
+```
+
 Default to reversible. The moment you reach for the irreversible escape hatch — typically dropping columns that hold data that can't be rebuilt — say so out loud:
 
 ```elixir
@@ -184,9 +191,15 @@ Concrete rules that follow:
 Four rules apply when reaching across the network to a deployed target — staging, production, future canaries. Full text in [docs/operating-targets.md](docs/operating-targets.md). The headlines:
 
 1. **Production deploys require an explicit, per-deploy go.** Staging is fine to push freely; production needs a direct ask for that specific deploy. gbrain.io is live customer surface.
-2. **Per-target credentials live in two places** — `.envrc` for the per-developer Fly token (`<UPPER_TARGET>_FLY_ACCESS_TOKEN`), `targets/<target>/public.env` for shared non-secret config (`FLY_ORG`). `./gb <target> <cmd>` loads both and auto-injects `--config`.
-3. **Use `./gb` for fly, mix tasks for Elixir work.** Don't wrap flyctl as a mix task to load env — that's `./gb`'s job. `mix gbrain.harness.ssh / .tail` etc. are for genuine Elixir work that touches a target.
-4. **Compute layer ≠ agent-protocol layer.** Tools that touch a Harness go through `Harnesses.*` context functions (which route through `Machines.*` for compute, `OpenClaw.*` for protocol). Don't `docker exec` or `flyctl ssh -C 'openclaw …'` directly.
+2. **Before any production deploy, four gates must be true.** No exceptions:
+   - PR CI is green (every required check passing on the merge commit, not just the PR head).
+   - PR is merged into `main` and your local `main` is up to date with `origin/main` (`git fetch && git status` shows no divergence).
+   - You have an explicit per-deploy go from Brad for *this* deploy.
+   - You confirmed `main` actually contains the change you intend to ship (`git log origin/main --oneline` shows the merge commit). Deploying from a local branch, a detached HEAD, or a stale main is forbidden — production must always trail `origin/main` exactly.
+3. **CI must re-pass on main after merge** before deploy. CI runs per-PR by default; if you can't see a green check on `origin/main` for the commit you're about to deploy, either wait for one or run `mix compile --warnings-as-errors && mix test` locally on `origin/main` first. (We'll move this onto a real CI workflow as a follow-up; until then, the local check is required.)
+4. **Per-target credentials live in two places** — `.envrc` for the per-developer Fly token (`<UPPER_TARGET>_FLY_ACCESS_TOKEN`), `targets/<target>/public.env` for shared non-secret config (`FLY_ORG`). `./gb <target> <cmd>` loads both and auto-injects `--config`.
+5. **Use `./gb` for fly, mix tasks for Elixir work.** Don't wrap flyctl as a mix task to load env — that's `./gb`'s job. `mix gbrain.harness.ssh / .tail` etc. are for genuine Elixir work that touches a target.
+6. **Compute layer ≠ agent-protocol layer.** Tools that touch a Harness go through `Harnesses.*` context functions (which route through `Machines.*` for compute, `OpenClaw.*` for protocol). Don't `docker exec` or `flyctl ssh -C 'openclaw …'` directly.
 
 ## Architecture boundaries
 
@@ -223,7 +236,7 @@ The facade resolves the address via `adapter.endpoint(machine, port)` and return
 
 ## Guardrails
 
-CI runs hard gates (blocking) + autofix (`mix format`) + report tier (Credo, Sobelow, Dialyzer, mix_audit, coverage). Hard gates: `mix compile --warnings-as-errors`, `mix deps.get --check-locked`, `mix xref` cycle ratchet (≤6), `mix test`, `bun test`, secret-scan, `mix migrations.check`. Nightly runs `mix test × 10` with random seeds and opens an issue on any flake. Full breakdown in [docs/guardrails.md](docs/guardrails.md).
+CI runs hard gates (blocking) + autofix (`mix format`) + report tier (Credo, Sobelow, Dialyzer, mix_audit, coverage). Hard gates: `mix compile --warnings-as-errors`, `mix deps.get --check-locked`, `mix xref` cycle ratchet (≤6), `mix test`, `bun test`, secret-scan, `mix migrations.check`, schema-drift (`priv/repo/structure.sql` matches a fresh dump). Nightly runs `mix test × 10` with random seeds and opens an issue on any flake. Full breakdown in [docs/guardrails.md](docs/guardrails.md).
 
 ## Stack
 

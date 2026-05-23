@@ -12,6 +12,10 @@ defmodule GBrainWeb.Workspace.SwitchController do
   knows about. A stranger can't stuff a foreign session id into the
   POST body — the helper silently no-ops when the id isn't in the
   cookie's list, and the cookie is encrypted so they can't forge one.
+
+  Distinct from `OrgSwitchController` which switches *which org the
+  current user is looking at* (the active workspace). This one switches
+  *which user the device is signed in as* — the level above org.
   """
 
   use GBrainWeb, :controller

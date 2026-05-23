@@ -148,6 +148,43 @@ defmodule GBrain.OrgsTest do
       assert org_a.id in orgs
       assert length(orgs) == 1
     end
+
+    test "get_membership/2 returns %{org:, role:} for a member" do
+      user = user_fixture()
+      org = org_fixture(creator: user, name: "Mine")
+
+      assert %{org: %{id: org_id}, role: :admin} = Orgs.get_membership(user, org.id)
+      assert org_id == org.id
+    end
+
+    test "get_membership/2 returns nil when the user isn't a member" do
+      user = user_fixture()
+      stranger = org_fixture(name: "Stranger")
+
+      assert Orgs.get_membership(user, stranger.id) == nil
+    end
+
+    test "get_membership/2 accepts a string org_id" do
+      user = user_fixture()
+      org = org_fixture(creator: user, name: "Mine")
+
+      assert %{org: %{id: id}} = Orgs.get_membership(user, Integer.to_string(org.id))
+      assert id == org.id
+    end
+
+    test "get_membership/2 returns nil for non-integer-parseable strings" do
+      user = user_fixture()
+      _ = org_fixture(creator: user, name: "Mine")
+
+      assert Orgs.get_membership(user, "not-a-number") == nil
+    end
+
+    test "get_membership/2 returns nil for nonexistent org_id" do
+      user = user_fixture()
+      _ = org_fixture(creator: user, name: "Mine")
+
+      assert Orgs.get_membership(user, 999_999_999) == nil
+    end
   end
 
   describe "deletion" do

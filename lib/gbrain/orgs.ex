@@ -336,6 +336,40 @@ defmodule GBrain.Orgs do
     Repo.get_by(Membership, org_id: org_id, user_id: user_id)
   end
 
+  @doc """
+  Find a user's membership by user + org_id. Returns the membership with org
+  preloaded in the same shape as `list_for_user/1` items, or `nil` if the user
+  isn't a member of that org (or the org doesn't exist).
+
+  Tolerates string `org_id` so it can be called directly with a session value
+  or a path param.
+  """
+  @spec get_membership(User.t(), integer() | String.t()) ::
+          %{org: Org.t(), role: atom()} | nil
+  def get_membership(%User{id: user_id}, org_id) do
+    with {:ok, id} <- coerce_id(org_id) do
+      from(m in Membership,
+        where: m.user_id == ^user_id and m.org_id == ^id,
+        join: o in assoc(m, :org),
+        select: %{org: o, role: m.role}
+      )
+      |> Repo.one()
+    else
+      :error -> nil
+    end
+  end
+
+  defp coerce_id(id) when is_integer(id), do: {:ok, id}
+
+  defp coerce_id(id) when is_binary(id) do
+    case Integer.parse(id) do
+      {int, ""} -> {:ok, int}
+      _ -> :error
+    end
+  end
+
+  defp coerce_id(_), do: :error
+
   @doc "Whether a user is an admin in an org."
   @spec admin?(Org.t(), User.t()) :: boolean()
   def admin?(%Org{} = org, %User{} = user) do

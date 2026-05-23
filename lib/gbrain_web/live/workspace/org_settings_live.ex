@@ -104,6 +104,8 @@ defmodule GBrainWeb.Workspace.OrgSettingsLive do
         current_user={@user}
         current_org={@org}
         current_user_is_admin?={true}
+        current_membership={@current_membership}
+        other_memberships={@other_memberships}
       />
 
       <main id="main-content" class="flex-1 max-w-5xl mx-auto w-full px-6 pt-12 pb-16">
