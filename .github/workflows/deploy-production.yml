@@ -1,0 +1,74 @@
+name: deploy-production
+
+# Production deploy via Fly remote builder. Manual trigger only —
+# preserves the "explicit per-deploy go" rule from CLAUDE.md.
+#
+# Failure modes are all visible:
+#   - `fly deploy` exits non-zero  → workflow fails (red X on commit,
+#     committer gets an email from GitHub Actions)
+#   - Fly's `release_command` (`/app/bin/migrate`) fails on the new
+#     image  → Fly aborts the deploy, old machines keep serving,
+#     the workflow surfaces the abort
+#   - A machine crashes during the rolling update  → Fly health
+#     checks fail, deploy aborts, old machines keep serving
+#   - BEAM-level crashes after boot land in Sentry via the existing
+#     `Sentry.LoggerHandler` we attach in Application.start/2
+#
+# To trigger: `gh workflow run deploy-production` (or use the
+# GitHub UI's "Run workflow" button under the Actions tab).
+
+on:
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Short reason for this deploy (shows up in the workflow run name)"
+        required: false
+        default: "manual deploy"
+
+run-name: "deploy-production · ${{ github.event.inputs.reason }} · ${{ github.sha }}"
+
+concurrency:
+  # Only one production deploy at a time. A second run waits for the
+  # first to finish rather than racing against it.
+  group: deploy-production
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: fly deploy (production)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment:
+      name: production
+      url: https://gbrain.io
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # Deploy whatever's on main right now. The workflow_dispatch
+          # ref is the branch the user picked when triggering; we
+          # accept that, since main is the only branch this should
+          # ever fire on in practice and the ruleset blocks
+          # non-main divergence.
+          ref: ${{ github.ref }}
+
+      - name: install flyctl
+        uses: superfly/flyctl-actions/setup-flyctl@master
+
+      - name: confirm we're shipping main
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::deploy-production must run on main. ref=${GITHUB_REF}"
+            exit 1
+          fi
+
+      - name: fly deploy
+        env:
+          FLY_API_TOKEN: ${{ secrets.PRODUCTION_FLY_API_TOKEN }}
+        run: |
+          flyctl deploy \
+            --remote-only \
+            --config targets/production/fly.toml \
+            --image-label "deploy-${GITHUB_SHA:0:7}"
