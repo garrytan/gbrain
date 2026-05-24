@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.36.1.0] - 2026-05-23
+
+### Fixed
+- **Stopped publicly serving source-like files under `/assets/`.** A public post called out garryslist.org for serving raw `.tsx` React source, vitest test files, Propshaft's `.manifest.json` (a 36 KB map of every internal asset name), and source maps with full `sourcesContent` embedded (e.g. `/assets/ChatApp-*.js.map` was a 3.7 MB JSON containing every TSX file). All four leaks reproduced against `https://garryslist.org/` and are now closed. New `BlockSensitiveAssetsMiddleware` (`lib/block_sensitive_assets_middleware.rb`) sits second in the Rack stack and 404s every HTTP method for `/assets/*` URLs matching `.tsx`, `.ts`, `.map`, `.manifest.json`, or anything under `test_mocks/`. The middleware percent-decodes `PATH_INFO` before matching so `%2E`/`%2F` smuggling (`/assets/ChatApp%2Etsx`, `/assets/test_mocks%2Factioncable.js`) cannot bypass the regex, and has the multiline flag so an embedded newline cannot slip past `.*`. The 404 response is bare (no body, `content-length: 0`, `cache-control: no-store`) so a CDN cannot cache the block past a future regex change. Propshaft 1.x's `config.assets.excluded_paths` cannot subdirectory-exclude (it only removes whole load-path entries by exact string match, and Rails 8 adds `app/javascript/` itself as the load path), so the middleware is the sole defensive layer until the P3 refactor that moves raw-served JS out of `app/javascript/` lands. Production sourcemap removal plus the Sentry source-map upload pipeline (`@sentry/cli`, `release`/`dist` injection in `sentryInit.ts`, BuildKit secret plumbing) is tracked as a P1 follow-up in `TODOS.md`. Integration plus unit tests cover every regex alternation, all HTTP methods, percent-encoded bypass attempts, embedded newlines, response header shape, and the legitimate-asset passthrough regression check.
+
 ## [1.36.0.1] - 2026-05-23
 
 ### Fixed

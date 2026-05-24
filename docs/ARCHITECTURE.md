@@ -151,6 +151,8 @@ Split-view editor where admins collaborate with a Sonnet agent to improve posts.
 **Dev workflow:** `bin/dev` runs `npm run watch` alongside Rails server.
 **Build:** `npm run build` (runs automatically in Dockerfile for production).
 
+**Asset-leak guard (`lib/block_sensitive_assets_middleware.rb`):** Propshaft 1.x has no extension allowlist and `app/javascript/` is on its load path, mixing legitimately-served JS (`application.js`, importmap pins) with raw `.tsx`/`.ts` source, vitest `test_mocks/`, the `.manifest.json` index, and esbuild `.map` files. `config.assets.excluded_paths` cannot subdirectory-exclude (it only removes whole load-path entries). A Rack middleware sits second in the stack (right after `FlyClientIpMiddleware`, before any static-file middleware) and 404s every HTTP method for `/assets/*` matching `.tsx`, `.ts`, `.map`, `.manifest.json`, or `test_mocks/`. It percent-decodes `PATH_INFO` before matching so `%2E`/`%2F` smuggling cannot bypass the regex. Production esbuild builds run without `--sourcemap` so no `.map` files ship. See `config/initializers/assets.rb` for the full rationale.
+
 ### Hotwire/Turbo Patterns
 
 **POST redirects must use `status: :see_other`:**
