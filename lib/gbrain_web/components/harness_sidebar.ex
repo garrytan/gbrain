@@ -52,6 +52,11 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
   attr :status, :atom, required: true
   attr :section, :any, required: true
 
+  attr :chat, :map,
+    default: nil,
+    doc:
+      "when set, the mobile topbar shows the chat name as the headline and the brain name + status as the smaller subtitle. Use on chat pages where the chat is the active context, not the brain."
+
   def mobile_brain_topbar(assigns) do
     assigns = assign(assigns, :nav, nav_for(assigns))
 
@@ -59,6 +64,8 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
     <SubjectSidebar.mobile_topbar
       user={@user}
       subject={@harness}
+      title={@chat && chat_display_name(@chat)}
+      subtitle={@chat && @harness.name}
       back_path={~p"/workspace"}
       back_title="Back to all agents"
       status={@status}
@@ -69,6 +76,9 @@ defmodule GBrainWeb.Workspace.HarnessSidebar.Components do
     />
     """
   end
+
+  defp chat_display_name(%{name: name}) when is_binary(name) and name != "", do: name
+  defp chat_display_name(_), do: "New chat"
 
   defp nav_for(%{harness: harness, user: user}) do
     nav = [

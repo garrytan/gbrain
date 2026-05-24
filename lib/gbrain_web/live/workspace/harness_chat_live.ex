@@ -863,6 +863,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
         <.mobile_brain_topbar
           user={@user}
           harness={@harness}
+          chat={@chat}
           status={@status}
           section={{:chat, @chat.id}}
         />
@@ -1221,11 +1222,20 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
             phx-update="ignore"
             class="flex-1 self-stretch px-3 py-2 bg-transparent focus:outline-none text-base-content placeholder:text-base-content/40 resize-none leading-6 max-h-60 overflow-y-auto"
           >{Phoenix.HTML.Form.input_value(@chat_form, :content)}</textarea>
+          <%!-- Ghost button that visually rhymes with the photo-attach
+                label on the other side of the textarea. Up-arrow
+                glyph reads as "push this into the chat above," which
+                is what Send does. Same tap-target floor + same
+                muted-→-default hover treatment so the composer
+                bookends balance instead of one side being a loud
+                orange pill. --%>
           <button
             type="submit"
-            class="shrink-0 px-5 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
+            aria-label="Send message"
+            class="shrink-0 inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 rounded-full text-base-content/45 hover:text-base-content transition-colors"
           >
-            Send
+            <.icon name="hero-arrow-up" class="size-5" />
+            <span class="sr-only">Send message</span>
           </button>
         </div>
       </.form>

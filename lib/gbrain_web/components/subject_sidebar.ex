@@ -20,7 +20,8 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   use Phoenix.Component
   use GBrainWeb, :verified_routes
 
-  import GBrainWeb.HarnessComponents, only: [status_pill: 1]
+  import GBrainWeb.HarnessComponents,
+    only: [status_pill: 1, status_dot_class: 1, status_label: 1]
 
   @typedoc """
   Nav item shape: an atom-keyed map. `:section` is matched against
@@ -86,6 +87,16 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   attr :section, :any, required: true
   attr :nav, :list, required: true
 
+  attr :title, :string,
+    default: nil,
+    doc:
+      "override the headline displayed in the topbar. Defaults to `subject.name`. Use to surface the active sub-context (e.g., the current chat name) when the subject (e.g., the brain) is secondary."
+
+  attr :subtitle, :string,
+    default: nil,
+    doc:
+      "small line under the headline. Rendered with the status pill alongside. Typically the subject name when `title` is set to the sub-context."
+
   attr :menu_id_prefix, :string,
     default: "subject",
     doc: "prefix for mobile menu DOM IDs"
@@ -98,7 +109,20 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
     ~H"""
     <div class="md:hidden border-b border-base-content/10 px-5 py-3 flex items-center justify-between gap-3">
       <div class="min-w-0">
-        <p class="display text-base leading-tight truncate">{@subject.name}</p>
+        <p class="display text-base leading-tight truncate">
+          {@title || @subject.name}
+        </p>
+        <p
+          :if={@subtitle}
+          class="mt-0.5 text-sm text-base-content/55 truncate flex items-center gap-2"
+        >
+          <span class={["inline-block w-1.5 h-1.5 rounded-full shrink-0", status_dot_class(@status)]}>
+          </span>
+          <span class="truncate">
+            {@subtitle}
+            <span class="text-base-content/40">· {status_label(@status)}</span>
+          </span>
+        </p>
       </div>
       <button
         id={"#{@menu_id_prefix}-menu-toggle"}
