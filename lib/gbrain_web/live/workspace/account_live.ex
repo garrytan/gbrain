@@ -147,12 +147,9 @@ defmodule GBrainWeb.Workspace.AccountLive do
                 <button
                   type="submit"
                   class="group block w-full text-left p-6 rounded-2xl border border-base-content/10 hover:border-base-content/30 hover:bg-base-200/40 transition-all min-h-[44px]"
-                  aria-label={"Switch to #{sess_user.name || sess_user.email}"}
+                  aria-label={"Switch to #{sess_user.email}"}
                 >
                   <p class="display text-xl tracking-tight truncate group-hover:text-primary transition-colors">
-                    {sess_user.name || sess_user.email}
-                  </p>
-                  <p class="text-sm text-base-content/55 truncate mt-1">
                     {sess_user.email}
                   </p>
                 </button>
