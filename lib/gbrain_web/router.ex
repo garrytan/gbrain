@@ -336,6 +336,7 @@ defmodule GBrainWeb.Router do
     live_session :ministry,
       on_mount: [{GBrainWeb.Ministry.Auth, :require_admin}] do
       live "/", IndexLive, :index
+      live "/customers", CustomersLive, :index
       live "/harnesses", HarnessesLive, :index
       live "/harnesses/:harness_id/activity", HarnessActivityLive, :show
       live "/harnesses/:harness_id/skills", HarnessSkillsLive, :show

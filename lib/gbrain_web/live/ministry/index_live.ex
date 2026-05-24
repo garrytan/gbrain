@@ -32,6 +32,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
     activations = Harnesses.new_per_week(12)
     revenue = Harnesses.new_mrr_per_week(12)
     current_mrr_cents = Harnesses.current_mrr_cents()
+    recent_signups = Harnesses.recent_paid_signups(5)
 
     {:ok,
      socket
@@ -43,6 +44,7 @@ defmodule GBrainWeb.Ministry.IndexLive do
      |> assign(:activations, activations)
      |> assign(:revenue, revenue)
      |> assign(:current_mrr_cents, current_mrr_cents)
+     |> assign(:recent_signups, recent_signups)
      |> assign(:activation_growth_pct, week_over_week_growth(activations, & &1.count))
      |> assign(:revenue_growth_pct, week_over_week_growth(revenue, & &1.cents))}
   end
@@ -122,8 +124,33 @@ defmodule GBrainWeb.Ministry.IndexLive do
             empty_label="awaiting first paid plan"
           />
         </div>
+      </section>
 
-        <p class="mt-8 text-sm text-base-content/50">
+      <section aria-labelledby="customers-heading" class="px-4 sm:px-8 pt-2 pb-12">
+        <.section_header
+          id="customers-heading"
+          title="recent customers"
+          hint="newest paid signup first"
+          size={:lg}
+        />
+
+        <.recent_signup_list
+          rows={@recent_signups}
+          empty_label="no paid signups yet"
+        />
+
+        <p :if={@recent_signups != []} class="mt-6 text-sm">
+          <.link
+            navigate={~p"/ministry/customers"}
+            class="text-base-content/65 hover:text-base-content underline underline-offset-4 decoration-base-content/25 hover:decoration-base-content/60 transition-colors"
+          >
+            All paying customers →
+          </.link>
+        </p>
+      </section>
+
+      <section class="px-4 sm:px-8 pb-12">
+        <p class="text-sm text-base-content/50">
           Surface drill-ins live in the sidebar.
           <span class="display-italic text-base-content/65">Pages</span>
           for the catalog of brains,
@@ -135,6 +162,54 @@ defmodule GBrainWeb.Ministry.IndexLive do
     </.chrome>
     """
   end
+
+  # ── Recent customers list ───────────────────────────────────────
+
+  attr :rows, :list, required: true
+  attr :empty_label, :string, required: true
+
+  defp recent_signup_list(assigns) do
+    ~H"""
+    <%= if @rows == [] do %>
+      <p class="mt-6 text-sm text-base-content/50 italic">{@empty_label}</p>
+    <% else %>
+      <ul class="mt-6 divide-y divide-base-content/10 border-y border-base-content/10">
+        <li
+          :for={row <- @rows}
+          class="py-4 grid grid-cols-1 sm:grid-cols-[1fr_auto] gap-2 sm:gap-6 items-baseline"
+        >
+          <div class="min-w-0">
+            <p class="text-base text-base-content/90">
+              {payor_display(row.payor)}
+              <span class="text-base-content/45">·</span>
+              <span class="text-base-content/65">{row.org.name}</span>
+            </p>
+            <p class="mt-0.5 text-sm text-base-content/55 truncate">
+              {payor_email(row.payor)} · brain "{row.harness.name}" · plan
+              <code class="font-mono text-xs">{row.plan_id}</code>
+            </p>
+          </div>
+          <p class="text-sm text-base-content/55 tabular-nums whitespace-nowrap">
+            {format_purchase_time(row.purchased_at)}
+          </p>
+        </li>
+      </ul>
+    <% end %>
+    """
+  end
+
+  defp payor_display(%{name: name}) when is_binary(name) and name != "", do: name
+  defp payor_display(%{email: email}) when is_binary(email), do: email
+  defp payor_display(_), do: "—"
+
+  defp payor_email(%{email: email}) when is_binary(email), do: email
+  defp payor_email(_), do: ""
+
+  defp format_purchase_time(%DateTime{} = dt) do
+    Calendar.strftime(dt, "%b %-d, %Y · %H:%M UTC")
+  end
+
+  defp format_purchase_time(_), do: ""
 
   # ── Ticker strip ────────────────────────────────────────────────
 

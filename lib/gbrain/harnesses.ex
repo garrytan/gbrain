@@ -1138,6 +1138,59 @@ defmodule GBrain.Harnesses do
   end
 
   @doc """
+  Recent paid signups for the operator surface — most recent first.
+  One row per paid entitlement (i.e. one row per purchase event), so
+  a single user buying two brains shows up twice. Each row carries:
+
+    * `:harness` — the brain that got provisioned
+    * `:org` — the workspace it belongs to
+    * `:payor` — the user paying (org's `payor_user_id`)
+    * `:plan_id` — which plan they bought (resolve via `Plans.get/1`)
+    * `:purchased_at` — when the entitlement row was created (the
+      moment Stripe Checkout finalized; close enough to "signup")
+
+  Filters to `stripe_subscription_id IS NOT NULL` so admin grants,
+  comp brains, and unprovisioned drafts don't show up.
+
+  Used by `/ministry` (5 most recent inline) and `/ministry/customers`
+  (full list).
+  """
+  @spec recent_paid_signups(pos_integer() | :all) :: [
+          %{
+            harness: Harness.t(),
+            org: Org.t(),
+            payor: GBrain.Accounts.User.t() | nil,
+            plan_id: String.t(),
+            purchased_at: DateTime.t()
+          }
+        ]
+  def recent_paid_signups(limit \\ 5) do
+    base =
+      from(e in Entitlement,
+        where: not is_nil(e.stripe_subscription_id),
+        join: h in Harness,
+        on: h.id == e.harness_id,
+        join: o in Org,
+        on: o.id == h.org_id,
+        left_join: u in GBrain.Accounts.User,
+        on: u.id == o.payor_user_id,
+        order_by: [desc: e.inserted_at],
+        select: %{
+          harness: h,
+          org: o,
+          payor: u,
+          plan_id: e.plan_id,
+          purchased_at: e.inserted_at
+        }
+      )
+
+    case limit do
+      :all -> Repo.all(base)
+      n when is_integer(n) and n > 0 -> from(q in base, limit: ^n) |> Repo.all()
+    end
+  end
+
+  @doc """
   True when this harness's current machine was inserted recently
   enough that its plugin HTTP servers (notes / cron / etc.) may not
   be answering yet, even though the chat gateway is up. Pages/Schedule/

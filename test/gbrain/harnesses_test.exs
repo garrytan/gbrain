@@ -736,4 +736,58 @@ defmodule GBrain.HarnessesTest do
       assert {"gbrain.harness_id", Integer.to_string(harness.id)} in mach_labels
     end
   end
+
+  describe "recent_paid_signups/1" do
+    test "returns paid entitlements newest first, joined to org + payor" do
+      payor_a = user_fixture(%{email: "a@example.com", name: "Alice"})
+      org_a = org_fixture(%{creator: payor_a, name: "Acme"})
+      h_a = harness_fixture(org_a, %{name: "Alpha"})
+      {:ok, _} = Harnesses.record_entitlement(h_a, "sub_a", "explorer")
+
+      payor_b = user_fixture(%{email: "b@example.com"})
+      org_b = org_fixture(%{creator: payor_b, name: "Beam Co"})
+      h_b = harness_fixture(org_b, %{name: "Beta"})
+      {:ok, _} = Harnesses.record_entitlement(h_b, "sub_b", "explorer")
+
+      [first, second] = Harnesses.recent_paid_signups(5)
+
+      # Newest first → the second one inserted shows up at the top.
+      assert first.harness.id == h_b.id
+      assert first.org.id == org_b.id
+      assert first.payor.email == "b@example.com"
+      assert first.plan_id == "explorer"
+
+      assert second.harness.id == h_a.id
+      assert second.payor.name == "Alice"
+    end
+
+    test "filters out comp / admin-provisioned brains (no stripe_subscription_id)" do
+      org = org_fixture()
+      _comp_harness = harness_fixture(org)
+      # No record_entitlement call → no entitlement row → comp signup.
+
+      paid_harness = harness_fixture(org, %{name: "Paid"})
+      {:ok, _} = Harnesses.record_entitlement(paid_harness, "sub_paid", "explorer")
+
+      rows = Harnesses.recent_paid_signups(5)
+      ids = Enum.map(rows, & &1.harness.id)
+      assert ids == [paid_harness.id]
+    end
+
+    test ":all returns every paid signup, no limit" do
+      payor = user_fixture()
+      org = org_fixture(%{creator: payor})
+
+      ids =
+        for i <- 1..8 do
+          h = harness_fixture(org, %{name: "Brain #{i}"})
+          {:ok, _} = Harnesses.record_entitlement(h, "sub_#{i}", "explorer")
+          h.id
+        end
+
+      rows = Harnesses.recent_paid_signups(:all)
+      assert length(rows) == 8
+      assert Enum.map(rows, & &1.harness.id) == Enum.reverse(ids)
+    end
+  end
 end
