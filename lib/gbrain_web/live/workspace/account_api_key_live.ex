@@ -208,9 +208,10 @@ defmodule GBrainWeb.Workspace.AccountApiKeyLive do
         </h1>
 
         <p class="mt-4 text-base text-base-content/65 max-w-prose leading-relaxed">
-          Paste your own Anthropic or OpenAI key and your brains use it for
-          every chat instead of ours. We validate the key against the
-          provider and store it encrypted. Replace or remove it any time.
+          Paste your own Anthropic or OpenAI API key here and every brain in
+          your workspace will use it for every chat. You pay your provider
+          directly for usage — we don't bill you for it. Validated against
+          the provider, stored encrypted. Replace or remove any time.
         </p>
 
         <div :if={@inference_provider} class="mt-10">
@@ -223,7 +224,7 @@ defmodule GBrainWeb.Workspace.AccountApiKeyLive do
                 {@inference_key_hint}
               </p>
               <p class="mt-1 text-sm text-base-content/55">
-                Active. Used for every chat from your brains.
+                Active. Every brain in your workspace uses this key for chat.
               </p>
             </div>
             <button
