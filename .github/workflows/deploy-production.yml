@@ -1,7 +1,18 @@
 name: deploy-production
 
-# Production deploy via Fly remote builder. Manual trigger only —
-# preserves the "explicit per-deploy go" rule from CLAUDE.md.
+# Production deploys. Two triggers:
+#
+#   1. `workflow_run`  — the normal path. When CI completes
+#      successfully on `main`, this fires automatically and ships
+#      gbrain.io to that commit. All the hard gates (compile, test,
+#      schema-drift, schema-audit, migrations, secret scan, …) are
+#      inside the CI workflow; if any fails, CI's conclusion isn't
+#      `success` and we don't deploy.
+#
+#   2. `workflow_dispatch`  — the break-glass. For when you're on
+#      the road and need to push a button, or you want to redeploy
+#      the current `main` SHA without a new merge. Same Fly deploy
+#      mechanics either way.
 #
 # Failure modes are all visible:
 #   - `fly deploy` exits non-zero  → workflow fails (red X on commit,
@@ -13,11 +24,12 @@ name: deploy-production
 #     checks fail, deploy aborts, old machines keep serving
 #   - BEAM-level crashes after boot land in Sentry via the existing
 #     `Sentry.LoggerHandler` we attach in Application.start/2
-#
-# To trigger: `gh workflow run deploy-production` (or use the
-# GitHub UI's "Run workflow" button under the Actions tab).
 
 on:
+  workflow_run:
+    workflows: ["CI"]
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       reason:
@@ -25,7 +37,14 @@ on:
         required: false
         default: "manual deploy"
 
-run-name: "deploy-production · ${{ github.event.inputs.reason }} · ${{ github.sha }}"
+# Run-name carries the trigger so the Actions timeline is readable.
+# For workflow_run we don't have a user-supplied reason; we show the
+# CI run's head_branch + SHA short. For manual dispatches we show the
+# operator's reason.
+run-name: >-
+  ${{ github.event_name == 'workflow_dispatch'
+      && format('deploy-production · {0} · {1}', github.event.inputs.reason, github.sha)
+      || format('deploy-production · auto (CI green on main) · {0}', github.event.workflow_run.head_sha) }}
 
 concurrency:
   # Only one production deploy at a time. A second run waits for the
@@ -39,6 +58,15 @@ permissions:
 jobs:
   deploy:
     name: fly deploy (production)
+    # Gate the workflow_run path on CI having actually succeeded.
+    # `workflow_run` fires for every CI completion regardless of
+    # conclusion (success / failure / cancelled), so we have to
+    # filter. The dispatch path skips the filter — that's the whole
+    # point of the break-glass.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.head_branch == 'main')
     runs-on: ubuntu-latest
     timeout-minutes: 20
     environment:
@@ -47,21 +75,34 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          # Deploy whatever's on main right now. The workflow_dispatch
-          # ref is the branch the user picked when triggering; we
-          # accept that, since main is the only branch this should
-          # ever fire on in practice and the ruleset blocks
-          # non-main divergence.
-          ref: ${{ github.ref }}
+          # For workflow_run we pin to the exact SHA CI passed on, in
+          # case main has moved ahead since CI completed. For
+          # workflow_dispatch we use whatever ref the operator
+          # picked (should be main; the "confirm we're shipping main"
+          # step below enforces that).
+          ref: >-
+            ${{ github.event_name == 'workflow_run'
+                && github.event.workflow_run.head_sha
+                || github.ref }}
 
       - name: install flyctl
         uses: superfly/flyctl-actions/setup-flyctl@master
 
       - name: confirm we're shipping main
         run: |
-          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
-            echo "::error::deploy-production must run on main. ref=${GITHUB_REF}"
-            exit 1
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+              echo "::error::deploy-production must run on main. ref=${GITHUB_REF}"
+              exit 1
+            fi
+          else
+            # workflow_run path — the branch filter and the `if:` on
+            # the job already ensured this, but assert anyway so
+            # nobody loosens the filter later without noticing.
+            if [ "${{ github.event.workflow_run.head_branch }}" != "main" ]; then
+              echo "::error::deploy-production auto-trigger fired on non-main branch: ${{ github.event.workflow_run.head_branch }}"
+              exit 1
+            fi
           fi
 
       - name: fly deploy

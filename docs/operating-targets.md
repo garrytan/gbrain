@@ -3,26 +3,54 @@
 When an agent (or a human) reaches across the network to a deployed
 target — staging, production, future canaries — four rules apply.
 
-## Rule 0a. Production deploys require an explicit, per-deploy go.
+## Rule 0a. Production deploys ride CI. Merge to `main` + green CI = automatic deploy.
 
-Staging is the iteration target. `./gb staging fly deploy` after every
-piece of work is fine and doesn't need a fresh ask. Production is
-different. **Never run `./gb production fly deploy` (or any
-production-touching deploy command) unless the user has authorized
-this specific deploy.**
+The `deploy-production` workflow has a `workflow_run` trigger that
+fires the moment the CI workflow completes successfully on a
+main-branch commit. Hard gates (compile, test, schema-drift,
+schema-audit, migrations, secret scan, …) live inside CI; if any
+fails, CI's conclusion isn't `success` and the auto-deploy never
+starts. A red CI on `main` parks gbrain.io on the previous deploy
+until the next green commit lands.
 
-- "Deploy to staging" / "land it" / "ship it" / "push it" → staging
-  only. Don't follow up with a production deploy by default.
-- "Deploy to production" / "deploy to prod" / explicit `./gb production`
-  invocation → green light for that one deploy.
-- Pushing to `main` is fine and doesn't deploy anything. Push freely;
-  the deploy command is the gate.
-- After staging is green, surface a "ready for prod when you want it"
-  line in chat — don't reach for the production deploy command
-  yourself.
-- gbrain.io is live customer surface; production breakage hits paying
-  customers + invited BYOK testers immediately. The cost of pausing
-  to confirm is low; the cost of an unwanted production deploy isn't.
+The corollary: "is this safe to ship to gbrain.io?" reduces to "is
+this safe to merge to main?" Anything you'd want a human to think
+twice about before deploying needs to be caught at the merge gate
+(CI checks, schema-drift, review on the PR) — not after.
+
+### The break-glass: `workflow_dispatch`
+
+Same workflow exposes a manual button for cases the auto path
+doesn't cover:
+
+- You're on the road and need to ship a fix from your phone.
+- A transient Fly API failure killed the auto-deploy; you want to
+  re-fire on the same SHA without a new merge.
+- You want to ship out-of-band — say, redeploy `main` after rotating
+  a secret in Fly without touching the code.
+
+```sh
+gh workflow run deploy-production -f reason="<one-line why>"
+# or use the "Run workflow" button under the Actions tab
+```
+
+Deploy mechanics are identical to the auto path —
+`fly deploy --remote-only` against `targets/production/fly.toml`,
+release_command runs migrations, health checks gate the rolling
+update. The manual path doesn't bypass safety; it just bypasses the
+*trigger*.
+
+### What still applies
+
+- **Staging stays push-freely.** `./gb staging fly deploy` whenever
+  you want — staging is the iteration target.
+- **Deploys go through CI, not your laptop.** The production Fly
+  token lives as a GitHub repo secret. The only time you should run
+  `./gb production fly deploy` from your laptop is for an active
+  incident where waiting for CI would extend the outage.
+- **Pushing to `main` is the deploy.** No more "land it and I'll
+  deploy later." If you don't want the world to see something yet,
+  don't merge it.
 
 ## Rule 0a-1. Closed targets need a gate-bypass token for anonymous access.
 
