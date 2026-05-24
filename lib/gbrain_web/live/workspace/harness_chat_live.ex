@@ -75,6 +75,11 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
              |> assign(:agent_present?, agent_present?(harness))
              |> assign(:provision_job, Harnesses.last_provision_job(harness))
              |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
+             |> allow_upload(:chat_image,
+               accept: ~w(.png .jpg .jpeg .webp .gif),
+               max_entries: 1,
+               max_file_size: 8_000_000
+             )
              |> assign(:renaming?, false)
              |> assign(:rename_form, rename_form(chat))
              |> assign(:messages, messages)
@@ -307,6 +312,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   end
 
   @impl true
+  def handle_event("validate_compose", _params, socket), do: {:noreply, socket}
+
+  def handle_event("cancel-chat-image", %{"ref" => ref}, socket) do
+    {:noreply, cancel_upload(socket, :chat_image, ref)}
+  end
+
   def handle_event("send", %{"chat" => %{"content" => content}}, socket) do
     user = socket.assigns.user
 
@@ -320,6 +331,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
          )}
 
       :ok ->
+        # An operator-attached image is stored at GL up front; its URL is
+        # appended to the message so the brain can later be told "use that
+        # image as the logo for org X" and reference the URL when it
+        # proposes a change set.
+        content = append_chat_images(socket, content)
+
         case Harnesses.send_message(socket.assigns.harness, socket.assigns.chat, user, content) do
           {:ok, msg, event} ->
             chat = socket.assigns.chat
@@ -361,6 +378,49 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # ── Helpers ─────────────────────────────────────────────────────
 
   defp schedule_poll, do: Process.send_after(self(), :poll, @poll_ms)
+
+  # Consume any operator-attached image: store it at Garry's List and
+  # append its URL to the message text. The brain sees the URL in the
+  # conversation and can reference it later ("use that image as the
+  # logo for org X"). A failed upload is dropped silently — the chat
+  # message still goes through.
+  defp append_chat_images(socket, content) do
+    urls =
+      consume_uploaded_entries(socket, :chat_image, fn %{path: path}, entry ->
+        bytes = File.read!(path)
+
+        case GBrain.Garryslist.upload_file(bytes, entry.client_type) do
+          {:ok, %{"url" => url}} when is_binary(url) -> {:ok, url}
+          _ -> {:ok, nil}
+        end
+      end)
+      |> Enum.reject(&is_nil/1)
+
+    case urls do
+      [] ->
+        content
+
+      urls ->
+        refs =
+          Enum.map_join(urls, "\n", fn url ->
+            "🖼 The operator attached an image. It is already stored on Garry's " <>
+              "List at #{url} — a ready-to-use logo_url / photo_url value. If asked " <>
+              "to use this image (as a logo, cover photo, headshot, etc.), pass " <>
+              "#{url} verbatim as that field when you propose the change set. Do " <>
+              "NOT try to open, fetch, or read the file — just reference the path."
+          end)
+
+        [to_string(content), refs] |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
+    end
+  end
+
+  defp compose_upload_error(:too_large), do: "Image is too large (max 8 MB)."
+
+  defp compose_upload_error(:not_accepted),
+    do: "That file type isn't supported — use png, jpg, webp, or gif."
+
+  defp compose_upload_error(:too_many_files), do: "One image at a time."
+  defp compose_upload_error(_), do: "Couldn't attach that image."
 
   # Fire-and-forget: if this is the chat's first user turn (no name yet),
   # ask the auto-titler to derive a 2-5 word title and persist it. PubSub
@@ -744,6 +804,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
                 events={@events}
                 awaiting_reply?={@awaiting_reply?}
                 chat_form={@chat_form}
+                uploads={@uploads}
                 renaming?={@renaming?}
                 rename_form={@rename_form}
                 credit_state={@credit_state}
@@ -814,6 +875,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   attr :events, :list, required: true
   attr :awaiting_reply?, :boolean, required: true
   attr :chat_form, :map, required: true
+  attr :uploads, :map, required: true
   attr :renaming?, :boolean, required: true
   attr :rename_form, :map, required: true
   attr :credit_state, :atom, required: true
@@ -823,6 +885,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     <div
       id="chat-thread"
       phx-hook="ChatScroll"
+      phx-drop-target={@uploads.chat_image.ref}
       class="absolute inset-0 overflow-y-auto overflow-x-hidden px-6 pt-8"
     >
       <div class="max-w-3xl mx-auto">
@@ -854,7 +917,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
       </div>
     </div>
 
-    <.composer chat_form={@chat_form} />
+    <.composer chat_form={@chat_form} uploads={@uploads} />
     """
   end
 
@@ -971,6 +1034,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   # under" effect when scrolling. The textarea + ChatComposer JS hook owns
   # auto-grow, Enter-to-send, and the iOS-friendly clear-and-refocus.
   attr :chat_form, :map, required: true
+  attr :uploads, :map, required: true
 
   defp composer(assigns) do
     ~H"""
@@ -978,24 +1042,54 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
       <.form
         for={@chat_form}
         phx-submit="send"
+        phx-change="validate_compose"
         phx-hook="ChatComposer"
+        phx-drop-target={@uploads.chat_image.ref}
         id="chat-composer"
-        class="pointer-events-auto max-w-3xl mx-auto flex items-end gap-1 pl-2 pr-1.5 py-1.5 rounded-3xl border border-base-content/15 focus-within:border-base-content/50 transition-colors bg-base-100/95 backdrop-blur shadow-lg shadow-base-content/5"
+        class="pointer-events-auto max-w-3xl mx-auto rounded-3xl border border-base-content/15 focus-within:border-base-content/50 transition-colors bg-base-100/95 backdrop-blur shadow-lg shadow-base-content/5"
       >
-        <textarea
-          name="chat[content]"
-          rows="1"
-          placeholder="Send a message…"
-          autocomplete="off"
-          autofocus
-          class="flex-1 px-3 py-2 bg-transparent focus:outline-none text-base-content placeholder:text-base-content/40 resize-none leading-6 max-h-48"
-        >{Phoenix.HTML.Form.input_value(@chat_form, :content)}</textarea>
-        <button
-          type="submit"
-          class="shrink-0 px-5 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
+        <div
+          :for={entry <- @uploads.chat_image.entries}
+          class="flex items-center gap-2 px-4 pt-2 text-xs text-base-content/60"
         >
-          Send
-        </button>
+          <span class="truncate">🖼 {entry.client_name}</span>
+          <button
+            type="button"
+            phx-click="cancel-chat-image"
+            phx-value-ref={entry.ref}
+            class="text-base-content/40 hover:text-error"
+          >
+            remove
+          </button>
+        </div>
+        <div
+          :for={err <- upload_errors(@uploads.chat_image)}
+          class="px-4 pt-2 text-xs text-error"
+        >
+          {compose_upload_error(err)}
+        </div>
+        <div class="flex items-end gap-1 pl-2 pr-1.5 py-1.5">
+          <label
+            class="shrink-0 cursor-pointer px-2 py-2 text-lg leading-none text-base-content/45 hover:text-base-content"
+            title="Attach an image (or drag-drop anywhere in the chat)"
+          >
+            <.live_file_input upload={@uploads.chat_image} class="sr-only" />🖼
+          </label>
+          <textarea
+            name="chat[content]"
+            rows="1"
+            placeholder="Send a message…"
+            autocomplete="off"
+            autofocus
+            class="flex-1 px-3 py-2 bg-transparent focus:outline-none text-base-content placeholder:text-base-content/40 resize-none leading-6 max-h-48"
+          >{Phoenix.HTML.Form.input_value(@chat_form, :content)}</textarea>
+          <button
+            type="submit"
+            class="shrink-0 px-5 py-2 rounded-full bg-primary text-primary-content text-sm font-medium hover:bg-primary/90 transition-colors"
+          >
+            Send
+          </button>
+        </div>
       </.form>
     </div>
     """

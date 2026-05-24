@@ -17,6 +17,7 @@ defmodule GBrain.Harnesses.Messages do
   alias GBrain.Accounts.User
   alias GBrain.Harnesses.{Chat, Chats, Events, Harness, Message, OpenClaw, PendingRegistry}
   alias GBrain.Machines
+  alias GBrain.Orgs
   alias GBrain.Repo
   alias GBrain.Timeline
 
@@ -99,6 +100,50 @@ defmodule GBrain.Harnesses.Messages do
       err ->
         err
     end
+  end
+
+  @doc """
+  Tell the brain something the operator did out-of-band (e.g. confirmed
+  and applied a Garry's List change set). Without this the brain's
+  openclaw session — its only memory — never learns the apply happened,
+  so "was it applied?" gets answered "no, still proposed" even though it
+  IS live. We push a SYSTEM-tagged turn into the session (not a user
+  message — the operator didn't type it).
+
+  Context-sync ONLY: the turn lands in the openclaw session so the brain
+  knows on its next real turn, but we deliberately discard the brain's
+  reply. A "no reply needed" note makes the brain answer with a bare
+  liveness/ack token ("HEARTBEAT_OK"); persisting that just renders
+  confusing noise in the thread. The durable visible record is the
+  `system/3` line the caller already wrote.
+
+  Fire-and-forget, best-effort.
+  """
+  @spec inject_context(Harness.t(), Chat.t(), String.t()) :: :ok
+  def inject_context(%Harness{} = harness, %Chat{} = chat, note) when is_binary(note) do
+    PendingRegistry.mark_pending(harness.id)
+    Events.broadcast_pending(harness, true)
+
+    Task.Supervisor.start_child(GBrain.ChatTaskSupervisor, fn ->
+      try do
+        prompt =
+          "SYSTEM NOTE (not from the user, no reply needed unless asked): " <> note
+
+        # We don't care about the reply — calling chat/3 is what writes
+        # the note into the openclaw session (the brain's memory). The
+        # brain's ack ("HEARTBEAT_OK") is intentionally dropped, not
+        # persisted or broadcast. On error the brain just re-syncs next
+        # time it's asked; the durable system/3 line already told the
+        # human either way.
+        _ = safe_chat(harness, chat, prompt)
+        :ok
+      after
+        PendingRegistry.mark_done(harness.id)
+        Events.broadcast_pending(harness, false)
+      end
+    end)
+
+    :ok
   end
 
   @doc """
@@ -247,11 +292,50 @@ defmodule GBrain.Harnesses.Messages do
          |> Repo.insert() do
       {:ok, msg} ->
         _ = mirror_text_to_timeline(harness, chat, :agent, nil, content, msg.inserted_at)
+        _ = maybe_create_change_set_events(harness, chat, content, msg.inserted_at)
         {:ok, msg}
 
       err ->
         err
     end
+  end
+
+  # Garry's List change-set id in the brain's prose: "change set 42",
+  # "changeset #42", "change set (ID: 42)". Same shape PR #52 used.
+  @change_set_re ~r/change[ _]?set\s*(?:[#(]|id:?|\(id:?)?\s*(\d+)/i
+
+  # When a GL-org brain reports a proposed change set, drop a :change_set
+  # timeline event so the inline Confirm/Reject card renders below the
+  # reply. Idempotent — timeline_change_sets.change_set_id is unique, so
+  # a second mention of the same id is a no-op. Gated to the GL org so
+  # other brains never get a spurious card. Best-effort: never blocks
+  # or fails the chat reply.
+  defp maybe_create_change_set_events(harness, chat, content, occurred_at) do
+    if Orgs.garryslist_org?(Orgs.get(harness.org_id)) do
+      @change_set_re
+      |> Regex.scan(content, capture: :all_but_first)
+      |> Enum.map(fn [id] -> id end)
+      |> Enum.uniq()
+      |> Enum.each(fn change_set_id ->
+        case Timeline.create_change_set(harness, %{
+               change_set_id: change_set_id,
+               summary: preview(content),
+               thread_id: chat.openclaw_session_id,
+               occurred_at: occurred_at
+             }) do
+          {:ok, event} -> Events.broadcast_timeline_event(harness, event)
+          {:error, _} -> :ok
+        end
+      end)
+    end
+  rescue
+    # Narrow rescue: a concurrent insert losing the unique-index race is the
+    # only expected failure here; anything else (programmer error, schema
+    # mismatch) should crash and surface, not silently no-op the bridge.
+    e in [Ecto.ConstraintError, Postgrex.Error] ->
+      require Logger
+      Logger.warning("[messages] change_set detection skipped: #{Exception.message(e)}")
+      :ok
   end
 
   defp mirrored_event({:ok, event}), do: event

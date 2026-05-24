@@ -442,6 +442,8 @@ defmodule GBrain.Harnesses do
   defdelegate send_message(harness, chat, user, content), to: GBrain.Harnesses.Messages, as: :send
   def list_messages(chat, opts \\ []), do: GBrain.Harnesses.Messages.list(chat, opts)
   defdelegate thinking?(harness), to: GBrain.Harnesses.Messages, as: :pending?
+  defdelegate system_message(harness, chat, content), to: GBrain.Harnesses.Messages, as: :system
+  defdelegate inject_context(harness, chat, note), to: GBrain.Harnesses.Messages
 
   @doc """
   Provision a brain by creating a Machine via the configured adapter,
@@ -1392,7 +1394,34 @@ defmodule GBrain.Harnesses do
       # key never reaches the harness VM.
       {"ANTHROPIC_BASE_URL", "#{inference_base}/inference/anthropic"},
       {"ANTHROPIC_API_KEY", inference_token}
-    ]
+    ] ++ garryslist_env(harness)
+  end
+
+  # GL editing tools are wired into the brain only for the Garry's List
+  # org, and only when the bridge is configured. The entrypoint turns
+  # these into an `openclaw mcp set garryslist ...` at boot. Org is
+  # resolved fresh (harness.org is not preloaded in the provision path).
+  defp garryslist_env(%Harness{org_id: org_id}) do
+    cfg = Application.get_env(:gbrain, :garryslist, [])
+    base = cfg[:base_url]
+    token = cfg[:api_key]
+
+    cond do
+      not is_binary(token) or token == "" ->
+        []
+
+      not is_binary(base) or base == "" ->
+        []
+
+      not GBrain.Orgs.garryslist_org?(GBrain.Orgs.get(org_id)) ->
+        []
+
+      true ->
+        [
+          {"GARRYSLIST_MCP_URL", String.trim_trailing(base, "/") <> "/api/mcp"},
+          {"GARRYSLIST_MCP_TOKEN", token}
+        ]
+    end
   end
 
   defp inference_tenant_base_url do

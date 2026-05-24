@@ -53,6 +53,21 @@ defmodule GBrain.Orgs do
   @spec get(integer()) :: Org.t() | nil
   def get(id), do: Repo.get(Org, id)
 
+  @doc """
+  Whether this org is the Garry's List org — its `auto_join_domain`
+  matches `config :gbrain, :garryslist, :org_domain`. Decides if a
+  harness gets GL editing tools wired into its brain.
+
+  Safe for `nil` org and `nil`/blank `auto_join_domain` (public-email
+  orgs leave it NULL) — both return false, never raise.
+  """
+  @spec garryslist_org?(Org.t() | nil) :: boolean()
+  def garryslist_org?(%Org{auto_join_domain: d}) when is_binary(d) and d != "" do
+    d == Application.get_env(:gbrain, :garryslist, [])[:org_domain]
+  end
+
+  def garryslist_org?(_), do: false
+
   @doc "Whether the org is being torn down — `deleting_at` is set."
   @spec deleting?(Org.t()) :: boolean()
   def deleting?(%Org{deleting_at: nil}), do: false

@@ -193,6 +193,25 @@ config :gbrain, :stripe,
   webhook_secret: stripe["webhook_secret"] || "",
   webhook_signing_required: config_env() != :test
 
+# Garry's List ChangeSet edit bridge (MCP). base_url points at the GL app;
+# api_key is GL's MCP bearer token. Env vars win for local/dev so you can
+# point at a local GL without touching credentials.
+gl = creds["garryslist"] || %{}
+
+config :gbrain, :garryslist,
+  base_url: System.get_env("GARRYSLIST_BASE_URL") || gl["base_url"] || "http://localhost:3000",
+  # Container/MCP propose token (injected into the GL-org brain). The
+  # propose path was already per-key correct — left untouched.
+  api_key: System.get_env("GARRYSLIST_API_KEY") || gl["api_key"] || "",
+  # Server-side confirm token: a GL ApiKey scoped change_sets:read +
+  # change_sets:write. Held ONLY here, never injected into the brain
+  # container — this is the credential that authorizes editing GL.
+  write_token: System.get_env("GARRYSLIST_WRITE_TOKEN") || gl["write_token"] || "",
+  # Only orgs whose auto_join_domain matches get GL editing wired into
+  # their brain. Derived from the first GL-domain user's email, so this
+  # is the reliable key for "the Garry's List org".
+  org_domain: System.get_env("GARRYSLIST_ORG_DOMAIN") || gl["org_domain"] || "garryslist.org"
+
 # Inference proxy — real provider keys held here, never on tenant VMs.
 # The brain/harness runtimes call `<tenant_base_url>/inference/<provider>/...`
 # with a per-consumer token; we re-sign with these keys at the edge.

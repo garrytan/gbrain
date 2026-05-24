@@ -22,6 +22,7 @@ defmodule GBrain do
     exports: [
       Abilities,
       Articles,
+      Garryslist,
       Branding.ImageGenerator,
       Branding.Plate,
       Branding.PlateJob,
@@ -110,6 +111,7 @@ defmodule GBrain do
       Timeline.AgentLifecycle,
       Timeline.Approval,
       Timeline.Backfill,
+      Timeline.ChangeSet,
       Timeline.CreditAlert,
       Timeline.Event,
       Timeline.TextMessage,

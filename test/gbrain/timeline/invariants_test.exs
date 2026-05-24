@@ -124,4 +124,7 @@ defmodule GBrain.Timeline.InvariantsTest do
 
   defp synthetic_body(:agent_lifecycle),
     do: %GBrain.Timeline.AgentLifecycle{kind: :provisioned}
+
+  defp synthetic_body(:change_set),
+    do: %GBrain.Timeline.ChangeSet{change_set_id: "1", summary: "test"}
 end

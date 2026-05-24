@@ -11,7 +11,7 @@ defmodule GBrain.TimelineTest do
   import GBrain.TestHelpers
 
   alias GBrain.Timeline
-  alias GBrain.Timeline.{AgentLifecycle, Approval, CreditAlert, Event, TextMessage}
+  alias GBrain.Timeline.{AgentLifecycle, Approval, ChangeSet, CreditAlert, Event, TextMessage}
 
   setup do
     user = user_fixture()
@@ -143,6 +143,45 @@ defmodule GBrain.TimelineTest do
                })
 
       assert changeset.errors[:action_id]
+    end
+  end
+
+  # ── create_change_set/2 ─────────────────────────────────────────
+
+  describe "create_change_set/2" do
+    test "creates a change_set event with system actor + body", %{brain: brain} do
+      assert {:ok, event} =
+               Timeline.create_change_set(brain, %{
+                 change_set_id: "42",
+                 summary: "Add Blueprint S.F.",
+                 thread_id: "main"
+               })
+
+      assert event.event_type == :change_set
+      assert event.actor_kind == :system
+      refute event.actor_user_id
+      assert %ChangeSet{} = event.body
+      assert event.body.change_set_id == "42"
+      assert event.body.summary == "Add Blueprint S.F."
+    end
+
+    test "change_set_id is unique — a second card for the same GL change set fails", %{
+      brain: brain
+    } do
+      assert {:ok, _} = Timeline.create_change_set(brain, %{change_set_id: "99"})
+
+      assert {:error, changeset} = Timeline.create_change_set(brain, %{change_set_id: "99"})
+      assert changeset.errors[:change_set_id]
+    end
+
+    test "list_for_display preloads the ChangeSet body", %{brain: brain} do
+      {:ok, _} = Timeline.create_change_set(brain, %{change_set_id: "7", thread_id: "main"})
+
+      [event] =
+        Timeline.list_for_display(brain, thread: "main")
+        |> Enum.filter(&(&1.event_type == :change_set))
+
+      assert %ChangeSet{change_set_id: "7"} = event.body
     end
   end
 

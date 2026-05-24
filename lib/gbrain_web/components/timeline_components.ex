@@ -44,6 +44,17 @@ defmodule GBrainWeb.Workspace.TimelineComponents do
     """
   end
 
+  def timeline_event(%{event: %Event{event_type: :change_set}} = assigns) do
+    ~H"""
+    <.live_component
+      module={GBrainWeb.Workspace.TimelineChangeSetLive}
+      id={"change-set-#{@event.id}"}
+      event={@event}
+      harness={@harness}
+    />
+    """
+  end
+
   # ── Text message ────────────────────────────────────────────────
 
   attr :event, :map, required: true

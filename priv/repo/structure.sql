@@ -1210,6 +1210,38 @@ ALTER SEQUENCE public.timeline_approvals_id_seq OWNED BY public.timeline_approva
 
 
 --
+-- Name: timeline_change_sets; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.timeline_change_sets (
+    id bigint NOT NULL,
+    change_set_id character varying(255) NOT NULL,
+    summary text,
+    inserted_at timestamp without time zone NOT NULL,
+    updated_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: timeline_change_sets_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.timeline_change_sets_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: timeline_change_sets_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.timeline_change_sets_id_seq OWNED BY public.timeline_change_sets.id;
+
+
+--
 -- Name: timeline_credit_alerts; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1589,6 +1621,13 @@ ALTER TABLE ONLY public.timeline_approvals ALTER COLUMN id SET DEFAULT nextval('
 
 
 --
+-- Name: timeline_change_sets id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.timeline_change_sets ALTER COLUMN id SET DEFAULT nextval('public.timeline_change_sets_id_seq'::regclass);
+
+
+--
 -- Name: timeline_credit_alerts id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -1909,6 +1948,14 @@ ALTER TABLE ONLY public.timeline_agent_lifecycles
 
 ALTER TABLE ONLY public.timeline_approvals
     ADD CONSTRAINT timeline_approvals_pkey PRIMARY KEY (id);
+
+
+--
+-- Name: timeline_change_sets timeline_change_sets_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.timeline_change_sets
+    ADD CONSTRAINT timeline_change_sets_pkey PRIMARY KEY (id);
 
 
 --
@@ -2418,6 +2465,13 @@ CREATE INDEX stripe_webhook_events_event_type_processed_at_index ON public.strip
 --
 
 CREATE UNIQUE INDEX timeline_approvals_action_id_index ON public.timeline_approvals USING btree (action_id);
+
+
+--
+-- Name: timeline_change_sets_change_set_id_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE UNIQUE INDEX timeline_change_sets_change_set_id_index ON public.timeline_change_sets USING btree (change_set_id);
 
 
 --
@@ -2962,6 +3016,7 @@ INSERT INTO public."schema_migrations" (version) VALUES (20260521040000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260521060000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260521060001);
 INSERT INTO public."schema_migrations" (version) VALUES (20260521060002);
+INSERT INTO public."schema_migrations" (version) VALUES (20260521190000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260522000000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260522000100);
 INSERT INTO public."schema_migrations" (version) VALUES (20260522210000);

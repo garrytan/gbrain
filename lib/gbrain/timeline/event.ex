@@ -21,7 +21,7 @@ defmodule GBrain.Timeline.Event do
   @type t :: %__MODULE__{}
 
   @actor_kinds ~w(user agent system)a
-  @event_types ~w(text_message approval credit_alert agent_lifecycle)a
+  @event_types ~w(text_message approval credit_alert agent_lifecycle change_set)a
 
   schema "timeline_events" do
     belongs_to :harness, GBrain.Harnesses.Harness

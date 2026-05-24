@@ -238,6 +238,17 @@ echo "$current_config" | jq \
 openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
   || echo "[entrypoint] WARNING: openclaw mcp set gbrain failed" >&2
 
+# Garry's List editing tools — only for the GL org's brains. The
+# mothership injects GARRYSLIST_MCP_URL + _TOKEN into env (build_env)
+# only when this harness's org is the GL org; absent otherwise, so this
+# is a no-op for every other brain. transport=streamable-http because
+# GL's MCP only speaks the current spec (openclaw defaults to legacy
+# SSE if omitted). Non-fatal, mirroring the gbrain set above.
+if [ -n "${GARRYSLIST_MCP_URL:-}" ] && [ -n "${GARRYSLIST_MCP_TOKEN:-}" ]; then
+  openclaw mcp set garryslist "{\"url\":\"${GARRYSLIST_MCP_URL}\",\"transport\":\"streamable-http\",\"headers\":{\"Authorization\":\"Bearer ${GARRYSLIST_MCP_TOKEN}\"}}" \
+    || echo "[entrypoint] WARNING: openclaw mcp set garryslist failed" >&2
+fi
+
 # NOTE: the earlier `openclaw agent -m "Bootstrap..."` background call
 # that wrote $HOME/AGENTS.md is gone. It spawned a child openclaw agent
 # CLI that re-loaded the openclaw-to-gbrain-host plugin and crashed
@@ -247,6 +258,7 @@ openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
 # protocol falls out of the gbrain MCP tool descriptions. If we want
 # a richer per-tenant AGENTS.md back, write it as a static template
 # baked into /opt/ instead of asking an LLM to generate one at boot.
+
 GBRAIN_PHASE
 
 exec /usr/bin/supervisord -n -c /etc/supervisor/conf.d/services.conf

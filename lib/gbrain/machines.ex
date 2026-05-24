@@ -28,6 +28,12 @@ defmodule GBrain.Machines do
   # tokens, Stripe keys, the Cloak master key, etc. must NEVER appear
   # in tenant env — this allow-list is the chokepoint that enforces
   # it. See `docs/secrets.md`.
+  # Security-review event (2026-05-17): GARRYSLIST_MCP_URL/_TOKEN are
+  # stamped only onto Garry's List org brains (gated in build_env via
+  # Orgs.garryslist_org?). The token is GL's shared MCP bearer; placing
+  # it on those tenant containers is the consciously-accepted design
+  # for the GL edit bridge — the brain has no apply tool, writes are
+  # operator-confirmed server-side only.
   @tenant_env_allowlist MapSet.new(~w(
     HARNESS_ID
     GATEWAY_AUTH_TOKEN
@@ -36,6 +42,8 @@ defmodule GBrain.Machines do
     ANTHROPIC_API_KEY
     OPENAI_BASE_URL
     OPENAI_API_KEY
+    GARRYSLIST_MCP_URL
+    GARRYSLIST_MCP_TOKEN
   ))
 
   @doc """

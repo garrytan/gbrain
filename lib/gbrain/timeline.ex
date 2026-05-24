@@ -12,7 +12,7 @@ defmodule GBrain.Timeline do
   alias Ecto.Multi
   alias GBrain.Harnesses.Harness
   alias GBrain.Repo
-  alias GBrain.Timeline.{AgentLifecycle, Approval, CreditAlert, Event, TextMessage}
+  alias GBrain.Timeline.{AgentLifecycle, Approval, ChangeSet, CreditAlert, Event, TextMessage}
 
   # ── Reads ───────────────────────────────────────────────────────
 
@@ -111,6 +111,7 @@ defmodule GBrain.Timeline do
   def body_module(:approval), do: Approval
   def body_module(:credit_alert), do: CreditAlert
   def body_module(:agent_lifecycle), do: AgentLifecycle
+  def body_module(:change_set), do: ChangeSet
 
   # ── Creators ────────────────────────────────────────────────────
 
@@ -155,6 +156,24 @@ defmodule GBrain.Timeline do
     attrs = attrs |> Map.new() |> Map.put(:actor_kind, :system)
     body_cs = Approval.create_changeset(Map.take(attrs, [:action_id, :prompt, :expires_at]))
     do_create(brain, :approval, body_cs, attrs)
+  end
+
+  @doc """
+  Insert a change-set event — a Garry's List edit the brain proposed.
+  `actor_kind` is always `:system` (the mothership noticed the proposal;
+  the brain itself only emitted prose). `change_set_id` is unique-indexed
+  so a duplicate create (the brain mentioning the same change set twice)
+  fails loudly and the detection hook can treat that as "card exists".
+
+  Required attrs: `:change_set_id`. Optional: `:summary`, `:thread_id`,
+  `:parent_event_id`, `:occurred_at`.
+  """
+  @spec create_change_set(Harness.t(), map() | keyword()) ::
+          {:ok, Event.t()} | {:error, Ecto.Changeset.t()}
+  def create_change_set(%Harness{} = brain, attrs) do
+    attrs = attrs |> Map.new() |> Map.put(:actor_kind, :system)
+    body_cs = ChangeSet.create_changeset(Map.take(attrs, [:change_set_id, :summary]))
+    do_create(brain, :change_set, body_cs, attrs)
   end
 
   @doc """
