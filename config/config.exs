@@ -37,6 +37,14 @@ config :gbrain, :openclaw,
   slow_hint_ms: 5_000,
   retry_backoff_ms: 1_000
 
+# Public-facing base URL the mothership is reachable at — used by
+# things in the GBrain.* namespace that need to construct a link
+# (e.g., the post-provision welcome email) without referencing
+# `GBrainWeb.Endpoint` directly (boundary forbids it).
+# Per-target value lives in `config/runtime.exs`; this is the dev
+# default.
+config :gbrain, :public_base_url, "http://localhost:4300"
+
 # Configure the endpoint
 config :gbrain, GBrainWeb.Endpoint,
   url: [host: "localhost"],

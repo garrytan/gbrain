@@ -398,6 +398,12 @@ if config_env() == :prod do
   # an environment out (staging is one example today).
   config :gbrain, :canonical_host, System.get_env("CANONICAL_HOST", host)
 
+  # Public-facing base URL for the mothership at this target — read
+  # by GBrain.* code (e.g., the welcome email worker) that needs to
+  # construct an https://<host>/path link without referencing
+  # `GBrainWeb.Endpoint` (boundary forbids).
+  config :gbrain, :public_base_url, "https://#{host}"
+
   config :gbrain, :dns_cluster_query, System.get_env("DNS_CLUSTER_QUERY")
 
   config :gbrain, GBrainWeb.Endpoint,

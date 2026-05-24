@@ -1,9 +1,21 @@
-defmodule GBrainWeb.Emails.HarnessProvisionedEmail do
+defmodule GBrain.Emails.HarnessProvisionedEmail do
   @moduledoc """
-  Sent when a customer completes Stripe checkout and we kick off
-  provisioning. CCs `everybody@overton.xyz` so the team sees every
-  signup as it happens — manual revenue dashboard until we wire one
-  up.
+  Sent once a customer's brain has finished provisioning (machine +
+  volume are up). CCs `everybody@overton.xyz` so the team sees every
+  paid signup as it happens — manual revenue dashboard until we wire
+  one up.
+
+  Triggered from `GBrain.Workers.ProvisionHarness` after the adapter
+  reports a running machine. That placement is intentional:
+
+    * Race-free across the checkout success-URL ↔ Stripe webhook
+      pair. Either path can finalize the harness row, but only one
+      worker job ever runs and it sends exactly once.
+    * Email goes out when the brain actually exists, not at the
+      moment the customer's browser happened to land on the success
+      page (which the webhook usually beats anyway).
+    * Demo / comp / admin-provisioned brains skip — the worker only
+      sends when the entitlement carries a `stripe_subscription_id`.
   """
 
   import Swoosh.Email

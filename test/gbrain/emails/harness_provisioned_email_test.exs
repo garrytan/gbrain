@@ -1,7 +1,7 @@
-defmodule GBrainWeb.Emails.HarnessProvisionedEmailTest do
+defmodule GBrain.Emails.HarnessProvisionedEmailTest do
   use ExUnit.Case, async: false
 
-  alias GBrainWeb.Emails.HarnessProvisionedEmail
+  alias GBrain.Emails.HarnessProvisionedEmail
 
   setup do
     prior = Application.get_env(:gbrain, :mail, [])
