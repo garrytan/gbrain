@@ -104,4 +104,19 @@ defmodule GBrain.Inference.Pricing do
   @doc "List of all models we have rates for. Useful for ops + tests."
   @spec known_models() :: [{String.t(), String.t()}]
   def known_models, do: Map.keys(@rates)
+
+  @doc """
+  Full rate table, flattened to a list for rendering. Each entry has
+  `{provider, model, rate}` shape. Sorted by `(provider, model)`.
+
+  Used by `/ministry/inference` to render the pricing-reference table
+  — so the operator can see *which* dated snapshot of rates the
+  dollar totals on the page are derived from.
+  """
+  @spec all() :: [{String.t(), String.t(), rate()}]
+  def all do
+    @rates
+    |> Enum.map(fn {{provider, model}, rate} -> {provider, model, rate} end)
+    |> Enum.sort_by(fn {p, m, _} -> {p, m} end)
+  end
 end

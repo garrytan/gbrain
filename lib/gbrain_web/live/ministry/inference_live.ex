@@ -21,7 +21,7 @@ defmodule GBrainWeb.Ministry.InferenceLive do
 
   alias GBrain.Repo
   alias GBrain.Harnesses.{Entitlement, Harness}
-  alias GBrain.Inference.Reports
+  alias GBrain.Inference.{Pricing, Reports}
 
   import GBrainWeb.MinistryChrome, only: [chrome: 1]
   import GBrainWeb.MinistryComponents
@@ -72,6 +72,7 @@ defmodule GBrainWeb.Ministry.InferenceLive do
     |> assign(:windows, windows)
     |> assign(:harness_index, harness_index)
     |> assign(:shutoff, shutoff)
+    |> assign(:pricing, Pricing.all())
   end
 
   defp totals_for(rows) do
@@ -123,7 +124,7 @@ defmodule GBrainWeb.Ministry.InferenceLive do
     <.chrome
       section={:inference}
       page_title="inference"
-      page_subtitle="who's paying for what. platform is our money. customer is theirs."
+      page_subtitle="who's paying for what. platform is our money. customer is theirs. dollar totals are computed from the hardcoded rate snapshot below."
     >
       <:actions>
         <button
@@ -135,6 +136,25 @@ defmodule GBrainWeb.Ministry.InferenceLive do
       </:actions>
 
       <.page_body class="space-y-12">
+        <aside
+          role="note"
+          aria-label="Pricing source"
+          class="border border-warning/30 bg-warning/10 text-warning rounded-lg px-4 py-3 text-sm"
+        >
+          <p class="font-medium tracking-[0.04em]">
+            Dollar amounts on this page are estimates from a hardcoded rate snapshot.
+          </p>
+          <p class="mt-1 text-base-content/80">
+            Rates live in <code class="font-mono text-xs">lib/gbrain/inference/pricing.ex</code>
+            and update by PR. See
+            <a href="#pricing-heading" class="underline underline-offset-2">
+              pricing reference
+            </a>
+            below for what we're computing against and when each rate was last verified.
+            Provider invoices may differ.
+          </p>
+        </aside>
+
         <section aria-labelledby="totals-heading">
           <.section_header
             id="totals-heading"
@@ -217,6 +237,63 @@ defmodule GBrainWeb.Ministry.InferenceLive do
           </.data_table>
         </section>
 
+        <section aria-labelledby="pricing-heading">
+          <.section_header
+            id="pricing-heading"
+            title="pricing reference"
+            hint="hardcoded rates · update via PR to lib/gbrain/inference/pricing.ex"
+          />
+          <p class="text-sm text-base-content/55 mb-4 max-w-prose">
+            Every dollar figure above is computed against these rates. Each row's
+            <span class="font-medium">last verified</span>
+            is the date someone last checked the provider's pricing page. If it
+            looks stale, that's the signal to PR an update. Provider invoices may
+            differ slightly from these figures.
+          </p>
+
+          <.data_table>
+            <:head>
+              <th class="text-left font-normal py-2">provider</th>
+              <th class="text-left font-normal py-2">model</th>
+              <th class="text-right font-normal py-2 px-3">input</th>
+              <th class="text-right font-normal py-2 px-3">output</th>
+              <th class="text-right font-normal py-2 px-3">cache read</th>
+              <th class="text-right font-normal py-2 px-3">cache write</th>
+              <th class="text-right font-normal py-2">last verified</th>
+            </:head>
+            <:body>
+              <tr
+                :for={{provider, model, rate} <- @pricing}
+                class="border-b border-base-content/5"
+              >
+                <td class="py-2 text-base-content/80">{provider}</td>
+                <td class="py-2 text-base-content/80 tabular-nums">{model}</td>
+                <td class="py-2 px-3 text-right tabular-nums text-base-content/70">
+                  {rate_cell(rate.input_cents_per_million)}
+                </td>
+                <td class="py-2 px-3 text-right tabular-nums text-base-content/70">
+                  {rate_cell(rate.output_cents_per_million)}
+                </td>
+                <td class="py-2 px-3 text-right tabular-nums text-base-content/70">
+                  {rate_cell(rate.cache_read_cents_per_million)}
+                </td>
+                <td class="py-2 px-3 text-right tabular-nums text-base-content/70">
+                  {rate_cell(rate.cache_write_cents_per_million)}
+                </td>
+                <td class={[
+                  "py-2 text-right tabular-nums",
+                  if(stale?(rate.last_verified),
+                    do: "text-warning",
+                    else: "text-base-content/70"
+                  )
+                ]}>
+                  {Calendar.strftime(rate.last_verified, "%Y-%m-%d")}
+                </td>
+              </tr>
+            </:body>
+          </.data_table>
+        </section>
+
         <section aria-labelledby="shutoffs-heading">
           <.section_header id="shutoffs-heading" title="shutoffs" />
 
@@ -257,4 +334,20 @@ defmodule GBrainWeb.Ministry.InferenceLive do
     do: Calendar.strftime(dt, "%Y-%m-%d %H:%M UTC")
 
   defp format_dt(_), do: "—"
+
+  # Rate display: "$3.00 / 1M" — keeps the column scannable while
+  # making the unit explicit. `nil` means "this model doesn't have
+  # this token bucket" (e.g. embeddings have no output_tokens).
+  defp rate_cell(nil), do: "—"
+
+  defp rate_cell(cents_per_million) when is_integer(cents_per_million) do
+    "$#{:erlang.float_to_binary(cents_per_million / 100, decimals: 2)} / 1M"
+  end
+
+  # A rate older than 90 days is suspicious — providers usually
+  # adjust pricing on that cadence. Render in warning color so it
+  # nudges an operator to check the source page.
+  defp stale?(%Date{} = verified) do
+    Date.diff(Date.utc_today(), verified) > 90
+  end
 end
