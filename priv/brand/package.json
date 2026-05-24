@@ -6,7 +6,8 @@
   "type": "module",
   "scripts": {
     "wordmark": "bun wordmark.mjs",
-    "social": "bun social.mjs"
+    "social": "bun social.mjs",
+    "icons": "bun icons.mjs"
   },
   "dependencies": {
     "culori": "^4.0.1",

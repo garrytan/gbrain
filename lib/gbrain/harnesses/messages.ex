@@ -32,11 +32,18 @@ defmodule GBrain.Harnesses.Messages do
   name, callers (the LiveView) trigger auto-title separately via
   `GBrain.Harnesses.Chats.auto_title_async/2`.
   """
-  @spec send(Harness.t(), Chat.t(), User.t(), String.t()) ::
+  @spec send(Harness.t(), Chat.t(), User.t(), String.t(), keyword()) ::
           {:ok, Message.t(), GBrain.Timeline.Event.t() | nil} | {:error, term()}
-  def send(%Harness{} = harness, %Chat{} = chat, %User{} = user, content)
+  def send(%Harness{} = harness, %Chat{} = chat, %User{} = user, content, opts \\ [])
       when is_binary(content) do
     content = String.trim(content)
+
+    # `:agent_content` lets callers send the brain a richer version
+    # of the message than what's stored as the user's chat bubble.
+    # Default is "what's stored == what's sent." The image-upload
+    # path uses it to append "[image stored at <url>] …" hints for
+    # the brain without leaking that prose into the user's bubble.
+    agent_content = opts |> Keyword.get(:agent_content, content) |> to_string()
 
     cond do
       content == "" ->
@@ -58,7 +65,7 @@ defmodule GBrain.Harnesses.Messages do
               detail: %{user_id: user.id, chat_id: chat.id, content: content}
             })
 
-            ask_assistant_async(harness, chat, content)
+            ask_assistant_async(harness, chat, agent_content)
             {:ok, msg, event}
 
           {:error, _} = err ->
@@ -67,18 +74,46 @@ defmodule GBrain.Harnesses.Messages do
     end
   end
 
-  @doc "Recent messages for a chat thread, oldest first."
+  @doc """
+  Recent messages for a chat thread, oldest first.
+
+  Selects the *most-recent* `:limit` messages and returns them
+  oldest-first so the LiveView can render top-to-bottom or
+  reverse-flex the container without re-sorting.
+  """
   @spec list(Chat.t(), keyword()) :: [Message.t()]
   def list(%Chat{id: chat_id}, opts \\ []) do
     limit = Keyword.get(opts, :limit, 200)
 
     from(m in Message,
       where: m.chat_id == ^chat_id,
-      order_by: [asc: m.id],
+      order_by: [desc: m.id],
       limit: ^limit,
       preload: :user
     )
     |> Repo.all()
+    |> Enum.reverse()
+  end
+
+  @doc """
+  Older messages for a chat thread, cursor-paginated.
+
+  Returns the next page of messages with `id < before_id`,
+  oldest-first. Caller-side contract: if the returned list is shorter
+  than `:limit`, there are no more older messages to fetch.
+  """
+  @spec list_before(Chat.t(), integer(), keyword()) :: [Message.t()]
+  def list_before(%Chat{id: chat_id}, before_id, opts \\ []) when is_integer(before_id) do
+    limit = Keyword.get(opts, :limit, 50)
+
+    from(m in Message,
+      where: m.chat_id == ^chat_id and m.id < ^before_id,
+      order_by: [desc: m.id],
+      limit: ^limit,
+      preload: :user
+    )
+    |> Repo.all()
+    |> Enum.reverse()
   end
 
   @doc """

@@ -31,27 +31,56 @@ const liveSocket = new LiveSocket("/live", Socket, {
   params: {_csrf_token: csrfToken},
   hooks: {
     ...colocatedHooks,
-    // Sticky-bottom scroll for the chat thread.
+    // Chat thread — lazy-loads older history on upward scroll, and
+    // keeps the newest message in view when the user is already at
+    // the bottom.
     //
-    // - On mount: scroll to the latest message.
-    // - On update: scroll to bottom *only if* the user was already pinned
-    //   to the bottom (within ~80px). If they've scrolled up to read history,
-    //   leave them where they are — new messages don't yank them away.
-    ChatScroll: {
+    // Layout contract: the container is `flex flex-col-reverse`, so
+    // the visual BOTTOM of the thread is `scrollTop === 0`. Newest
+    // messages render at DOM-start = visual bottom; oldest live at
+    // DOM-end = visual top.
+    //
+    // Under reverse layout, Chromium and recent Firefox give a
+    // positive `scrollTop` that grows as the user scrolls UP (toward
+    // older content). Older Safari (and some legacy WebKit) flip the
+    // sign — `scrollTop` goes NEGATIVE. We normalize via
+    // `Math.abs(scrollTop)` so both directions behave identically.
+    //
+    // The hook only pushes `load_older_messages` when:
+    //   * the page has more history to load (set server-side via the
+    //     `data-has-more` attribute), and
+    //   * the user has scrolled close to the visually-top edge.
+    //
+    // Throttling: the server flips `loading_older?` on its end and
+    // ignores duplicate pushes; we also gate locally with `inFlight`
+    // so a burst of scroll events doesn't spam the WS.
+    ChatThread: {
       mounted() {
-        this.pinned = true
-        this.scrollToBottom()
-        this.el.addEventListener("scroll", () => {
-          const distanceFromBottom =
-            this.el.scrollHeight - this.el.scrollTop - this.el.clientHeight
-          this.pinned = distanceFromBottom < 80
-        }, { passive: true })
+        this.inFlight = false
+
+        // Distance to the visually-top edge under flex-col-reverse:
+        //   distanceFromTop = scrollHeight - clientHeight - |scrollTop|
+        // Distance to the visually-bottom edge:
+        //   distanceFromBottom = |scrollTop|
+        this.distanceFromTop = () =>
+          this.el.scrollHeight - this.el.clientHeight - Math.abs(this.el.scrollTop)
+        this.distanceFromBottom = () => Math.abs(this.el.scrollTop)
+
+        this.maybeLoadOlder = () => {
+          if (this.inFlight) return
+          if (this.el.dataset.hasMore !== "true") return
+          if (this.distanceFromTop() > 400) return
+          this.inFlight = true
+          this.pushEventTo(this.el, "load_older_messages", {})
+        }
+
+        this.el.addEventListener("scroll", this.maybeLoadOlder, { passive: true })
       },
       updated() {
-        if (this.pinned) this.scrollToBottom()
-      },
-      scrollToBottom() {
-        this.el.scrollTop = this.el.scrollHeight
+        // The server has answered (or there's just nothing more to
+        // load). Either way, drop the in-flight gate so the next
+        // upward-scroll can request the next page.
+        this.inFlight = false
       }
     },
 
@@ -246,11 +275,26 @@ const liveSocket = new LiveSocket("/live", Socket, {
           ta.focus()
         }
 
+        // IME safety — belt and suspenders.
+        //
+        // `e.isComposing` covers most browsers, but older Safari and
+        // some Android keyboards don't set it reliably. We track
+        // composition state via `compositionstart` / `compositionend`
+        // ourselves; the `compositionend` flip runs through a 0ms
+        // setTimeout so the Enter keydown that ends composition can
+        // still see `composing === true` and bail out. The NEXT Enter
+        // (after composition wraps up) submits as normal.
+        this.composing = false
+        ta.addEventListener("compositionstart", () => { this.composing = true })
+        ta.addEventListener("compositionend", () => {
+          setTimeout(() => { this.composing = false }, 0)
+        })
+
         ta.addEventListener("keydown", (e) => {
-          if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
-            e.preventDefault()
-            submitAndReset()
-          }
+          if (e.key !== "Enter" || e.shiftKey) return
+          if (e.isComposing || this.composing) return
+          e.preventDefault()
+          submitAndReset()
         })
 
         if (send) {

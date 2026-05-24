@@ -306,7 +306,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       refute html =~ "thinking…"
     end
 
-    test "thread container has the ChatScroll hook for sticky-bottom behavior",
+    test "thread container has the ChatThread hook for lazy-load + sticky-bottom",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
@@ -316,8 +316,103 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
-      assert html =~ ~s(phx-hook="ChatScroll")
+      assert html =~ ~s(phx-hook="ChatThread")
       assert html =~ ~s(id="chat-thread")
+    end
+
+    test "mount loads only the most-recent page of events", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+      chat = Chats.default(harness)
+
+      # 60 messages — more than the initial 50-row page.
+      for i <- 1..60 do
+        {:ok, _} =
+          GBrain.Timeline.create_text_message(harness, %{
+            actor_kind: :user,
+            actor_user_id: user.id,
+            content: "msg-#{i}",
+            thread_id: chat.openclaw_session_id
+          })
+      end
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # The newest 50 (msg-11 .. msg-60) are present.
+      assert html =~ "msg-60"
+      assert html =~ "msg-11"
+      # The oldest 10 (msg-1 .. msg-10) are NOT yet — the JS hook will
+      # page them in on upward scroll via load_older_messages.
+      refute html =~ "msg-1<"
+      refute html =~ "msg-10<"
+      # The "loading earlier" sentinel renders while there's more to fetch.
+      assert html =~ "Loading earlier messages"
+    end
+
+    test "load_older_messages pages older events into the assigns", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+      chat = Chats.default(harness)
+
+      for i <- 1..60 do
+        {:ok, _} =
+          GBrain.Timeline.create_text_message(harness, %{
+            actor_kind: :user,
+            actor_user_id: user.id,
+            content: "msg-#{i}",
+            thread_id: chat.openclaw_session_id
+          })
+      end
+
+      {:ok, view, _html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # Older end of history isn't rendered yet.
+      refute render(view) =~ "msg-1<"
+
+      # Fire the event the ChatThread JS hook would push when the user
+      # scrolls near the visually-top edge.
+      html = render_hook(view, "load_older_messages", %{})
+
+      # Now the missing 10 older events have been paged in.
+      assert html =~ "msg-1<" or html =~ ">msg-1<"
+      assert html =~ "msg-10"
+
+      # And the sentinel is gone because we've reached the head of history.
+      refute html =~ "Loading earlier messages"
+    end
+
+    test "load_older_messages is a noop when there is no more history", %{conn: conn} do
+      user = user_fixture()
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+      chat = Chats.default(harness)
+
+      # Only a handful of messages — fewer than the initial page size.
+      for i <- 1..3 do
+        {:ok, _} =
+          GBrain.Timeline.create_text_message(harness, %{
+            actor_kind: :user,
+            actor_user_id: user.id,
+            content: "msg-#{i}",
+            thread_id: chat.openclaw_session_id
+          })
+      end
+
+      {:ok, view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      refute html =~ "Loading earlier messages"
+
+      # Hook still fires (JS may race); server-side guard keeps it idempotent.
+      after_hook = render_hook(view, "load_older_messages", %{})
+      refute after_hook =~ "Loading earlier messages"
     end
 
     test "footer doesn't show 'Your brains' or 'Delete brain' on the chat page",

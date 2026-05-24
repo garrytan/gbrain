@@ -629,6 +629,76 @@ html[data-ogplus] *::after {
   color: color-mix(in oklch, var(--color-base-content) 70%, transparent);
 }
 
+/* Overflow guards for chat-rendered markdown. Without these, a wide
+   table, a long URL, or an oversized image blows out the viewport
+   width on mobile (entire page side-scrolls; layout falls over).
+   Each rule contains its element to the bubble width with an
+   element-appropriate scroll axis. */
+.chat-prose {
+  /* Long URLs and unbroken strings wrap at any character if needed
+     rather than stretching the bubble. */
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+.chat-prose img {
+  max-width: 100%;
+  height: auto;
+}
+.chat-prose pre {
+  /* `.chat-prose pre` already has overflow-x: auto from the typography
+     block above; pin max-width so the pre itself can't push the
+     bubble wider than the available column. */
+  max-width: 100%;
+}
+
+/* Horizontal-scroll wrapper for wide content (tables and pre/code
+   blocks). `SafeMarkdown.render/1` wraps every <table> and <pre> in
+   a `<div class="chat-scroll">` so the wrapper is the scroll
+   container. Content inside renders at its natural width; if that
+   exceeds the bubble, the wrapper scrolls instead of pushing the
+   page sideways on mobile. Tables specifically need this because
+   styling the <table> directly with overflow-x fights the table
+   layout algorithm; pre gets it for visual consistency. */
+.chat-prose .chat-scroll {
+  overflow-x: auto;
+  max-width: 100%;
+  margin: 0.75em 0;
+  -webkit-overflow-scrolling: touch;
+}
+.chat-prose .chat-scroll table {
+  border-collapse: collapse;
+}
+.chat-prose .chat-scroll pre {
+  /* Pre inside the scroll wrapper keeps its existing typography
+     (padding, background, border-radius from the `.chat-prose pre`
+     rule above) — the wrapper handles the scroll axis. Reset the
+     pre's own margin so the wrapper's margin is the only one. */
+  margin: 0;
+}
+.chat-prose th,
+.chat-prose td {
+  padding: 0.4em 0.9em;
+  text-align: left;
+  vertical-align: top;
+}
+.chat-prose th {
+  font-weight: 600;
+  border-bottom: 1px solid color-mix(in oklch, var(--color-base-content) 22%, transparent);
+}
+.chat-prose tbody tr + tr td {
+  border-top: 1px solid color-mix(in oklch, var(--color-base-content) 10%, transparent);
+}
+
+/* Chat thread — flex-col-reverse + overscroll-contain so the
+   visually-bottom edge anchors newest messages, and pull-to-refresh
+   on iOS doesn't trigger when the user is scrolling within the
+   thread itself. `overflow-anchor: auto` is the default but worth
+   pinning so lazy-load prepends don't shift the visible view. */
+#chat-thread {
+  overscroll-behavior: contain;
+  overflow-anchor: auto;
+}
+
 .chat-input-bar {
   display: flex;
   border-top: 1px solid color-mix(in oklch, var(--color-base-content) 10%, transparent);
@@ -722,4 +792,18 @@ html[data-ogplus] *::after {
 .input-editorial::placeholder {
   color: color-mix(in oklch, var(--text-ink) 30%, transparent);
   font-style: italic;
+}
+
+/* ------------------------------------------------------------------
+ * Safe-area utilities for PWA installs (Add to Dock / Add to Home Screen).
+ *
+ * The root layout sets `viewport-fit=cover` so iOS hands us the safe-area
+ * insets via `env(safe-area-inset-*)`. Add a bit of extra padding to the
+ * chat composer's bottom edge so the home indicator on notch'd iPhones
+ * doesn't sit on top of the Send button. We keep the existing Tailwind
+ * `pb-5` as a floor via `max()` — desktops and non-notch phones see no
+ * change.
+ * ------------------------------------------------------------------ */
+.chat-composer-safe-bottom {
+  padding-bottom: max(1.25rem, env(safe-area-inset-bottom));
 }

@@ -288,6 +288,56 @@ defmodule GBrain.TimelineTest do
       assert %CreditAlert{} = bodies_by_type[:credit_alert]
       assert %AgentLifecycle{} = bodies_by_type[:agent_lifecycle]
     end
+
+    test ":limit returns the most-recent N events, oldest-first", %{user: user, brain: brain} do
+      events =
+        for i <- 1..5 do
+          {:ok, ev} =
+            Timeline.create_text_message(brain, %{
+              actor_kind: :user,
+              actor_user_id: user.id,
+              content: "msg #{i}"
+            })
+
+          ev
+        end
+
+      page = Timeline.list_for_display(brain, limit: 3)
+
+      assert Enum.map(page, & &1.id) == events |> Enum.take(-3) |> Enum.map(& &1.id)
+      assert Enum.map(page, & &1.body.content) == ["msg 3", "msg 4", "msg 5"]
+    end
+
+    test ":before_id pages through older events", %{user: user, brain: brain} do
+      events =
+        for i <- 1..5 do
+          {:ok, ev} =
+            Timeline.create_text_message(brain, %{
+              actor_kind: :user,
+              actor_user_id: user.id,
+              content: "msg #{i}"
+            })
+
+          ev
+        end
+
+      [_e1, _e2, e3, _e4, _e5] = events
+
+      older = Timeline.list_for_display(brain, limit: 10, before_id: e3.id)
+
+      assert Enum.map(older, & &1.body.content) == ["msg 1", "msg 2"]
+    end
+
+    test ":before_id returns [] at the head of history", %{user: user, brain: brain} do
+      {:ok, oldest} =
+        Timeline.create_text_message(brain, %{
+          actor_kind: :user,
+          actor_user_id: user.id,
+          content: "only"
+        })
+
+      assert [] = Timeline.list_for_display(brain, before_id: oldest.id)
+    end
   end
 
   # ── context_for_turn/2 ──────────────────────────────────────────

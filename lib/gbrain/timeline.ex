@@ -20,20 +20,28 @@ defmodule GBrain.Timeline do
   List events for the LiveView render, chronological ascending, with
   the typed body preloaded onto the virtual `:body` field.
 
+  Selects the *most-recent* `:limit` events and returns them
+  oldest-first. With `:before_id` set, returns the page of events
+  older than that cursor — used by the LiveView's lazy-load.
+
   Options:
     * `:thread` — filter to a single thread (`thread_id` string).
       Default `nil` (all threads for the brain).
     * `:limit` — cap on result count. Default 200.
+    * `:before_id` — cursor: only return events with `id` strictly
+      less than this value. Default `nil` (no cursor).
   """
   @spec list_for_display(Harness.t(), keyword()) :: [Event.t()]
   def list_for_display(%Harness{} = brain, opts \\ []) do
     thread = Keyword.get(opts, :thread)
     limit = Keyword.get(opts, :limit, 200)
+    before_id = Keyword.get(opts, :before_id)
 
     Event
     |> where([e], e.harness_id == ^brain.id)
     |> maybe_filter_thread(thread)
     |> where([e], is_nil(e.deleted_at))
+    |> maybe_before(before_id)
     |> order_by([e], desc: e.occurred_at, desc: e.id)
     |> limit(^limit)
     |> Repo.all()
@@ -41,6 +49,11 @@ defmodule GBrain.Timeline do
     |> Enum.reverse()
     |> preload_bodies()
   end
+
+  defp maybe_before(query, nil), do: query
+
+  defp maybe_before(query, before_id) when is_integer(before_id),
+    do: where(query, [e], e.id < ^before_id)
 
   @doc """
   Turn-context slice for the agent prompt assembly. Returns the

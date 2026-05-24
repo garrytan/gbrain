@@ -84,7 +84,7 @@ Two corollaries that follow from this:
 - **[docs/ui.md](docs/ui.md)** — Workspace UI primitives + accessibility patterns. **Read before adding any user-facing surface to the workspace section.**
 - **[docs/confirmation.md](docs/confirmation.md)** — Page-based confirmation pattern for destructive actions. `data-confirm` is banned.
 - **[docs/copy.md](docs/copy.md)** — Marketing voice + punctuation rules. **No em dashes in user-facing copy.**
-- **[docs/brand.md](docs/brand.md)** — Brand-asset layout. **Start here when adding logos, marks, favicons.**
+- **[docs/brand.md](docs/brand.md)** — Brand-asset layout. **Start here when adding logos, marks, favicons.** Favicons + PWA app icons live under `priv/static/icons/`; regenerate with `mix gbrain.brand.icons`.
 - **[docs/harness-failure-modes.md](docs/harness-failure-modes.md)** — Living catalog of failure shapes across mothership ↔ machine ↔ claw ↔ image. **Add an entry whenever you hit a new failure shape, before closing the work.**
 - **[docs/openclaw-protocol.md](docs/openclaw-protocol.md)** — OpenClaw protocol version + every JSONRPC method we call. **Read before bumping the OpenClaw runtime image.**
 - **[docs/healthcheck.md](docs/healthcheck.md)** — Two-layer probes + derivation logic. **Read before touching `GBrain.HealthMonitor` or `HealthDerivation`, or when the UI pill disagrees with `mix gbrain.harness.info`.**

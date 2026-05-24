@@ -99,7 +99,11 @@ defmodule GBrainWeb.SmokeTest do
     test "/workspace/account mounts and renders", %{conn: conn, user: user} do
       {:ok, _view, html} = live(conn, ~p"/workspace/account")
       assert html =~ user.name
-      assert html =~ "Profile"
+      # Hero copy is the stable smoke signal — "Profile" was dropped
+      # when the account page was restructured into hero/switcher/
+      # sign-out only (the Profile editor lives at its own page,
+      # /workspace/account/profile).
+      assert html =~ "Signed in as"
     end
   end
 

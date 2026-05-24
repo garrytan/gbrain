@@ -83,6 +83,7 @@ defmodule GBrainWeb.Router do
     get "/home", HomeController, :home
     get "/abilities/:id", AbilityController, :show
     get "/branding", BrandingController, :show
+    get "/install", InstallController, :show
     get "/trust", TrustController, :index
     get "/trust/:slug", TrustController, :show
     # /privacy → 301 to /trust/privacy (existing inbound links + SEO)

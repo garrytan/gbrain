@@ -2,8 +2,22 @@
 <html lang="en" data-theme="paper">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="csrf-token" content={get_csrf_token()} />
+
+    <%!--
+      PWA + Add-to-Dock / Add-to-Home-Screen plumbing. Thin: a static
+      manifest, the icons rasterized from priv/static/branding/gbrain-mark-g.svg
+      (regenerate with `mix gbrain.brand.icons`), and the Apple-specific
+      hints iOS Safari + macOS Safari still need. No service worker —
+      server-driven LiveView stays the source of truth.
+    --%>
+    <link rel="manifest" href={~p"/manifest.webmanifest"} />
+    <link rel="apple-touch-icon" href={~p"/icons/apple-touch-icon.png"} />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="gbrain" />
+    <meta name="theme-color" content="#FAF3E6" />
     <%!--
       Out-of-band dev signal: amber-dot favicon + [DEV] tab prefix.
       Lives in the browser chrome so the rendered UI stays honest —
@@ -15,6 +29,9 @@
         type="image/svg+xml"
         href={"data:image/svg+xml;base64," <> Base.encode64(~s|<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100"><circle cx="50" cy="50" r="44" fill="#f59e0b"/></svg>|)}
       />
+    <% else %>
+      <link rel="icon" type="image/png" sizes="32x32" href={~p"/icons/favicon-32.png"} />
+      <link rel="icon" type="image/png" sizes="16x16" href={~p"/icons/favicon-16.png"} />
     <% end %>
     <.live_title
       default={if(GBrainWeb.Layouts.dev_routes?(), do: "🚧 gbrain", else: "gbrain")}

@@ -28,7 +28,8 @@ defmodule GBrainWeb do
   # `Machines.http_*`.
   use Boundary, deps: [GBrain, Req], exports: [Endpoint, Telemetry]
 
-  def static_paths, do: ~w(assets branding fonts images favicon.ico robots.txt)
+  def static_paths,
+    do: ~w(assets branding fonts icons images favicon.ico manifest.webmanifest robots.txt)
 
   def router do
     quote do

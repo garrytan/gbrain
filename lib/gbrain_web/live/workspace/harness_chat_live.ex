@@ -38,6 +38,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   @poll_ms 2_000
   @max_log_lines 500
 
+  # Mount loads the most-recent N events; the LiveView's ChatThread JS
+  # hook pages older ones in on scroll. Keep this tight so first paint
+  # is fast even on a 10k-message chat — pagination fills as needed.
+  @initial_page_size 50
+  @older_page_size 50
+
   @impl true
   def mount(%{"harness_id" => harness_id} = params, _session, socket) do
     user = socket.assigns[:current_user]
@@ -60,7 +66,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
               schedule_poll()
             end
 
-            messages = Harnesses.list_messages(chat)
+            messages = Harnesses.list_messages(chat, limit: @initial_page_size)
             events = load_events(harness, chat)
 
             {:ok,
@@ -77,13 +83,15 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
              |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
              |> allow_upload(:chat_image,
                accept: ~w(.png .jpg .jpeg .webp .gif),
-               max_entries: 1,
+               max_entries: 4,
                max_file_size: 8_000_000
              )
              |> assign(:renaming?, false)
              |> assign(:rename_form, rename_form(chat))
              |> assign(:messages, messages)
              |> assign(:events, events)
+             |> assign(:has_more_events?, has_more?(events, @initial_page_size))
+             |> assign(:loading_older?, false)
              |> assign(:awaiting_reply?, Harnesses.thinking?(harness))
              |> assign(:log, persisted_log(harness))
              |> assign(:compute_health, nil)
@@ -314,6 +322,41 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   @impl true
   def handle_event("validate_compose", _params, socket), do: {:noreply, socket}
 
+  # The thread's JS hook fires this when the user scrolls near the
+  # visually-top edge (the oldest end). Reads the next page of older
+  # events with `id < oldest_event_id` and prepends them to `@events`.
+  # `@loading_older?` guards against multiple in-flight loads from a
+  # burst of scroll events.
+  def handle_event("load_older_messages", _params, socket) do
+    cond do
+      socket.assigns.loading_older? ->
+        {:noreply, socket}
+
+      not socket.assigns.has_more_events? ->
+        {:noreply, socket}
+
+      true ->
+        case oldest_event_id(socket.assigns.events) do
+          nil ->
+            {:noreply, assign(socket, :has_more_events?, false)}
+
+          before_id ->
+            older =
+              Timeline.list_for_display(socket.assigns.harness,
+                thread: socket.assigns.chat.openclaw_session_id,
+                limit: @older_page_size,
+                before_id: before_id
+              )
+
+            {:noreply,
+             socket
+             |> assign(:events, older ++ socket.assigns.events)
+             |> assign(:has_more_events?, has_more?(older, @older_page_size))
+             |> assign(:loading_older?, false)}
+        end
+    end
+  end
+
   def handle_event("cancel-chat-image", %{"ref" => ref}, socket) do
     {:noreply, cancel_upload(socket, :chat_image, ref)}
   end
@@ -331,13 +374,20 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
          )}
 
       :ok ->
-        # An operator-attached image is stored at GL up front; its URL is
-        # appended to the message so the brain can later be told "use that
-        # image as the logo for org X" and reference the URL when it
-        # proposes a change set.
-        content = append_chat_images(socket, content)
+        # Attached images are stored at GL up front. The augmented
+        # version (typed text + per-URL hint paragraphs the brain reads)
+        # goes to the agent; the user's chat bubble only shows what
+        # they typed. `send_message/5`'s `:agent_content` opt is the
+        # split between "what's stored" and "what the brain sees."
+        agent_content = append_chat_images(socket, content)
 
-        case Harnesses.send_message(socket.assigns.harness, socket.assigns.chat, user, content) do
+        case Harnesses.send_message(
+               socket.assigns.harness,
+               socket.assigns.chat,
+               user,
+               content,
+               agent_content: agent_content
+             ) do
           {:ok, msg, event} ->
             chat = socket.assigns.chat
             _ = maybe_auto_title(chat, content)
@@ -401,14 +451,23 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
         content
 
       urls ->
+        intro =
+          case length(urls) do
+            1 -> "The operator attached an image."
+            n -> "The operator attached #{n} images."
+          end
+
+        url_list = Enum.map_join(urls, "\n", &"🖼 #{&1}")
+
         refs =
-          Enum.map_join(urls, "\n", fn url ->
-            "🖼 The operator attached an image. It is already stored on Garry's " <>
-              "List at #{url} — a ready-to-use logo_url / photo_url value. If asked " <>
-              "to use this image (as a logo, cover photo, headshot, etc.), pass " <>
-              "#{url} verbatim as that field when you propose the change set. Do " <>
-              "NOT try to open, fetch, or read the file — just reference the path."
-          end)
+          intro <>
+            " Each is stored on Garry's List, ready to reference as a " <>
+            "logo_url / photo_url value:\n\n" <>
+            url_list <>
+            "\n\nWhen asked to use one of these (as a logo, cover photo, " <>
+            "headshot, etc.), pass the URL verbatim as that field when " <>
+            "you propose the change set. Do NOT try to open, fetch, or " <>
+            "read the file — just reference the path."
 
         [to_string(content), refs] |> Enum.reject(&(&1 == "")) |> Enum.join("\n\n")
     end
@@ -549,8 +608,20 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
       _ = Timeline.Backfill.run(harness_id: harness.id)
     end
 
-    Timeline.list_for_display(harness, thread: chat.openclaw_session_id)
+    Timeline.list_for_display(harness,
+      thread: chat.openclaw_session_id,
+      limit: @initial_page_size
+    )
   end
+
+  # A page is "full" when we got exactly :limit rows back — there may
+  # be more older history to fetch. A short page means we've hit the
+  # start of the thread.
+  defp has_more?(events, page_size) when is_list(events),
+    do: length(events) >= page_size
+
+  defp oldest_event_id([%TimelineEvent{id: id} | _]), do: id
+  defp oldest_event_id(_), do: nil
 
   defp needs_backfill?(%Harness{timeline_backfilled_at: nil}), do: true
   defp needs_backfill?(_), do: false
@@ -802,6 +873,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
                 harness={@harness}
                 chat={@chat}
                 events={@events}
+                has_more_events?={@has_more_events?}
                 awaiting_reply?={@awaiting_reply?}
                 chat_form={@chat_form}
                 uploads={@uploads}
@@ -873,6 +945,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   attr :harness, :map, required: true
   attr :chat, :map, required: true
   attr :events, :list, required: true
+  attr :has_more_events?, :boolean, required: true
   attr :awaiting_reply?, :boolean, required: true
   attr :chat_form, :map, required: true
   attr :uploads, :map, required: true
@@ -880,41 +953,95 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   attr :rename_form, :map, required: true
   attr :credit_state, :atom, required: true
 
+  # Chat thread, laid out with `flex-col-reverse` so the *newest*
+  # message anchors to the visual bottom and the browser keeps the
+  # visible top stable when older messages prepend (= visually-above)
+  # via lazy-load. Inside-the-flex order: newest first in DOM, oldest
+  # last; under flex-col-reverse this paints newest at the bottom.
+  #
+  # The `ChatThread` JS hook tracks scroll position and pushes
+  # `load_older_messages` to the server when the user scrolls near the
+  # visually-top edge. Throttling is server-side via `@loading_older?`.
   defp chat_pane(assigns) do
     ~H"""
-    <div
-      id="chat-thread"
-      phx-hook="ChatScroll"
-      phx-drop-target={@uploads.chat_image.ref}
-      class="absolute inset-0 overflow-y-auto overflow-x-hidden px-6 pt-8"
-    >
-      <div class="max-w-3xl mx-auto">
+    <%!-- Chat header (chat name + Rename/Delete). Lives ABOVE the
+          scroll container on desktop. Hidden on mobile entirely —
+          the mobile brain-topbar already shows "Brain's agent / Menu"
+          and a second header strip eats too much vertical space on
+          a phone. The chat is accessible from the Menu drawer
+          ("Chats" section); mobile Rename/Delete are a follow-up.
+          Used to live inside `#chat-thread` but flex-col-reverse
+          pushed it to the visual bottom — keeping it as a sibling
+          on desktop. --%>
+    <header class="hidden md:block absolute inset-x-0 top-0 z-10 px-6 pt-6 pb-3 bg-base-100/95 backdrop-blur">
+      <div class="max-w-3xl mx-auto w-full">
         <.chat_header
           chat={@chat}
           harness={@harness}
           renaming?={@renaming?}
           rename_form={@rename_form}
         />
-
-        <ul :if={@events != []} class="space-y-10">
-          <GBrainWeb.Workspace.TimelineComponents.timeline_event
-            :for={event <- @events}
-            event={event}
-            harness={@harness}
-          />
-        </ul>
-
-        <div :if={@events == []} class="text-center text-base-content/50 py-16">
-          No messages yet. Say something to your brain.
-        </div>
-
-        <.low_credit_note :if={@credit_state == :low} harness={@harness} />
-
-        <.thinking_bubble :if={@awaiting_reply?} harness={@harness} />
-
-        <%!-- Spacer so the last message clears the floating composer when tailing. --%>
-        <div class="h-32"></div>
       </div>
+    </header>
+
+    <%!-- Scroll container uses flex-col-reverse so the painted-bottom is
+          the natural scroll origin (scrollTop=0 = visual bottom). The
+          children below are DIRECT flex items — the previous version
+          wrapped them in a single inner div which collapsed
+          flex-col-reverse into a no-op for child ordering. DOM order
+          here runs top-of-DOM → bottom-of-DOM; flex-col-reverse paints
+          DOM-first as visual-bottom. So spacer + thinking-bubble +
+          low-credit-note (DOM-first) all anchor near the composer at
+          the visual bottom; sentinel + invisible header-spacer end up
+          at the visual top. --%>
+    <div
+      id="chat-thread"
+      phx-hook="ChatThread"
+      phx-drop-target={@uploads.chat_image.ref}
+      data-has-more={"#{@has_more_events?}"}
+      class="absolute inset-0 overflow-y-auto overflow-x-hidden flex flex-col-reverse px-6"
+    >
+      <%!-- Spacer above composer (DOM-first = visual bottom). --%>
+      <div class="max-w-3xl mx-auto w-full h-32 shrink-0"></div>
+
+      <div :if={@awaiting_reply?} class="max-w-3xl mx-auto w-full">
+        <.thinking_bubble harness={@harness} />
+      </div>
+
+      <div :if={@credit_state == :low} class="max-w-3xl mx-auto w-full">
+        <.low_credit_note harness={@harness} />
+      </div>
+
+      <ul
+        :if={@events != []}
+        class="max-w-3xl mx-auto w-full flex flex-col-reverse gap-10"
+      >
+        <GBrainWeb.Workspace.TimelineComponents.timeline_event
+          :for={event <- Enum.reverse(@events)}
+          event={event}
+          harness={@harness}
+        />
+      </ul>
+
+      <div
+        :if={@events == []}
+        class="max-w-3xl mx-auto w-full text-center text-base-content/50 py-16"
+      >
+        No messages yet. Say something to your brain.
+      </div>
+
+      <div
+        :if={@has_more_events?}
+        id="chat-older-sentinel"
+        class="max-w-3xl mx-auto w-full py-4 text-center text-xs text-base-content/40"
+        aria-live="polite"
+      >
+        Loading earlier messages…
+      </div>
+
+      <%!-- Clears the fixed header on desktop. Zero-height on
+            mobile since the header is hidden there. --%>
+      <div class="max-w-3xl mx-auto w-full h-0 md:h-16 shrink-0"></div>
     </div>
 
     <.composer chat_form={@chat_form} uploads={@uploads} />
@@ -1038,7 +1165,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   defp composer(assigns) do
     ~H"""
-    <div class="absolute inset-x-0 bottom-0 px-6 pt-10 pb-5 pointer-events-none bg-gradient-to-t from-base-100 via-base-100/85 to-transparent">
+    <div class="chat-composer-safe-bottom absolute inset-x-0 bottom-0 px-6 pt-10 pointer-events-none bg-gradient-to-t from-base-100 via-base-100/85 to-transparent">
       <.form
         for={@chat_form}
         phx-submit="send"
@@ -1048,20 +1175,26 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
         id="chat-composer"
         class="pointer-events-auto max-w-3xl mx-auto rounded-3xl border border-base-content/15 focus-within:border-base-content/50 transition-colors bg-base-100/95 backdrop-blur shadow-lg shadow-base-content/5"
       >
-        <div
-          :for={entry <- @uploads.chat_image.entries}
-          class="flex items-center gap-2 px-4 pt-2 text-xs text-base-content/60"
+        <ul
+          :if={@uploads.chat_image.entries != []}
+          class="flex flex-wrap gap-x-4 gap-y-1 px-4 pt-2 text-xs text-base-content/60"
         >
-          <span class="truncate">🖼 {entry.client_name}</span>
-          <button
-            type="button"
-            phx-click="cancel-chat-image"
-            phx-value-ref={entry.ref}
-            class="text-base-content/40 hover:text-error"
+          <li
+            :for={entry <- @uploads.chat_image.entries}
+            class="flex items-center gap-2 min-w-0 max-w-full"
           >
-            remove
-          </button>
-        </div>
+            <.icon name="hero-photo" class="size-4 shrink-0" />
+            <span class="truncate">{entry.client_name}</span>
+            <button
+              type="button"
+              phx-click="cancel-chat-image"
+              phx-value-ref={entry.ref}
+              class="text-base-content/40 hover:text-error shrink-0"
+            >
+              remove
+            </button>
+          </li>
+        </ul>
         <div
           :for={err <- upload_errors(@uploads.chat_image)}
           class="px-4 pt-2 text-xs text-error"
@@ -1070,18 +1203,23 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
         </div>
         <div class="flex items-end gap-1 pl-2 pr-1.5 py-1.5">
           <label
-            class="shrink-0 cursor-pointer px-2 py-2 text-lg leading-none text-base-content/45 hover:text-base-content"
+            class="shrink-0 cursor-pointer inline-flex items-center justify-center min-h-[44px] min-w-[44px] px-2 text-base-content/45 hover:text-base-content transition-colors"
+            aria-label="Attach an image"
             title="Attach an image (or drag-drop anywhere in the chat)"
           >
-            <.live_file_input upload={@uploads.chat_image} class="sr-only" />🖼
+            <.live_file_input upload={@uploads.chat_image} class="sr-only" />
+            <.icon name="hero-photo" class="size-5" />
+            <span class="sr-only">Attach an image</span>
           </label>
           <textarea
+            id="chat-composer-textarea"
             name="chat[content]"
             rows="1"
             placeholder="Send a message…"
             autocomplete="off"
             autofocus
-            class="flex-1 px-3 py-2 bg-transparent focus:outline-none text-base-content placeholder:text-base-content/40 resize-none leading-6 max-h-48"
+            phx-update="ignore"
+            class="flex-1 self-stretch px-3 py-2 bg-transparent focus:outline-none text-base-content placeholder:text-base-content/40 resize-none leading-6 max-h-60 overflow-y-auto"
           >{Phoenix.HTML.Form.input_value(@chat_form, :content)}</textarea>
           <button
             type="submit"
