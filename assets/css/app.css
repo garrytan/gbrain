@@ -666,6 +666,14 @@ html[data-ogplus] *::after {
   -webkit-overflow-scrolling: touch;
 }
 .chat-prose .chat-scroll table {
+  /* `width: max-content` is the load-bearing rule. Without it, a
+     `<table>` with `width: auto` (default) will SHRINK to fit the
+     `.chat-scroll` wrapper and let cells wrap their content — the
+     "smooshed table, no scrollbar" symptom. `max-content` forces
+     the table to render at its natural content width regardless
+     of the wrapper, so the wrapper's overflow-x: auto can do its
+     job when content exceeds the bubble. */
+  width: max-content;
   border-collapse: collapse;
 }
 .chat-prose .chat-scroll pre {

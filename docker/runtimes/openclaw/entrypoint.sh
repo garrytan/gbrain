@@ -172,6 +172,16 @@ current_config=$(cat "$config_file" 2>/dev/null || echo '{}')
 # route Anthropic traffic through a custom provider so the API key
 # stays on the mothership. The provider id matches the agent default
 # model prefix below.
+#
+# `contextWindow` + `maxTokens` are stamped explicitly per model.
+# openclaw >= 2026.4.14 hard-fails the Anthropic transport with
+# "Anthropic Messages transport requires a positive maxTokens value
+# for <provider>/<id>" when a custom-provider model entry omits
+# maxTokens (`src/agents/anthropic-transport-stream.ts`). Relying on
+# openclaw's `applyModelDefaults` to fill the value is brittle —
+# anything that reads the raw config before materialization sees
+# `undefined` and the request throws. Setting it here makes the value
+# load-bearing on disk so every reader sees a positive integer.
 if [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
   default_model="anthropic-via-mothership/claude-haiku-4-5-20251001"
   use_proxy=1
@@ -203,8 +213,18 @@ echo "$current_config" | jq \
             "apiKey": $anthropic_key,
             "api": "anthropic-messages",
             "models": [
-              {"id": "claude-haiku-4-5-20251001", "name": "claude-haiku-4-5-20251001"},
-              {"id": "claude-sonnet-4-6", "name": "claude-sonnet-4-6"}
+              {
+                "id": "claude-haiku-4-5-20251001",
+                "name": "claude-haiku-4-5-20251001",
+                "contextWindow": 200000,
+                "maxTokens": 16000
+              },
+              {
+                "id": "claude-sonnet-4-6",
+                "name": "claude-sonnet-4-6",
+                "contextWindow": 200000,
+                "maxTokens": 64000
+              }
             ]
           }
         })
