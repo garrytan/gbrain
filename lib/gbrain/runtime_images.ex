@@ -265,13 +265,58 @@ defmodule GBrain.RuntimeImages do
     _ = runner.("docker", ["rm", "-f", container], cd: cd, stderr_to_stdout: true)
 
     try do
-      with :ok <- smoke_run_container(runner, cd, runtime.id, image, container),
-           :ok <- smoke_wait_for_gateway(runner, cd, container, timeout_ms),
-           :ok <- smoke_check_plugin(runner, cd, runtime.id, container) do
-        :ok
+      case (with :ok <- smoke_run_container(runner, cd, runtime.id, image, container),
+                 :ok <- smoke_wait_for_gateway(runner, cd, container, timeout_ms),
+                 :ok <- smoke_check_plugin(runner, cd, runtime.id, container) do
+              :ok
+            end) do
+        :ok ->
+          :ok
+
+        {:error, _} = err ->
+          # Capture container logs BEFORE the `after` clause does `rm -f`.
+          # Without this the smoke failure is a black box — CI shows only
+          # the error tuple and we have no way to know whether the
+          # container crashed, hung at init, or is binding the wrong port.
+          # The 2026-05-19 → 2026-05-25 smoke regression went a week
+          # undiagnosed for exactly this reason.
+          dump_container_diagnostics(runner, cd, container)
+          err
       end
     after
       _ = runner.("docker", ["rm", "-f", container], cd: cd, stderr_to_stdout: true)
+    end
+  end
+
+  defp dump_container_diagnostics(runner, cd, container) do
+    safe_dump(runner, cd, container, "docker logs (tail 200)", [
+      "logs",
+      "--tail",
+      "200",
+      container
+    ])
+
+    safe_dump(runner, cd, container, "docker inspect (state)", [
+      "inspect",
+      "--format",
+      "{{json .State}}",
+      container
+    ])
+  end
+
+  # Diagnostics MUST be best-effort — the original smoke error is what
+  # the caller cares about; a raising-stub or missing-docker can't be
+  # allowed to change the surfaced error.
+  defp safe_dump(runner, cd, container, label, args) do
+    IO.puts(:stderr, "\n=== smoke failed — #{label} for #{container} ===")
+
+    try do
+      case runner.("docker", args, cd: cd, into: "", stderr_to_stdout: true) do
+        {out, _} -> IO.puts(:stderr, to_string(out))
+        _ -> IO.puts(:stderr, "(unexpected runner return)")
+      end
+    rescue
+      e -> IO.puts(:stderr, "(diagnostic skipped: #{Exception.message(e)})")
     end
   end
 
@@ -475,6 +520,16 @@ defmodule GBrain.RuntimeImages do
     # synthetic values so the smoke is genuinely exercising the same
     # code path tenants would, minus a real Anthropic key (which the
     # entrypoint only warns about).
+    #
+    # OPENAI_API_KEY is also required because `gbrain init` (which the
+    # entrypoint runs at boot to apply the local pglite schema) refuses
+    # to complete without an embedding provider configured. Without it
+    # the container exits with status 1 before the gateway ever binds
+    # 18789, and the smoke times out 5 minutes later with no logs to
+    # explain. The key is only checked for presence + shape at init
+    # time; the embedding code path isn't reached by the smoke, so a
+    # fake `sk-…` value is enough. This regression broke every
+    # runtime-image publish from 2026-05-19 through 2026-05-25.
     args = [
       "run",
       "-d",
@@ -485,6 +540,8 @@ defmodule GBrain.RuntimeImages do
       "HARNESS_ID=999",
       "-e",
       "GATEWAY_AUTH_TOKEN=smoke-test-token",
+      "-e",
+      "OPENAI_API_KEY=sk-smoke-test-not-a-real-key",
       image
     ]
 
@@ -531,10 +588,13 @@ defmodule GBrain.RuntimeImages do
   end
 
   # `docker exec` curl from inside the container so we don't need to
-  # publish ports to the host or pick a free host port. Both the
-  # gateway and plugin bind on `::` so [::1] reaches them.
+  # Smoke probes the container via `docker exec` + curl from inside, so
+  # we don't have to publish ports to the host or pick a free host port.
+  # Use 127.0.0.1 (IPv4 loopback): the gateway in openclaw 2026.5.12+
+  # binds IPv4 only, so `[::1]` (IPv6 loopback) gets connection-refused.
+  # The plugin binds `::` dual-stack, which also accepts 127.0.0.1.
   defp smoke_curl(runner, cd, container, port, path) do
-    url = "http://[::1]:#{port}#{path}"
+    url = "http://127.0.0.1:#{port}#{path}"
 
     case runner.(
            "docker",

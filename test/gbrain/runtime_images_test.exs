@@ -277,11 +277,13 @@ defmodule GBrain.RuntimeImagesTest do
           {"", 0}
 
         # gateway /healthz returns 200
-        "docker", ["exec", _, "curl", _, _, _, _, _, _, _, "http://[::1]:18789/healthz"], _ ->
+        "docker", ["exec", _, "curl", _, _, _, _, _, _, _, "http://127.0.0.1:18789/healthz"], _ ->
           {"200", 0}
 
         # plugin /gbrain/cron returns 401 (plugin loaded + auth enforced)
-        "docker", ["exec", _, "curl", _, _, _, _, _, _, _, "http://[::1]:18790/gbrain/cron"], _ ->
+        "docker",
+        ["exec", _, "curl", _, _, _, _, _, _, _, "http://127.0.0.1:18790/gbrain/cron"],
+        _ ->
           {"401", 0}
 
         "docker", ["push" | _], _ ->
@@ -294,6 +296,68 @@ defmodule GBrain.RuntimeImagesTest do
                  fly_token: "fake",
                  runner: runner
                )
+    end
+
+    test "smoke passes OPENAI_API_KEY so gbrain init doesn't bail at boot (regression: smoke blackout 2026-05-19→2026-05-25)" do
+      # Without an embedding provider key, `gbrain init` at container
+      # boot exits with status 1 and the gateway never binds 18789.
+      # The smoke then times out 5 minutes later with no logs. This
+      # test pins the env so the smoke can't silently regress that way
+      # again.
+      run_args = self()
+
+      runner = fn
+        "docker", ["login" | _], _ ->
+          {"", 0}
+
+        "docker", ["buildx", "build" | _], _ ->
+          {"", 0}
+
+        "docker", ["rm", "-f", _container], _ ->
+          {"", 0}
+
+        "docker", ["run", "-d" | _] = args, _ ->
+          send(run_args, {:docker_run, args})
+          {"", 0}
+
+        "docker", ["exec", _, "curl" | rest], _ ->
+          url = List.last(rest)
+
+          cond do
+            String.contains?(url, ":18789") -> {"200", 0}
+            String.contains?(url, ":18790") -> {"401", 0}
+            true -> {"", 7}
+          end
+
+        "docker", ["push" | _], _ ->
+          {"", 0}
+      end
+
+      assert :ok =
+               RuntimeImages.publish("openclaw",
+                 tags: ["latest"],
+                 fly_token: "fake",
+                 runner: runner
+               )
+
+      assert_received {:docker_run, args}
+
+      env_pairs =
+        args
+        |> Enum.chunk_every(2, 1, :discard)
+        |> Enum.flat_map(fn
+          ["-e", v] -> [v]
+          _ -> []
+        end)
+
+      assert Enum.any?(env_pairs, &String.starts_with?(&1, "OPENAI_API_KEY=")),
+             "smoke must pass OPENAI_API_KEY so gbrain init succeeds; got env: #{inspect(env_pairs)}"
+
+      assert Enum.any?(env_pairs, &String.starts_with?(&1, "HARNESS_ID=")),
+             "smoke must still pass HARNESS_ID for the plugin port"
+
+      assert Enum.any?(env_pairs, &String.starts_with?(&1, "GATEWAY_AUTH_TOKEN=")),
+             "smoke must still pass GATEWAY_AUTH_TOKEN for the gateway"
     end
 
     test "halts publish when the plugin port doesn't respond (regression: openclaw 2026.5.12)" do
