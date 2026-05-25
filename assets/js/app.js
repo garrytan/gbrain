@@ -75,6 +75,43 @@ const liveSocket = new LiveSocket("/live", Socket, {
         }
 
         this.el.addEventListener("scroll", this.maybeLoadOlder, { passive: true })
+
+        // Drag-and-drop visual hint. `phx-drop-target` already wires
+        // file drops up to the LV's allow_upload, but it produces no
+        // visual feedback on dragover — users don't know they can
+        // drop. Toggle `data-drag-over` on the thread element; CSS
+        // paints a dashed accent ring while files are being dragged
+        // over.
+        //
+        // dragenter fires often (every child crossing); track a depth
+        // counter so dragleave only clears when we truly leave the
+        // element, not when crossing internal children.
+        this.dragDepth = 0
+        this.isFileDrag = (e) =>
+          e.dataTransfer && Array.from(e.dataTransfer.types || []).indexOf("Files") !== -1
+
+        this.onDragEnter = (e) => {
+          if (!this.isFileDrag(e)) return
+          this.dragDepth++
+          this.el.setAttribute("data-drag-over", "true")
+        }
+        this.onDragOver = (e) => {
+          if (this.isFileDrag(e)) e.preventDefault()
+        }
+        this.onDragLeave = (e) => {
+          if (!this.isFileDrag(e)) return
+          this.dragDepth = Math.max(0, this.dragDepth - 1)
+          if (this.dragDepth === 0) this.el.removeAttribute("data-drag-over")
+        }
+        this.onDrop = () => {
+          this.dragDepth = 0
+          this.el.removeAttribute("data-drag-over")
+        }
+
+        this.el.addEventListener("dragenter", this.onDragEnter)
+        this.el.addEventListener("dragover", this.onDragOver)
+        this.el.addEventListener("dragleave", this.onDragLeave)
+        this.el.addEventListener("drop", this.onDrop)
       },
       updated() {
         // The server has answered (or there's just nothing more to

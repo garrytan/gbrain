@@ -20,6 +20,8 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   use Phoenix.Component
   use GBrainWeb, :verified_routes
 
+  import GBrainWeb.CoreComponents, only: [icon: 1]
+
   import GBrainWeb.HarnessComponents,
     only: [status_pill: 1, status_dot_class: 1, status_label: 1]
 
@@ -107,39 +109,55 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
 
   def mobile_topbar(assigns) do
     ~H"""
-    <div class="md:hidden border-b border-base-content/10 px-5 py-3 flex items-center justify-between gap-3">
-      <div class="min-w-0">
-        <p class="display text-base leading-tight truncate">
+    <%!-- The whole title block IS the menu toggle on mobile. The
+          topbar stays visible ABOVE the overlay (z-[60] beats the
+          overlay's z-50) so the channel name + brain status never
+          shift when nav opens — the same topbar that opened the
+          overlay closes it. The chevron flips to an X when expanded
+          so the "tap to close" affordance is obvious. --%>
+    <button
+      id={"#{@menu_id_prefix}-menu-toggle"}
+      type="button"
+      aria-expanded="false"
+      aria-controls={"#{@menu_id_prefix}-menu-overlay"}
+      aria-label="Open navigation"
+      class="md:hidden w-full border-b border-base-content/10 px-5 py-3 flex items-center justify-between gap-3 text-left hover:bg-base-content/5 transition-colors relative z-[60] bg-base-100"
+      onclick={"window.gbrainSidebar && window.gbrainSidebar.toggle('#{@menu_id_prefix}')"}
+    >
+      <span class="min-w-0 flex-1">
+        <span class="display text-base leading-tight truncate block">
           {@title || @subject.name}
-        </p>
-        <p
+        </span>
+        <span
           :if={@subtitle}
           class="mt-0.5 text-sm text-base-content/55 truncate flex items-center gap-2"
         >
-          <span class={["inline-block w-1.5 h-1.5 rounded-full shrink-0", status_dot_class(@status)]}>
+          <span class={[
+            "inline-block w-1.5 h-1.5 rounded-full shrink-0",
+            status_dot_class(@status)
+          ]}>
           </span>
           <span class="truncate">
             {@subtitle}
             <span class="text-base-content/40">· {status_label(@status)}</span>
           </span>
-        </p>
-      </div>
-      <button
-        id={"#{@menu_id_prefix}-menu-toggle"}
-        type="button"
-        aria-expanded="false"
-        aria-controls={"#{@menu_id_prefix}-menu-overlay"}
-        class={"#{@menu_id_prefix}-menu-btn grid place-items-center min-h-[44px] min-w-[88px] px-4 rounded-full border border-base-content/25 hover:border-base-content/55 hover:bg-base-content/5 text-sm font-medium tracking-tight transition-colors shrink-0"}
-        onclick={"window.gbrainSidebar && window.gbrainSidebar.toggle('#{@menu_id_prefix}')"}
-      >
-        <span class={"#{@menu_id_prefix}-menu-label #{@menu_id_prefix}-menu-label--menu col-start-1 row-start-1"}>
-          Menu
         </span>
-        <span class={"#{@menu_id_prefix}-menu-label #{@menu_id_prefix}-menu-label--close col-start-1 row-start-1"}>
-          Close
+      </span>
+      <%!-- Closed: subtle chevron, hints "tap to open." Open: a
+            bordered "Close" pill — labeled, so it's unambiguous
+            that tapping returns you to chat. Both live in the same
+            slot; CSS hides the inactive one based on aria-expanded.
+            Avoids the flicker of a conditional re-render. --%>
+      <span class="shrink-0 flex items-center">
+        <.icon
+          name="hero-chevron-down"
+          class="size-4 text-base-content/45 menu-toggle-icon-closed"
+        />
+        <span class="menu-toggle-icon-open inline-flex items-center gap-1.5 min-h-[36px] px-3 rounded-full border border-base-content/30 text-sm font-medium text-base-content/80 bg-base-100">
+          <.icon name="hero-x-mark" class="size-4" /> Close
         </span>
-      </button>
-    </div>
+      </span>
+    </button>
 
     <div
       id={"#{@menu_id_prefix}-menu-overlay"}
@@ -147,18 +165,8 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
       aria-modal="true"
       aria-label={@menu_aria_label}
       hidden
-      class="md:hidden fixed inset-0 z-50 bg-base-100 flex flex-col"
+      class="md:hidden fixed inset-0 z-50 bg-base-100 flex flex-col pt-[68px]"
     >
-      <div class="shrink-0 px-5 py-3 border-b border-base-content/10">
-        <button
-          type="button"
-          aria-label="Close menu"
-          class="ml-auto grid place-items-center min-h-[44px] min-w-[88px] px-4 rounded-full border border-base-content/25 hover:border-base-content/55 hover:bg-base-content/5 text-sm font-medium tracking-tight transition-colors"
-          onclick={"window.gbrainSidebar && window.gbrainSidebar.toggle('#{@menu_id_prefix}')"}
-        >
-          Close
-        </button>
-      </div>
       <div class="flex-1 flex flex-col overflow-y-auto">
         <.sidebar_inner
           user={@user}
@@ -168,21 +176,10 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
           status={@status}
           section={@section}
           nav={@nav}
+          show_header={false}
         />
       </div>
     </div>
-
-    <%!--
-      Mobile topbar CSS still rendered inline (per-prefix selectors) —
-      browsers re-apply <style> tags on LiveView DOM diffs, so this
-      stays here. The companion JS lives in `assets/js/app.js` because
-      <script> tags inserted via LV diffs DON'T re-execute, which would
-      break the toggle when the user navigates from a page without the
-      topbar (e.g., org dashboard → chat).
-    --%>
-    <style>
-      <%= mobile_topbar_css(@menu_id_prefix) %>
-    </style>
     """
   end
 
@@ -194,9 +191,14 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
   attr :section, :any, required: true
   attr :nav, :list, required: true
 
+  attr :show_header, :boolean,
+    default: true,
+    doc:
+      "render the subject-name + status-pill header at the top of the rail. Mobile-overlay callers pass false because the topbar already shows that context — duplicating it is noise."
+
   defp sidebar_inner(assigns) do
     ~H"""
-    <div class="px-6 pt-8 pb-6">
+    <div :if={@show_header} class="px-6 pt-8 pb-6">
       <.link
         navigate={@back_path}
         title={@back_title}
@@ -207,7 +209,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
       <.status_pill status={@status} class="mt-0.5" />
     </div>
 
-    <nav class="px-3 flex-1 min-h-0 flex flex-col gap-7 overflow-y-auto text-sm pb-4">
+    <nav class="px-2 flex-1 min-h-0 flex flex-col gap-7 overflow-y-auto text-sm pb-4">
       <.nav_entry :for={entry <- @nav} entry={entry} section={@section} />
     </nav>
 
@@ -236,7 +238,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
     <.link
       navigate={@navigate}
       class={[
-        "px-3 py-1.5 rounded-md transition-colors leading-snug",
+        "px-4 py-2 rounded-md transition-colors leading-snug",
         cond do
           @active? -> "bg-base-content/10 text-base-content"
           @variant == :muted -> "text-base-content/50 hover:text-base-content hover:bg-base-content/5"
@@ -262,7 +264,7 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
     <div>
       <p
         :if={@entry[:label]}
-        class="px-3 mb-2 text-sm uppercase tracking-[0.18em] text-base-content/40 font-medium"
+        class="px-4 mb-2 text-sm uppercase tracking-[0.18em] text-base-content/40 font-medium"
       >
         {@entry.label}
       </p>
@@ -285,19 +287,6 @@ defmodule GBrainWeb.Workspace.SubjectSidebar.Components do
     <.nav_link navigate={@entry.navigate} active?={@section == @entry.section}>
       {@entry.label}
     </.nav_link>
-    """
-  end
-
-  # The mobile topbar's CSS + JS need a unique prefix so two subject
-  # menus could in theory coexist on a page (they don't today, but
-  # this avoids global name collisions). Built as plain strings so we
-  # can interpolate the prefix.
-  defp mobile_topbar_css(prefix) do
-    """
-    .#{prefix}-menu-label { transition: opacity 180ms ease, transform 180ms ease; }
-    .#{prefix}-menu-btn .#{prefix}-menu-label--close { opacity: 0; transform: translateY(4px); }
-    .#{prefix}-menu-btn[aria-expanded="true"] .#{prefix}-menu-label--menu { opacity: 0; transform: translateY(-4px); }
-    .#{prefix}-menu-btn[aria-expanded="true"] .#{prefix}-menu-label--close { opacity: 1; transform: translateY(0); }
     """
   end
 end

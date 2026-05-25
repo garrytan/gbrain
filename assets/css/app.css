@@ -707,6 +707,33 @@ html[data-ogplus] *::after {
   overflow-anchor: auto;
 }
 
+/* Drag-and-drop hint. `phx-drop-target` on the chat-thread accepts
+   image drops anywhere; without a visual on dragover users don't
+   know the affordance exists. The ChatThread JS hook toggles
+   `data-drag-over` while a file drag is over the thread. Inset
+   dashed accent ring + a faint accent wash says "drop here." */
+#chat-thread[data-drag-over="true"]::after {
+  content: "";
+  position: absolute;
+  inset: 0.5rem;
+  pointer-events: none;
+  border: 2px dashed color-mix(in oklch, var(--color-primary) 70%, transparent);
+  border-radius: 1rem;
+  background: color-mix(in oklch, var(--color-primary) 6%, transparent);
+}
+
+/* Mobile menu-toggle icon swap. The topbar button carries
+   aria-expanded; closed = chevron, open = X. Avoids a flicker
+   that a single conditional icon (re-rendered on state change)
+   would produce — both icons are in the DOM, CSS hides the
+   inactive one. */
+[aria-expanded="false"] .menu-toggle-icon-open {
+  display: none;
+}
+[aria-expanded="true"] .menu-toggle-icon-closed {
+  display: none;
+}
+
 .chat-input-bar {
   display: flex;
   border-top: 1px solid color-mix(in oklch, var(--color-base-content) 10%, transparent);
