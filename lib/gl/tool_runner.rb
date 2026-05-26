@@ -181,6 +181,7 @@ module Gl
       # ChangeSet edit bridge — generalized AI-proposes/operator-approves DB
       # edits. Auto-registers with MCP via McpToolAdapter.build_tools.
       tools << ChatTools::LookupTool if defined?(ChatTools::LookupTool)
+      tools << ChatTools::DescribeTableTool if defined?(ChatTools::DescribeTableTool)
       tools << ChatTools::ProposeChangeSetTool if defined?(ChatTools::ProposeChangeSetTool)
       tools << ChatTools::ProposeChangeSetFromInstructionTool if defined?(ChatTools::ProposeChangeSetFromInstructionTool)
       tools << ChatTools::ApplyChangeSetTool if defined?(ChatTools::ApplyChangeSetTool)

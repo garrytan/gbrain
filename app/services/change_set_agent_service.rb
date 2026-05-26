@@ -44,7 +44,8 @@ class ChangeSetAgentService
   # --- ToolCallingLoop interface ---
 
   def tool_classes
-    [ChatTools::LookupTool, ChatTools::FetchUrlTool, ChatTools::ProposeChangeSetTool]
+    [ChatTools::LookupTool, ChatTools::DescribeTableTool,
+     ChatTools::FetchUrlTool, ChatTools::ProposeChangeSetTool]
   end
 
   def loop_system_prompt
@@ -53,8 +54,12 @@ class ChangeSetAgentService
       into ONE proposed change set.
 
       Workflow:
-      1. Use `lookup` to find the IDs and current field values you need. Never
-         guess an id — always look it up.
+      1. Use `lookup` to find the IDs + current values of the voter-guide
+         records (Person/Candidacy/Organization/Race/Election). Never guess
+         an id — always look it up.
+         For ANY table outside that core (action_groups, newsrooms, posts,
+         articles, etc.), call `describe_table` on it FIRST to confirm its
+         real column names. Same instruction: never invent a column name.
       2. If the instruction names a new org/person by a URL (e.g. "add
          Blueprint S.F. https://…"), call `fetch_url` on that URL to get
          the name, description, and website.

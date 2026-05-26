@@ -102,11 +102,14 @@ class ChangeSetOpExecutor
     "tables (#{PROTECTED_TABLES.join(', ')}, and any solid_* table).\n\n" \
     "Column names must be EXACT. The core voter-guide tables and their real " \
     "columns:\n#{listed.join("\n")}\n\n" \
-    "For any table NOT listed above, use `lookup` on an existing row first " \
-    "to confirm its real column names, or omit fields you are unsure of — " \
-    "never invent a column name. Keep a change set focused; a delete, or a " \
-    "batch larger than #{ChangeSet::LARGE_OPS_THRESHOLD} ops, requires the " \
-    "operator to type a confirmation word."
+    "For any OTHER table (action_groups, newsrooms, posts, articles, " \
+    "users, anything else), call `describe_table` on it first to get its " \
+    "real column names + types before writing fields. The bridge will " \
+    "accept ops against any non-system table; describe_table is how you " \
+    "find out what to put in them. Never invent a column name.\n\n" \
+    "Keep a change set focused; a delete, or a batch larger than " \
+    "#{ChangeSet::LARGE_OPS_THRESHOLD} ops, requires the operator to type " \
+    "a confirmation word."
   end
 
   attr_reader :blast_total
