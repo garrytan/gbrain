@@ -114,6 +114,18 @@ defmodule GBrain.Infra.Adapters.Docker do
   end
 
   @impl true
+  def update_volume(volume_id, _opts \\ []) when is_binary(volume_id) do
+    # Docker dev has no snapshot concept — local volumes are
+    # ephemeral, ride on the developer's disk, and don't get a
+    # platform-managed snapshot policy. Return the no-op shape
+    # so fleet-wide tasks behave the same against dev and Fly.
+    {:ok, %{id: volume_id, retention_days: nil}}
+  end
+
+  @impl true
+  def default_snapshot_retention_days, do: nil
+
+  @impl true
   def create_machine(name, opts \\ []) do
     container = machine_name(name)
 

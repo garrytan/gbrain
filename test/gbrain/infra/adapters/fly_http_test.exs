@@ -67,6 +67,117 @@ defmodule GBrain.Infra.Adapters.FlyHTTPTest do
     end
   end
 
+  # ── update_volume ───────────────────────────────────────────────
+
+  describe "update_volume/2 — snapshot retention back-fill" do
+    test "PUTs the new retention when the current value differs" do
+      # The fleet-wide enabler reads-then-writes so re-runs against an
+      # already-set volume don't spam Fly with PUTs. Test exercises the
+      # mismatch path: GET reports 0 (snapshots disabled), enabler
+      # PUTs the configured retention, and the adapter returns the
+      # post-update state shape.
+      {:ok, agent} = Agent.start_link(fn -> [] end)
+
+      stub_fly(fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/v1/apps/gbrain-app-42/volumes/vol_xyz"} ->
+            Agent.update(agent, &[:get | &1])
+            send_json(conn, 200, %{"id" => "vol_xyz", "snapshot_retention" => 0})
+
+          {"PUT", "/v1/apps/gbrain-app-42/volumes/vol_xyz"} ->
+            {:ok, body, conn} = Plug.Conn.read_body(conn)
+            decoded = Jason.decode!(body)
+            assert decoded["snapshot_retention"] == 7
+            Agent.update(agent, &[:put | &1])
+            send_json(conn, 200, %{"id" => "vol_xyz", "snapshot_retention" => 7})
+        end
+      end)
+
+      assert {:ok, %{id: "vol_xyz", retention_days: 7}} =
+               Fly.update_volume("vol_xyz",
+                 app_name: "gbrain-app-42",
+                 snapshot_retention: 7
+               )
+
+      assert Agent.get(agent, & &1) == [:put, :get]
+    end
+
+    test "skips the PUT when the current retention already matches (idempotent)" do
+      # Operator re-runs the enabler every cycle. Without the GET
+      # short-circuit, every re-run would be N PUTs against Fly for
+      # no behavior change. Test pins the no-PUT path.
+      {:ok, agent} = Agent.start_link(fn -> [] end)
+
+      stub_fly(fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/v1/apps/gbrain-app-42/volumes/vol_xyz"} ->
+            Agent.update(agent, &[:get | &1])
+            send_json(conn, 200, %{"id" => "vol_xyz", "snapshot_retention" => 7})
+
+          {"PUT", _} ->
+            flunk("expected no PUT — current retention already matches")
+        end
+      end)
+
+      assert {:ok, %{id: "vol_xyz", retention_days: 7}} =
+               Fly.update_volume("vol_xyz",
+                 app_name: "gbrain-app-42",
+                 snapshot_retention: 7
+               )
+
+      assert Agent.get(agent, & &1) == [:get]
+    end
+
+    test "PUT 5xx surfaces an {:error, _}" do
+      stub_fly(fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/v1/apps/gbrain-app-42/volumes/vol_xyz"} ->
+            send_json(conn, 200, %{"id" => "vol_xyz", "snapshot_retention" => 0})
+
+          {"PUT", "/v1/apps/gbrain-app-42/volumes/vol_xyz"} ->
+            send_json(conn, 503, %{"error" => "down"})
+        end
+      end)
+
+      assert {:error, _} =
+               Fly.update_volume("vol_xyz",
+                 app_name: "gbrain-app-42",
+                 snapshot_retention: 7
+               )
+    end
+
+    test "GET 404 surfaces — operator can decide whether the row is stale" do
+      stub_fly(fn conn -> send_json(conn, 404, %{}) end)
+
+      assert {:error, %{status: 404}} =
+               Fly.update_volume("vol_gone",
+                 app_name: "gbrain-app-42",
+                 snapshot_retention: 7
+               )
+    end
+
+    test "PUT response without echoed retention is still accepted" do
+      # Defense against Fly omitting the field in the 200 body. We've
+      # already done the GET to detect the mismatch, the PUT returned
+      # success — assume the value we asked for landed.
+      stub_fly(fn conn ->
+        case {conn.method, conn.request_path} do
+          {"GET", "/v1/apps/gbrain-app-42/volumes/vol_xyz"} ->
+            send_json(conn, 200, %{"id" => "vol_xyz", "snapshot_retention" => 0})
+
+          {"PUT", "/v1/apps/gbrain-app-42/volumes/vol_xyz"} ->
+            send_json(conn, 200, %{"id" => "vol_xyz"})
+        end
+      end)
+
+      assert {:ok, %{id: "vol_xyz", retention_days: 7}} =
+               Fly.update_volume("vol_xyz",
+                 app_name: "gbrain-app-42",
+                 snapshot_retention: 7
+               )
+    end
+  end
+
   # ── destroy_volume ──────────────────────────────────────────────
 
   describe "destroy_volume/2" do
@@ -565,6 +676,15 @@ defmodule GBrain.Infra.Adapters.FlyHTTPTest do
             # volume_name/1 underscores dashes
             assert decoded["name"] == "gbrain_brain_77"
             assert decoded["size_gb"] == 10
+            # Daily snapshots are our recovery floor — every new
+            # volume is created with a positive `snapshot_retention`
+            # so we always have at least 24h of history available.
+            # Test #252: the value comes from
+            # `Fly.default_snapshot_retention_days/0` unless an
+            # explicit opt overrides it.
+            assert decoded["snapshot_retention"] ==
+                     Fly.default_snapshot_retention_days()
+
             send_json(conn, 200, %{"id" => "vol_new"})
         end
       end)
@@ -574,6 +694,42 @@ defmodule GBrain.Infra.Adapters.FlyHTTPTest do
                  app_name: "gbrain-app-77",
                  size_gb: 10,
                  region: "ord"
+               )
+    end
+
+    test "snapshot_retention opt overrides the adapter default" do
+      # Operator-driven retention override (e.g. a customer with a
+      # custom SLA) flows through `opts[:snapshot_retention]` and
+      # lands in the body verbatim. Pin the contract so a future
+      # rename in the adapter doesn't silently strand callers.
+      stub_fly(fn conn ->
+        case {conn.host, conn.method, conn.request_path} do
+          {"api.machines.dev", "POST", "/v1/apps"} ->
+            send_json(conn, 200, %{"name" => "gbrain-app-77"})
+
+          {"api.machines.dev", "GET", "/v1/apps/gbrain-app-77"} ->
+            send_json(conn, 200, %{
+              "name" => "gbrain-app-77",
+              "organization" => %{"slug" => "gbrain"},
+              "network" => "gbrain-app-77"
+            })
+
+          {"api.fly.io", "POST", "/graphql"} ->
+            graphql_response(conn)
+
+          {"api.machines.dev", "POST", "/v1/apps/gbrain-app-77/volumes"} ->
+            {:ok, body, conn} = Plug.Conn.read_body(conn)
+            decoded = Jason.decode!(body)
+            assert decoded["snapshot_retention"] == 30
+            send_json(conn, 200, %{"id" => "vol_custom"})
+        end
+      end)
+
+      assert {:ok, %{id: "vol_custom"}} =
+               Fly.create_volume("brain-77",
+                 app_name: "gbrain-app-77",
+                 size_gb: 10,
+                 snapshot_retention: 30
                )
     end
 

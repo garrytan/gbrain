@@ -62,6 +62,20 @@ defmodule GBrain.Infra.Adapters.Stub do
   end
 
   @impl true
+  def update_volume(id, opts \\ []) do
+    record({:update_volume, id, opts})
+    retention = Keyword.get(opts, :snapshot_retention)
+    {:ok, %{id: id, retention_days: retention}}
+  end
+
+  # Stub returns a positive default so the fleet-wide enabler
+  # exercises the real "walk machines + classify" path in tests.
+  # Tests that need the "adapter has no snapshot concept" branch
+  # override via a custom adapter delegate (see fleet/snapshots_test).
+  @impl true
+  def default_snapshot_retention_days, do: 7
+
+  @impl true
   def create_machine(name, opts \\ []) do
     id = "mach-" <> name
     record({:create_machine, name, opts})

@@ -59,6 +59,7 @@ defmodule GBrain do
       Fleet.Drift,
       Fleet.Inventory,
       Fleet.Recovery,
+      Fleet.Snapshots,
       Fleet.Stats,
       Fleet.Upgrades,
       Gates.Token,

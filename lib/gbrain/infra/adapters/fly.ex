@@ -51,6 +51,15 @@ defmodule GBrain.Infra.Adapters.Fly do
   # Port the openclaw gateway listens on inside the runtime image.
   @gateway_port 18_789
 
+  # Default daily-snapshot retention window for tenant volumes,
+  # in days. The customer-visible /data/{platform,tenant} layout
+  # lives on a single Fly volume per tenant; this is our in-platform
+  # recovery floor — "we lost the last 7 days, not everything." See
+  # docs/runbooks/tenant-volume-snapshots.md. Overridable per-call
+  # via `opts[:snapshot_retention]`; the fleet-wide enabler task
+  # (`Fleet.Snapshots`) passes this constant explicitly.
+  @default_snapshot_retention_days 7
+
   # Port the openclaw-to-gbrain-host plugin's notes HTTP server binds
   # on inside the runtime image. Must match Adapters.Docker.@notes_port.
   @notes_port 18_790
@@ -149,14 +158,26 @@ defmodule GBrain.Infra.Adapters.Fly do
   # ── Volumes ───────────────────────────────────────────────────────
 
   @impl true
+  @spec default_snapshot_retention_days() :: pos_integer()
+  def default_snapshot_retention_days, do: @default_snapshot_retention_days
+
+  @impl true
   def create_volume(name, opts \\ []) do
     app = require_app!(opts)
+
+    retention = Keyword.get(opts, :snapshot_retention, @default_snapshot_retention_days)
 
     body = %{
       "name" => volume_name(name),
       "region" => opts[:region] || config(:region, "ord"),
       "size_gb" =>
-        opts[:size_gb] || raise("Fly adapter: :size_gb opt is required (plan.fly.volume_gb)")
+        opts[:size_gb] || raise("Fly adapter: :size_gb opt is required (plan.fly.volume_gb)"),
+      # Daily snapshots are our recovery floor — the platform takes
+      # one per day and keeps `snapshot_retention` days of history.
+      # Set at create-time so new tenants are protected by default;
+      # the fleet-wide enabler task back-fills existing volumes via
+      # `update_volume/2`.
+      "snapshot_retention" => retention
     }
 
     with :ok <- ensure_app(app),
@@ -173,6 +194,52 @@ defmodule GBrain.Infra.Adapters.Fly do
       {:ok, _} -> :ok
       {:error, %{status: 404}} -> :ok
       {:error, _} = err -> err
+    end
+  end
+
+  @doc """
+  Read a volume's current state from Fly. Used by `update_volume/2`
+  to skip the PUT when the retention is already what we want
+  (the fleet enabler runs this op repeatedly across operator
+  cycles, so idempotency matters).
+  """
+  @spec get_volume(String.t(), opts :: keyword()) :: {:ok, map()} | {:error, term()}
+  def get_volume(volume_id, opts) when is_binary(volume_id) and is_list(opts) do
+    app = require_app!(opts)
+    get("/apps/#{app}/volumes/#{volume_id}")
+  end
+
+  @impl true
+  def update_volume(volume_id, opts \\ []) when is_binary(volume_id) do
+    app = require_app!(opts)
+    desired = Keyword.get(opts, :snapshot_retention, @default_snapshot_retention_days)
+
+    case get_volume(volume_id, opts) do
+      {:ok, %{"snapshot_retention" => ^desired}} ->
+        # Already at the desired retention. No-op — return the same
+        # shape the PUT path would so callers can collapse both
+        # branches into a single "current state" handler.
+        {:ok, %{id: volume_id, retention_days: desired}}
+
+      {:ok, _} ->
+        body = %{"snapshot_retention" => desired}
+
+        case put("/apps/#{app}/volumes/#{volume_id}", body) do
+          {:ok, %{"snapshot_retention" => actual}} ->
+            {:ok, %{id: volume_id, retention_days: actual}}
+
+          {:ok, _} ->
+            # Fly returned 200 without echoing the field back —
+            # accept it on the assumption that the PUT took effect.
+            # Next operator cycle re-checks via `get_volume/2`.
+            {:ok, %{id: volume_id, retention_days: desired}}
+
+          {:error, _} = err ->
+            err
+        end
+
+      {:error, _} = err ->
+        err
     end
   end
 
@@ -828,6 +895,19 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   defp post(path, body) do
     Req.post(
+      "#{@api_base}#{path}",
+      [
+        json: body,
+        headers: headers(),
+        receive_timeout: @api_timeout_ms,
+        retry: false
+      ] ++ req_opts()
+    )
+    |> handle()
+  end
+
+  defp put(path, body) do
+    Req.put(
       "#{@api_base}#{path}",
       [
         json: body,

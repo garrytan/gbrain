@@ -399,6 +399,33 @@ defmodule GBrain.Machines do
   end
 
   @doc """
+  Every Fly machine with a resolved volume id, in id order. Used by
+  the fleet-wide snapshot enabler (`Fleet.Snapshots`) to walk every
+  live tenant volume in one DB pass and apply a uniform retention
+  policy via `update_volume/2`.
+
+  Filters down to machines that are still alive on the platform —
+  `:running`, `:degraded`, `:upgrading`, `:stopped`. Skips
+  `:destroying` / `:destroyed` (their volumes are gone or about to
+  be) and `:provisioning` / `:pending` (no fly_detail yet, no
+  volume to touch). Docker machines are excluded by the
+  `fly_detail` join; the Docker adapter has no snapshot concept.
+  """
+  @spec list_with_volumes() :: [Machine.t()]
+  def list_with_volumes do
+    statuses = [:running, :degraded, :upgrading, :stopped]
+
+    from(m in Machine,
+      join: d in FlyDetail,
+      on: d.machine_id == m.id,
+      where: m.adapter == :fly and m.status in ^statuses and not is_nil(d.volume_id),
+      order_by: [asc: m.id],
+      preload: [fly_detail: d]
+    )
+    |> Repo.all()
+  end
+
+  @doc """
   List every machine that should be probed by `HealthMonitor`. Joins
   to Harness so the monitor can dispatch the L2 probe. Returns
   `[{:harness, harness, machine}]`. Machines that no harness points
@@ -997,6 +1024,72 @@ defmodule GBrain.Machines do
     adapter = MachineAdapter.adapter()
     adapter.restart_machine(id, adapter_opts_for(machine))
   end
+
+  @doc """
+  Default daily-snapshot retention window (days) for new tenant
+  volumes. Reads from the active adapter so the runbook value, the
+  call-site default in `provision/2`, and the fleet-wide back-fill
+  are guaranteed to use the same number. Adapters that have no
+  snapshot concept (Docker dev) return `nil`.
+  """
+  @spec default_snapshot_retention_days() :: pos_integer() | nil
+  def default_snapshot_retention_days do
+    MachineAdapter.adapter().default_snapshot_retention_days()
+  end
+
+  @doc """
+  Update a tenant volume's platform-level snapshot policy. Drives
+  `MachineAdapter.update_volume/2` for the machine's adapter; the
+  fleet-wide enabler (`Fleet.Snapshots`) calls this per row.
+
+  `opts` are forwarded verbatim to the adapter. The interesting
+  knob today is `:snapshot_retention` (integer days).
+
+  Returns the adapter's `volume_state` map (`%{id, retention_days}`)
+  so callers can render what actually landed without a follow-up
+  read. Idempotent — calling twice with the same retention is a
+  no-op on the platform side.
+
+  Resolves the volume id from `machine.fly_detail.volume_id`. Docker
+  dev machines have no `fly_detail` row; the Docker adapter's
+  `update_volume/2` is a no-op and the facade reflects that by
+  returning `{:ok, %{retention_days: nil}}` keyed off
+  `machine.external_id` (the container id doubles as its volume
+  name in dev — see `Adapters.Docker.create_volume/2`).
+  """
+  @spec update_volume(Machine.t(), keyword()) ::
+          {:ok, MachineAdapter.volume_state()} | {:error, term()}
+  def update_volume(%Machine{} = machine, opts \\ []) when is_list(opts) do
+    adapter = MachineAdapter.adapter()
+
+    case volume_id_for(machine) do
+      {:ok, volume_id} ->
+        adapter.update_volume(volume_id, opts ++ adapter_opts_for(machine))
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  # Resolve the adapter-side volume identifier for a machine. On Fly
+  # it lives in the `machine_fly_details` row (refetched if not
+  # preloaded). On Docker the container name is the volume name.
+  defp volume_id_for(%Machine{adapter: :fly} = machine) do
+    machine = Repo.preload(machine, :fly_detail)
+
+    case machine.fly_detail do
+      %FlyDetail{volume_id: vol} when is_binary(vol) -> {:ok, vol}
+      %FlyDetail{volume_id: nil} -> {:error, :no_volume_id}
+      nil -> {:error, :no_fly_detail}
+    end
+  end
+
+  defp volume_id_for(%Machine{adapter: :docker, external_id: id})
+       when is_binary(id) and id != "",
+       do: {:ok, id}
+
+  defp volume_id_for(%Machine{adapter: :docker}), do: {:error, :no_external_id}
+  defp volume_id_for(%Machine{adapter: nil}), do: {:error, :no_adapter}
 
   @doc """
   Read the adapter's lifecycle status for a machine
