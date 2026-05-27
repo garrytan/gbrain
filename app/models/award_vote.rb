@@ -22,7 +22,11 @@ class AwardVote < ApplicationRecord
 
   def user_is_approved_member
     return if user.blank?
-    return if user.member?
+    # Mirror the BallotsController#require_member gate, which admits admins as
+    # well as approved members. Without this, an admin who is not a member
+    # passes the controller gate but fails this validation, so vote.save!
+    # raises RecordInvalid -> HTTP 422.
+    return if user.member? || user.admin?
     errors.add(:user, "must be an approved Garry's List member to vote")
   end
 end

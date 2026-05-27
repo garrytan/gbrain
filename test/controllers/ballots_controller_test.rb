@@ -66,6 +66,22 @@ class BallotsControllerTest < ActionDispatch::IntegrationTest
     assert_redirected_to category_award_ballot_path(@award.year, @org_cat.slug)
   end
 
+  # Regression: an admin who is NOT an approved member passes the require_member
+  # gate (member? || admin?) but used to fail the AwardVote validation, so
+  # vote.save! raised RecordInvalid -> HTTP 422 on "Save & Next".
+  test "admin who is not a member can cast a vote" do
+    admin_non_member = @non_member
+    admin_non_member.update!(admin: true)
+    assert_not admin_non_member.member?, "fixture sanity: must be admin but not a member"
+    sign_in_as admin_non_member
+    AwardVote.where(user: admin_non_member).destroy_all
+    assert_difference -> { AwardVote.where(user: admin_non_member).count }, 1 do
+      patch category_award_ballot_path(@award.year, @voice_cat.slug),
+            params: { nominee_id: award_nominees(:voice_jenkins).id }
+    end
+    assert_redirected_to category_award_ballot_path(@award.year, @org_cat.slug)
+  end
+
   test "submitting without a selection re-renders with error" do
     sign_in_as @member
     AwardVote.where(user: @member).destroy_all

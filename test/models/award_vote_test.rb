@@ -19,6 +19,17 @@ class AwardVoteTest < ActiveSupport::TestCase
     assert_includes vote.errors[:user], "must be an approved Garry's List member to vote"
   end
 
+  # Admins reach BallotsController#update_category through the require_member gate
+  # (which allows `member? || admin?`). The validation must agree, or vote.save!
+  # raises RecordInvalid -> HTTP 422 for an admin who isn't an approved member.
+  test "valid when user is an admin without an approved membership" do
+    admin = @non_member
+    admin.admin = true
+    assert_not admin.member?, "fixture sanity: admin must NOT be an approved member"
+    vote = AwardVote.new(user: admin, award_category: @category, award_nominee: @nominee)
+    assert vote.valid?, vote.errors.full_messages.to_sentence
+  end
+
   test "invalid when nominee belongs to a different category" do
     mismatched = award_nominees(:org_mcdonald)
     vote = AwardVote.new(user: @member, award_category: @category, award_nominee: mismatched)

@@ -25,7 +25,7 @@ class Award < ApplicationRecord
   end
 
   def votable_by?(user)
-    user.present? && user.member? && voting_open?
+    user.present? && (user.member? || user.admin?) && voting_open?
   end
 
   def votes_for(user)

@@ -30,6 +30,13 @@ class AwardTest < ActiveSupport::TestCase
     assert_not @award.votable_by?(nil)
   end
 
+  test "votable_by? allows admins without an approved membership" do
+    admin = users(:regular_user)
+    admin.admin = true
+    assert_not admin.member?, "fixture sanity: admin must NOT be an approved member"
+    assert @award.votable_by?(admin)
+  end
+
   test "ballot_number_for returns stable 5-digit number" do
     num = @award.ballot_number_for(@member)
     assert_match(/\A\d{5}\z/, num)
