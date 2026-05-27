@@ -1,0 +1,13 @@
+# /etc/sudoers.d/openclaw-allowlist-add
+#
+# Lets the tenant invoke the narrow openclaw-allowlist-add wrapper
+# without a password. Until #263's user-model split lands, the tenant
+# user is `gbrain`, and the wrapper runs as `gbrain` itself (so the
+# `runas` user is also gbrain). When the three-user split lands, change
+# the runas to `platform` and tenant invokes via `sudo -u platform`.
+#
+# The wrapper validates inputs strictly (see openclaw-allowlist-add) so
+# this NOPASSWD entry is bounded by what the wrapper accepts, not by
+# the shell. Do NOT widen this entry — every callable is a tenant
+# escape vector. Always pin to the absolute path.
+gbrain ALL=(gbrain) NOPASSWD: /usr/local/bin/openclaw-allowlist-add

@@ -79,7 +79,7 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
 # add a name later than to find we broke a useful skill.
 ARG DESKTOP_ONLY_SKILLS="apple-notes apple-reminders bear-notes blucli camsnap eightctl imsg openhue peekaboo sonoscli spotify-player things-mac voice-call"
 
-ARG OPENCLAW_VERSION=2026.5.12
+ARG OPENCLAW_VERSION=2026.5.26
 RUN npm install -g openclaw@${OPENCLAW_VERSION} \
     && skills_dir=/usr/lib/node_modules/openclaw/skills \
     && if [ -d "$skills_dir" ]; then \
@@ -230,6 +230,22 @@ RUN cd /opt/openclaw-plugins/openclaw-to-gbrain-host \
 COPY docker/runtimes/openclaw/supervisord.conf /etc/supervisor/conf.d/services.conf
 COPY docker/runtimes/openclaw/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
+
+# Plugin-allowlist wrapper (see openclaw-allowlist-add header). Tenant
+# invokes via the sudoers entry. Owned root:root 755 — readable but
+# only writeable by root, so the tenant can't replace it with a
+# trojan binary.
+COPY docker/runtimes/openclaw/openclaw-allowlist-add /usr/local/bin/openclaw-allowlist-add
+RUN chmod 755 /usr/local/bin/openclaw-allowlist-add \
+    && chown root:root /usr/local/bin/openclaw-allowlist-add
+
+# Sudoers entry that permits tenant to invoke the allowlist wrapper
+# without a password (and ONLY that wrapper). visudo-style format;
+# `chmod 440` is required by sudo, anything else is rejected.
+COPY docker/runtimes/openclaw/sudoers.d/openclaw-allowlist-add /etc/sudoers.d/openclaw-allowlist-add
+RUN chmod 440 /etc/sudoers.d/openclaw-allowlist-add \
+    && chown root:root /etc/sudoers.d/openclaw-allowlist-add \
+    && visudo -c -f /etc/sudoers.d/openclaw-allowlist-add
 
 # Architecture (v2, issue #263):
 #   * entrypoint runs as root for the chown phase + the

@@ -228,6 +228,122 @@ with gbrain perms," double-check whether it's a fresh
 the entrypoint chowns. Don't change either half without checking
 the other.
 
+### 7. Outer container IS the sandbox; openclaw's tool policy is the agent-permission fence (openclaw runtime)
+
+The openclaw runtime has three knobs for "what can the LLM
+actually do." We use exactly one of them:
+
+  * **`agents.defaults.sandbox.mode = "off"`** — openclaw's inner
+    docker-backed sandbox runs each tool call in a sub-container.
+    On Fly that would mean Docker-in-Docker; on our dev Docker
+    adapter it would mean the host's socket inside the container.
+    Both add gnarly setup + a new attack surface. The **outer Fly
+    machine** (or dev Docker container) is already a per-tenant
+    isolation boundary; we lean on that.
+  * **`tools.profile = "minimal"` +
+    `tools.alsoAllow = [group:fs, group:web, group:runtime,
+    group:sessions, group:memory]` +
+    `tools.deny = []`** — openclaw's tool-policy layer is the
+    actual fence on what the LLM can call. Start from `minimal`
+    (its tightest built-in profile), then add the groups we need.
+    `deny` always wins and is reserved for explicit exclusions as
+    they come up.
+  * **`tools.elevated.enabled = false`** — exec-from-sandbox
+    escape hatch. Meaningless with sandbox off; disabled so an
+    LLM can't try to invoke it.
+
+The Elixir source of truth for this shape is
+`GBrain.Harnesses.OpenClaw.Policy`. The on-disk write happens in
+`docker/runtimes/openclaw/entrypoint.sh`'s jq block. A test
+(`test/gbrain/harnesses/open_claw/policy_test.exs`) pins the
+two against each other so an entrypoint drift without a Policy
+update (or vice versa) fails the build.
+
+**`tools.alsoAllow` is OVERRIDE, not MERGE, across scopes** —
+verified against openclaw 2026.5.26 main. From
+`src/agents/pi-tools.policy.ts`:
+
+```ts
+const explicitProfileAlsoAllow =
+  resolveExplicitProfileAlsoAllow(agentTools)
+    ?? resolveExplicitProfileAlsoAllow(globalTools);
+```
+
+If a tenant sets `agents.list[N].tools.alsoAllow`, the
+mothership's global `tools.alsoAllow` is replaced for that
+agent's profile-stage filter — the mothership's group adds are
+LOST for that agent. `tools.allow` flows through as a separate
+pipeline step and does intersect properly, so the practical
+workaround is: tenants extend via per-agent `tools.allow`
+(intersection), never via per-agent `tools.alsoAllow`
+(override). Document a tenant-facing recipe if/when this comes
+up; no live tenant uses per-agent alsoAllow today.
+
+### 8. `openclaw security audit --fix --json` runs at boot (openclaw runtime)
+
+`entrypoint.sh` runs the audit after the config write and emits
+the JSON wrapped in sentinel lines
+(`GBRAIN_SECURITY_AUDIT_JSON BEGIN/END`). Mothership-side code
+in `GBrain.Harnesses.OpenClaw.SecurityAudit` lifts the JSON out
+of captured boot output; the generic
+`GBrain.HarnessControl.SecurityAudit.record_boot_audit/3`
+inserts findings into `harness_security_findings`.
+
+`--fix` is **narrow** (verified against openclaw 2026.5.26):
+
+  * tightens perms on credentials / auth-profiles / session
+    files (chmod)
+  * flips `channels.*.groupPolicy="open"` → `"allowlist"`
+  * sets `logging.redactSensitive` from `"off"` to `"tools"`
+
+It does NOT rotate tokens, disable tools, change gateway
+bind/auth, remove plugins, or anything else that mutates intent.
+Findings the audit can't auto-fix get `outcome: :requires_action`
+in the findings table — those are the rows an operator needs to
+look at.
+
+The audit MUST NOT wedge the boot. If it crashes (e.g. an
+upstream openclaw version emits malformed JSON), the entrypoint
+swallows the failure and continues; we'd rather boot without an
+audit row than refuse to boot at all. A missing audit row for a
+booting brain is itself a signal mothership can use later.
+
+### 9. Plugin allowlist split via sudo wrapper (openclaw runtime)
+
+openclaw's `plugins.allow` is a single global list — no per-scope
+split (unlike `tools.alsoAllow`, which has per-agent scopes).
+Tenant + mothership entries would collide if both wrote to the
+same list directly.
+
+The wrapper script `/usr/local/bin/openclaw-allowlist-add`
+(source: `docker/runtimes/openclaw/openclaw-allowlist-add`) gives
+tenants a narrow capability:
+
+```bash
+sudo -u gbrain openclaw-allowlist-add my-plugin
+```
+
+The wrapper:
+
+  * validates the plugin name shape (`^[a-z0-9][a-z0-9._-]*$`)
+  * refuses to shadow a mothership-managed name (`acpx`,
+    `openclaw-to-gbrain-host` today)
+  * confirms the plugin directory physically exists under
+    `$HOME/.openclaw/plugins/<name>/`
+  * appends the name to `$HOME/.openclaw/tenant-allowlist-additions.txt`
+    (idempotent)
+
+The entrypoint reads that file on the next boot, dedupes, and
+unions it with the mothership-managed list before writing
+`plugins.allow`. The sudoers entry
+(`/etc/sudoers.d/openclaw-allowlist-add`) is pinned to the
+absolute path of the wrapper so a tenant `PATH` shim can't
+redirect it.
+
+**Do not widen the sudoers entry.** Every additional callable
+is a tenant escape vector. Keep the wrapper the only program
+the tenant can invoke via sudo.
+
 ## Common failure shapes
 
 | Symptom | Likely cause | Fix |

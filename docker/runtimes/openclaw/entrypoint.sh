@@ -256,18 +256,39 @@ fi
 # what gets stamped, edit the module and run
 # `mix gbrain.runtime.entrypoint.gen`. A CI test fails the build
 # if the embedded block drifts from the generator output.
+
+# Tenant-additions file for plugin allowlist (see
+# /usr/local/bin/openclaw-allowlist-add header). Each line is one
+# plugin name; we merge them into `plugins.allow` below so the tenant
+# can add their own plugins without ever directly editing openclaw.json
+# (which the mothership stomps).
+tenant_additions_file="$HOME/.openclaw/tenant-allowlist-additions.txt"
+mothership_plugins_json='["acpx", "openclaw-to-gbrain-host"]'
+if [ -f "$tenant_additions_file" ]; then
+  # Strip blank/comment lines + dedupe; cap at 32 entries as a sanity
+  # ceiling. jq -R reads raw lines and -s slurps them into an array.
+  tenant_plugins_json=$(grep -vE '^\s*(#|$)' "$tenant_additions_file" \
+    | head -32 \
+    | jq -R . \
+    | jq -s 'unique')
+else
+  tenant_plugins_json='[]'
+fi
 echo "$current_config" | jq \
   --arg token "$GATEWAY_AUTH_TOKEN" \
   --arg anthropic_base "${ANTHROPIC_BASE_URL:-}" \
   --arg anthropic_key "${ANTHROPIC_API_KEY:-}" \
   --arg default_model "$default_model" \
   --argjson use_proxy "$use_proxy" \
+  --argjson mothership_plugins "$mothership_plugins_json" \
+  --argjson tenant_plugins "$tenant_plugins_json" \
   '. as $base | $base + {
     "agents": (($base.agents // {}) + {
       "defaults": ((($base.agents // {}).defaults // {}) + {
         "model": $default_model,
         "pdfModel": $default_model,
-        "timeoutSeconds": 600
+        "timeoutSeconds": 600,
+        "sandbox": {"mode": "off"}
       })
     }),
     "models": (if $use_proxy == 1 then
@@ -307,8 +328,14 @@ echo "$current_config" | jq \
     "discovery": (($base.discovery // {}) + {
       "mdns": {"mode": "off"}
     }),
+    "tools": (($base.tools // {}) + {
+      "profile": "minimal",
+      "alsoAllow": ["group:fs", "group:web", "group:runtime", "group:sessions", "group:memory"],
+      "deny": [],
+      "elevated": {"enabled": false}
+    }),
     "plugins": (($base.plugins // {}) + {
-      "allow": ["acpx", "openclaw-to-gbrain-host"],
+      "allow": ($mothership_plugins + $tenant_plugins | unique),
       "load": ((($base.plugins // {}).load // {}) + {
         "paths": ["/opt/openclaw-plugins/openclaw-to-gbrain-host"]
       })
@@ -334,6 +361,27 @@ openclaw mcp set gbrain '{"command":"gbrain","args":["serve"]}' \
 if [ -n "${GARRYSLIST_MCP_URL:-}" ] && [ -n "${GARRYSLIST_MCP_TOKEN:-}" ]; then
   openclaw mcp set garryslist "{\"url\":\"${GARRYSLIST_MCP_URL}\",\"transport\":\"streamable-http\",\"headers\":{\"Authorization\":\"Bearer ${GARRYSLIST_MCP_TOKEN}\"}}" \
     || echo "[entrypoint] WARNING: openclaw mcp set garryslist failed" >&2
+fi
+
+# Boot-time security audit. Tagged with a sentinel prefix so mothership
+# log scrapers (GBrain.Harnesses.OpenClaw.SecurityAudit) can lift the
+# JSON out of the rest of the boot noise. --fix applies the narrow set
+# of safe remediations openclaw supports (file perms tightening, group
+# policy `open`→`allowlist`, redactSensitive on); everything else
+# surfaces as a finding for operator triage.
+#
+# Non-fatal: if the audit itself crashes (e.g. transient JSON parse
+# error in an upstream openclaw build), don't wedge the brain. We'd
+# rather boot without an audit row than refuse to boot at all.
+audit_log="$HOME/.openclaw/security-audit.last.json"
+audit_marker="GBRAIN_SECURITY_AUDIT_JSON"
+if openclaw security audit --fix --json > "$audit_log" 2>/dev/null; then
+  echo "[entrypoint] $audit_marker BEGIN"
+  cat "$audit_log"
+  echo
+  echo "[entrypoint] $audit_marker END"
+else
+  echo "[entrypoint] WARNING: openclaw security audit failed; continuing boot" >&2
 fi
 
 # NOTE: the earlier `openclaw agent -m "Bootstrap..."` background call

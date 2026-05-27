@@ -392,6 +392,42 @@ CREATE TABLE public.harness_openai_keys (
 
 
 --
+-- Name: harness_security_findings; Type: TABLE; Schema: public; Owner: -
+--
+
+CREATE TABLE public.harness_security_findings (
+    id bigint NOT NULL,
+    harness_id bigint NOT NULL,
+    runtime character varying(255) DEFAULT 'openclaw'::character varying NOT NULL,
+    check_id character varying(255) NOT NULL,
+    severity character varying(255) NOT NULL,
+    summary text NOT NULL,
+    outcome character varying(255) NOT NULL,
+    raw jsonb DEFAULT '{}'::jsonb NOT NULL,
+    inserted_at timestamp without time zone NOT NULL
+);
+
+
+--
+-- Name: harness_security_findings_id_seq; Type: SEQUENCE; Schema: public; Owner: -
+--
+
+CREATE SEQUENCE public.harness_security_findings_id_seq
+    START WITH 1
+    INCREMENT BY 1
+    NO MINVALUE
+    NO MAXVALUE
+    CACHE 1;
+
+
+--
+-- Name: harness_security_findings_id_seq; Type: SEQUENCE OWNED BY; Schema: public; Owner: -
+--
+
+ALTER SEQUENCE public.harness_security_findings_id_seq OWNED BY public.harness_security_findings.id;
+
+
+--
 -- Name: harnesses; Type: TABLE; Schema: public; Owner: -
 --
 
@@ -1460,6 +1496,13 @@ ALTER TABLE ONLY public.harness_entitlements ALTER COLUMN id SET DEFAULT nextval
 
 
 --
+-- Name: harness_security_findings id; Type: DEFAULT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_security_findings ALTER COLUMN id SET DEFAULT nextval('public.harness_security_findings_id_seq'::regclass);
+
+
+--
 -- Name: harnesses id; Type: DEFAULT; Schema: public; Owner: -
 --
 
@@ -1748,6 +1791,14 @@ ALTER TABLE ONLY public.machine_health_transitions
 
 ALTER TABLE ONLY public.harness_openai_keys
     ADD CONSTRAINT harness_openai_keys_pkey PRIMARY KEY (harness_id);
+
+
+--
+-- Name: harness_security_findings harness_security_findings_pkey; Type: CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_security_findings
+    ADD CONSTRAINT harness_security_findings_pkey PRIMARY KEY (id);
 
 
 --
@@ -2129,6 +2180,20 @@ CREATE INDEX harness_health_transitions_machine_id_at_index ON public.machine_he
 --
 
 CREATE INDEX harness_openai_keys_openai_key_id_index ON public.harness_openai_keys USING btree (openai_key_id);
+
+
+--
+-- Name: harness_security_findings_harness_id_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX harness_security_findings_harness_id_inserted_at_index ON public.harness_security_findings USING btree (harness_id, inserted_at);
+
+
+--
+-- Name: harness_security_findings_harness_id_outcome_inserted_at_index; Type: INDEX; Schema: public; Owner: -
+--
+
+CREATE INDEX harness_security_findings_harness_id_outcome_inserted_at_index ON public.harness_security_findings USING btree (harness_id, outcome, inserted_at);
 
 
 --
@@ -2659,6 +2724,14 @@ ALTER TABLE ONLY public.harness_openai_keys
 
 
 --
+-- Name: harness_security_findings harness_security_findings_harness_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
+--
+
+ALTER TABLE ONLY public.harness_security_findings
+    ADD CONSTRAINT harness_security_findings_harness_id_fkey FOREIGN KEY (harness_id) REFERENCES public.harnesses(id) ON DELETE CASCADE;
+
+
+--
 -- Name: harnesses harnesses_machine_id_fkey; Type: FK CONSTRAINT; Schema: public; Owner: -
 --
 
@@ -3020,3 +3093,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20260521190000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260522000000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260522000100);
 INSERT INTO public."schema_migrations" (version) VALUES (20260522210000);
+INSERT INTO public."schema_migrations" (version) VALUES (20260527070803);
