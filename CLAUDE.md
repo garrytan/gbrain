@@ -188,6 +188,16 @@ Concrete rules that follow:
 
 ## Operating remote targets
 
+> **We are operating a fleet as of May 2026 — production has paying tenants.** That's a design constraint, not just an ops note. Every change that affects a tenant container — runtime-image roll, schema change inside the volume, config rewrite, anything mutating — has to be designed as a fleet-wide migration. Default assumptions shift:
+>
+> - **Destroy-and-recreate is off the menu** unless the design proves volume preservation (or has an explicit backup/restore step).
+> - **Lockstep rollouts are forbidden** — assume bad images happen, and prefer canary → wave → rest with a halt condition.
+> - **Tenants are mid-something** — chat, crawl, autopilot — when you touch their container. The design has to say what happens to the in-flight work, even if the answer is "we yank it and they retry."
+> - **Rollback is part of the design**, not a thing we figure out at 3am. If you can't say how to undo it, the change isn't ready. See #260 for the rollback runbook.
+> - **Schema migrations now live in two places** — the mothership's Postgres (already-disciplined via `mix ecto.migrate` and reversible migrations) and the per-tenant data on each volume (#257 captures the design, deferred until a real state-mutation case lands).
+>
+> We don't have answers to all of this yet. Tracking the gaps under #256; use the primitives we already lean on (`Harnesses.recreate_machine/1`, `Fleet.Upgrades`, `Fleet.BlastRadius`, `Machines.recreate/2`) as the start — but don't invent parallel paths that bypass the fleet-aware machinery.
+
 Four rules apply when reaching across the network to a deployed target — staging, production, future canaries. Full text in [docs/operating-targets.md](docs/operating-targets.md). The headlines:
 
 1. **Production deploys ride CI.** Merge to `main` + green CI = automatic deploy to gbrain.io. The `deploy-production` workflow has a `workflow_run` trigger that fires the moment CI completes successfully on a main-branch commit. All the hard gates (compile, test, schema-drift, schema-audit, migrations, secret scan, …) are inside CI; if any fails, CI's conclusion isn't `success` and the deploy never starts. Failing CI on main = stuck on the previous prod build until the next green commit lands. So "is this safe to ship?" reduces to "is this safe to merge?" — and the bar for the latter stays high.

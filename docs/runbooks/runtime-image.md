@@ -88,9 +88,34 @@ publishes for you.
    The gate workflow now verifies the sha actually exists. If it
    doesn't, you bumped before publish — wait, then re-trigger the
    gate.
-5. Deploy the mothership; existing tenants keep their old image
-   (Fly machines pin to digest at create time, not tag) until
-   destroyed and recreated.
+5. Deploy the mothership. Existing tenants do **not** pick up the new
+   image automatically — Fly machines pin to digest at create time,
+   not tag. They keep running their old image until you roll them
+   forward.
+
+### Rolling existing tenants to the new image
+
+**Production has paying tenants — see the fleet-operations callout in
+[`CLAUDE.md`](../../CLAUDE.md#operating-remote-targets-flydocker)
+before doing this on `gbrain.io`.** Yanking the container is fine in
+mechanism — `Harnesses.recreate_machine/1` preserves the Fly volume —
+but the wave plan + canary discipline matters.
+
+```bash
+# Single tenant (smoke-test the new image on one known harness):
+./gb production mix gbrain.runtime.upgrade HARNESS=<id>
+
+# Fleet-wide, with canary + waves:
+./gb production mix gbrain.fleet.upgrade --plan   # preview only
+./gb production mix gbrain.fleet.upgrade          # roll for real
+```
+
+The fleet task walks canary (1) → 5% (min 2) → 25% (min 5) → rest,
+settling each wave on `:healthy` before advancing. It halts on
+regression. Rollback today is: PR the plan back to the prior digest,
+re-run `mix gbrain.fleet.upgrade`. There's no documented runbook yet
+beyond that; write one in `docs/runbooks/runtime-upgrade.md` when
+we're ready to commit to a procedure.
 
 ### Bypass CI (publish manually)
 
