@@ -246,7 +246,8 @@ the other.
 
 ## Related
 
-- [`docs/architecture/managed-harness.md`](../architecture/managed-harness.md) — mothership-owned vs tenant-owned keys in `openclaw.json` (the contract that backs the entrypoint's jq stomp)
+- [`docs/architecture/managed-harness.md`](../architecture/managed-harness.md) — definitive structural reference for a brain (user model, /data layout, file inventory, decision matrix)
+- [`docs/runbooks/brain-ops.md`](brain-ops.md) — operator's runbook for "brain is broken" — diagnostic tree + recipes that reference the symptom→cause table below
 - [`docs/runbooks/runtime-image.md`](runtime-image.md) — build/publish/verify pipeline
 - [`docs/harness-debug.md`](../brain-debug.md) — when something's broken on a *specific* brain (info / ask / exec mix tasks)
 - [`docs/architecture.md`](../architecture.md) — adapter pattern, lifecycle states

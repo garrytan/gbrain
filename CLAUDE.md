@@ -68,7 +68,20 @@ Two corollaries that follow from this:
 
 ## Docs
 
+**If you're picking up brain / harness / managed-harness work cold, read in this order:**
+
+1. **This file (CLAUDE.md)** — project mental model + operating rules
+2. **[docs/architecture/managed-harness.md](docs/architecture/managed-harness.md)** — what a brain IS, structurally (three-user model, /data layout, file inventory, decision matrix, multi-runtime cut)
+3. **[docs/runbooks/brain-ops.md](docs/runbooks/brain-ops.md)** — what to do when a brain is broken (diagnostic tree + recipes + pre-flight checklists + escape hatches)
+4. **Issue-specific guidance from the relevant epic** ([#249 lockdown](https://github.com/overtonxyz/gbrain/issues/249) or [#256 fleet-mode](https://github.com/overtonxyz/gbrain/issues/256))
+
+**Per-PR doc-update rule.** Every PR that affects runtime behavior updates the relevant doc(s) in the same commit. The architecture doc + brain-ops runbook stay current with `main`. See the table in [`docs/architecture/managed-harness.md#per-pr-doc-update-discipline`](docs/architecture/managed-harness.md#per-pr-doc-update-discipline) for which doc changes go with which kind of code change.
+
+### Index
+
 - **[PLAN.md](PLAN.md)** — Full build plan, architecture decisions, phase order
+- **[docs/architecture/managed-harness.md](docs/architecture/managed-harness.md)** — **Definitive structural reference for a brain.** Three-user model, /data layout, mothership ↔ harness boundary, file inventory, openclaw config split, tool-policy model, multi-runtime architecture, decision matrix. **Read before any non-trivial change to a brain's substrate (Dockerfile, entrypoint, supervisord, /data layout, mothership ↔ harness exec/protocol).**
+- **[docs/runbooks/brain-ops.md](docs/runbooks/brain-ops.md)** — **The "tenant says my brain is broken" master runbook.** Diagnostic tree, recipes for the common shapes, pre-flight checklists, escape hatches. **Read when triaging any brain-level incident.**
 - **[docs/architecture.md](docs/architecture.md)** — System design, data model, harness lifecycle, adapter pattern, layer rules, key modules table. Compute facade + boundary enforcement live here. Read this before non-trivial changes to the data plane or web sections.
 - **[docs/terminology.md](docs/terminology.md)** — gbrain vs GBrain vs Harness vs agent. Schema/concept dictionary (Org, Customer, Plan, Ability, Machine, Target). Target → public hostname mapping (gbrain.lol = staging, gbrain.io = production).
 - **[docs/identity-model.md](docs/identity-model.md)** — How users, identities, sessions, and memberships fit together. Device → sessions list → user → identities + memberships → orgs. Includes security review (cookie encryption, session forgery, revocation, switch attacks). Read before touching anything in accounts, identities, memberships, sessions, OAuth callback, or the workspace switcher.
@@ -97,7 +110,6 @@ Two corollaries that follow from this:
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning`.**
 - **[docs/runbooks/runtime-upgrade.md](docs/runbooks/runtime-upgrade.md)** — Rolling back a runtime upgrade when an image regression ships. **Start here when `mix gbrain.fleet.upgrade` halted or a wave's smoke failed.**
 - **[docs/runbooks/harness-runtime-invariants.md](docs/runbooks/harness-runtime-invariants.md)** — Hard-won rules the harness runtime container must satisfy. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.**
-- **[docs/architecture/managed-harness.md](docs/architecture/managed-harness.md)** — Definitive structural reference for a brain (stub today; openclaw config split inventory lives here, full coverage lands with #267). **Read before adding/removing a mothership-stamped key in `openclaw.json`.**
 - **[docs/workflow.md](docs/workflow.md)** — How GitHub issues, ADRs, and the org-level project board fit together. **Read before filing new work.** TL;DR: actionable work is issues on the [gbrain board](https://github.com/orgs/overtonxyz/projects/2); long-form design lives in `docs/decisions/<NNNN>-<slug>.md` only when an issue body isn't enough.
 - **[docs/decisions/](docs/decisions/)** — ADR-style decision records for load-bearing why-this-and-not-that calls. Most work doesn't need one.
 
