@@ -10,6 +10,14 @@ Get the GBrain dev environment running on macOS. Run each step in order; skip an
 
 GBrain provisions every tenant brain as a Docker container, so a working docker daemon is a hard requirement — not optional. On macOS we use **Colima** (open-source, no Docker Desktop license).
 
+## Fast path
+
+```bash
+./bin/setup
+```
+
+Runs every step below in order, idempotently — Homebrew packages, Postgres + the DB role, Colima, `.envrc`, 1Password sign-in, then `mix setup`. Safe to re-run. Steps 1–6 below are the same thing by hand, for when you want to understand a failure or you're not on macOS. (The two access grants in Step 7 — 1Password vault + Fly org — still need an admin; nothing automates those.)
+
 ## Step 1: Install system dependencies
 
 ```bash

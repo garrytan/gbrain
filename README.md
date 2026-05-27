@@ -6,31 +6,25 @@ First use cases we're shipping: editorial research on SF government meetings, an
 
 ## macOS setup
 
-For a guided walkthrough, run the setup skill: invoke `/setup` from Claude Code, or read [`.claude/skills/setup/SKILL.md`](.claude/skills/setup/SKILL.md).
-
-The short version:
+One command:
 
 ```bash
-brew bundle                              # elixir, postgres, colima, docker, overmind, flyctl, 1password-cli
-brew services start postgresql@17
-colima start                             # the docker daemon on macOS — must be running before mix setup
-op signin                                # 1Password — mix setup fetches the dev key from it
-```
-
-`mix setup` fetches the dev credentials key from the team's 1Password `gbrain`
-vault and writes it to `config/credentials/dev.key` (you need vault access — ask
-an admin). The encrypted file `config/credentials/dev.yml.enc` is already in the
-repo; the key unlocks it at boot. It carries Cloak, Stripe, Google OAuth, and the
-Anthropic API key the in-container agent uses. No `op`? `mix setup` stops and
-tells you how to install it or place the key by hand. Details under
-[Credentials](#credentials) below.
-
-Run setup and start the server:
-
-```bash
-mix setup                                # fetches dev.key + deps + DB + assets + builds gbrain-runtime:dev image
+./bin/setup                              # Homebrew, Postgres, Colima, .envrc, op sign-in, then mix setup
 mix gbrain.server                        # http://localhost:4300, named-node BEAM (sname: gbrain-dev)
 ```
+
+`bin/setup` is idempotent (safe to re-run) and does the system-level steps for
+you, ending in `mix setup` — which fetches the dev credentials key from the
+team's 1Password `gbrain` vault (you need vault access — ask an admin) and writes
+it to `config/credentials/dev.key`. The encrypted file
+`config/credentials/dev.yml.enc` is already in the repo; the key unlocks it at
+boot. It carries Cloak, Stripe, Google OAuth, and the Anthropic API key the
+in-container agent uses. No `op`? It stops at the key fetch and tells you how to
+install it or place the key by hand. Details under [Credentials](#credentials).
+
+Prefer to run the steps by hand (or not on macOS)? They're broken out in the
+setup skill: invoke `/setup` from Claude Code, or read
+[`.claude/skills/setup/SKILL.md`](.claude/skills/setup/SKILL.md).
 
 `mix gbrain.server` is `iex -S mix phx.server` with a named node so you can
 remote-shell in from another terminal:

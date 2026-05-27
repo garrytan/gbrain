@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+#
+# bin/setup — one-command dev bootstrap for GBrain on macOS.
+#
+# Idempotent: safe to re-run. Does the system-level steps `mix setup` can't
+# (Homebrew packages, Postgres, the DB role, Colima, .envrc, 1Password
+# sign-in), then hands off to `mix setup` for the Elixir side — deps, the
+# dev credentials key from 1Password, the database, assets, and the
+# gbrain-runtime:dev Docker image.
+#
+# After this finishes:  mix gbrain.server  →  http://localhost:4300
+#
+# The only things this can't do for you are the two access grants nothing
+# in the repo can automate: 1Password `gbrain` vault membership and Fly org
+# membership (ask an admin). Without vault access the key fetch will stop
+# with instructions.
+
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+step() { printf '\n\033[1;36m== %s ==\033[0m\n' "$1"; }
+
+step "Homebrew packages (brew bundle)"
+brew bundle
+
+step "PostgreSQL"
+brew services start postgresql@17 >/dev/null
+# Wait (bounded) until it accepts connections before we touch it.
+for _ in $(seq 1 30); do
+  pg_isready -q && break
+  sleep 1
+done
+pg_isready -q || { echo "Postgres didn't come up — check 'brew services list'."; exit 1; }
+# Ecto connects as your OS user; make sure that role exists + is super.
+# No-op (and harmless error) if it's already there.
+createuser -s "$(whoami)" 2>/dev/null || true
+
+step "Docker daemon (Colima)"
+colima status >/dev/null 2>&1 || colima start
+docker ps >/dev/null
+
+step "Local env (.envrc)"
+if [ -f .envrc ]; then
+  echo ".envrc already present — leaving it."
+else
+  cp .envrc.example .envrc
+  echo "Wrote .envrc from .envrc.example (sets PORT=4300)."
+fi
+
+step "1Password sign-in"
+if command -v op >/dev/null 2>&1; then
+  if op whoami >/dev/null 2>&1; then
+    echo "Already signed into 1Password."
+  else
+    echo "Signing into 1Password (needed so 'mix setup' can fetch the dev key)…"
+    op signin || true
+  fi
+else
+  echo "op (1Password CLI) isn't installed. 'mix setup' will stop at the key"
+  echo "fetch and print how to install it or place the key by hand."
+fi
+
+step "mix setup (deps + dev key + database + assets + runtime image)"
+mix setup
+
+cat <<'DONE'
+
+✓ Setup complete. Start the server:
+
+    mix gbrain.server      # http://localhost:4300
+
+(For deploy access you also need Fly org membership — see the setup skill, Step 7.)
+DONE
