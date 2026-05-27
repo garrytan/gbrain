@@ -4,6 +4,11 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.36.2.1] - 2026-05-27
+
+### Fixed
+- **Civic Impact Awards 2026 — Kane and Erica Sandberg X-account fixes.** Two nominee corrections to data shipped 1:1 from the Replit prototype in v1.36.2.0. Kane (`x-1`) had no link and no photo; the correct X handle is `@kane`. Erica Sandberg (`x-3`) was wired to handle `EricaSandberg`; the correct handle is `EricaJSandberg` (the wrong handle made `unavatar.io` return a generic default avatar, which the previous backfill filtered out as too small, leaving her as initials). Migration `FixKaneAndSandbergAwardNominees` updates `link_url` + `photo_source_url` for both. Photos downloaded direct from `pbs.twimg.com/profile_images/.../400x400.jpg` (unavatar.io was heavily rate-limiting; pbs served immediately) and committed to `public/awards/2026/`. I re-diffed all 31 nominee `name|link|tagline` tuples against the Replit JS bundle — no other mismatches. The two Replit values were genuine prototype bugs.
+
 ## [1.36.2.0] - 2026-05-26
 
 ### Added
