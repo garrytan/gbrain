@@ -1,0 +1,52 @@
+[
+  {
+    "id": "voice-of-year",
+    "name": "Voice of the Year",
+    "description": "The most impactful voice shaping California's political conversation"
+  },
+  {
+    "id": "organizer-of-year",
+    "name": "Organizer of the Year",
+    "description": "Measurable outcomes — votes moved, policies changed, coalitions built"
+  },
+  {
+    "id": "best-political-ad",
+    "name": "Best Political Ad",
+    "description": "The ad that broke through — virality AND message effectiveness"
+  },
+  {
+    "id": "best-creator",
+    "name": "Best Creator",
+    "description": "Platform-native craft — building an audience from scratch"
+  },
+  {
+    "id": "best-civic-tech",
+    "name": "Best Civic Tech Platform",
+    "description": "Actually increasing civic participation or transparency"
+  },
+  {
+    "id": "best-community-newsletter",
+    "name": "Best Community Newsletter",
+    "description": "Filling local news deserts, serving underserved communities"
+  },
+  {
+    "id": "best-political-newsletter",
+    "name": "Best Political Newsletter",
+    "description": "Breaking news and original analysis — not just aggregation"
+  },
+  {
+    "id": "best-x-account",
+    "name": "Best Political X Account",
+    "description": "The account you can't stop reading"
+  },
+  {
+    "id": "best-youtube",
+    "name": "Best Political Podcast & Video",
+    "description": "The shows people are actually watching, listening to, and bookmarking"
+  },
+  {
+    "id": "best-investigative",
+    "name": "Best Investigative Journalism",
+    "description": "Did the investigation lead to real consequences?"
+  }
+]

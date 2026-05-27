@@ -1,0 +1,73 @@
+<% content_for :title, "Official Ballot — #{@award.name}" %>
+
+<div class="min-h-screen bg-fog">
+  <div class="max-w-4xl mx-auto px-4 py-10 sm:py-14">
+
+    <%# Official ballot header — mirrors the Replit prototype 1:1 %>
+    <div class="text-center mb-8">
+      <h1 class="font-display text-2xl sm:text-3xl font-semibold text-bridge uppercase tracking-wide leading-tight">
+        Official Ballot &mdash; Garry's List Civic Impact Awards 2026
+      </h1>
+      <div class="mt-3 flex items-center justify-center gap-6 text-xs sm:text-sm text-earth-light uppercase tracking-wider">
+        <span>Ballot No. <%= @award.ballot_number_for(current_user) %></span>
+        <span class="text-fog-dark">·</span>
+        <span>Precinct: California</span>
+      </div>
+      <p class="mt-5 max-w-2xl mx-auto text-sm sm:text-base text-earth italic">
+        Instructions: Mark your choice in the space provided. Vote for one (1) candidate in each category.
+      </p>
+    </div>
+
+    <% if flash[:alert].present? %>
+      <div class="mb-6 rounded border border-bridge bg-white p-4 text-sm text-bridge">
+        <%= flash[:alert] %>
+      </div>
+    <% end %>
+
+    <hr class="border-fog-dark mb-10">
+
+    <%= form_with url: award_ballot_path(@award.year), method: :post,
+                  data: { controller: "ballot", ballot_total_value: @categories.size } do |f| %>
+
+      <% @categories.each_with_index do |category, idx| %>
+        <section class="mb-12" data-ballot-target="category">
+          <div class="mb-4">
+            <h2 class="font-display text-xl sm:text-2xl font-semibold text-earth-dark">
+              <%= "#{idx + 1}. #{category.name}" %>
+            </h2>
+            <% if category.description.present? %>
+              <p class="mt-1 text-sm text-earth-light"><%= category.description %></p>
+            <% end %>
+          </div>
+
+          <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+            <% category.award_nominees.each do |nominee| %>
+              <% selected = @my_votes[category.id]&.award_nominee_id == nominee.id %>
+              <label class="block cursor-pointer group"
+                     data-ballot-target="card"
+                     data-action="click->ballot#select">
+                <input type="radio"
+                       name="selections[<%= category.id %>]"
+                       value="<%= nominee.id %>"
+                       class="sr-only peer"
+                       <%= "checked" if selected %>>
+                <%= render "ballots/nominee_card", nominee: nominee, selected: selected %>
+              </label>
+            <% end %>
+          </div>
+        </section>
+      <% end %>
+
+      <div class="mt-12 flex flex-col items-center gap-3">
+        <p class="text-sm text-earth-light" data-ballot-target="progress">
+          <%= @my_votes.size %> of <%= @categories.size %> categories selected
+        </p>
+        <button type="submit"
+                class="bg-bridge hover:bg-bridge-dark text-white font-display font-medium text-lg px-10 py-3 rounded shadow uppercase tracking-wider disabled:opacity-50 disabled:cursor-not-allowed transition"
+                data-ballot-target="submit">
+          Cast Ballot
+        </button>
+      </div>
+    <% end %>
+  </div>
+</div>

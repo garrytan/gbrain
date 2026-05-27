@@ -1,0 +1,47 @@
+voice_jenkins:
+  award_category: voice_of_year
+  slug: voice-1
+  name: Brooke Jenkins
+  tagline: SF DA, beacon for accountability
+  position: 0
+
+voice_chan:
+  award_category: voice_of_year
+  slug: voice-2
+  name: Carl Chan
+  tagline: Oakland Chinatown civic leader
+  position: 1
+
+voice_madrid:
+  award_category: voice_of_year
+  slug: voice-3
+  name: Mike Madrid
+  tagline: Latino Century author
+  position: 2
+
+org_mcdonald:
+  award_category: organizer_of_year
+  slug: org-1
+  name: Gina McDonald
+  tagline: Mothers Against Drug Deaths
+  position: 0
+
+org_corpuz:
+  award_category: organizer_of_year
+  slug: org-2
+  name: Rudy Corpuz Jr.
+  tagline: United Playaz
+  position: 1
+
+org_hanlon:
+  award_category: organizer_of_year
+  slug: org-3
+  name: Brian Hanlon
+  tagline: CA YIMBY
+  position: 2
+
+closed_nominee:
+  award_category: closed_category
+  slug: closed-nom
+  name: Closed Nominee
+  position: 0

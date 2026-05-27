@@ -1,0 +1,18 @@
+civic_impact_2026:
+  year: 2026
+  name: Civic Impact Awards 2026
+  tagline: California's most impactful civic voices.
+  opens_at: <%= 1.day.ago.to_fs(:db) %>
+  closes_at: <%= 30.days.from_now.to_fs(:db) %>
+
+future_award:
+  year: 2027
+  name: Civic Impact Awards 2027
+  opens_at: <%= 60.days.from_now.to_fs(:db) %>
+  closes_at: <%= 120.days.from_now.to_fs(:db) %>
+
+closed_award:
+  year: 2025
+  name: Civic Impact Awards 2025
+  opens_at: <%= 60.days.ago.to_fs(:db) %>
+  closes_at: <%= 1.day.ago.to_fs(:db) %>

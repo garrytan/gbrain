@@ -1,0 +1,69 @@
+<%= form_with model: [:admin, @award, @category, @nominee], multipart: true, class: "space-y-4" do |f| %>
+  <% if @nominee.errors.any? %>
+    <div class="card p-4" style="background:#FFEBEE; color:#C62828;">
+      <ul><% @nominee.errors.full_messages.each do |msg| %><li><%= msg %></li><% end %></ul>
+    </div>
+  <% end %>
+  <div>
+    <%= f.label :slug, class: "block text-sm font-medium mb-1" %>
+    <%= f.text_field :slug, class: "input w-full" %>
+  </div>
+  <div>
+    <%= f.label :name, class: "block text-sm font-medium mb-1" %>
+    <%= f.text_field :name, class: "input w-full" %>
+  </div>
+  <div>
+    <%= f.label :tagline, class: "block text-sm font-medium mb-1" %>
+    <%= f.text_field :tagline, class: "input w-full" %>
+  </div>
+  <div>
+    <%= f.label :expanded_bio, "Expanded bio", class: "block text-sm font-medium mb-1" %>
+    <%= f.text_area :expanded_bio, rows: 3, class: "input w-full" %>
+  </div>
+  <div class="grid grid-cols-2 gap-4">
+    <div>
+      <%= f.label :link_url, "Link URL", class: "block text-sm font-medium mb-1" %>
+      <%= f.text_field :link_url, class: "input w-full" %>
+    </div>
+    <div>
+      <%= f.label :link_label, "Link label", class: "block text-sm font-medium mb-1" %>
+      <%= f.text_field :link_label, class: "input w-full", placeholder: "Read more" %>
+    </div>
+  </div>
+  <div>
+    <%= f.label :photo, "Photo (upload)", class: "block text-sm font-medium mb-1" %>
+    <% if @nominee.photo.attached? %>
+      <%= image_tag @nominee.photo.url, class: "w-20 h-20 rounded-full object-cover mb-2" %>
+    <% end %>
+    <%= f.file_field :photo, accept: "image/*", class: "block" %>
+  </div>
+  <div>
+    <%= f.label :photo_source_url, "Photo source URL (fallback)", class: "block text-sm font-medium mb-1" %>
+    <%= f.text_field :photo_source_url, class: "input w-full" %>
+  </div>
+  <div class="grid grid-cols-3 gap-4">
+    <div>
+      <%= f.label :photo_scale, class: "block text-sm font-medium mb-1" %>
+      <%= f.text_field :photo_scale, class: "input w-full", placeholder: "1.0" %>
+    </div>
+    <div>
+      <%= f.label :photo_position, class: "block text-sm font-medium mb-1" %>
+      <%= f.text_field :photo_position, class: "input w-full", placeholder: "center" %>
+    </div>
+    <div>
+      <%= f.label :video_id, class: "block text-sm font-medium mb-1" %>
+      <%= f.text_field :video_id, class: "input w-full" %>
+    </div>
+  </div>
+  <div>
+    <%= f.label :position, class: "block text-sm font-medium mb-1" %>
+    <%= f.number_field :position, class: "input w-32" %>
+  </div>
+  <div class="flex gap-2">
+    <%= f.submit class: "btn btn-primary" %>
+    <%= link_to "Cancel", admin_award_award_category_path(@award, @category), class: "btn" %>
+    <% if @nominee.persisted? %>
+      <%= button_to "Delete", admin_award_award_category_award_nominee_path(@award, @category, @nominee), method: :delete, class: "btn", data: { turbo_confirm: "Delete this nominee and all votes for them?" } %>
+    <% end %>
+  </div>
+<% end %>

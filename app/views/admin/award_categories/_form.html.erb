@@ -1,0 +1,30 @@
+<%= form_with model: [:admin, @award, @category], class: "space-y-4" do |f| %>
+  <% if @category.errors.any? %>
+    <div class="card p-4" style="background:#FFEBEE; color:#C62828;">
+      <ul><% @category.errors.full_messages.each do |msg| %><li><%= msg %></li><% end %></ul>
+    </div>
+  <% end %>
+  <div>
+    <%= f.label :slug, class: "block text-sm font-medium mb-1" %>
+    <%= f.text_field :slug, class: "input w-full" %>
+  </div>
+  <div>
+    <%= f.label :name, class: "block text-sm font-medium mb-1" %>
+    <%= f.text_field :name, class: "input w-full" %>
+  </div>
+  <div>
+    <%= f.label :description, class: "block text-sm font-medium mb-1" %>
+    <%= f.text_area :description, rows: 2, class: "input w-full" %>
+  </div>
+  <div>
+    <%= f.label :position, class: "block text-sm font-medium mb-1" %>
+    <%= f.number_field :position, class: "input w-32" %>
+  </div>
+  <div class="flex gap-2">
+    <%= f.submit class: "btn btn-primary" %>
+    <%= link_to "Cancel", tallies_admin_award_path(@award), class: "btn" %>
+    <% if @category.persisted? %>
+      <%= button_to "Delete", admin_award_award_category_path(@award, @category), method: :delete, class: "btn", data: { turbo_confirm: "Delete this category and all its nominees + votes?" } %>
+    <% end %>
+  </div>
+<% end %>

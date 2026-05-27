@@ -1,0 +1,19 @@
+voice_of_year:
+  award: civic_impact_2026
+  slug: voice-of-year
+  name: Voice of the Year
+  description: The most impactful voice shaping California's political conversation
+  position: 0
+
+organizer_of_year:
+  award: civic_impact_2026
+  slug: organizer-of-year
+  name: Organizer of the Year
+  description: Measurable outcomes — votes moved, policies changed
+  position: 1
+
+closed_category:
+  award: closed_award
+  slug: closed-cat
+  name: Closed Category
+  position: 0

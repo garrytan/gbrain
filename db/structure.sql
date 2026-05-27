@@ -514,6 +514,63 @@ CREATE TABLE public.article_views (
     visited_at timestamp(6) without time zone NOT NULL
 );
 
+-- Name: award_categories; Type: TABLE
+
+CREATE TABLE public.award_categories (
+    award_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    description text,
+    id BIGSERIAL PRIMARY KEY,
+    name character varying NOT NULL,
+    "position" integer DEFAULT 0 NOT NULL,
+    slug character varying NOT NULL,
+    updated_at timestamp(6) without time zone NOT NULL
+);
+
+-- Name: award_nominees; Type: TABLE
+
+CREATE TABLE public.award_nominees (
+    award_category_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    expanded_bio text,
+    id BIGSERIAL PRIMARY KEY,
+    link_label character varying,
+    link_url character varying,
+    name character varying NOT NULL,
+    photo_position character varying,
+    photo_scale numeric(4,2),
+    photo_source_url character varying,
+    "position" integer DEFAULT 0 NOT NULL,
+    slug character varying NOT NULL,
+    tagline text,
+    updated_at timestamp(6) without time zone NOT NULL,
+    video_id character varying
+);
+
+-- Name: award_votes; Type: TABLE
+
+CREATE TABLE public.award_votes (
+    award_category_id bigint NOT NULL,
+    award_nominee_id bigint NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    updated_at timestamp(6) without time zone NOT NULL,
+    user_id bigint NOT NULL
+);
+
+-- Name: awards; Type: TABLE
+
+CREATE TABLE public.awards (
+    closes_at timestamp(6) without time zone NOT NULL,
+    created_at timestamp(6) without time zone NOT NULL,
+    id BIGSERIAL PRIMARY KEY,
+    name character varying NOT NULL,
+    opens_at timestamp(6) without time zone NOT NULL,
+    tagline character varying,
+    updated_at timestamp(6) without time zone NOT NULL,
+    year integer NOT NULL
+);
+
 -- Name: ballot_measures; Type: TABLE
 
 CREATE TABLE public.ballot_measures (
@@ -3336,6 +3393,50 @@ CREATE INDEX index_article_views_on_user_id_and_post_id_and_visited_at ON public
 
 CREATE INDEX index_article_views_on_user_id_and_visited_at ON public.article_views USING btree (user_id, visited_at);
 
+-- Name: index_award_categories_on_award_id; Type: INDEX
+
+CREATE INDEX index_award_categories_on_award_id ON public.award_categories USING btree (award_id);
+
+-- Name: index_award_categories_on_award_id_and_position; Type: INDEX
+
+CREATE INDEX index_award_categories_on_award_id_and_position ON public.award_categories USING btree (award_id, "position");
+
+-- Name: index_award_categories_on_award_id_and_slug; Type: INDEX
+
+CREATE UNIQUE INDEX index_award_categories_on_award_id_and_slug ON public.award_categories USING btree (award_id, slug);
+
+-- Name: index_award_nominees_on_award_category_id; Type: INDEX
+
+CREATE INDEX index_award_nominees_on_award_category_id ON public.award_nominees USING btree (award_category_id);
+
+-- Name: index_award_nominees_on_award_category_id_and_position; Type: INDEX
+
+CREATE INDEX index_award_nominees_on_award_category_id_and_position ON public.award_nominees USING btree (award_category_id, "position");
+
+-- Name: index_award_nominees_on_award_category_id_and_slug; Type: INDEX
+
+CREATE UNIQUE INDEX index_award_nominees_on_award_category_id_and_slug ON public.award_nominees USING btree (award_category_id, slug);
+
+-- Name: index_award_votes_on_award_category_id; Type: INDEX
+
+CREATE INDEX index_award_votes_on_award_category_id ON public.award_votes USING btree (award_category_id);
+
+-- Name: index_award_votes_on_award_nominee_id; Type: INDEX
+
+CREATE INDEX index_award_votes_on_award_nominee_id ON public.award_votes USING btree (award_nominee_id);
+
+-- Name: index_award_votes_on_nominee; Type: INDEX
+
+CREATE INDEX index_award_votes_on_nominee ON public.award_votes USING btree (award_nominee_id);
+
+-- Name: index_award_votes_on_user_id; Type: INDEX
+
+CREATE INDEX index_award_votes_on_user_id ON public.award_votes USING btree (user_id);
+
+-- Name: index_award_votes_on_user_id_and_award_category_id; Type: INDEX
+
+CREATE UNIQUE INDEX index_award_votes_on_user_id_and_award_category_id ON public.award_votes USING btree (user_id, award_category_id);
+
 -- Name: index_ballot_measures_on_election_id; Type: INDEX
 
 CREATE INDEX index_ballot_measures_on_election_id ON public.ballot_measures USING btree (election_id);
@@ -5715,6 +5816,11 @@ ALTER TABLE ONLY public.incumbents
 ALTER TABLE ONLY public.candidacies
     ADD CONSTRAINT fk_rails_22bde68d1f FOREIGN KEY (enrichment_run_id) REFERENCES public.enrichment_runs(id);
 
+-- Name: award_votes fk_rails_238cd30094; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.award_votes
+    ADD CONSTRAINT fk_rails_238cd30094 FOREIGN KEY (user_id) REFERENCES public.users(id);
+
 -- Name: email_events fk_rails_23e270027b; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.email_events
@@ -5850,6 +5956,11 @@ ALTER TABLE ONLY public.x_posts
 ALTER TABLE ONLY public.video_gen_sources
     ADD CONSTRAINT fk_rails_379316abd7 FOREIGN KEY (video_gen_id) REFERENCES public.video_gens(id);
 
+-- Name: award_votes fk_rails_38ed16b8e2; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.award_votes
+    ADD CONSTRAINT fk_rails_38ed16b8e2 FOREIGN KEY (award_category_id) REFERENCES public.award_categories(id);
+
 -- Name: publications fk_rails_39139e7f52; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.publications
@@ -5864,6 +5975,11 @@ ALTER TABLE ONLY public.meeting_events
 
 ALTER TABLE ONLY public.draft_comments
     ADD CONSTRAINT fk_rails_39d062c66b FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+-- Name: award_categories fk_rails_3a2be1aaf0; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.award_categories
+    ADD CONSTRAINT fk_rails_3a2be1aaf0 FOREIGN KEY (award_id) REFERENCES public.awards(id);
 
 -- Name: publication_insights fk_rails_3bc2ce27eb; Type: FK CONSTRAINT
 
@@ -6095,6 +6211,11 @@ ALTER TABLE ONLY public.user_channel_preferences
 ALTER TABLE ONLY public.meeting_chat_messages
     ADD CONSTRAINT fk_rails_61fd27e0e0 FOREIGN KEY (meeting_id) REFERENCES public.meetings(id);
 
+-- Name: award_votes fk_rails_6399acc46a; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.award_votes
+    ADD CONSTRAINT fk_rails_6399acc46a FOREIGN KEY (award_nominee_id) REFERENCES public.award_nominees(id);
+
 -- Name: user_memories fk_rails_66667aed9d; Type: FK CONSTRAINT
 
 ALTER TABLE ONLY public.user_memories
@@ -6304,6 +6425,11 @@ ALTER TABLE ONLY public.candidates
 
 ALTER TABLE ONLY public.x_threads
     ADD CONSTRAINT fk_rails_8b71891d34 FOREIGN KEY (post_id) REFERENCES public.posts(id);
+
+-- Name: award_nominees fk_rails_8ba7256652; Type: FK CONSTRAINT
+
+ALTER TABLE ONLY public.award_nominees
+    ADD CONSTRAINT fk_rails_8ba7256652 FOREIGN KEY (award_category_id) REFERENCES public.award_categories(id);
 
 -- Name: meeting_events fk_rails_8be42a455f; Type: FK CONSTRAINT
 
@@ -7437,5 +7563,11 @@ INSERT INTO "schema_migrations" (version) VALUES
 ,('20260515213127')
 ,('20260515213616')
 ,('20260515213629')
+,('20260526160001')
+,('20260526160002')
+,('20260526160003')
+,('20260526160004')
+,('20260526160005')
+,('20260526180000')
 ;
 

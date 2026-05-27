@@ -153,6 +153,10 @@ organizations_and_action:
   - MeetingParticipant
   - MeetingVoteTally
   - TeamMember
+  - Award
+  - AwardCategory
+  - AwardNominee
+  - AwardVote
 
 infrastructure:
   - Investigation

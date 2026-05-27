@@ -194,6 +194,11 @@ Rails.application.routes.draw do
     post :join, on: :member
     delete :leave, on: :member
   end
+
+  # Civic Impact Awards — members-only ballot
+  resources :awards, only: [:show], param: :year, constraints: { year: /\d{4}/ } do
+    resource :ballot, only: [:show, :create]
+  end
   resources :action_group_suggestions, only: [:create]
   resources :action_group_topics, only: [:create] do
     post :vote, on: :member
@@ -412,6 +417,13 @@ Rails.application.routes.draw do
     end
     resources :stuck_jobs, only: [:index] do
       post :clear, on: :member
+    end
+    # Civic Impact Awards admin (categories, nominees, tallies)
+    resources :awards do
+      member { get :tallies }
+      resources :award_categories, path: "categories" do
+        resources :award_nominees, path: "nominees"
+      end
     end
     resources :audit_events, only: [:index]
     resources :api_costs, only: [:index]

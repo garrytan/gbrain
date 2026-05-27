@@ -69,6 +69,7 @@ class AccountMergeService
     { model: "NewsroomMembership",    fk: :user_id, unique_on: [:newsroom_id] },
     { model: "MeetingAgendaItemInterest", fk: :user_id, unique_on: [:meeting_agenda_item_id] },
     { model: "ActionGroupTopicVote",     fk: :user_id, unique_on: [:action_group_topic_id] },
+    { model: "AwardVote",                fk: :user_id, unique_on: [:award_category_id] },
   ].freeze
 
   # Tables with indirect FKs (not user_id) that should be reassigned to target

@@ -1,0 +1,41 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-center mb-4">
+    <h1 class="text-xl font-semibold">Civic Impact Awards</h1>
+    <%= link_to "New Award", new_admin_award_path, class: "btn btn-primary" %>
+  </div>
+
+  <% if @awards.empty? %>
+    <div class="card p-8 text-center">
+      <p class="text-light">No awards yet.</p>
+    </div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr>
+            <th>Year</th>
+            <th>Name</th>
+            <th>Voting Window</th>
+            <th>Ballots Cast</th>
+            <th></th>
+          </tr>
+        </thead>
+        <tbody>
+          <% @awards.each do |award| %>
+            <tr>
+              <td><span class="font-medium"><%= award.year %></span></td>
+              <td><%= link_to award.name, admin_award_path(award), class: "link" %></td>
+              <td class="text-xs text-muted">
+                <%= award.opens_at.strftime("%b %-d") %> – <%= award.closes_at.strftime("%b %-d, %Y") %>
+              </td>
+              <td><span class="font-medium"><%= @ballot_counts[award.id] || 0 %></span></td>
+              <td style="text-align: right;">
+                <%= link_to "Tallies →", tallies_admin_award_path(award), class: "link text-xs" %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

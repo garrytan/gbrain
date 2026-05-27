@@ -1,0 +1,46 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-start mb-4">
+    <div>
+      <p class="text-xs text-muted">
+        <%= link_to "← #{@award.name}", tallies_admin_award_path(@award), class: "link" %>
+      </p>
+      <h1 class="text-xl font-semibold mt-1"><%= @category.name %></h1>
+      <p class="text-xs text-muted mt-1"><%= @category.description %></p>
+    </div>
+    <div class="flex gap-2">
+      <%= link_to "Edit Category", edit_admin_award_award_category_path(@award, @category), class: "btn" %>
+      <%= link_to "Add Nominee", new_admin_award_award_category_award_nominee_path(@award, @category), class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <% if @nominees.empty? %>
+    <div class="card p-8 text-center"><p class="text-light">No nominees yet.</p></div>
+  <% else %>
+    <div class="card">
+      <table>
+        <thead>
+          <tr><th></th><th>Name</th><th>Tagline</th><th>Votes</th><th></th></tr>
+        </thead>
+        <tbody>
+          <% @nominees.each do |nominee| %>
+            <tr>
+              <td style="width:60px;">
+                <% if nominee.photo_url.present? %>
+                  <img src="<%= nominee.photo_url %>" alt="<%= nominee.name %>" class="w-10 h-10 rounded-full object-cover bg-fog">
+                <% else %>
+                  <div class="w-10 h-10 rounded-full bg-fog text-earth-dark text-xs font-semibold flex items-center justify-center"><%= nominee.initials %></div>
+                <% end %>
+              </td>
+              <td><span class="font-medium"><%= nominee.name %></span></td>
+              <td class="text-muted text-xs"><%= nominee.tagline %></td>
+              <td><%= nominee.vote_count %></td>
+              <td style="text-align:right;">
+                <%= link_to "Edit", edit_admin_award_award_category_award_nominee_path(@award, @category, nominee), class: "link text-xs" %>
+              </td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

@@ -1,0 +1,64 @@
+<div class="admin-panel min-h-screen p-6">
+  <div class="flex justify-between items-start mb-4">
+    <div>
+      <h1 class="text-xl font-semibold"><%= @award.name %> — Tallies</h1>
+      <p class="text-xs text-muted mt-1">
+        <%= @award.opens_at.strftime("%b %-d, %Y") %> – <%= @award.closes_at.strftime("%b %-d, %Y") %>
+      </p>
+    </div>
+    <div class="flex gap-2">
+      <%= link_to "Edit Award", edit_admin_award_path(@award), class: "btn" %>
+      <%= link_to "New Category", new_admin_award_award_category_path(@award), class: "btn btn-primary" %>
+    </div>
+  </div>
+
+  <div class="card p-4 mb-6">
+    <div class="grid grid-cols-3 gap-6">
+      <div>
+        <div class="text-xs text-muted uppercase tracking-wider">Ballots Cast</div>
+        <div class="text-2xl font-semibold mt-1"><%= @ballot_count %></div>
+      </div>
+      <div>
+        <div class="text-xs text-muted uppercase tracking-wider">Approved Members</div>
+        <div class="text-2xl font-semibold mt-1"><%= @approved_member_count %></div>
+      </div>
+      <div>
+        <div class="text-xs text-muted uppercase tracking-wider">Turnout</div>
+        <div class="text-2xl font-semibold mt-1">
+          <%= @approved_member_count > 0 ? "#{(@ballot_count * 100.0 / @approved_member_count).round(1)}%" : "—" %>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <% @categories.each do |category| %>
+    <div class="card mb-6">
+      <div class="p-4 border-b border-fog-dark flex justify-between items-center">
+        <div>
+          <h2 class="font-semibold"><%= category.name %></h2>
+          <p class="text-xs text-muted"><%= category.description %></p>
+        </div>
+        <div class="flex gap-2">
+          <%= link_to "Edit", edit_admin_award_award_category_path(@award, category), class: "link text-xs" %>
+          <%= link_to "Manage Nominees", admin_award_award_category_path(@award, category), class: "link text-xs" %>
+        </div>
+      </div>
+      <table>
+        <thead>
+          <tr><th>Nominee</th><th>Votes</th><th>%</th></tr>
+        </thead>
+        <tbody>
+          <% cat_votes = category.award_nominees.sum { |n| @tally[[category.id, n.id]].to_i } %>
+          <% category.award_nominees.sort_by { |n| -@tally[[category.id, n.id]].to_i }.each do |nominee| %>
+            <% count = @tally[[category.id, nominee.id]].to_i %>
+            <tr>
+              <td><span class="font-medium"><%= nominee.name %></span></td>
+              <td><%= count %></td>
+              <td><%= cat_votes > 0 ? "#{(count * 100.0 / cat_votes).round(1)}%" : "—" %></td>
+            </tr>
+          <% end %>
+        </tbody>
+      </table>
+    </div>
+  <% end %>
+</div>

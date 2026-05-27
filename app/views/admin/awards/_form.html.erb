@@ -1,0 +1,38 @@
+<%= form_with model: [:admin, @award], class: "space-y-4" do |f| %>
+  <% if @award.errors.any? %>
+    <div class="card p-4" style="background:#FFEBEE; color:#C62828;">
+      <ul>
+        <% @award.errors.full_messages.each do |msg| %>
+          <li><%= msg %></li>
+        <% end %>
+      </ul>
+    </div>
+  <% end %>
+
+  <div>
+    <%= f.label :year, class: "block text-sm font-medium mb-1" %>
+    <%= f.number_field :year, class: "input w-32" %>
+  </div>
+  <div>
+    <%= f.label :name, class: "block text-sm font-medium mb-1" %>
+    <%= f.text_field :name, class: "input w-full" %>
+  </div>
+  <div>
+    <%= f.label :tagline, class: "block text-sm font-medium mb-1" %>
+    <%= f.text_field :tagline, class: "input w-full" %>
+  </div>
+  <div class="grid grid-cols-2 gap-4">
+    <div>
+      <%= f.label :opens_at, class: "block text-sm font-medium mb-1" %>
+      <%= f.datetime_local_field :opens_at, value: @award.opens_at&.strftime("%Y-%m-%dT%H:%M"), class: "input w-full" %>
+    </div>
+    <div>
+      <%= f.label :closes_at, class: "block text-sm font-medium mb-1" %>
+      <%= f.datetime_local_field :closes_at, value: @award.closes_at&.strftime("%Y-%m-%dT%H:%M"), class: "input w-full" %>
+    </div>
+  </div>
+  <div class="flex gap-2">
+    <%= f.submit class: "btn btn-primary" %>
+    <%= link_to "Cancel", admin_awards_path, class: "btn" %>
+  </div>
+<% end %>
