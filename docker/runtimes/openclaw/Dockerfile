@@ -260,7 +260,15 @@ RUN chmod 440 /etc/sudoers.d/openclaw-allowlist-add \
 #     reads HOME at image-time defaults to the tenant volume; the
 #     per-supervised-program environment override pins the same.
 ENV HOME=/data/tenant
-WORKDIR /data/tenant
+# WORKDIR cannot be /data/tenant because Fly mounts the volume at /data
+# with empty contents — the image-baked /data/tenant directory is
+# hidden by the mount overlay. Fly's init fails to chdir() into the
+# WORKDIR before exec'ing the entrypoint, surfacing the misleading
+# error "failed to spawn /usr/local/bin/entrypoint.sh: No such file or
+# directory" (when really it's the WORKDIR that's missing). The
+# entrypoint creates /data/tenant in its first phase. Keep WORKDIR
+# inside the image-baked filesystem.
+WORKDIR /
 
 # Volume contract (issue #263 — what's load-bearing state):
 #
