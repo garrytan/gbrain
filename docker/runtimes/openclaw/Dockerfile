@@ -79,7 +79,7 @@ RUN curl -fsSL https://deb.nodesource.com/setup_22.x | bash - \
 # add a name later than to find we broke a useful skill.
 ARG DESKTOP_ONLY_SKILLS="apple-notes apple-reminders bear-notes blucli camsnap eightctl imsg openhue peekaboo sonoscli spotify-player things-mac voice-call"
 
-ARG OPENCLAW_VERSION=2026.5.26
+ARG OPENCLAW_VERSION=2026.5.22
 RUN npm install -g openclaw@${OPENCLAW_VERSION} \
     && skills_dir=/usr/lib/node_modules/openclaw/skills \
     && if [ -d "$skills_dir" ]; then \
