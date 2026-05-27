@@ -1,39 +1,97 @@
-<%# Locals: nominee (AwardNominee), selected (Boolean) %>
-<div class="h-full border-2 rounded bg-white p-4 transition
-            <%= selected ? 'border-bridge ring-2 ring-bridge/30' : 'border-fog-dark hover:border-water' %>
-            peer-checked:border-bridge peer-checked:ring-2 peer-checked:ring-bridge/30">
-  <div class="flex flex-col items-center text-center">
-    <% if nominee.photo_url.present? %>
-      <img src="<%= nominee.photo_url %>"
-           alt="<%= nominee.name %>"
-           class="w-24 h-24 rounded-full object-cover mb-3 bg-fog"
-           style="<%= "object-position: #{nominee.photo_position};" if nominee.photo_position.present? %>"
-           loading="lazy"
-           data-action="error->ballot#photoErrored">
-      <div class="w-24 h-24 rounded-full bg-fog text-earth-dark font-display font-semibold text-2xl mb-3 items-center justify-center hidden">
-        <%= nominee.initials %>
-      </div>
-    <% else %>
-      <div class="w-24 h-24 rounded-full bg-fog text-earth-dark font-display font-semibold text-2xl mb-3 flex items-center justify-center">
-        <%= nominee.initials %>
-      </div>
-    <% end %>
+<%# Locals:
+  nominee (AwardNominee)
+  selected (Boolean) — true when this is the user's current pick (server-side)
+  category (AwardCategory)
+%>
+<label class="block cursor-pointer group" data-action="click->ballot#select">
+  <input type="radio"
+         name="nominee_id"
+         value="<%= nominee.id %>"
+         class="sr-only peer"
+         <%= "checked" if selected %>>
 
-    <h3 class="font-display text-base font-semibold text-earth-dark leading-tight mb-1">
-      <%= nominee.name %>
-    </h3>
+  <div class="relative rounded-lg border-2 transition px-4 sm:px-6 py-5
+              border-transparent bg-transparent hover:bg-fog/30
+              peer-checked:border-bridge peer-checked:bg-fog/60">
 
-    <% if nominee.tagline.present? %>
-      <p class="text-xs text-earth-light leading-snug"><%= nominee.tagline %></p>
-    <% end %>
-
+    <%# External link top-right (replaces 'Learn more' text) %>
     <% if nominee.link_url.present? %>
-      <%= link_to (nominee.link_label.presence || "Learn more"),
-                  nominee.link_url,
-                  target: "_blank",
-                  rel: "noopener",
-                  class: "mt-2 text-xs text-bridge hover:underline",
-                  data: { action: "click->ballot#stopPropagation" } %>
+      <%= link_to nominee.link_url, target: "_blank", rel: "noopener",
+                  class: "absolute top-3 right-3 text-earth-light hover:text-bridge transition",
+                  data: { action: "click->ballot#stopPropagation" },
+                  title: (nominee.link_label.presence || "Open external link") do %>
+        <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+          <path stroke-linecap="round" stroke-linejoin="round" stroke-width="2"
+                d="M14 3h7m0 0v7m0-7L10 14M5 5h4M5 5v14a2 2 0 002 2h12"/>
+        </svg>
+      <% end %>
     <% end %>
+
+    <div class="flex items-start gap-4 sm:gap-6">
+      <%# Radio dot (visual only — the real input is sr-only above) %>
+      <div class="mt-2 flex-shrink-0">
+        <div class="w-5 h-5 rounded-full border-2
+                    border-fog-dark group-hover:border-water
+                    peer-checked:group-[]:border-bridge"
+             data-ballot-target="radioDot">
+        </div>
+      </div>
+
+      <%# Photo %>
+      <div class="flex-shrink-0">
+        <% if nominee.photo_url.present? %>
+          <img src="<%= nominee.photo_url %>"
+               alt="<%= nominee.name %>"
+               class="w-20 h-20 sm:w-28 sm:h-28 rounded-full object-cover bg-fog ring-2 ring-fog-dark/40"
+               style="<%= "object-position: #{nominee.photo_position};" if nominee.photo_position.present? %>"
+               loading="lazy"
+               data-action="error->ballot#photoErrored">
+          <div class="w-20 h-20 sm:w-28 sm:h-28 rounded-full bg-fog text-earth-dark font-display font-semibold text-xl items-center justify-center hidden">
+            <%= nominee.initials %>
+          </div>
+        <% else %>
+          <div class="w-20 h-20 sm:w-28 sm:h-28 rounded-full bg-fog text-earth-dark font-display font-semibold text-xl flex items-center justify-center">
+            <%= nominee.initials %>
+          </div>
+        <% end %>
+      </div>
+
+      <%# Body %>
+      <div class="flex-1 min-w-0">
+        <h3 class="font-display text-lg sm:text-xl font-semibold text-earth-dark leading-tight">
+          <%= nominee.name %>
+        </h3>
+        <% if nominee.tagline.present? %>
+          <p class="mt-1 text-sm sm:text-base text-earth-light leading-snug">
+            <%= nominee.tagline %>
+          </p>
+        <% end %>
+
+        <%# Expanded bio + video — rendered always, hidden unless selected.
+            Visibility toggled by Stimulus ballot#select on radio change. %>
+        <div class="<%= 'hidden' unless selected %>" data-ballot-target="expanded">
+          <% if nominee.expanded_bio.present? %>
+            <div class="mt-3 pl-3 border-l-2 border-bridge/60">
+              <p class="text-sm text-earth italic leading-relaxed">
+                <%= nominee.expanded_bio %>
+              </p>
+            </div>
+          <% end %>
+          <% if nominee.video_id.present? %>
+            <div class="mt-3 max-w-md aspect-video">
+              <iframe
+                src="https://www.youtube-nocookie.com/embed/<%= nominee.video_id %>"
+                title="<%= nominee.name %> — video"
+                class="w-full h-full rounded border border-fog-dark"
+                frameborder="0"
+                loading="lazy"
+                allow="accelerometer; encrypted-media; picture-in-picture"
+                referrerpolicy="strict-origin-when-cross-origin"
+                allowfullscreen></iframe>
+            </div>
+          <% end %>
+        </div>
+      </div>
+    </div>
   </div>
-</div>
+</label>

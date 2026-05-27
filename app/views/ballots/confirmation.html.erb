@@ -1,25 +1,18 @@
 <% content_for :title, "Ballot Received — #{@award.name}" %>
 
-<div class="min-h-screen bg-fog">
-  <div class="max-w-3xl mx-auto px-4 py-14">
-    <div class="text-center mb-8">
-      <h1 class="font-display text-2xl sm:text-3xl font-semibold text-bridge uppercase tracking-wide">
-        Official Ballot &mdash; Garry's List Civic Impact Awards 2026
-      </h1>
-      <div class="mt-3 flex items-center justify-center gap-6 text-xs sm:text-sm text-earth-light uppercase tracking-wider">
-        <span>Ballot No. <%= @award.ballot_number_for(current_user) %></span>
-        <span class="text-fog-dark">·</span>
-        <span>Precinct: California</span>
-      </div>
-    </div>
+<%= render "paper_chrome" do %>
+  <%= render "official_header", award: @award, user: current_user %>
 
-    <div class="bg-white border-2 border-bridge rounded p-8 sm:p-10 shadow-sm">
+  <%= render "fold_here" %>
+
+  <div class="px-2 sm:px-8 mt-2">
+    <div class="bg-white border-2 border-bridge rounded p-6 sm:p-10 shadow-sm">
       <div class="text-center mb-6">
-        <h2 class="font-display text-2xl font-semibold text-bridge mb-2">Ballot Received</h2>
-        <p class="text-earth leading-relaxed">
+        <h2 class="font-display text-3xl font-semibold text-bridge mb-3">Ballot Received</h2>
+        <p class="text-earth leading-relaxed max-w-xl mx-auto">
           Thank you for voting in the Garry's List Civic Impact Awards 2026.
-          Your selections have been recorded. Winners will be announced after voting closes on
-          <%= @award.closes_at.strftime("%B %-d, %Y") %>.
+          Your selections have been recorded. Winners will be announced after voting
+          closes on <%= @award.closes_at.strftime("%B %-d, %Y") %>.
         </p>
       </div>
 
@@ -28,17 +21,22 @@
       <h3 class="font-display text-base font-semibold text-earth-dark uppercase tracking-wider mb-3">
         Your Selections
       </h3>
-      <ul class="space-y-2">
-        <% @categories.each do |category| %>
+      <ul class="space-y-3">
+        <% @categories.each_with_index do |category, idx| %>
           <% vote = @my_votes[category.id] %>
-          <li class="flex items-baseline justify-between gap-4 text-sm">
-            <span class="text-earth-light"><%= category.name %></span>
-            <span class="font-medium text-earth-dark text-right">
-              <%= vote ? vote.award_nominee.name : "—" %>
+          <li class="flex items-start gap-3 text-sm">
+            <span class="text-earth-light text-xs font-mono mt-1 w-8 flex-shrink-0">
+              <%= "%02d" % (idx + 1) %>.
             </span>
+            <div class="flex-1">
+              <div class="text-earth-light text-xs uppercase tracking-wider"><%= category.name %></div>
+              <div class="font-medium text-earth-dark mt-0.5">
+                <%= vote ? vote.award_nominee.name : "—" %>
+              </div>
+            </div>
           </li>
         <% end %>
       </ul>
     </div>
   </div>
-</div>
+<% end %>

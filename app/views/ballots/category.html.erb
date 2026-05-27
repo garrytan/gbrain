@@ -1,0 +1,70 @@
+<% content_for :title, "#{@category.name} — #{@award.name}" %>
+
+<%= render "paper_chrome" do %>
+  <%= render "official_header", award: @award, user: current_user %>
+
+  <%= render "fold_here" %>
+
+  <%# Progress indicator %>
+  <div class="text-center mb-4">
+    <p class="text-xs sm:text-sm text-earth-light uppercase tracking-widest">
+      Category <%= @position %> of <%= @total %>
+    </p>
+    <div class="mt-3 max-w-md mx-auto h-2 bg-fog-dark/50 rounded-full overflow-hidden">
+      <div class="h-full bg-bridge transition-all" style="width: <%= (@position * 100.0 / @total).round %>%"></div>
+    </div>
+  </div>
+
+  <%# Category heading %>
+  <div class="px-2 sm:px-6 mt-8 mb-2">
+    <h2 class="font-display text-2xl sm:text-3xl font-semibold text-earth-dark uppercase tracking-wide">
+      <%= @category.name %>
+    </h2>
+    <% if @category.description.present? %>
+      <p class="mt-2 text-sm sm:text-base text-earth-light italic">
+        <%= @category.description %>
+      </p>
+    <% end %>
+  </div>
+
+  <% if flash[:alert].present? %>
+    <div class="mx-2 sm:mx-6 my-4 rounded border border-bridge bg-white p-3 text-sm text-bridge">
+      <%= flash[:alert] %>
+    </div>
+  <% end %>
+
+  <%# Selection form %>
+  <%= form_with url: category_award_ballot_path(@award.year, @category.slug),
+                method: :patch,
+                data: { controller: "ballot" },
+                class: "px-2 sm:px-6 mt-4" do |f| %>
+    <div class="divide-y divide-fog-dark/40">
+      <% @category.award_nominees.each do |nominee| %>
+        <div class="py-2">
+          <%= render "nominee_card",
+                     nominee: nominee,
+                     category: @category,
+                     selected: @selected_vote&.award_nominee_id == nominee.id %>
+        </div>
+      <% end %>
+    </div>
+
+    <%# Navigation %>
+    <div class="flex items-center justify-between mt-8 pt-6 border-t border-fog-dark">
+      <% if @prev_category %>
+        <%= link_to category_award_ballot_path(@award.year, @prev_category.slug),
+                    class: "text-sm text-earth-light hover:text-bridge inline-flex items-center gap-2" do %>
+          <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M15 19l-7-7 7-7"/></svg>
+          <span>Previous</span>
+        <% end %>
+      <% else %>
+        <span></span>
+      <% end %>
+
+      <button type="submit"
+              class="bg-bridge hover:bg-bridge-dark text-white font-display font-medium px-8 py-3 rounded uppercase tracking-wider shadow transition">
+        <%= @is_last ? "Cast Ballot" : "Save & Next" %>
+      </button>
+    </div>
+  <% end %>
+<% end %>

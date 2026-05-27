@@ -195,9 +195,12 @@ Rails.application.routes.draw do
     delete :leave, on: :member
   end
 
-  # Civic Impact Awards — members-only ballot
+  # Civic Impact Awards — members-only ballot (one-category-per-page wizard)
   resources :awards, only: [:show], param: :year, constraints: { year: /\d{4}/ } do
-    resource :ballot, only: [:show, :create]
+    resource :ballot, only: [:show, :create] do
+      get "categories/:category_slug", to: "ballots#category",        as: :category
+      patch "categories/:category_slug", to: "ballots#update_category"
+    end
   end
   resources :action_group_suggestions, only: [:create]
   resources :action_group_topics, only: [:create] do

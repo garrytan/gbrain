@@ -1,0 +1,25 @@
+<%# Locals: yield (block) — content rendered inside the ballot paper.
+    Mirrors the Replit prototype's "official ballot" look: cream paper,
+    perforated dotted left/right edges, red top/bottom bars. %>
+<div class="min-h-screen bg-fog py-6 sm:py-10">
+  <div class="max-w-4xl mx-auto px-2 sm:px-4">
+    <%# Paper sheet with perforated edges %>
+    <div class="relative bg-fog-dark/30 px-3 sm:px-8 py-4 sm:py-8"
+         style="
+           background-image:
+             radial-gradient(circle, rgba(0,0,0,0.35) 1px, transparent 1px),
+             radial-gradient(circle, rgba(0,0,0,0.35) 1px, transparent 1px);
+           background-position: 6px 12px, calc(100% - 6px) 12px;
+           background-size: 4px 16px, 4px 16px;
+           background-repeat: repeat-y, repeat-y;
+         ">
+      <%# Red top bar %>
+      <div class="h-1.5 bg-bridge mb-4 sm:mb-6"></div>
+
+      <%= yield %>
+
+      <%# Red bottom bar %>
+      <div class="h-1.5 bg-bridge mt-4 sm:mt-6"></div>
+    </div>
+  </div>
+</div>

@@ -1,11 +1,12 @@
 <% content_for :title, "Voting Closed — #{@award.name}" %>
 
-<div class="min-h-screen bg-fog">
-  <div class="max-w-2xl mx-auto px-4 py-20 text-center">
-    <h1 class="font-display text-2xl sm:text-3xl font-semibold text-bridge uppercase tracking-wide">
-      Official Ballot &mdash; Garry's List Civic Impact Awards 2026
-    </h1>
-    <div class="mt-10 bg-white border border-fog-dark rounded p-8 shadow-sm">
+<%= render "paper_chrome" do %>
+  <%= render "official_header", award: @award, user: current_user %>
+
+  <%= render "fold_here" %>
+
+  <div class="px-2 sm:px-8 mt-2 max-w-xl mx-auto text-center pb-8">
+    <div class="bg-white border border-fog-dark rounded p-8 shadow-sm">
       <h2 class="font-display text-xl font-semibold text-earth-dark mb-3">Voting Closed</h2>
       <% if Time.current < @award.opens_at %>
         <p class="text-earth">
@@ -13,10 +14,9 @@
         </p>
       <% else %>
         <p class="text-earth">
-          Voting closed on <%= @award.closes_at.strftime("%B %-d, %Y") %>. Winners will be
-          announced shortly.
+          Voting closed on <%= @award.closes_at.strftime("%B %-d, %Y") %>. Winners will be announced shortly.
         </p>
       <% end %>
     </div>
   </div>
-</div>
+<% end %>

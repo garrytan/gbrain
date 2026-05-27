@@ -4,6 +4,14 @@ All notable changes to Garry's List will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [1.36.3.0] - 2026-05-27
+
+### Changed
+- **Civic Impact Awards 2026 ballot is now a paginated wizard** — one category per page (`/awards/2026/ballot/categories/:slug`) with "Category N of 10" header and red progress bar, mirroring the Replit prototype 1:1. The previous "all 10 categories stacked on one page" form is gone. Each per-category PATCH saves a single `AwardVote` and redirects to the next unanswered category; the ballot root (`/awards/2026/ballot`) is now a router that sends members into the wizard at the first unanswered category, renders the "Ballot Received" confirmation when all 10 are voted, or renders "Voting Closed" when outside the window. Legacy bulk POST to `/awards/2026/ballot` still works for any API clients — it redirects to the first missing category instead of re-rendering a long form on partial submit.
+- **Ballot has official-document chrome.** Cream paper sheet with perforated dotted vertical edges (CSS radial-gradient), red top/bottom bars, inset "Official Ballot" header card with horizontal rule, scissors + "Fold Here" dashed divider between header and first category.
+- **Selecting a nominee now reveals an expanded italic bio** (`expanded_bio` column populated by the seed migration but previously unrendered) and, for Best Political Ad nominees with `video_id`, a YouTube nocookie iframe inline. New nominee card layout has a bigger circular headshot, name + tagline, and an external-link icon top-right (replaces the "Learn more" text link from v1.36.2.0).
+- **Tests rewritten for wizard flow** — 13 controller cases cover auth gating, redirect into wizard, single-category save + advance, missing-selection re-render, last-category → confirmation, completed-ballot confirmation, closed-window, and the legacy bulk POST.
+
 ## [1.36.2.1] - 2026-05-27
 
 ### Fixed

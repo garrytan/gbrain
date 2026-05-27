@@ -1,35 +1,50 @@
 import { Controller } from "@hotwired/stimulus"
 
-// Ballot selector: click-card-to-select, tracks completion progress, gates submit.
+// Per-category ballot wizard: click-card-to-select, toggles expanded bio +
+// video inline, updates radio-dot fill state.
 export default class extends Controller {
-  static targets = ["card", "submit", "progress"]
-  static values = { total: Number }
+  static targets = ["expanded", "radioDot"]
 
   connect() {
-    this.updateProgress()
+    this.refresh()
   }
 
-  select(event) {
-    // The native radio input handles state; we re-render selection styles + progress.
-    this.updateProgress()
+  select(_event) {
+    // Native radio toggles on click; small async to let DOM update first.
+    requestAnimationFrame(() => this.refresh())
   }
 
-  updateProgress() {
+  refresh() {
     const form = this.element
-    const groups = new Set()
-    form.querySelectorAll("input[type=radio]:checked").forEach((input) => {
-      groups.add(input.name)
+    form.querySelectorAll("label").forEach((label) => {
+      const input = label.querySelector("input[type=radio]")
+      if (!input) return
+      const expanded = label.querySelector("[data-ballot-target=expanded]")
+      const dot = label.querySelector("[data-ballot-target=radioDot]")
+      if (input.checked) {
+        expanded?.classList.remove("hidden")
+        if (dot) {
+          dot.classList.remove("border-fog-dark")
+          dot.classList.add("border-bridge", "bg-bridge")
+          if (!dot.querySelector(".dot-inner")) {
+            const inner = document.createElement("div")
+            inner.className = "dot-inner w-2 h-2 rounded-full bg-white mx-auto mt-[5px]"
+            dot.appendChild(inner)
+          }
+        }
+      } else {
+        expanded?.classList.add("hidden")
+        if (dot) {
+          dot.classList.remove("border-bridge", "bg-bridge")
+          dot.classList.add("border-fog-dark")
+          const inner = dot.querySelector(".dot-inner")
+          if (inner) inner.remove()
+        }
+      }
     })
-    const selected = groups.size
-    if (this.hasProgressTarget) {
-      this.progressTarget.textContent = `${selected} of ${this.totalValue} categories selected`
-    }
-    if (this.hasSubmitTarget) {
-      this.submitTarget.disabled = selected < this.totalValue
-    }
   }
 
-  // External photo URL 404'd — hide the broken image and reveal the initials fallback.
+  // External photo URL 404'd — hide broken image, reveal initials fallback.
   photoErrored(event) {
     const img = event.target
     img.style.display = "none"
