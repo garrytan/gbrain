@@ -370,11 +370,30 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFields do
   def entrypoint_block do
     """
     #{@begin_marker}
-    # The jq filter + arg list below is generated from
+    # The bash setup + jq filter + arg list below are generated from
     # `GBrain.Harnesses.OpenClaw.Config.MothershipFields`. To change
     # what gets stamped, edit the module and run
     # `mix gbrain.runtime.entrypoint.gen`. A CI test fails the build
     # if the embedded block drifts from the generator output.
+
+    # Plugin allowlist materialization. The mothership-baked list is
+    # fixed (vendored at image-build time). Tenants can add their own
+    # plugins via the `openclaw-allowlist-add` sudo wrapper, which
+    # appends names to `$HOME/.openclaw/tenant-allowlist-additions.txt`.
+    # We read both here so the jq below can union them into
+    # plugins.allow without the tenant ever editing openclaw.json
+    # directly (the mothership stomp would clobber their write).
+    tenant_additions_file="$HOME/.openclaw/tenant-allowlist-additions.txt"
+    mothership_plugins_json='["acpx", "openclaw-to-gbrain-host"]'
+    if [ -f "$tenant_additions_file" ]; then
+      tenant_plugins_json=$(grep -vE '^\\s*(#|$)' "$tenant_additions_file" \\
+        | head -32 \\
+        | jq -R . \\
+        | jq -s 'unique')
+    else
+      tenant_plugins_json='[]'
+    fi
+
     echo "$current_config" | jq \\
       --arg token "$GATEWAY_AUTH_TOKEN" \\
       --arg anthropic_base "${ANTHROPIC_BASE_URL:-}" \\
