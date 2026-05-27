@@ -27,7 +27,8 @@ defmodule GBrain.Harnesses do
       OpenClaw,
       OpenClaw.Config.MothershipFields,
       OpenClaw.Credential,
-      OpenClaw.Pairing
+      OpenClaw.Pairing,
+      SmokeTest
     ]
 
   @moduledoc """
