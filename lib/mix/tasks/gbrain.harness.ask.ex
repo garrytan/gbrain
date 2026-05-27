@@ -39,18 +39,25 @@ defmodule Mix.Tasks.Gbrain.Harness.Ask do
     harness = GBrain.Harnesses.get(harness_id) || Mix.raise("No harness with id #{harness_id}")
 
     session_id = opts[:session_id] || "brain-#{harness.id}"
-    thinking = opts[:thinking] || "minimal"
 
-    cmd = [
-      "openclaw",
-      "agent",
-      "--session-id",
-      session_id,
-      "--thinking",
-      thinking,
-      "-m",
-      message
-    ]
+    # No default — if the operator doesn't pass --thinking, openclaw's
+    # per-model default fires (adaptive for sonnet-4-6, etc.). The
+    # earlier default of "minimal" silently shadowed the brain's
+    # configured default and re-created the drift class we engineered
+    # out from the stomp.
+    thinking_args =
+      case opts[:thinking] do
+        nil -> []
+        value -> ["--thinking", value]
+      end
+
+    cmd =
+      [
+        "openclaw",
+        "agent",
+        "--session-id",
+        session_id
+      ] ++ thinking_args ++ ["-m", message]
 
     case GBrain.Harnesses.exec(harness, cmd) do
       {:ok, output} ->

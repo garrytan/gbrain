@@ -669,7 +669,8 @@ CREATE TABLE public.machines (
     image_ref character varying(255),
     fly_size character varying(255),
     memory_mb integer,
-    volume_gb integer
+    volume_gb integer,
+    runtime_layout character varying(255)
 );
 
 
@@ -3094,3 +3095,4 @@ INSERT INTO public."schema_migrations" (version) VALUES (20260522000000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260522000100);
 INSERT INTO public."schema_migrations" (version) VALUES (20260522210000);
 INSERT INTO public."schema_migrations" (version) VALUES (20260527070803);
+INSERT INTO public."schema_migrations" (version) VALUES (20260527160000);

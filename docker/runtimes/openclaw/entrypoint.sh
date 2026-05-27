@@ -232,21 +232,23 @@ current_config=$(cat "$config_file" 2>/dev/null || echo '{}')
 # route Anthropic traffic through a custom provider so the API key
 # stays on the mothership. The provider id matches the agent default
 # model prefix below.
+# Inference proxy detection. When the mothership has plumbed the
+# proxy env (ANTHROPIC_BASE_URL + the per-brain minted gbi_ token in
+# ANTHROPIC_API_KEY), we stamp a provider entry named literally
+# `anthropic` with the proxy as its baseUrl. The standard name is
+# load-bearing: openclaw's model-thinking-default / model-catalog /
+# adaptive-reasoning code paths all key on `provider === "anthropic"`.
+# Naming it anything else (we tried "anthropic-via-mothership" and it
+# disqualified us from every Anthropic-specific behavior) accidentally
+# opts out and forces the mothership to re-stamp things openclaw already
+# knew. See ADR-style note in docs/architecture/managed-harness.md.
 #
-# `contextWindow` + `maxTokens` are stamped explicitly per model.
-# openclaw >= 2026.4.14 hard-fails the Anthropic transport with
-# "Anthropic Messages transport requires a positive maxTokens value
-# for <provider>/<id>" when a custom-provider model entry omits
-# maxTokens (`src/agents/anthropic-transport-stream.ts`). Relying on
-# openclaw's `applyModelDefaults` to fill the value is brittle —
-# anything that reads the raw config before materialization sees
-# `undefined` and the request throws. Setting it here makes the value
-# load-bearing on disk so every reader sees a positive integer.
+# When the proxy env isn't set (BYOK / direct anthropic), this block
+# stamps nothing under models — openclaw uses its built-in `anthropic`
+# provider with the public api.anthropic.com baseUrl.
 if [ -n "${ANTHROPIC_BASE_URL:-}" ] && [ -n "${ANTHROPIC_API_KEY:-}" ]; then
-  default_model="anthropic-via-mothership/claude-haiku-4-5-20251001"
   use_proxy=1
 else
-  default_model="anthropic/claude-sonnet-4-5"
   use_proxy=0
 fi
 
@@ -256,69 +258,23 @@ fi
 # what gets stamped, edit the module and run
 # `mix gbrain.runtime.entrypoint.gen`. A CI test fails the build
 # if the embedded block drifts from the generator output.
-
-# Tenant-additions file for plugin allowlist (see
-# /usr/local/bin/openclaw-allowlist-add header). Each line is one
-# plugin name; we merge them into `plugins.allow` below so the tenant
-# can add their own plugins without ever directly editing openclaw.json
-# (which the mothership stomps).
-tenant_additions_file="$HOME/.openclaw/tenant-allowlist-additions.txt"
-mothership_plugins_json='["acpx", "openclaw-to-gbrain-host"]'
-if [ -f "$tenant_additions_file" ]; then
-  # Strip blank/comment lines + dedupe; cap at 32 entries as a sanity
-  # ceiling. jq -R reads raw lines and -s slurps them into an array.
-  tenant_plugins_json=$(grep -vE '^\s*(#|$)' "$tenant_additions_file" \
-    | head -32 \
-    | jq -R . \
-    | jq -s 'unique')
-else
-  tenant_plugins_json='[]'
-fi
 echo "$current_config" | jq \
   --arg token "$GATEWAY_AUTH_TOKEN" \
   --arg anthropic_base "${ANTHROPIC_BASE_URL:-}" \
   --arg anthropic_key "${ANTHROPIC_API_KEY:-}" \
-  --arg default_model "$default_model" \
   --argjson use_proxy "$use_proxy" \
   --argjson mothership_plugins "$mothership_plugins_json" \
   --argjson tenant_plugins "$tenant_plugins_json" \
-  '. as $base | $base + {
-    "agents": (($base.agents // {}) + {
-      "defaults": ((($base.agents // {}).defaults // {}) + {
-        "model": $default_model,
-        "pdfModel": $default_model,
-        "timeoutSeconds": 600,
-        "sandbox": {"mode": "off"}
-      })
-    }),
-    "models": (if $use_proxy == 1 then
-      (($base.models // {}) + {
-        "mode": "merge",
-        "providers": ((($base.models // {}).providers // {}) + {
-          "anthropic-via-mothership": {
-            "baseUrl": $anthropic_base,
-            "apiKey": $anthropic_key,
-            "api": "anthropic-messages",
-            "models": [
-              {
-                "id": "claude-haiku-4-5-20251001",
-                "name": "claude-haiku-4-5-20251001",
-                "contextWindow": 200000,
-                "maxTokens": 16000
-              },
-              {
-                "id": "claude-sonnet-4-6",
-                "name": "claude-sonnet-4-6",
-                "contextWindow": 200000,
-                "maxTokens": 64000
-              }
-            ]
-          }
-        })
-      })
-    else
-      ($base.models // {})
-    end),
+  '. as $base
+| del(.models.providers."anthropic-via-mothership")
+| (if (.agents.defaults.model // "") | startswith("anthropic-via-mothership/")
+    then .agents.defaults.model |= sub("^anthropic-via-mothership/"; "anthropic/")
+    else . end)
+| (if (.agents.defaults.pdfModel // "") | startswith("anthropic-via-mothership/")
+    then del(.agents.defaults.pdfModel)
+    else . end)
+| . as $base
+| $base + {
     "gateway": (($base.gateway // {}) + {
       "mode": "local",
       "bind": "lan",
@@ -340,8 +296,25 @@ echo "$current_config" | jq \
         "paths": ["/opt/openclaw-plugins/openclaw-to-gbrain-host"]
       })
     }),
-    "skills": (($base.skills // {}) + {
-      "allowBundled": ["healthcheck", "node-connect", "skill-creator", "taskflow", "taskflow-inbox-triage", "weather"]
+    "models": (if $use_proxy == 1 then
+      (($base.models // {}) + {
+        "mode": "merge",
+        "providers": ((($base.models // {}).providers // {}) + {
+          "anthropic": (((($base.models // {}).providers // {}).anthropic // {}) + {
+            "baseUrl": $anthropic_base,
+            "apiKey": $anthropic_key,
+            "api": "anthropic-messages"
+          })
+        })
+      })
+    else
+      ($base.models // {})
+    end),
+    "agents": (($base.agents // {}) + {
+      "defaults": ((($base.agents // {}).defaults // {}) + {
+        "model": "anthropic/claude-sonnet-4-6",
+        "sandbox": {"mode": "off"}
+      })
     })
   }' > "$config_file.tmp" && mv "$config_file.tmp" "$config_file"
 # END MOTHERSHIP_STOMP

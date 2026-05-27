@@ -112,15 +112,20 @@ defmodule RuntimeImageSecurityTest do
     assert read!("entrypoint.sh") =~ ~s|"mdns": {"mode": "off"}|
   end
 
-  test "entrypoint scopes the bundled skill catalog with skills.allowBundled" do
+  test "Dockerfile strips workstation-only bundled skills at image build time" do
     # Openclaw ships with a workstation-flavored bundled catalog
     # (1Password CLI, Apple Notes, Bear, brew-installed tools, …) that
-    # can't run in a Linux server runtime. Without this allowlist they
-    # surface in skills.status as inert noise. Allowlist must be set
-    # explicitly; expanding it requires installing the matching bins
-    # in the Dockerfile.
-    entry = read!("entrypoint.sh")
-    assert entry =~ "allowBundled"
+    # can't run in a Linux server runtime. We previously re-listed the
+    # surviving subset in `skills.allowBundled` via the entrypoint
+    # stomp — which silently shadowed openclaw's own catalog every
+    # time it added a new skill. We now strip the desktop-only bins
+    # at image build time (DESKTOP_ONLY_SKILLS arg in the Dockerfile)
+    # so openclaw's bundled catalog reflects what's actually runnable.
+    # Mothership stays out of the per-skill list entirely.
+    dockerfile = read!("Dockerfile")
+
+    assert dockerfile =~ "DESKTOP_ONLY_SKILLS",
+           "Dockerfile must strip workstation-only skills at build time so openclaw's bundled catalog matches reality"
   end
 
   test "openclaw-to-gbrain-host plugin is vendored into the image" do

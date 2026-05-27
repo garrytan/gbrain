@@ -131,52 +131,53 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFields do
         why: "GATEWAY_AUTH_TOKEN — same token; remote handshake on a future relay"
       },
 
-      # models: which providers the agent can dispatch to. The
-      # mothership-injected proxy provider lives entirely on the
-      # platform's API keys; the tenant should never be able to swap
-      # its baseUrl or apiKey.
+      # models: which providers the agent can dispatch to. The standard
+      # name `anthropic` is load-bearing — openclaw's anthropic plugin
+      # only fires when the provider is literally named that. baseUrl +
+      # apiKey are the only fields we own; openclaw maintains the model
+      # catalog (contextWindow, maxTokens, reasoning, adaptive support)
+      # for known models, so we don't shadow it.
       %{
         path: "models.mode",
         source: :conditional,
         why: "platform policy — \"merge\" when the mothership proxy is enabled"
       },
       %{
-        path: "models.providers.anthropic-via-mothership.baseUrl",
+        path: "models.providers.anthropic.baseUrl",
         source: :conditional,
         why: "ANTHROPIC_BASE_URL — mothership inference proxy URL"
       },
       %{
-        path: "models.providers.anthropic-via-mothership.apiKey",
+        path: "models.providers.anthropic.apiKey",
         source: :conditional,
         why: "ANTHROPIC_API_KEY — per-brain minted gbi_* token; mothership-issued"
       },
       %{
-        path: "models.providers.anthropic-via-mothership.api",
+        path: "models.providers.anthropic.api",
         source: :conditional,
         why: "platform policy — anthropic-messages wire protocol"
       },
-      %{
-        path: "models.providers.anthropic-via-mothership.models",
-        source: :conditional,
-        why: "platform-pinned model entries (contextWindow + maxTokens load-bearing)"
-      },
 
-      # agents.defaults: the model + timeout the agent picks up
-      # absent an explicit per-agent override.
+      # agents.defaults.model is the ONE capability field we stamp,
+      # because openclaw's natural default may not be the strongest
+      # model. Everything else under agents.defaults (pdfModel,
+      # thinkingDefault, timeoutSeconds) we leave for openclaw to
+      # resolve — its anthropic plugin already maps sonnet-4-6 to
+      # adaptive thinking, defaults pdfModel to model, etc.
       %{
         path: "agents.defaults.model",
-        source: :conditional,
-        why: "platform default — flips between proxy and direct based on env"
-      },
-      %{
-        path: "agents.defaults.pdfModel",
-        source: :conditional,
-        why: "platform default — same as agents.defaults.model"
-      },
-      %{
-        path: "agents.defaults.timeoutSeconds",
         source: :literal,
-        why: "platform default — 600s per agent run"
+        why: "platform default — sonnet-4-6 as the strongest base inference"
+      },
+      # sandbox.mode is security-adjacent: openclaw's inner sandbox
+      # (docker-in-docker or host docker.sock) would be a new isolation
+      # surface, but we lean on the outer Fly machine instead. Stamp
+      # explicitly so a future openclaw default flip can't quietly
+      # enable nested isolation under us.
+      %{
+        path: "agents.defaults.sandbox.mode",
+        source: :literal,
+        why: "platform policy — inner sandbox off; outer container IS the sandbox"
       },
 
       # discovery: prevent mDNS leakage of brain presence onto the
@@ -187,9 +188,33 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFields do
         why: "platform policy — mDNS off (multi-tenant leakage prevention)"
       },
 
+      # tools.*: the openclaw tool-policy fence per runbook invariant #7.
+      # Outer container is the sandbox; openclaw's per-tool allow-list
+      # bounds what the LLM can call.
+      %{
+        path: "tools.profile",
+        source: :literal,
+        why: "platform policy — start from openclaw's tightest profile (minimal)"
+      },
+      %{
+        path: "tools.alsoAllow",
+        source: :literal,
+        why: "platform policy — extend minimal with groups openclaw needs to function"
+      },
+      %{
+        path: "tools.deny",
+        source: :literal,
+        why: "platform policy — explicit deny list (empty by default; deny always wins)"
+      },
+      %{
+        path: "tools.elevated.enabled",
+        source: :literal,
+        why: "platform policy — exec-from-sandbox escape hatch disabled"
+      },
+
       # plugins: the mothership-baked allow-list + load paths. Tenant
-      # can add their own plugins later (out of scope until #264 lands
-      # the wrapper-script split); these are the platform-vendored ones.
+      # additions land via the sudo wrapper (invariant #9), unioned
+      # below by the entrypoint before writing plugins.allow.
       %{
         path: "plugins.allow",
         source: :literal,
@@ -199,15 +224,6 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFields do
         path: "plugins.load.paths",
         source: :literal,
         why: "platform-controlled load path for openclaw-to-gbrain-host"
-      },
-
-      # skills: the curated bundled-skill catalog the agent may use.
-      # The Dockerfile already strips physically-incompatible skills;
-      # this list governs which of the remaining are exposed.
-      %{
-        path: "skills.allowBundled",
-        source: :literal,
-        why: "platform-curated bundled-skill catalog (server-friendly subset)"
       }
     ]
   end
@@ -252,48 +268,41 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFields do
     * `--arg token <GATEWAY_AUTH_TOKEN>`
     * `--arg anthropic_base <ANTHROPIC_BASE_URL or "">`
     * `--arg anthropic_key <ANTHROPIC_API_KEY or "">`
-    * `--arg default_model <resolved model id>`
     * `--argjson use_proxy <0 or 1>`
+    * `--argjson mothership_plugins <jsonl array of mothership-baked plugin names>`
+    * `--argjson tenant_plugins <jsonl array of tenant-added plugin names>`
+
+  ## Migration
+
+  Brains provisioned before 2026-05-27 stored a custom
+  `anthropic-via-mothership` provider entry. The standard `anthropic`
+  provider with a `baseUrl` override does the same job AND unlocks
+  openclaw's anthropic plugin (model catalog, adaptive thinking).
+  The filter's first phase drops the orphan entry and rewrites any
+  `agents.defaults.model` that pointed at it. `pdfModel` is dropped
+  instead of rewritten so openclaw's `pdfModel = model` default fires.
+
+  ## NB: no jq comments
+
+  The filter is passed to `jq` inside a single-quoted bash arg. jq
+  itself accepts `#` comments, but bash single-quotes can't contain
+  apostrophes — and any jq comment with an apostrophe (`openclaw's`,
+  `Brad's`, `don't`) would terminate the bash string. Keep the
+  filter literal apostrophe-free; explanation lives here.
   """
   @spec jq_filter() :: String.t()
   def jq_filter do
     """
-    . as $base | $base + {
-        "agents": (($base.agents // {}) + {
-          "defaults": ((($base.agents // {}).defaults // {}) + {
-            "model": $default_model,
-            "pdfModel": $default_model,
-            "timeoutSeconds": 600
-          })
-        }),
-        "models": (if $use_proxy == 1 then
-          (($base.models // {}) + {
-            "mode": "merge",
-            "providers": ((($base.models // {}).providers // {}) + {
-              "anthropic-via-mothership": {
-                "baseUrl": $anthropic_base,
-                "apiKey": $anthropic_key,
-                "api": "anthropic-messages",
-                "models": [
-                  {
-                    "id": "claude-haiku-4-5-20251001",
-                    "name": "claude-haiku-4-5-20251001",
-                    "contextWindow": 200000,
-                    "maxTokens": 16000
-                  },
-                  {
-                    "id": "claude-sonnet-4-6",
-                    "name": "claude-sonnet-4-6",
-                    "contextWindow": 200000,
-                    "maxTokens": 64000
-                  }
-                ]
-              }
-            })
-          })
-        else
-          ($base.models // {})
-        end),
+    . as $base
+    | del(.models.providers."anthropic-via-mothership")
+    | (if (.agents.defaults.model // "") | startswith("anthropic-via-mothership/")
+        then .agents.defaults.model |= sub("^anthropic-via-mothership/"; "anthropic/")
+        else . end)
+    | (if (.agents.defaults.pdfModel // "") | startswith("anthropic-via-mothership/")
+        then del(.agents.defaults.pdfModel)
+        else . end)
+    | . as $base
+    | $base + {
         "gateway": (($base.gateway // {}) + {
           "mode": "local",
           "bind": "lan",
@@ -303,14 +312,37 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFields do
         "discovery": (($base.discovery // {}) + {
           "mdns": {"mode": "off"}
         }),
+        "tools": (($base.tools // {}) + {
+          "profile": "minimal",
+          "alsoAllow": ["group:fs", "group:web", "group:runtime", "group:sessions", "group:memory"],
+          "deny": [],
+          "elevated": {"enabled": false}
+        }),
         "plugins": (($base.plugins // {}) + {
-          "allow": ["acpx", "openclaw-to-gbrain-host"],
+          "allow": ($mothership_plugins + $tenant_plugins | unique),
           "load": ((($base.plugins // {}).load // {}) + {
             "paths": ["/opt/openclaw-plugins/openclaw-to-gbrain-host"]
           })
         }),
-        "skills": (($base.skills // {}) + {
-          "allowBundled": ["healthcheck", "node-connect", "skill-creator", "taskflow", "taskflow-inbox-triage", "weather"]
+        "models": (if $use_proxy == 1 then
+          (($base.models // {}) + {
+            "mode": "merge",
+            "providers": ((($base.models // {}).providers // {}) + {
+              "anthropic": (((($base.models // {}).providers // {}).anthropic // {}) + {
+                "baseUrl": $anthropic_base,
+                "apiKey": $anthropic_key,
+                "api": "anthropic-messages"
+              })
+            })
+          })
+        else
+          ($base.models // {})
+        end),
+        "agents": (($base.agents // {}) + {
+          "defaults": ((($base.agents // {}).defaults // {}) + {
+            "model": "anthropic/claude-sonnet-4-6",
+            "sandbox": {"mode": "off"}
+          })
         })
       }
     """
@@ -347,8 +379,9 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFields do
       --arg token "$GATEWAY_AUTH_TOKEN" \\
       --arg anthropic_base "${ANTHROPIC_BASE_URL:-}" \\
       --arg anthropic_key "${ANTHROPIC_API_KEY:-}" \\
-      --arg default_model "$default_model" \\
       --argjson use_proxy "$use_proxy" \\
+      --argjson mothership_plugins "$mothership_plugins_json" \\
+      --argjson tenant_plugins "$tenant_plugins_json" \\
       '#{jq_filter()}' > "$config_file.tmp" && mv "$config_file.tmp" "$config_file"
     #{@end_marker}
     """

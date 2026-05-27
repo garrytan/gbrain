@@ -177,8 +177,10 @@ defmodule GBrain.Machines do
   override (e.g. `as: :tenant` to write into customer-owned state from
   a debug context).
 
-  Detection: `runtime_layout/1` reads `machine.image_ref` against the
-  configured `:runtime_layout_v2_image_refs` patterns.
+  Detection: `runtime_layout/1` reads `/etc/gbrain-runtime-layout`
+  from inside the brain (cached on the `machines` row after first
+  read). The brain self-declares its substrate; the mothership doesn't
+  guess from `image_ref`.
   """
   @spec exec(Machine.t(), [String.t()], keyword()) ::
           {:ok, String.t()} | {:error, term()}
@@ -201,29 +203,64 @@ defmodule GBrain.Machines do
   substrate (issue #263 — platform/tenant/root + /data/{platform,tenant}).
   `:v1` is the legacy single-user (gbrain + /data/.{gbrain,openclaw}).
 
-  Heuristic: a machine is `:v2` iff its `image_ref` matches one of the
-  patterns in `Application.get_env(:gbrain, :runtime_layout_v2_image_refs)`.
+  Source of truth: the brain itself. Every runtime image writes
+  `/etc/gbrain-runtime-layout` containing literal "v1" or "v2" at build
+  time (see the Dockerfile). The mothership reads that file once via a
+  no-identity-wrap exec, caches the answer on the `machines` row, and
+  returns the cached value on subsequent calls.
 
-  Defaults to `:v1` so a missing config never silently misroutes an
-  exec at a brain that's actually on the legacy substrate. The CI
-  publish pipeline (or an operator after `mix gbrain.runtime.publish`)
-  appends the new digest's substring to the config so subsequent
-  provisions land on `:v2`.
+  This replaces the earlier regex-on-`image_ref` heuristic, which
+  silently misrouted every brain whose `image_ref` didn't match a
+  hardcoded pattern (the staging registry never did).
 
-  Patterns are matched as regexes via `Regex.match?/2`. The config
-  value is a list — `[]` means no v2 brains yet (the safe default).
+  Returns `:v1` as the conservative fallback when the brain isn't
+  reachable yet — v1's exec wrap is more permissive (no platform/tenant
+  split) so a misroute fails noisily rather than corrupting v2 state.
   """
   @spec runtime_layout(Machine.t()) :: :v1 | :v2
-  def runtime_layout(%Machine{image_ref: nil}), do: :v1
+  def runtime_layout(%Machine{runtime_layout: "v2"}), do: :v2
+  def runtime_layout(%Machine{runtime_layout: "v1"}), do: :v1
 
-  def runtime_layout(%Machine{image_ref: ref}) when is_binary(ref) do
-    patterns = Application.get_env(:gbrain, :runtime_layout_v2_image_refs, [])
-    if Enum.any?(patterns, &match_image_ref?(&1, ref)), do: :v2, else: :v1
+  def runtime_layout(%Machine{external_id: nil}), do: :v1
+
+  def runtime_layout(%Machine{} = machine) do
+    case discover_runtime_layout(machine) do
+      {:ok, layout} ->
+        _ = cache_runtime_layout(machine, layout)
+        layout
+
+      {:error, _} ->
+        :v1
+    end
   end
 
-  defp match_image_ref?(%Regex{} = re, ref), do: Regex.match?(re, ref)
-  defp match_image_ref?(pat, ref) when is_binary(pat), do: String.contains?(ref, pat)
-  defp match_image_ref?(_, _), do: false
+  # Discovery exec: read /etc/gbrain-runtime-layout from inside the
+  # brain. Runs WITHOUT identity wrap — the file is image-baked and
+  # root-readable, so no setuid is needed. Going through the adapter
+  # directly bypasses default_exec_identity (which would call
+  # runtime_layout, creating a cycle).
+  defp discover_runtime_layout(%Machine{external_id: external_id} = machine) do
+    adapter = MachineAdapter.adapter()
+    adapter_opts = Keyword.put(adapter_opts_for(machine), :as, :root)
+
+    case adapter.exec(external_id, ["cat", "/etc/gbrain-runtime-layout"], adapter_opts) do
+      {:ok, body} ->
+        case body |> to_string() |> String.trim() do
+          "v2" -> {:ok, :v2}
+          "v1" -> {:ok, :v1}
+          other -> {:error, {:unknown_layout, other}}
+        end
+
+      {:error, _} = err ->
+        err
+    end
+  end
+
+  defp cache_runtime_layout(%Machine{} = machine, layout) when layout in [:v1, :v2] do
+    machine
+    |> Ecto.Changeset.change(runtime_layout: Atom.to_string(layout))
+    |> Repo.update()
+  end
 
   # Default identity for `exec/3`. v2 brains run under `:platform`
   # (the mothership identity); legacy v1 brains have only the single
@@ -918,10 +955,21 @@ defmodule GBrain.Machines do
          {:ok, machine} <- store_external_id(machine, new_external_id),
          {:ok, machine} <- store_image_ref(machine, resolved_image_ref(create_result, spec)),
          {:ok, machine} <- store_resource_spec(machine, spec),
+         {:ok, machine} <- clear_runtime_layout(machine),
          {:ok, machine} <- store_endpoint_url(machine, endpoint),
          :ok <- refresh_fly_detail(machine, new_external_id, volume_id, endpoint) do
       {:ok, machine}
     end
+  end
+
+  # The cached `runtime_layout` is for the OLD image. Clear it so the
+  # next exec rediscovers the layout from the freshly-booted container.
+  # Without this, a v1→v2 image swap would silently keep wrapping exec
+  # as the legacy gbrain user.
+  defp clear_runtime_layout(%Machine{} = machine) do
+    machine
+    |> Ecto.Changeset.change(runtime_layout: nil)
+    |> Repo.update()
   end
 
   # Prefer the adapter-resolved `image_ref` from the create response —

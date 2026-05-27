@@ -29,15 +29,14 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFieldsTest do
             "gateway.bind",
             "gateway.mode",
             "gateway.remote.token",
-            "models.providers.anthropic-via-mothership.baseUrl",
-            "models.providers.anthropic-via-mothership.apiKey",
+            "models.providers.anthropic.baseUrl",
+            "models.providers.anthropic.apiKey",
+            "models.providers.anthropic.api",
             "agents.defaults.model",
-            "agents.defaults.pdfModel",
-            "agents.defaults.timeoutSeconds",
             "discovery.mdns.mode",
+            "tools.profile",
             "plugins.allow",
-            "plugins.load.paths",
-            "skills.allowBundled"
+            "plugins.load.paths"
           ] do
         assert MapSet.member?(paths, must_have),
                "stamped_keys/0 is missing #{must_have} — tenant could shadow it"
@@ -91,7 +90,10 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFieldsTest do
     test "preserves tenant-owned keys via the . as $base merge pattern" do
       filter = MothershipFields.jq_filter()
 
-      assert filter =~ ". as $base | $base +",
+      # The filter rebinds $base after the migration phase (del +
+      # rewrite of legacy keys), then merges onto it. Either ordering
+      # is valid as long as $base is on the receiving side of the +.
+      assert filter =~ ~r/\$base\s*\+\s*\{/s,
              "filter must merge onto $base so tenant-owned keys survive"
     end
 
@@ -108,22 +110,64 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFieldsTest do
       assert filter =~ ~s|"mdns": {"mode": "off"}|
     end
 
-    test "pins maxTokens on every mothership-provider model (anthropic transport regression)" do
+    test "stamps the default model as sonnet-4-6 under the standard anthropic provider name" do
       filter = MothershipFields.jq_filter()
 
-      # openclaw >= 2026.4.14 hard-fails the anthropic transport when
-      # a model entry omits maxTokens. Pin so the gen output never
-      # regresses to "set this at config-load time" — that path is
-      # broken (see entrypoint.sh comment around line 178).
-      assert filter =~ "claude-haiku-4-5-20251001"
-      assert filter =~ "claude-sonnet-4-6"
+      # The provider name is load-bearing: openclaw's anthropic plugin
+      # (model catalog, adaptive thinking, every Anthropic-specific
+      # behavior) only fires when the provider is literally named
+      # "anthropic". The previous custom name "anthropic-via-mothership"
+      # silently disqualified us. Pin both pieces here.
+      assert filter =~ ~s|"model": "anthropic/claude-sonnet-4-6"|,
+             "default model must be the standard anthropic provider + sonnet-4-6"
 
-      # Both models must have maxTokens set explicitly.
-      maxtokens_count =
-        filter |> String.split("maxTokens") |> length() |> Kernel.-(1)
+      # The legacy name MAY appear inside the migration block (del +
+      # sub against existing brains), but it must not be stamped into
+      # any provider entry the brain reads at runtime.
+      refute filter =~ ~r/"anthropic-via-mothership":\s*\{/,
+             "must not stamp a provider entry under the legacy custom name"
+    end
 
-      assert maxtokens_count >= 2,
-             "expected maxTokens stamped per mothership-provider model entry, saw #{maxtokens_count}"
+    test "migrates legacy `anthropic-via-mothership` references on existing brains" do
+      filter = MothershipFields.jq_filter()
+
+      assert filter =~ ~s|del(.models.providers."anthropic-via-mothership")|,
+             "filter must delete the orphan custom-named provider on every boot"
+
+      assert filter =~ ~s|sub("^anthropic-via-mothership/"; "anthropic/")|,
+             "filter must rewrite agents.defaults.model from the old prefix"
+    end
+
+    test "stays out of openclaw's lane on capability/UX (no per-model catalog stamping)" do
+      filter = MothershipFields.jq_filter()
+
+      # These are openclaw's to own — every time we stamped them, an
+      # upstream version tightened the schema and the brain wedged.
+      # See docs/architecture/managed-harness.md "mothership stamp
+      # owns security/billing; runtime owns capability/UX."
+      refute filter =~ ~s|"maxTokens"|,
+             "openclaw catalog owns maxTokens; stamping shadows the upstream model list"
+
+      refute filter =~ ~s|"contextWindow"|,
+             "openclaw catalog owns contextWindow"
+
+      refute filter =~ ~s|"thinkingDefault"|,
+             "openclaw resolves thinking per model (adaptive for sonnet-4-6)"
+
+      refute filter =~ ~s|"pdfModel"|,
+             "openclaw defaults pdfModel to model"
+
+      refute filter =~ ~s|"timeoutSeconds"|,
+             "openclaw default; not a security/billing concern"
+
+      # sandbox: stamped defensively (security-adjacent, see
+      # stamped_keys/0 comment), but ONLY mode=off — never any
+      # config that would turn the inner sandbox on. Drift-pin both.
+      assert filter =~ ~s|"sandbox": {"mode": "off"}|,
+             "sandbox.mode = off must be stamped (defensive: openclaw default may flip; we never want inner isolation enabled)"
+
+      refute filter =~ ~s|"allowBundled"|,
+             "openclaw's curated bundled-skill list — not ours to override"
     end
   end
 
@@ -139,15 +183,16 @@ defmodule GBrain.Harnesses.OpenClaw.Config.MothershipFieldsTest do
              "block must end with the END marker so render_entrypoint/1 can find it"
     end
 
-    test "passes the five expected jq args" do
+    test "passes the expected jq args" do
       block = MothershipFields.entrypoint_block()
 
       for arg <- [
             ~s|--arg token "$GATEWAY_AUTH_TOKEN"|,
             ~s|--arg anthropic_base "${ANTHROPIC_BASE_URL:-}"|,
             ~s|--arg anthropic_key "${ANTHROPIC_API_KEY:-}"|,
-            ~s|--arg default_model "$default_model"|,
-            ~s|--argjson use_proxy "$use_proxy"|
+            ~s|--argjson use_proxy "$use_proxy"|,
+            ~s|--argjson mothership_plugins "$mothership_plugins_json"|,
+            ~s|--argjson tenant_plugins "$tenant_plugins_json"|
           ] do
         assert String.contains?(block, arg),
                "entrypoint_block missing required jq arg: #{arg}"
