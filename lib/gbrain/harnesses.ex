@@ -25,6 +25,7 @@ defmodule GBrain.Harnesses do
       Messages,
       PendingRegistry,
       OpenClaw,
+      OpenClaw.Config.MothershipFields,
       OpenClaw.Credential,
       OpenClaw.Pairing
     ]
