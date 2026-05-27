@@ -22,6 +22,8 @@ defmodule GBrain.Infra.Adapters.Docker do
 
   @behaviour GBrain.Infra.MachineAdapter
 
+  alias GBrain.Infra.KernelPosture
+
   @image "gbrain-runtime:dev"
   @port_base 18_000
   @port_span 1_000
@@ -144,6 +146,7 @@ defmodule GBrain.Infra.Adapters.Docker do
     # concern until someone wants to add a tmpfs-with-size workaround.
     cpu_flags = cpu_flags_for_size(Keyword.get(opts, :size))
     mem_flags = mem_flags_for_memory_mb(Keyword.get(opts, :memory_mb))
+    kernel_flags = kernel_flags_for(opts, image)
 
     gateway_port_mapping = "127.0.0.1:#{host_port}:#{@gateway_port}"
     notes_port_mapping = "127.0.0.1:#{notes_host_port}:#{@notes_port}"
@@ -152,6 +155,7 @@ defmodule GBrain.Infra.Adapters.Docker do
       ["run", "-d", "--name", container, "--restart", "unless-stopped"] ++
         cpu_flags ++
         mem_flags ++
+        kernel_flags ++
         Enum.flat_map(env, fn {k, v} -> ["-e", "#{k}=#{v}"] end) ++
         label_flags(labels) ++
         ["-v", "#{volume}:/data", "-p", gateway_port_mapping, "-p", notes_port_mapping, image]
@@ -390,6 +394,32 @@ defmodule GBrain.Infra.Adapters.Docker do
 
   @spec notes_host_port_for(name()) :: pos_integer()
   def notes_host_port_for(name), do: host_port_for(name) + @notes_port_offset
+
+  @doc false
+  # Resolve the runtime's kernel posture from the image ref and
+  # emit the matching `--cap-drop` / `--cap-add` / `--security-opt`
+  # flags. The posture is per-runtime (see `GBrain.Infra.KernelPosture`);
+  # this is the dev-side application path. The Fly adapter applies
+  # the same posture via its create-machine body (documented no-op
+  # today; see `KernelPosture.for_fly/2`).
+  #
+  # Falls back to a deny-nothing argv if the image ref doesn't
+  # match a known runtime. Production callers route a real ref
+  # through; ad-hoc `docker run` invocations from tests / scripts
+  # that pass a bare image get an unhardened run, matching their
+  # pre-#253 behavior.
+  @spec kernel_flags_for(keyword(), String.t()) :: [String.t()]
+  def kernel_flags_for(opts, image) do
+    runtime_id = opts[:runtime_id] || KernelPosture.runtime_id_from_image(image)
+
+    case runtime_id do
+      nil ->
+        []
+
+      id ->
+        KernelPosture.for_docker(KernelPosture.for_runtime!(id))
+    end
+  end
 
   @doc false
   # Translate Fly's `size:` (e.g. `"shared-cpu-2x"`, `"performance-4x"`,

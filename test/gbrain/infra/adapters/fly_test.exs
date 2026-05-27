@@ -320,6 +320,57 @@ defmodule GBrain.Infra.Adapters.FlyTest do
     end
   end
 
+  describe "build_create_machine_body/2 — kernel posture (#253)" do
+    # Today's Fly Machines API doesn't expose capability/seccomp/
+    # readonly fields, so the kernel posture is a documented
+    # no-op on the wire — the body is unchanged. These tests pin
+    # that contract so a future PR adding the body merge has a
+    # single place to flip the assertions (and so a regression
+    # that silently mangles the body is caught loudly).
+    @opts [
+      image: "registry.fly.io/gbrain-runtime-openclaw:abc",
+      size: "shared-cpu-1x",
+      memory_mb: 1024
+    ]
+
+    test "openclaw image: body stays identical to the un-postured shape" do
+      body = Fly.build_create_machine_body("brain-1", @opts)
+
+      # Hard-pinned key set. If a future Fly release lights up
+      # `init.security` (or similar), this assertion fails and
+      # the implementor knows to update both the production code
+      # AND this test together.
+      assert Map.keys(body) |> Enum.sort() == ["config", "name", "region"]
+      assert Map.keys(body["config"]) |> Enum.sort() == ["env", "guest", "image", "services"]
+    end
+
+    test "unknown image ref: body still well-formed (no-runtime path)" do
+      body =
+        Fly.build_create_machine_body(
+          "brain-1",
+          Keyword.put(@opts, :image, "nginx:latest")
+        )
+
+      assert is_map(body["config"])
+      assert body["config"]["image"] == "nginx:latest"
+    end
+
+    test ":runtime_id opt also flows through cleanly as a no-op today" do
+      # When Fly exposes the capability knob, this is the opt the
+      # caller will use to drive runtime selection explicitly
+      # (escape hatch for runtimes whose image name doesn't
+      # match the convention). Until then it's a contract-only
+      # accept.
+      body =
+        Fly.build_create_machine_body(
+          "brain-1",
+          @opts ++ [runtime_id: "openclaw"]
+        )
+
+      assert is_map(body["config"])
+    end
+  end
+
   describe "snapshot_from_machine/1" do
     # The shapes below mirror the actual responses from
     # `GET /v1/apps/<app>/machines/<id>` on Fly, captured during the

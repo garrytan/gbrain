@@ -610,4 +610,171 @@ defmodule GBrain.Infra.Adapters.DockerTest do
                Docker.machine_health("gbrain-b7")
     end
   end
+
+  describe "create_machine/2 — kernel posture (#253)" do
+    # The Docker adapter looks up `GBrain.Infra.KernelPosture` from
+    # the image ref and drops/re-adds caps so dev containers boot
+    # under the same kernel fence we want enforced on Fly (where
+    # the API doesn't expose the field yet — see
+    # `KernelPosture.for_fly/2`). These tests pin that the
+    # adapter actually emits the flags, so a future refactor of
+    # the `args` builder doesn't silently drop the hardening.
+
+    test "drops ALL caps as the starting point when image resolves to a known runtime",
+         %{agent: agent} do
+      queue(agent, [
+        fn args ->
+          # `--cap-drop ALL` MUST appear before any `--cap-add`
+          # flags, otherwise the bounding set drops what we just
+          # added back.
+          drop_idx = Enum.find_index(args, &(&1 == "--cap-drop"))
+          assert drop_idx, "expected --cap-drop in argv; got: #{inspect(args)}"
+          assert Enum.at(args, drop_idx + 1) == "ALL"
+
+          add_idxs =
+            args
+            |> Enum.with_index()
+            |> Enum.filter(fn {arg, _} -> arg == "--cap-add" end)
+            |> Enum.map(fn {_, idx} -> idx end)
+
+          assert add_idxs != []
+          assert Enum.min(add_idxs) > drop_idx, "--cap-drop ALL must precede --cap-add flags"
+
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} = Docker.create_machine("alice", image: "gbrain-runtime-openclaw:dev")
+    end
+
+    test "re-adds the minimum openclaw cap set (empirically discovered 2026-05-27)",
+         %{agent: agent} do
+      # Pinned by name. Each cap is paired with a real operation
+      # in the entrypoint / supervisord / postgres / openclaw
+      # boot chain that fails without it. The rationale lives in
+      # `lib/gbrain/infra/kernel_posture.ex`; this test just
+      # asserts every cap reaches the wire.
+      queue(agent, [
+        fn args ->
+          caps =
+            args
+            |> Enum.chunk_every(2, 1)
+            |> Enum.filter(fn pair -> match?(["--cap-add", _], pair) end)
+            |> Enum.map(fn [_, cap] -> cap end)
+            |> Enum.sort()
+
+          assert caps == ["CHOWN", "DAC_READ_SEARCH", "KILL", "SETGID", "SETUID"]
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} =
+               Docker.create_machine("alice",
+                 image: "registry.fly.io/gbrain-runtime-openclaw:latest"
+               )
+    end
+
+    test "default seccomp profile means NO --security-opt flag (Docker default applies)",
+         %{agent: agent} do
+      # `docker run` without a `--security-opt seccomp=...` flag
+      # already uses Docker's built-in default profile. Passing
+      # `seccomp=default.json` would need us to ship the file
+      # ourselves. The posture's `:default` setting MUST stay a
+      # no-op at the CLI level.
+      queue(agent, [
+        fn args ->
+          refute "--security-opt" in args
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} =
+               Docker.create_machine("alice",
+                 image: "registry.fly.io/gbrain-runtime-openclaw:latest"
+               )
+    end
+
+    test "unknown image ref → no kernel flags (back-compat for ad-hoc dev callers)",
+         %{agent: agent} do
+      # Tests / scripts that call `Docker.create_machine` with a
+      # bare unrelated image (e.g. `"nginx:latest"`) get the
+      # pre-#253 behavior: no cap-drop. Production callers always
+      # pass a real `gbrain-runtime-*` image, so they get the
+      # full fence.
+      queue(agent, [
+        fn args ->
+          refute "--cap-drop" in args
+          refute "--cap-add" in args
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} = Docker.create_machine("alice", image: "nginx:latest")
+    end
+
+    test "legacy gbrain-runtime:dev tag still gets the openclaw posture",
+         %{agent: agent} do
+      # Before the per-runtime naming convention, the dev image
+      # was tagged `gbrain-runtime:dev`. The dev `Docker` adapter
+      # still uses that tag as its default. Confirm the legacy
+      # ref resolves to the openclaw posture so the dev fleet
+      # gets the fence too.
+      queue(agent, [
+        fn args ->
+          assert "--cap-drop" in args
+          assert "CHOWN" in args
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} = Docker.create_machine("alice")
+    end
+
+    test ":runtime_id opt overrides image-based detection",
+         %{agent: agent} do
+      # Escape hatch for tests + future runtimes where image-name
+      # detection would mis-fire. Explicit beats inferred when
+      # both are present.
+      queue(agent, [
+        fn args ->
+          assert "CHOWN" in args
+          {:ok, "abc123\n"}
+        end
+      ])
+
+      assert {:ok, _} =
+               Docker.create_machine("alice",
+                 image: "nginx:latest",
+                 runtime_id: "openclaw"
+               )
+    end
+  end
+
+  describe "kernel_flags_for/2" do
+    # Pure function — public-but-undocumented helper exposed for
+    # exactly this kind of unit test. Lets us assert the cap
+    # plumbing without going through the full create_machine
+    # argv builder.
+
+    test "returns empty list when image ref has no runtime id" do
+      assert Docker.kernel_flags_for([], "nginx:latest") == []
+    end
+
+    test "returns the full openclaw flag set when image resolves" do
+      flags = Docker.kernel_flags_for([], "registry.fly.io/gbrain-runtime-openclaw:abc")
+
+      assert Enum.take(flags, 2) == ["--cap-drop", "ALL"]
+      assert "--cap-add" in flags
+      assert "CHOWN" in flags
+      assert "SETUID" in flags
+      assert "SETGID" in flags
+      assert "KILL" in flags
+      assert "DAC_READ_SEARCH" in flags
+    end
+
+    test ":runtime_id opt wins over image-based detection" do
+      flags = Docker.kernel_flags_for([runtime_id: "openclaw"], "totally-unknown:image")
+      assert "CHOWN" in flags
+    end
+  end
 end

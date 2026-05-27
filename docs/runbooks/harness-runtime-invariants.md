@@ -343,6 +343,84 @@ redirect it.
 **Do not widen the sudoers entry.** Every additional callable
 is a tenant escape vector. Keep the wrapper the only program
 the tenant can invoke via sudo.
+### 10. Kernel posture is per-runtime, defined empirically (#253)
+
+The runtime container drops every Linux capability we don't
+actually need, applies the Docker default seccomp profile, and
+intent-marks `/opt` as image-baked read-only. Defense-in-depth
+under the workload uid + openclaw tool policy + image-baked
+`/opt`: if an LLM jailbreak or supply-chain compromise gets
+code-execution-as-gbrain, the kernel still says no to syscalls
+the workload never had any reason to make.
+
+**Where the policy lives:** `lib/gbrain/infra/kernel_posture.ex`.
+One `posture/0` map per runtime id. The Docker adapter applies it
+via `--cap-drop` / `--cap-add` flags; the Fly adapter resolves it
+into `build_create_machine_body/2` (documented no-op on the wire
+today — the Machines API doesn't expose the field; the workload-
+uid + image-side guarantees carry the contract until Fly lights up
+the knob).
+
+**openclaw's minimum cap set** (empirically discovered 2026-05-27;
+`gbrain-runtime-openclaw:dev` under `docker run --cap-drop=ALL`,
+adding back what failed next):
+
+  * `CHOWN` — entrypoint's `chown -R gbrain:gbrain /data` on every
+    boot (Fly volume rehydrates root-owned; idempotent chown is
+    invariant #4).
+  * `SETUID` + `SETGID` — entrypoint's `runuser -u gbrain --` for
+    the bootstrap phase, plus mothership exec wrapping
+    (`Adapters.Fly.wrap_exec_as_gbrain/1`, `Adapters.Docker.exec`'s
+    `--user gbrain`).
+  * `KILL` — supervisord (root) signaling gbrain-uid child programs
+    on restart/HUP. Without this, every supervised restart raises
+    `PermissionError: [Errno 1]` and the container wedges.
+  * `DAC_READ_SEARCH` — entrypoint's chown of mode-0700 dirs the
+    gbrain user already owns (postgres's `$HOME/.gbrain/pg/`).
+    Without this, warm-boot chown fails with `cannot read directory
+    '/data/.gbrain/pg': Permission denied`.
+
+**Discovery loop** when adding a new daemon to the runtime, or when
+"operation not permitted" lands in Sentry after a deploy:
+
+```bash
+# 1. Boot with the current allow-list (whatever's in
+#    lib/gbrain/infra/kernel_posture.ex right now).
+docker run --rm -it \
+  --cap-drop=ALL \
+  --cap-add=CHOWN --cap-add=SETUID --cap-add=SETGID \
+  --cap-add=KILL --cap-add=DAC_READ_SEARCH \
+  -e GATEWAY_AUTH_TOKEN=test \
+  -e ANTHROPIC_API_KEY=sk-ant-fake \
+  -e OPENAI_API_KEY=sk-fake \
+  -v $(docker volume create cap-test):/data \
+  gbrain-runtime-openclaw:dev
+
+# 2. If the boot fails with "Operation not permitted" or
+#    "Permission denied" against an obvious syscall, add the
+#    matching cap and re-run. capabilities(7) names them:
+#    CHOWN, DAC_OVERRIDE, DAC_READ_SEARCH, FOWNER, FSETID, KILL,
+#    SETGID, SETUID, SETPCAP, LINUX_IMMUTABLE, NET_BIND_SERVICE,
+#    NET_BROADCAST, NET_ADMIN, NET_RAW, IPC_LOCK, IPC_OWNER,
+#    SYS_MODULE, SYS_RAWIO, SYS_CHROOT, SYS_PTRACE, SYS_PACCT,
+#    SYS_ADMIN, SYS_BOOT, SYS_NICE, SYS_RESOURCE, SYS_TIME,
+#    SYS_TTY_CONFIG, MKNOD, LEASE, AUDIT_WRITE, AUDIT_CONTROL,
+#    SETFCAP, MAC_OVERRIDE, MAC_ADMIN, SYSLOG, WAKE_ALARM,
+#    BLOCK_SUSPEND, AUDIT_READ, PERFMON, BPF, CHECKPOINT_RESTORE.
+
+# 3. Confirm warm boot too — `docker restart cap-test-container`
+#    exercises a different code path (supervisord signaling the
+#    in-flight children, which needs KILL).
+
+# 4. Update lib/gbrain/infra/kernel_posture.ex's @openclaw with
+#    the new cap + a one-line "what operation needs it" comment.
+#    Add a row to the docker_test.exs cap-set assertion.
+#    Re-run `mix test test/gbrain/infra/`.
+```
+
+**Hermes / future runtimes:** repeat the discovery from a clean
+`--cap-drop=ALL` boot. Same module pattern (`@hermes`), per-runtime
+clause in `for_runtime!/1`.
 
 ## Common failure shapes
 
@@ -360,6 +438,7 @@ the tenant can invoke via sudo.
 | `mix gbrain.fleet.upgrade` halted at wave N with regressed machines, or a wave's smoke (`mix gbrain.harness.smoke HARNESS=<id>`, #265) failed after the canary or first wave landed. Some tenants are now wedged on the new image. | A bad runtime image — bad entrypoint, missing config, schema regression — shipped to part of the fleet before regression surfaced. Halt-on-regression caught it; the rest of the fleet is untouched, but the rolled-bad subset needs to come back. | Don't re-run `mix gbrain.fleet.upgrade` — the plan pin is still the bad image. Follow [`runtime-upgrade.md`](runtime-upgrade.md): scope the affected set via `machines.image_ref`, then either per-brain rollback (canary / small blast) or `git revert` the plan PR + re-pin affected entitlements + re-roll (multi-wave blast). Volume is preserved across recreates; data recovery is usually a no-op because boot-time failures don't touch `/data`. |
 | Smoke (`mix gbrain.harness.smoke HARNESS=N`) exits non-zero on a single brain outside an upgrade context — key rotation, runtime image bump, or routine spot-check. | The stack is broken end-to-end on that brain. The exact failing step is in the smoke output (`health` / `config_parse` / `inference_fire` / `inference_row`). | Diagnose the failing step: `mix gbrain.harness.info`, `mix gbrain.harness.tail`, `mix gbrain.harness.compute`. `health` → container down or gateway crashed; `config_parse` → entrypoint produced broken JSON; `inference_fire` → openclaw CLI crashed or hung; `inference_row` → proxy/Anthropic rejected. |
 | Agent-modified gbrain source persists across container restart (e.g. `bun run /opt/gbrain/src/cli.ts` shows behavior that doesn't match the image's git SHA; or a tool_use wrote to `/opt/gbrain/*` and it stuck). | `/opt/gbrain` is chowned to a non-root user in `docker/runtimes/openclaw/Dockerfile`, violating the three-tier contract in the header (System tier must stay root-owned). `bun install` ran as root and produced root-owned files; a later `chown -R gbrain:gbrain /opt/gbrain` made the whole tree user-writable, so any tenant-side write sticks until the image is rebaked. | Drop `/opt/gbrain` from the chown line in the Dockerfile, rebuild + republish the runtime image, recreate affected brains (`Harnesses.recreate_machine` — volume is preserved). Verify post-fix: exec in as gbrain/tenant and `touch /opt/gbrain/test` should fail with EACCES. See #250 for the original fix; the header comment block in the Dockerfile names the contract. |
+| `chown: changing ownership of '/data': Operation not permitted` in entrypoint logs, container exits 1 before supervisord starts. OR `runuser: cannot set groups: Operation not permitted` after entrypoint chown succeeds. OR supervisord logs `unknown problem killing openclaw-gateway (NNN): PermissionError: [Errno 1] Operation not permitted` on every warm-boot restart attempt, programs go FATAL. | A capability needed by the entrypoint / supervisord / postgres / openclaw chain isn't in the runtime's allow-list. New daemon added without re-running the discovery loop, or `kernel_posture.ex` lost an entry in a refactor. | Walk the discovery loop in invariant #7. Match the failing syscall to a cap from `capabilities(7)`; common needs: `CHOWN` (chown), `SETUID`+`SETGID` (runuser/setresuid), `KILL` (cross-uid signal), `DAC_READ_SEARCH` (root reading mode-0700 dirs). Add to `@<runtime>` in `lib/gbrain/infra/kernel_posture.ex`, update the `docker_test.exs` cap-set assertion, rebuild + publish the runtime image. |
 
 ## Related
 
@@ -372,4 +451,5 @@ the tenant can invoke via sudo.
 - `lib/gbrain/infra/adapters/docker.ex` + `adapters/fly.ex` — both wrap exec as gbrain
 - `docker/runtimes/openclaw/entrypoint.sh` — the runuser pattern
 - `docker/runtimes/openclaw/supervisord.conf` — parent-as-root, programs-as-gbrain
+- `lib/gbrain/infra/kernel_posture.ex` — per-runtime cap allow-list + seccomp + read-only intent
 - `test/integration/brain_runtime_contract_test.exs` — what the mothership relies on from a running brain
