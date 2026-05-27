@@ -11,21 +11,24 @@ For a guided walkthrough, run the setup skill: invoke `/setup` from Claude Code,
 The short version:
 
 ```bash
-brew bundle                              # elixir, postgres, colima, docker, overmind, flyctl
+brew bundle                              # elixir, postgres, colima, docker, overmind, flyctl, 1password-cli
 brew services start postgresql@17
 colima start                             # the docker daemon on macOS — must be running before mix setup
+op signin                                # 1Password — mix setup fetches the dev key from it
 ```
 
-Get the dev credentials key from a teammate and drop it at `config/credentials/dev.key`.
-The encrypted file `config/credentials/dev.yml.enc` is already in the repo; the
-key unlocks it at boot. It carries Cloak, Stripe, Google OAuth, and the
-Anthropic API key the in-container agent uses. Details under
+`mix setup` fetches the dev credentials key from the team's 1Password `gbrain`
+vault and writes it to `config/credentials/dev.key` (you need vault access — ask
+an admin). The encrypted file `config/credentials/dev.yml.enc` is already in the
+repo; the key unlocks it at boot. It carries Cloak, Stripe, Google OAuth, and the
+Anthropic API key the in-container agent uses. No `op`? `mix setup` stops and
+tells you how to install it or place the key by hand. Details under
 [Credentials](#credentials) below.
 
 Run setup and start the server:
 
 ```bash
-mix setup                                # deps + DB + assets + builds gbrain-runtime:dev image
+mix setup                                # fetches dev.key + deps + DB + assets + builds gbrain-runtime:dev image
 mix gbrain.server                        # http://localhost:4300, named-node BEAM (sname: gbrain-dev)
 ```
 
@@ -55,7 +58,7 @@ Two separate layouts on disk, one per audience:
 ```
 config/credentials/             ← local Mix invocations (dev, test)
   dev.yml.enc                     committed
-  dev.key                         gitignored, ask a teammate
+  dev.key                         gitignored — mix setup fetches it from 1Password
   test.yml.enc                    committed (fake values only)
   test.key                        committed (fake values only)
 
@@ -71,6 +74,21 @@ targets/                        ← deploy destinations (staging, production)
 Targets are **not** Mix envs — `staging` and `production` both build
 with `MIX_ENV=prod` and pick which file to decrypt at boot from
 `GBRAIN_TARGET`. See [docs/architecture.md → Targets](docs/architecture.md).
+
+### Fetching keys from 1Password
+
+The gitignored `*.key` files live in the team's 1Password `gbrain` vault.
+`mix setup` fetches the dev key for you; to (re)fetch any key on demand:
+
+```bash
+mix gbrain.bootstrap dev              # → config/credentials/dev.key
+mix gbrain.bootstrap staging          # → targets/staging/credentials.key
+mix gbrain.bootstrap dev --force      # overwrite an existing key
+```
+
+Needs the `op` CLI (`brew bundle` installs it) plus `gbrain` vault access. One
+Touch ID per fetch. If `op` isn't installed, the task prints how to install it
+or place the key by hand.
 
 ### Editing credentials
 

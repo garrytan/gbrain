@@ -24,6 +24,9 @@ Installs from the `Brewfile`:
 - `docker` — the docker CLI
 - `overmind` — Procfile runner for `Procfile.dev`
 - `flyctl` — deploy tool for staging/production (not needed to run locally)
+- `1password-cli` (`op`) — `mix setup` uses it to fetch the dev credentials key (Step 4)
+
+> Already have `op`? Fine. If you skipped `brew bundle` and don't have it, install just that one: `brew install 1password-cli`. Without `op`, `mix setup` still runs but stops at the key fetch with instructions for placing the key by hand.
 
 ## Step 2: Start PostgreSQL
 

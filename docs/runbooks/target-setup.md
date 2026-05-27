@@ -63,9 +63,11 @@ mix targets.generate <target>
 ```
 
 Creates:
-- `targets/<target>/credentials.key` — gitignored. **Copy into
-  1Password immediately.** This is the only thing that decrypts the
-  yml.enc; lose it and the secrets are gone.
+- `targets/<target>/credentials.key` — gitignored. **Copy into the
+  1Password `gbrain` vault immediately** (as the target item's
+  `master_key` field, so teammates can `mix gbrain.bootstrap <target>`
+  to fetch it). This is the only thing that decrypts the yml.enc; lose
+  it and the secrets are gone.
 - `targets/<target>/credentials.yml.enc` — committed (encrypted),
   starts empty.
 

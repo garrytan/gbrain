@@ -126,7 +126,7 @@ mix gbrain.console   # remsh into gbrain-dev from another terminal
 
 **End-to-end local provisioning:** Click an ability → Stripe Checkout (test card `4242 4242 4242 4242`) → on success the worker provisions a real Docker container locally. `docker ps` shows `gbrain-b<N>` running. The harness detail page streams `docker logs -f` into the Details expander.
 
-**Credentials** live in `config/credentials/dev.yml.enc` (Rails-style encrypted YAML). Edit with `mix credentials.edit ENV=dev`. The decryption key is at `config/credentials/dev.key` (gitignored). Deploy targets use a parallel layout — `targets/<target>/credentials.yml.enc`; see [docs/architecture.md → Targets](docs/architecture.md).
+**Credentials** live in `config/credentials/dev.yml.enc` (Rails-style encrypted YAML). Edit with `mix credentials.edit ENV=dev`. The decryption key is at `config/credentials/dev.key` (gitignored) — `mix setup` fetches it from the 1Password `gbrain` vault via `mix gbrain.bootstrap dev` (needs `op` + vault access; the task prints a manual fallback if `op` is missing). Deploy targets use a parallel layout — `targets/<target>/credentials.yml.enc` (fetch with `mix gbrain.bootstrap <target>`); see [docs/architecture.md → Targets](docs/architecture.md).
 
 **`.envrc`** at the repo root is loaded by `config/runtime.exs` for non-secret overrides (and by `./gb` for per-target Fly tokens). Direnv-format bash. Don't put product secrets in `.envrc` — those go in the encrypted file.
 
