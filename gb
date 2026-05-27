@@ -7,6 +7,9 @@
 #   ./gb <target> <cmd...>           # one-shot: load env, exec cmd
 #   ./gb <target> ssh <harness-id|url>  # shell into a brain by harness id or workspace URL (DB-resolves)
 #   ./gb <target> rpc '<elixir>'     # eval space-free Elixir in the mothership BEAM
+#   ./gb <target> mix <task...>      # run a target-aware mix task (GBRAIN_TARGET is exported for it)
+#   ./gb <target> env                # print the resolved target env as `export` lines
+#   eval "$(./gb <target> env)"      # …load it into your own shell; ssh/rpc/mix all run under this
 #   ./gb setup <target>              # bootstrap: generate Fly token, write to .envrc
 #
 # Examples:
@@ -167,8 +170,25 @@ fi
 upper="$(echo "$target" | tr '[:lower:]' '[:upper:]')"
 var="${upper}_FLY_ACCESS_TOKEN"
 if [ -n "${!var:-}" ]; then
+  # flyctl reads FLY_ACCESS_TOKEN; GBrain's target-mode boot check in
+  # config/runtime.exs reads FLY_API_TOKEN. Same token, both names — so a
+  # mix task that boots the app under GBRAIN_TARGET doesn't trip the
+  # "FLY_API_TOKEN missing" raise.
   export FLY_ACCESS_TOKEN="${!var}"
+  export FLY_API_TOKEN="${!var}"
 fi
+
+# One resolved env for the whole target — `gb <target> env` prints exactly
+# this set as `export` lines, and subshell / one-shot / ssh / rpc / mix all
+# run under it. GBRAIN_TARGET flips GBrain into target mode (loads the
+# target vault, selects the Fly adapter) and is how
+# GBrain.Targets.CLI.resolve_target!/1 recovers the target for a
+# passed-through mix task. See config/runtime.exs.
+#
+# This env carries Fly creds + target selection, NOT the mothership DB
+# (unreachable from a laptop). Control-plane data is resolved by rpc into
+# the deployed mothership — see the `ssh` harness->machine lookup below.
+export GBRAIN_TARGET="$target"
 
 # Subshell mode — no further args
 if [ $# -eq 0 ]; then
@@ -203,6 +223,20 @@ fi
 # app-scoped subcommands. Org-scoped ones (apps create, mpg, tokens,
 # orgs, …) reject --config and need to skip the injection.
 case "${1:-}" in
+  env)
+    # Dump the resolved target env as `export` lines — the single source
+    # of truth every other mode runs under:
+    #
+    #   eval "$(./gb staging env)"     # load it into your own shell
+    #
+    # %q-quoted so the output is safe to re-eval. Only emits vars that are
+    # set; secrets (the Fly token) print in the clear, same exposure as the
+    # .envrc they came from — don't pipe this into a log.
+    for v in GBRAIN_TARGET FLY_ORG FLY_ACCESS_TOKEN FLY_API_TOKEN; do
+      [ -n "${!v:-}" ] && printf 'export %s=%q\n' "$v" "${!v}"
+    done
+    exit 0
+    ;;
   fly|flyctl)
     cmd="$1"; shift
     case "${1:-}" in
