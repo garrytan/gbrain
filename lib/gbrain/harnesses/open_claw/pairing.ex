@@ -132,7 +132,12 @@ defmodule GBrain.Harnesses.OpenClaw.Pairing do
   # `Brains` context — see the boundary rule on `GBrain.Harnesses.OpenClaw`.
   defp default_readiness(%Harness{}, %Machine{external_id: external_id} = machine)
        when is_binary(external_id) do
-    case Machines.exec(machine, ["openclaw", "gateway", "health"]) do
+    # openclaw CLI invocations always wrap as :tenant: the openclaw
+    # daemon runs as tenant and its config lives at /data/tenant/.openclaw.
+    # An exec wrapped as :platform (the default for v2 brains) would
+    # point HOME at /data/platform, where openclaw finds no config and
+    # fails to talk to its own gateway.
+    case Machines.exec(machine, ["openclaw", "gateway", "health"], as: :tenant) do
       {:ok, output} ->
         if String.contains?(String.downcase(output), "ok"), do: :ok, else: :not_ready
 
@@ -227,7 +232,10 @@ defmodule GBrain.Harnesses.OpenClaw.Pairing do
     # before the singular CLI was deprecated, so its initial pair is
     # already in the paired table. The reprovision path always lands on
     # a 5.x runtime image.
-    case Machines.exec(machine, ["openclaw", "devices", "approve", request_id]) do
+    # See note in default_readiness/2 above: openclaw CLI runs as :tenant
+    # because the openclaw config + device identity live under tenant's
+    # HOME (/data/tenant/.openclaw).
+    case Machines.exec(machine, ["openclaw", "devices", "approve", request_id], as: :tenant) do
       {:ok, _output} -> :ok
       {:error, _} = err -> err
     end

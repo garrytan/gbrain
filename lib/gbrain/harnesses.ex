@@ -791,7 +791,10 @@ defmodule GBrain.Harnesses do
         "headers" => %{"Authorization" => "Bearer #{bearer_token}"}
       })
 
-    exec(harness, ["openclaw", "mcp", "set", slug, config])
+    # openclaw CLI runs as :tenant — its config lives under tenant's
+    # HOME (/data/tenant/.openclaw) on v2 brains. See the note on
+    # Pairing.default_readiness/2 for the full story.
+    exec(harness, ["openclaw", "mcp", "set", slug, config], as: :tenant)
   end
 
   @doc """
