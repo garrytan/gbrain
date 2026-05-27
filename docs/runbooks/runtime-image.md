@@ -96,7 +96,7 @@ publishes for you.
 ### Rolling existing tenants to the new image
 
 **Production has paying tenants — see the fleet-operations callout in
-[`CLAUDE.md`](../../CLAUDE.md#operating-remote-targets-flydocker)
+[`CLAUDE.md`](../../CLAUDE.md#operating-remote-targets)
 before doing this on `gbrain.io`.** Yanking the container is fine in
 mechanism — `Harnesses.recreate_machine/1` preserves the Fly volume —
 but the wave plan + canary discipline matters.
@@ -112,10 +112,11 @@ but the wave plan + canary discipline matters.
 
 The fleet task walks canary (1) → 5% (min 2) → 25% (min 5) → rest,
 settling each wave on `:healthy` before advancing. It halts on
-regression. Rollback today is: PR the plan back to the prior digest,
-re-run `mix gbrain.fleet.upgrade`. There's no documented runbook yet
-beyond that; write one in `docs/runbooks/runtime-upgrade.md` when
-we're ready to commit to a procedure.
+regression. **When it halts, or when a wave's smoke fails,
+[`runtime-upgrade.md`](runtime-upgrade.md) is the rollback
+playbook** — detect / pause / scope / reverse-roll / data-recovery
+/ post-mortem. Don't improvise; the runbook covers the cases we
+already know how to recover from.
 
 ### Bypass CI (publish manually)
 

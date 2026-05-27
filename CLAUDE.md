@@ -95,6 +95,7 @@ Two corollaries that follow from this:
 - **[packages/sitepress/](packages/sitepress/README.md)** — Folder-of-files → navigable site. Hex-publishable-shape package living in-tree. Read the README before adding a new docs site.
 - **[docs/runbooks/target-setup.md](docs/runbooks/target-setup.md)** — Stand up a new deploy target end-to-end. **Start here when you've forgotten which `mix targets.*` task to run when.**
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning`.**
+- **[docs/runbooks/runtime-upgrade.md](docs/runbooks/runtime-upgrade.md)** — Rolling back a runtime upgrade when an image regression ships. **Start here when `mix gbrain.fleet.upgrade` halted or a wave's smoke failed.**
 - **[docs/runbooks/harness-runtime-invariants.md](docs/runbooks/harness-runtime-invariants.md)** — Hard-won rules the harness runtime container must satisfy. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.**
 - **[docs/workflow.md](docs/workflow.md)** — How GitHub issues, ADRs, and the org-level project board fit together. **Read before filing new work.** TL;DR: actionable work is issues on the [gbrain board](https://github.com/orgs/overtonxyz/projects/2); long-form design lives in `docs/decisions/<NNNN>-<slug>.md` only when an issue body isn't enough.
 - **[docs/decisions/](docs/decisions/)** — ADR-style decision records for load-bearing why-this-and-not-that calls. Most work doesn't need one.
@@ -193,7 +194,7 @@ Concrete rules that follow:
 > - **Destroy-and-recreate is off the menu** unless the design proves volume preservation (or has an explicit backup/restore step).
 > - **Lockstep rollouts are forbidden** — assume bad images happen, and prefer canary → wave → rest with a halt condition.
 > - **Tenants are mid-something** — chat, crawl, autopilot — when you touch their container. The design has to say what happens to the in-flight work, even if the answer is "we yank it and they retry."
-> - **Rollback is part of the design**, not a thing we figure out at 3am. If you can't say how to undo it, the change isn't ready. See #260 for the rollback runbook.
+> - **Rollback is part of the design**, not a thing we figure out at 3am. If you can't say how to undo it, the change isn't ready. See [`docs/runbooks/runtime-upgrade.md`](docs/runbooks/runtime-upgrade.md) for the rollback playbook.
 > - **Schema migrations now live in two places** — the mothership's Postgres (already-disciplined via `mix ecto.migrate` and reversible migrations) and the per-tenant data on each volume (#257 captures the design, deferred until a real state-mutation case lands).
 >
 > We don't have answers to all of this yet. Tracking the gaps under #256; use the primitives we already lean on (`Harnesses.recreate_machine/1`, `Fleet.Upgrades`, `Fleet.BlastRadius`, `Machines.recreate/2`) as the start — but don't invent parallel paths that bypass the fleet-aware machinery.
