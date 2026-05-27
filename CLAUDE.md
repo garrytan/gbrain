@@ -275,4 +275,4 @@ The word "brain" is overloaded — read [docs/terminology.md](docs/terminology.m
 
 The framing: **a Harness wraps an Agent + gbrain + integrations** — one product, one runtime image, one workspace URL space (`/workspace/harnesses/:id/*`).
 
-**Target → public hostname** (load-bearing; don't confuse them): staging = `gbrain.lol` (Fly org `gbrain`), production = `gbrain.io` (Fly org `gbrain-production`). These are permanent — `.lol` stays on staging, do not "cut it over."
+**Target → public hostname** (load-bearing; don't confuse them): staging = `gbrain.lol` (Fly org `gbrain`), production = `gbrain.io` (Fly org `gbrain-production`). These are permanent — `.lol` stays on staging, do not "cut it over." **Each target is its own Fly org for a networking reason:** a Fly org is a private-network boundary, so staging and production live on completely disjoint 6PN networks and can't reach each other internally (tokens and image registries are org-scoped too). Full rationale in [docs/fly.md → Organization & access](docs/fly.md); reaching a deployed env is just `flyctl auth login` once you're in the org, then `./gb <target> …` (incl. `./gb <target> ssh <machine-id>`).

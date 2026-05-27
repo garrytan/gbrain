@@ -87,7 +87,7 @@ This runs:
 3. `assets.setup` + `assets.build` — Tailwind + esbuild
 4. `gbrain.runtime.build` — builds the `gbrain-runtime:dev` Docker image (this is what every tenant container is launched from; expect a few minutes the first time)
 
-Re-run `mix gbrain.runtime.build` standalone whenever you edit anything under `docker/gbrain-runtime/`. Re-run `mix setup` if you've pulled new deps/migrations.
+Re-run `mix gbrain.runtime.build` standalone whenever you edit anything under `docker/runtimes/<id>/` (today that's `docker/runtimes/openclaw/`). Re-run `mix setup` if you've pulled new deps/migrations.
 
 ## Step 6: Start the server
 
@@ -95,7 +95,7 @@ Re-run `mix gbrain.runtime.build` standalone whenever you edit anything under `d
 mix gbrain.server
 ```
 
-Visit http://localhost:4300 (port set in `.env`).
+Visit http://localhost:4300 (port set in `.envrc` as `PORT=4300` — copy `.envrc.example` to `.envrc` on a fresh clone).
 
 `mix gbrain.server` runs `iex -S mix phx.server` with a named node (`sname: gbrain-dev`), so you can attach a remote IEx from another terminal:
 
@@ -105,7 +105,42 @@ mix gbrain.console
 
 `Procfile.dev` runs the same command, so `overmind start -f Procfile.dev` works identically.
 
-## Step 7: Verify everything
+## Step 7: Fly org access (required to reach staging + production)
+
+Running the app locally needs none of this — skip to Step 8 if you only want a dev environment. But you **cannot deploy, ssh into an instance, or even list the deployed apps** until you're a member of the Fly org for that target. This is the single most common thing that blocks a new contributor from production access.
+
+**One Fly org per target — and the reason is networking, not billing:**
+
+- `gbrain` — staging (serves gbrain.lol)
+- `gbrain-production` — production (serves gbrain.io)
+
+A Fly org *is* a private-network boundary. Every app in an org shares one 6PN private network and reaches the others over `.internal`/flycast; apps in **different** orgs sit on completely disjoint private networks. So keeping staging and production in separate orgs means nothing in staging can reach production over the internal network, and vice versa — the hardest isolation Fly gives you between envs, and it's free. (Org-scoped tokens, per-org image registries, and separate invoices ride along as bonuses.)
+
+Membership is by `@overton.xyz` email only. A personal Gmail won't be invited. Ask an existing org admin to invite you to **both** orgs from the Fly dashboard (Members → Invite a member).
+
+Once you're in, **one login is all you need** — `./gb` uses your ambient Fly session:
+
+```bash
+cp .envrc.example .envrc   # if you haven't already (gitignored; sets PORT=4300)
+flyctl auth login          # browser login with your @overton.xyz identity
+```
+
+Then you can immediately reach either env:
+
+```bash
+./gb staging fly deploy                              # deploy (staging first, always)
+./gb production ssh <machine-id>                     # pop a shell into instance gbrain-app-<machine-id>
+./gb production ssh <machine-id> -- openclaw gateway health   # one-shot command
+./gb staging fly status                              # any flyctl command, app pre-scoped
+```
+
+If `./gb` says it can't reach the org, that means "get invited first," not "your environment is broken."
+
+**Optional — per-target tokens.** `./gb setup <target>` mints a Fly token and writes `<UPPER_TARGET>_FLY_ACCESS_TOKEN` to `.envrc`. You only need this for **CI** (no interactive login) or if you juggle **multiple Fly identities** (flyctl holds one `auth login` at a time, so a per-target token selects the identity). One catch: the token `./gb setup` mints is *deploy*-scoped — it can deploy but **can't** ssh, so `ssh`/`rpc` still want your ambient login or an ssh-scoped token.
+
+Full Fly model (orgs, networking, regions, sizing) is in [docs/fly.md](docs/fly.md); deploy flow in [docs/operating-targets.md](docs/operating-targets.md).
+
+## Step 8: Verify everything
 
 - [ ] `pg_isready` reports accepting connections
 - [ ] `docker ps` succeeds (Colima running)
@@ -124,5 +159,7 @@ mix gbrain.console
 **`mix gbrain.server` crashes at boot with credential errors** — `config/credentials/dev.key` is missing or wrong. Get a fresh copy from a teammate.
 
 **Port 4300 already in use** — a previous BEAM didn't fully exit. `lsof -ti tcp:4300 | xargs kill`.
+
+**`./gb setup <target>` fails, or `flyctl` can't see the app** — you're not a member of that target's Fly org yet (`gbrain` for staging, `gbrain-production` for production). Get an org admin to invite your `@overton.xyz` email to **both** orgs, then re-run. See Step 7.
 
 **Stripe checkout fails locally** — dev uses Stripe test mode. Use a [test card](https://docs.stripe.com/testing#cards) like `4242 4242 4242 4242`. We deliberately don't short-circuit Stripe in dev so the payment UX stays exercised on every brain creation.

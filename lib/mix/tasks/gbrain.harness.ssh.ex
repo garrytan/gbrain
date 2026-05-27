@@ -22,7 +22,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Ssh do
   With `--`, runs a one-shot command instead of an interactive
   shell.
 
-  `FLY_ACCESS_TOKEN` is auto-sourced from `.env` if not already in
+  `FLY_ACCESS_TOKEN` is auto-sourced from `.envrc` if not already in
   the env.
   """
 

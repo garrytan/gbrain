@@ -9,18 +9,35 @@ runtime app lives in [runbooks/target-setup.md](runbooks/target-setup.md).
 
 ## Organization & access
 
-- **Orgs:** one Fly organization per target. `gbrain` (staging) and
-  `gbrain-production` (production). Two orgs because Fly billing
-  attaches to the org — keeping prod separate means a per-machine
-  cost spike on staging can't show up on the production invoice, and
-  the prod blast radius for an org-scoped token is just prod.
+- **Orgs:** one Fly organization per target — `gbrain` (staging) and
+  `gbrain-production` (production). **The reason is networking, not
+  billing.** A Fly org *is* a private-network boundary: every app in an
+  org shares one 6PN private network and reaches the others over
+  `.internal`/flycast, while apps in *different* orgs sit on completely
+  disjoint private networks. Putting staging and production in separate
+  orgs means nothing in staging can reach production over the internal
+  network, and vice versa — the hardest env↔env isolation Fly gives
+  you, for free. (Tenant↔tenant isolation *within* an org is a separate,
+  inner layer: each tenant app gets its own custom 6PN + eBPF — see
+  Apps below.) Three things ride along as bonuses: org-scoped tokens (a
+  staging credential can't even authenticate against the prod org),
+  per-org image registries, and per-org billing (a staging cost spike
+  can't land on the production invoice).
 - **Members:** added with `@overton.xyz` emails only. One identity domain
   for the Fly console, the billing email, and any SSO we layer on later.
   Personal Gmail addresses don't get invited to the org.
-- **CLI:** day-to-day operations go through `./gb <target>`, which
-  loads the operator's per-target Fly token from `.envrc`. Every
-  engineer mints their own once via `./gb setup <target>`. No shared
-  service accounts.
+- **CLI:** day-to-day operations go through `./gb <target>`. Once you're
+  a member of the org, **`flyctl auth login` is enough** — `./gb` falls
+  back to your ambient Fly session, so it can `fly deploy`, `ssh` into a
+  tenant instance (`./gb <target> ssh <machine-id>`, where machine-id is
+  the integer in `gbrain-app-<id>`), and run any `fly` command with the
+  app pre-scoped. A per-target `<UPPER_TARGET>_FLY_ACCESS_TOKEN` in
+  `.envrc` (minted via `./gb setup <target>`) is **optional** — for CI,
+  or for operators juggling multiple Fly identities (flyctl holds one
+  login at a time, so a per-target token selects the identity). No
+  shared service accounts. Note the `./gb setup` token is *deploy*-scoped
+  and can't ssh; the ambient login or an ssh-scoped token is what powers
+  `./gb <target> ssh`/`rpc`.
 
 When someone leaves the team, revoke their Fly org memberships (both
 orgs) AND their `<UPPER_TARGET>_FLY_ACCESS_TOKEN` entries (the Fly

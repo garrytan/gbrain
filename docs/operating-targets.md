@@ -89,7 +89,11 @@ Full walkthrough lives in the `staging-access` skill
 
 - **`targets/<target>/public.env`** (committed) holds **shared,
   non-secret** per-target config — currently just `FLY_ORG`
-  (`gbrain` for staging, `gbrain-production` for production).
+  (`gbrain` for staging, `gbrain-production` for production). One org
+  per env is a **networking** boundary, not a billing one: a Fly org is
+  a private network, so staging and production are on disjoint 6PN
+  networks and can't reach each other internally. Full rationale in
+  [fly.md → Organization & access](fly.md).
 
 The `./gb <target> ...` dispatcher (script at the repo root) loads
 both files, exports `FLY_ACCESS_TOKEN` from the namespaced var, and

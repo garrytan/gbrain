@@ -2,7 +2,7 @@
 
 Managed hosting for [gbrain](https://github.com/garrytan/gbrain) — a shared research brain for workgroups. Sign up, create a team, pick a plan, invite members. The brain crawls the sources your team cares about (government meetings, planning agendas, whatever the ability watches) and surfaces what matters. No terminal required.
 
-First use cases we're shipping: editorial research on SF government meetings, and planning/zoning alerts for Silicon Valley real estate. See [docs/plans/group-think-pivot.md](docs/plans/group-think-pivot.md) for why we pivoted from personal brains to team brains (and what's parked, not gone).
+First use cases we're shipping: editorial research on SF government meetings, and planning/zoning alerts for Silicon Valley real estate. See [CLAUDE.md](CLAUDE.md) for the product thesis — why brains belong to a team rather than a person, and what's parked rather than gone.
 
 ## macOS setup
 
@@ -138,20 +138,37 @@ The canonical command:
 ```
 
 `./gb <target>` is a per-target dispatcher (script at the repo root)
-that loads the operator's namespaced Fly token from `.env`, auto-
-injects `--config targets/<target>/fly.toml`, and execs flyctl. It
-drops the boilerplate of `--app gbrain-<target>` / `--config
-targets/<target>/fly.toml` on every command. Subshell mode (`./gb
-<target>` with no further args) opens a coloured prompt with the env
-loaded for repeated invocations.
+that loads your Fly credential, auto-injects `--config
+targets/<target>/fly.toml`, and execs flyctl. It drops the boilerplate
+of `--app gbrain-<target>` / `--config targets/<target>/fly.toml` on
+every command, and adds shortcuts like `./gb <target> ssh <machine-id>`
+(pop a shell into a tenant instance `gbrain-app-<machine-id>`). Subshell
+mode (`./gb <target>` with no further args) opens a coloured prompt with
+the env loaded for repeated invocations.
 
-First-time setup per developer:
+First-time setup per developer is **one login**:
 
 ```bash
-cp .env.example .env           # if you haven't already
-./gb setup staging             # mints a per-user Fly token, writes to .env
-./gb setup production
+cp .envrc.example .envrc   # if you haven't already (gitignored; sets PORT=4300)
+flyctl auth login          # browser login with your @overton.xyz identity
 ```
+
+`./gb` uses that ambient session, so `fly deploy`, `ssh`, and any other
+`fly` command Just Work. A per-target `<UPPER_TARGET>_FLY_ACCESS_TOKEN`
+via `./gb setup <target>` is **optional** — only for CI, or operators
+juggling multiple Fly identities (flyctl holds one login at a time).
+That `./gb setup` token is deploy-scoped and can't ssh; the ambient
+login is what powers `./gb <target> ssh`.
+
+**You must be a member of the target's Fly org first** — `gbrain` for
+staging, `gbrain-production` for production. **Separate orgs per env is
+a networking decision, not a billing one:** a Fly org *is* a
+private-network boundary, so staging and production sit on completely
+disjoint 6PN networks and can't reach each other internally — the
+hardest env↔env isolation Fly offers. Membership is by `@overton.xyz`
+email; ask an org admin to invite you to **both** orgs. Without it,
+`./gb` can't reach the env. Full rationale in
+[docs/fly.md → Organization & access](docs/fly.md).
 
 Standing up a brand new target end-to-end (encrypted credentials,
 Postgres, Fly app, secrets, deploy) is documented in

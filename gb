@@ -5,11 +5,14 @@
 # Usage:
 #   ./gb <target>                    # drop into a colored subshell with env loaded
 #   ./gb <target> <cmd...>           # one-shot: load env, exec cmd
-#   ./gb setup <target>              # bootstrap: generate Fly token, write to .env
+#   ./gb <target> ssh <harness-id|url>  # shell into a brain by harness id or workspace URL (DB-resolves)
+#   ./gb <target> rpc '<elixir>'     # eval space-free Elixir in the mothership BEAM
+#   ./gb setup <target>              # bootstrap: generate Fly token, write to .envrc
 #
 # Examples:
 #   ./gb staging fly deploy
-#   ./gb production mix gbrain.brain.ssh BRAIN=42
+#   ./gb production ssh 1                     # shell into harness 1 (resolves to its gbrain-app-<machine_id>)
+#   ./gb production ssh 1 -- openclaw gateway health   # one-shot command
 #   ./gb production                  # subshell with red 'production>' prompt
 #   ./gb setup staging               # one-time per dev per target
 #
@@ -62,10 +65,20 @@ target_usage_lines() {
     fi
     printf '       ./gb %-*s  # subshell with env loaded\n' "$width" "$t"
   done
-  printf '       ./gb %-*s  # generate Fly token, write to .env\n' "$width" "setup <target>"
+  printf '       ./gb %-*s  # generate Fly token, write to .envrc\n' "$width" "setup <target>"
 }
 
 usage() { target_usage_lines >&2; exit 2; }
+
+# Warm flyctl's WireGuard WebSocket tunnel fallback. `ssh console`, `proxy`,
+# and `rpc` (which is ssh under the hood) dial 6PN through a local agent that
+# speaks WireGuard; on networks where raw UDP is blocked (many corp/cafe
+# wifis) the agent silently hangs at "Connecting to fdaa:…" until the WS
+# fallback is on. Idempotent + sticks across reboots — mirrors mix
+# gbrain.harness.ssh's ensure_fly_tunnel!. Errors swallowed: if it can't
+# enable (token lacks scope, flyctl not logged in), the ssh call that follows
+# surfaces the real reason.
+warm_fly_tunnel() { flyctl wireguard websockets enable >/dev/null 2>&1 || true; }
 
 # ── no-args: print usage and exit cleanly ────────────────────────────
 if [ $# -eq 0 ]; then
@@ -137,14 +150,25 @@ if [ -f .envrc ]; then
 fi
 [ -f "$dir/public.env" ] && { set -a; source "$dir/public.env"; set +a; }
 
-# Map <UPPER_TARGET>_FLY_ACCESS_TOKEN → FLY_ACCESS_TOKEN (what flyctl reads)
+# Resolve the Fly credential for this target. Precedence:
+#   1. <UPPER_TARGET>_FLY_ACCESS_TOKEN from .envrc — for CI, and for
+#      operators juggling multiple Fly identities (flyctl only holds one
+#      `auth login` at a time, so a per-target token picks the identity).
+#   2. FLY_ACCESS_TOKEN already exported in the environment.
+#   3. the operator's ambient `flyctl auth login` session.
+#
+# We deliberately don't hard-fail when none is set: a bare *deploy* token
+# (what `./gb setup` mints) can deploy but CANNOT open an ssh console, so
+# `rpc`/`ssh` below need an ambient login or an ssh-scoped token. Leaving
+# FLY_ACCESS_TOKEN unset lets flyctl fall back to ~/.fly/config.yml and,
+# if that's empty too, print its own clear "Please login with
+# 'flyctl auth login'" — a better message than a stale deploy token that
+# silently 403s the first time you try to ssh.
 upper="$(echo "$target" | tr '[:lower:]' '[:upper:]')"
 var="${upper}_FLY_ACCESS_TOKEN"
-if [ -z "${!var:-}" ]; then
-  echo "Missing $var in .envrc. See .envrc.example or run: ./gb setup $target" >&2
-  exit 1
+if [ -n "${!var:-}" ]; then
+  export FLY_ACCESS_TOKEN="${!var}"
 fi
-export FLY_ACCESS_TOKEN="${!var}"
 
 # Subshell mode — no further args
 if [ $# -eq 0 ]; then
@@ -153,6 +177,9 @@ if [ $# -eq 0 ]; then
     *)     color=33 ;;  # yellow
   esac
   config="$dir/fly.toml"
+  # Warm the WS tunnel once on entry so `fly ssh`/`proxy` inside the
+  # subshell don't hang on a cold WireGuard agent.
+  warm_fly_tunnel
   exec bash --rcfile <(cat <<RC
 [ -f ~/.bashrc ] && source ~/.bashrc
 __gb_fly() {
@@ -179,6 +206,11 @@ case "${1:-}" in
   fly|flyctl)
     cmd="$1"; shift
     case "${1:-}" in
+      ssh|proxy)
+        # App-scoped AND tunnel-dependent — warm the WS fallback first.
+        warm_fly_tunnel
+        exec "$cmd" --config "$dir/fly.toml" "$@"
+        ;;
       apps|mpg|postgres|storage|tokens|orgs|wireguard|networks|auth|version|help|"")
         exec "$cmd" "$@"
         ;;
@@ -187,20 +219,72 @@ case "${1:-}" in
         ;;
     esac
     ;;
+  ssh)
+    # Pop a shell into a tenant brain by HARNESS id — or paste the
+    # workspace URL and we pull the id out of it. Either way the harness
+    # id is NOT the machine id, so we ALWAYS resolve the instance from
+    # the control-plane database (rpc into the mothership) and ssh into
+    # gbrain-app-<machine_id>. Never derive it from the URL/harness number.
+    shift
+    arg="${1:-}"
+    case "$arg" in
+      *harnesses/*)
+        # A workspace URL. Warn if its host disagrees with <target> —
+        # that would resolve against the wrong database.
+        case "$arg" in
+          *gbrain.io*)  [ "$target" = production ] || echo "warning: that looks like a production URL but target is $target" >&2 ;;
+          *gbrain.lol*) [ "$target" = staging ]    || echo "warning: that looks like a staging URL but target is $target" >&2 ;;
+        esac
+        hid="$(printf '%s' "$arg" | sed -nE 's#.*/harnesses/([0-9]+).*#\1#p')"
+        ;;
+      *)
+        hid="$arg"
+        ;;
+    esac
+    case "$hid" in
+      ''|*[!0-9]*)
+        echo "usage: ./gb $target ssh <harness-id|workspace-url> [-- <cmd>]" >&2
+        echo "       e.g.  ./gb $target ssh 1" >&2
+        echo "             ./gb $target ssh https://gbrain.io/workspace/harnesses/1" >&2
+        exit 2
+        ;;
+    esac
+    shift
+    warm_fly_tunnel
+    # Authoritative lookup: harness_id -> machines.id, straight from the
+    # mothership DB. Space-free expr (flyctl `ssh -C` execs argv with no
+    # shell, so spaces would be split); $hid is digits-only (validated).
+    mid="$(flyctl ssh console -a "gbrain-$target" \
+            -C "/app/bin/gbrain rpc IO.puts(GBrain.Repo.get(GBrain.Harnesses.Harness,$hid).machine_id)" \
+            2>&1 | tr -d '\r' | grep -E '^[0-9]+$' | tail -1)"
+    if [ -z "$mid" ]; then
+      echo "Could not resolve harness $hid on $target — not found, no machine provisioned yet, or the lookup rpc failed." >&2
+      exit 1
+    fi
+    app="gbrain-app-$mid"
+    echo "harness $hid -> $app" >&2
+    if [ "${1:-}" = "--" ]; then
+      shift
+      [ $# -ge 1 ] || { echo "ssh: nothing after --; drop it for an interactive shell" >&2; exit 2; }
+      exec flyctl ssh console -a "$app" -C "$*"
+    else
+      exec flyctl ssh console -a "$app"
+    fi
+    ;;
   rpc)
     shift
-    [ $# -ge 1 ] || { echo "usage: ./gb $target rpc '<elixir-expression>'"; exit 2; }
-    # Join all remaining args into a single expression. Most callers
-    # quote the whole thing as one arg; the join makes
-    # `./gb staging rpc Foo.bar\(\)` also work.
+    [ $# -ge 1 ] || {
+      echo "usage: ./gb $target rpc '<elixir>'" >&2
+      echo "       Expression must be space-free: flyctl 'ssh -C' execs argv with no" >&2
+      echo "       remote shell, so spaces get split. e.g. 'IO.puts(node())'." >&2
+      exit 2
+    }
     expr="$*"
-    # Escape single-quotes for the remote shell: ' becomes '\''.
-    # We're wrapping the expression in single quotes on the SSH command
-    # line, so any literal single quote in the expression would break
-    # the wrapping without this escape.
-    escaped=$(printf '%s' "$expr" | sed "s/'/'\\\\''/g")
-    exec flyctl --config "$dir/fly.toml" ssh console \
-      -C "/app/bin/gbrain rpc '$escaped'"
+    warm_fly_tunnel
+    # No single-quote wrapping: flyctl `ssh -C` runs argv directly (no
+    # remote shell), so quotes would be passed literally and break the
+    # expression. Pass it through as-is; keep it space-free (see usage).
+    exec flyctl --config "$dir/fly.toml" ssh console -C "/app/bin/gbrain rpc $expr"
     ;;
   *)
     exec "$@"
