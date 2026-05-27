@@ -54,25 +54,25 @@ You should see an empty container list (not a connection error). Colima persists
 
 ## Step 4: Get the dev credentials key
 
-App secrets (Stripe, Google OAuth, Anthropic, Cloak master key) live in `config/credentials/dev.yml.enc`, an encrypted file checked into the repo. The decryption key is **not** committed; ask a teammate for it and save it at:
+App secrets (Stripe, Google OAuth, Anthropic, Cloak master key) live in `config/credentials/dev.yml.enc`, an encrypted file checked into the repo. The decryption key (`config/credentials/dev.key`, gitignored) is **not** committed — without it the app can't boot (it fails at startup decrypting config, and the Cloak vault stays unconfigured).
 
+Pull it from 1Password. You need access to the Overton `gbrain` vault (ask an admin); the `op` CLI ships via `brew bundle`.
+
+```bash
+mix deps.get               # the bootstrap task needs deps to compile
+op signin                  # sign into 1Password
+mix gbrain.bootstrap dev   # reads the key from 1Password → config/credentials/dev.key, then verifies it decrypts
 ```
-config/credentials/dev.key
-```
 
-This file is gitignored. Without it, the app can't boot — it'll fail at startup trying to decrypt config.
+`mix gbrain.bootstrap staging` / `production` fetch the deploy keys the same way — but you only need those to **edit** a target's credentials, not for local dev or to deploy.
 
-To inspect or edit the decrypted contents:
+Inspect or edit the decrypted contents once you have the key:
 
 ```bash
 mix credentials.edit ENV=dev
 ```
 
-Generating a fresh key (only when bootstrapping a new env, not on existing dev):
-
-```bash
-mix credentials.generate ENV=dev
-```
+> **Never run `mix credentials.generate ENV=dev` on an existing checkout.** It overwrites the real `dev.yml.enc` with an empty placeholder and poisons the repo for everyone. It exists only to stand up a brand-new environment from scratch.
 
 ## Step 5: Run mix setup
 

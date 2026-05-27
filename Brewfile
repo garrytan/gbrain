@@ -17,3 +17,9 @@ brew "overmind"
 # Not needed to run the app locally; here so a new contributor has
 # everything they'd need for the full lifecycle.
 brew "flyctl"
+
+# 1Password CLI — `mix gbrain.bootstrap <env>` uses it to pull the
+# credentials master key (config/credentials/dev.key, etc.) from the
+# Overton `gbrain` vault, so onboarding doesn't depend on someone
+# DM-ing you a secret.
+brew "1password-cli"
