@@ -1,7 +1,7 @@
 FROM oven/bun:1
 
 RUN apt-get update && apt-get install -y \
-    python3 python3-pip python3-venv git supervisor curl ca-certificates jq \
+    python3 python3-pip python3-venv git supervisor curl ca-certificates jq sudo \
     postgresql-17 postgresql-client-17 postgresql-17-pgvector \
     && pg_dropcluster --stop 17 main \
     && rm -rf /var/lib/apt/lists/*
@@ -15,7 +15,7 @@ RUN apt-get update && apt-get install -y \
 # Debian's postgresql-common postinst auto-creates a 5432 cluster at
 # /var/lib/postgresql/17/main on install; we don't want it running.
 # pg_dropcluster removes it so only OUR per-tenant cluster (initdb'd
-# by the entrypoint into /data/.gbrain/pg) ever boots.
+# by the entrypoint into /data/tenant/.gbrain/pg) ever boots.
 #
 # Stock Debian PG instead of the PGDG repo — PGDG's arm64 packages
 # pull a libicu version that isn't in bookworm's main sources, which
@@ -59,7 +59,95 @@ RUN npm install -g openclaw@${OPENCLAW_VERSION} \
          echo "[trim-desktop-skills] removed: $DESKTOP_ONLY_SKILLS"; \
        fi
 
-RUN useradd --create-home --home-dir /home/gbrain --shell /bin/bash gbrain
+# ── Three-user model (issue #263) ────────────────────────────────────
+#
+# Generic substrate (true for any harness runtime — see
+# docs/runbooks/harness-runtime-invariants.md):
+#
+#   root      — supervisord parent + the entrypoint's chown phase.
+#               Dormant after boot. Customers never reach root.
+#   platform  — the mothership's identity. Sudos UP to root for
+#               kernel-y things, DOWN to tenant (`sudo -u tenant …`)
+#               for customer-state ops. Default identity for
+#               `Harnesses.exec/2` on v2 brains.
+#   tenant    — the customer playground. openclaw, postgres, gbrain,
+#               and autopilot all run here via supervisord
+#               `user=tenant`. Agent tool_use shells land here.
+#               No sudo. Cannot escalate.
+#
+# Why parameterized UIDs/GIDs as ARGs:
+#   * Pinned defaults at the image level so volumes are portable
+#     across runtime image releases (the kernel records ownership by
+#     uid number; the container resolves the name via /etc/passwd).
+#   * The same defaults across runtimes (openclaw, future hermes,
+#     anything else under docker/runtimes/) means a volume could in
+#     principle survive a runtime swap.
+#   * Operators can override at build-time for a per-tenant variant
+#     without forking the user contract.
+#
+# Legacy `gbrain` user stays in the image as an alias (same uid as
+# tenant on v2 — 1002) so any pre-cut SSH/exec session that hardcoded
+# `gbrain` still lands on a real user. Removed in a follow-up PR
+# after the gbrain code path is dead.
+ARG PLATFORM_UID=1001
+ARG PLATFORM_GID=1001
+ARG TENANT_UID=1002
+ARG TENANT_GID=1002
+
+RUN groupadd -g ${PLATFORM_GID} platform \
+    && useradd  -u ${PLATFORM_UID} -g ${PLATFORM_GID} -d /home/platform -s /sbin/nologin platform
+RUN groupadd -g ${TENANT_GID} tenant \
+    && useradd  -u ${TENANT_UID}   -g ${TENANT_GID}   -d /home/tenant   -s /bin/bash    tenant
+
+# `gbrain` legacy alias — same numeric uid/gid as tenant so any code
+# path that still hardcodes the gbrain user lands on the same files.
+# `useradd -o` lets us reuse the uid; `gbrain` is in BOTH the gbrain
+# group (its own, gid 1003) and the tenant group (1002) for read
+# access. Removed in the follow-up cleanup PR once every brain is on
+# v2 and no caller still references `gbrain`.
+RUN groupadd -g 1003 gbrain \
+    && useradd  -o -u ${TENANT_UID} -g gbrain -G tenant \
+                -d /home/gbrain -s /bin/bash gbrain \
+    && mkdir -p /home/gbrain \
+    && chown gbrain:gbrain /home/gbrain
+
+# /data layout (issue #263 — generic across runtimes):
+#
+#   /data            — root:root 0755 (mount root, no writes here)
+#   /data/platform/  — platform:platform 0750 (mothership-owned files)
+#   /data/tenant/    — tenant:tenant 0700 (everything the customer +
+#                      agent can read/write)
+#
+# Symlinks `/home/<user> → /data/<user>` make `$HOME/.config/foo` land
+# on the persistent volume automatically.
+RUN install -d -o root     -g root     -m 755 /data \
+    && install -d -o platform -g platform -m 750 /data/platform \
+    && install -d -o tenant   -g tenant   -m 700 /data/tenant \
+    && rmdir /home/platform 2>/dev/null || true \
+    && rm -f /home/tenant \
+    && ln -s /data/platform /home/platform \
+    && ln -s /data/tenant   /home/tenant
+
+# Sudoers: platform can become root (rare — kernel-y things) or tenant
+# (common — chown a customer file, run a tenant-side migration).
+# tenant cannot sudo at all. Free audit trail via /var/log/auth.log.
+RUN install -d -o root -g root -m 755 /etc/sudoers.d \
+    && printf 'platform ALL=(root, tenant) NOPASSWD: ALL\n' \
+         > /etc/sudoers.d/platform \
+    && chmod 0440 /etc/sudoers.d/platform \
+    && visudo -c -f /etc/sudoers.d/platform
+
+# Layout-version marker (read by mothership-side detection — see
+# `GBrain.Machines.runtime_layout/1`). Baked into the image so the
+# entrypoint doesn't have to write it. v1 brains don't have this
+# file; that's how the mothership knows they're legacy.
+RUN echo "v2" > /etc/gbrain-runtime-layout \
+    && chmod 644 /etc/gbrain-runtime-layout
+
+# Same signal at the image-metadata layer — readable via
+# `docker inspect --format '{{ index .Config.Labels "gbrain.runtime.layout" }}'`
+# without exec'ing into the container.
+LABEL gbrain.runtime.layout="v2"
 
 RUN git clone --depth 1 https://github.com/garrytan/gbrain.git /opt/gbrain \
     && cd /opt/gbrain \
@@ -68,7 +156,10 @@ RUN git clone --depth 1 https://github.com/garrytan/gbrain.git /opt/gbrain \
 RUN printf '#!/usr/bin/env bash\nexec bun run /opt/gbrain/src/cli.ts "$@"\n' > /usr/local/bin/gbrain \
     && chmod +x /usr/local/bin/gbrain
 
-RUN mkdir -p /data && chown -R gbrain:gbrain /data /opt/gbrain /home/gbrain
+# /opt/gbrain is image-baked. tenant needs read+execute; the install
+# happened as root above so re-chown for clarity. /home/tenant +
+# /home/platform are the symlinks created above — already correct.
+RUN chown -R tenant:tenant /opt/gbrain
 
 # Pre-built email collector — the deterministic "code for data" layer the
 # email-to-brain recipe already calls for. See docker/runtimes/openclaw/email-collector/README.md
@@ -106,82 +197,87 @@ COPY docker/runtimes/openclaw/supervisord.conf /etc/supervisor/conf.d/services.c
 COPY docker/runtimes/openclaw/entrypoint.sh /usr/local/bin/entrypoint.sh
 RUN chmod +x /usr/local/bin/entrypoint.sh
 
-# NOTE: entrypoint runs as root, chowns /data to gbrain, then writes
-# all the per-tenant config under $HOME=/data via runuser -u gbrain.
-# supervisord runs as root (so it can open /dev/stdout dispatchers
-# without permission gymnastics) but each [program:*] block uses
-# `user=gbrain` to setuid the workload. Without the chown,
-# /data/.openclaw lands as root on first boot and gbrain can't
-# mkdir under it on subsequent boots — the brain wedges into a
-# permission-denied crash loop.
-ENV HOME=/data
-WORKDIR /data
+# Architecture (v2, issue #263):
+#   * entrypoint runs as root for the chown phase + the
+#     /data/platform/brain-metadata.json write (platform-owned).
+#   * Tenant-side bootstrap (postgres initdb, openclaw config) runs
+#     via `runuser -u tenant` with HOME=/data/tenant.
+#   * supervisord runs as root (so it can open /dev/stdout dispatchers
+#     without permission gymnastics — see invariant #2 in
+#     docs/runbooks/harness-runtime-invariants.md) but each [program:*]
+#     block uses `user=tenant` to setuid the workload.
+#   * The default $HOME=/data/tenant is set here so any tooling that
+#     reads HOME at image-time defaults to the tenant volume; the
+#     per-supervised-program environment override pins the same.
+ENV HOME=/data/tenant
+WORKDIR /data/tenant
 
+# Volume contract (issue #263 — what's load-bearing state):
+#
+#   | Class            | Where                           | Examples                                    |
+#   |------------------|---------------------------------|---------------------------------------------|
+#   | MUST persist     | /data/{platform,tenant}/        | pg data, sessions, notes, identity, tokens  |
+#   | Re-derivable     | (tmpfs / re-written at boot)    | mothership.json, exec-approvals.json        |
+#   | Warm cache       | (tmpfs / re-fetched on miss)    | .bun, .npm, .codex, .uv                     |
+#   | Image-baked      | /opt/*, /usr/local/bin/*, /etc  | runtime code, sudoers, layout marker        |
+#   | Transient        | /tmp                            | scratch                                     |
+#
+# Adding a new write site: declare its class above. Things in the
+# MUST-persist class go under /data/{platform,tenant}/; everything
+# else stays off-volume.
+#
 # Customer-data persistence. Declared late so the directive applies
-# after the gbrain user has chowned the directory above. Fly mounts a
+# after the tenant user has chowned the directory above. Fly mounts a
 # named volume here (`lib/gbrain/infra/adapters/fly.ex` creates one per
 # tenant app); this directive is the documented intent + the safety
 # net for any non-Fly `docker run` without an explicit mount.
 #
-# The contract we make with `HOME=/data + VOLUME /data` is:
-# **everything written under `$HOME` survives container restarts and
-# image redeploys.** Code lives in the image (under `/opt/`, baked at
-# build); state lives on the volume (under `/data/`). The split lets
-# us roll runtime images forward without touching customer data, and
-# lets us scale a volume without rebaking an image.
-#
 # State directories the runtime writes (all under /data via HOME).
-# Audited 2026-05-15 against a live fresh-provision harness; if you
-# add a new write location, update this inventory too.
+# Audited 2026-05-27 against the v2 substrate; if you add a new write
+# location, update this inventory too.
 #
-#   /data/.gbrain/                   — brain
-#     pg/                            — PostgreSQL 17 data directory.
-#                                      Mode 0700, owned gbrain:gbrain.
+#   /data/                           — mount root (root:root 0755)
+#
+#   /data/platform/                  — mothership-owned (platform:platform 0750)
+#     brain-metadata.json            — self-describing: harness_id,
+#                                      runtime_image_digest,
+#                                      layout_version, created_at.
+#                                      Written by entrypoint after the
+#                                      chown phase. Load-bearing for
+#                                      future portability + restore.
+#
+#   /data/tenant/                    — customer-owned (tenant:tenant 0700)
+#     .gbrain/                       — brain
+#       pg/                          — PostgreSQL 17 data directory.
+#                                      Mode 0700, owned tenant:tenant.
 #                                      Standard PG layout (PG_VERSION,
 #                                      postgresql.conf, base/, pg_wal/,
 #                                      pg_xact/, …).
-#     pg/postgresql.conf.local       — single-tenant tuning override
+#       pg/postgresql.conf.local     — single-tenant tuning override
 #                                      written by the entrypoint on
 #                                      first init. Sets
 #                                      listen_addresses='localhost'
 #                                      so gbrain connects via a
-#                                      standard TCP URL (the CLI's
-#                                      URL parser doesn't honor
-#                                      libpq's host= query param).
-#                                      Loopback-only with trust auth
-#                                      in pg_hba.conf — same trust
-#                                      boundary as the rest of the
-#                                      container.
-#
-#   /data/.openclaw/                 — agent state
-#     openclaw.json                  — gateway + provider config +
+#                                      standard TCP URL.
+#     .openclaw/                     — agent state
+#       openclaw.json                — gateway + provider config +
 #                                      plugin allow-list + MCP servers
-#     openclaw.json.bak[.N]          — config rotation backups
-#     openclaw.json.clobbered.<iso>  — manual-edit safety copies
-#     agents/main/sessions/          — chat transcripts (agent memory)
-#     agents/main/agent/auth-profiles.json — provider auth
-#     identity/                      — device identity (needed to re-pair
-#                                      with mothership across restarts)
-#     devices/                       — paired-devices registry
-#     canvas/                        — openclaw canvas state
-#     tasks/                         — task queue
-#     workspace/                     — workspace metadata
-#     logs/                          — gateway process logs (also stdout)
-#     exec-approvals.json            — accepted exec scopes
-#     update-check.json              — openclaw self-update bookkeeping
-#
-#   /data/AGENTS.md                  — workspace bootstrap (regenerating
-#                                      costs an LLM call; preserve it)
-#   /data/bootstrap-agents-md.log    — one-shot AGENTS.md bootstrap log,
-#                                      useful for postmortems
-#
-#   /data/.bun/, /data/.npm/, /data/.codex/
-#                                    — package-manager caches. Warm-only;
-#                                      losing them costs a re-download
-#                                      next install. Not load-bearing.
-#
-#   /data/lost+found/                — ext4 filesystem artifact, not user
-#                                      data. Owned by the volume itself.
+#       openclaw.json.bak[.N]        — config rotation backups
+#       openclaw.json.clobbered.<iso> — manual-edit safety copies
+#       agents/main/sessions/        — chat transcripts (agent memory)
+#       agents/main/agent/auth-profiles.json — provider auth
+#       identity/                    — device identity
+#       devices/                     — paired-devices registry
+#       canvas/                      — openclaw canvas state
+#       tasks/                       — task queue
+#       workspace/                   — workspace metadata
+#       logs/                        — gateway process logs (also stdout)
+#       exec-approvals.json          — accepted exec scopes
+#       update-check.json            — openclaw self-update bookkeeping
+#     AGENTS.md                      — workspace bootstrap
+#     bootstrap-agents-md.log        — one-shot AGENTS.md bootstrap log
+#     .bun/, .npm/, .codex/          — package-manager caches. Warm-only.
+#     lost+found/                    — ext4 filesystem artifact
 #
 # **What's NOT on the volume (image-baked, lost on rebuild):**
 #
@@ -189,6 +285,8 @@ WORKDIR /data
 #   /opt/gbrain-recipes/           — hosted-mode recipes
 #   /opt/openclaw-plugins/         — our HTTP plugin (notes/cron/gbrain-call)
 #   /usr/local/bin/{openclaw,gbrain,gbrain-email-collector}
+#   /etc/gbrain-runtime-layout     — layout version marker
+#   /etc/sudoers.d/platform        — sudoers policy
 #
 # These are versioned with the runtime image and redeployed together.
 # If a future feature lets users install plugins or skills at runtime,
@@ -203,13 +301,8 @@ VOLUME /data
 # /data above. They're declared as VOLUME purely as scannable signal:
 # any reader (human or LLM) skimming this Dockerfile sees the two
 # load-bearing state roots without having to read the comment block.
-#
-# Both follow the standard Unix dotfile convention: each CLI writes
-# under $HOME/.<toolname>/, and ENV HOME=/data (below) anchors $HOME
-# to the volume. Without HOME=/data, these would land in /root or
-# /home/gbrain and vanish on container restart.
-VOLUME /data/.gbrain
-VOLUME /data/.openclaw
+VOLUME /data/platform
+VOLUME /data/tenant
 
 # L1 healthcheck (per docs/healthcheck.md). Probes the openclaw
 # gateway's /healthz endpoint every 15s after a 30s boot grace. Three

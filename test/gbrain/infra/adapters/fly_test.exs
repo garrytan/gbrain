@@ -3,13 +3,13 @@ defmodule GBrain.Infra.Adapters.FlyTest do
 
   alias GBrain.Infra.Adapters.Fly
 
-  describe "wrap_exec_as_gbrain/1" do
+  describe "wrap_exec/2 — :gbrain (legacy v1 brains)" do
     test "prepends runuser -u gbrain -- env HOME=/data" do
       # `env HOME=/data` is load-bearing: see invariant #3 in
-      # docs/runbooks/brain-runtime-invariants.md. Without it, runuser
+      # docs/runbooks/harness-runtime-invariants.md. Without it, runuser
       # resets HOME to /home/gbrain and the openclaw CLI reads
       # config from the wrong directory.
-      assert Fly.wrap_exec_as_gbrain(["openclaw", "gateway", "health"]) ==
+      assert Fly.wrap_exec(["openclaw", "gateway", "health"], :gbrain) ==
                [
                  "runuser",
                  "-u",
@@ -26,13 +26,64 @@ defmodule GBrain.Infra.Adapters.FlyTest do
     test "preserves the original argv exactly (no quoting/escaping)" do
       cmd = ["bash", "-lc", "echo $HOME && ls -la"]
 
-      assert Fly.wrap_exec_as_gbrain(cmd) ==
+      assert Fly.wrap_exec(cmd, :gbrain) ==
                ["runuser", "-u", "gbrain", "--", "env", "HOME=/data" | cmd]
     end
 
     test "works on a single-element command" do
-      assert Fly.wrap_exec_as_gbrain(["true"]) ==
+      assert Fly.wrap_exec(["true"], :gbrain) ==
                ["runuser", "-u", "gbrain", "--", "env", "HOME=/data", "true"]
+    end
+
+    test "wrap_exec_as_gbrain/1 still works (deprecated alias)" do
+      assert Fly.wrap_exec_as_gbrain(["true"]) == Fly.wrap_exec(["true"], :gbrain)
+    end
+  end
+
+  describe "wrap_exec/2 — :platform (v2 brains, default mothership identity)" do
+    test "prepends runuser -u platform -- env HOME=/data/platform" do
+      # Platform is the mothership identity on v2 brains (issue #263).
+      # HOME=/data/platform is where mothership-owned config (incl.
+      # brain-metadata.json) lives.
+      assert Fly.wrap_exec(["cat", "/data/platform/brain-metadata.json"], :platform) ==
+               [
+                 "runuser",
+                 "-u",
+                 "platform",
+                 "--",
+                 "env",
+                 "HOME=/data/platform",
+                 "cat",
+                 "/data/platform/brain-metadata.json"
+               ]
+    end
+  end
+
+  describe "wrap_exec/2 — :tenant (v2 brains, customer/agent identity)" do
+    test "prepends runuser -u tenant -- env HOME=/data/tenant" do
+      # Tenant is where openclaw + postgres run via supervisord; its
+      # state lives at /data/tenant/.openclaw + /data/tenant/.gbrain.
+      assert Fly.wrap_exec(["openclaw", "gateway", "health"], :tenant) ==
+               [
+                 "runuser",
+                 "-u",
+                 "tenant",
+                 "--",
+                 "env",
+                 "HOME=/data/tenant",
+                 "openclaw",
+                 "gateway",
+                 "health"
+               ]
+    end
+  end
+
+  describe "wrap_exec/2 — :root (v2 brains, rare kernel-y ops)" do
+    test "returns the command unchanged (Fly exec already runs as root)" do
+      # Fly's Machines API exec runs as the container's default user,
+      # which is root in our image. No setuid needed.
+      assert Fly.wrap_exec(["chmod", "0755", "/etc/sudoers.d/platform"], :root) ==
+               ["chmod", "0755", "/etc/sudoers.d/platform"]
     end
   end
 

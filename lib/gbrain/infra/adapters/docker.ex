@@ -332,11 +332,41 @@ defmodule GBrain.Infra.Adapters.Docker do
   defp parse_health_status(_), do: :unknown
 
   @impl true
-  def exec(machine_id, exec_cmd, _opts \\ []) when is_list(exec_cmd) do
-    case cmd(["exec", "--user", "gbrain", machine_id] ++ exec_cmd) do
+  def exec(machine_id, exec_cmd, opts \\ []) when is_list(exec_cmd) do
+    as = Keyword.get(opts, :as, :gbrain)
+    exec_args = exec_args_for(machine_id, as) ++ exec_cmd
+
+    case cmd(exec_args) do
       {:ok, output} -> {:ok, output}
       err -> err
     end
+  end
+
+  # Build the `docker exec` prefix for the requested identity. Docker
+  # does have a native `--user`/`--workdir` so we set both directly
+  # rather than wrapping in `runuser`/`sudo` (cheaper, clearer).
+  #
+  # See `GBrain.Infra.Adapters.Fly.wrap_exec/2` for the Fly equivalent
+  # and the rationale behind the four identities (issue #263).
+  @spec exec_args_for(String.t(), :platform | :tenant | :root | :gbrain) :: [String.t()]
+  def exec_args_for(machine_id, :platform) do
+    ["exec", "--user", "platform", "--env", "HOME=/data/platform", machine_id]
+  end
+
+  def exec_args_for(machine_id, :tenant) do
+    ["exec", "--user", "tenant", "--env", "HOME=/data/tenant", machine_id]
+  end
+
+  def exec_args_for(machine_id, :root) do
+    ["exec", "--user", "root", machine_id]
+  end
+
+  def exec_args_for(machine_id, :gbrain) do
+    # Legacy v1 brains: single `gbrain` user, HOME defaults to /data
+    # via the Dockerfile's `ENV HOME=/data`. Docker preserves the
+    # image-baked ENV on exec (unlike Fly's runuser path, which
+    # resets HOME), so no explicit --env is needed here.
+    ["exec", "--user", "gbrain", machine_id]
   end
 
   @impl true

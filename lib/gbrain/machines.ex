@@ -167,14 +167,73 @@ defmodule GBrain.Machines do
   log streamer, lifecycle) use to talk to a harness's container. Lives
   here, not on `Harnesses`, so callers can reach it without forming a
   back-edge into that context.
-  """
-  @spec exec(Machine.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
-  def exec(%Machine{external_id: nil}, _cmd), do: {:error, :no_external_id}
 
-  def exec(%Machine{external_id: external_id} = machine, cmd)
-      when is_binary(external_id) and is_list(cmd) do
+  ## Identity (`:as` opt)
+
+  Brains running the v2 substrate (issue #263) have three users —
+  `:platform` (mothership identity), `:tenant` (customer/agent), and
+  `:root` (rare, kernel-y ops). Default is `:platform` on v2 brains
+  and `:gbrain` on legacy v1 brains; pass an explicit `as:` opt to
+  override (e.g. `as: :tenant` to write into customer-owned state from
+  a debug context).
+
+  Detection: `runtime_layout/1` reads `machine.image_ref` against the
+  configured `:runtime_layout_v2_image_refs` patterns.
+  """
+  @spec exec(Machine.t(), [String.t()], keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def exec(machine, cmd, opts \\ [])
+
+  def exec(%Machine{external_id: nil}, _cmd, _opts), do: {:error, :no_external_id}
+
+  def exec(%Machine{external_id: external_id} = machine, cmd, opts)
+      when is_binary(external_id) and is_list(cmd) and is_list(opts) do
     adapter = MachineAdapter.adapter()
-    adapter.exec(external_id, cmd, adapter_opts_for(machine))
+
+    as = Keyword.get(opts, :as) || default_exec_identity(machine)
+    adapter_opts = Keyword.put(adapter_opts_for(machine), :as, as)
+
+    adapter.exec(external_id, cmd, adapter_opts)
+  end
+
+  @doc """
+  Which runtime layout this machine is on. `:v2` is the three-user
+  substrate (issue #263 — platform/tenant/root + /data/{platform,tenant}).
+  `:v1` is the legacy single-user (gbrain + /data/.{gbrain,openclaw}).
+
+  Heuristic: a machine is `:v2` iff its `image_ref` matches one of the
+  patterns in `Application.get_env(:gbrain, :runtime_layout_v2_image_refs)`.
+
+  Defaults to `:v1` so a missing config never silently misroutes an
+  exec at a brain that's actually on the legacy substrate. The CI
+  publish pipeline (or an operator after `mix gbrain.runtime.publish`)
+  appends the new digest's substring to the config so subsequent
+  provisions land on `:v2`.
+
+  Patterns are matched as regexes via `Regex.match?/2`. The config
+  value is a list — `[]` means no v2 brains yet (the safe default).
+  """
+  @spec runtime_layout(Machine.t()) :: :v1 | :v2
+  def runtime_layout(%Machine{image_ref: nil}), do: :v1
+
+  def runtime_layout(%Machine{image_ref: ref}) when is_binary(ref) do
+    patterns = Application.get_env(:gbrain, :runtime_layout_v2_image_refs, [])
+    if Enum.any?(patterns, &match_image_ref?(&1, ref)), do: :v2, else: :v1
+  end
+
+  defp match_image_ref?(%Regex{} = re, ref), do: Regex.match?(re, ref)
+  defp match_image_ref?(pat, ref) when is_binary(pat), do: String.contains?(ref, pat)
+  defp match_image_ref?(_, _), do: false
+
+  # Default identity for `exec/3`. v2 brains run under `:platform`
+  # (the mothership identity); legacy v1 brains have only the single
+  # `:gbrain` user. Callers that want customer-state ops pass
+  # `as: :tenant` explicitly.
+  defp default_exec_identity(%Machine{} = machine) do
+    case runtime_layout(machine) do
+      :v2 -> :platform
+      :v1 -> :gbrain
+    end
   end
 
   @doc """

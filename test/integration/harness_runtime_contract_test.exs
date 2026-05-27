@@ -302,14 +302,25 @@ defmodule GBrain.BrainRuntimeContractTest do
   end
 
   defp gateway_health_ok?(container) do
-    # `--user gbrain` so the readiness probe runs as the same uid
-    # as the supervised workload. Otherwise docker exec defaults to
-    # root and openclaw initializes /data/.openclaw/identity as
-    # root, racing the entrypoint's runuser block and locking out
-    # subsequent gbrain writes.
+    # `--user tenant` so the readiness probe runs as the same uid
+    # as the supervised workload (issue #263 — tenant is the v2
+    # successor to the legacy gbrain user). Otherwise docker exec
+    # defaults to root and openclaw initializes
+    # /data/tenant/.openclaw/identity as root, racing the entrypoint's
+    # runuser block and locking out subsequent tenant writes.
     case System.cmd(
            "docker",
-           ["exec", "--user", "gbrain", container, "openclaw", "gateway", "health"],
+           [
+             "exec",
+             "--user",
+             "tenant",
+             "--env",
+             "HOME=/data/tenant",
+             container,
+             "openclaw",
+             "gateway",
+             "health"
+           ],
            stderr_to_stdout: true
          ) do
       {output, 0} -> String.contains?(String.downcase(output), "ok")
@@ -362,7 +373,9 @@ defmodule GBrain.BrainRuntimeContractTest do
         [
           "exec",
           "--user",
-          "gbrain",
+          "tenant",
+          "--env",
+          "HOME=/data/tenant",
           container,
           "openclaw",
           "devices",
@@ -387,7 +400,19 @@ defmodule GBrain.BrainRuntimeContractTest do
         "cat > $HOME/.openclaw/agents/main/agent/auth-profiles.json <<'JSON'\n#{profiles}\nJSON"
 
     {_, 0} =
-      System.cmd("docker", ["exec", "--user", "gbrain", container, "bash", "-lc", script],
+      System.cmd(
+        "docker",
+        [
+          "exec",
+          "--user",
+          "tenant",
+          "--env",
+          "HOME=/data/tenant",
+          container,
+          "bash",
+          "-lc",
+          script
+        ],
         stderr_to_stdout: true
       )
 

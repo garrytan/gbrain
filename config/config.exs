@@ -25,6 +25,26 @@ config :gbrain, Oban,
 
 config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Docker
 
+# Runtime layout detection (issue #263 — three-user model).
+#
+# A list of image_ref patterns (regex or binary substring) that mark a
+# brain as running the v2 substrate (three-user: platform/tenant/root,
+# /data/{platform,tenant}). Anything not matching falls back to v1
+# (legacy single-user `gbrain` + `/data/.{openclaw,gbrain}`).
+#
+# Default: empty list — fail-closed on v1. Per-target config (see
+# `config/runtime.exs` and `targets/<target>/...`) appends digests/
+# tags published by `mix gbrain.runtime.publish` to flip newly-
+# provisioned brains to v2. Dev's locally-built image is recognized
+# via its `:dev` tag below — `mix gbrain.runtime.build` always builds
+# the v2 substrate from the current Dockerfile, so the local image
+# is always v2.
+#
+# See `GBrain.Machines.runtime_layout/1`.
+config :gbrain, :runtime_layout_v2_image_refs, [
+  ~r/gbrain-runtime[^:]*:dev$/
+]
+
 # Allow-list of email addresses with access to the /admin section.
 # Anyone signed in as any other email gets a 404 for the whole
 # namespace — the section's existence isn't even discoverable.

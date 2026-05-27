@@ -742,15 +742,24 @@ defmodule GBrain.Harnesses do
 
   @doc """
   Run a shell command inside the brain's runtime container and return
-  its captured output. Thin facade over `Machines.exec/2` — the actual
+  its captured output. Thin facade over `Machines.exec/3` — the actual
   adapter call lives on `Machines` so cycle-bound submodules can use
   it without bouncing through this context.
+
+  ## Identity (`:as` opt)
+
+  On v2 brains (issue #263) the default identity is `:platform` (the
+  mothership user); pass `as: :tenant` to act as the customer/agent
+  user, `as: :root` for the rare kernel-y op. Legacy v1 brains
+  default to `:gbrain`.
   """
-  @spec exec(Harness.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
-  def exec(%Harness{} = harness, cmd) when is_list(cmd) do
+  @spec exec(Harness.t(), [String.t()], keyword()) :: {:ok, String.t()} | {:error, term()}
+  def exec(harness, cmd, opts \\ [])
+
+  def exec(%Harness{} = harness, cmd, opts) when is_list(cmd) and is_list(opts) do
     case current_machine(harness) do
       nil -> {:error, :no_machine}
-      %Machine{} = machine -> Machines.exec(machine, cmd)
+      %Machine{} = machine -> Machines.exec(machine, cmd, opts)
     end
   end
 
