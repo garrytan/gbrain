@@ -266,6 +266,10 @@ defmodule GBrain.MixProject do
     [
       setup: [
         "deps.get",
+        # Fetch config/credentials/dev.key from 1Password if it's not on
+        # disk yet (no-op once it is, and op-free in that case) — so a
+        # fresh clone is `op signin` then `mix setup`, nothing in between.
+        "gbrain.bootstrap dev",
         "ecto.setup",
         "assets.setup",
         "assets.build",

@@ -52,27 +52,19 @@ docker ps
 
 You should see an empty container list (not a connection error). Colima persists across reboots — `colima start` once per machine, then `colima status` to check it's still up.
 
-## Step 4: Get the dev credentials key
+## Step 4: Sign into 1Password
 
-App secrets (Stripe, Google OAuth, Anthropic, Cloak master key) live in `config/credentials/dev.yml.enc`, an encrypted file checked into the repo. The decryption key (`config/credentials/dev.key`, gitignored) is **not** committed — without it the app can't boot (it fails at startup decrypting config, and the Cloak vault stays unconfigured).
+App secrets (Stripe, Google OAuth, Anthropic, Cloak master key) live in `config/credentials/dev.yml.enc`, an encrypted file checked into the repo. The decryption key (`config/credentials/dev.key`, gitignored) is **not** committed — `mix setup` (next step) fetches it from 1Password for you. You just need to be signed in first.
 
-Pull it from 1Password. You need access to the Overton `gbrain` vault (ask an admin); the `op` CLI ships via `brew bundle`.
-
-```bash
-mix deps.get               # the bootstrap task needs deps to compile
-op signin                  # sign into 1Password
-mix gbrain.bootstrap dev   # reads the key from 1Password → config/credentials/dev.key, then verifies it decrypts
-```
-
-`mix gbrain.bootstrap staging` / `production` fetch the deploy keys the same way — but you only need those to **edit** a target's credentials, not for local dev or to deploy.
-
-Inspect or edit the decrypted contents once you have the key:
+You need access to the Overton `gbrain` vault (ask an admin); the `op` CLI ships via `brew bundle`. Sign in once:
 
 ```bash
-mix credentials.edit ENV=dev
+op signin
 ```
 
-> **Never run `mix credentials.generate ENV=dev` on an existing checkout.** It overwrites the real `dev.yml.enc` with an empty placeholder and poisons the repo for everyone. It exists only to stand up a brand-new environment from scratch.
+> If `op` isn't installed or you can't reach the vault, `mix setup` stops with instructions for placing the key by hand. You can also fetch it directly any time with `mix gbrain.bootstrap dev`. `mix gbrain.bootstrap staging` / `production` fetch the deploy keys the same way — only needed to **edit** a target's credentials.
+
+> **Never run `mix credentials.generate ENV=dev` on an existing checkout.** It overwrites the real `dev.yml.enc` with an empty placeholder and poisons the repo for everyone. It exists only to stand up a brand-new environment from scratch. To inspect/edit the decrypted contents once set up: `mix credentials.edit ENV=dev`.
 
 ## Step 5: Run mix setup
 
@@ -83,9 +75,10 @@ mix setup
 This runs:
 
 1. `deps.get` — Hex deps
-2. `ecto.create` + `ecto.migrate` + seeds — Postgres schema
-3. `assets.setup` + `assets.build` — Tailwind + esbuild
-4. `gbrain.runtime.build` — builds the `gbrain-runtime:dev` Docker image (this is what every tenant container is launched from; expect a few minutes the first time)
+2. `gbrain.bootstrap dev` — fetches `config/credentials/dev.key` from 1Password if you don't have it yet (no-op, and no `op` needed, once it's on disk)
+3. `ecto.create` + `ecto.migrate` + seeds — Postgres schema
+4. `assets.setup` + `assets.build` — Tailwind + esbuild
+5. `gbrain.runtime.build` — builds the `gbrain-runtime:dev` Docker image (this is what every tenant container is launched from; expect a few minutes the first time)
 
 Re-run `mix gbrain.runtime.build` standalone whenever you edit anything under `docker/runtimes/<id>/` (today that's `docker/runtimes/openclaw/`). Re-run `mix setup` if you've pulled new deps/migrations.
 
@@ -156,7 +149,7 @@ Full Fly model (orgs, networking, regions, sizing) is in [docs/fly.md](docs/fly.
 
 **`mix gbrain.runtime.build` fails with `Cannot connect to the Docker daemon`** — Colima isn't running. `colima start`.
 
-**`mix gbrain.server` crashes at boot with credential errors** — `config/credentials/dev.key` is missing or wrong. Get a fresh copy from a teammate.
+**`mix gbrain.server` crashes at boot with credential errors** — `config/credentials/dev.key` is missing or wrong. Re-fetch it: `mix gbrain.bootstrap dev --force`.
 
 **Port 4300 already in use** — a previous BEAM didn't fully exit. `lsof -ti tcp:4300 | xargs kill`.
 

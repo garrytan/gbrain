@@ -22,4 +22,20 @@ defmodule Mix.Tasks.Gbrain.BootstrapTest do
     assert err.message =~ "production"
     assert err.message =~ "test creds ship in the repo"
   end
+
+  describe "op_unavailable_message/1 (shown when op isn't installed)" do
+    test "gives both the install path and the manual path" do
+      msg = Bootstrap.op_unavailable_message("dev")
+      assert msg =~ "brew bundle"
+      assert msg =~ "op signin"
+      # the manual path: copy the master_key field and place it on disk
+      assert msg =~ "master_key"
+      assert msg =~ "chmod 600"
+    end
+
+    test "points at the right on-disk destination per env layout" do
+      assert Bootstrap.op_unavailable_message("dev") =~ "config/credentials/dev.key"
+      assert Bootstrap.op_unavailable_message("staging") =~ "targets/staging/credentials.key"
+    end
+  end
 end

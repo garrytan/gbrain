@@ -48,6 +48,7 @@ defmodule Mix.Tasks.Gbrain.Bootstrap do
   def run(args) do
     {opts, positional, _} = OptionParser.parse(args, switches: [force: :boolean])
     env = List.first(positional)
+    force? = Keyword.get(opts, :force, false)
 
     cond do
       env == nil ->
@@ -61,16 +62,50 @@ defmodule Mix.Tasks.Gbrain.Bootstrap do
             "(test creds ship in the repo — nothing to fetch.)"
         )
 
+      # Key's already on disk — done, and without needing an `op` session.
+      # This is what lets `mix setup` re-run freely (and a dev who got the
+      # key another way skip 1Password). Must come BEFORE the op check so
+      # we never demand op when nothing's actually needed.
+      File.exists?(local_key_path(env)) and not force? ->
+        Mix.shell().info(
+          "[bootstrap] #{local_key_path(env)} already present — nothing to do. (--force to refetch.)"
+        )
+
       System.find_executable("op") == nil ->
-        Mix.raise("""
-        1Password CLI (op) not found on PATH.
-          brew install 1password-cli
-        then re-run. (It's in the Brewfile, so `brew bundle` covers it too.)
-        """)
+        Mix.raise(op_unavailable_message(env))
 
       true ->
-        fetch(env, Keyword.get(opts, :force, false))
+        fetch(env, force?)
     end
+  end
+
+  # Canonical on-disk path of an env's master key — what the app reads at
+  # boot. `dev` uses the mix-env credentials layout; targets use the
+  # per-target layout. (Same dev-vs-target split as verify!/2.)
+  defp local_key_path("dev"), do: GBrain.Credentials.mix_env_key_path("dev")
+  defp local_key_path(target), do: GBrain.Credentials.target_key_path(target)
+
+  # Shown when `op` isn't installed: the easy path (install it) and the
+  # manual path (place the key by hand), so a missing CLI never dead-ends
+  # onboarding. Public for tests.
+  @doc false
+  def op_unavailable_message(env) do
+    dest = local_key_path(env)
+
+    """
+    1Password CLI (op) isn't installed, so I can't fetch the #{env} key.
+
+    Easiest — install it and re-run:
+      brew bundle              # installs op (it's in the Brewfile)
+      op signin
+      mix gbrain.bootstrap #{env}
+
+    Or place the key by hand (no op): open 1Password on the #{@op_account}
+    account, vault "#{@op_vault}", copy the #{env} item's `master_key`
+    field, and save it to:
+      #{dest}
+    then run: chmod 600 #{dest}
+    """
   end
 
   defp fetch(env, force?) do
