@@ -6,6 +6,20 @@ name: runtime-image
 # pins for reproducible deploys) and `:latest` (moving target;
 # convenience for ad-hoc lookups).
 #
+# Pushed to *both* registries in one run:
+#
+#   * staging Fly org → `registry.fly.io/gbrain-runtime-<id>`
+#     (FLY_API_TOKEN)
+#   * production Fly org → `registry.fly.io/gbrain-runtime-<id>-prod`
+#     (PRODUCTION_FLY_API_TOKEN)
+#
+# Fly's container registry is per-org; production tenants live in a
+# separate Fly org and can't pull from the staging org's registry.
+# Same built image bytes go to both repos so plan frontmatter +
+# `targets/production/manifest.exs`'s `:runtime_image_overrides`
+# point each target at the registry its org can read. This removes
+# the manual `skopeo` promotion step (issue #259).
+#
 # Plan frontmatter (priv/plans/<id>/plan.md) names a specific
 # `docker.image:` digest, so existing tenants do NOT silently upgrade
 # when this workflow re-publishes — promotion is a deliberate edit
@@ -31,6 +45,11 @@ on:
         description: 'Single runtime id to publish (blank = all under docker/runtimes/)'
         required: false
         default: ''
+      skip_smoke:
+        description: 'Skip the post-build smoke test (emergency bypass; log a follow-up)'
+        required: false
+        default: 'false'
+        type: boolean
 
 concurrency:
   group: runtime-image-${{ github.ref }}
@@ -47,7 +66,7 @@ jobs:
   publish:
     name: build + push
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -69,21 +88,66 @@ jobs:
         env:
           MIX_ENV: prod
 
-      - name: Publish runtime image(s)
+      # Each step shells the same Mix task with a different
+      # FLY_API_TOKEN + --repo-suffix. The mix task builds, smokes,
+      # and pushes; calling it twice produces two pushes of the same
+      # image bytes to two different repos. We deliberately do NOT
+      # collapse this into a build-once / tag-twice / push-twice
+      # shell loop — the Elixir code path is the tested one, and we
+      # want one workflow run that both registry pushes flow through.
+      #
+      # Token scoping: each token must have push perms on its own org's
+      # `registry.fly.io/gbrain-runtime-<id>[-prod]` app. Both are
+      # org-scoped tokens (PRODUCTION_FLY_API_TOKEN already exists
+      # for the production-deploy workflow).
+      - name: Publish (staging registry)
         env:
           MIX_ENV: prod
           FLY_API_TOKEN: ${{ secrets.FLY_API_TOKEN }}
           INPUT_RUNTIME: ${{ github.event.inputs.runtime }}
+          INPUT_SKIP_SMOKE: ${{ github.event.inputs.skip_smoke }}
         run: |
           set -euo pipefail
+          extra_args=()
+          if [ "${INPUT_SKIP_SMOKE}" = "true" ]; then
+            extra_args+=(--skip-smoke)
+          fi
           if [ -n "${INPUT_RUNTIME}" ]; then
             mix gbrain.runtime.publish "${INPUT_RUNTIME}" \
               --tag "${GITHUB_SHA}" \
-              --tag latest
+              --tag latest \
+              "${extra_args[@]}"
           else
             mix gbrain.runtime.publish \
               --tag "${GITHUB_SHA}" \
-              --tag latest
+              --tag latest \
+              "${extra_args[@]}"
+          fi
+
+      - name: Publish (production registry)
+        env:
+          MIX_ENV: prod
+          FLY_API_TOKEN: ${{ secrets.PRODUCTION_FLY_API_TOKEN }}
+          INPUT_RUNTIME: ${{ github.event.inputs.runtime }}
+          INPUT_SKIP_SMOKE: ${{ github.event.inputs.skip_smoke }}
+        run: |
+          set -euo pipefail
+          extra_args=()
+          if [ "${INPUT_SKIP_SMOKE}" = "true" ]; then
+            extra_args+=(--skip-smoke)
+          fi
+          if [ -n "${INPUT_RUNTIME}" ]; then
+            mix gbrain.runtime.publish "${INPUT_RUNTIME}" \
+              --tag "${GITHUB_SHA}" \
+              --tag latest \
+              --repo-suffix prod \
+              "${extra_args[@]}"
+          else
+            mix gbrain.runtime.publish \
+              --tag "${GITHUB_SHA}" \
+              --tag latest \
+              --repo-suffix prod \
+              "${extra_args[@]}"
           fi
 
       - name: Summarize
@@ -91,4 +155,6 @@ jobs:
         run: |
           echo "Built from sha: ${GITHUB_SHA}"
           echo "Tags pushed: ${GITHUB_SHA}, latest"
+          echo "Staging repo:    registry.fly.io/gbrain-runtime-<runtime>"
+          echo "Production repo: registry.fly.io/gbrain-runtime-<runtime>-prod"
           echo "To pin a plan: edit priv/plans/<id>/plan.md → docker.image: registry.fly.io/gbrain-runtime-<runtime>:${GITHUB_SHA}"

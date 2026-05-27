@@ -95,6 +95,19 @@ defmodule GBrain.RuntimeImagesTest do
       assert RuntimeImages.registry_image("openclaw") ==
                "registry.fly.io/gbrain-runtime-openclaw"
     end
+
+    test "registry_image with :repo_suffix appends to the repo name" do
+      assert RuntimeImages.registry_image("openclaw", repo_suffix: "prod") ==
+               "registry.fly.io/gbrain-runtime-openclaw-prod"
+    end
+
+    test "registry_image with nil or empty :repo_suffix is unchanged" do
+      assert RuntimeImages.registry_image("openclaw", repo_suffix: nil) ==
+               "registry.fly.io/gbrain-runtime-openclaw"
+
+      assert RuntimeImages.registry_image("openclaw", repo_suffix: "") ==
+               "registry.fly.io/gbrain-runtime-openclaw"
+    end
   end
 
   # ── build/2 ───────────────────────────────────────────────────
@@ -395,6 +408,84 @@ defmodule GBrain.RuntimeImagesTest do
                  fly_token: "fake",
                  runner: runner
                )
+    end
+
+    test ":repo_suffix targets the suffixed registry repo for build, smoke, and push" do
+      # CI runs publish/2 twice in one workflow — once with no suffix
+      # (staging Fly org's registry) and once with `prod` (production
+      # Fly org's registry). Same built image, two destinations.
+      # Smoke-skipped here to keep the assertion focused on the
+      # repo-name plumbing across build + push.
+      {runner, calls} = recording_runner({"", 0})
+
+      assert :ok =
+               RuntimeImages.publish("openclaw",
+                 tags: ["abc123", "latest"],
+                 fly_token: "fake-token",
+                 skip_smoke?: true,
+                 repo_suffix: "prod",
+                 runner: runner
+               )
+
+      invocations = get_calls(calls)
+      {"docker", build_args, _} = Enum.at(invocations, 1)
+
+      assert "registry.fly.io/gbrain-runtime-openclaw-prod:abc123" in build_args
+      assert "registry.fly.io/gbrain-runtime-openclaw-prod:latest" in build_args
+      refute "registry.fly.io/gbrain-runtime-openclaw:abc123" in build_args
+      refute "registry.fly.io/gbrain-runtime-openclaw:latest" in build_args
+
+      {"docker", push1, _} = Enum.at(invocations, 2)
+      {"docker", push2, _} = Enum.at(invocations, 3)
+      assert push1 == ["push", "registry.fly.io/gbrain-runtime-openclaw-prod:abc123"]
+      assert push2 == ["push", "registry.fly.io/gbrain-runtime-openclaw-prod:latest"]
+    end
+
+    test ":repo_suffix flows into smoke so it boots the suffixed image" do
+      # If smoke smoked the canonical image while build/push targeted
+      # the suffixed one, the smoke would pull a stale image (or fail
+      # to find one). Pin the smoke runs the image we just built.
+      run_args = self()
+
+      runner = fn
+        "docker", ["login" | _], _ ->
+          {"", 0}
+
+        "docker", ["buildx", "build" | _], _ ->
+          {"", 0}
+
+        "docker", ["rm", "-f", _container], _ ->
+          {"", 0}
+
+        "docker", ["run", "-d" | _] = args, _ ->
+          send(run_args, {:docker_run, args})
+          {"", 0}
+
+        "docker", ["exec", _, "curl" | rest], _ ->
+          url = List.last(rest)
+
+          cond do
+            String.contains?(url, ":18789") -> {"200", 0}
+            String.contains?(url, ":18790") -> {"401", 0}
+            true -> {"", 7}
+          end
+
+        "docker", ["push" | _], _ ->
+          {"", 0}
+      end
+
+      assert :ok =
+               RuntimeImages.publish("openclaw",
+                 tags: ["latest"],
+                 fly_token: "fake-token",
+                 repo_suffix: "prod",
+                 runner: runner
+               )
+
+      assert_received {:docker_run, args}
+
+      assert "registry.fly.io/gbrain-runtime-openclaw-prod:latest" in args,
+             "smoke must boot the suffixed image, not the canonical one"
     end
 
     test "--skip-smoke? bypasses smoke entirely" do

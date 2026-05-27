@@ -100,10 +100,27 @@ defmodule GBrain.RuntimeImages do
 
   @doc """
   The registry image name (no tag) — what plan frontmatter pins.
+
+  ## Options
+
+    * `:repo_suffix` (string, optional) — appended to the repo name as
+      `gbrain-runtime-<id>-<suffix>`. Used by CI to push the same built
+      image to a parallel repo (e.g. `-prod`) so production tenants in
+      a separate Fly org can pull from their own registry. Default is
+      no suffix — produces the canonical staging path.
   """
-  @spec registry_image(runtime() | String.t()) :: String.t()
-  def registry_image(%{id: id}), do: "#{@registry}/#{@image_prefix}-#{id}"
-  def registry_image(id) when is_binary(id), do: "#{@registry}/#{@image_prefix}-#{id}"
+  @spec registry_image(runtime() | String.t(), keyword()) :: String.t()
+  def registry_image(runtime_or_id, opts \\ [])
+
+  def registry_image(%{id: id}, opts), do: registry_image(id, opts)
+
+  def registry_image(id, opts) when is_binary(id) do
+    case Keyword.get(opts, :repo_suffix) do
+      nil -> "#{@registry}/#{@image_prefix}-#{id}"
+      "" -> "#{@registry}/#{@image_prefix}-#{id}"
+      suffix when is_binary(suffix) -> "#{@registry}/#{@image_prefix}-#{id}-#{suffix}"
+    end
+  end
 
   @doc """
   Build a runtime image locally.
@@ -115,6 +132,10 @@ defmodule GBrain.RuntimeImages do
     * `:registry_tags` (list of strings, default `[]`) — registry
       tags applied as `registry.fly.io/gbrain-runtime-<id>:<tag>`,
       so a follow-on `docker push` finds them.
+    * `:repo_suffix` (string, optional) — when set, registry tags use
+      the suffixed repo (`gbrain-runtime-<id>-<suffix>`). Lets CI
+      build once and tag/push the same image to a parallel repo
+      (e.g. `-prod`) for a production-org registry.
     * `:legacy_dev_tag?` (boolean, default `true`) — when `true` and
       `:tags` includes `"dev"`, also tag `gbrain-runtime:dev` so the
       dev `Infra.Adapters.Docker` (which hardcodes that tag) keeps
@@ -129,10 +150,12 @@ defmodule GBrain.RuntimeImages do
     runtime = fetch!(id, cd)
     tags = Keyword.get(opts, :tags, ["dev"])
     registry_tags = Keyword.get(opts, :registry_tags, [])
+    repo_suffix = Keyword.get(opts, :repo_suffix)
     legacy? = Keyword.get(opts, :legacy_dev_tag?, true)
     runner = opts[:runner] || (&default_runner/3)
 
     platform = opts[:platform]
+    registry_repo = registry_image(runtime, repo_suffix: repo_suffix)
 
     # Cross-platform builds (e.g. linux/amd64 on Apple Silicon) use
     # buildx — the legacy builder fails partway through multi-stage
@@ -147,14 +170,14 @@ defmodule GBrain.RuntimeImages do
         {"docker",
          ["buildx", "build", "--load", "--platform", platform]
          |> append_tags(local_image(runtime), tags)
-         |> append_tags(registry_image(runtime), registry_tags)
+         |> append_tags(registry_repo, registry_tags)
          |> maybe_append_legacy(legacy? and "dev" in tags)
          |> Kernel.++(["-f", runtime.dockerfile, "."])}
       else
         {"docker",
          ["build"]
          |> append_tags(local_image(runtime), tags)
-         |> append_tags(registry_image(runtime), registry_tags)
+         |> append_tags(registry_repo, registry_tags)
          |> maybe_append_legacy(legacy? and "dev" in tags)
          |> Kernel.++(["-f", runtime.dockerfile, "."])}
       end
@@ -187,6 +210,13 @@ defmodule GBrain.RuntimeImages do
       native amd64 boots in ~10s so the high default costs nothing
       there; Apple Silicon under QEMU emulation needs ~120-180s
       and was flaking with the older 90s default.
+    * `:repo_suffix` (string, optional) — push to
+      `gbrain-runtime-<id>-<suffix>` instead of the canonical repo.
+      Used by CI to publish the same built image to both the
+      staging-org registry (no suffix) and the production-org
+      registry (`-prod` suffix) in one workflow run — each call
+      uses the matching Fly token. Smoke probes the suffixed image,
+      so it must run after the build.
     * `:runner`, `:cd` — same as `build/2`.
   """
   @spec publish(String.t(), keyword()) :: :ok | {:error, term()}
@@ -204,6 +234,7 @@ defmodule GBrain.RuntimeImages do
     runtime = fetch!(id, cd)
     skip_smoke? = Keyword.get(opts, :skip_smoke?, false)
     smoke_timeout = Keyword.get(opts, :smoke_timeout_ms, 300_000)
+    repo_suffix = Keyword.get(opts, :repo_suffix)
 
     # Force linux/amd64 because Fly Machines run amd64; building on
     # an arm64 host (e.g. Apple Silicon) without this produces an
@@ -216,11 +247,12 @@ defmodule GBrain.RuntimeImages do
              registry_tags: tags,
              legacy_dev_tag?: false,
              platform: "linux/amd64",
+             repo_suffix: repo_suffix,
              runner: runner,
              cd: cd
            ),
-         :ok <- maybe_smoke(skip_smoke?, runner, cd, runtime, tags, smoke_timeout),
-         :ok <- push_each(runner, cd, runtime, tags) do
+         :ok <- maybe_smoke(skip_smoke?, runner, cd, runtime, tags, smoke_timeout, repo_suffix),
+         :ok <- push_each(runner, cd, runtime, tags, repo_suffix) do
       :ok
     end
   end
@@ -246,6 +278,9 @@ defmodule GBrain.RuntimeImages do
       passes the same tag list as `publish/2` and we pick one.
     * `:timeout_ms` (integer, default 90_000) — how long to wait for
       the gateway port to respond before giving up.
+    * `:repo_suffix` (string, optional) — smoke the suffixed image
+      built by `publish/2` (e.g. `-prod`). Default smokes the
+      canonical repo.
     * `:runner`, `:cd` — same as `build/2`.
   """
   @spec smoke(String.t(), keyword()) :: :ok | {:error, term()}
@@ -255,8 +290,9 @@ defmodule GBrain.RuntimeImages do
     runner = opts[:runner] || (&default_runner/3)
     runtime = fetch!(id, cd)
     timeout_ms = Keyword.get(opts, :timeout_ms, 90_000)
+    repo_suffix = Keyword.get(opts, :repo_suffix)
 
-    image = "#{registry_image(runtime)}:#{tag}"
+    image = "#{registry_image(runtime, repo_suffix: repo_suffix)}:#{tag}"
     container = "gbrain-runtime-smoke-#{runtime.id}-#{System.unique_integer([:positive])}"
 
     # Pre-cleanup: a previous aborted smoke run could have left a
@@ -490,10 +526,16 @@ defmodule GBrain.RuntimeImages do
       raise "#{caller} needs a Fly token (:fly_token opt, FLY_API_TOKEN, or FLY_ACCESS_TOKEN env)"
   end
 
-  defp maybe_smoke(true, _runner, _cd, _runtime, _tags, _timeout), do: :ok
+  defp maybe_smoke(true, _runner, _cd, _runtime, _tags, _timeout, _repo_suffix), do: :ok
 
-  defp maybe_smoke(false, runner, cd, runtime, [tag | _], timeout) do
-    smoke(runtime.id, tag: tag, timeout_ms: timeout, runner: runner, cd: cd)
+  defp maybe_smoke(false, runner, cd, runtime, [tag | _], timeout, repo_suffix) do
+    smoke(runtime.id,
+      tag: tag,
+      timeout_ms: timeout,
+      repo_suffix: repo_suffix,
+      runner: runner,
+      cd: cd
+    )
   end
 
   # Per-runtime port + endpoint shapes. Keeping the map here (rather
@@ -626,9 +668,11 @@ defmodule GBrain.RuntimeImages do
     end
   end
 
-  defp push_each(runner, cd, runtime, tags) do
+  defp push_each(runner, cd, runtime, tags, repo_suffix) do
+    repo = registry_image(runtime, repo_suffix: repo_suffix)
+
     Enum.reduce_while(tags, :ok, fn tag, _ ->
-      case runner.("docker", ["push", "#{registry_image(runtime)}:#{tag}"],
+      case runner.("docker", ["push", "#{repo}:#{tag}"],
              cd: cd,
              stderr_to_stdout: true
            ) do
