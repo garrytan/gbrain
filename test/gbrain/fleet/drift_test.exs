@@ -37,6 +37,23 @@ defmodule GBrain.Fleet.DriftTest do
              ) == :drifted
     end
 
+    test "identical digest-pinned strings → aligned" do
+      # The shape `image_ref` carries after #258: requested URL +
+      # resolved digest. Same digest on both sides = no drift.
+      ref = "registry.fly.io/gbrain-runtime-openclaw:latest@sha256:abc123def456"
+      assert Drift.compare(ref, ref) == :aligned
+    end
+
+    test "same image url, different resolved digests → drifted" do
+      # The case the issue exists to make detectable. Two brains
+      # both asking for `:latest` but landing on different content.
+      # Pre-#258 this would have compared `:latest == :latest` and
+      # reported :aligned — a false negative that hid real drift.
+      a = "registry.fly.io/gbrain-runtime-openclaw:latest@sha256:abc111"
+      b = "registry.fly.io/gbrain-runtime-openclaw:latest@sha256:def222"
+      assert Drift.compare(a, b) == :drifted
+    end
+
     test "either side missing → unknown (no false drift signal)" do
       assert Drift.compare(nil, "x:1") == :unknown
       assert Drift.compare("x:1", nil) == :unknown
@@ -216,6 +233,44 @@ defmodule GBrain.Fleet.DriftTest do
       _harness = harness_fixture(org)
 
       assert Drift.scan_runtime_config() == []
+    end
+
+    test "digest-pinned image_ref vs entitlement on different digest surfaces drift" do
+      # The post-#258 contract: `machine.image_ref` carries the
+      # resolved digest the platform actually pulled. An operator
+      # bumping the entitlement to a newer pinned digest (without
+      # rolling the machine yet) should show up as drift here.
+      org = org_fixture()
+      harness = harness_fixture(org)
+      machine = machine_fixture(%{status: :running})
+
+      {:ok, _} =
+        harness
+        |> GBrain.Harnesses.Harness.attach_machine_changeset(machine.id)
+        |> GBrain.Repo.update()
+
+      _ent =
+        %GBrain.Harnesses.Entitlement{
+          harness_id: harness.id,
+          # entitlement pins the newer digest
+          docker_image: "registry.fly.io/runtime:latest@sha256:newer"
+        }
+        |> GBrain.Repo.insert!()
+
+      # machine still carries the older digest from its create-time
+      # snapshot — same tag, different content.
+      {:ok, _} =
+        machine
+        |> GBrain.Machines.Machine.image_ref_changeset(
+          "registry.fly.io/runtime:latest@sha256:older"
+        )
+        |> GBrain.Repo.update()
+
+      assert [report] = Drift.scan_runtime_config()
+      docker_drift = Enum.find(report.drifts, &(&1.field == :docker_image))
+      assert docker_drift.status == :drifted
+      assert docker_drift.expected =~ "@sha256:newer"
+      assert docker_drift.actual =~ "@sha256:older"
     end
   end
 end

@@ -203,6 +203,72 @@ defmodule GBrain.Infra.Adapters.FlyTest do
     end
   end
 
+  describe "compose_image_ref/2" do
+    test "appends the digest to the requested image" do
+      assert Fly.compose_image_ref("registry.fly.io/runtime:latest", "sha256:abc") ==
+               "registry.fly.io/runtime:latest@sha256:abc"
+    end
+
+    test "is idempotent — re-running on a composite string does not double-append" do
+      # The backfill task may feed a row whose `image_ref` already
+      # carries the digest (operator re-ran the task). Composing
+      # against the same digest must return the input verbatim,
+      # otherwise we'd silently corrupt the row into
+      # `:tag@sha256:abc@sha256:abc`.
+      input = "registry.fly.io/runtime:latest@sha256:abc"
+      assert Fly.compose_image_ref(input, "sha256:abc") == input
+    end
+
+    test "returns the requested string when digest is nil" do
+      assert Fly.compose_image_ref("registry.fly.io/runtime:latest", nil) ==
+               "registry.fly.io/runtime:latest"
+    end
+
+    test "returns the digest alone when the requested image is nil" do
+      assert Fly.compose_image_ref(nil, "sha256:abc") == "sha256:abc"
+    end
+
+    test "returns nil when both inputs are nil" do
+      assert Fly.compose_image_ref(nil, nil) == nil
+    end
+  end
+
+  describe "image_ref_from_create_response/1" do
+    test "extracts requested + digest from a realistic Fly create response" do
+      body = %{
+        "id" => "mach_new",
+        "config" => %{"image" => "registry.fly.io/runtime:latest"},
+        "image_ref" => %{
+          "registry" => "registry.fly.io",
+          "repository" => "runtime",
+          "tag" => "latest",
+          "digest" => "sha256:c7ceecc7"
+        }
+      }
+
+      assert Fly.image_ref_from_create_response(body) ==
+               "registry.fly.io/runtime:latest@sha256:c7ceecc7"
+    end
+
+    test "returns the requested image when no digest is resolved yet" do
+      body = %{
+        "id" => "mach_new",
+        "config" => %{"image" => "registry.fly.io/runtime:latest"}
+      }
+
+      assert Fly.image_ref_from_create_response(body) == "registry.fly.io/runtime:latest"
+    end
+
+    test "returns nil for an empty body" do
+      assert Fly.image_ref_from_create_response(%{}) == nil
+    end
+
+    test "returns nil for a non-map response" do
+      assert Fly.image_ref_from_create_response(nil) == nil
+      assert Fly.image_ref_from_create_response("oops") == nil
+    end
+  end
+
   describe "snapshot_from_machine/1" do
     # The shapes below mirror the actual responses from
     # `GET /v1/apps/<app>/machines/<id>` on Fly, captured during the

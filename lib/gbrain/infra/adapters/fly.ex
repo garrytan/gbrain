@@ -183,10 +183,59 @@ defmodule GBrain.Infra.Adapters.Fly do
     body = build_create_machine_body(name, opts)
 
     with :ok <- ensure_app(app),
-         {:ok, %{"id" => id}} <- post("/apps/#{app}/machines", body) do
+         {:ok, %{"id" => id} = resp_body} <- post("/apps/#{app}/machines", body) do
       # `<app>.flycast` resolves to the one machine in this app —
       # one-app-per-machine means no per-instance routing header.
-      {:ok, %{id: id, endpoint: %{host: "#{app}.flycast", port: @gateway_port}}}
+      #
+      # We grab the resolved image digest from Fly's response and
+      # surface it as `:image_ref` so the Machines facade can stamp
+      # the row with the content-addressed identity (not just the
+      # mutable `:latest` tag we asked Fly to pull). Same shape Fly
+      # returns on GET — see `snapshot_from_machine/1`.
+      {:ok,
+       %{
+         id: id,
+         endpoint: %{host: "#{app}.flycast", port: @gateway_port},
+         image_ref: image_ref_from_create_response(resp_body)
+       }}
+    end
+  end
+
+  # Build a content-addressed image string from Fly's create-machine
+  # response. Format: `<image-url>@<digest>` (e.g.
+  # `registry.fly.io/gbrain-runtime-openclaw:latest@sha256:abc…`).
+  # Falls back to the requested image string if Fly hasn't resolved a
+  # digest yet (rare — Fly resolves at machine-create time, but the
+  # platform sometimes races and returns the create response before
+  # the puller finishes; the next inspect_machine call backfills).
+  @doc false
+  def image_ref_from_create_response(body) when is_map(body) do
+    requested = get_in(body, ["config", "image"])
+    digest = get_in(body, ["image_ref", "digest"])
+    compose_image_ref(requested, digest)
+  end
+
+  def image_ref_from_create_response(_), do: nil
+
+  @doc """
+  Compose a content-addressed image string from the requested image +
+  the resolved digest. Public so the backfill task and create-machine
+  path share the same shape. Returns nil only when both pieces are
+  missing.
+  """
+  @spec compose_image_ref(String.t() | nil, String.t() | nil) :: String.t() | nil
+  def compose_image_ref(nil, nil), do: nil
+  def compose_image_ref(requested, nil) when is_binary(requested), do: requested
+  def compose_image_ref(nil, digest) when is_binary(digest), do: digest
+
+  def compose_image_ref(requested, digest) when is_binary(requested) and is_binary(digest) do
+    # Idempotent — if the requested string already carries the digest
+    # (e.g., a re-run of the backfill task feeding the prior composite
+    # string back through), don't double-append.
+    if String.contains?(requested, "@" <> digest) do
+      requested
+    else
+      "#{requested}@#{digest}"
     end
   end
 

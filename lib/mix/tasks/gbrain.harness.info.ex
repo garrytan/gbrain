@@ -152,6 +152,7 @@ defmodule Mix.Tasks.Gbrain.Harness.Info do
       {"status", m.status},
       {"external_id", m.external_id || "(unset)"},
       {"endpoint_url", m.endpoint_url || "(unset)"},
+      {"image_ref", m.image_ref || "(unset)"},
       {"last_healthy_at", format_datetime(m.last_healthy_at)}
     ]
   end

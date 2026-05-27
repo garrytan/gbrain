@@ -41,8 +41,22 @@ defmodule GBrain.Infra.MachineAdapter do
 
   @callback destroy_volume(volume_id(), opts :: keyword()) :: :ok | {:error, term()}
 
+  @typedoc """
+  Result of a successful `create_machine/2`. `:image_ref` is optional
+  and, when present, carries the platform's resolved content-addressed
+  image string (e.g. `registry.fly.io/runtime:latest@sha256:abc…` on
+  Fly) — what the platform *actually* pulled, not the tag we asked
+  for. Adapters that don't surface a digest at create time may omit
+  it; the Machines facade falls back to the requested image string.
+  """
+  @type create_result :: %{
+          required(:id) => machine_id(),
+          required(:endpoint) => endpoint(),
+          optional(:image_ref) => String.t() | nil
+        }
+
   @callback create_machine(name :: name(), opts :: keyword()) ::
-              {:ok, %{id: machine_id(), endpoint: endpoint()}} | {:error, term()}
+              {:ok, create_result()} | {:error, term()}
 
   @callback start_machine(machine_id(), opts :: keyword()) :: :ok | {:error, term()}
   @callback stop_machine(machine_id(), opts :: keyword()) :: :ok | {:error, term()}
