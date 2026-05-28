@@ -10,13 +10,35 @@ Get the GBrain dev environment running on macOS. Run each step in order; skip an
 
 GBrain provisions every tenant brain as a Docker container, so a working docker daemon is a hard requirement — not optional. On macOS we use **Colima** (open-source, no Docker Desktop license).
 
-## Fast path
+## Running this skill
 
-```bash
-./bin/setup
-```
+This skill is meant to be **driven**, not just read aloud. The goal is a working dev environment — recovering from whatever breaks on the way there.
 
-Runs every step below in order, idempotently — Homebrew packages, Postgres + the DB role, Colima, `.envrc`, 1Password sign-in, then `mix setup`. Safe to re-run. Steps 1–6 below are the same thing by hand, for when you want to understand a failure or you're not on macOS. (The two access grants in Step 7 — 1Password vault + Fly org — still need an admin; nothing automates those.)
+1. **Run the one-command bootstrap:**
+
+   ```bash
+   ./bin/setup
+   ```
+
+   It's idempotent — re-run it after fixing anything; finished steps no-op. It does Steps 1–6 below in order: Homebrew packages, Postgres + the DB role, Colima, `.envrc`, 1Password sign-in, then `mix setup` (deps, the dev key from 1Password, database, assets, runtime image).
+
+2. **`op signin` is a human step.** It needs Touch ID / a browser, which an agent can't drive. When `bin/setup` reaches it — or `mix setup`'s key fetch reports `1Password session not active` — ask the user to run `! op signin` in their own session, then re-run `./bin/setup`.
+
+3. **When it finishes,** run the Step 8 checklist to confirm.
+
+### When a step fails
+
+`bin/setup` stops at the first failure (`set -e`). Read the last command's output and fix the cause — most failures are in **Common stumbles** at the bottom (Postgres role, Colima down, missing `op`, vault access). Then re-run `./bin/setup`. The manual Steps 1–6 are the per-step detail for anything the stumble list doesn't cover.
+
+### When `bin/setup` *itself* is broken
+
+The manual **Steps 1–6 are the source of truth** — `bin/setup` is just those steps automated. If the script errors on something benign, exits early, has drifted from reality (a renamed package, a step that no longer matches), or won't parse:
+
+1. `bash -n bin/setup` to catch syntax errors.
+2. Get unblocked by running the relevant manual step(s) below by hand — they define the correct behavior.
+3. **Fix `bin/setup` to match** so the next person gets a working one-command path, and commit the repair. A bootstrap script nobody fixes is worse than none.
+
+(The two access grants in Step 7 — 1Password vault + Fly org — always need an admin; nothing automates those.)
 
 ## Step 1: Install system dependencies
 
