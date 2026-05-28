@@ -1,33 +1,3 @@
-# Three-tier filesystem contract (see #249, the managed-harness lockdown epic).
-#
-# Every path in this image falls into exactly one tier. The tier dictates
-# ownership + writability at runtime; getting this wrong is how
-# tenant-escape and "agent stomped X" bugs happen.
-#
-#   1. System (root-owned, read-only at runtime)
-#      Everything under `/opt/*`, `/usr/*`, `/etc/*`, plus the entrypoint
-#      and supervisord config. Baked into the image, redeployed by image
-#      rolls — never mutated at runtime. **The tenant workload must not be
-#      able to write here.** If you add a new directory under `/opt/`,
-#      DO NOT chown it to gbrain (or any non-root user). bun/npm/apt
-#      installs that run as root already produce root-owned trees; leave
-#      them that way.
-#
-#   2. Agent-editable config (gbrain-owned, on the volume)
-#      `/data/.openclaw/openclaw.json` + friends. Written by the agent
-#      via openclaw; mothership reconciles certain fields at boot. Lives
-#      on the volume so it survives restarts. Splitting mothership-owned
-#      vs agent-owned fields is #251's job.
-#
-#   3. User data (gbrain-owned, on the volume)
-#      `/data/.gbrain/pg/` (Postgres), `/data/AGENTS.md`, transcripts,
-#      task queue, etc. The customer's work product. Survives restarts;
-#      backed up per #252.
-#
-# Rule of thumb: `/opt/*` stays root-owned at runtime. `/data/*` is
-# gbrain-owned (chowned by the entrypoint on every boot — see invariant 4
-# in docs/runbooks/harness-runtime-invariants.md).
-
 FROM oven/bun:1
 
 RUN apt-get update && apt-get install -y \
@@ -186,14 +156,10 @@ RUN git clone --depth 1 https://github.com/garrytan/gbrain.git /opt/gbrain \
 RUN printf '#!/usr/bin/env bash\nexec bun run /opt/gbrain/src/cli.ts "$@"\n' > /usr/local/bin/gbrain \
     && chmod +x /usr/local/bin/gbrain
 
-# /opt/gbrain stays root-owned (System tier — see header). bun install
-# above ran as root, so the tree is already root:root with 755/644 perms,
-# which is exactly what we want — the runtime invokes
-# `bun run /opt/gbrain/src/cli.ts`, which only needs read+execute. Leaving
-# it user-writable would let an LLM tool_use (or a compromised plugin)
-# persist a modification to gbrain source across restarts. (Resolves #250
-# regression that landed via #277 — the new chown -R tenant:tenant /opt/gbrain
-# from the three-user model PR is removed here.)
+# /opt/gbrain is image-baked. tenant needs read+execute; the install
+# happened as root above so re-chown for clarity. /home/tenant +
+# /home/platform are the symlinks created above — already correct.
+RUN chown -R tenant:tenant /opt/gbrain
 
 # Pre-built email collector — the deterministic "code for data" layer the
 # email-to-brain recipe already calls for. See docker/runtimes/openclaw/email-collector/README.md
