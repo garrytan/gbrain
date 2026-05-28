@@ -37,23 +37,6 @@ defmodule GBrain.HarnessControl.AuthorizationTest do
     end
   end
 
-  describe "security_audit_record" do
-    test "allowed only for :system" do
-      assert :ok = Authorization.authorize(:system, :security_audit_record)
-    end
-
-    test "forbidden for plugin, agent, and users (boot-audit is system-only)" do
-      assert {:error, :forbidden} =
-               Authorization.authorize(:plugin, :security_audit_record)
-
-      assert {:error, :forbidden} =
-               Authorization.authorize(:agent, :security_audit_record)
-
-      assert {:error, :forbidden} =
-               Authorization.authorize({:user, %{id: 1}}, :security_audit_record)
-    end
-  end
-
   describe "default deny" do
     test "unknown operation is forbidden for every actor" do
       for actor <- [:plugin, :agent, {:user, %{id: 1}}, :system] do

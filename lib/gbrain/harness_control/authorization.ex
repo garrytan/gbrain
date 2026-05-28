@@ -50,15 +50,6 @@ defmodule GBrain.HarnessControl.Authorization do
   # Allowed for any caller that could have requested.
   def authorize(_, :approval_await, _), do: :ok
 
-  # ── Security audit ──────────────────────────────────────────────
-
-  # Boot-time security audit recording is system-only. The agent
-  # inside the harness must not be able to forge findings.
-  def authorize(:system, :security_audit_record, _), do: :ok
-  def authorize(:plugin, :security_audit_record, _), do: {:error, :forbidden}
-  def authorize(:agent, :security_audit_record, _), do: {:error, :forbidden}
-  def authorize({:user, _}, :security_audit_record, _), do: {:error, :forbidden}
-
   # ── Default deny ────────────────────────────────────────────────
 
   def authorize(_actor, _operation, _harness), do: {:error, :forbidden}
