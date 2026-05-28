@@ -27,23 +27,22 @@ config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Docker
 
 # Runtime layout detection (issue #263 — three-user model).
 #
-# A list of image_ref patterns (regex or binary substring) that mark a
-# brain as running the v2 substrate (three-user: platform/tenant/root,
-# /data/{platform,tenant}). Anything not matching falls back to v1
-# (legacy single-user `gbrain` + `/data/.{openclaw,gbrain}`).
+# A list of image_ref patterns (regex or binary substring) that would
+# mark a brain as running the v2 substrate (three-user: platform/tenant/
+# root, /data/{platform,tenant}).
 #
-# Default: empty list — fail-closed on v1. Per-target config (see
-# `config/runtime.exs` and `targets/<target>/...`) appends digests/
-# tags published by `mix gbrain.runtime.publish` to flip newly-
-# provisioned brains to v2. Dev's locally-built image is recognized
-# via its `:dev` tag below — `mix gbrain.runtime.build` always builds
-# the v2 substrate from the current Dockerfile, so the local image
-# is always v2.
+# **As of 2026-05-28 the v2 substrate is parked on `v2-substrate-on-ice`
+# branch and reverted from main.** The current Dockerfile builds the v1
+# layout (single `gbrain` user, /data/.openclaw, /data/.gbrain), so this
+# list MUST stay empty — any pattern that matches would route exec calls
+# to a `:platform` user that doesn't exist in the v1 image, and would
+# break pairing / health / every exec path.
+#
+# If/when v2 is un-parked, add the v2 image patterns (digests or `:dev`)
+# back here at the same time as the v2 Dockerfile lands.
 #
 # See `GBrain.Machines.runtime_layout/1`.
-config :gbrain, :runtime_layout_v2_image_refs, [
-  ~r/gbrain-runtime[^:]*:dev$/
-]
+config :gbrain, :runtime_layout_v2_image_refs, []
 
 # Allow-list of email addresses with access to the /admin section.
 # Anyone signed in as any other email gets a 404 for the whole
