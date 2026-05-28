@@ -120,7 +120,6 @@ Two corollaries that follow from this:
 - **[docs/runbooks/runtime-image.md](docs/runbooks/runtime-image.md)** — Build/publish/verify the per-agent Docker images tenants boot from. **Start here when a harness is stuck in `:provisioning`.**
 - **[docs/runbooks/runtime-upgrade.md](docs/runbooks/runtime-upgrade.md)** — Rolling back a runtime upgrade when an image regression ships. **Start here when `mix gbrain.fleet.upgrade` halted or a wave's smoke failed.**
 - **[docs/runbooks/harness-runtime-invariants.md](docs/runbooks/harness-runtime-invariants.md)** — Hard-won rules the harness runtime container must satisfy. **Read before changing anything under `docker/runtimes/<id>/` or the mothership's container-exec code path.**
-- **[docs/runbooks/tenant-volume-snapshots.md](docs/runbooks/tenant-volume-snapshots.md)** — In-platform backup story: what gets snapshotted, retention defaults, GC, restore (Phase 2). **Read before changing `Adapters.Fly.create_volume/2`, `Fleet.Snapshots`, or proposing a fine-grain backup design.**
 - **[docs/workflow.md](docs/workflow.md)** — How GitHub issues, ADRs, and the org-level project board fit together. **Read before filing new work.** TL;DR: actionable work is issues on the [gbrain board](https://github.com/orgs/overtonxyz/projects/2); long-form design lives in `docs/decisions/<NNNN>-<slug>.md` only when an issue body isn't enough.
 - **[docs/decisions/](docs/decisions/)** — ADR-style decision records for load-bearing why-this-and-not-that calls. Most work doesn't need one.
 

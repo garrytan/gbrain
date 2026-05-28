@@ -47,7 +47,6 @@ defmodule GBrain do
       Harnesses.Message,
       Harnesses.Messages,
       Harnesses.OpenClaw,
-      Harnesses.OpenClaw.Config.MothershipFields,
       Harnesses.OpenClaw.Credential,
       Harnesses.PendingRegistry,
       Fleet,
