@@ -42,7 +42,6 @@ defmodule GBrain.Infra.Adapters.Fly do
   @behaviour GBrain.Infra.MachineAdapter
 
   alias GBrain.Infra.Adapters.Fly.Safety
-  alias GBrain.Infra.KernelPosture
 
   require Logger
 
@@ -345,28 +344,11 @@ defmodule GBrain.Infra.Adapters.Fly do
         config_block
       end
 
-    body = %{
+    %{
       "name" => name,
       "region" => region,
       "config" => config_block
     }
-
-    # Per-runtime kernel posture (drop caps, seccomp, read-only
-    # paths). On Fly today this is a documented no-op — the
-    # Machines API doesn't expose the relevant fields — but the
-    # call site exists so a future Fly release lights up the fence
-    # without changing every create_machine caller. See
-    # `GBrain.Infra.KernelPosture.for_fly/2`.
-    apply_kernel_posture(body, opts, image)
-  end
-
-  defp apply_kernel_posture(body, opts, image) do
-    runtime_id = opts[:runtime_id] || KernelPosture.runtime_id_from_image(image)
-
-    case runtime_id do
-      nil -> body
-      id -> KernelPosture.for_fly(body, KernelPosture.for_runtime!(id))
-    end
   end
 
   @impl true
