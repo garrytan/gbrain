@@ -338,6 +338,90 @@ defmodule GBrain.MachinesTest do
                &match?({:exec, "mach-1", ["ls", "-la"], _}, &1)
              )
     end
+
+    test "defaults :as to :gbrain on legacy v1 brains (no image_ref match)", %{agent: agent} do
+      # No v2 patterns configured → image_ref doesn't match → :v1 → :gbrain.
+      Application.put_env(:gbrain, :runtime_layout_v2_image_refs, [])
+      on_exit(fn -> Application.delete_env(:gbrain, :runtime_layout_v2_image_refs) end)
+
+      machine = %Machine{id: 1, external_id: "mach-1", image_ref: "registry.fly.io/old:abc"}
+
+      assert {:ok, _} = Machines.exec(machine, ["ls"])
+
+      assert Enum.any?(Stub.calls(agent), fn
+               {:exec, "mach-1", ["ls"], opts} -> Keyword.get(opts, :as) == :gbrain
+               _ -> false
+             end)
+    end
+
+    test "defaults :as to :platform on v2 brains (image_ref matches pattern)", %{agent: agent} do
+      Application.put_env(:gbrain, :runtime_layout_v2_image_refs, [~r/runtime-openclaw:v2/])
+      on_exit(fn -> Application.delete_env(:gbrain, :runtime_layout_v2_image_refs) end)
+
+      machine = %Machine{
+        id: 1,
+        external_id: "mach-1",
+        image_ref: "registry.fly.io/gbrain-runtime-openclaw:v2-sha"
+      }
+
+      assert {:ok, _} = Machines.exec(machine, ["ls"])
+
+      assert Enum.any?(Stub.calls(agent), fn
+               {:exec, "mach-1", ["ls"], opts} -> Keyword.get(opts, :as) == :platform
+               _ -> false
+             end)
+    end
+
+    test "explicit :as opt overrides the default", %{agent: agent} do
+      machine = %Machine{id: 1, external_id: "mach-1", image_ref: "anything"}
+
+      assert {:ok, _} = Machines.exec(machine, ["openclaw", "gateway", "health"], as: :tenant)
+
+      assert Enum.any?(Stub.calls(agent), fn
+               {:exec, "mach-1", _cmd, opts} -> Keyword.get(opts, :as) == :tenant
+               _ -> false
+             end)
+    end
+  end
+
+  describe "runtime_layout/1" do
+    setup do
+      prior = Application.get_env(:gbrain, :runtime_layout_v2_image_refs, [])
+      on_exit(fn -> Application.put_env(:gbrain, :runtime_layout_v2_image_refs, prior) end)
+      :ok
+    end
+
+    test "nil image_ref → :v1 (legacy default; can't claim v2 without evidence)" do
+      assert Machines.runtime_layout(%Machine{image_ref: nil}) == :v1
+    end
+
+    test "empty patterns config → all brains classified :v1" do
+      Application.put_env(:gbrain, :runtime_layout_v2_image_refs, [])
+      assert Machines.runtime_layout(%Machine{image_ref: "anything:latest"}) == :v1
+    end
+
+    test "regex pattern match → :v2" do
+      Application.put_env(:gbrain, :runtime_layout_v2_image_refs, [~r/:v2-/])
+
+      assert Machines.runtime_layout(%Machine{image_ref: "img:v2-abc"}) == :v2
+      assert Machines.runtime_layout(%Machine{image_ref: "img:v1-abc"}) == :v1
+    end
+
+    test "binary substring pattern match → :v2" do
+      Application.put_env(:gbrain, :runtime_layout_v2_image_refs, ["runtime-openclaw:dev"])
+
+      assert Machines.runtime_layout(%Machine{image_ref: "gbrain-runtime-openclaw:dev"}) == :v2
+      assert Machines.runtime_layout(%Machine{image_ref: "gbrain-runtime-openclaw:latest"}) == :v1
+    end
+
+    test "matches against any pattern in the list" do
+      Application.put_env(:gbrain, :runtime_layout_v2_image_refs, [
+        ~r/^never-matches/,
+        "openclaw:dev"
+      ])
+
+      assert Machines.runtime_layout(%Machine{image_ref: "x/openclaw:dev"}) == :v2
+    end
   end
 
   # ── endpoint/1 (Harness) ───────────────────────────────────────────

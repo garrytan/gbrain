@@ -40,13 +40,6 @@ defmodule GBrain.Machines.Machine do
     field :memory_mb, :integer
     field :volume_gb, :integer
 
-    # Runtime substrate version, cached after first exec into the
-    # brain. The image self-declares via /etc/gbrain-runtime-layout;
-    # we read it once and stamp here so subsequent execs don't pay the
-    # round-trip. Nil → not yet discovered (rediscovered on next exec).
-    # `recreate_machine` clears this so a new image's layout reasserts.
-    field :runtime_layout, :string
-
     has_one :fly_detail, GBrain.Machines.FlyDetail, foreign_key: :machine_id
     has_one :health, GBrain.Machines.Health, foreign_key: :machine_id
     has_many :transitions, GBrain.Machines.Transition, foreign_key: :machine_id

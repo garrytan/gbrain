@@ -27,24 +27,8 @@ defmodule GBrain.Harnesses.OpenClaw do
   alias GBrain.Machines
 
   @default_agent "main"
-
-  # The brain (via `entrypoint.sh`'s stomp) sets agents.defaults.model
-  # to sonnet-4-6, and openclaw's anthropic plugin then auto-resolves
-  # thinking + timeout to model-appropriate values (adaptive thinking
-  # for sonnet-4-6, sane long-running timeouts, etc.). We don't override
-  # those from the caller side unless the caller explicitly passes
-  # `thinking:` or `timeout_seconds:` — overriding silently would shadow
-  # the brain's own defaults and re-create the drift class that bit us
-  # repeatedly through May 2026 (custom-provider-name, default-haiku,
-  # `thinking: "minimal"`).
-  #
-  # Belt for the timeout: the WS client still needs a wall-clock
-  # ceiling on how long to wait for the final response. We pick 630s
-  # (matches openclaw's documented 600s server-side default + 30s
-  # slack) but DO NOT send that ceiling as the `timeout` param — the
-  # brain decides.
-  @client_timeout_seconds 600
-  @client_timeout_slack_ms 30_000
+  @default_thinking "minimal"
+  @default_timeout_seconds 600
 
   @doc """
   Send a chat message to the harness's agent and return its reply.
@@ -59,11 +43,11 @@ defmodule GBrain.Harnesses.OpenClaw do
     * `:session_id` — gateway session key. Required to scope a chat
       to a particular thread; defaults to `"brain-<harness.id>"` so
       ad-hoc callers still work.
-    * `:thinking` — `"off"|"minimal"|"low"|"medium"|"high"|"xhigh"|"adaptive"`.
-      Default: omit, let openclaw's per-model default fire (adaptive
-      for sonnet-4-6, etc.).
-    * `:timeout_seconds` — server-side per-run timeout. Default: omit,
-      let the brain's `agents.defaults.timeoutSeconds` decide.
+    * `:thinking` — `"off"|"minimal"|"low"|"medium"|"high"|"xhigh"`.
+      Default `"minimal"`.
+    * `:timeout_seconds` — server-side per-run timeout. Default 600
+      (matches openclaw's `agents.defaults.timeoutSeconds`); turns
+      that fetch + summarize multi-page PDFs blow past 120s easily.
 
   Wire shape pinned: openclaw v3 protocol, method name `"agent"`. If
   openclaw moves the method, change it here in one place.
@@ -72,23 +56,19 @@ defmodule GBrain.Harnesses.OpenClaw do
   def chat(%Harness{} = harness, message, opts \\ []) when is_binary(message) do
     agent_id = Keyword.get(opts, :agent, @default_agent)
     session_id = Keyword.get(opts, :session_id, "brain-#{harness.id}")
+    thinking = Keyword.get(opts, :thinking, @default_thinking)
+    timeout_seconds = Keyword.get(opts, :timeout_seconds, @default_timeout_seconds)
 
-    # Build params with only what the caller explicitly set, so the
-    # brain's own defaults apply for anything we don't name.
-    params =
-      %{
-        "message" => message,
-        "idempotencyKey" => new_idempotency_key(),
-        "agentId" => agent_id,
-        "sessionId" => session_id
-      }
-      |> maybe_put("thinking", opts[:thinking])
-      |> maybe_put("timeout", opts[:timeout_seconds])
+    params = %{
+      "message" => message,
+      "idempotencyKey" => new_idempotency_key(),
+      "agentId" => agent_id,
+      "sessionId" => session_id,
+      "thinking" => thinking,
+      "timeout" => timeout_seconds
+    }
 
-    client_timeout_ms =
-      (opts[:timeout_seconds] || @client_timeout_seconds) * 1_000 + @client_timeout_slack_ms
-
-    final_timeout_ms = client_timeout_ms
+    final_timeout_ms = timeout_seconds * 1_000 + 30_000
 
     with {:ok, %{endpoint_url: url}} <- Machines.endpoint(harness),
          {:ok, token} <- AgentControl.auth_token(harness),
@@ -107,9 +87,6 @@ defmodule GBrain.Harnesses.OpenClaw do
   defp new_idempotency_key do
     16 |> :crypto.strong_rand_bytes() |> Base.encode16(case: :lower)
   end
-
-  defp maybe_put(map, _key, nil), do: map
-  defp maybe_put(map, key, value), do: Map.put(map, key, value)
 
   # The final `res` payload for the `agent` method has shape:
   #   %{"runId" => _, "status" => "ok"|"error", "summary" => _, "result" => _}
