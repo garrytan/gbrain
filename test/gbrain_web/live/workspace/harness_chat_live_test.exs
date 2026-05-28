@@ -8,43 +8,13 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
   alias GBrain.Machines
   alias GBrain.Harnesses.{Chats, Harness}
   alias GBrain.Machines.Machine
+  alias GBrain.Harnesses.Message
   alias GBrain.Repo
-  alias GBrain.Timeline
-  alias GBrain.Timeline.Event, as: TimelineEvent
   alias Oban.Job
 
   defp session_as(conn, user) do
     sign_in(conn, user)
   end
-
-  # ── Post-#173 timeline seeding ────────────────────────────────
-  # Tests that historically inserted directly into `openclaw_messages`
-  # now seed `timeline_events` so the LV (which reads ONLY the brain
-  # timeline) renders them on mount. Returns the loaded event.
-  defp seed_text!(harness, chat, actor_kind, actor_user_id, content, opts) do
-    occurred_at = Keyword.get_lazy(opts, :occurred_at, &DateTime.utc_now/0)
-
-    {:ok, event} =
-      Timeline.create_text_message(harness, %{
-        actor_kind: actor_kind,
-        actor_user_id: actor_user_id,
-        content: content,
-        thread_id: chat.openclaw_session_id,
-        occurred_at: occurred_at,
-        completed_at: occurred_at
-      })
-
-    Repo.preload(event, :actor_user)
-  end
-
-  defp seed_user_text!(harness, chat, user, content, opts \\ []),
-    do: seed_text!(harness, chat, :user, user.id, content, opts)
-
-  defp seed_agent_text!(harness, chat, content, opts \\ []),
-    do: seed_text!(harness, chat, :agent, nil, content, opts)
-
-  defp seed_system_text!(harness, chat, content, opts \\ []),
-    do: seed_text!(harness, chat, :system, nil, content, opts)
 
   # Insert a running machine for the brain. status :running + external_id
   # set mirrors what `Harnesses.provision/1` produces after a successful
@@ -186,18 +156,10 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       assert html =~ "thinking…"
       assert html =~ "animate-bounce"
 
-      # send_message writes a `:user` text-message event into the brain
-      # timeline (post-#173, the only persistence path). The async
-      # assistant call usually adds a follow-up :system error event in
-      # tests because there's no real gateway behind the machine — find
-      # the user event among the rows.
-      user_event =
-        harness
-        |> Timeline.list_for_display()
-        |> Enum.find(&(&1.actor_kind == :user))
+      assert %Message{user_id: uid} =
+               Repo.get_by(Message, harness_id: harness.id, role: :user, content: "Hello brain")
 
-      assert user_event.actor_user_id == user.id
-      assert user_event.body.content == "Hello brain"
+      assert uid == user.id
     end
 
     test "rate-limits chat sends per user", %{conn: conn} do
@@ -228,20 +190,14 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
 
       count =
         Repo.one(
-          from(e in TimelineEvent,
-            where:
-              e.harness_id == ^harness.id and e.event_type == :text_message and
-                e.actor_kind == :user,
-            select: count(e.id)
+          from(m in Message,
+            where: m.harness_id == ^harness.id and m.role == :user,
+            select: count(m.id)
           )
         )
 
       assert count == 20
-
-      refute Enum.find(
-               Timeline.list_for_display(harness),
-               &(&1.body && &1.body.content == "one too many")
-             )
+      refute Repo.get_by(Message, harness_id: harness.id, content: "one too many")
     end
 
     test "renders existing messages on mount", %{conn: conn} do
@@ -250,7 +206,15 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       harness = harness_fixture(org)
       _machine = running_machine!(harness)
 
-      _ = seed_user_text!(harness, Chats.default(harness), user, "earlier note")
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: user.id,
+          content: "earlier note"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
@@ -265,12 +229,14 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       harness = harness_fixture(org)
       _machine = running_machine!(harness)
 
-      _ =
-        seed_agent_text!(
-          harness,
-          Chats.default(harness),
-          "Some **bold** and `code` and:\n\n- one\n- two"
-        )
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          content: "Some **bold** and `code` and:\n\n- one\n- two"
+        }
+        |> Message.assistant_changeset()
+        |> Repo.insert()
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
@@ -288,7 +254,15 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       harness = harness_fixture(org)
       _machine = running_machine!(harness)
 
-      _ = seed_user_text!(harness, Chats.default(harness), user, "I love **markdown**")
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: user.id,
+          content: "I love **markdown**"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
@@ -565,7 +539,14 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       harness = harness_fixture(org)
       _machine = running_machine!(harness)
 
-      _ = seed_system_text!(harness, Chats.default(harness), "Gateway closed unexpectedly")
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          content: "Gateway closed unexpectedly"
+        }
+        |> Message.system_changeset()
+        |> Repo.insert()
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
@@ -594,16 +575,30 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       harness = harness_fixture(org)
       _machine = running_machine!(harness)
 
-      chat = Chats.default(harness)
-      now = DateTime.utc_now() |> DateTime.truncate(:second)
-      _ = seed_user_text!(harness, chat, me, "from me", occurred_at: now)
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: me.id,
+          content: "from me"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
 
-      _ =
-        seed_user_text!(harness, chat, teammate, "from teammate",
-          occurred_at: DateTime.add(now, 1)
-        )
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: teammate.id,
+          content: "from teammate"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
 
-      _ = seed_agent_text!(harness, chat, "from the brain", occurred_at: DateTime.add(now, 2))
+      {:ok, _} =
+        %{harness_id: harness.id, chat_id: Chats.default(harness).id, content: "from the brain"}
+        |> Message.assistant_changeset()
+        |> Repo.insert()
 
       {:ok, _view, html} =
         live(session_as(conn, me), ~p"/workspace/harnesses/#{harness.id}/chats")
@@ -1095,7 +1090,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
     # message exercises the matching `handle_info/2` clause directly —
     # no need to stand up the full broadcast graph.
 
-    test "incoming timeline event on the same chat appends to the transcript",
+    test "incoming chat message on the same chat appends to the transcript",
          %{conn: conn} do
       user = user_fixture(name: "Brad")
       org = org_fixture(creator: user)
@@ -1106,9 +1101,13 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       chat = Chats.default(harness)
-      event = seed_agent_text!(harness, chat, "broadcast reply")
 
-      send(view.pid, {:harness_event, :timeline_event, event})
+      {:ok, msg} =
+        %{harness_id: harness.id, chat_id: chat.id, content: "broadcast reply"}
+        |> Message.assistant_changeset()
+        |> Repo.insert()
+
+      send(view.pid, {:harness_event, :message, msg})
 
       html = render(view)
       assert html =~ "broadcast reply"
@@ -1116,7 +1115,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       refute html =~ "thinking…"
     end
 
-    test "incoming timeline event on a different chat doesn't pollute this view",
+    test "incoming chat message on a different chat doesn't pollute this view",
          %{conn: conn} do
       user = user_fixture()
       org = org_fixture(creator: user)
@@ -1134,8 +1133,12 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
           ~p"/workspace/harnesses/#{harness.id}/chats/#{main_chat.id}"
         )
 
-      event = seed_agent_text!(harness, other_chat, "not-for-us-marker")
-      send(view.pid, {:harness_event, :timeline_event, event})
+      {:ok, msg} =
+        %{harness_id: harness.id, chat_id: other_chat.id, content: "not-for-us-marker"}
+        |> Message.assistant_changeset()
+        |> Repo.insert()
+
+      send(view.pid, {:harness_event, :message, msg})
 
       html = render(view)
       refute html =~ "not-for-us-marker"
@@ -1321,10 +1324,8 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       |> render_submit()
 
       assert Repo.aggregate(
-               from(e in TimelineEvent,
-                 where:
-                   e.harness_id == ^harness.id and
-                     e.event_type == :text_message and e.actor_kind == :user
+               from(m in Message,
+                 where: m.harness_id == ^harness.id and m.role == :user
                ),
                :count,
                :id
@@ -1358,11 +1359,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
 
       # The flash lives in the root layout, so the inline assertion is on
       # what we can observe from the LV diff: the message did NOT land.
-      refute Enum.find(
-               Timeline.list_for_display(harness),
-               &(&1.body && &1.body.content == "you there?")
-             )
-
+      refute Repo.get_by(Message, content: "you there?")
       # The render result itself doesn't crash — the LV stays on the
       # chat page rather than redirecting.
       assert html =~ ~s(name="chat[content]")
@@ -1474,12 +1471,50 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       harness = harness_fixture(org)
       _machine = running_machine!(harness)
 
-      _ = seed_user_text!(harness, Chats.default(harness), user, "hi")
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: user.id,
+          content: "hi"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
 
       {:ok, _view, html} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
       assert html =~ "no-name@example.com"
+    end
+  end
+
+  describe "silent pane history" do
+    # When the brain is silent but already has chat history, the pane
+    # surfaces a compact transcript so the user knows the conversation
+    # didn't disappear. Different layout than the chat-pane message
+    # list — role-prefixed plain text, no avatars.
+
+    test "renders existing messages under a History header", %{conn: conn} do
+      user = user_fixture(name: "Brad")
+      org = org_fixture(creator: user)
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness, health: :unreachable)
+
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: user.id,
+          content: "an earlier turn"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
+
+      {:ok, _view, html} =
+        live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      assert html =~ "History"
+      assert html =~ "an earlier turn"
     end
   end
 
@@ -1590,10 +1625,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       |> form("form[phx-submit=send]", chat: %{content: "first turn"})
       |> render_submit()
 
-      assert Enum.find(
-               Timeline.list_for_display(harness),
-               &(&1.body && &1.body.content == "first turn")
-             )
+      assert Repo.get_by(Message, harness_id: harness.id, content: "first turn")
     end
   end
 
@@ -1612,8 +1644,8 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       {:ok, view, _} =
         live(session_as(conn, user), ~p"/workspace/harnesses/#{harness.id}/chats")
 
-      # `Timeline.TextMessage.changeset/2` caps content at 64_000 chars.
-      over_limit = String.duplicate("a", 64_001)
+      # `Message.user_changeset/1` caps content at 32_000 chars.
+      over_limit = String.duplicate("a", 32_001)
 
       html =
         view
@@ -1623,10 +1655,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       # Side effect we can observe: nothing landed in the DB. The
       # `{:error, _changeset}` clause flashes via the root layout —
       # not visible in `render_submit/1` — so we assert on persistence.
-      refute Enum.find(
-               Timeline.list_for_display(harness),
-               &(&1.body && &1.body.content == over_limit)
-             )
+      refute Repo.get_by(Message, harness_id: harness.id, content: over_limit)
 
       # Composer survived (didn't crash, didn't redirect).
       assert html =~ ~s(name="chat[content]")
@@ -1676,9 +1705,17 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       harness = harness_fixture(org)
       _machine = running_machine!(harness)
 
-      _ = seed_user_text!(harness, Chats.default(harness), author, "ghost in the thread")
+      {:ok, _} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: author.id,
+          content: "ghost in the thread"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
 
-      # ON DELETE nilify_all on the FK — the event survives the
+      # ON DELETE nilify_all on the FK — the message survives the
       # user vanishing, and the LV has to render something sensible.
       Repo.delete!(author)
 
@@ -1688,6 +1725,52 @@ defmodule GBrainWeb.Workspace.HarnessChatLiveTest do
       assert html =~ "ghost in the thread"
       assert html =~ "Someone"
       refute html =~ "Doomed"
+    end
+  end
+
+  describe "PubSub :message ensure_user_loaded" do
+    # When the message broadcast lands with an unpreloaded user
+    # association (the broadcaster doesn't always preload), the LV
+    # re-preloads via `ensure_user_loaded/1`. Without it, rendering
+    # the avatar/author would crash on a NotLoaded struct.
+
+    test "broadcast user message without a preloaded user still renders the author name",
+         %{conn: conn} do
+      author = user_fixture(name: "Inbound Person")
+      viewer = user_fixture(name: "Viewer")
+      org = org_fixture(creator: viewer)
+
+      {:ok, _} =
+        %{org_id: org.id, user_id: author.id, role: :member}
+        |> GBrain.Orgs.Membership.changeset()
+        |> Repo.insert()
+
+      harness = harness_fixture(org)
+      _machine = running_machine!(harness)
+
+      {:ok, view, _} =
+        live(session_as(conn, viewer), ~p"/workspace/harnesses/#{harness.id}/chats")
+
+      # Insert via the raw changeset so `:user` stays as a NotLoaded
+      # struct — Repo.insert returns the inserted struct without
+      # preloading associations.
+      {:ok, msg} =
+        %{
+          harness_id: harness.id,
+          chat_id: Chats.default(harness).id,
+          user_id: author.id,
+          content: "from-the-wire"
+        }
+        |> Message.user_changeset()
+        |> Repo.insert()
+
+      assert match?(%Ecto.Association.NotLoaded{}, msg.user)
+
+      send(view.pid, {:harness_event, :message, msg})
+
+      html = render(view)
+      assert html =~ "from-the-wire"
+      assert html =~ "Inbound Person"
     end
   end
 

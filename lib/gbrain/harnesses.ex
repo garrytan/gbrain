@@ -450,6 +450,11 @@ defmodule GBrain.Harnesses do
     to: GBrain.Harnesses.Messages,
     as: :send
 
+  def list_messages(chat, opts \\ []), do: GBrain.Harnesses.Messages.list(chat, opts)
+
+  def list_messages_before(chat, before_id, opts \\ []),
+    do: GBrain.Harnesses.Messages.list_before(chat, before_id, opts)
+
   defdelegate thinking?(harness), to: GBrain.Harnesses.Messages, as: :pending?
   defdelegate system_message(harness, chat, content), to: GBrain.Harnesses.Messages, as: :system
   defdelegate inject_context(harness, chat, note), to: GBrain.Harnesses.Messages

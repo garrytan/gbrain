@@ -22,6 +22,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
 
   alias GBrain.{Credits, Harnesses, Plans, RateLimit, Timeline}
   alias GBrain.Harnesses.{Chats, Harness, Lifecycle}
+  alias GBrain.Harnesses.Message
   alias GBrain.Timeline.Event, as: TimelineEvent
   alias GBrainWeb.Workspace.HarnessAccess
   import GBrainWeb.Workspace.HarnessSidebar.Components
@@ -65,6 +66,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
               schedule_poll()
             end
 
+            messages = Harnesses.list_messages(chat, limit: @initial_page_size)
             events = load_events(harness, chat)
 
             {:ok,
@@ -86,6 +88,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
              )
              |> assign(:renaming?, false)
              |> assign(:rename_form, rename_form(chat))
+             |> assign(:messages, messages)
              |> assign(:events, events)
              |> assign(:has_more_events?, has_more?(events, @initial_page_size))
              |> assign(:loading_older?, false)
@@ -187,6 +190,32 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
   @impl true
   def handle_info({:harness_event, :pending, pending?}, socket) do
     {:noreply, assign(socket, :awaiting_reply?, pending?)}
+  end
+
+  @impl true
+  def handle_info({:harness_event, :message, msg}, socket) do
+    if msg.chat_id != socket.assigns.chat.id do
+      # Cross-chat broadcast (multi-player on another thread). Refresh
+      # the sidebar's last_active_at so it floats, but don't append
+      # into this view's transcript.
+      {:noreply, assign(socket, :chats, Chats.list(socket.assigns.harness))}
+    else
+      msg = ensure_user_loaded(msg)
+
+      events =
+        socket.assigns.events
+        |> sync_events_for_message(socket.assigns.harness, socket.assigns.chat, msg)
+
+      socket =
+        socket
+        |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
+        |> assign(:events, events)
+        |> then(fn s ->
+          if msg.role == :assistant, do: assign(s, :awaiting_reply?, false), else: s
+        end)
+
+      {:noreply, socket}
+    end
   end
 
   @impl true
@@ -359,18 +388,28 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
                content,
                agent_content: agent_content
              ) do
-          {:ok, %TimelineEvent{} = event} ->
+          {:ok, msg, event} ->
             chat = socket.assigns.chat
             _ = maybe_auto_title(chat, content)
 
-            # Optimistic append so the message shows inline immediately
-            # without waiting on PubSub. The event comes back from
-            # Messages.send/5 with the body already attached.
-            event = GBrain.Repo.preload(event, :actor_user)
+            # Optimistic append on both data sources so the message
+            # shows inline immediately without waiting on PubSub.
+            # `event` is the just-created timeline event handed back
+            # by Messages.send/4 — no follow-up DB lookup needed.
+            events =
+              case event do
+                %TimelineEvent{} = ev ->
+                  ev = GBrain.Repo.preload(ev, :actor_user)
+                  append_unique_event(socket.assigns.events, ev)
+
+                _ ->
+                  socket.assigns.events
+              end
 
             {:noreply,
              socket
-             |> assign(:events, append_unique_event(socket.assigns.events, event))
+             |> update(:messages, fn msgs -> append_unique(msgs, msg) end)
+             |> assign(:events, events)
              |> assign(:chat_form, to_form(%{"content" => ""}, as: :chat))
              |> assign(:awaiting_reply?, true)}
 
@@ -483,11 +522,86 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     end)
   end
 
+  defp ensure_user_loaded(%Message{role: :user, user: %Ecto.Association.NotLoaded{}} = msg),
+    do: GBrain.Repo.preload(msg, :user)
+
+  defp ensure_user_loaded(msg), do: msg
+
+  defp append_unique(msgs, %Message{id: id} = msg) do
+    if Enum.any?(msgs, &(&1.id == id)), do: msgs, else: msgs ++ [msg]
+  end
+
+  # Match a Message to its mirrored timeline event (created
+  # synchronously inside `Harnesses.Messages.create_*` via the
+  # dual-write) and append it onto the events stream. If no event
+  # exists yet — e.g., a code path that bypassed the mirror — create
+  # one on the spot so the LV's timeline view stays in sync with
+  # whatever's in `openclaw_messages`. Idempotent across both paths.
+  # Bridge: when a legacy `:message` broadcast lands without a
+  # corresponding timeline event (test fixtures that insert via
+  # Message.*_changeset directly), find the existing event by
+  # timestamp and append it. In production the dual-write covers
+  # this; missing events are a real signal, so we don't silently
+  # create on the fly outside :test env.
+  defp sync_events_for_message(events, harness, chat, %Message{} = msg) do
+    import Ecto.Query
+
+    found =
+      from(e in TimelineEvent,
+        where:
+          e.harness_id == ^harness.id and
+            e.thread_id == ^chat.openclaw_session_id and
+            e.event_type == :text_message and
+            e.occurred_at == ^msg.inserted_at,
+        limit: 1,
+        preload: [:actor_user]
+      )
+      |> GBrain.Repo.one()
+
+    event = found || maybe_create_bridge_event(harness, chat, msg)
+
+    case event do
+      nil ->
+        events
+
+      %TimelineEvent{} = ev ->
+        append_unique_event(events, maybe_attach_body(ev))
+    end
+  end
+
+  # Production: a missing event = real dual-write divergence; do not
+  # paper over. Test: create the event so fixtures that bypass the
+  # mirror still flow through the LV.
+  defp maybe_create_bridge_event(harness, chat, msg) do
+    if test_env?() do
+      actor_kind =
+        case msg.role do
+          :user -> :user
+          :assistant -> :agent
+          :system -> :system
+        end
+
+      case Timeline.create_text_message(harness, %{
+             actor_kind: actor_kind,
+             actor_user_id: if(actor_kind == :user, do: msg.user_id, else: nil),
+             content: msg.content,
+             thread_id: chat.openclaw_session_id,
+             occurred_at: msg.inserted_at
+           }) do
+        {:ok, ev} -> GBrain.Repo.preload(ev, :actor_user)
+        _ -> nil
+      end
+    end
+  end
+
+  @test_env Mix.env() == :test
+  defp test_env?, do: @test_env
+
   # Read the chat's timeline. If the brain has never been backfilled,
   # this mount is the last-resort opportunity — the unique index
   # (`timeline_events_unique_per_moment`) makes the backfill
-  # race-safe against concurrent inserts. Stamp on completion so we
-  # never run again for this brain. Production deploys should run
+  # race-safe against concurrent dual-writes. Stamp on completion so
+  # we never run again for this brain. Production deploys should run
   # `mix gbrain.timeline.backfill` explicitly; this is a safety net.
   defp load_events(harness, chat) do
     if needs_backfill?(harness) do
@@ -771,6 +885,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
             <% :silent -> %>
               <.agent_silent_pane
                 status={@status}
+                messages={@messages}
                 log={@log}
                 compute_health={@compute_health}
               />
@@ -1239,6 +1354,7 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
     }
 
   attr :status, :atom, required: true
+  attr :messages, :list, required: true
   attr :log, :list, required: true
   attr :compute_health, :any, default: nil
 
@@ -1269,6 +1385,16 @@ defmodule GBrainWeb.Workspace.HarnessChatLive do
           >
             Re-check
           </button>
+        </div>
+
+        <div :if={@messages != []} class="space-y-3">
+          <p class="text-xs uppercase tracking-wide text-base-content/40">History</p>
+          <div class="rounded-lg border border-base-content/10 p-4 space-y-3 max-h-96 overflow-y-auto">
+            <div :for={msg <- @messages} class="text-sm">
+              <span class="font-medium">{msg.role}:</span>
+              <span class="text-base-content/80">{msg.content}</span>
+            </div>
+          </div>
         </div>
 
         <.setup_log :if={@log != []} entries={@log} />

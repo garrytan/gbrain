@@ -12,7 +12,7 @@ defmodule GBrain.Harnesses.Events do
   Internal callers inside the cycle should use `Events.*` directly.
   """
 
-  alias GBrain.Harnesses.Harness
+  alias GBrain.Harnesses.{Harness, Message}
   alias GBrain.Timeline.Event, as: TimelineEvent
 
   @pubsub GBrain.PubSub
@@ -42,6 +42,13 @@ defmodule GBrain.Harnesses.Events do
   @spec broadcast_status(Harness.t(), atom()) :: :ok
   def broadcast_status(%Harness{} = harness, status) when is_atom(status) do
     Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :status, status})
+    :ok
+  end
+
+  @doc "Broadcast a chat message to the harness's topic."
+  @spec broadcast_message(Harness.t(), Message.t()) :: :ok
+  def broadcast_message(%Harness{} = harness, %Message{} = msg) do
+    Phoenix.PubSub.broadcast(@pubsub, topic(harness), {:harness_event, :message, msg})
     :ok
   end
 

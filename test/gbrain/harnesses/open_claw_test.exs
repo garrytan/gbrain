@@ -9,7 +9,6 @@ defmodule GBrain.Harnesses.OpenClawTest do
   alias GBrain.Harnesses.OpenClaw.Credential
   alias GBrain.Harnesses.Message
   alias GBrain.Repo
-  alias GBrain.Timeline.Event, as: TimelineEvent
 
   defp chat_for(harness), do: Chats.default(harness)
 
@@ -86,7 +85,7 @@ defmodule GBrain.Harnesses.OpenClawTest do
       # Trigger the async assistant call. The Stub adapter has no agent
       # bound in this process, so the task will quickly fail and clear
       # the pending flag in its `after` block.
-      assert {:ok, %TimelineEvent{}} = Messages.send(harness, chat_for(harness), user, "ping")
+      assert {:ok, _msg, _event} = Messages.send(harness, chat_for(harness), user, "ping")
 
       # The mark_pending happens synchronously inside send_message before
       # the task is spawned, so this should observe the true state at
@@ -100,20 +99,14 @@ defmodule GBrain.Harnesses.OpenClawTest do
   end
 
   describe "system_message/2" do
-    test "writes a :system timeline event and broadcasts it on the brain topic" do
+    test "inserts a :system message and broadcasts it on the brain topic" do
       harness = harness_fixture(org_fixture())
       :ok = GBrain.Harnesses.subscribe(harness)
 
-      assert {:ok, %TimelineEvent{event_type: :text_message, actor_kind: :system} = event} =
+      assert {:ok, %Message{role: :system, content: "Brain reset by Brad"}} =
                Messages.system(harness, chat_for(harness), "Brain reset by Brad")
 
-      assert event.body.content == "Brain reset by Brad"
-      assert Repo.aggregate(Message, :count, :id) == 0
-
-      assert_receive {:harness_event, :timeline_event, %TimelineEvent{actor_kind: :system}},
-                     500
-
-      refute_received {:harness_event, :message, _}
+      assert_receive {:harness_event, :message, %Message{role: :system}}, 500
     end
   end
 
@@ -149,17 +142,10 @@ defmodule GBrain.Harnesses.OpenClawTest do
 
       :ok = GBrain.Harnesses.subscribe(harness)
 
-      assert {:ok, %TimelineEvent{actor_kind: :user} = event} =
+      assert {:ok, %Message{role: :user, content: "Hello"}, _event} =
                Messages.send(harness, chat_for(harness), user, "Hello")
 
-      assert event.body.content == "Hello"
-      assert event.actor_user_id == user.id
-      assert Repo.aggregate(Message, :count, :id) == 0
-
-      assert_receive {:harness_event, :timeline_event, %TimelineEvent{actor_kind: :user}},
-                     500
-
-      refute_received {:harness_event, :message, _}
+      assert_receive {:harness_event, :message, %Message{role: :user, content: "Hello"}}, 500
     end
   end
 
