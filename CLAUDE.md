@@ -1,5 +1,15 @@
 # GBrain — Managed Hosting for GBrain
 
+> ## ⛔ NEVER MERGE INTO `main` UNLESS THE USER TELLS YOU TO IN THIS CONVERSATION.
+>
+> Merging into `main` **automatically deploys to gbrain.io** via the `workflow_run` trigger on `.github/workflows/deploy-production.yml`. Production has paying tenants. An unauthorized merge **is** an unauthorized production deploy.
+>
+> **Rules — apply to every PR, even tiny ones, even green CI, even ones I wrote:**
+> 1. Never run `gh pr merge`, `gh pr merge --auto`, `git push <branch>:main`, `gh workflow run deploy-production`, or `./gb production fly deploy` without an explicit per-PR go-ahead from the user in the current conversation. Standing memories ("merge on green CI", "keep going", etc.) DO NOT authorize merges to `main` — those rules describe the user's behavior, not mine.
+> 2. When the user tells me to merge, **warn them in the same response that the merge auto-deploys to gbrain.io.** Make it explicit. Do not assume they remember. Then wait for them to confirm before running `gh pr merge`.
+> 3. The default workflow on a PR I authored is: push the branch, open the PR, link it, **STOP**. The user merges.
+> 4. Exception class: zero. Not for reverts, not for trivial doc-only PRs, not for "obviously safe" changes. If it's worth pushing to `main`, it's worth a 30-second confirm.
+
 A Phoenix LiveView app that lets workgroups run [gbrain](https://github.com/garrytan/gbrain) as a managed service — OpenClaw-powered Harnesses an org can spin up to reason through shared problems. Sign in, create an org, invite teammates, spin up Harnesses. No terminal required.
 
 **Core thesis:** gbrain (and tools like it — OpenClaw, etc.) are powerful but require a terminal and deep knowledge of what's even possible. We remove the terminal AND teach orgs what they can do with one of these. DIY gbrain is free — the business is packaging powerful agent tech so an organization can use it together without each member setting it up.

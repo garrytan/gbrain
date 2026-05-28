@@ -1,4 +1,21 @@
 {
+  "permissions": {
+    "deny": [
+      "Bash(gh pr merge)",
+      "Bash(gh pr merge:*)",
+      "Bash(gh workflow run deploy-production)",
+      "Bash(gh workflow run deploy-production:*)",
+      "Bash(./gb production:*)",
+      "Bash(gb production:*)",
+      "Bash(flyctl deploy:*)",
+      "Bash(fly deploy:*)",
+      "Bash(git push origin main)",
+      "Bash(git push origin HEAD:main)",
+      "Bash(git push origin HEAD:refs/heads/main)",
+      "Bash(git push --force origin main)",
+      "Bash(git push --force origin main:*)"
+    ]
+  },
   "hooks": {
     "PostToolUse": [
       {
