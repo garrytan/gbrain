@@ -25,15 +25,6 @@ config :gbrain, Oban,
 
 config :gbrain, :machine_adapter, GBrain.Infra.Adapters.Docker
 
-# Runtime substrate detection used to live here as a regex list against
-# `machine.image_ref`. That guess-from-tag approach silently misrouted
-# every brain whose digest didn't match the pattern (the Fly registry
-# never matched the dev-only `:dev` regex). The brain itself knows
-# what substrate it's on — `Machines.runtime_layout/1` reads the
-# image-baked `/etc/gbrain-runtime-layout` file via a one-time exec
-# and caches the answer on the `machines.runtime_layout` column.
-# No config knob needed.
-
 # Allow-list of email addresses with access to the /admin section.
 # Anyone signed in as any other email gets a 404 for the whole
 # namespace — the section's existence isn't even discoverable.

@@ -290,11 +290,8 @@ defmodule GBrain.Infra.Adapters.DockerTest do
     end
   end
 
-  describe "exec/3 — :gbrain (legacy v1 default)" do
-    test "defaults to --user gbrain when no :as opt is passed", %{agent: agent} do
-      # Backwards-compat: callers that don't pass :as get the v1
-      # behavior unchanged. The Machines.exec/3 layer is what flips
-      # the default to :platform for v2 brains based on image_ref.
+  describe "exec/2" do
+    test "passes --user gbrain so writes match the supervised workload's uid", %{agent: agent} do
       queue(agent, [
         fn ["exec", "--user", "gbrain", "gbrain-alice", "gbrain", "doctor", "--json"] ->
           {:ok, ~s|{"ok":true}|}
@@ -302,76 +299,6 @@ defmodule GBrain.Infra.Adapters.DockerTest do
       ])
 
       assert {:ok, ~s|{"ok":true}|} = Docker.exec("gbrain-alice", ["gbrain", "doctor", "--json"])
-    end
-  end
-
-  describe "exec/3 — :platform (v2 brains, default mothership identity)" do
-    test "passes --user platform + HOME=/data/platform", %{agent: agent} do
-      # Issue #263 — platform is the mothership identity. HOME is
-      # forced so any tooling that reads $HOME lands on the
-      # platform-owned subdir, not the symlink default.
-      queue(agent, [
-        fn args ->
-          assert args ==
-                   [
-                     "exec",
-                     "--user",
-                     "platform",
-                     "--env",
-                     "HOME=/data/platform",
-                     "gbrain-alice",
-                     "cat",
-                     "/data/platform/brain-metadata.json"
-                   ]
-
-          {:ok, ~s|{"layout_version":"v2"}|}
-        end
-      ])
-
-      assert {:ok, _} =
-               Docker.exec("gbrain-alice", ["cat", "/data/platform/brain-metadata.json"],
-                 as: :platform
-               )
-    end
-  end
-
-  describe "exec/3 — :tenant (v2 brains, customer/agent identity)" do
-    test "passes --user tenant + HOME=/data/tenant", %{agent: agent} do
-      queue(agent, [
-        fn args ->
-          assert args ==
-                   [
-                     "exec",
-                     "--user",
-                     "tenant",
-                     "--env",
-                     "HOME=/data/tenant",
-                     "gbrain-alice",
-                     "openclaw",
-                     "gateway",
-                     "health"
-                   ]
-
-          {:ok, "ok"}
-        end
-      ])
-
-      assert {:ok, "ok"} =
-               Docker.exec("gbrain-alice", ["openclaw", "gateway", "health"], as: :tenant)
-    end
-  end
-
-  describe "exec/3 — :root (v2 brains, rare kernel-y ops)" do
-    test "passes --user root", %{agent: agent} do
-      queue(agent, [
-        fn args ->
-          assert args == ["exec", "--user", "root", "gbrain-alice", "ls", "/etc/sudoers.d"]
-          {:ok, "platform\n"}
-        end
-      ])
-
-      assert {:ok, _} =
-               Docker.exec("gbrain-alice", ["ls", "/etc/sudoers.d"], as: :root)
     end
   end
 

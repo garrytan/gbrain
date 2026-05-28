@@ -167,110 +167,14 @@ defmodule GBrain.Machines do
   log streamer, lifecycle) use to talk to a harness's container. Lives
   here, not on `Harnesses`, so callers can reach it without forming a
   back-edge into that context.
-
-  ## Identity (`:as` opt)
-
-  Brains running the v2 substrate (issue #263) have three users —
-  `:platform` (mothership identity), `:tenant` (customer/agent), and
-  `:root` (rare, kernel-y ops). Default is `:platform` on v2 brains
-  and `:gbrain` on legacy v1 brains; pass an explicit `as:` opt to
-  override (e.g. `as: :tenant` to write into customer-owned state from
-  a debug context).
-
-  Detection: `runtime_layout/1` reads `/etc/gbrain-runtime-layout`
-  from inside the brain (cached on the `machines` row after first
-  read). The brain self-declares its substrate; the mothership doesn't
-  guess from `image_ref`.
   """
-  @spec exec(Machine.t(), [String.t()], keyword()) ::
-          {:ok, String.t()} | {:error, term()}
-  def exec(machine, cmd, opts \\ [])
+  @spec exec(Machine.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
+  def exec(%Machine{external_id: nil}, _cmd), do: {:error, :no_external_id}
 
-  def exec(%Machine{external_id: nil}, _cmd, _opts), do: {:error, :no_external_id}
-
-  def exec(%Machine{external_id: external_id} = machine, cmd, opts)
-      when is_binary(external_id) and is_list(cmd) and is_list(opts) do
+  def exec(%Machine{external_id: external_id} = machine, cmd)
+      when is_binary(external_id) and is_list(cmd) do
     adapter = MachineAdapter.adapter()
-
-    as = Keyword.get(opts, :as) || default_exec_identity(machine)
-    adapter_opts = Keyword.put(adapter_opts_for(machine), :as, as)
-
-    adapter.exec(external_id, cmd, adapter_opts)
-  end
-
-  @doc """
-  Which runtime layout this machine is on. `:v2` is the three-user
-  substrate (issue #263 — platform/tenant/root + /data/{platform,tenant}).
-  `:v1` is the legacy single-user (gbrain + /data/.{gbrain,openclaw}).
-
-  Source of truth: the brain itself. Every runtime image writes
-  `/etc/gbrain-runtime-layout` containing literal "v1" or "v2" at build
-  time (see the Dockerfile). The mothership reads that file once via a
-  no-identity-wrap exec, caches the answer on the `machines` row, and
-  returns the cached value on subsequent calls.
-
-  This replaces the earlier regex-on-`image_ref` heuristic, which
-  silently misrouted every brain whose `image_ref` didn't match a
-  hardcoded pattern (the staging registry never did).
-
-  Returns `:v1` as the conservative fallback when the brain isn't
-  reachable yet — v1's exec wrap is more permissive (no platform/tenant
-  split) so a misroute fails noisily rather than corrupting v2 state.
-  """
-  @spec runtime_layout(Machine.t()) :: :v1 | :v2
-  def runtime_layout(%Machine{runtime_layout: "v2"}), do: :v2
-  def runtime_layout(%Machine{runtime_layout: "v1"}), do: :v1
-
-  def runtime_layout(%Machine{external_id: nil}), do: :v1
-
-  def runtime_layout(%Machine{} = machine) do
-    case discover_runtime_layout(machine) do
-      {:ok, layout} ->
-        _ = cache_runtime_layout(machine, layout)
-        layout
-
-      {:error, _} ->
-        :v1
-    end
-  end
-
-  # Discovery exec: read /etc/gbrain-runtime-layout from inside the
-  # brain. Runs WITHOUT identity wrap — the file is image-baked and
-  # root-readable, so no setuid is needed. Going through the adapter
-  # directly bypasses default_exec_identity (which would call
-  # runtime_layout, creating a cycle).
-  defp discover_runtime_layout(%Machine{external_id: external_id} = machine) do
-    adapter = MachineAdapter.adapter()
-    adapter_opts = Keyword.put(adapter_opts_for(machine), :as, :root)
-
-    case adapter.exec(external_id, ["cat", "/etc/gbrain-runtime-layout"], adapter_opts) do
-      {:ok, body} ->
-        case body |> to_string() |> String.trim() do
-          "v2" -> {:ok, :v2}
-          "v1" -> {:ok, :v1}
-          other -> {:error, {:unknown_layout, other}}
-        end
-
-      {:error, _} = err ->
-        err
-    end
-  end
-
-  defp cache_runtime_layout(%Machine{} = machine, layout) when layout in [:v1, :v2] do
-    machine
-    |> Ecto.Changeset.change(runtime_layout: Atom.to_string(layout))
-    |> Repo.update()
-  end
-
-  # Default identity for `exec/3`. v2 brains run under `:platform`
-  # (the mothership identity); legacy v1 brains have only the single
-  # `:gbrain` user. Callers that want customer-state ops pass
-  # `as: :tenant` explicitly.
-  defp default_exec_identity(%Machine{} = machine) do
-    case runtime_layout(machine) do
-      :v2 -> :platform
-      :v1 -> :gbrain
-    end
+    adapter.exec(external_id, cmd, adapter_opts_for(machine))
   end
 
   @doc """

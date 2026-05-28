@@ -3,21 +3,14 @@ defmodule Mix.Tasks.Gbrain.Harness.Ssh do
   Open an SSH console on a tenant brain's Fly Machine.
 
       HARNESS=5 mix gbrain.harness.ssh staging
+      HARNESS=5 mix gbrain.harness.ssh staging -- runuser -u gbrain -- env HOME=/data openclaw gateway health
       HARNESS=5 GBRAIN_TARGET=staging mix gbrain.harness.ssh
 
-      # v2 brain (issue #263 — three-user model): tenant runs the
-      # supervised workload; platform is the mothership identity.
-      HARNESS=5 mix gbrain.harness.ssh staging -- runuser -u tenant -- env HOME=/data/tenant openclaw gateway health
-      HARNESS=5 mix gbrain.harness.ssh staging -- cat /data/platform/brain-metadata.json
-
-      # v1 (legacy) brain: single `gbrain` user.
-      HARNESS=5 mix gbrain.harness.ssh staging -- runuser -u gbrain -- env HOME=/data openclaw gateway health
-
   Drops you inside the brain's container. From here you can poke
-  at the openclaw state, look at supervisord, or run the openclaw
-  CLI. **Remember invariant #3** — runuser resets HOME, so debug
-  commands need `runuser -u <user> -- env HOME=<dir> <cmd>` to see
-  what the supervised gateway sees.
+  at `/data/.openclaw/`, look at supervisord state, or run the
+  openclaw CLI as gbrain. **Remember invariant #3** — runuser
+  resets HOME, so debug commands need `runuser -u gbrain -- env
+  HOME=/data <cmd>` to see what the supervised gateway sees.
 
   With `--`, runs a one-shot command instead of an interactive
   shell.

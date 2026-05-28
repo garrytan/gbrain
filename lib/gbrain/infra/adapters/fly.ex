@@ -563,8 +563,7 @@ defmodule GBrain.Infra.Adapters.Fly do
   @impl true
   def exec(machine_id, cmd, opts \\ []) when is_list(cmd) do
     app = require_app!(opts)
-    as = Keyword.get(opts, :as, :gbrain)
-    body = %{"command" => wrap_exec(cmd, as)}
+    body = %{"command" => wrap_exec_as_gbrain(cmd)}
 
     case post("/apps/#{app}/machines/#{machine_id}/exec", body) do
       {:ok, %{"stdout" => stdout, "stderr" => stderr, "exit_code" => 0}} ->
@@ -641,52 +640,14 @@ defmodule GBrain.Infra.Adapters.Fly do
   end
 
   @doc """
-  Wrap an exec command for the requested identity. Fly's Machines API
-  has no native `user` field, so we shell out via `runuser` (root → any
-  user) or `sudo` (platform → tenant or root) to setuid.
-
-  Identities (issue #263 — three-user model):
-
-    * `:platform` — v2 brains, default for mothership ops. Same uid as
-      the supervised parent of supervisord on v2; gets HOME=/data/platform.
-    * `:tenant` — v2 brains, customer/agent identity. HOME=/data/tenant
-      (where openclaw + postgres live).
-    * `:root` — v2 brains, rare kernel-y ops. Runs the command as the
-      Fly init's existing root.
-    * `:gbrain` — legacy v1 brains, the single workload user.
-      HOME=/data (the v1 layout's volume root).
-
-  HOME is forced via `env HOME=…` because runuser/sudo otherwise reset
-  HOME to the target user's /etc/passwd entry — which on v2 brains
-  points at /home/<user>, a symlink to /data/<user> (so it works
-  either way), but the explicit set is load-bearing on v1 brains
-  (see invariant #3 in docs/runbooks/harness-runtime-invariants.md).
+  Wrap an exec command in `runuser -u gbrain -- env HOME=/data` so
+  it runs with the same uid as the supervised workload AND with
+  HOME pointing at the persistent volume.
   """
-  @spec wrap_exec([String.t()], :platform | :tenant | :root | :gbrain) :: [String.t()]
-  def wrap_exec(cmd, :platform) when is_list(cmd) do
-    ["runuser", "-u", "platform", "--", "env", "HOME=/data/platform"] ++ cmd
-  end
-
-  def wrap_exec(cmd, :tenant) when is_list(cmd) do
-    ["runuser", "-u", "tenant", "--", "env", "HOME=/data/tenant"] ++ cmd
-  end
-
-  def wrap_exec(cmd, :root) when is_list(cmd) do
-    # Run as the Fly init's existing root — no setuid needed.
-    cmd
-  end
-
-  def wrap_exec(cmd, :gbrain) when is_list(cmd) do
+  @spec wrap_exec_as_gbrain([String.t()]) :: [String.t()]
+  def wrap_exec_as_gbrain(cmd) when is_list(cmd) do
     ["runuser", "-u", "gbrain", "--", "env", "HOME=/data"] ++ cmd
   end
-
-  @doc """
-  Backwards-compat alias for the legacy v1 wrapper. New code should
-  call `wrap_exec/2` with an explicit identity.
-  """
-  @deprecated "Use wrap_exec/2 with an explicit identity (`:platform | :tenant | :root | :gbrain`)."
-  @spec wrap_exec_as_gbrain([String.t()]) :: [String.t()]
-  def wrap_exec_as_gbrain(cmd) when is_list(cmd), do: wrap_exec(cmd, :gbrain)
 
   @doc """
   Drift classifier for the Fly fleet. Compares live machines on the

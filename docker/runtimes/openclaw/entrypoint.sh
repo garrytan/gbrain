@@ -3,20 +3,14 @@
 # brain container must be a no-op.
 set -euo pipefail
 
-# Architecture (v2, issue #263):
-#   * Phase 1: run as root. chown the /data layout (root:root for the
-#     mount, platform:platform for /data/platform, tenant:tenant for
-#     /data/tenant), then write the platform-owned brain-metadata.json.
-#   * Phase 2: drop to tenant via `runuser -u tenant` for the
-#     tenant-side bootstrap (initdb, openclaw config writes,
-#     anthropic auth profile).
-#   * Phase 3: exec supervisord. supervisord stays root so it can open
-#     /dev/stdout dispatchers without permission gymnastics; each
-#     [program:*] block uses `user=tenant` to setuid the workload.
-#     See invariant #2 in docs/runbooks/harness-runtime-invariants.md.
+# Architecture: stay root, write configs as gbrain via runuser, exec
+# supervisord as root. supervisord's per-program `user=gbrain` setuids
+# each program (openclaw gateway, autopilot, …) so the *workload*
+# stays sandboxed — defense-in-depth still holds against an LLM
+# jailbreak or a supply-chain compromise in openclaw / our plugin.
 #
-# We tried running supervisord-as-tenant to align parent + children,
-# but Fly's init opens fds 1/2 owned-by-root 0600. supervisord-as-tenant
+# We tried running supervisord-as-gbrain to align parent + children,
+# but Fly's init opens fds 1/2 owned-by-root 0600. supervisord-as-gbrain
 # can `write` to its inherited stdout fine but fails to *open* the
 # logfile path /dev/stdout when making child-program dispatchers,
 # crashing with EACCES (staging 2026-04-29). Parent-as-root sidesteps
@@ -36,88 +30,30 @@ if [ -z "${GATEWAY_AUTH_TOKEN:-}" ]; then
   exit 1
 fi
 
-# ── Phase 1: root chown phase ────────────────────────────────────────
-#
-# Idempotent boot chown (runs every time). Fly mounts the tenant
-# volume with uid 0; even on subsequent restarts the mountpoint can
-# drift. The /data root stays root-owned. Subdirs get per-user
-# ownership.
-#
-# `install -d` is mkdir-or-update — it sets mode + owner without
-# touching contents (so re-runs are safe over existing tenant data).
-chown root:root /data
-chmod 755 /data
+# Fly mounts the tenant volume with uid 0; gbrain can't mkdir under
+# it without a chown. Idempotent across restarts.
+chown -R gbrain:gbrain /data
 
-install -d -o platform -g platform -m 750 /data/platform
-install -d -o tenant   -g tenant   -m 700 /data/tenant
-
-# In case a previous boot landed any tenant content directly under
-# the old /data root (we'd never expect this on a fresh-from-scratch
-# v2 brain, but defense-in-depth): leave it where it is, just don't
-# regress the new subdirs' ownership. Existing brains stay on the
-# legacy image entirely (issue #263 cuts new-machines-only scope).
-
-# ── Phase 1.5: platform-owned brain-metadata.json ────────────────────
-#
-# Self-describing manifest so any operator or future restore script
-# `sudo -u platform cat /data/platform/brain-metadata.json` knows what
-# they're looking at. Stamped on every boot so a rebuild with a newer
-# image overwrites the digest field automatically.
-#
-# Fields:
-#   harness_id           — from HARNESS_ID env (mothership stamps it)
-#   layout_version       — pulled from /etc/gbrain-runtime-layout
-#                          (baked into the image; v2 today)
-#   runtime              — "openclaw" (this Dockerfile's runtime id)
-#   openclaw_version     — what's actually on PATH
-#   created_at           — write time (boot time, not first-init time)
-metadata_file=/data/platform/brain-metadata.json
-layout_version=$(cat /etc/gbrain-runtime-layout 2>/dev/null || echo "unknown")
-openclaw_version=$(openclaw --version 2>/dev/null | head -1 || echo "unknown")
-created_at=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-
-# Preserve created_at across reboots: only stamp it on first write.
-if [ -f "$metadata_file" ]; then
-  prev_created_at=$(jq -r '.created_at // empty' "$metadata_file" 2>/dev/null || echo "")
-  if [ -n "$prev_created_at" ]; then
-    created_at="$prev_created_at"
-  fi
-fi
-
-jq -n \
-  --arg harness_id "${HARNESS_ID:-unknown}" \
-  --arg layout_version "$layout_version" \
-  --arg runtime "openclaw" \
-  --arg openclaw_version "$openclaw_version" \
-  --arg created_at "$created_at" \
-  '{harness_id: $harness_id, layout_version: $layout_version, runtime: $runtime, openclaw_version: $openclaw_version, created_at: $created_at}' \
-  > "$metadata_file.tmp"
-mv "$metadata_file.tmp" "$metadata_file"
-chown platform:platform "$metadata_file"
-chmod 644 "$metadata_file"
-
-# ── Phase 2: tenant-side bootstrap ───────────────────────────────────
-#
-# Run all the tenant-owned config writes as the tenant user via
-# runuser. HOME is forced to /data/tenant (the volume) because
-# runuser otherwise resets HOME to tenant's /etc/passwd entry
-# (/home/tenant) — which would write configs off-volume on a fresh
-# container, then crashloop the supervised gateway with "Missing
-# config" on first restart. See invariant #3 in
-# docs/runbooks/harness-runtime-invariants.md.
-runuser -u tenant -- bash <<'TENANT_PHASE'
+# Run all the gbrain-owned config writes as the gbrain user via
+# runuser. HOME=/data is set in the Dockerfile and inherited; the
+# script-fragment runs with all the env vars we set above
+# (GATEWAY_AUTH_TOKEN, ANTHROPIC_API_KEY, …).
+runuser -u gbrain -- bash <<'GBRAIN_PHASE'
 set -euo pipefail
 
-# Force HOME onto the persistent volume. Match the Dockerfile's
-# `ENV HOME=/data/tenant` and the supervised programs'
-# `environment="HOME=/data/tenant"`.
-export HOME=/data/tenant
+# runuser resets HOME to gbrain's /etc/passwd entry (/home/gbrain).
+# We want the per-tenant home on the persistent volume — match the
+# Dockerfile's `ENV HOME=/data` so configs land where the supervised
+# `openclaw gateway` (also HOME=/data via supervisord.conf) will
+# look for them. Without this override the gateway boots with
+# "Missing config" and crashes on every restart.
+export HOME=/data
 
 mkdir -p "$HOME/.gbrain"
 
 # Postgres demands mode 0700 on the data dir and refuses to start
 # otherwise. The umask covers every file initdb creates; runuser
-# inherits this for the whole TENANT_PHASE block.
+# inherits this for the whole GBRAIN_PHASE block.
 umask 0077
 
 # initdb is one-shot — sentinel is the PG_VERSION file Postgres writes
@@ -129,11 +65,11 @@ umask 0077
 if [ ! -f "$HOME/.gbrain/pg/PG_VERSION" ]; then
   echo "[entrypoint] initdb -> $HOME/.gbrain/pg"
   /usr/lib/postgresql/17/bin/initdb -D "$HOME/.gbrain/pg" \
-    --encoding=UTF8 --locale=C --auth-local=trust --no-instructions --username=tenant
+    --encoding=UTF8 --locale=C --auth-local=trust --no-instructions
 
   # Single-tenant tuning. Keep this minimal — every knob is a
   # contract we maintain across Postgres versions.
-  # - listen_addresses = 'localhost' → loopback TCP only, no network.
+  # - listen_addresses = '' → unix socket only, no TCP listener.
   # - max_connections = 20 → gbrain serve + a couple ad-hoc psql.
   # - shared_buffers = 256MB → ~4% of the 6GB tenant RAM budget.
   # - wal_level = minimal + max_wal_senders = 0 → no replication.
@@ -141,7 +77,7 @@ if [ ! -f "$HOME/.gbrain/pg/PG_VERSION" ]; then
   # - log_min_duration_statement = 1000ms → slow queries to stderr.
   cat > "$HOME/.gbrain/pg/postgresql.conf.local" <<'CONF'
 # Listen on loopback TCP only. Same trust boundary as a unix socket
-# would be (only the tenant user inside the container reaches
+# would be (only the gbrain user inside the container reaches
 # 127.0.0.1), but gbrain's CLI URL parser handles standard
 # host:port URLs cleanly; the libpq host= query param doesn't survive
 # its parsing.
@@ -165,8 +101,8 @@ CONF
   # Override default pg_hba so loopback gets trust auth too. Defaults
   # are `host all all 127.0.0.1/32 scram-sha-256`; we have no users
   # set up with passwords so that bounces. `trust` is correct here:
-  # the only thing that can reach 127.0.0.1:5432 is the tenant user
-  # inside the container.
+  # the only thing that can reach 127.0.0.1:5432 is gbrain itself,
+  # running as the same uid as postgres.
   cat > "$HOME/.gbrain/pg/pg_hba.conf" <<'HBA'
 # TYPE  DATABASE  USER  ADDRESS         METHOD
 local   all       all                   trust
@@ -177,6 +113,10 @@ HBA
   # Boot a temporary single-tenant server, create the gbrain database
   # + run gbrain init (which connects to apply the schema), then stop
   # it. supervisord owns the long-lived process from here.
+  #
+  # `pg_ctl start` runs postgres in the background and watches for it
+  # to be ready. `-l` is required (it complains otherwise); we tail
+  # it on failure so we don't lose the error reason.
   echo "[entrypoint] starting temp postgres for bootstrap"
   if ! /usr/lib/postgresql/17/bin/pg_ctl -D "$HOME/.gbrain/pg" \
        -l "$HOME/.gbrain/pg/bootstrap.log" \
@@ -187,10 +127,10 @@ HBA
     exit 1
   fi
 
-  /usr/lib/postgresql/17/bin/psql -h 127.0.0.1 -U tenant -d postgres \
+  /usr/lib/postgresql/17/bin/psql -h 127.0.0.1 -U gbrain -d postgres \
     -c 'CREATE DATABASE gbrain;'
 
-  gbrain init --url "postgresql://tenant@127.0.0.1:5432/gbrain"
+  gbrain init --url "postgresql://gbrain@127.0.0.1:5432/gbrain"
 
   /usr/lib/postgresql/17/bin/pg_ctl -D "$HOME/.gbrain/pg" stop -m fast
   rm -f "$HOME/.gbrain/pg/bootstrap.log"
@@ -364,7 +304,6 @@ fi
 # a richer per-tenant AGENTS.md back, write it as a static template
 # baked into /opt/ instead of asking an LLM to generate one at boot.
 
-TENANT_PHASE
+GBRAIN_PHASE
 
-# ── Phase 3: hand off to supervisord ─────────────────────────────────
 exec /usr/bin/supervisord -n -c /etc/supervisor/conf.d/services.conf

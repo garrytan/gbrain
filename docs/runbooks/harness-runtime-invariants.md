@@ -8,45 +8,6 @@ container-exec code path.
 If you hit a symptom listed under [Common failure shapes](#common-failure-shapes),
 jump there first.
 
-## Runtime layout: v1 vs v2
-
-Two substrates coexist (issue #263, cut 2026-05-27):
-
-**v1 (legacy):** Single `gbrain` user (uid 1001). All state under
-`/data` (root). Everything runs as gbrain. Existing brains
-provisioned before the cut stay on v1 until they're naturally
-recreated. Mothership exec wraps in `runuser -u gbrain`.
-
-**v2 (current):** Three users — `root`, `platform` (uid 1001,
-mothership identity), `tenant` (uid 1002, customer/agent). State split:
-
-  * `/data` — root:root 0755 (mount root, no writes)
-  * `/data/platform/` — platform:platform 0750 (mothership-owned)
-  * `/data/tenant/` — tenant:tenant 0700 (customer/agent)
-
-Newly-provisioned brains boot on v2. Sudoers lets `platform` sudo to
-root (rare) or tenant (common); `tenant` cannot escalate.
-
-**Detection:** `GBrain.Machines.runtime_layout/1` reads
-`machine.image_ref` against the `:runtime_layout_v2_image_refs`
-config patterns. Default in `config/config.exs` recognizes the
-locally-built `gbrain-runtime-openclaw:dev` tag; per-target config
-appends digests published via `mix gbrain.runtime.publish` for new
-brains to be detected as v2.
-
-**`exec/3` identity:** Default is `:platform` on v2 brains, `:gbrain`
-on v1. Override with `as:` opt:
-
-```elixir
-Harnesses.exec(harness, ["cat", "/data/platform/brain-metadata.json"])  # :platform on v2
-Harnesses.exec(harness, ["openclaw", "gateway", "health"], as: :tenant) # tenant identity
-```
-
-The `:gbrain` user remains in v2 images as an alias for the tenant
-uid (1002) so any pre-cut SSH/exec session that hardcoded the name
-still lands on real files. Removed in a follow-up PR once the gbrain
-code path is dead.
-
 ## The invariants
 
 ### 1. uid parity between supervised workload and remote-exec
@@ -54,43 +15,30 @@ code path is dead.
 The mothership invokes commands inside the brain container constantly:
 readiness probes (`openclaw gateway health`), pairing approvals
 (`device.pair.approve`), hosted-mode recipe dispatch, debugging
-mix tasks. **Every one of those must run as a uid that won't conflict
-with the supervised workload.**
-
-On v1 brains: the supervised workload runs as `gbrain` (uid 1001).
-Every remote-exec must also run as `gbrain` (or it leaves root-owned
-files the gbrain workload can't touch on next restart).
-
-On v2 brains: the supervised workload runs as `tenant` (uid 1002).
-The mothership's *default* identity is `platform` (uid 1001 — distinct
-user, distinct ownership boundary). Tenant-state writes from the
-mothership go through `Harnesses.exec(h, cmd, as: :tenant)` so the
-sudoer's `platform → tenant` rule kicks in and the file lands with
-tenant ownership.
+mix tasks. **Every one of those must run as the same uid as the
+supervised workload (`gbrain`, uid 1001).**
 
 If the mothership's `docker exec` / Fly `/exec` runs as the
 container's default user (root in our image — entrypoint stays
 root for the volume chown + supervisord), it leaves
-**root-owned writes on the persistent volume** that the supervised
-workload can't touch on the next restart. Concretely on either
-substrate: openclaw, on first run, mints its device identity at
-`<HOME>/.openclaw/identity/`; if that runs as root, every subsequent
-non-root attempt to write `<HOME>/.openclaw/openclaw.json` fails
-with EACCES, the gateway crashloops on `Missing config`, and the
-brain wedges.
+**root-owned writes on the persistent volume** that the gbrain
+workload can't touch on the next restart. Concretely: openclaw,
+on first run, mints its device identity at
+`/data/.openclaw/identity/`; if that runs as root, every
+subsequent gbrain attempt to write `/data/.openclaw/openclaw.json`
+fails with EACCES, the gateway crashloops on `Missing config`,
+and the brain wedges.
 
 **How we enforce it:**
 
-  * `Adapters.Docker.exec/3` accepts `as: :platform | :tenant | :root | :gbrain`
-    and emits `docker exec --user <name> --env HOME=<dir> …`.
-  * `Adapters.Fly.exec/3` wraps the argv in
-    `runuser -u <name> -- env HOME=<dir> …` (Fly's Machines API has
-    no native `user` field).
-  * `[program:openclaw-gateway]`, `[program:postgres]`, `[program:autopilot]`
-    in `supervisord.conf` set `user=tenant` on v2 (`user=gbrain` on v1).
-  * Unit tests pin both adapters' wrapping for every identity.
-  * `Machines.exec/3` picks the right default per machine
-    (`runtime_layout/1` → `:platform` on v2, `:gbrain` on v1).
+  * `Adapters.Docker.exec/3` always passes `--user gbrain`.
+  * `Adapters.Fly.exec/3` wraps the argv in `runuser -u gbrain --`
+    (Fly's Machines API has no native `user` field).
+  * `[program:openclaw-gateway]` and `[program:autopilot]` in
+    `supervisord.conf` set `user=gbrain`.
+  * `Adapters.Docker.exec` carries a unit-test assertion that
+    `--user gbrain` is present in the argv;
+    `Adapters.Fly.wrap_exec_as_gbrain/1` is exposed and tested.
 
 If you add another exec entry point (a new mix task, a recipe
 helper, a debug tool), thread it through `Harnesses.exec/2` so the
@@ -98,87 +46,76 @@ adapter wrapper applies. Don't shell out to `docker exec` from
 arbitrary code — that's the kind of one-off that forgets the
 flag.
 
-### 2. supervisord runs as **root**; per-program user=tenant (v2) / user=gbrain (v1)
+### 2. supervisord runs as **root**; per-program user=gbrain
 
-We tried supervisord-as-non-root to align the parent and children.
-That wedged on Fly's init: when supervisord-as-tenant tries to
+We tried supervisord-as-gbrain to align the parent and children.
+That wedged on Fly's init: when supervisord-as-gbrain tries to
 make stdout/stderr dispatchers for `openclaw-gateway` it gets
 EACCES, even with `chmod 666 /dev/stdout` in the entrypoint.
 
 The Fly init opens fds 1/2 owned-by-root with mode 0600;
-supervisord-as-non-root can `write` to its inherited stdout (an fd
+supervisord-as-gbrain can `write` to its inherited stdout (an fd
 it owns) but can't `open` `/dev/stdout` by path when wrapping a
 child program's output dispatcher. Parent-as-root sidesteps the
 whole class of "what perm does this fd need" bugs.
 
 **Defense-in-depth still holds at the workload layer.** supervisord
 itself doesn't run agent code; it orchestrates. The actual workload
-(openclaw, gbrain, hosted-mode recipes) runs as the tenant user via
-per-program `user=tenant` on v2 (`user=gbrain` on v1). An LLM
-jailbreak or a supply-chain compromise in openclaw / our plugin can
-mutate tenant-owned files but not /etc, /usr/lib, /opt, the
-entrypoint, supervisord's config, or — on v2 — the platform-owned
-`/data/platform/` subdirectory.
+(openclaw, gbrain, hosted-mode recipes) runs as gbrain via
+per-program `user=gbrain`. An LLM jailbreak or a supply-chain
+compromise in openclaw / our plugin can mutate gbrain-owned files
+but not /etc, /usr/lib, /opt, the entrypoint, or supervisord's
+config.
 
-### 3. `runuser -u <user>` resets HOME — set it explicitly
+### 3. `runuser -u gbrain` resets HOME — set it explicitly
 
-`runuser -u <user> -- bash <<HEREDOC` resets HOME to the user's
-`/etc/passwd` entry (e.g. `/home/tenant`), not the Dockerfile's
-`ENV HOME=…`. On v2 brains `/home/<user>` is a symlink to
-`/data/<user>` so the writes still land in the right place — but
-the symlink trick is fragile (any tool that resolves the realpath
-sees a different value than what `cat /etc/passwd` shows). On v1
-brains HOME defaults to `/home/gbrain` (no symlink) so configs
-land off-volume; the supervised gateway with `HOME=/data` then
-finds no config and crashloops on `Missing config`.
+`runuser -u gbrain -- bash <<HEREDOC` resets HOME to gbrain's
+`/etc/passwd` entry (`/home/gbrain`), not the Dockerfile's
+`ENV HOME=/data`. If the runuser block writes configs without
+`export HOME=/data` first, they land in `/home/gbrain/.openclaw/`
+— off the persistent volume. The supervised gateway (HOME=/data
+via supervisord.conf `environment="HOME=/data"`) finds no config
+and crashloops on `Missing config`.
 
-The entrypoint's tenant-phase block must:
+The entrypoint's gbrain-phase block must:
 
 ```bash
-runuser -u tenant -- bash <<'TENANT_PHASE'
+runuser -u gbrain -- bash <<'GBRAIN_PHASE'
 set -euo pipefail
-export HOME=/data/tenant   # don't trust runuser's HOME default
+export HOME=/data       # don't trust runuser's HOME default
 ...
-TENANT_PHASE
+GBRAIN_PHASE
 ```
 
-**Same trap on the mothership side.** `Adapters.Fly.wrap_exec/2`
-forces HOME for every identity:
+**Same trap on the mothership side.** `Adapters.Fly.wrap_exec_as_gbrain/1`
+wraps every exec from the mothership in `runuser -u gbrain --`. It
+must also force HOME, because the openclaw CLI reads its auth token
+from `$HOME/.openclaw/openclaw.json`. The wrapper is now:
 
 ```elixir
-# v2
-["runuser", "-u", "platform", "--", "env", "HOME=/data/platform"] ++ cmd
-["runuser", "-u", "tenant",   "--", "env", "HOME=/data/tenant"]   ++ cmd
-# v1 (legacy)
-["runuser", "-u", "gbrain",   "--", "env", "HOME=/data"]          ++ cmd
+["runuser", "-u", "gbrain", "--", "env", "HOME=/data"] ++ cmd
 ```
 
 Symptom of forgetting: every readiness probe / debug exec returns
 `unauthorized: gateway token missing (set gateway.remote.token to
 match gateway.auth.token)` even when the gateway is healthy. The
 mothership reads that as `:gateway_readiness_timeout` and the brain
-gets marked degraded for no good reason. **Don't drop `env HOME=…`
-from the wrapper. Tests assert on its presence for every identity.**
+gets marked degraded for no good reason. **Don't drop `env HOME=/data`
+from the wrapper. Test asserts on its presence.**
 
-### 4. The volume gets chowned at every boot
+### 4. The volume gets chowned to gbrain at every boot
 
 Fly mounts the tenant volume with uid 0; even on subsequent
 restarts the mountpoint can drift. The entrypoint's first
-non-validation step on v2:
+non-validation step:
 
 ```bash
-chown root:root /data && chmod 755 /data
-install -d -o platform -g platform -m 750 /data/platform
-install -d -o tenant   -g tenant   -m 700 /data/tenant
+chown -R gbrain:gbrain /data
 ```
 
-`install -d` is mkdir-or-update — it sets mode+owner without
-touching existing contents, so re-runs are safe over tenant data.
 Idempotent. Cheap. **Don't skip it on "warm" boots** — sometimes
 a Fly volume rehydrates with stale perms and the container
 silently can't write its own home.
-
-On v1 this is a single `chown -R gbrain:gbrain /data`.
 
 ### 5. Cross-platform builds use buildx with `--load`
 
