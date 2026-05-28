@@ -209,38 +209,10 @@ defmodule GBrain.Infra.Adapters.Stub do
   def exec(id, cmd, opts \\ []) do
     record({:exec, id, cmd, opts})
 
-    # Per-test exec overrides — `Stub.put_exec_handler(fn cmd -> ... end)`
-    # binds a function in the process dict that decides what each exec
-    # call returns. Lets tests script multi-step orchestrations
-    # (SmokeTest's four-stage flow) without expanding the canned-case
-    # table here. Falls through to the legacy canned responses when no
-    # handler is installed.
-    case Process.get(:stub_exec_handler) do
-      fun when is_function(fun, 1) ->
-        fun.(cmd)
-
-      _ ->
-        case cmd do
-          ["gbrain", "doctor" | _] -> {:ok, ~s|{"ok":true}|}
-          _ -> {:ok, ""}
-        end
+    case cmd do
+      ["gbrain", "doctor" | _] -> {:ok, ~s|{"ok":true}|}
+      _ -> {:ok, ""}
     end
-  end
-
-  @doc """
-  Install a per-process exec handler. Useful for tests that need to
-  script multi-step exec sequences. The handler runs in the calling
-  process — bind it in the test pid; the Stub picks it up from the
-  process dictionary.
-  """
-  def put_exec_handler(fun) when is_function(fun, 1) do
-    Process.put(:stub_exec_handler, fun)
-    :ok
-  end
-
-  def clear_exec_handler do
-    Process.delete(:stub_exec_handler)
-    :ok
   end
 
   @impl true

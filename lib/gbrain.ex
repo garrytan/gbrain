@@ -50,7 +50,6 @@ defmodule GBrain do
       Harnesses.OpenClaw.Config.MothershipFields,
       Harnesses.OpenClaw.Credential,
       Harnesses.PendingRegistry,
-      Harnesses.SmokeTest,
       Fleet,
       Fleet.BlastRadius,
       Fleet.Drift,

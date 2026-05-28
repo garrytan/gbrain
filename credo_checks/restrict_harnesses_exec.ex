@@ -41,7 +41,6 @@ defmodule GBrainCredo.RestrictHarnessesExec do
     param_defaults: [
       allowlist: [
         "GBrain.OpenClaw.Pairing",
-        "GBrain.Harnesses.OpenClaw.SmokeTest",
         "Mix.Tasks.Gbrain.Harness.Exec",
         "Mix.Tasks.Gbrain.Harness.Info",
         "Mix.Tasks.Gbrain.Harness.Ask",
