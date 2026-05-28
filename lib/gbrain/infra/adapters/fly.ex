@@ -156,7 +156,6 @@ defmodule GBrain.Infra.Adapters.Fly do
 
   # ── Volumes ───────────────────────────────────────────────────────
 
-  @impl true
   @spec default_snapshot_retention_days() :: pos_integer()
   def default_snapshot_retention_days, do: @default_snapshot_retention_days
 
@@ -208,7 +207,6 @@ defmodule GBrain.Infra.Adapters.Fly do
     get("/apps/#{app}/volumes/#{volume_id}")
   end
 
-  @impl true
   def update_volume(volume_id, opts \\ []) when is_binary(volume_id) do
     app = require_app!(opts)
     desired = Keyword.get(opts, :snapshot_retention, @default_snapshot_retention_days)
