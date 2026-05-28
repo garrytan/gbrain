@@ -782,7 +782,7 @@ defmodule GBrain.Machines do
   # the DB points at (and provisioning a fresh machine with the same
   # name fails because Fly thinks the volume is in use).
   defp provision_machine_with_volume(machine, spec, adapter, tenant_opts, labels, volume_id) do
-    with {:ok, %{id: external_id, endpoint: endpoint} = create_result} <-
+    with {:ok, %{id: external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              adapter_name(machine),
              [
@@ -796,7 +796,7 @@ defmodule GBrain.Machines do
              ] ++ tenant_opts
            ),
          {:ok, machine} <- store_external_id(machine, external_id),
-         {:ok, machine} <- store_image_ref(machine, resolved_image_ref(create_result, spec)),
+         {:ok, machine} <- store_image_ref(machine, spec.image),
          {:ok, machine} <- store_resource_spec(machine, spec),
          {:ok, machine} <- store_endpoint_url(machine, endpoint),
          :ok <- refresh_fly_detail(machine, external_id, volume_id, endpoint) do
@@ -843,7 +843,7 @@ defmodule GBrain.Machines do
     labels = Map.get(spec, :labels, [])
 
     with :ok <- maybe_destroy_machine(adapter, existing_external_id, tenant_opts),
-         {:ok, %{id: new_external_id, endpoint: endpoint} = create_result} <-
+         {:ok, %{id: new_external_id, endpoint: endpoint}} <-
            adapter.create_machine(
              adapter_name(machine),
              [
@@ -857,7 +857,7 @@ defmodule GBrain.Machines do
              ] ++ tenant_opts
            ),
          {:ok, machine} <- store_external_id(machine, new_external_id),
-         {:ok, machine} <- store_image_ref(machine, resolved_image_ref(create_result, spec)),
+         {:ok, machine} <- store_image_ref(machine, spec.image),
          {:ok, machine} <- store_resource_spec(machine, spec),
          {:ok, machine} <- clear_runtime_layout(machine),
          {:ok, machine} <- store_endpoint_url(machine, endpoint),
@@ -865,27 +865,6 @@ defmodule GBrain.Machines do
       {:ok, machine}
     end
   end
-
-  # The cached `runtime_layout` is for the OLD image. Clear it so the
-  # next exec rediscovers the layout from the freshly-booted container.
-  # Without this, a v1→v2 image swap would silently keep wrapping exec
-  # as the legacy gbrain user.
-  defp clear_runtime_layout(%Machine{} = machine) do
-    machine
-    |> Ecto.Changeset.change(runtime_layout: nil)
-    |> Repo.update()
-  end
-
-  # Prefer the adapter-resolved `image_ref` from the create response —
-  # on Fly that's the requested image suffixed with the digest Fly
-  # actually pulled (`…:latest@sha256:abc…`), which is the
-  # content-addressed identity drift detection compares against.
-  # Falls back to the requested image string when the adapter doesn't
-  # surface one (older adapter contract, or platform race where Fly
-  # returned the create response before resolving the digest — the
-  # next inspect_machine call backfills).
-  defp resolved_image_ref(%{image_ref: ref}, _spec) when is_binary(ref), do: ref
-  defp resolved_image_ref(_create_result, spec), do: spec.image
 
   defp refresh_fly_detail(%Machine{adapter: :fly, id: machine_id}, fly_machine_id, volume_id, %{
          host: host
@@ -1101,56 +1080,6 @@ defmodule GBrain.Machines do
   def snapshot(%Machine{external_id: id} = machine) when is_binary(id) do
     adapter = MachineAdapter.adapter()
     adapter.inspect_machine(id, adapter_opts_for(machine))
-  end
-
-  @doc """
-  Read the content-addressed image string a machine is *actually*
-  running, by asking the platform what it pulled — the platform's
-  resolved digest, composed with the requested image into the form
-  `<image>@<digest>` (or just `<image>` if no digest has been resolved
-  yet, or just `<digest>` if the image string is missing).
-
-  This is the canonical "what's running" string the backfill task
-  stamps onto `machine.image_ref` and the drift detector compares
-  against `entitlement.docker_image`. Wraps `adapter.inspect_machine/2`
-  and the Fly adapter's composer so callers stay above the Infra
-  boundary.
-
-  Returns `{:ok, nil}` when the adapter has no snapshot (e.g.
-  destroyed machine), `{:error, reason}` on transport failure.
-  """
-  @spec resolve_image_ref(Machine.t()) :: {:ok, String.t() | nil} | {:error, term()}
-  def resolve_image_ref(%Machine{external_id: nil}), do: {:ok, nil}
-
-  def resolve_image_ref(%Machine{external_id: id} = machine) when is_binary(id) do
-    adapter = MachineAdapter.adapter()
-
-    case adapter.inspect_machine(id, adapter_opts_for(machine)) do
-      {:ok, snapshot} when is_map(snapshot) ->
-        requested = Map.get(snapshot, :image_ref)
-        digest = Map.get(snapshot, :image_digest)
-        {:ok, compose_image_ref(adapter, requested, digest)}
-
-      {:error, _} = err ->
-        err
-    end
-  end
-
-  # The canonical content-addressed image string the rest of the
-  # system reads. Format: `<image>@<digest>` when both are present.
-  # Idempotent — composing on a string that already carries the
-  # digest is a no-op. Centralized here so the Fly adapter's
-  # create-machine path and the backfill task agree on the shape
-  # without each importing the other's composer.
-  defp compose_image_ref(_adapter, nil, nil), do: nil
-  defp compose_image_ref(_adapter, requested, nil), do: requested
-  defp compose_image_ref(_adapter, nil, digest), do: digest
-
-  defp compose_image_ref(_adapter, requested, digest)
-       when is_binary(requested) and is_binary(digest) do
-    if String.contains?(requested, "@" <> digest),
-      do: requested,
-      else: "#{requested}@#{digest}"
   end
 
   @doc """

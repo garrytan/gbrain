@@ -41,65 +41,8 @@ defmodule GBrain.Infra.MachineAdapter do
 
   @callback destroy_volume(volume_id(), opts :: keyword()) :: :ok | {:error, term()}
 
-  @typedoc """
-  Result of a successful `create_machine/2`. `:image_ref` is optional
-  and, when present, carries the platform's resolved content-addressed
-  image string (e.g. `registry.fly.io/runtime:latest@sha256:abc…` on
-  Fly) — what the platform *actually* pulled, not the tag we asked
-  for. Adapters that don't surface a digest at create time may omit
-  it; the Machines facade falls back to the requested image string.
-  """
-  @type create_result :: %{
-          required(:id) => machine_id(),
-          required(:endpoint) => endpoint(),
-          optional(:image_ref) => String.t() | nil
-        }
-
-  @typedoc """
-  Platform-agnostic shape returned by `update_volume/2`.
-
-    * `:retention_days` — the daily-snapshot retention window after
-      the update (integer days, or `nil` if the adapter has no
-      snapshot concept — Docker for dev).
-  """
-  @type volume_state :: %{
-          required(:id) => volume_id(),
-          required(:retention_days) => non_neg_integer() | nil
-        }
-
-  @doc """
-  Mutate a volume's snapshot policy (and any future volume-level
-  knobs we surface). Today the only supported attr is
-  `:snapshot_retention` — integer days; `0` disables daily
-  snapshots, positive values turn them on with that retention
-  window.
-
-  Idempotent by contract: callers (the fleet-wide snapshot enabler)
-  re-run this every operator cycle. Adapters should treat an update
-  that doesn't change the underlying state as success.
-
-  Adapters that have no snapshot concept (Docker dev, Stub)
-  return `{:ok, %{id: volume_id, retention_days: nil}}` — the
-  fleet task treats that as "no work to do here," same shape as
-  a successful Fly update.
-  """
-  @callback update_volume(volume_id(), opts :: keyword()) ::
-              {:ok, volume_state()} | {:error, term()}
-
-  @doc """
-  Default daily-snapshot retention window (days) the adapter wants
-  applied to a freshly-created volume.
-
-  Surfaces a single number that both the call-site default in
-  `create_volume/2` and the fleet-wide back-fill
-  (`Fleet.Snapshots`) read, so the runbook value and the runtime
-  value can't drift. Adapters with no snapshot concept (Docker
-  dev, Stub) return `nil`.
-  """
-  @callback default_snapshot_retention_days() :: pos_integer() | nil
-
   @callback create_machine(name :: name(), opts :: keyword()) ::
-              {:ok, create_result()} | {:error, term()}
+              {:ok, %{id: machine_id(), endpoint: endpoint()}} | {:error, term()}
 
   @callback start_machine(machine_id(), opts :: keyword()) :: :ok | {:error, term()}
   @callback stop_machine(machine_id(), opts :: keyword()) :: :ok | {:error, term()}
