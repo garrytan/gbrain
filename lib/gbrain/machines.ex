@@ -859,7 +859,6 @@ defmodule GBrain.Machines do
          {:ok, machine} <- store_external_id(machine, new_external_id),
          {:ok, machine} <- store_image_ref(machine, spec.image),
          {:ok, machine} <- store_resource_spec(machine, spec),
-         {:ok, machine} <- clear_runtime_layout(machine),
          {:ok, machine} <- store_endpoint_url(machine, endpoint),
          :ok <- refresh_fly_detail(machine, new_external_id, volume_id, endpoint) do
       {:ok, machine}
