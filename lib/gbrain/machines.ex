@@ -180,11 +180,14 @@ defmodule GBrain.Machines do
   Detection: `runtime_layout/1` reads `machine.image_ref` against the
   configured `:runtime_layout_v2_image_refs` patterns.
   """
-  @spec exec(Machine.t(), [String.t()]) :: {:ok, String.t()} | {:error, term()}
-  def exec(%Machine{external_id: nil}, _cmd), do: {:error, :no_external_id}
+  @spec exec(Machine.t(), [String.t()], keyword()) ::
+          {:ok, String.t()} | {:error, term()}
+  def exec(machine, cmd, opts \\ [])
 
-  def exec(%Machine{external_id: external_id} = machine, cmd)
-      when is_binary(external_id) and is_list(cmd) do
+  def exec(%Machine{external_id: nil}, _cmd, _opts), do: {:error, :no_external_id}
+
+  def exec(%Machine{external_id: external_id} = machine, cmd, opts)
+      when is_binary(external_id) and is_list(cmd) and is_list(opts) do
     adapter = MachineAdapter.adapter()
 
     as = Keyword.get(opts, :as) || default_exec_identity(machine)
@@ -922,16 +925,6 @@ defmodule GBrain.Machines do
   end
 
   # Prefer the adapter-resolved `image_ref` from the create response —
-  # on Fly that's the requested image suffixed with the digest Fly
-  # actually pulled (`…:latest@sha256:abc…`), which is the
-  # content-addressed identity drift detection compares against.
-  # Falls back to the requested image string when the adapter doesn't
-  # surface one (older adapter contract, or platform race where Fly
-  # returned the create response before resolving the digest — the
-  # next inspect_machine call backfills).
-  defp resolved_image_ref(%{image_ref: ref}, _spec) when is_binary(ref), do: ref
-  defp resolved_image_ref(_create_result, spec), do: spec.image
-
   defp refresh_fly_detail(%Machine{adapter: :fly, id: machine_id}, fly_machine_id, volume_id, %{
          host: host
        }) do
