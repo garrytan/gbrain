@@ -1,39 +1,43 @@
 defmodule GBrain.Harnesses.Messages do
   @moduledoc """
-  Mothership-side chat application state for a harness.
+  Mothership-side chat orchestration for a harness.
 
-  Persists user + assistant + system messages, broadcasts them on
-  the harness PubSub topic, kicks the async assistant call into
+  Persists chat text events into the brain timeline (delegated-types
+  schema under `GBrain.Timeline`), broadcasts each event on the
+  harness PubSub topic, kicks the async assistant call into
   `GBrain.Harnesses.OpenClaw`, and exposes a refresh-resilient
   pending indicator backed by `GBrain.Harnesses.PendingRegistry`.
 
   This module is the application layer over the raw protocol. The
   wire — `OpenClaw.chat/3` — is pure transport; everything mothership
-  needs to track about who-said-what-when lives here.
+  needs to track about who-said-what-when lives here and in
+  `GBrain.Timeline`.
+
+  Post-#173 cutover: this module is the sole writer of chat text
+  events; the legacy `openclaw_messages` table is no longer written
+  (kept for old data until the follow-up irreversible drop).
   """
 
-  import Ecto.Query
-
   alias GBrain.Accounts.User
-  alias GBrain.Harnesses.{Chat, Chats, Events, Harness, Message, OpenClaw, PendingRegistry}
+  alias GBrain.Harnesses.{Chat, Chats, Events, Harness, OpenClaw, PendingRegistry}
   alias GBrain.Machines
   alias GBrain.Orgs
-  alias GBrain.Repo
   alias GBrain.Timeline
+  alias GBrain.Timeline.Event, as: TimelineEvent
 
   @doc """
   Persist a user message in a specific chat thread, broadcast to
   subscribers, kick off the async call to OpenClaw, and persist +
   broadcast the assistant reply when it lands. Multi-player: every
-  subscriber to the harness topic receives both messages.
+  subscriber to the harness topic receives both events.
 
-  Returns the inserted user-message. The chat's `last_active_at` is
-  bumped so the sidebar floats it to the top. If the chat had no
-  name, callers (the LiveView) trigger auto-title separately via
-  `GBrain.Harnesses.Chats.auto_title_async/2`.
+  Returns the inserted timeline event for the user's message. The
+  chat's `last_active_at` is bumped so the sidebar floats it to the
+  top. If the chat had no name, callers (the LiveView) trigger
+  auto-title separately via `GBrain.Harnesses.Chats.auto_title_async/2`.
   """
   @spec send(Harness.t(), Chat.t(), User.t(), String.t(), keyword()) ::
-          {:ok, Message.t(), GBrain.Timeline.Event.t() | nil} | {:error, term()}
+          {:ok, TimelineEvent.t()} | {:error, term()}
   def send(%Harness{} = harness, %Chat{} = chat, %User{} = user, content, opts \\ [])
       when is_binary(content) do
     content = String.trim(content)
@@ -54,9 +58,9 @@ defmodule GBrain.Harnesses.Messages do
 
       true ->
         case create_user_message(harness, chat, user, content) do
-          {:ok, msg, event} ->
+          {:ok, event} ->
             _ = Chats.touch(chat)
-            Events.broadcast_message(harness, msg)
+            Events.broadcast_timeline_event(harness, event)
 
             GBrain.Harnesses.AdminBus.broadcast(harness.id, %{
               kind: :chat_user_message,
@@ -66,7 +70,7 @@ defmodule GBrain.Harnesses.Messages do
             })
 
             ask_assistant_async(harness, chat, agent_content)
-            {:ok, msg, event}
+            {:ok, event}
 
           {:error, _} = err ->
             err
@@ -75,62 +79,18 @@ defmodule GBrain.Harnesses.Messages do
   end
 
   @doc """
-  Recent messages for a chat thread, oldest first.
-
-  Selects the *most-recent* `:limit` messages and returns them
-  oldest-first so the LiveView can render top-to-bottom or
-  reverse-flex the container without re-sorting.
-  """
-  @spec list(Chat.t(), keyword()) :: [Message.t()]
-  def list(%Chat{id: chat_id}, opts \\ []) do
-    limit = Keyword.get(opts, :limit, 200)
-
-    from(m in Message,
-      where: m.chat_id == ^chat_id,
-      order_by: [desc: m.id],
-      limit: ^limit,
-      preload: :user
-    )
-    |> Repo.all()
-    |> Enum.reverse()
-  end
-
-  @doc """
-  Older messages for a chat thread, cursor-paginated.
-
-  Returns the next page of messages with `id < before_id`,
-  oldest-first. Caller-side contract: if the returned list is shorter
-  than `:limit`, there are no more older messages to fetch.
-  """
-  @spec list_before(Chat.t(), integer(), keyword()) :: [Message.t()]
-  def list_before(%Chat{id: chat_id}, before_id, opts \\ []) when is_integer(before_id) do
-    limit = Keyword.get(opts, :limit, 50)
-
-    from(m in Message,
-      where: m.chat_id == ^chat_id and m.id < ^before_id,
-      order_by: [desc: m.id],
-      limit: ^limit,
-      preload: :user
-    )
-    |> Repo.all()
-    |> Enum.reverse()
-  end
-
-  @doc """
   Insert a Slack-style system message into a chat thread and
   broadcast it. Use for chat-stream metadata: errors, lifecycle
   events, "X joined", etc. — anything that is *not* the agent talking
   but belongs visually inline with the conversation.
   """
-  @spec system(Harness.t(), Chat.t(), String.t()) :: {:ok, Message.t()} | {:error, term()}
+  @spec system(Harness.t(), Chat.t(), String.t()) ::
+          {:ok, TimelineEvent.t()} | {:error, term()}
   def system(%Harness{} = harness, %Chat{} = chat, content) when is_binary(content) do
-    case %{harness_id: harness.id, chat_id: chat.id, content: content}
-         |> Message.system_changeset()
-         |> Repo.insert() do
-      {:ok, msg} ->
-        _ = mirror_text_to_timeline(harness, chat, :system, nil, content, msg.inserted_at)
-        Events.broadcast_message(harness, msg)
-        {:ok, msg}
+    case write_text_event(harness, chat, :system, nil, content) do
+      {:ok, event} ->
+        Events.broadcast_timeline_event(harness, event)
+        {:ok, event}
 
       err ->
         err
@@ -299,40 +259,38 @@ defmodule GBrain.Harnesses.Messages do
     end
   end
 
-  defp create_user_message(harness, chat, user, content) do
-    case %{
-           harness_id: harness.id,
-           chat_id: chat.id,
-           user_id: user.id,
-           content: content
-         }
-         |> Message.user_changeset()
-         |> Repo.insert() do
-      {:ok, msg} ->
-        event =
-          mirrored_event(
-            mirror_text_to_timeline(harness, chat, :user, user.id, content, msg.inserted_at)
-          )
+  defp create_user_message(harness, chat, %User{id: user_id}, content) do
+    write_text_event(harness, chat, :user, user_id, content)
+  end
 
-        {:ok, Repo.preload(msg, :user), event}
+  defp create_assistant_message(harness, chat, content) do
+    case write_text_event(harness, chat, :agent, nil, content) do
+      {:ok, event} = ok ->
+        _ = maybe_create_change_set_events(harness, chat, content, event.occurred_at)
+        ok
 
       err ->
         err
     end
   end
 
-  defp create_assistant_message(harness, chat, content) do
-    case %{harness_id: harness.id, chat_id: chat.id, content: content}
-         |> Message.assistant_changeset()
-         |> Repo.insert() do
-      {:ok, msg} ->
-        _ = mirror_text_to_timeline(harness, chat, :agent, nil, content, msg.inserted_at)
-        _ = maybe_create_change_set_events(harness, chat, content, msg.inserted_at)
-        {:ok, msg}
+  # Single write into the brain timeline. `occurred_at` is microsecond
+  # precision (matches the `utc_datetime_usec` schema), so two events
+  # in the same chat / event_type / second don't collide on the
+  # `timeline_events_unique_per_moment` index — important when a user
+  # message and a same-second system error from `ask_assistant_async`
+  # both land as `:text_message`.
+  defp write_text_event(harness, chat, actor_kind, actor_user_id, content) do
+    now = DateTime.utc_now()
 
-      err ->
-        err
-    end
+    Timeline.create_text_message(harness, %{
+      actor_kind: actor_kind,
+      actor_user_id: actor_user_id,
+      content: content,
+      thread_id: chat.openclaw_session_id,
+      occurred_at: now,
+      completed_at: now
+    })
   end
 
   # Garry's List change-set id in the brain's prose: "change set 42",
@@ -373,72 +331,6 @@ defmodule GBrain.Harnesses.Messages do
       :ok
   end
 
-  defp mirrored_event({:ok, event}), do: event
-  defp mirrored_event(_), do: nil
-
-  # Mirror every chat-row insert into the timeline tables so the
-  # forthcoming LiveView (which reads `timeline_events`) sees the
-  # same conversation as the legacy `openclaw_messages` consumer.
-  # Failures are logged but never surface — the legacy write is the
-  # source of truth until the cutover commit flips the read side.
-  defp mirror_text_to_timeline(harness, chat, actor_kind, user_id, content, occurred_at) do
-    case Timeline.create_text_message(harness, %{
-           actor_kind: actor_kind,
-           actor_user_id: user_id,
-           content: content,
-           thread_id: chat.openclaw_session_id,
-           occurred_at: occurred_at,
-           completed_at: occurred_at
-         }) do
-      {:ok, event} ->
-        Events.broadcast_timeline_event(harness, event)
-        {:ok, event}
-
-      {:error, %Ecto.Changeset{}} = err ->
-        # Validation failures here are silent drift between the legacy
-        # changeset and the timeline schema — surface as a real signal,
-        # not a warning that nobody reads.
-        capture_mirror_failure(harness, "timeline mirror rejected by changeset", %{
-          actor_kind: actor_kind,
-          chat_id: chat.id,
-          changeset_errors: inspect(elem(err, 1).errors)
-        })
-
-        err
-    end
-  rescue
-    e in Ecto.ConstraintError ->
-      # Concurrent dual-write + lazy-backfill collision against the
-      # (harness_id, thread_id, occurred_at, event_type) unique index.
-      # Expected; do nothing — the row we'd have inserted is already
-      # there.
-      require Logger
-      Logger.debug("[messages] timeline mirror dedup hit: #{Exception.message(e)}")
-      {:error, :duplicate}
-
-    e ->
-      capture_mirror_failure(harness, "timeline mirror raised", %{
-        exception: Exception.format(:error, e, [])
-      })
-
-      {:error, :mirror_failed}
-  end
-
-  defp capture_mirror_failure(harness, message, extra) do
-    require Logger
-
-    Logger.warning("[messages] #{message} harness=#{harness.id} extra=#{inspect(extra)}")
-
-    if Code.ensure_loaded?(Sentry) do
-      Sentry.capture_message(message,
-        extra: Map.put(extra, :harness_id, harness.id),
-        level: :error
-      )
-    end
-
-    :ok
-  end
-
   defp ask_assistant_async(%Harness{} = harness, %Chat{} = chat, prompt) do
     PendingRegistry.mark_pending(harness.id)
     Events.broadcast_pending(harness, true)
@@ -448,7 +340,7 @@ defmodule GBrain.Harnesses.Messages do
         case safe_chat(harness, chat, prompt) do
           {:ok, reply} ->
             case create_assistant_message(harness, chat, reply) do
-              {:ok, msg} -> Events.broadcast_message(harness, msg)
+              {:ok, event} -> Events.broadcast_timeline_event(harness, event)
               _ -> :ok
             end
 
