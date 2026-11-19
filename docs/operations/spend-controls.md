@@ -314,6 +314,19 @@ gbrain config unset cycle.extract_atoms.connector_pages       # back to the defa
 gbrain config set autopilot.auto_drain.enabled false          # stop all automatic atom drains
 ```
 
+To keep extracting real correspondence but skip bulk mail, turn on
+`cycle.extract_atoms.skip_bulk_email` (default off). Discovery and the backlog
+count then skip a connector `email` thread that Gmail filed under Promotions,
+Social or Forums, the same bulk categories the open-loop detector ignores,
+unless the account owner wrote in it (a `SENT` label, or the account among the
+thread's senders). Updates mail (receipts, bookings, invoices) is not bulk and
+is still extracted. `cycle.extract_atoms.connector_pages false` still wins.
+
+```bash
+gbrain config set cycle.extract_atoms.skip_bulk_email true    # skip bulk Gmail threads
+gbrain config unset cycle.extract_atoms.skip_bulk_email       # back to the default (off)
+```
+
 What leaves the machine while it is on: the page text of each extracted email
 thread or calendar event (message bodies, subjects, participants as rendered on
 the page, up to `cycle.extract_atoms.max_input_chars`) is sent to the

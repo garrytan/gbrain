@@ -348,7 +348,9 @@ calendar pages."*
   events like other pages: the text of each extracted email thread or calendar
   event is sent to the configured `extract_atoms` model under the daily
   auto-drain cap. `gbrain config set cycle.extract_atoms.connector_pages false`
-  opts out and stops new extraction. Caps, the off switch and exactly what leaves the machine:
+  opts out and stops new extraction. `gbrain config set cycle.extract_atoms.skip_bulk_email true`
+  skips only Promotions, Social and Forums threads the owner never wrote in.
+  Caps, the off switch and exactly what leaves the machine:
   [spend controls](../operations/spend-controls.md#atom-extraction-auto-drain-cap-and-connector-pages).
 
 `gbrain doctor`'s `orphan_ratio` reports orphaned email and meeting renders of
