@@ -151,7 +151,6 @@ export const HANDLER_COVERAGE: Record<string, { covered: ContractCase } | { exem
   'doctor-refresh': { exempt: 'read-only doctor checks; records last known results in op_checkpoints (#7142)' },
   'patterns': { exempt: 'dream patterns phase over synthesis output, not connector pages' },
   'purge': { exempt: 'operator purge of deleted pages; covered by purge tests' },
-  'purge-approved': { exempt: 'the purge handler run for an approved restricted purge; covered by policy-carried-notes purge tests' },
   'recompute_emotional_weight': { exempt: 'writes pages.emotional_weight, a physical projection column outside the guard' },
   'reindex': { exempt: 'search reindex; projection tables only' },
   'repair-jsonb': { exempt: 'one-shot JSONB repair migration helper' },
@@ -241,9 +240,6 @@ export async function setupContractBrain(engine: BrainEngine): Promise<ContractB
     // Facts extraction is on only for the facts-lane cases, so no other case's
     // publications queue facts-absorb work into a later case.
     await engine.setConfig('facts.extraction_enabled', 'false');
-    // The conversation archive reads the machine's own agent sessions (~/.codex, ~/.claude); on a
-    // developer machine it imported them as pages outside the case source and failed atom_dispatch.
-    await engine.setConfig('transcripts.archive.enabled', 'off');
     await engine.setConfig('models.chat', CHAT_MODEL);
     // The transcript archive reads the real home folder's agent logs
     // (~/.codex, ~/.claude, ...). Bun reads HOME once at start, so a temp HOME
@@ -544,7 +540,7 @@ async function extractLoops(state: CaseState) {
 
 async function activeFacts(state: CaseState) {
   return state.brain.engine.executeRaw<{ id: number; fact: string; expired_at: string | null }>(
-    'SELECT id,fact,expired_at::text FROM facts WHERE source_id=$1 AND expired_at IS NULL ORDER BY id', [state.sourceId]);
+    'SELECT id,fact,expired_at::text FROM facts WHERE source_id=$1 ORDER BY id', [state.sourceId]);
 }
 
 async function outcomeRows(state: CaseState) {

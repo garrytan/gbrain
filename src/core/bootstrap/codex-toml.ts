@@ -421,241 +421,27 @@ function withoutPath(doc: Record<string, unknown>, path: string[]): Record<strin
   return copy;
 }
 
-const tableAt = (doc: unknown, path: string[]): unknown => path.reduce<unknown>((node, seg) => node && typeof node === 'object' && !Array.isArray(node) ? (node as Record<string, unknown>)[seg] : undefined, doc);
-
-function isTableHeaderLine(line: string, path: string[]): boolean {
-  const trimmed = line.trim();
-  if (!trimmed.startsWith('[') || trimmed.startsWith('[[')) return false;
-  let parsed: Record<string, unknown>;
-  try { parsed = parseToml(trimmed); } catch { return false; }
-  let node: unknown = parsed;
-  for (const seg of path) {
-    if (!isTable(node)) return false;
-    const entries = Object.entries(node);
-    if (entries.length !== 1 || entries[0]![0] !== seg) return false;
-    node = entries[0]![1];
-  }
-  return isTable(node) && Object.keys(node).length === 0;
-}
-
-function assignmentKeyOf(line: string): string | null {
-  const trimmed = line.trim();
-  if (!trimmed || trimmed.startsWith('#') || trimmed.startsWith('[')) return null;
-  let parsed: Record<string, unknown>;
-  try { parsed = parseToml(trimmed); } catch { return null; }
-  const keys = Object.keys(parsed);
-  return keys.length === 1 ? keys[0]! : null;
-}
-
-function canAppendTableHeader(text: string, before: Record<string, unknown>, path: string[]): boolean {
-  const probeKey = '__gbrain_append_probe__';
-  const body = text.replace(/\n*$/, '');
-  const candidate = `${body ? `${body}\n\n` : ''}${codexTomlHeader(path)}\n${probeKey} = true\n`;
-  let after: Record<string, unknown>;
-  try { after = parseToml(candidate); } catch { return false; }
-  if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) return false;
-  const table = tableAt(after, path);
-  return isTable(table) && table[probeKey] === true;
-}
-
-function removeTableSpan(lines: string[], path: string[]): string | null {
-  const start = lines.findIndex((l) => isTableHeaderLine(l, path));
-  if (start < 0) return null;
-  let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
-  if (end < 0) end = lines.length;
-  while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1]!)) end--;
-  let from = start;
-  if (from > 0 && lines[from - 1]!.startsWith('# gbrain setup')) from--;
-  if (from > 0 && lines[from - 1]!.trim() === '') from--;
-  const kept = [...lines.slice(0, from), ...lines.slice(end)];
-  while (from === 0 && kept.length > 0 && kept[0]!.trim() === '') kept.shift();
-  while (kept.length > 0 && kept[kept.length - 1]!.trim() === '') kept.pop();
-  return kept.length > 0 ? `${kept.join('\n')}\n` : '';
-}
-
-export interface CodexTomlTableInspection {
-  /** Full parsed value at `path` (including any subtables), or undefined. */
-  value: unknown;
-  /** True when `path` has its own locatable `[path]` header block whose removal leaves valid TOML. */
-  hasOwnHeader: boolean;
-  /** Parsed subtables remaining at `path` outside its own `[path]` header block, or undefined. */
-  subtables: Record<string, unknown> | undefined;
-}
-
-/**
- * Inspect `path` in `configPath`, distinguishing keys inside `[path]`'s own header
- * block from keys defined by separate subtable sections (such as `[mcp_servers.gbrain.env]`
- * or `[mcp_servers.gbrain.tools.<tool>]`). Throws when the file does not parse.
- */
-export function inspectCodexTomlTable(configPath: string, path: string[]): CodexTomlTableInspection {
-  if (!existsSync(configPath)) return { value: undefined, hasOwnHeader: false, subtables: undefined };
-  const text = readFileSync(configPath, 'utf8').replace(/\r\n/g, '\n');
-  const before = parseToml(text);
-  const value = tableAt(before, path);
-  if (value === undefined) return { value: undefined, hasOwnHeader: false, subtables: undefined };
-  const stripped = removeTableSpan(text.split('\n'), path);
-  if (stripped === null) {
-    const appendable = isTable(value) && canAppendTableHeader(text, before, path);
-    return { value, hasOwnHeader: false, subtables: appendable ? value : undefined };
-  }
-  let after: Record<string, unknown>;
-  try { after = parseToml(stripped); } catch { return { value, hasOwnHeader: false, subtables: undefined }; }
-  if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) {
-    return { value, hasOwnHeader: false, subtables: undefined };
-  }
-  const rem = tableAt(after, path);
-  return { value, hasOwnHeader: true, subtables: isTable(rem) ? rem : undefined };
-}
-
-function appendTableText(
-  text: string,
-  configPath: string,
-  path: string[],
-  value: Record<string, CodexTomlValue>,
-  comment?: string,
-  preserveSubtables?: readonly string[],
-): string {
-  const before = parseToml(text);
-  const existing = tableAt(before, path);
-  const allowed = new Set(preserveSubtables ?? []);
-  if (existing !== undefined) {
-    const canExtend = allowed.size > 0
-      && isTable(existing)
-      && Object.keys(existing).every((k) => allowed.has(k) && !(k in value));
-    if (!canExtend) throw new Error(`${configPath} already defines ${codexTomlHeader(path)}; setup never defines a table twice.`);
-  }
-  const block = [...(comment ? [`# ${comment}`] : []), codexTomlHeader(path), ...Object.entries(value).map(([k, v]) => `${tomlKey(k)} = ${renderTomlValue(v)}`)];
-  const body = text.replace(/\n*$/, '');
-  const next = `${body ? `${body}\n\n` : ''}${block.join('\n')}\n`;
-  const after = parseToml(next);
-  if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) throw new Error(`appending ${codexTomlHeader(path)} to ${configPath} would change other settings; the file is left as it was.`);
-  const expected = isTable(existing) ? { ...existing, ...value } : value;
-  if (canonicalJson(tableAt(after, path)) !== canonicalJson(expected)) throw new Error(`${codexTomlHeader(path)} in ${configPath} did not parse back to what setup wrote; the file is left as it was.`);
-  return next;
-}
-
-function removeTableText(text: string, path: string[], preserveSubtables?: readonly string[]): string | 'absent' | 'unlocatable' {
-  const lines = text.split('\n');
-  const before = parseToml(text);
-  const prior = tableAt(before, path);
-  if (prior === undefined) return 'absent';
-  const next = removeTableSpan(lines, path);
-  if (next === null) return 'unlocatable';
-  let after: Record<string, unknown>;
-  try { after = parseToml(next); } catch { return 'unlocatable'; }
-  if (!preserveSubtables?.length) {
-    if (canonicalJson(after) !== canonicalJson(withoutPath(before, path))) return 'unlocatable';
-    return next;
-  }
-  if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) return 'unlocatable';
-  const rem = tableAt(after, path);
-  if (rem === undefined) return next;
-  const allowed = new Set(preserveSubtables);
-  if (!isTable(rem) || !isTable(prior)) return 'unlocatable';
-  for (const k of Object.keys(rem)) {
-    if (!allowed.has(k) || canonicalJson(rem[k]) !== canonicalJson(prior[k])) return 'unlocatable';
-  }
-  return next;
-}
-
-function syncTableKeysText(
-  text: string,
-  path: string[],
-  managedKeys: ReadonlySet<string>,
-  values: Record<string, string>,
-  dropIfEmpty = false,
-): string | 'unlocatable' {
-  const lines = text.split('\n');
-  const before = parseToml(text);
-  const existing = tableAt(before, path);
-  if (!isTable(existing)) return 'unlocatable';
-  if (Object.keys(values).length === 0 && !Object.keys(existing).some((k) => managedKeys.has(k))) return text;
-  const start = lines.findIndex((l) => isTableHeaderLine(l, path));
-  if (start < 0) return 'unlocatable';
-  let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
-  if (end < 0) end = lines.length;
-  let bodyEnd = end;
-  while (bodyEnd > start + 1 && /^\s*(#.*)?$/.test(lines[bodyEnd - 1]!)) bodyEnd--;
-
-  const seen = new Set<string>();
-  const bodyLines: string[] = [];
-  for (let i = start + 1; i < bodyEnd; i++) {
-    const line = lines[i]!;
-    const lhs = assignmentKeyOf(line);
-    if (lhs !== null && managedKeys.has(lhs)) {
-      if (lhs in values && !seen.has(lhs)) {
-        bodyLines.push(`${tomlKey(lhs)} = ${tomlString(values[lhs]!)}`);
-        seen.add(lhs);
-      }
-      continue;
-    }
-    bodyLines.push(line);
-  }
-  for (const [k, v] of Object.entries(values)) {
-    if (!seen.has(k)) bodyLines.push(`${tomlKey(k)} = ${tomlString(v)}`);
-  }
-
-  if (dropIfEmpty && Object.keys(values).length === 0 && bodyLines.every((l) => l.trim() === '')) {
-    const dropped = removeTableSpan(lines, path);
-    if (dropped === null) return 'unlocatable';
-    let after: Record<string, unknown>;
-    try { after = parseToml(dropped); } catch { return 'unlocatable'; }
-    if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) return 'unlocatable';
-    if (tableAt(after, path) !== undefined) return 'unlocatable';
-    return dropped;
-  }
-
-  const next = [...lines.slice(0, start + 1), ...bodyLines, ...lines.slice(bodyEnd)].join('\n');
-  let after: Record<string, unknown>;
-  try { after = parseToml(next); } catch { return 'unlocatable'; }
-  const expected: Record<string, unknown> = {};
-  for (const [k, v] of Object.entries(existing)) if (!managedKeys.has(k)) expected[k] = v;
-  for (const [k, v] of Object.entries(values)) expected[k] = v;
-  if (canonicalJson(withoutPath(after, path)) !== canonicalJson(withoutPath(before, path))) return 'unlocatable';
-  if (canonicalJson(tableAt(after, path)) !== canonicalJson(expected)) return 'unlocatable';
-  return next;
-}
-
-function readTomlText(configPath: string): { text: string; write: (next: string) => void } {
-  const raw = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '';
-  const crlf = raw.includes('\r\n');
-  return { text: raw.replace(/\r\n/g, '\n'), write: (next) => atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { freshMode: 0o600 }) };
-}
-
-export interface SubtableSyncSpec {
-  /** Subtable key under `path` (e.g. `'env'`) whose managed keys are synced in place instead of emitting an inline table. */
-  key: string;
-  /** Keys owned by setup inside that subtable; all other keys and comments stay verbatim. */
-  managedKeys: ReadonlySet<string>;
-  /** Desired string values for the managed keys (absent keys are removed if present). */
-  values: Record<string, string>;
-  /** Drop the subtable header itself when removing managed keys leaves no keys or comments inside it. */
-  dropIfEmpty?: boolean;
-}
-
 /**
  * Append `[path]` with `value` at EOF (after an optional comment line). Refuses
  * when the table already exists anywhere in the file (a duplicate table is a
  * hard parse error that bricks codex) or when the result would not parse to
- * the old document plus exactly this table. When `preserveSubtables` is given,
- * pre-existing subtables under those keys are kept verbatim (and `syncSubtable`
- * updates managed keys inside a pre-existing subtable in the same atomic write).
+ * the old document plus exactly this table.
  */
-export function appendCodexTomlTable(
-  configPath: string,
-  path: string[],
-  value: Record<string, CodexTomlValue>,
-  comment?: string,
-  opts: { preserveSubtables?: readonly string[]; syncSubtable?: SubtableSyncSpec } = {},
-): void {
-  const file = readTomlText(configPath);
-  let text = file.text;
-  if (opts.syncSubtable) {
-    const synced = syncTableKeysText(text, [...path, opts.syncSubtable.key], opts.syncSubtable.managedKeys, opts.syncSubtable.values);
-    if (synced === 'unlocatable') throw new Error(`${codexTomlHeader([...path, opts.syncSubtable.key])} in ${configPath} could not be located cleanly; the file is left as it was.`);
-    text = synced;
-  }
-  file.write(appendTableText(text, configPath, path, value, comment, opts.preserveSubtables));
+export function appendCodexTomlTable(configPath: string, path: string[], value: Record<string, CodexTomlValue>, comment?: string): void {
+  const raw = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '';
+  const crlf = raw.includes('\r\n');
+  const text = raw.replace(/\r\n/g, '\n');
+  const before = parseToml(text);
+  if (readCodexTomlTable(configPath, path) !== undefined) throw new Error(`${configPath} already defines ${codexTomlHeader(path)}; setup never defines a table twice.`);
+  const block = [...(comment ? [`# ${comment}`] : []), codexTomlHeader(path), ...Object.entries(value).map(([k, v]) => `${tomlKey(k)} = ${renderTomlValue(v)}`)];
+  const body = text.replace(/\n*$/, '');
+  const next = `${body ? `${body}\n\n` : ''}${block.join('\n')}\n`;
+  const after = parseToml(next);
+  if (canonicalJson(withoutPath(after, path)) !== canonicalJson(before)) throw new Error(`appending ${codexTomlHeader(path)} to ${configPath} would change other settings; the file is left as it was.`);
+  let node: unknown = after;
+  for (const seg of path) node = (node as Record<string, unknown> | undefined)?.[seg];
+  if (canonicalJson(node) !== canonicalJson(value)) throw new Error(`${codexTomlHeader(path)} in ${configPath} did not parse back to what setup wrote; the file is left as it was.`);
+  atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { freshMode: 0o600 });
 }
 
 /**
@@ -663,102 +449,31 @@ export function appendCodexTomlTable(
  * (plus a directly preceding `# gbrain setup` comment and one separating blank
  * line). `unlocatable` when no such header line exists or the edit would change
  * anything but this table (it was split, re-rendered or extended); the file is
- * then left as it was. When `preserveSubtables` is given, separate subtable
- * sections under those keys survive untouched. The caller checks the table's fingerprint first.
+ * then left as it was. The caller checks the table's fingerprint first.
  */
-export function removeCodexTomlTable(
-  configPath: string,
-  path: string[],
-  opts: { dryRun?: boolean; preserveSubtables?: readonly string[]; syncSubtable?: SubtableSyncSpec } = {},
-): 'removed' | 'absent' | 'unlocatable' {
-  if (!existsSync(configPath)) return 'absent';
-  const file = readTomlText(configPath);
-  const removed = removeTableText(file.text, path, opts.preserveSubtables);
-  if (removed === 'absent' || removed === 'unlocatable') return removed;
-  let next = removed;
-  if (opts.syncSubtable && tableAt(parseToml(next), [...path, opts.syncSubtable.key]) !== undefined) {
-    const synced = syncTableKeysText(
-      next,
-      [...path, opts.syncSubtable.key],
-      opts.syncSubtable.managedKeys,
-      opts.syncSubtable.values,
-      opts.syncSubtable.dropIfEmpty ?? false,
-    );
-    if (synced === 'unlocatable') return 'unlocatable';
-    next = synced;
-  }
-  if (!opts.dryRun) file.write(next);
-  return 'removed';
-}
-
-/**
- * Replace `[path]` with `value` in one atomic write: the removal and the append above, applied to the text in memory,
- * so an interrupted setup leaves either the old table or the new one, never neither. `unlocatable` leaves the file as it was.
- */
-export function replaceCodexTomlTable(
-  configPath: string,
-  path: string[],
-  value: Record<string, CodexTomlValue>,
-  comment?: string,
-  opts: { preserveSubtables?: readonly string[]; syncSubtable?: SubtableSyncSpec } = {},
-): 'replaced' | 'unlocatable' {
-  const file = readTomlText(configPath);
-  const removed = removeTableText(file.text, path, opts.preserveSubtables);
-  if (removed === 'unlocatable') return 'unlocatable';
-  let text = removed === 'absent' ? file.text : removed;
-  if (opts.syncSubtable) {
-    const synced = syncTableKeysText(text, [...path, opts.syncSubtable.key], opts.syncSubtable.managedKeys, opts.syncSubtable.values);
-    if (synced === 'unlocatable') return 'unlocatable';
-    text = synced;
-  }
-  file.write(appendTableText(text, configPath, path, value, comment, opts.preserveSubtables));
-  return 'replaced';
-}
-
-/**
- * Prepend the top-level `key = <integer>` line (after an optional comment line) at the very top of the file, where it
- * can never land inside a table or a multi-line string. Refuses when the key is already set, or when the result would
- * not parse to the old document plus exactly this key.
- */
-export function prependCodexTomlTopLevelInt(configPath: string, key: string, value: number, comment?: string): void {
-  const raw = existsSync(configPath) ? readFileSync(configPath, 'utf8') : '';
-  const crlf = raw.includes('\r\n');
-  const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const text = raw.slice(bom.length).replace(/\r\n/g, '\n');
-  const before = parseToml(text);
-  if (key in before) throw new Error(`${configPath} already sets ${key}; setup never sets a key twice.`);
-  const head = [...(comment ? [`# ${comment}`] : []), `${tomlKey(key)} = ${Math.trunc(value)}`].join('\n');
-  const next = text.trim() ? `${head}\n\n${text}` : `${head}\n`;
-  if (canonicalJson(parseToml(next)) !== canonicalJson({ ...before, [key]: Math.trunc(value) })) throw new Error(`setting ${key} in ${configPath} would change other settings; the file is left as it was.`);
-  atomicWriteTextFile(configPath, bom + (crlf ? next.replace(/\n/g, '\r\n') : next), { freshMode: 0o600 });
-}
-
-/**
- * Remove the one top-level `key = <value>` line above the first table header (plus a directly preceding
- * `# gbrain setup` comment and one following blank line). `unlocatable` when there is no single such line or the edit
- * would change anything but that key; the file is then left as it was.
- */
-export function removeCodexTomlTopLevelInt(configPath: string, key: string, value: number, opts: { dryRun?: boolean } = {}): 'removed' | 'absent' | 'unlocatable' {
+export function removeCodexTomlTable(configPath: string, path: string[], opts: { dryRun?: boolean } = {}): 'removed' | 'absent' | 'unlocatable' {
   if (!existsSync(configPath)) return 'absent';
   const raw = readFileSync(configPath, 'utf8');
   const crlf = raw.includes('\r\n');
-  const bom = raw.startsWith('\uFEFF') ? '\uFEFF' : '';
-  const lines = raw.slice(bom.length).replace(/\r\n/g, '\n').split('\n');
+  const lines = raw.replace(/\r\n/g, '\n').split('\n');
   const before = parseToml(lines.join('\n'));
-  if (!(key in before)) return 'absent';
-  const firstHeader = lines.findIndex((l) => /^\s*\[/.test(l));
-  const isLine = (l: string) => { const eq = l.indexOf('='); return eq > 0 && l.slice(0, eq).trim() === key && l.slice(eq + 1).trim() === String(Math.trunc(value)); };
-  const hits = lines.map((l, i) => (isLine(l) && (firstHeader < 0 || i < firstHeader) ? i : -1)).filter((i) => i >= 0);
-  if (hits.length !== 1) return 'unlocatable';
-  let from = hits[0]!, to = hits[0]! + 1;
+  if (readCodexTomlTable(configPath, path) === undefined) return 'absent';
+  const header = codexTomlHeader(path);
+  const quoted = `[${path.map((seg) => tomlString(seg)).join('.')}]`;
+  const start = lines.findIndex((l) => l.trim() === header || l.trim() === quoted);
+  if (start < 0) return 'unlocatable';
+  let end = lines.findIndex((l, i) => i > start && /^\s*\[/.test(l));
+  if (end < 0) end = lines.length;
+  while (end > start + 1 && /^\s*(#.*)?$/.test(lines[end - 1]!)) end--;
+  let from = start;
   if (from > 0 && lines[from - 1]!.startsWith('# gbrain setup')) from--;
-  if (to < lines.length - 1 && lines[to]!.trim() === '') to++;
-  const kept = [...lines.slice(0, from), ...lines.slice(to)];
+  if (from > 0 && lines[from - 1]!.trim() === '') from--;
+  const kept = [...lines.slice(0, from), ...lines.slice(end)];
   while (kept.length > 0 && kept[kept.length - 1]!.trim() === '') kept.pop();
   const next = kept.length > 0 ? `${kept.join('\n')}\n` : '';
   let after: Record<string, unknown>;
   try { after = parseToml(next); } catch { return 'unlocatable'; }
-  if (canonicalJson(after) !== canonicalJson(withoutPath(before, [key]))) return 'unlocatable';
-  if (!opts.dryRun) atomicWriteTextFile(configPath, bom + (crlf ? next.replace(/\n/g, '\r\n') : next), { freshMode: 0o600 });
+  if (canonicalJson(after) !== canonicalJson(withoutPath(before, path))) return 'unlocatable';
+  if (!opts.dryRun) atomicWriteTextFile(configPath, crlf ? next.replace(/\n/g, '\r\n') : next, { freshMode: 0o600 });
   return 'removed';
 }

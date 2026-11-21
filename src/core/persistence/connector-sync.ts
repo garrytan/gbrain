@@ -13,15 +13,13 @@ import { OperationError, opError } from '../ops/contract.ts';
 import type { Action } from '../agent-output.ts';
 import type { RegistryCode } from '../error-registry.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
-import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { sealPageTextProjection } from '../page-state/projections.ts';
 import { loadActivePackForEngine } from '../schema-pack/engine-resolution.ts';
-import { authorizeStoredRequest, authorizeWrite, sharedWriterRow } from './authority.ts';
-import { registerEngineView } from './switches.ts';
+import { authorizeStoredRequest, authorizeWrite } from './authority.ts';
 import { materializeTimeline, prepareCanonicalProjections } from './canonical-projections.ts';
 import { digest, sha256 } from './digest.ts';
 import { admitWriteInTransaction, assertReplayIntent, getWriteRequest, getWriteRequestById, intentDigest, receiptFor } from './journal.ts';
-import { acquireWorktree, containsPath, getWorktreeBinding, probeWorktreeWriter, readManagedMode, sharedWorktreeBinding, WORKTREE_BINDING_SQL, type WorktreeBinding } from './ownership.ts';
+import { acquireWorktree, containsPath, getWorktreeBinding, probeWorktreeWriter, readManagedMode, type WorktreeBinding } from './ownership.ts';
 import { hostIdFor } from './identity.ts';
 import { assertPersistenceAccepting, startPersistenceConsumer, waitForWrite, writeResponse } from './service.ts';
 import { maintenancePublishWaitMs } from './maintenance-wait.ts';
@@ -33,12 +31,10 @@ import { isTerminal, type WriteRequest } from './model.ts';
 import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 import { sourceCanonicalGit } from './git-door.ts';
-import { SYNC_STATEMENTS, syncRows, type SyncStatementName, type SyncStatementOptions } from '../engine-sql/managed-sync-store.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { LockStolenError, syncLockId, withRefreshingLock, type DbLockHandle } from '../db-lock.ts';
-import { refuseUnservedManagedConnector } from './connector-kind-stop.ts';
 import { ownedGoogleReceipts, prepareGoogleReceiptPatch, type GoogleReceipts } from './connector-google-receipts.ts';
 import { connectorCheckpointKeys, connectorIdentity, connectorIdentityMatches, type ConnectorIdentity, type ConnectorKind } from './connector-identity.ts';
 import { connectorDirKey } from './connector-kinds.ts';
@@ -51,7 +47,7 @@ import { FACTS_FENCE_BEGIN } from '../facts-fence.ts';
 import { TAKES_FENCE_BEGIN } from '../takes-fence.ts';
 import { readJournalLimits } from './limits.ts';
 import { withCoordinatedWrite } from './context.ts';
-import { maintenanceAttribution, suppliedTrustMarkerView } from './attribution.ts';
+import { maintenanceAttribution } from './attribution.ts';
 import { readConnectorV2Cutoff } from './connector-checkpoint-migration.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 import { intentCarriesPurgedContent } from './purged-intent.ts';
@@ -60,7 +56,6 @@ import { prepareFactsBackstop, type FactsBackstopStatus } from './effect-facts.t
 import { CONNECTOR_FACTS_PAGE_LIMIT } from '../connectors/api-source.ts';
 import type { GoogleSourceConfig } from '../google/types.ts';
 import { isTrustTier, minTrust } from '../trust/tier.ts';
-import { CONNECTOR_AUTHOR_PREFIX } from './content-author-schema.ts';
 
 interface ConnectorLease { handle: DbLockHandle; signal: AbortSignal; }
 type ConnectorIntentKind = 'connector_v2_import' | 'connector_v2_delete' | 'connector_v2_checkpoint' | 'connector_v2_google_receipts';
@@ -78,61 +73,6 @@ export const connectorWaitBudget = { ms: CONNECTOR_WAIT_BUDGET_MS };
 const WAIT_RESERVE_MS = 1_000;
 const COMMIT_GRACE_MS = 1_000;
 const ITEM_WAIT_MS = 5_000;
-/**
- * #9990: plain reads of rows that stay put for a whole run (the lease, the source row, the owner binding, the writer
- * grant, the mirror and slug-root modes), which one connector call (a page read, an import, a delete) used to send up to
- * nine times each; far from the database that was most of an item's cost. Admission and publication re-check them under
- * their locks.
- */
-const CALL_STABLE_NAMES: ReadonlySet<SyncStatementName> = new Set(['connector_lease', 'connector_source_row']);
-/** The same reads as SQL text: PGLite and Postgres send a named statement's text through the call view's `executeRaw`. */
-const CALL_STABLE_READS = new Set([...[...CALL_STABLE_NAMES].map(name => SYNC_STATEMENTS[name].sql), WORKTREE_BINDING_SQL]
-  .map(sql => sql.replace(/\s+/g, ' ').trim()));
-const FORGET_CALL_READS = Symbol('forgetCallReads');
-/** `engine` for one connector call: each read in CALL_STABLE_READS is sent once for the call; every other statement goes through. */
-function callReads(engine: BrainEngine): BrainEngine {
-  const reads = new Map<string, Promise<Record<string, unknown>[]>>();
-  const typedReads = new Map<string, Promise<unknown>>();
-  const once = <T>(id: string, read: () => Promise<T>): Promise<T> => {
-    let value = typedReads.get(id) as Promise<T> | undefined;
-    if (!value) { value = read(); typedReads.set(id, value); value.catch(() => typedReads.delete(id)); }
-    return value;
-  };
-  return registerEngineView(new Proxy(engine, { get(target, key) {
-    if (key === FORGET_CALL_READS) return () => { reads.clear(); typedReads.clear(); };
-    if (key === 'executeRaw') return (sql: string, params?: unknown[], opts?: { signal?: AbortSignal }) => {
-      const text = sql.replace(/\s+/g, ' ').trim();
-      const stable = CALL_STABLE_READS.has(text) && !opts?.signal;
-      const id = stable ? JSON.stringify([text, params ?? null]) : '';
-      let rows = stable ? reads.get(id) : undefined;
-      if (!rows) {
-        rows = target.executeRaw<Record<string, unknown>>(sql, params, opts);
-        if (!stable) return rows;
-        reads.set(id, rows);
-        rows.catch(() => reads.delete(id));
-      }
-      return rows.then(found => structuredClone(found));
-    };
-    // A Rust brain answers the named statements by name (syncRows -> runSyncStatement): the call-stable ones once per call too.
-    if (key === 'runSyncStatement') return (name: SyncStatementName, params?: readonly unknown[], opts?: SyncStatementOptions) =>
-      !CALL_STABLE_NAMES.has(name) || opts?.signal ? target.runSyncStatement(name, params, opts)
-        : once(JSON.stringify(['runSyncStatement', name, params ?? null]), () => target.runSyncStatement(name, params, opts)).then(rows => structuredClone(rows));
-    // The typed form of the local writer read master memoized as a statement (authority.ts `sharedWriterRow`): once per call, a missing row read again.
-    if (key === 'readLocalWriterRow') return sharedWriterRow(target, typedReads, once);
-    // The typed forms of the owner binding, mirror-mode and slug-root-mode reads master memoized as statements
-    // (WORKTREE_BINDING_SQL, MIRROR_READ_ONLY_SQL, SLUG_ROOT_MODE_SQL): once per call, each caller gets its own copy.
-    if (key === 'getWorktreeBinding') return sharedWorktreeBinding(typedReads, once, (sourceId, hostId) => target.getWorktreeBinding(sourceId, hostId));
-    if (key === 'readSourceState') return (sourceId: string, opts?: Parameters<BrainEngine['readSourceState']>[1]) => opts?.lock
-      ? target.readSourceState(sourceId, opts)
-      : once(JSON.stringify(['readSourceState', sourceId]), () => target.readSourceState(sourceId)).then(row => structuredClone(row));
-    if (key === 'getSource') return (sourceId: string) =>
-      once(JSON.stringify(['getSource', sourceId]), () => target.getSource(sourceId)).then(row => structuredClone(row));
-    const value = Reflect.get(target, key, target);
-    return typeof value === 'function' ? value.bind(target) : value;
-  } }), engine);
-}
-/** The per-call view, for the parity test that counts what one call sends (test/engine-parity/connector-statements-on-rust.test.ts). */
-export { callReads as connectorCallView };
 
 /**
  * #6831: the pages guard refused this connector item because its content matches a page purge tombstone. That is the
@@ -278,7 +218,7 @@ function connectorBindingRoot(engine: object, sourceId: string, source: Connecto
 
 /**
  * Fix wave 4: a page intent binds to the connector cursor, not to its item
- * holds, the GitHub sweep ledger (#10578) or the checkpoint generation. A holds-only publication (the abort
+ * holds or the checkpoint generation. A holds-only publication (the abort
  * path, a partial run) therefore neither invalidates accepted page writes nor
  * changes their request identity, so an ordinary rerun still replays the same
  * receipt. Checkpoint intents keep the full checkpoint.
@@ -292,7 +232,7 @@ function cursorOnly(checkpoint: unknown): unknown[] {
   return (Array.isArray(checkpoint) ? checkpoint : []).map(entry => {
     const state = (entry as { state?: unknown } | null)?.state ?? null;
     if (!state || typeof state !== 'object') return { state };
-    const { item_holds: _holds, sweep_progress: _progress, ...cursor } = state as Record<string, unknown>;
+    const { item_holds: _holds, ...cursor } = state as Record<string, unknown>;
     return { state: cursor };
   });
 }
@@ -348,7 +288,6 @@ function factsConnector(connector: ConnectorKind): boolean {
 export async function beginConnectorSync(engine: BrainEngine, sourceId: string, connector: ConnectorKind,
   suppliedConfig: unknown, opts: SyncOpts & { resetCheckpoint?: boolean }, lease?: ConnectorLease): Promise<ManagedConnectorSync | null> {
   if (!await readManagedMode(engine)) return null;
-  refuseUnservedManagedConnector(engine, connector);
   assertPersistenceAccepting(engine);
   validateManagedSyncOptions(opts);
   if (opts.dryRun || opts.skipFailed || opts.srcSubpath || opts.exclude?.length || opts.includeHidden?.length ||
@@ -362,7 +301,7 @@ export async function beginConnectorSync(engine: BrainEngine, sourceId: string, 
     `Connector credentials stay on the brain host, so ${sourceId} syncs only from the gbrain CLI there: gbrain sync --source ${sourceId}. Ask the brain host's operator to run it.`,
     { fix: { ...connectorSyncFix(sourceId, 'Only the trusted local CLI on the brain host can read connector credentials.'), actor: 'host_admin',
       user_message: `The ${connector} connector source ${sourceId} has to sync on the machine that hosts the brain. Please ask whoever runs it to run the command shown there.` } });
-  const [source] = await syncRows<ConnectorSource>(engine, 'connector_source_row', [sourceId]);
+  const [source] = await engine.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [sourceId]);
   if (!source || source.archived) throw opError('source_changed', 'The connector source is not active.',
     `Source ${sourceId} is missing or archived, so nothing was synced. Check it in gbrain sources list --json; an archived connector source syncs again only after gbrain sources restore ${sourceId}.`,
     { fix: { argv: ['gbrain', 'sources', 'list', '--json'], consent: [], actor: 'agent', why: 'Lists every source with its archived state.', requires_exclusive: false } });
@@ -384,7 +323,6 @@ export async function beginConnectorSync(engine: BrainEngine, sourceId: string, 
   const session = new ManagedConnectorSync(engine, sourceId, identity, source, authority, binding, canonicalRoot, opts.noEmbed === true, opts.noSchemaPack === true,
     opts.retryFailed === true, lease, opts.resetCheckpoint === true, opts.githubItem !== undefined, opts.full === true);
   session.extractFacts = opts.noExtract !== true;
-  session.deadlineAtMs = opts.deadlineAtMs;
   await session.load();
   return session;
 }
@@ -405,16 +343,11 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
     if (!opts.dryRun) await recordConnectorSyncAttempt(engine, sourceId);
     return work(null, opts);
   }
-  refuseUnservedManagedConnector(engine, connector); // row 74a: before the lock, the provider and any write
   opts.signal?.throwIfAborted();
   return withRefreshingLock(engine, syncLockId(sourceId), async (signal, handle) => {
-    const held = opts.signal ? AbortSignal.any([opts.signal, signal]) : signal;
-    // #9968: a caller deadline (a sync job's own, less its reserve) stops the sweep while the lease still writes, so the
-    // run records its state and banks its durable cursor instead of being killed at the job timeout with nothing recorded.
-    const deadline = opts.deadlineAtMs !== undefined ? AbortSignal.timeout(Math.max(0, opts.deadlineAtMs - Date.now())) : null;
-    const combined = deadline ? AbortSignal.any([held, deadline]) : held;
+    const combined = opts.signal ? AbortSignal.any([opts.signal, signal]) : signal;
     const options = { ...opts, signal: combined };
-    const session = await beginConnectorSync(engine, sourceId, connector, config, options, { handle, signal: held });
+    const session = await beginConnectorSync(engine, sourceId, connector, config, options, { handle, signal: combined });
     if (!session) throw opError('source_changed', 'The managed connector mode changed before the sweep.',
       `Managed persistence was switched while the sync of ${sourceId} started, so nothing was swept. Check the mode with gbrain sources writer status --source ${sourceId} --json, then run gbrain sync --source ${sourceId}.`,
       { fix: ownerStatusFix(sourceId, 'Shows whether managed persistence is active for this brain and source.') });
@@ -426,17 +359,9 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
     try {
       result = await work(session, options);
     } catch (error) {
-      // Only the abort the deadline caused ends the run partial; a real failure thrown after the deadline is still recorded.
-      const name = (error as { name?: unknown } | null)?.name;
-      if (deadline?.aborted && !held.aborted && (error === deadline.reason || name === 'AbortError' || name === 'TimeoutError')) {
-        session.stoppedAtDeadline = true;
-        await session.finish().catch(() => {});
-        if (onPending) return onPending(null, session);
-        throw error;
-      }
       if (!(error instanceof ConnectorWaitBudgetStop)) {
-        // #6831: a run cut short by its caller's cancel is not a failure of the source.
-        const failure = held.aborted ? undefined : error;
+        // #6831: a run cut short by its caller's deadline or cancel is not a failure of the source.
+        const failure = combined.aborted ? undefined : error;
         if (error instanceof OperationError || (failure && !(error instanceof LockStolenError))) await session.finish(failure).catch(() => {});
         throw error;
       }
@@ -446,24 +371,18 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
       throw error;
     }
     await session.assertLease(engine);
-    if (deadline?.aborted) session.stoppedAtDeadline = true;
     await session.finish();
-    return (session.deferred || session.stoppedAtDeadline) && onPending ? onPending(result, session) : result;
+    return session.deferred && onPending ? onPending(result, session) : result;
   });
 }
 
 interface PendingWrite { entry: ConnectorPendingEntry; row: WriteRequest; bytes: number; counted?: 'created' | 'updated' | 'deleted' }
 
-/**
- * A connector sweep that ended with accepted writes pending, or stopped on its wait budget, reports `partial` / `writer_pending`.
- * A `stopped_on` it carries stays while its writes are only pending (doctor reads that run as neither landing pages nor
- * breaking a usage-limit chain, GST-3452) and goes when a write failed terminally, so that run reads as the failure it is.
- */
+/** A connector sweep that ended with accepted writes pending, or stopped on its wait budget, reports `partial` / `writer_pending`. */
 export function pendingConnectorResult(result: SyncResult | null, session: ManagedConnectorSync): SyncResult {
-  const { stopped_on, ...base }: SyncResult = result ?? { status: 'partial', fromCommit: null, toCommit: '', added: session.counts.created,
-    modified: session.counts.updated, deleted: session.counts.deleted, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
-  return { ...base, ...(stopped_on && session.failedWriteCount === 0 ? { stopped_on } : {}), status: 'partial',
-    reason: session.stoppedAtDeadline ? 'timeout' : 'writer_pending' };
+  const base: SyncResult = result ?? { status: 'partial', fromCommit: null, toCommit: '', added: session.counts.created, modified: session.counts.updated,
+    deleted: session.counts.deleted, renamed: 0, chunksCreated: 0, embedded: 0, pagesAffected: [] };
+  return { ...base, status: 'partial', reason: 'writer_pending' };
 }
 
 export class ManagedConnectorSync {
@@ -506,12 +425,6 @@ export class ManagedConnectorSync {
   private lastFailedItem: { slug: string; requestId: string } | null = null;
   /** True when this run ended with accepted writes pending, so its checkpoint did not advance. */
   deferred = false;
-  /** Admitted writes of this run that failed terminally (not purge refusals). */
-  get failedWriteCount(): number { return this.failedPending.length; }
-  /** #9968: the caller's deadline stopped this sweep; the run ended partial with its state recorded. */
-  stoppedAtDeadline = false;
-  /** #9968: the caller's deadline (epoch ms); waiting on a retained publication never runs past it. */
-  deadlineAtMs: number | undefined;
   readonly counts: Omit<ConnectorRunCounts, 'finished_at' | 'pending' | 'stopped_on_wait_budget'> & { created: number; updated: number; deleted: number; purged_skipped: number } = {
     page_admissions: 0, skipped_unchanged: 0, checkpoint_admissions: 0, dropped_upstream: 0, created: 0, updated: 0, deleted: 0, purged_skipped: 0 };
   readonly checkpointKey: string;
@@ -535,23 +448,21 @@ export class ManagedConnectorSync {
     if (!this.lease) return;
     this.lease.signal.throwIfAborted();
     const { handle } = this.lease;
-    const [owned] = await syncRows(engine, 'connector_lease', [handle.id, handle.acquisitionToken, handle.acquiredAt]);
+    const [owned] = await engine.executeRaw(`SELECT id FROM gbrain_cycle_locks
+      WHERE id=$1 AND acquisition_token=$2::uuid AND extract(epoch from acquired_at)::text=$3
+        AND ttl_expires_at>now() FOR SHARE`, [handle.id, handle.acquisitionToken, handle.acquiredAt]);
     if (!owned) throw new LockStolenError(handle.id);
     this.lease.signal.throwIfAborted();
   }
   async load(): Promise<void> {
-    const recover = () => this.recover('__managed_sync_checkpoint__').catch(async (error: unknown) => {
-      if (error instanceof OperationError && error.writeError === 'recovery_required') await this.recordRefusal(error).catch(() => {});
-      throw error;
-    });
-    await recover();
+    await this.recover('__managed_sync_checkpoint__');
     if (this.retryFailed) {
       const blocked = await this.retryBlocker(this.engine);
       if (blocked) {
         await this.authorizeRetryReceipt(this.engine, blocked);
         if (!isTerminal(blocked) && !blocked.recovery) {
           writeResponse(await waitForWrite(this.engine, blocked, loadConfig() ?? { engine: this.engine.kind }, maintenancePublishWaitMs()));
-          await recover();
+          await this.recover('__managed_sync_checkpoint__');
         }
         await this.refuseRetryBlocker(this.engine);
       }
@@ -560,13 +471,16 @@ export class ManagedConnectorSync {
     this.outstandingCap = Math.max(1, Math.min(90, limits.principalOutstanding - 10));
     this.intentByteCap = Math.max(1024 ** 2, Math.floor(Math.min(limits.principalIntentBytes, PERSISTENCE_IPC_MAX_BYTES) / 2));
     this.connectorState = await readManagedConnectorState(this.engine, this.sourceId, this.source.incarnation);
-    this.hasPagePurges = (await syncRows(this.engine, 'source_has_page_purges', [this.sourceId])).length > 0;
+    this.hasPagePurges = (await this.engine.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 LIMIT 1', [this.sourceId])).length > 0;
     await this.resolvePendingSet();
-    const rows = await syncRows<StoredCheckpoint>(this.engine, 'connector_checkpoints', [this.checkpointKeys]);
+    const rows = await this.engine.executeRaw<StoredCheckpoint>(`SELECT fingerprint,completed_keys,extract(epoch from updated_at)::float8 AS at
+      FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=ANY($1::text[])`, [this.checkpointKeys]);
     const stable = rows.find(row => row.fingerprint === this.checkpointKey) ?? null;
     this.checkpointRow = stable?.completed_keys ?? [];
     this.checkpoint = resumeCheckpoint(stable, rows.filter(row => row.fingerprint !== this.checkpointKey));
-    const pointers = await syncRows<{ completed_keys: ConnectorRetry[] }>(this.engine, 'connector_retry_pointers',
+    const pointers = await this.engine.executeRaw<{ completed_keys: ConnectorRetry[] }>(`SELECT completed_keys FROM op_checkpoints
+      WHERE op='managed-connector-retry' AND completed_keys->0->>'checkpointKey'=ANY($1::text[])
+      AND completed_keys->0->>'principalId'=$2 AND completed_keys->0->>'principalKind'=$3`,
     [this.checkpointKeys, this.authority.writer.principal.id, this.authority.writer.principal.kind]);
     this.retryApprovals = new Map(pointers.map(row => [row.completed_keys[0].baseRequestId, row.completed_keys[0].requestId]));
   }
@@ -580,7 +494,7 @@ export class ManagedConnectorSync {
   private async resolvePendingSet(): Promise<void> {
     for (const entry of this.connectorState.pending) {
       // By source incarnation, not the current principal: a replaced writer registration must not orphan the ledger.
-      let [row] = await syncRows<WriteRequest>(this.engine, 'request_by_request_source',
+      let [row] = await this.engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid AND source_id=$2 AND source_incarnation=$3::uuid',
         [entry.requestId, this.sourceId, this.source.incarnation]);
       if (!row) { this.carried.push(entry); continue; }
       if (row && entry.itemRef === CHECKPOINT_SLUG && !isTerminal(row)) row = await this.budgetedWait(row, connectorWaitBudget.ms);
@@ -654,7 +568,7 @@ export class ManagedConnectorSync {
   private async validate(engine: BrainEngine, slug: string): Promise<WorktreeBinding | null> {
     await this.assertLease(engine);
     await validateSyncAuthority(engine, this.authority, slug);
-    const [source] = await syncRows<ConnectorSource>(engine, 'connector_source_row', [this.sourceId]);
+    const [source] = await engine.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [this.sourceId]);
     if (!source || source.archived || source.incarnation !== this.source.incarnation || source.local_path !== this.source.local_path ||
         source.config.kind !== this.connector || connectorIdentity(this.connector, source.config, source.local_path).digest !== this.identity.digest) {
       throw opError('source_changed', 'The connector source changed during the sweep.',
@@ -672,7 +586,10 @@ export class ManagedConnectorSync {
     return binding;
   }
   private async retryBlocker(engine: BrainEngine): Promise<WriteRequest | undefined> {
-    const [row] = await syncRows<WriteRequest>(engine, 'connector_retry_blocker', [this.sourceId, this.binding?.worktree_id ?? null]);
+    const [row] = await engine.executeRaw<WriteRequest>(`SELECT r.* FROM persistence_requests r
+      WHERE ((r.source_id=$1 OR r.worktree_id=$2::uuid) AND (r.state IN ('queued','deferred','running','recovering') OR r.recovery IS NOT NULL))
+        OR EXISTS (SELECT 1 FROM persistence_effects e WHERE e.request_id=r.id AND e.recovery IS NOT NULL
+          AND (e.source_id=$1 OR e.worktree_id=$2::uuid)) ORDER BY r.sequence LIMIT 1`, [this.sourceId, this.binding?.worktree_id ?? null]);
     return row;
   }
   private async authorizeRetryReceipt(engine: BrainEngine, row: WriteRequest): Promise<void> {
@@ -697,19 +614,19 @@ export class ManagedConnectorSync {
     error.writeError = row.recovery || isTerminal(row) ? 'recovery_required' : 'write_pending';
     throw error;
   }
-  private async recover(slug: string, reads: BrainEngine = this.engine): Promise<void> {
-    const binding = await this.validate(reads, slug);
+  private async recover(slug: string): Promise<void> {
+    const binding = await this.validate(this.engine, slug);
     if (!binding) return;
     // #9681: a page write of this run that the owner is still publishing is not retained: the run tracks its receipt,
     // and the owner publishes nothing else on this worktree until it settles.
-    const retained = () => this.retainedPublication(binding.worktree_id, [...this.pendingRows.keys()]);
-    const first = await retained();
-    if (!first) return;
-    let row: WriteRequest = first;
+    const retained = () => this.engine.executeRaw<WriteRequest>(
+      `SELECT * FROM persistence_requests WHERE worktree_id=$1::uuid AND recovery IS NOT NULL
+        AND NOT (id=ANY($2::uuid[]) AND state='running') ORDER BY sequence LIMIT 1`, [binding.worktree_id, [...this.pendingRows.keys()]]);
+    let [row] = await retained();
+    if (!row) return;
     startPersistenceConsumer(this.engine, loadConfig() ?? { engine: this.engine.kind });
-    // The retained publication may need a slow commit; honor the operator's configured write wait, within the caller's deadline.
-    const waitMs = configuredWriteWaitMs(AGENT_WRITE_WAIT_MS);
-    const deadline = performance.now() + (this.deadlineAtMs === undefined ? waitMs : Math.max(0, Math.min(waitMs, this.deadlineAtMs - Date.now())));
+    // The retained publication may need a slow commit; honor the operator's configured write wait.
+    const deadline = performance.now() + configuredWriteWaitMs(AGENT_WRITE_WAIT_MS);
     while (performance.now() < deadline) {
       const remaining = deadline - performance.now();
       if (remaining <= 0) break;
@@ -719,32 +636,21 @@ export class ManagedConnectorSync {
           const current = await getWriteRequestById(this.engine, row.id);
           if (!current || current.recovery || !isTerminal(current)) return { row: current ?? row, drained: false };
           writeResponse(current);
-          const next = await retained();
+          const [next] = await retained();
           return { row: next ?? current, drained: !next };
         })(),
         new Promise<null>(resolve => { timer = setTimeout(() => resolve(null), remaining); }),
       ]).finally(() => { if (timer) clearTimeout(timer); });
-      if (progress?.drained) {
-        (reads as { [FORGET_CALL_READS]?: () => void })[FORGET_CALL_READS]?.();
-        return;
-      }
+      if (progress?.drained) return;
       if (progress) row = progress.row;
       await new Promise(resolve => setTimeout(resolve, Math.min(50, Math.max(1, deadline - performance.now()))));
     }
     if (!row.recovery) writeResponse(row);
-    this.lastFailedItem = { slug: row.slug, requestId: row.request_id };
-    const error = opError('recovery_required', 'A retained connector publication still requires recovery.',
-      `Request ${row.request_id} for ${row.slug} in ${row.source_id} is ${row.state}${row.blocked_reason ? ` (blocked_reason: ${row.blocked_reason})` : ''} and its publication has not settled, so nothing more of ${this.sourceId} was synced. `
-        + `Read its receipt, with its state, blocked_reason and fix, with gbrain write-request -- ${row.request_id} (gbrain sources writer status --source ${this.sourceId} --json lists it too); once it is final, run gbrain sync --source ${this.sourceId} again.`,
-      { fix: receiptFix(row.request_id, 'The receipt shows the retained publication, its state and blocked_reason, and the step that settles it.') });
+    const error = new OperationError('recovery_required', 'A retained connector publication still requires recovery.',
+      'Inspect the retained receipt and its blocked_reason before retrying this connector.');
     error.writeRequest = receiptFor(row);
     error.writeError = 'recovery_required';
     throw error;
-  }
-  /** The oldest publication on the worktree that still holds a recovery record, other than this run's own rows in `own` that are still running. */
-  private async retainedPublication(worktreeId: string, own: string[]): Promise<WriteRequest | undefined> {
-    const [row] = await syncRows<WriteRequest>(this.engine, 'retained_publication', [worktreeId, own]);
-    return row;
   }
   state<T>(empty: T): T {
     if (this.resetRequested) throw opError('storage_error', 'A requested checkpoint reset runs after the connector account check, before the checkpoint is read.',
@@ -755,13 +661,9 @@ export class ManagedConnectorSync {
   }
   async page(slug: string) {
     slug = slugifyPath(`${slug}.md`);
-    // An owner check reads the page this run's own outstanding write leaves, not the one before it: a contact whose
-    // write outlived its item wait still owns its path when a second contact resolves to the same one (#10450).
-    await this.awaitPagePending(slug);
-    const reads = callReads(this.engine);
-    await this.recover(slug, reads);
+    await this.recover(slug);
     const snapshot = await materializedSnapshot(this.engine, await this.engine.readPageSnapshot(slug, { sourceId: this.sourceId }));
-    if (snapshot && this.binding) await prepareFileTarget(reads,
+    if (snapshot && this.binding) await prepareFileTarget(this.engine,
       { source_id: this.sourceId, worktree_id: this.binding.worktree_id, slug }, snapshot, serializePageToMarkdown(snapshot.page, snapshot.tags));
     return snapshot?.page ?? null;
   }
@@ -855,7 +757,9 @@ export class ManagedConnectorSync {
     const attribution = await maintenanceAttribution(this.engine);
     await this.engine.transaction(async tx => {
       await this.assertLease(tx);
-      await withCoordinatedWrite(tx, [this.sourceId], () => stampConnectorFresh(tx, this.sourceId, this.source.incarnation, newestContentAt), attribution);
+      await withCoordinatedWrite(tx, [this.sourceId], () => tx.executeRaw(
+        'UPDATE sources SET last_sync_at=now(),newest_content_at=COALESCE($3::timestamptz,newest_content_at) WHERE id=$1 AND incarnation=$2::uuid',
+        [this.sourceId, this.source.incarnation, newestContentAt ?? null]), attribution);
     });
   }
   /** The run's remaining wait allowance; the caller's own deadline arrives through the lease signal. */
@@ -876,11 +780,11 @@ export class ManagedConnectorSync {
   /** Re-read outstanding receipts: committed ones drop out, failed ones join the pending set for the next run. */
   private async refreshPending(): Promise<void> {
     if (!this.pendingRows.size) return;
-    const rows = await syncRows<WriteRequest>(this.engine, 'requests_by_ids', [[...this.pendingRows.keys()]]);
+    const rows = await this.engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=ANY($1::uuid[])', [[...this.pendingRows.keys()]]);
     const found = new Map(rows.map(row => [row.id, row]));
     for (const [id, pending] of this.pendingRows) {
       const row = found.get(id);
-      if (!row || row.state === 'committed') { if (row?.state === 'committed' && row.outcome?.noop !== true && pending.counted !== 'deleted') recordF6SyncCommitted(row.slug, { pageId: row.page_id ?? null, revision: typeof row.outcome?.revision === 'string' && row.outcome.revision ? row.outcome.revision : null }); this.pendingRows.delete(id); continue; }
+      if (!row || row.state === 'committed') { this.pendingRows.delete(id); continue; }
       if (isTerminal(row)) {
         this.pendingRows.delete(id);
         if (!purgedRefusal(row)) { this.failedPending.push(pending.entry); this.failedIds.add(id); }
@@ -923,7 +827,9 @@ export class ManagedConnectorSync {
    */
   private async awaitPageMirror(slug: string): Promise<void> {
     if (!this.binding) return;
-    const pending = async () => (await syncRows(this.engine, 'withdrawal_mirror_pending', [this.binding!.worktree_id, slug])).length > 0;
+    const pending = async () => (await this.engine.executeRaw(`SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND kind='withdrawal-mirror'
+      AND state IN ('queued','running') AND (NOT (data ? 'targets') OR data->'targets' @> jsonb_build_array(jsonb_build_object('slug',$2::text))) LIMIT 1`,
+    [this.binding!.worktree_id, slug])).length > 0;
     if (!await pending()) return;
     startPersistenceConsumer(this.engine, loadConfig() ?? { engine: this.engine.kind }).wake();
     while (this.remainingWait() > 0 && await pending()) await new Promise(resolve => setTimeout(resolve, 50));
@@ -944,8 +850,7 @@ export class ManagedConnectorSync {
   /**
    * Records the run's pending set, counts and upgrade state; written only while the lease is held. `failure` is the
    * error the run ended on (#6831): it is recorded with a count of runs in a row that ended that way. Only a complete
-   * run (its cursor saved, nothing pending or failed) clears it; a partial, wait-budget or deadline stop leaves it as it was,
-   * except a recorded recovery_required with no retained publication left.
+   * run (its cursor saved, nothing pending or failed) clears it; a partial or wait-budget stop leaves it as it was.
    */
   async finish(failure?: unknown): Promise<void> {
     await this.refreshPending().catch(() => {});
@@ -954,8 +859,7 @@ export class ManagedConnectorSync {
     if (this.inflight) this.pendingCheckpoint = this.inflight.entry;
     const now = new Date().toISOString();
     const outstanding = [...this.pendingRows.values()].map(pending => pending.entry);
-    const complete = this.lastSaveCommitted && !outstanding.length && !this.failedPending.length && !this.pendingCheckpoint && !this.stopped
-      && !this.stoppedAtDeadline;
+    const complete = this.lastSaveCommitted && !outstanding.length && !this.failedPending.length && !this.pendingCheckpoint && !this.stopped;
     // Only a complete --full sweep (which also reconciles deletions) proves that a failed item it never reached
     // was deleted upstream. Delta and targeted runs keep every unreached carried entry for its automatic retry.
     const unreached = this.unreachedCarried();
@@ -974,14 +878,9 @@ export class ManagedConnectorSync {
     const receipt = failure instanceof OperationError ? failure.writeRequest : undefined;
     const item = receipt && receipt.request_id === this.lastFailedItem?.requestId ? this.lastFailedItem : null;
     const named = failure as { code?: unknown; message?: unknown } | undefined;
-    // #9968: a recorded recovery_required whose retained publication has since settled is not a stop any more: a run that
-    // ended without an error and finds no retained publication left (this run's own in-flight rows aside) clears it.
-    const recoverySettled = !failure && this.connectorState.last_failure?.code === 'recovery_required'
-      && (!this.binding || !await this.retainedPublication(this.binding.worktree_id,
-        [...this.pendingRows.keys(), ...(this.inflight ? [this.inflight.row.id] : [])]).catch(() => true));
     const lastFailure = failure ? { code: (failure instanceof OperationError ? failure.writeError : undefined) ?? (typeof named?.code === 'string' && named.code ? named.code : 'connector_error'),
       message: typeof named?.message === 'string' ? named.message : String(failure), slug: item?.slug ?? null, request_id: item?.requestId ?? null,
-      at: now, consecutive: (this.connectorState.last_failure?.consecutive ?? 0) + 1 } : complete || recoverySettled ? null : this.connectorState.last_failure ?? null;
+      at: now, consecutive: (this.connectorState.last_failure?.consecutive ?? 0) + 1 } : complete ? null : this.connectorState.last_failure ?? null;
     this.connectorState = { ...this.connectorState, pending, upgrade_recovery: recovery, purged_items: purgedItems, last_failure: lastFailure, last_run: {
       page_admissions: this.counts.page_admissions, skipped_unchanged: this.counts.skipped_unchanged, pending: pending.length,
       checkpoint_admissions: this.counts.checkpoint_admissions, stopped_on_wait_budget: this.stopped, dropped_upstream: this.counts.dropped_upstream,
@@ -1037,8 +936,9 @@ export class ManagedConnectorSync {
   private async releasableHeldEntries(entries: ConnectorPendingEntry[]): Promise<Set<string>> {
     const candidates = entries.filter(entry => entry.itemRef !== CHECKPOINT_SLUG && this.heldSlugs.has(entry.itemRef));
     if (!candidates.length) return new Set();
-    const rows = await syncRows<{ request_id: string }>(this.engine, 'releasable_held_requests',
-      [candidates.map(entry => entry.requestId), this.sourceId]);
+    const rows = await this.engine.executeRaw<{ request_id: string }>(`SELECT request_id::text AS request_id FROM persistence_requests
+      WHERE request_id=ANY($1::uuid[]) AND source_id=$2 AND state IN ('failed','conflict','cancelled') AND recovery IS NULL`,
+    [candidates.map(entry => entry.requestId), this.sourceId]);
     return new Set(rows.map(row => row.request_id));
   }
   /**
@@ -1080,15 +980,6 @@ export class ManagedConnectorSync {
       { id: handle.id, token: handle.acquisitionToken, acquiredAt: handle.acquiredAt });
     if (!written) throw new LockStolenError(handle.id);
   }
-  /** #9968: a sync whose recovery refuses on the binding's retained publication records that refusal as its failure; the rest of the stored state is kept. */
-  private async recordRefusal(error: OperationError): Promise<void> {
-    const state = await readManagedConnectorState(this.engine, this.sourceId, this.source.incarnation);
-    const requestId = error.writeRequest?.request_id ?? null;
-    this.connectorState = { ...state, last_failure: { code: 'recovery_required', message: error.message,
-      slug: requestId && requestId === this.lastFailedItem?.requestId ? this.lastFailedItem.slug : null, request_id: requestId,
-      at: new Date().toISOString(), consecutive: (state.last_failure?.consecutive ?? 0) + 1 } };
-    await this.writeState();
-  }
   /** The last run's counts, for the caller's result. */
   runCounts(): ConnectorRunCounts | null { return this.connectorState.last_run; }
   /**
@@ -1096,21 +987,19 @@ export class ManagedConnectorSync {
    * on an unadmitted request; the item skips admission only when the no-op
    * kernel finds nothing to publish and the preparer's validation still holds.
    */
-  private async unchanged(reads: BrainEngine, kind: ConnectorIntentKind, slug: string, intent: ConnectorIntent, snapshot: PageSnapshot | null, sourcePath: string | null): Promise<boolean> {
+  private async unchanged(kind: ConnectorIntentKind, slug: string, intent: ConnectorIntent, snapshot: PageSnapshot | null, sourcePath: string | null): Promise<boolean> {
     try {
       const row = screeningRequest({ source_id: this.sourceId, source_incarnation: this.source.incarnation, slug, page_id: snapshot?.page.id ?? null,
         worktree_id: this.binding?.worktree_id ?? null, authority: this.authority.writer, intent });
-      const prepared = await prepareConnectorMutation(reads, row);
+      const prepared = await prepareConnectorMutation(this.engine, row);
       if (kind === 'connector_v2_delete') {
         if (this.binding || prepared.noop !== true) return false;
       } else {
-        const databaseOnly = !this.binding || !prepared.file && await strictPrivateImport(reads, this.sourceId, intent.content ?? '', sourcePath ?? `${slug}.md`, snapshot);
-        // #10559: like working-tree sync (#5751), a pending contextual-mode stamp is waived: a no-op publication never
-        // stamps it, so admitting it wrote a receipt for the same unchanged page on every sweep that re-fetched it.
-        const verdict = await inspectUnchanged(reads, { prepared, snapshot, sourcePath, databaseOnly, waive: ['contextual_mode'] });
+        const databaseOnly = !this.binding || !prepared.file && await strictPrivateImport(this.engine, this.sourceId, intent.content ?? '', sourcePath ?? `${slug}.md`, snapshot);
+        const verdict = await inspectUnchanged(this.engine, { prepared, snapshot, sourcePath, databaseOnly });
         if (verdict.admitReason) return false;
       }
-      await prepared.validate?.(reads);
+      await prepared.validate?.(this.engine);
       return true;
     } catch (error) {
       if (error instanceof LockStolenError) throw error;
@@ -1122,8 +1011,7 @@ export class ManagedConnectorSync {
     Promise<{ row: WriteRequest | null; pending: boolean; created: boolean; purged?: true }> {
     await this.awaitPagePending(slug);
     await this.awaitPageMirror(slug);
-    const reads = callReads(this.engine);
-    await this.recover(slug, reads);
+    await this.recover(slug);
     const snapshot = await this.engine.readPageSnapshot(slug, { sourceId: this.sourceId, includeDeleted: true });
     if (kind === 'connector_v2_google_receipts') {
       if (!snapshot || snapshot.page.id !== extra.googlePageId) throw opError('page_identity_changed', 'The historical Gmail page was deleted or recreated.',
@@ -1134,9 +1022,9 @@ export class ManagedConnectorSync {
     }
     const target = { source_id: this.sourceId, worktree_id: this.binding?.worktree_id ?? null, slug };
     const strictPrivate = kind === 'connector_v2_import' && sourcePath && typeof extra.content === 'string'
-      ? await strictPrivateFile(reads, target, extra.content, sourcePath, snapshot) : null;
+      ? await strictPrivateFile(this.engine, target, extra.content, sourcePath, snapshot) : null;
     const file = kind === 'connector_v2_checkpoint' ? undefined : strictPrivate ? strictPrivate.file
-      : await connectorFileTarget(reads, target, snapshot, extra.content ?? null, sourcePath, this.canonicalRoot);
+      : await connectorFileTarget(this.engine, target, snapshot, extra.content ?? null, sourcePath, this.canonicalRoot);
     if (file && sourcePath && resolve(file.path) !== resolve(this.canonicalRoot!, sourcePath)) {
       throw opError('source_changed', 'The connector source path no longer names its canonical file.',
         `The recorded path of ${slug} no longer resolves to its canonical file under the root of ${this.sourceId}, so nothing was submitted. Inspect the root and binding before running gbrain sync --source ${this.sourceId} again.`,
@@ -1165,7 +1053,8 @@ export class ManagedConnectorSync {
         authority: this.authority.writer, worktreeId: this.binding?.worktree_id, topologyGeneration: this.binding?.topology_generation };
     };
     const selected = async (engine: BrainEngine) => {
-      const [pointer] = await syncRows<{ completed_keys: ConnectorRetry[] }>(engine, 'checkpoint_keys', ['managed-connector-retry', baseRequestId]);
+      const [pointer] = await engine.executeRaw<{ completed_keys: ConnectorRetry[] }>(
+        "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector-retry' AND fingerprint=$1", [baseRequestId]);
       const retry = pointer?.completed_keys[0];
       const input = admission(retry);
       const row = await getWriteRequest(engine, principal, input.requestId);
@@ -1199,12 +1088,10 @@ export class ManagedConnectorSync {
             `The owner of ${this.sourceId} is busy, so the failed write ${failedRow.request_id} for ${slug} was not re-approved and nothing new was admitted. Check the owner's queue; the next run of the same connector sync re-attempts it once the owner is free.`,
             { fix: ownerStatusFix(this.sourceId, 'Shows what the canonical owner is running and what is queued behind it.') });
         }
-        // The body returns whether it admitted: a body run again (a multi-user Rust brain reruns it on write_conflict)
-        // that finds another run's approval admits nothing, so a flag set by an earlier, rolled-back run must not count.
-        const approval = await this.engine.transaction(async (tx): Promise<{ row: WriteRequest; admitted: boolean }> => {
+        row = await this.engine.transaction(async tx => {
           await declarePersistenceProtocol(tx);
-          if (this.binding) await syncRows(tx, 'worktree_shared', [this.binding.worktree_id]);
-          await tx.lockSourceForUpdate(this.sourceId);
+          if (this.binding) await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [this.binding.worktree_id]);
+          await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [this.sourceId]);
           await this.validate(tx, slug);
           await authorizeWrite(tx, this.authority.writer, 'submit_job', slug, true);
           const current = await selected(tx);
@@ -1212,9 +1099,10 @@ export class ManagedConnectorSync {
             `Failed request ${failedRow.request_id} for ${slug} in ${this.sourceId} disappeared before its retry was approved; nothing was admitted. Inspect the source's receipts before running the same connector sync again.`,
             { fix: ownerStatusFix(this.sourceId, 'Shows the source\'s current receipts and recovery state.') });
           await authorizeStoredRequest(tx, current.row, true);
-          if (!mayRetry(current.row)) return { row: current.row, admitted: false };
+          if (!mayRetry(current.row)) return current.row;
           await this.refuseRetryBlocker(tx);
-          const [checkpoint] = await syncRows<{ completed_keys: unknown[] }>(tx, 'connector_checkpoint_locked', [this.checkpointKey]);
+          const [checkpoint] = await tx.executeRaw<{ completed_keys: unknown[] }>(
+            "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE", [this.checkpointKey]);
           if (digest(checkpoint?.completed_keys ?? []) !== digest(this.checkpointRow)) throw opError('revision_conflict', 'The connector cursor changed before retry approval.',
             `Another run moved the connector cursor of ${this.sourceId} while this one re-approved ${slug}; nothing was admitted. Run gbrain sync --source ${this.sourceId} to continue from the new cursor.`,
             { fix: connectorSyncFix(this.sourceId, 'A new run reads the current cursor and resolves the recorded pending set first.') });
@@ -1223,11 +1111,11 @@ export class ManagedConnectorSync {
             principalId: principal.id, principalKind: principal.kind, baseRequestId, retryOf: current.row.request_id, attempt,
             requestId: stableId({ baseRequestId, retryOf: current.row.request_id, attempt }) };
           const accepted = await admitWriteInTransaction(tx, admission(retry));
-          await syncRows(tx, 'slice_put', ['managed-connector-retry', baseRequestId, JSON.stringify([retry])]);
-          return { row: accepted, admitted: true };
+          await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-connector-retry',$1,$2::text::jsonb)
+            ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [baseRequestId, JSON.stringify([retry])]);
+          admitted = true;
+          return accepted;
         });
-        row = approval.row;
-        admitted = approval.admitted;
         this.retryApprovals.set(baseRequestId, row.request_id);
       } catch (error) {
         // An automatic retry waits behind other accepted work like any pending write.
@@ -1240,7 +1128,7 @@ export class ManagedConnectorSync {
           'Repeat the same connector sync options; an admitted replacement keeps its existing request identity.');
       } finally { await lock?.release(); }
     } else if (!row) {
-      if (page && !prior.retry && await this.unchanged(reads, kind, slug, intent, snapshot, sourcePath)) {
+      if (page && !prior.retry && await this.unchanged(kind, slug, intent, snapshot, sourcePath)) {
         this.counts.skipped_unchanged++;
         return { row: null, pending: false, created: false };
       }
@@ -1252,7 +1140,8 @@ export class ManagedConnectorSync {
         await this.assertLease(tx);
         const accepted = await admitWriteInTransaction(tx, prior.input);
         // A `retry-held` approval is consumed by this admission under its new request identity.
-        if (prior.retry?.pending) await syncRows(tx, 'slice_put', ['managed-connector-retry', baseRequestId, JSON.stringify([{ ...prior.retry, pending: undefined }])]);
+        if (prior.retry?.pending) await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-connector-retry',$1,$2::text::jsonb)
+          ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [baseRequestId, JSON.stringify([{ ...prior.retry, pending: undefined }])]);
         return accepted;
       });
       admitted = true;
@@ -1288,9 +1177,7 @@ export class ManagedConnectorSync {
       writeResponse(row);
       this.receipts.push(row.id);
       if (row.outcome?.noop !== true) {
-        if (kind === 'connector_v2_delete') this.counts.deleted++;
-        else { if (row.outcome?.status === 'created') this.counts.created++; else this.counts.updated++;
-          recordF6SyncCommitted(slug, { pageId: row.page_id ?? null, revision: typeof row.outcome?.revision === 'string' && row.outcome.revision ? row.outcome.revision : null }); }
+        if (kind === 'connector_v2_delete') this.counts.deleted++; else if (row.outcome?.status === 'created') this.counts.created++; else this.counts.updated++;
       }
       return { row, pending: false, created: row.outcome?.status === 'created' };
     }
@@ -1302,18 +1189,6 @@ export class ManagedConnectorSync {
     await this.makeRoom();
     return { row, pending: true, created: !snapshot };
   }
-}
-
-/**
- * The managed connector sync's freshness stamp: sets the source's last sync time to the database clock and, when the run
- * saw newer content, its newest content time (null or absent keeps the stored value), only while the source is still the
- * incarnation the run bound (`markSourceSynced` with `incarnation` and `newestContentAt`, engine-sql/sources.ts, so a Rust
- * brain stamps too). Runs inside the caller's transaction: `stampFreshness` (a run whose checkpoint save was skipped, in
- * a coordinated write) and the `connector_v2_checkpoint` publication below (a fresh checkpoint). Returns whether the
- * source was stamped; callers do not read it, as they did not read the raw statement's rows.
- */
-export async function stampConnectorFresh(tx: BrainEngine, sourceId: string, incarnation: string, newestContentAt?: string | null): Promise<boolean> {
-  return tx.markSourceSynced(sourceId, { incarnation, newestContentAt: newestContentAt ?? null });
 }
 
 export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRequest): Promise<PreparedMutation> {
@@ -1328,7 +1203,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   }
   const validate = async (tx: BrainEngine) => {
     await validateSyncAuthority(tx, p.syncAuthority, row.slug);
-    const [source] = await syncRows<ConnectorSource>(tx, 'connector_source_row', [row.source_id]);
+    const [source] = await tx.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [row.source_id]);
     if (!source || source.archived || source.incarnation !== row.source_incarnation || source.config.kind !== p.connector ||
         !connectorIdentityMatches(connectorIdentity(p.connector, source.config, source.local_path), p.configHash) || source.local_path !== p.sourceRoot) {
       throw connectorPublicationRefusal('source_changed', 'The connector configuration changed after admission.', row,
@@ -1346,7 +1221,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
         `The canonical file of ${row.slug} in ${row.source_id} changed on disk after this write was admitted.`);
     }
     if (p.kind !== 'connector_v2_checkpoint') {
-      const [checkpoint] = await syncRows<{ completed_keys: unknown[] }>(tx, 'checkpoint_keys', ['managed-connector', p.checkpointKey]);
+      const [checkpoint] = await tx.executeRaw<{ completed_keys: unknown[] }>("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1", [p.checkpointKey]);
       // #9681: the run that admitted this write may have saved its own cursor since; only another run's save conflicts.
       const ownRun = p.checkpointRun !== undefined && (checkpoint?.completed_keys?.[0] as { run?: unknown } | undefined)?.run === p.checkpointRun;
       if (!ownRun && digest(cursorOnly(checkpoint?.completed_keys)) !== digest(cursorOnly(p.checkpointBefore))) throw connectorPublicationRefusal('revision_conflict', 'The connector checkpoint changed before publication.', row,
@@ -1355,17 +1230,19 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   };
   await validate(engine);
   if (p.kind === 'connector_v2_checkpoint') return { observedRevision: null, sourceExclusive: true, validate, apply: async tx => {
-    const [current] = await syncRows<{ completed_keys: unknown[] }>(tx, 'connector_checkpoint_locked', [p.checkpointKey]);
+    const [current] = await tx.executeRaw<{ completed_keys: unknown[] }>("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE", [p.checkpointKey]);
     if (digest(current?.completed_keys ?? []) !== digest(p.checkpointBefore)) throw opError('revision_conflict', 'The connector checkpoint changed during the sweep.',
       `Another run moved the connector cursor of ${row.source_id} during this sweep, so checkpoint request ${row.request_id} was refused and the cursor stayed where that run left it. Read the receipt; the next gbrain sync --source ${row.source_id} saves the cursor again.`,
       { fix: receiptFix(row.request_id, 'The receipt confirms the checkpoint save did not commit.') });
     const receipts = p.receipts ?? [];
-    const committed = await syncRows<{ id: string }>(tx, 'committed_receipts', [receipts, row.source_id, row.source_incarnation]);
+    const committed = await tx.executeRaw<{ id: string }>("SELECT id FROM persistence_requests WHERE id=ANY($1::uuid[]) AND source_id=$2 AND source_incarnation=$3::uuid AND state='committed'", [receipts, row.source_id, row.source_incarnation]);
     if (committed.length !== new Set(receipts).size) throw opError('write_pending', 'A connector page receipt has not committed.',
       `A page write that checkpoint request ${row.request_id} depends on has not committed, so the cursor of ${row.source_id} did not advance. Read the receipt; the next gbrain sync --source ${row.source_id} waits for the pending page writes before it saves the cursor again.`,
       { fix: receiptFix(row.request_id, 'The receipt confirms the checkpoint save did not commit.') });
-    await syncRows(tx, 'slice_put', ['managed-connector', p.checkpointKey, JSON.stringify(p.checkpointAfter)]);
-    if (p.fresh) await stampConnectorFresh(tx, row.source_id, row.source_incarnation, p.newestContentAt);
+    await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-connector',$1,$2::text::jsonb)
+      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [p.checkpointKey, JSON.stringify(p.checkpointAfter)]);
+    if (p.fresh) await tx.executeRaw('UPDATE sources SET last_sync_at=now(),newest_content_at=COALESCE($3::timestamptz,newest_content_at) WHERE id=$1 AND incarnation=$2::uuid',
+      [row.source_id, row.source_incarnation, p.newestContentAt ?? null]);
     return { status: 'checkpointed', source_id: row.source_id };
   } };
   // #9062: a page stored in segments is read back as strings (up to PAGE_MAX_BYTES), so its re-render carries its timeline and fences like an inline page's.
@@ -1388,7 +1265,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (p.kind === 'connector_v2_google_receipts') {
     if (p.connector !== 'google' || !p.googleReceipts) throw connectorPublicationRefusal('invalid_params', 'Invalid Google attachment receipt mutation.', row,
       'The request is not an attachment-receipt patch for a Google source.');
-    const [source] = await syncRows<ConnectorSource>(engine, 'connector_source_row', [row.source_id]);
+    const [source] = await engine.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [row.source_id]);
     const account = (connectorIdentity('google', source.config, source.local_path).config as GoogleSourceConfig).account;
     const prepared = await prepareGoogleReceiptPatch(engine, row, snapshot, account, p.googleReceipts);
     return { ...prepared, validate };
@@ -1421,7 +1298,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   let prepared: PreparedContentImport | undefined;
   const tier = 'external_untrusted';
   const result = await importFromContent(engine, row.slug, content, { sourceId: row.source_id, sourcePath: p.sourcePath,
-    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack, content_author: `${CONNECTOR_AUTHOR_PREFIX}${p.connector}`,
+    filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), noEmbed: true, allowEmptyOverwrite: true, activePack,
     // #5575 A3: connector free text (mail bodies, invite descriptions, issue text) is external and gated.
     writeGate: { tier, origin: { channel: `connector:${p.connector}`, connector: String(p.connector), source_uri: p.sourcePath }, requestId: row.id },
     prepareFrontmatter: page => {
@@ -1443,9 +1320,6 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
     : await prepareFactsBackstop(engine, row, ready.parsedPage, snapshot).catch((): FactsBackstopStatus => ({ skipped: 'backstop_error' }));
   const tags = [...new Set([...(snapshot?.tags ?? []), ...ready.parsedPage.tags])].sort();
   const page: Page = { ...(snapshot?.page ?? { id: 0, slug: row.slug, source_id: row.source_id, created_at: new Date(row.created_at), updated_at: new Date(row.created_at) }), ...ready.parsedPage };
-  // #10629: a no-op never rewrites the file, so its target keeps the stored marker (or its absence, on a page imported
-  // before #9676), not the one this import stamped; otherwise the no-op check admits it as canonical_file_differs every sweep.
-  if (ready.noop && snapshot) page.frontmatter = suppliedTrustMarkerView(page.frontmatter, snapshot.page.frontmatter.trust_tier);
   const strictPrivate = await strictPrivateFile(engine, row, p.content, p.sourcePath, snapshot);
   const target = strictPrivate ? strictPrivate.file
     : await connectorFileTarget(engine, row, snapshot, serializePageToMarkdown(page, tags), p.sourcePath, p.canonicalRoot);

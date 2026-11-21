@@ -25,9 +25,7 @@ import { SOURCE_ID_RE, isValidSourceId, ALL_SOURCES } from './source-id.ts';
 import { isTrustedDotfile, realpathOrResolve, realpathOrResolveAsync } from './path-confine.ts';
 import { noteResolvedSource } from './fix-routing.ts';
 import { hookSessionCwd } from './session-cwd.ts';
-import { sortSourcesById, sourceConfigText } from './source-rows.ts';
-import { countDefaultSourceSplit } from './engine-sql/sources.ts';
-import { isMissingSchemaObject } from './utils.ts';
+import { sortSourcesById, sourceConfigText, sourceRecordsRawConfig } from './source-rows.ts';
 
 // Re-export so scope-resolution call sites can import the sentinel from
 // either module (#1712).
@@ -343,17 +341,17 @@ async function listRegisteredLocalPathSources(
   } catch (err) {
     rethrowCapabilityRefusal(err);
     // A brain older than the `archived` column: every source with a path, without the flag (all treated as active).
-    return (await legacySourceRows(engine)).filter(row => row.local_path !== null).map(({ id, local_path, archived }) => ({ id, local_path: local_path!, archived }));
+    return (await legacySourceRows(engine)).filter(row => row.local_path !== null).map(({ id, local_path }) => ({ id, local_path: local_path! }));
   }
 }
 
 /**
  * Every source row through `listSourceRecords`, which re-reads a brain older than the `archived` column with the
- * columns it has. The resolver's fallback after the routing read fails (an old schema, or any other failure such as a
- * timeout): rows carry the archived flag whenever the brain has the column, and every caller drops an archived source.
+ * columns it has. The resolver's fallback after an `archived`-aware read fails: rows carry only id, local_path and
+ * config, so the archived flag the fallback never had is never consulted.
  */
-async function legacySourceRows(engine: BrainEngine): Promise<Array<{ id: string; local_path: string | null; config: unknown; archived?: boolean }>> {
-  return (await engine.listSourceRecords()).map(({ id, local_path, config, archived }) => ({ id, local_path, config, archived }));
+async function legacySourceRows(engine: BrainEngine): Promise<Array<{ id: string; local_path: string | null; config: unknown }>> {
+  return (await engine.listSourceRecords()).map(({ id, local_path, config }) => ({ id, local_path, config }));
 }
 
 /**
@@ -371,17 +369,6 @@ function requestSourceRows(
     rethrowCapabilityRefusal(err);
     return null;
   }));
-}
-
-/**
- * Whether `id` names a live (unarchived) source, answered by the request's source rows inside a request snapshot
- * (#7147: a read that names its source checks it without a second sources read); undefined outside a snapshot or on a
- * brain older than the `archived` column, where the caller reads the row live.
- */
-export async function requestSourceLive(engine: BrainEngine, id: string): Promise<boolean | undefined> {
-  const pending = requestSourceRows(engine);
-  const request = pending && await pending;
-  return request ? request.some(row => row.id === id && row.archived === false) : undefined;
 }
 
 async function pickSoleNonDefaultSource(
@@ -406,8 +393,7 @@ async function pickSoleNonDefaultSource(
   const rows: Array<{ id: string; config?: unknown }> = routing
     ? routing.filter(row => row.local_path !== null && row.id !== 'default' && row.archived === false
       && (fromSnapshot ? parseSourceConfig(row.config).role : sourceConfigText(row.config, 'role')) !== 'storage_manifest')
-    : (await legacySourceRows(engine)).filter(row => row.local_path !== null && row.id !== 'default' && row.archived !== true
-      && sourceConfigText(row.config, 'role') !== 'storage_manifest').map(({ id }) => ({ id }));
+    : (await legacySourceRows(engine)).filter(row => row.local_path !== null && row.id !== 'default').map(({ id }) => ({ id }));
   const listed = routing;
   const defaultHasPages = (): Promise<boolean> => listed
     ? Promise.resolve(listed.some(row => row.default_has_pages))
@@ -422,8 +408,11 @@ async function pickSoleNonDefaultSource(
       // misroute is diagnosable; same suppression knob as the routing nudge.
       // GST-2732: a federated side source is in default search already, so the routing loses nothing and stays quiet.
       const federated = (parseSourceConfig(rows[0].config) as { federated?: unknown }).federated === true;
-      const flip = formatSoleNonDefaultFlip(rows[0].id);
-      if (!opts.quiet && !federated && flip !== null) console.error(flip);
+      if (!opts.quiet && !federated && process.env.GBRAIN_NO_SOLE_NON_DEFAULT_NUDGE !== '1') {
+        console.error(
+          `[gbrain] sole non-default source '${rows[0].id}' exists, but 'default' is non-empty — routing to 'default' (#3070 emptiness guard). Pass --source ${rows[0].id} or set sources.default to target it.`,
+        );
+      }
       return null;
     }
   } catch {
@@ -473,17 +462,6 @@ export async function resolveImplicitDefaultSourceId(engine: BrainEngine): Promi
     }
   }
   return pickSoleNonDefaultSource(engine, { quiet: true });
-}
-
-/**
- * The one-line stderr notice for the #3070 flip: the sole non-default source
- * exists, but 'default' holds pages, so an unsourced command goes to 'default'.
- * Null under GBRAIN_NO_SOLE_NON_DEFAULT_NUDGE=1. Printed by the resolver, and
- * by an unsourced put_page when the resolver stayed quiet (a federated source).
- */
-export function formatSoleNonDefaultFlip(sourceId: string): string | null {
-  if (process.env.GBRAIN_NO_SOLE_NON_DEFAULT_NUDGE === '1') return null;
-  return `[gbrain] sole non-default source '${sourceId}' exists, but 'default' is non-empty — routing to 'default' (#3070 emptiness guard). Pass --source ${sourceId} or set sources.default to target it.`;
 }
 
 /**
@@ -566,10 +544,7 @@ export async function assessDefaultWriteGuard(
     // fire the guard on a live default-dominant brain, and a graveyard in
     // 'default' could mask a live non-default-dominant one. Every sibling
     // predicate in this module filters live rows; so does this.
-    // An engine object with no typed member (a hermetic stub, an out-of-tree engine) is read the way master read it, through executeRaw.
-    const { defaultPages, nonDefaultPages, nonDefaultSources } = typeof engine.countDefaultSourceSplit === 'function'
-      ? await engine.countDefaultSourceSplit()
-      : await countDefaultSourceSplit(engine);
+    const { defaultPages, nonDefaultPages, nonDefaultSources } = await engine.countDefaultSourceSplit();
     // Strict `>` keeps a default-dominant (fresh / legacy) brain un-guarded:
     // with nonDefaultPages 0, the condition is false and 'default' stays valid.
     const shouldGuard = nonDefaultSources >= 1 && nonDefaultPages > defaultPages;
@@ -701,7 +676,7 @@ async function assertSourceExists(engine: BrainEngine, id: string): Promise<void
   const request = pending && await pending;
   const rows = routing ? (routing.id !== null && routing.archived === false ? [routing] : [])
     : request ? request.filter(row => row.id === id && row.archived === false)
-    : await engine.readSourceRow(id).then(row => (row && !row.archived ? [row] : []));
+    : (await engine.listAllSources()).filter(row => row.id === id);
   if (rows.length === 0) {
     const nearest = await nearestSourceId(engine, id);
     throw new SourceTargetError(
@@ -718,9 +693,7 @@ async function assertSourceExists(engine: BrainEngine, id: string): Promise<void
  */
 async function nearestSourceId(engine: BrainEngine, id: string): Promise<string | null> {
   try {
-    // listSourceRecords is a bounded typed read (statement-deadline.ts): inside a doctor check it ends at the deadline, as master's statement did.
-    const sources = sortSourcesById((await engine.listSourceRecords()).filter(row => row.archived === false))
-      .map(({ id: sourceId, name }) => ({ id: sourceId, name: name as string | null }));
+    const sources = sortSourcesById(await engine.listAllSources()).map(({ id: sourceId, name }) => ({ id: sourceId, name: name as string | null }));
     const named = sources.filter(s => s.name === id);
     if (named.length === 1) return named[0]!.id;
     const prefixed = sources.filter(s => s.id.startsWith(id) || (s.name ?? '').startsWith(id));
@@ -830,7 +803,7 @@ export async function getDefaultSourcePath(
   // (absent means NULL), so it is not read again.
   const localPath = seen.registered
     ? seen.registered.find(r => r.id === sourceId)?.local_path ?? null
-    : (await engine.readSourceRow(sourceId))?.local_path ?? null; // the row the source checks read: `getSource` also selects columns a brain older than v90 lacks
+    : (await engine.getSource(sourceId))?.local_path ?? null;
   if (localPath) return localPath;
 
   // Legacy fallback: pre-v0.18 brains stored the repo path in the global
@@ -879,20 +852,6 @@ export async function resolveSourceWithTier(
   const resolved = await resolveSourceWithTierChain(engine, explicit, cwd, opts);
   noteResolvedSource(resolved.source_id);
   return resolved;
-}
-
-/**
- * True when `err` is an engine capability refusal (a Rust store answering no raw SQL) and the lookup it stopped could
- * have chosen a source other than `default`: the user selected one (GBRAIN_SOURCE, a .gbrain-source dotfile, the
- * sources.default config) or the brain holds any other source (a registered local_path, the sole-non-default tier).
- * The caller must then refuse rather than fall back to the cross-source view, which would read the wrong source.
- */
-export async function refusedSourceTarget(engine: BrainEngine, err: unknown, cwd: string = hookSessionCwd()): Promise<boolean> {
-  if ((err as { code?: unknown } | null)?.code !== 'engine_capability_missing') return false;
-  if (ambientSourceEnv({}) || readDotfileWalk(cwd)) return true;
-  if (await engine.getConfig('sources.default').catch(() => 'unreadable')) return true;
-  const sources = await engine.listAllSources({ includeArchived: true }).catch(() => null);
-  return sources === null || sources.some((s) => s.id !== 'default');
 }
 
 async function resolveSourceWithTierChain(
@@ -1072,12 +1031,10 @@ async function liveSourceRows(engine: BrainEngine): Promise<Array<{ id: string; 
   const request = pending && await pending;
   if (request) return request.filter(row => row.archived === false).map(({ id, config, archived }) => ({ id, config, archived }));
   try {
-    return sortSourcesById(await engine.listActiveSourceConfigs()).map(({ id, config }) => ({ id, config, archived: false }));
+    return sortSourcesById(await sourceRecordsRawConfig(engine)).map(({ id, config }) => ({ id, config, archived: false }));
   } catch (err) {
     rethrowCapabilityRefusal(err);
-    // Only a brain older than the `archived` column falls back; any other failure (a timeout, an unreadable table) is the caller's to see.
-    if (!isMissingSchemaObject(err, 'column', 'archived')) throw err;
-    return sortSourcesById((await legacySourceRows(engine)).filter(row => row.archived !== true)).map(({ id, config }) => ({ id, config }));
+    return sortSourcesById(await legacySourceRows(engine)).map(({ id, config }) => ({ id, config }));
   }
 }
 
@@ -1162,11 +1119,7 @@ let sourcesQueryShape: 'archived' | 'legacy' | null = null;
 async function otherSourceExists(engine: BrainEngine): Promise<boolean> {
   if (sourcesQueryShape !== 'legacy') {
     try {
-      const rows = await engine.listAllSources().catch(async (err: unknown) => {
-        // listAllSources parses every config; one source whose config is not JSON must not decide this existence check, so ask for the rows with their config as stored.
-        if (!(err instanceof SyntaxError)) throw err;
-        return (await engine.listSourceRoutingRows()).filter(row => row.archived === false);
-      });
+      const rows = await engine.listAllSources();
       sourcesQueryShape = 'archived';
       return rows.some(row => row.id !== 'default');
     } catch (err) {

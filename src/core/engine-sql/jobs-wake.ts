@@ -9,9 +9,9 @@
  * statement is built from data. Where a read had no ORDER BY the caller never depended on one, an order is added so the
  * engines agree on it.
  *
- * Left raw on purpose (the Rust engine refuses it loudly): `principalLive` in `wakeshift/drain.ts`, which reads
- * `oauth_clients`, `access_tokens` and the access members the Rust store does not keep. Both halves of
- * `wakeshift/forget.ts` are typed: `forgetWakeMember` and `forgetWakeCredential`.
+ * Left raw on purpose (the Rust engine refuses them loudly): `wakeshift/forget.ts`, which runs inside the OAuth and
+ * access-token transactions over a scalar-only query, and `principalLive` in `wakeshift/drain.ts`, which reads
+ * `oauth_clients`, `access_tokens` and the access members the Rust store does not keep.
  */
 import type { BrainEngine } from '../engine.ts';
 import { renderFragment, sqlFragment, trustedSql } from './fragment.ts';
@@ -254,8 +254,6 @@ export interface WakeRow {
   job_id: number | null;
   job_name: string | null;
   job_status: string | null;
-  /** GST-4010: the watcher submitted the job, or is a local stdio watch (the job owner fence at delivery time). */
-  job_visible: boolean | null;
   started_at: Date | string | null;
   finished_at: Date | string | null;
   finished_us: string | null;
@@ -285,11 +283,6 @@ export async function listDueWakeWatches(tx: Raw, spec: { ids?: readonly number[
     `SELECT w.id, w.event, w.target, w.target_ref, w.principal_kind, w.principal_id, w.member_id, w.wake_user, w.ws_subscription_id, w.attempts,
        ${CREATED_US} AS created_us,
        j.id AS job_id, j.name AS job_name, j.status AS job_status, j.started_at, j.finished_at, ${FINISHED_US} AS finished_us,
-       (w.principal_kind = 'local_stdio'
-         OR (((j.submission_authority->'principal'->>'kind' = w.principal_kind AND j.submission_authority->'principal'->>'id' = w.principal_id)
-              OR (j.submission_authority->'principal' IS NULL AND w.principal_kind = 'oauth_client' AND j.data->>'__owner_client_id' = w.principal_id))
-             AND COALESCE(j.submission_authority->'grant'->'actor'->>'system', '') = '' AND COALESCE(j.submission_authority->'grant'->'actor'->>'external_id', '') = ''
-             AND COALESCE(j.submission_authority->'grant'->'actor'->>'member', '') = '' AND j.submission_authority->'grant'->'actingFor' IS NULL)) IS TRUE AS job_visible,
        r.id::text AS req_id, r.state AS req_state, r.operation AS req_operation, r.source_id AS req_source_id, r.created_at AS req_created_at,
        COALESCE(r.completed_at, r.updated_at) AS req_settled_at, ${SETTLED_US} AS req_settled_us,
        c.id AS run_id, c.status AS run_status, c.finished_at AS run_finished_at
@@ -363,62 +356,6 @@ export async function queueWakeForget(tx: Raw, wakeUser: string, memberId: strin
     `INSERT INTO wake_forgets (wake_user) SELECT $1
       WHERE $2::text IS NULL OR NOT EXISTS (SELECT 1 FROM access_members WHERE id = $2 AND tombstoned_at IS NULL)
       ON CONFLICT (wake_user) WHERE state = 'pending' DO NOTHING`, [wakeUser, memberId]);
-}
-
-/**
- * The three statements of `forgetWakeMember`, each one literal: queue a forget of every user the member watched under
- * (any state, once while one is pending), end the member's open watches, and drop its terms acceptances. The text is
- * what `wakeshift/forget.ts` sent through `executeRaw` before it was a typed member.
- */
-export const FORGET_WAKE_MEMBER_SQL = {
-  queue: `INSERT INTO wake_forgets (wake_user) SELECT DISTINCT wake_user FROM wake_subscriptions WHERE member_id = $1
-        ON CONFLICT (wake_user) WHERE state = 'pending' DO NOTHING RETURNING id`,
-  end: `UPDATE wake_subscriptions SET state = 'ended', last_error = 'principal_revoked', lease_until = NULL, updated_at = now()
-        WHERE member_id = $1 AND state = 'open' RETURNING id`,
-  terms: 'DELETE FROM wake_terms_acceptances WHERE principal_key = $1',
-} as const;
-
-/**
- * A removed member's Wakeshift state (plan D6): queue a forget of each user it watched under, end its open watches
- * (`principal_revoked`, lease dropped) and delete the acceptances of `member:<id>`. Returns how many forgets were
- * queued and how many watches ended.
- */
-export async function forgetWakeMember(tx: Raw, memberId: string): Promise<{ ended: number; queued: number }> {
-  const queued = await tx.executeRaw(FORGET_WAKE_MEMBER_SQL.queue, [memberId]);
-  const ended = await tx.executeRaw(FORGET_WAKE_MEMBER_SQL.end, [memberId]);
-  await tx.executeRaw(FORGET_WAKE_MEMBER_SQL.terms, [`member:${memberId}`]);
-  return { ended: ended.length, queued: queued.length };
-}
-
-/**
- * The statements `wakeshift/forget.ts` ran for a revoked token or a deleted OAuth client, byte for byte: $1 is the
- * principal kind and $2 its id in `queue` and `end`; `terms` binds `<kind>:<id>`. Only the watches with no member
- * queue a forget (a member's user outlives one credential), while every open watch of the credential ends.
- */
-export const FORGET_WAKE_CREDENTIAL_SQL = {
-  queue: `INSERT INTO wake_forgets (wake_user) SELECT DISTINCT wake_user FROM wake_subscriptions
-      WHERE principal_kind = $1 AND principal_id = $2 AND member_id IS NULL
-      ON CONFLICT (wake_user) WHERE state = 'pending' DO NOTHING RETURNING id`,
-  end: `UPDATE wake_subscriptions SET state = 'ended', last_error = 'principal_revoked', lease_until = NULL, updated_at = now()
-      WHERE principal_kind = $1 AND principal_id = $2 AND state = 'open' RETURNING id`,
-  terms: 'DELETE FROM wake_terms_acceptances WHERE principal_key = $1',
-} as const;
-
-/** A credential whose Wakeshift state a revoke or a client delete forgets. */
-export type WakeCredentialKind = 'oauth_client' | 'legacy_token';
-
-/**
- * A revoked token's or a deleted OAuth client's Wakeshift state (plan D6): queue a forget of each user its member-less
- * watches ran under, end its open watches (`principal_revoked`, lease dropped) and delete the acceptances of
- * `<kind>:<id>`. A token id is matched in lower case, the form its watches store. Returns how many forgets were queued
- * and how many watches ended.
- */
-export async function forgetWakeCredential(tx: Raw, kind: WakeCredentialKind, id: string): Promise<{ ended: number; queued: number }> {
-  const principalId = kind === 'legacy_token' ? id.toLowerCase() : id;
-  const queued = await tx.executeRaw(FORGET_WAKE_CREDENTIAL_SQL.queue, [kind, principalId]);
-  const ended = await tx.executeRaw(FORGET_WAKE_CREDENTIAL_SQL.end, [kind, principalId]);
-  await tx.executeRaw(FORGET_WAKE_CREDENTIAL_SQL.terms, [`${kind}:${principalId}`]);
-  return { ended: ended.length, queued: queued.length };
 }
 
 export interface WakeForgetClaim { id: number; wake_user: string; attempts: number; lease: string }

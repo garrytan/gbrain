@@ -63,15 +63,10 @@ export interface ClaimConflictRun {
   warnings: string[];
 }
 
-/**
- * dream.claim_conflicts.mode: propose (the default when unset: keyless, it writes only proposal rows) files proposals each
- * cycle; off, any other stored value, and a config read that fails skip the phase.
- */
+/** dream.claim_conflicts.mode: propose files proposals each cycle; off (the default, and any other stored value) skips the phase. */
 export async function claimConflictsMode(engine: Pick<BrainEngine, 'getConfig'>): Promise<'propose' | 'off'> {
-  let raw: string | null;
-  try { raw = await engine.getConfig(CLAIM_CONFLICTS_MODE_KEY); } catch { return 'off'; }
-  if (raw == null) return 'propose';
-  return raw.trim().toLowerCase() === 'propose' ? 'propose' : 'off';
+  const raw = (await engine.getConfig(CLAIM_CONFLICTS_MODE_KEY).catch(() => null))?.trim().toLowerCase();
+  return raw === 'propose' ? 'propose' : 'off';
 }
 
 /** Why value is not a valid dream.claim_conflicts.mode, or null when it is. */
@@ -102,7 +97,7 @@ export async function runClaimConflicts(engine: BrainEngine, opts: { sourceIds?:
   const knob = await readPhaseConfigNumber(engine, CLAIM_CONFLICTS_MAX_PAIRS_KEY);
   const maxPairs = knob.value ?? CLAIM_CONFLICTS_DEFAULT_MAX_PAIRS;
   const dryRun = opts.dryRun === true;
-  const sourceIds = opts.sourceIds ?? (await engine.listUnarchivedSourceRows()).map(r => r.id);
+  const sourceIds = opts.sourceIds ?? (await engine.listUnarchivedSourceIds()).map(r => r.id);
   const sources: ClaimConflictSourceResult[] = [];
   let pairIndex = 0;
   for (const sourceId of sourceIds) {
@@ -135,11 +130,11 @@ export async function runClaimConflicts(engine: BrainEngine, opts: { sourceIds?:
     warnings: knob.warning ? [knob.warning] : [] };
 }
 
-/** Cycle adapter: on by default, off with dream.claim_conflicts.mode off; maps the run onto the cycle's PhaseResult (duration filled by the caller). */
+/** Cycle adapter: off by default (dream.claim_conflicts.mode); maps the run onto the cycle's PhaseResult (duration filled by the caller). */
 export async function claimConflictsCyclePhase(engine: BrainEngine | null, dryRun: boolean): Promise<PhaseResult> {
   if (!engine) return { phase: 'claim_conflicts', status: 'skipped', duration_ms: 0, summary: 'no database connected', details: { reason: 'no_database' } };
   if (await claimConflictsMode(engine) === 'off') {
-    return { phase: 'claim_conflicts', status: 'skipped', duration_ms: 0, summary: 'mode off (' + CLAIM_CONFLICTS_MODE_KEY + ' off; unset means propose)', details: { reason: 'mode_off' } };
+    return { phase: 'claim_conflicts', status: 'skipped', duration_ms: 0, summary: 'mode off (' + CLAIM_CONFLICTS_MODE_KEY + ', default off)', details: { reason: 'mode_off' } };
   }
   const r = await runClaimConflicts(engine, { dryRun });
   const status: PhaseResult['status'] = r.status === 'complete' ? 'ok' : r.status === 'partial' ? 'warn' : r.status === 'failed' ? 'fail' : 'skipped';

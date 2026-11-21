@@ -7,7 +7,7 @@
  * answer engine-free, or fall through to connectEngine and fail. The routing
  * rows pin the route-then-refuse split (takes/cache/quarantine/jobs/search)
  * and the pre-connect subcommand rules (sources, capture, forget, call,
- * agent register, eval whoknows, doctor, status, waiting).
+ * agent register, eval whoknows, doctor, status).
  * Fails when: W4's command table loses a refusal (a command runs locally
  * against a remote brain), routes a host-bound subcommand, changes a hint or
  * exit code, or moves a check across the connectEngine terminator.
@@ -57,8 +57,6 @@ const ROUTING_ROWS: string[][] = [
   ['agent', 'register', 'alice-example'],
   ['eval', 'whoknows'],
   ['doctor'],
-  ['waiting'],
-  ['onboard', '--propose'],
   ['think', 'q'],
   ['recall', 'q'],
   ['query', 'q'],
@@ -113,8 +111,8 @@ describe('A16b thin-client refusal matrix', () => {
     routing = await run(ROUTING_ROWS);
   }, 300_000);
 
-  test('the matrix covers all 88 handleCliOnly cases', () => {
-    expect(CASES.length).toBe(88); // +1: gbrain ledger (L2 action ledger); +1: gbrain value (roadmap PR 3); +2: gbrain correct and gbrain rules (C2); +1: gbrain propose (lane 5 O2); +1: gbrain people (#9906)
+  test('the matrix covers all 78 handleCliOnly cases', () => {
+    expect(CASES.length).toBe(78);
   });
 
   test('every handleCliOnly case, run bare on a thin client, matches the golden', () => {

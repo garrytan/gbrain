@@ -2,9 +2,7 @@
 //!
 //! Members: getTimelineForDate, getSince, getOnThisDay, getLastSeen, upsertEventProjection,
 //! removeTimelineRows, updateTimelineDetails, insertCanonicalTimelineRows. All eight are served.
-//! The Life Chronicle projection row members (listEventProjectionRows, readEventProjectionId,
-//! deleteEventProjections, restoreEventProjection) are `timeline_queries/event_rows.rs`. The
-//! writes touch timeline entries only through the core helpers `timeline::{next_entry_id,
+//! The writes touch timeline entries only through the core helpers `timeline::{next_entry_id,
 //! read_entry, put_entry, insert_entry, remove_entry, recompute_latest}`.
 //!
 //! What the reads mirror (src/core/engine-sql/timeline.ts): every timeline entry joined to its
@@ -52,27 +50,10 @@ use crate::timeline::{
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-mod event_rows;
-mod redaction;
-mod repair_reads;
 mod site_reads;
-mod twin_move;
-pub use event_rows::{
-    EventProjectionIdSpec, EventProjectionRestoreSpec, EventProjectionRowsSpec,
-    EventProjectionSlugsSpec,
-};
-pub(crate) use redaction::{
-    dedup_rows as redaction_dedup_rows, page_and_event_entries,
-    rewrite_column as rewrite_timeline_column,
-};
-pub use repair_reads::{
-    ConnectorFenceInput, TimelineHistoryInput, TimelineMarkupInput, TimelinePageScanInput,
-    TimelineRowRewrite,
-};
 pub use site_reads::{
     DeleteTimelineRowsInput, SegmentedTimelineInput, TimelineOrphanInput, TimelineRowDeletion,
 };
-pub(crate) use twin_move::{move_twin_timeline, twin_timeline_reference};
 
 const MICROS_PER_DAY: i64 = 86_400_000_000;
 /// Second byte of an event index key.
@@ -143,7 +124,6 @@ pub(crate) fn remove_event_projections(tx: &mut dyn KvWrite, event_page_id: u64)
     for (key, value) in rows {
         let date = String::from_utf8_lossy(&key[prefix.len()..]).into_owned();
         if let Some(entry) = indexed_entry(&*tx, &value, event_page_id, &date)? {
-            crate::timeline::mark_entry_before_delete(tx, &entry)?;
             tx.delete(&keys::timeline(entry.page_id, &entry.date, entry.id))?;
             let dedup = entry.dedup_key();
             if tx.get(&dedup)?.and_then(|b| keys::be8(&b)) == Some(entry.id) {
@@ -272,7 +252,7 @@ impl Joined {
             "summary": self.entry.summary,
             "detail": self.entry.detail,
             "source": self.entry.source,
-            "trust_tier": self.entry.trust.tier().as_str(),
+            "trust_tier": "unknown",
             "page_id": self.entry.page_id,
             "page_slug": self.page_slug,
             "event_page_id": self.entry.event_page_id,
@@ -418,8 +398,7 @@ fn who_names(page: &PageRecord, slug: &str) -> bool {
 /// With a `policy` (`excludePrivate`), an entry drops when the policy hides its depth page
 /// (`privatePagesFilterForCaller('p')`) or its event page (`privateTimelineEventFilterForCaller`,
 /// an `EXISTS` on the event page by id: it judges the event page whatever its source or deleted
-/// state, so an event page outside the scope still hides the row). A policy in the function form
-/// also drops an entry that is marked owner-only (`ownerOnlyTimelineAllowedSql`, a seeded mark).
+/// state, so an event page outside the scope still hides the row).
 fn joined_entries(
     read: &dyn KvRead,
     scope: &Option<BTreeSet<String>>,
@@ -460,13 +439,7 @@ fn joined_entries(
             continue;
         }
         if let Some(policy) = policy
-            && (page_hidden(read, &depth, policy)?
-                || crate::owner_only::row_owner_only(
-                    read,
-                    policy.owner_only,
-                    "timeline_entries",
-                    entry.id,
-                )?)
+            && page_hidden(read, &depth, policy)?
         {
             continue;
         }
@@ -647,17 +620,34 @@ impl Store {
                 return Ok(json!({ "projected": false }));
             };
             let id = next_entry_id(tx)?;
-            event_rows::put_event_projection(
-                tx,
-                depth.id,
-                event.id,
-                &date,
-                &source,
-                &input.summary,
-                detail,
-                id,
-                now,
-            )?;
+            let index = event_index_key(event.id, &date);
+            let old = match tx.get(&index)? {
+                Some(value) => indexed_entry(&*tx, &value, event.id, &date)?,
+                None => None,
+            };
+            let new = match &old {
+                Some(old) => TimelineRecord {
+                    page_id: depth.id,
+                    source: source.clone(),
+                    summary: input.summary.clone(),
+                    detail: detail.to_string(),
+                    ..old.clone()
+                },
+                None => TimelineRecord {
+                    id,
+                    page_id: depth.id,
+                    date: date.clone(),
+                    source: source.clone(),
+                    summary: input.summary.clone(),
+                    detail: detail.to_string(),
+                    event_page_id: Some(event.id),
+                    created_at_us: now,
+                    receipt: TimelineReceipt::default(),
+                    trust: TimelineTrust::default(),
+                },
+            };
+            put_entry(tx, old.as_ref(), &new)?;
+            tx.put(&index, &event_index_value(&new))?;
             Ok(json!({ "projected": true }))
         })
     }

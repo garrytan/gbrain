@@ -56,11 +56,11 @@ export type CatalogSkipReason =
   | 'no_relation_catalog'
   | 'no_planner'
   | 'no_jsonb_storage'
+  | 'no_column_types'
   | 'no_row_policies'
   | 'no_server_settings'
   | 'no_relation_sizes'
   | 'store_keyed_pages'
-  | 'store_keyed_timeline'
   | 'utf8_store'
   | 'capability_not_reported';
 
@@ -69,11 +69,11 @@ const SKIP_TEXT: Readonly<Record<CatalogSkipReason, string>> = {
   no_relation_catalog: 'the Rust store has no Postgres catalog, and the relation catalog (rust/catalog/relations.json) does not exist yet',
   no_planner: 'the Rust store has no query planner or Postgres indexes',
   no_jsonb_storage: 'the Rust store keeps no Postgres JSONB columns',
+  no_column_types: 'the Rust store keeps no Postgres column types',
   no_row_policies: 'the Rust store has no row policies or event triggers',
   no_server_settings: 'the Rust store has no Postgres server settings',
   no_relation_sizes: 'the Rust store reports no table sizes, so the size is not measured',
   store_keyed_pages: 'the Rust store keys every page by source and slug itself, so there is no upsert index to check',
-  store_keyed_timeline: 'the Rust store dedupes timeline entries by a store key, so there is no idx_timeline_dedup to check',
   utf8_store: 'the Rust store keeps all text as UTF-8 and has no server encoding',
   capability_not_reported: 'the engine does not report the capability this check needs',
 };

@@ -3,10 +3,9 @@
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
 PGLite's trust triggers, write attribution triggers and the fence guard's reads take the writer's trust and actor
-from ten transaction-local settings, which `src/core/persistence/context.ts` sets with
-`set_config(name, value, true)` and reads with `current_setting(name, true)`. The managed writer trigger reads three
-more (`gbrain.write_sources`, `gbrain.git_protocol`, `gbrain.topology_change`). The store has no SQL session, so
-`gbrain_store::write_trust` holds the same thirteen settings on the open store. It writes no records and has no keys.
+from nine transaction-local settings, which `src/core/persistence/context.ts` sets with
+`set_config(name, value, true)` and reads with `current_setting(name, true)`. The store has no SQL session, so
+`gbrain_store::write_trust` holds the same nine settings on the open store. It writes no records and has no keys.
 
 | Setting | Read as | Reader |
 | --- | --- | --- |
@@ -16,16 +15,9 @@ more (`gbrain.write_sources`, `gbrain.git_protocol`, `gbrain.topology_change`). 
 | `gbrain.write_trust_backfill` | `on` turns the backfill rule on | `trust::stamp` |
 | `gbrain.write_trust_keep` | the tables whose content changes keep the tier | `trust::stamp` |
 | `gbrain.write_open_facts` | the fact ids `gbrain repair open-facts` opens | the fence reads (`FenceContext::opened`) |
-| `gbrain.write_request` | the persistence request the write runs for (a UUID) | the timeline write receipt (`WriteAttribution::request_id`); the page, version, fact and take writers check it is a UUID |
+| `gbrain.write_request` | the persistence request the write runs for (a UUID) | the timeline write receipt (`WriteAttribution::request_id`) |
 | `gbrain.write_principal_kind` | the kind of the writing principal | the timeline write receipt (`WriteAttribution::principal_kind`) |
 | `gbrain.write_principal_id` | the id of the writing principal | the timeline write receipt (`WriteAttribution::principal_id`) |
-| `gbrain.guest_note` | the write request a guest note's publication names (guests/admission.ts) | the guest-source page rule (`WriteTrust::guest_note_is_request`, guest_sources.rs `guard_page`) |
-| `gbrain.write_sources` | the JSON list (or object) of sources the writer may write on a managed brain | the managed writer guard (`write_scope.rs`) |
-| `gbrain.git_protocol` | `1` when the writer follows the git protocol a git-canonical source needs | the managed writer guard |
-| `gbrain.topology_change` | `on` while writer administration changes the source topology | the managed writer guard |
-
-The context also keeps the drain lease fences the transaction passed, which the managed writer guard reads
-(`write_scope.rs`); a savepoint rollback drops the fences passed inside it, and `clear_write_trust()` drops them all.
 
 ## Methods
 
@@ -34,7 +26,7 @@ The context also keeps the drain lease fences the transaction passed, which the 
 - `read_write_trust(names)` (napi `readWriteTrust`): `readTransactionSettings` for these names. The text each
   setting was last set to, in `names` order; `null` where it was never set, `''` where it was set empty.
 - `clear_write_trust()` (napi `clearWriteTrust`): ends the context, as the end of a transaction ends `SET LOCAL`.
-  Every setting reads as never set again, and no fence is kept.
+  Every setting reads as never set again.
 - `fence_context()`: the `FenceContext` the napi `listFenceFactRows` and `listFenceRetireCandidates` pass. An empty
   or unset tier is an undeclared writer (`unknown`). The opened ids are the pieces of the comma list that are the
   canonical text of an id: `f.id::text = ANY(string_to_array(setting, ','))` compares text, so `007`, ` 7` and `x`
@@ -44,7 +36,7 @@ The context also keeps the drain lease fences the transaction passed, which the 
   with `stamp_context::current()`. A store write with no declared writer stamps `unknown` and no origin. A page write
   with no context open at all (a writer on a bare transaction) refuses with `invalid_argument`, "a page write ran
   outside a store write transaction", as the projection queue's clock read does. Its `attribution` is the
-  `WriteAttribution` the row writers stamp: each of the three attribution settings with `''` read as unset
+  `WriteAttribution` the timeline writer stamps: each of the three attribution settings with `''` read as unset
   (`NULLIF(current_setting(name, true), '')`), and the request id in lower case, as a `uuid` reads back.
 
 ## Page stamping
@@ -74,9 +66,9 @@ retrieval coverage reads apply a trust floor and the flagged-page filter to them
 
 PGLite's settings end with the transaction. Each store has its own context. A store bound to a transaction
 (`begin_transaction`, `transactions.rs`) starts with an empty context, and the shared store never sees it, so two
-transactions never share one. The engine's `applyTransactionSettings` and `readTransactionSettings` route these thirteen
-names to the transaction's handle. The transaction clears the context when it ends, at commit and at
-rollback, and a savepoint rollback sets the thirteen back to what they were when the savepoint opened.
+transactions never share one. Once the transactions family lands, the engine's `applyTransactionSettings` and `readTransactionSettings` route these nine
+names to the transaction's handle; in this landing the engine serves no transaction, so only the store-level context exists. The transaction clears the context when it ends, at commit and at
+rollback, and a savepoint rollback sets the nine back to what they were when the savepoint opened.
 
 ## Rust guesses and gaps (1x parity)
 
@@ -85,15 +77,12 @@ rollback, and a savepoint rollback sets the thirteen back to what they were when
   - a tier or promotion name that is no tier (PGLite accepts it in `set_config`, raises `22023` in the stamp
     trigger, and ranks it 0 in the fence read);
   - a `write_origin` that is not JSON (PGLite raises at the trigger's `::jsonb` cast);
-  - a setting name outside the thirteen (the engine routes no other name here);
+  - a setting name outside the nine (the engine routes no other name here);
   - lists of different lengths.
   TypeScript sets none of these.
-- A `write_sources` that is not JSON is kept as set, as `set_config` keeps it. A guarded write on a managed brain
-  then reads it as no source and refuses `managed_writer_guard` (`allowed: []`) and writes nothing, where PGLite's
-  trigger raises `22P02` at its `::jsonb` cast (`write_scope.rs`). No gbrain caller sets such text.
-- A `write_request` that is not a UUID is kept as set, as `set_config` keeps it. A page, page version, fact, take or
-  timeline write then refuses with `invalid_argument` and writes nothing, as PGLite's attribution triggers raise at
-  their `::uuid` cast on those tables (`WriteAttribution::refuse_request_not_uuid`).
-- The page, page version, fact, take and timeline writers all stamp a write receipt from the attribution settings
-  ([write_attribution.md](write_attribution.md)). A trust proposal the store files still reads
-  `proposer_principal_kind`, `proposer_principal_id` and `write_request_id` NULL ([trust.md](trust.md#trust-proposals-trustproposals)).
+- A `write_request` that is not a UUID is kept as set, as `set_config` keeps it. A timeline write then refuses with
+  `invalid_argument`, as PGLite's attribution trigger raises at its `::uuid` cast. A page, fact or take write does
+  not read it yet, so it is not refused there (PGLite's trigger raises on those tables too).
+- Only the timeline writer reads the attribution settings. A trust proposal the store files still reads
+  `proposer_principal_kind`, `proposer_principal_id` and `write_request_id` NULL ([trust.md](trust.md#trust-proposals-trustproposals)),
+  and facts, takes and page versions carry no write receipt yet (TODOS.md).

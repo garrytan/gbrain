@@ -382,9 +382,7 @@ export async function mcpOnboardingNotices(
       const notice = featuresAutoFixNotice(s.features);
       if (notice) out.push(notice);
     }
-    // Onboarding PR 2: after a confirmed first-session delivery through this serve, only coaching goes quiet.
-    const { firstSessionCoachingQuiet } = await import('./first-session.ts');
-    return firstSessionCoachingQuiet() ? out.filter(n => n.kind !== 'coaching') : out;
+    return out;
   } catch {
     return [];
   }

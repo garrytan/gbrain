@@ -242,9 +242,6 @@ test('a batch admission whose COMMIT acknowledgment is lost replays its admitted
             if (sql.includes('INSERT INTO persistence_requests') || sql.includes('principal_id=$2 AND request_id=ANY($3::uuid[])')) admits = true;
             return tx.executeRaw(sql, params, opts as never);
           }) as BrainEngine['executeRaw'];
-          // The grouped admission reads and inserts its rows through these typed members (journal.ts admitWriteGroupInTransaction).
-          seen.readWriteRequestsByRequestIds = ((...a: Parameters<BrainEngine['readWriteRequestsByRequestIds']>) => { admits = true; return tx.readWriteRequestsByRequestIds(...a); }) as BrainEngine['readWriteRequestsByRequestIds'];
-          seen.insertWriteRequestGroup = ((...a: Parameters<BrainEngine['insertWriteRequestGroup']>) => { admits = true; return tx.insertWriteRequestGroup(...a); }) as BrainEngine['insertWriteRequestGroup'];
           return fn(seen);
         });
         if (admits && drops < times && ++drops) throw Object.assign(new Error('write CONNECTION_CLOSED 127.0.0.1:5432'), { code: 'CONNECTION_CLOSED' });
@@ -287,10 +284,16 @@ test('an unchanged re-import screens its files with one read of each batch-share
     const original = brain.engine.executeRaw;
     brain.engine.executeRaw = async function(this: BrainEngine, sql, params, opts) {
       const flat = sql.replace(/\s+/g, ' ').trim();
-      for (const key of ['FROM persistence_local_writers', 'FROM shared_skill_packs', 'FROM sources s LEFT JOIN persistence_source_bindings'])
+      for (const key of ['FROM persistence_local_writers', 'FROM shared_skill_packs', "profile='company-brain'", 'FROM sources s LEFT JOIN persistence_source_bindings'])
         if (flat.includes(key)) counted.set(key, (counted.get(key) ?? 0) + 1);
       return original.call(this, sql, params, opts);
     } as BrainEngine['executeRaw'];
+    // The company-brain receipt read is the typed hasCompanyBrainReceipt member, counted under the same key.
+    const receipt = brain.engine.hasCompanyBrainReceipt;
+    brain.engine.hasCompanyBrainReceipt = function(this: BrainEngine, id: string) {
+      counted.set("profile='company-brain'", (counted.get("profile='company-brain'") ?? 0) + 1);
+      return receipt.call(this, id);
+    };
     // The knowledge guard's shared skillpack roots read is the typed listSharedSkillPackRoots member, counted under its old statement text.
     const packRoots = brain.engine.listSharedSkillPackRoots;
     brain.engine.listSharedSkillPackRoots = function(this: BrainEngine, hostId: string) {
@@ -303,28 +306,14 @@ test('an unchanged re-import screens its files with one read of each batch-share
       counted.set('FROM persistence_local_writers', (counted.get('FROM persistence_local_writers') ?? 0) + 1);
       return writer.apply(this, args);
     };
-    // The company profile's two reads moved off executeRaw onto the typed readSourceIncarnation and hasCompanyBrainReceipt.
-    // They are counted at the typed member only: Postgres runs each typed read through its own executeRaw, so a raw key would count it twice.
-    const receipt = brain.engine.hasCompanyBrainReceipt, incarnation = brain.engine.readSourceIncarnation;
-    brain.engine.hasCompanyBrainReceipt = function(this: BrainEngine, ...args: Parameters<BrainEngine['hasCompanyBrainReceipt']>) {
-      counted.set('hasCompanyBrainReceipt', (counted.get('hasCompanyBrainReceipt') ?? 0) + 1);
-      return receipt.apply(this, args);
-    };
-    brain.engine.readSourceIncarnation = function(this: BrainEngine, ...args: Parameters<BrainEngine['readSourceIncarnation']>) {
-      counted.set('readSourceIncarnation', (counted.get('readSourceIncarnation') ?? 0) + 1);
-      return incarnation.apply(this, args);
-    };
     let again: PromiseSettledResult<unknown>[];
     try { again = await importManagedFiles(brain.engine, files, { sourceId, noEmbed: true }); } finally {
-      brain.engine.executeRaw = original; brain.engine.hasCompanyBrainReceipt = receipt; brain.engine.readSourceIncarnation = incarnation;
+      brain.engine.executeRaw = original; brain.engine.hasCompanyBrainReceipt = receipt;
       brain.engine.listSharedSkillPackRoots = packRoots; brain.engine.readLocalWriterRow = writer;
     }
     expect(again.map(r => r.status === 'fulfilled' && (r.value as { status: string }).status)).toEqual(files.map(() => 'skipped'));
     // A per-file screen would read each of these at least once per file (12 here).
     for (const key of counted.keys()) expect({ key, perBatch: counted.get(key)! <= 4 }).toEqual({ key, perBatch: true });
-    // Exactly one company-profile read of each value per batch-shared proxy (the import's reads and the screen's): two on both engines,
-    // the count the two raw statements had before the typed members.
-    expect([counted.get('readSourceIncarnation'), counted.get('hasCompanyBrainReceipt')]).toEqual([2, 2]);
-    expect(counted.size).toBe(5);
+    expect(counted.size).toBe(4);
   }
 }), 300_000);

@@ -415,7 +415,7 @@ Accepted at the gate (gate_rev 4, every item `rec`), and where each one lives in
       `tests/fixtures/tsearch.json`.
 11. Tests (TS): the engine-parity suite runs on the Rust arm with the index (default) and once
     in CI with `GBRAIN_RUST_KEYWORD_SCAN=1` (new variable, scan forced).
-    `test/engine-parity/coverage.tsv` keeps every keyword row at `serves`, and `rust-tally.tsv`
+    `test/engine-parity/coverage.tsv` keeps every keyword row at `serves`, and `rust-case-outcomes.tsv`
     keeps or raises every equal count.
 12. Bench gate. Timing: `keyword_scale` from `a059d000f9` (copied into this crate's
     `examples/`, unchanged except imports), cited from row 4 of "Open before `rust` can be

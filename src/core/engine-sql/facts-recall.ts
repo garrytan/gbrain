@@ -24,9 +24,6 @@ import {
   type EngineRawRead, type EngineRawTransaction, type FactPoolFilters, type FactPoolScope, type RelevanceVector,
 } from './facts-trust.ts';
 import type { FactRowSqlShape } from './facts.ts';
-import { pageReadFilter } from '../search/read-policy-sql.ts';
-import { memberFactAdmitSql } from '../access/member-facts.ts';
-import type { PageReadScope } from '../types.ts';
 
 // The vetted builder below is named in scripts/check-engine-sql-dynamic.ts: it wraps one constant fragment.
 function conversationSlotSql(): string { return CONVERSATION_SLOT_SQL; }
@@ -63,64 +60,6 @@ export interface NearestFactsQuery {
   hnswIterativeScan?: HnswIterativeScanMode;
 }
 
-/** One fact the facts arm reserves and the live page that holds it (search/facts-arm.ts applyFactSourcePages). */
-export interface FactSourcePageRow { id: number; page_id: number; slug: string; title: string | null; type: string | null }
-
-/**
- * The facts arm's source-page read: for each of `ids`, the live page of its own source whose slug is the fact's
- * `source_markdown_slug`, when that slug is not the fact's entity (a fact held on its entity's page names no other
- * page). Facts of any source; a fact with no such page has no row. The rows come in no set order.
- */
-export async function listFactSourcePages(raw: EngineRawRead, ids: readonly number[]): Promise<FactSourcePageRow[]> {
-  if (!ids.length) return [];
-  const rows = await raw<{ id: number | string; page_id: number | string; slug: string; title: string | null; type: string | null }>(
-    `SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
-       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
-       WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`, [[...ids]]);
-  return rows.map(r => ({ id: Number(r.id), page_id: Number(r.page_id), slug: r.slug, title: r.title, type: r.type }));
-}
-
-/** A fact's holding page ref (`listFactHoldingRefs`): its source, `source_markdown_slug` as `slug`, and its entity. */
-export interface FactHoldingRefRow { id: number; source_id: string; slug: string | null; entity_slug: string | null }
-
-/**
- * Each of `ids`'s source, holding page slug and entity (search/evidence-date.ts `factObservationDates`, for facts
- * that do not carry their holding slug), facts of any source and any state; a missing id has no row. The rows come
- * in no set order. The text is the one evidence-date.ts sent (pinned in test/engine-sql-caller-raw-sql-pins.test.ts).
- */
-export async function listFactHoldingRefs(raw: EngineRawRead, ids: readonly number[]): Promise<FactHoldingRefRow[]> {
-  if (!ids.length) return [];
-  const rows = await raw<{ id: number | string; source_id: string; slug: string | null; entity_slug: string | null }>(
-    'SELECT id, source_id, source_markdown_slug AS slug, entity_slug FROM facts WHERE id = ANY($1::bigint[])', [[...ids]]);
-  return rows.map(r => ({ ...r, id: Number(r.id) }));
-}
-
-/** A typed-claim fact of `listTypedClaimFactsAtPages`. `id` is a JS number; `valid_from` is whatever the driver hands back. */
-export interface TypedClaimFactRow {
-  id: number;
-  source_markdown_slug: string;
-  source_id: string;
-  entity_slug: string;
-  claim_metric: string;
-  claim_period: string | null;
-  /** Null for a fact with no event date (#10288). */
-  valid_from: Date | string | null;
-}
-
-/**
- * The facts arm's superseded-claim read (search/facts-arm.ts stampSupersededClaims): the typed-claim facts held on
- * one of `pageSlugs` about one of `entitySlugs`, of any source and any state (expired, superseded and consolidated
- * rows count). The rows come in no set order. The text is the one the arm sent (pinned in
- * test/engine-sql-caller-raw-sql-pins.test.ts).
- */
-export async function listTypedClaimFactsAtPages(raw: EngineRawRead, pageSlugs: readonly string[], entitySlugs: readonly string[]): Promise<TypedClaimFactRow[]> {
-  const rows = await raw<{ id: number | string; source_markdown_slug: string; source_id: string; entity_slug: string; claim_metric: string; claim_period: string | null; valid_from: Date | string | null }>(
-    `SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f
-     WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`,
-    [[...pageSlugs], [...entitySlugs]]);
-  return rows.map(r => ({ ...r, id: Number(r.id) }));
-}
-
 /**
  * The pool facts nearest `vector.literal` by cosine distance under the pool's read policy, closest first, with `similarity` on rows
  * whose embedding is comparable. With `hnswIterativeScan` the read is wrapped in the iterative-scan settings of
@@ -130,12 +69,8 @@ export async function listNearestFacts(raw: EngineRawRead, transaction: EngineRa
   const v = q.vector;
   const cast = v.type === 'halfvec' ? '::halfvec' : '::vector';
   const dimsMatch = q.declared ? sqlFragment`` : sqlFragment` AND vector_dims(f.embedding) = ${v.dims}`;
-  // The inner query orders by distance alone so the HNSW index (and its iterative scan) serves it; the outer sort breaks ties
-  // inside the limit by fact id. Which rows tie at the cut stays approximate, as any ANN read is.
-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, f.similarity FROM (
-       SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${relevanceSimilarity(v)}, f.embedding <=> ${v.literal}${trustedSql(cast)} AS distance FROM facts f WHERE ${poolWhere(q.scope, q.filters)} AND f.embedding IS NOT NULL AND f.embedding_model = ${v.model}${dimsMatch}
-        ORDER BY f.embedding <=> ${v.literal}${trustedSql(cast)} LIMIT ${q.limit}) f
-       ORDER BY f.distance, f.id`);
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)}, ${relevanceSimilarity(v)} FROM facts f WHERE ${poolWhere(q.scope, q.filters)} AND f.embedding IS NOT NULL AND f.embedding_model = ${v.model}${dimsMatch}
+       ORDER BY f.embedding <=> ${v.literal}${trustedSql(cast)} LIMIT ${q.limit}`);
   if (!q.hnswIterativeScan) return raw<PoolFactRow>(text, params);
   const mode = q.hnswIterativeScan;
   return transaction(async tx => {
@@ -163,9 +98,9 @@ export async function listSlotRows(raw: EngineRawRead, scope: FactPoolScope,
  * policy and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug.
  */
 export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolScope, keys: readonly string[], limit: number): Promise<Array<{ source_id: string; entity_slug: string }>> {
-  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.entity_slug = ANY(${[...keys]}::text[])
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.entity_slug = ANY(${[...keys]}::text[])
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
-     ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C" LIMIT ${limit}`);
+     ORDER BY f.source_id, f.entity_slug LIMIT ${limit}`);
   return raw<{ source_id: string; entity_slug: string }>(text, params);
 }
 
@@ -174,8 +109,8 @@ export async function listPoolUnbackedKeys(raw: EngineRawRead, scope: FactPoolSc
  * facts whose text matches the call-off words, under exactly the pool's read policy.
  */
 export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolScope, pairs: ReadonlyArray<{ source_id: string; entity_slug: string }>): Promise<CueFactRow[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from IS NULL OR f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
-       FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.valid_from IS NOT NULL AND f.fact ~* ${CALL_OFF_SQL}
+  const { text, params } = renderFragment(sqlFragment`SELECT ${trustedSql(FACT_POOL_COLUMNS)} FROM (SELECT f.*, row_number() OVER (PARTITION BY f.source_id, f.entity_slug ORDER BY (CASE WHEN f.valid_from > now() THEN f.created_at ELSE f.valid_from END) DESC, f.id DESC) AS call_off_rank
+       FROM facts f WHERE ${poolWhere(scope, undefined)} AND f.fact ~* ${CALL_OFF_SQL}
          AND (f.source_id, f.entity_slug) IN (SELECT * FROM unnest(${pairs.map(p => p.source_id)}::text[], ${pairs.map(p => p.entity_slug)}::text[]))) f
      WHERE f.call_off_rank <= ${CALL_OFF_DEPTH}`);
   return raw<FactCandidate>(text, params);
@@ -183,59 +118,11 @@ export async function listCallOffCueFacts(raw: EngineRawRead, scope: FactPoolSco
 
 /** The distinct (source_id, entity_slug) pairs with a fact in the authorized, filtered pool (the namesake check runs on these before any ranking). */
 export async function listPoolEntityPairs(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters): Promise<Array<{ source_id: string; entity_slug: string }>> {
-  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id COLLATE "C", f.entity_slug COLLATE "C" FROM facts f WHERE ${poolWhere(scope, filters)} AND f.entity_slug IS NOT NULL ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C"`);
+  const { text, params } = renderFragment(sqlFragment`SELECT DISTINCT f.source_id, f.entity_slug FROM facts f WHERE ${poolWhere(scope, filters)} AND f.entity_slug IS NOT NULL ORDER BY f.source_id, f.entity_slug`);
   return raw<{ source_id: string; entity_slug: string }>(text, params);
 }
 
 /** The whole fact rows of these ids within these sources (recall's final read; the caller strips the embedding). */
 export async function listFactRowsByIds(raw: EngineRawRead, sourceIds: readonly string[], ids: readonly number[]): Promise<FactRowSqlShape[]> {
   return raw<FactRowSqlShape>('SELECT * FROM facts WHERE source_id = ANY($1::text[]) AND id = ANY($2::bigint[])', [[...sourceIds], [...ids]]);
-}
-
-/** One fact's written day: `d` is `YYYY-MM-DD` in UTC, as the database writes it (a driver's timestamp parse reads years 1-99 as 19xx). */
-export interface FactWrittenDateRow { id: number | string; d: string }
-
-/** The statement `ops/qm-memory.ts` ran through `executeRaw` for memory_recall's dates, byte for byte. A fact with no event date (`valid_from` is nullable since migration v339) gets the day it was saved. */
-export const FACT_WRITTEN_DATES_SQL = `SELECT id, to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM facts WHERE id = ANY($1::bigint[])`;
-
-/** The written day of each of the facts `ids` (memory_recall's date column); a missing id has no row, and the rows come in no set order. */
-export async function readFactWrittenDates(raw: EngineRawRead, ids: readonly number[]): Promise<FactWrittenDateRow[]> {
-  return raw<FactWrittenDateRow>(FACT_WRITTEN_DATES_SQL, [[...ids]]);
-}
-
-/** One fact id of the caller's own member page (`readOwnMemberFactIds`). */
-export interface OwnMemberFactIdRow { id: number | string }
-
-/**
- * The facts among `ids` in `sourceId` that sit on the current caller's own member page, by `memberFactAdmitSql` (private facts on the
- * caller's live member page that names it, while the caller may read that page). The statement is the one `ownMemberFactIds`
- * (access/member-facts.ts) ran through `executeRaw`, byte for byte: the caller renders the admission text, so it names the caller's member.
- */
-export async function readOwnMemberFactIds(raw: EngineRawRead, sourceId: string, ids: readonly number[]): Promise<OwnMemberFactIdRow[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT id FROM facts WHERE id = ANY(${[...ids]}::bigint[]) AND source_id = ${sourceId} AND ${trustedSql(memberFactAdmitSql('facts'))}`);
-  return raw<OwnMemberFactIdRow>(text, params);
-}
-
-/**
- * The whole fact rows of these ids read again under the pool's read policy and filters (#10225), so a fact whose visibility,
- * provenance or trust narrowed after the pool read is not returned (recall's final read; the caller strips the embedding).
- */
-export async function listPooledFactRows(raw: EngineRawRead, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<FactRowSqlShape[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.* FROM facts f WHERE ${poolWhere(scope, filters)} AND f.id = ANY(${[...ids]}::bigint[])`);
-  return raw<FactRowSqlShape>(text, params);
-}
-
-const READABLE_PAGE_SLUGS_HEAD = 'SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[]) AND ';
-
-/**
- * Of `slugs` in source `sourceId`, the live pages `scope`'s read policy admits (its source filter is not applied: the
- * source is `sourceId`), at most `limit` (search/slot-history.ts entityKeys).
- */
-export async function listReadablePageSlugs(raw: EngineRawRead, sourceId: string, slugs: readonly string[], scope: PageReadScope,
-  limit: number): Promise<string[]> {
-  if (!Number.isFinite(limit)) throw new Error(`listReadablePageSlugs: limit must be a finite number, got ${limit}`);
-  const params: unknown[] = [sourceId, [...slugs]];
-  const filter = pageReadFilter('p', { ...scope, sourceId: undefined, sourceIds: undefined }, params, true);
-  const rows = await raw<{ slug: string }>(`${READABLE_PAGE_SLUGS_HEAD}${filter} LIMIT ${limit}`, params);
-  return rows.map(r => r.slug);
 }

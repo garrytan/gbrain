@@ -54,7 +54,7 @@ export function sanitizedConfig(value: unknown, references: string[] = [], prefi
   return result;
 }
 
-export function walkFiles(root: string, relativePath: string, excluded: string[] = []): string[] {
+function walkFiles(root: string, relativePath: string, excluded: string[] = []): string[] {
   const path = confinedPath(root, relativePath);
   if (!existsSync(path)) throw new AgentInstallError('missing_managed_path', `Managed path is missing: ${relativePath}`);
   const stat = lstatSync(path);
@@ -75,7 +75,7 @@ export function walkFiles(root: string, relativePath: string, excluded: string[]
 }
 
 /** Persist restored file contents AND directory entries before the ready receipt. */
-export function syncRestoredTree(path: string): void {
+function syncRestoredTree(path: string): void {
   const stat = lstatSync(path);
   if (stat.isDirectory()) {
     for (const name of readdirSync(path)) syncRestoredTree(join(path, name));
@@ -157,7 +157,7 @@ export async function createPgliteBackup(options: { output: string; root?: strin
     const receipt = readInstallReceipt(root);
     // The engine holds its real PGLite writer lock until publication completes.
     await engine.connect({ engine: 'pglite', database_path: dbPath });
-    const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id COLLATE "C"');
+    const rows = await engine.executeRaw<{ id: string; local_path: string | null }>('SELECT id, local_path FROM sources ORDER BY id');
     const managedPaths = checkedManagedPaths(root, receipt?.managed_paths ?? []);
     const sources: SourceInventory[] = rows.map(row => {
       const rel = row.local_path ? relativeBackupPath(root, row.local_path) : null;

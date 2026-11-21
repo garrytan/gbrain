@@ -59,8 +59,6 @@ const EXTRA_FLAGS: Record<string, string[]> = {
   forget: ['--reason', '--request-id', '--purge', '--dry-run', '--yes', '--match', '--status', '--vacuum', '--all-subjects'],
   // sources add reads the meetings and slack options as bare names in src/commands/sources-lifecycle-args.ts (its valued set).
   sources: ['--provider', '--transcript', '--lookback-days', '--sync-interval-min', '--record', '--visibility', '--channels', '--timezone', '--max-requests', '--skip'],
-  // transcripts archive setup-import (setup's history import) parses its flags in src/commands/transcripts-archive-setup-import.ts (two levels deep).
-  transcripts: ['--harness', '--created-by-setup', '--blocker', '--stage', '--offer', '--decision', '--no-extract', '--deadline-ms'],
 };
 
 /**
@@ -102,10 +100,9 @@ const DELEGATED_MODULES: Record<string, string[]> = {
  * serve imports it for the read-only check, and its `--watch` made
  * `gbrain serve --watch` pass validation. grants/shared-exposure.ts (GST-363)
  * names other commands' flags (auth rescope, mcp grant, doctor) in warning
- * text that setup, mcp, connect, skillpack and auth print. shadow/replay-spawn.ts builds the replay child's argv
- * (`--no-env-file` is a Bun runtime flag for that child, not a flag `engine` parses).
+ * text that setup, mcp, connect, skillpack and auth print.
  */
-const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts', 'replay-spawn.ts'];
+const EXCLUDED_MODULES = ['thin-client-routing.ts', 'persistence-delegate.ts', 'job-isolation.ts', 'strict-args.ts', 'direct-pool-profile.ts', 'flag-equals.ts', 'shared-exposure.ts'];
 
 function isExcludedModule(p: string): boolean {
   // Basename comparison is path-separator agnostic: on Windows p ends in
@@ -437,8 +434,6 @@ function buildFlagArtifacts(root: string): { registry: Record<string, string[]>;
     'post-upgrade': ['--type', '--aliases'],
     // bundled-skill's skill_not_found hint names setup's refresh command; it parses its own flags strictly.
     'bundled-skill': ['--skill-loading', '--skills-index-only', '--install'],
-    // propose's job hints name other commands' flags (skillify scaffold's --description); propose never reads it.
-    propose: ['--description'],
   };
   const consumes = (text: string, flag: string): boolean =>
     new RegExp(`['"\`]${flag}['"\`]`).test(text);

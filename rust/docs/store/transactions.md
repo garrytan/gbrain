@@ -2,13 +2,6 @@
 
 Part of the store contract in [rust/README.md](../../README.md) ("The brain store"): the rules there apply to every method here.
 
-The native store and addon provide explicit transaction handles, savepoints, commit, rollback and page-key
-holds (`crates/gbrain-napi/src/families/transactions.rs`). `src/core/rust-engine/store-members/transactions.ts`
-serves them as `engine.transaction`, `engine.transactionDirect`, `engine.lockPageKeys`, `readTransactionSettings`,
-`applyTransactionSettings` and `declarePersistence`. The JavaScript callback, gating, re-entry and disconnect behaviour
-below is that adapter's contract. `beginSnapshotRead` is not served and refuses with `engine_capability_missing`, so
-the `transactions` capability is not reported even though these individual members are served.
-
 `engine.transaction(fn, opts?)`, `engine.transactionDirect(fn)` and `engine.lockPageKeys(keys)` run on
 the Rust engine with PGLite's observable behaviour. `fn` gets a transaction engine (a clone of the
 engine); every member called on it reads the transaction's own writes, and the whole transaction
@@ -56,31 +49,17 @@ becomes visible to the brain in one commit, or not at all.
     `readTransactionSettings(names)` are `set_config(name, value, true)` and
     `current_setting(name, true)`:
     - Inside a transaction, a setting reads back what was last applied in it. The six write trust
-      settings, the three attribution settings (`gbrain.write_request`,
-      `gbrain.write_principal_kind`, `gbrain.write_principal_id`), `gbrain.guest_note` and the three
-      managed writer scope settings (`gbrain.write_sources`, `gbrain.git_protocol`,
-      `gbrain.topology_change`) go to the write context on the transaction's handle
-      ([`write_trust.md`](write_trust.md)); the managed writer guard reads the scope settings
-      there. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on
-      the transaction in TypeScript (`RustTransactionScope.settings`).
-    - Any other custom name Postgres accepts, `gbrain` and one or more simple identifiers
-      (`^gbrain(\.[a-z_][a-z0-9_]*)+$`), stays on the transaction too, unless schema SQL reads it.
-      The names the schema's triggers and functions read and no store writer reads yet
-      (`gbrain.materializing_revision`, `refresh_barrier`,
-      `trust_generation_bumped`, `graduation_run`, `shadow_capture_n`) refuse, so a caller never sets
-      one that changes Postgres and nothing here.
-    - `plan_cache_mode` stays on the transaction too, for the belief batch probe
-      (`readLedgerSource` with `batch`). It reads `auto` when unset, inside a transaction or not,
-      and an apply takes `auto`, `force_generic_plan` or `force_custom_plan` (any case, kept in
-      lower case) or throws `invalid value for parameter "plan_cache_mode": "<value>"`. The store
-      has no planner, so the setting changes nothing else.
+      settings and the three attribution settings (`gbrain.write_request`,
+      `gbrain.write_principal_kind`, `gbrain.write_principal_id`) go to the write context on the
+      transaction's handle ([`write_trust.md`](write_trust.md)). `gbrain.write_sources`,
+      `gbrain.git_protocol` and `gbrain.persistence_protocol` stay on the transaction in
+      TypeScript (`RustTransactionScope.settings`).
     - They end with the transaction. A savepoint rollback restores them; a release keeps them.
     - Outside a transaction an apply keeps nothing, as a lone `set_config(..., true)` on PGLite.
     - A name never set reads `null`. A name set before on the engine reads `''`, as Postgres
       keeps a placeholder for it on the connection.
     - A name outside `^[a-z_][a-z0-9_.]*$` throws `Invalid transaction setting name: <name>`, as
-      on PGLite. Any other name (`gbrain.`, `gbrain..x`, `gbrain.1x`, a name with no dot, a
-      schema-read name) refuses with `engine_capability_missing`, reason `transactions`,
+      on PGLite. Any other name refuses with `engine_capability_missing`, reason `transactions`,
       `detail: "member=<m> capability=transactions setting=<name> outcome=none written=nothing"`.
     - Two transactions never see each other's settings. The store admits one write transaction at
       a time: a second `begin_transaction` waits for the writer, and each transaction's handle has
@@ -109,10 +88,9 @@ read-only transaction`. A transaction becomes read-only two ways:
 - `opts.readOnly` at `transaction(fn, opts)`, Postgres's `BEGIN READ ONLY`. PGLite ignores
   `opts.readOnly`; this one is a deliberate divergence from it. Reads inside see a stable snapshot,
   and the commit writes nothing.
-- Native `txBrain.setTransactionReadOnly()` inside the transaction, Postgres's `SET TRANSACTION READ
-  ONLY`. Writes made before it stay and commit; every write after it refuses. The BrainEngine member
-  `beginSnapshotRead({ readOnly: true })` still refuses on Rust; Postgres and PGLite serve it
-  (`test/engine-parity/transaction-settings.test.ts`).
+- `beginSnapshotRead({ readOnly: true })` inside the transaction, Postgres's `SET TRANSACTION READ
+  ONLY`. Writes made before it stay and commit; every write after it refuses. Postgres and PGLite
+  refuse the same writes (`test/engine-parity/transaction-settings.test.ts`).
 
 ## How it works
 

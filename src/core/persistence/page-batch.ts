@@ -10,9 +10,6 @@
  * `put_pages` with only `request_id` reads the batch status without resending
  * any content.
  */
-import { normalizeSlug } from '../utils.ts';
-import { scanText } from '../secret-scan.ts';
-import { stripNul } from '../batch-rows.ts';
 import { randomUUID } from 'node:crypto';
 import { pageQuarantinedNotice } from '../quarantine.ts';
 import type { OperationContext } from '../ops/contract.ts';
@@ -26,17 +23,14 @@ import { declareDurablePersistence } from './protocol.ts';
 import { digest } from './digest.ts';
 import { queueLinksReconcile } from './effect-journal.ts';
 import { pageBatchChildRequestId, pageBatchChildRequestIds } from './page-batch-id.ts';
-import { isUnsourcedLocalPut } from './unsourced-put-fork.ts';
 
 export { pageBatchChildRequestId };
 import { isTerminal, type WriteRequest } from './model.ts';
-import { extractIncrementalF6ForBatch } from '../facts/f6-incremental.ts';
 import { estimatedRetryAfterMs, waitForWrite, waitForWrites, writeResponse } from './service.ts';
 import { emitFenceNotice, initializeLocalPersistence, pageMutationSource, pendingAwareResponse, preparePageAdmission, requestPrincipalForContext, withBatchAdmission,
   withLiveSearchable } from './page-mutations.ts';
 import { throwIfHeld } from '../trust/gate-outcomes.ts';
 import type { PageTypeWarning } from './page-input.ts';
-import type { SecretsRedacted } from './write-secrets.ts';
 import { clientRequestIdOf, parseWriteRequestId } from './preconditions.ts';
 import { parseWireWriteWaitMs } from './write-wait.ts';
 
@@ -49,7 +43,7 @@ const PREPARE_CONCURRENCY = 8;
 const BATCH_ADMISSION_BUDGET_MS = 30_000;
 const PAGE_KEYS = new Set(['slug', 'content', 'expected_revision', 'allow_empty', 'allow_shrink', 'drop_timeline', 'reason']);
 interface BatchPage { slug: string; content: string; expected_revision?: unknown; allow_empty?: unknown; allow_shrink?: unknown; drop_timeline?: unknown; reason?: string }
-interface PageResult { index: number; slug: string; row?: WriteRequest; refusal?: OperationError; typeWarning?: PageTypeWarning | null; secretsRedacted?: SecretsRedacted | null; repeatOf?: number }
+interface PageResult { index: number; slug: string; row?: WriteRequest; refusal?: OperationError; typeWarning?: PageTypeWarning | null; repeatOf?: number }
 interface BatchMarker { id: string; index: number; size: number; repeats?: number[] }
 
 const invalid = (message: string, suggestion: string) => new OperationError('invalid_params', message, suggestion);
@@ -72,7 +66,7 @@ function parsePages(value: unknown): BatchPage[] {
     const { reason: raw, ...rest } = record;
     let reason: string | null;
     try { reason = admitChangeReason(raw); } catch (error) {
-      if (error instanceof OperationError) error.message = `pages[${index}]${slugHoldsSecret(record.slug) ? '' : ` (${record.slug})`}: ${error.message} No page of this batch was written.`;
+      if (error instanceof OperationError) error.message = `pages[${index}] (${record.slug}): ${error.message} No page of this batch was written.`;
       throw error;
     }
     return (reason === null ? rest : { ...rest, reason }) as unknown as BatchPage;
@@ -93,12 +87,9 @@ interface Repeats { repeatOf: (number | undefined)[]; refusals: Map<number, Oper
  * that slug is refused on its own, naming the other indexes; the rest of the
  * batch is written.
  */
-/** GST-4024: a slug holding a secret-shaped value is never echoed back in a reply or a refusal; its entry index names it. */
-const slugHoldsSecret = (slug: string) => scanText(stripNul(slug)).length > 0;
-
 function findRepeats(pages: BatchPage[]): Repeats {
   const bySlug = new Map<string, number[]>();
-  pages.forEach((page, index) => bySlug.set(normalizeSlug(page.slug), [...(bySlug.get(normalizeSlug(page.slug)) ?? []), index]));
+  pages.forEach((page, index) => bySlug.set(page.slug.toLowerCase(), [...(bySlug.get(page.slug.toLowerCase()) ?? []), index]));
   const repeatOf: (number | undefined)[] = new Array(pages.length);
   const refusals = new Map<number, OperationError>();
   const same = (a: BatchPage, b: BatchPage) => a.slug === b.slug && a.content === b.content && a.expected_revision === b.expected_revision && a.allow_empty === b.allow_empty && a.allow_shrink === b.allow_shrink && a.reason === b.reason;
@@ -108,9 +99,8 @@ function findRepeats(pages: BatchPage[]): Repeats {
     if (indexes.every(index => same(pages[index]!, first))) { for (const index of indexes.slice(1)) repeatOf[index] = indexes[0]; continue; }
     for (const index of indexes) {
       const others = indexes.filter(other => other !== index).map(other => `pages[${other}]`).join(', ');
-      const slug = slugHoldsSecret(pages[index]!.slug) ? null : pages[index]!.slug;
-      refusals.set(index, invalid(`${slug ? `Slug ${slug}` : 'The slug'} appears at pages[${index}] and ${others} with different content or options; none of them was written. The other pages of this batch were.`,
-        `Keep one version of ${slug ?? `pages[${index}]`}: send it alone in a new put_pages call with a new request_id. Identical repeats of a page are written once and need no change.`));
+      refusals.set(index, invalid(`Slug ${pages[index]!.slug} appears at pages[${index}] and ${others} with different content or options; none of them was written. The other pages of this batch were.`,
+        `Keep one version of ${pages[index]!.slug}: send it alone in a new put_pages call with a new request_id. Identical repeats of a page are written once and need no change.`));
     }
   }
   return { repeatOf, refusals };
@@ -124,22 +114,17 @@ function markerOf(row: WriteRequest): BatchMarker | null {
 async function readBatch(ctx: OperationContext, batchId: string): Promise<WriteRequest[]> {
   const principal = await requestPrincipalForContext(ctx);
   const ids = pageBatchChildRequestIds(batchId, PAGE_BATCH_MAX_PAGES);
-  const rows = await ctx.engine.readWriteRequestsByRequestIds(principal.kind, principal.id, ids);
+  const rows = await ctx.engine.executeRaw<WriteRequest>(`SELECT * FROM persistence_requests
+    WHERE principal_kind=$1 AND principal_id=$2 AND request_id=ANY($3::uuid[])`, [principal.kind, principal.id, ids]);
   return rows.filter(row => markerOf(row)?.id === batchId).sort((a, b) => markerOf(a)!.index - markerOf(b)!.index);
 }
 
 function pageEntry(result: PageResult): Record<string, unknown> {
   const base = { index: result.index, slug: result.slug, ...(result.repeatOf !== undefined ? { repeat_of: result.repeatOf } : {}) };
-  if (result.refusal) {
-    // GST-4024: a refused entry never echoes a slug holding a secret: not one the screen refused (it may have matched only
-    // through the page's own text), nor one that scans as a secret on its own. The index names the entry.
-    const { slug: _slug, ...unnamed } = base;
-    const hide = result.refusal.canonicalCode === 'secret_in_write' || slugHoldsSecret(result.slug);
-    return { ...(hide ? unnamed : base), state: 'refused', error: result.refusal.toJSON() };
-  }
+  if (result.refusal) return { ...base, state: 'refused', error: result.refusal.toJSON() };
   if (!result.row) return { ...base, state: 'not_admitted' };
   const row = result.row;
-  const warning = { ...(result.typeWarning ? { type_warning: result.typeWarning } : {}), ...(result.secretsRedacted ? { secrets_redacted: result.secretsRedacted } : {}) };
+  const warning = result.typeWarning ? { type_warning: result.typeWarning } : {};
   if (!isTerminal(row)) return { ...base, request_id: row.request_id, state: row.state, ...warning };
   try {
     const receipt = writeResponse(row);
@@ -165,13 +150,9 @@ function pageEntry(result: PageResult): Record<string, unknown> {
 async function batchLinks(ctx: OperationContext, sourceId: string, results: PageResult[]): Promise<Record<string, unknown>> {
   const rows = [...new Map(results.flatMap(result => result.row ? [[result.row.id, result.row] as const] : [])).values()];
   const committed = rows.filter(row => row.state === 'committed').map(row => row.id);
-  // A batch of at most PAGE_BATCH_MAX_PAGES requests: each request's effects are one typed read.
-  const linkEffects = async () => (await Promise.all(committed.map(id => ctx.engine.readRequestEffects(id)))).flat().filter(effect => effect.kind === 'links');
-  let effects = committed.length ? await linkEffects() : [];
-  // The re-arm only touches links effects: with none (a trusted local write builds its links inline) it has nothing to do.
-  if (effects.length && committed.length > 1 && rows.every(isTerminal) && await queueLinksReconcile(ctx.engine, { sourceId, requestIds: committed })) {
-    effects = await linkEffects();
-  }
+  if (committed.length > 1 && rows.every(isTerminal)) await queueLinksReconcile(ctx.engine, { sourceId, requestIds: committed });
+  const effects = committed.length ? await ctx.engine.executeRaw<{ state: string; outcome: Record<string, unknown> | null }>(
+    "SELECT state,outcome FROM persistence_effects WHERE kind='links' AND request_id=ANY($1::uuid[])", [committed]) : [];
   if (!effects.length && ctx.remote === false) return { state: 'inline', why: 'Trusted local writes build their links during publication.' };
   if (!effects.length) return { state: 'off', why: 'No mention-link pass was queued: links are built only for remote writes while auto_link and mcp.remote_auto_links are on. Add links with add_link if you need them.' };
   const done = effects.filter(effect => effect.state === 'committed');
@@ -226,11 +207,11 @@ export async function admitBatch(ctx: OperationContext, batchId: string, admissi
   }), BATCH_ADMISSION_BUDGET_MS, error => ctx.engine.reconnect({ error })));
 }
 
-async function prepareAll(caller: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats, unsourced: boolean) {
+async function prepareAll(caller: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats) {
   // #6007 (workstream A): one writer verification and one shared-read snapshot per batch (page-mutations.ts withBatchAdmission).
-  return withBatchAdmission(caller, (own, shared) => preparePages(own, shared, batchId, sourceId, pages, repeats, unsourced));
+  return withBatchAdmission(caller, (own, shared) => preparePages(own, shared, batchId, sourceId, pages, repeats));
 }
-async function preparePages(own: OperationContext, shared: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats, unsourced: boolean) {
+async function preparePages(own: OperationContext, shared: OperationContext, batchId: string, sourceId: string, pages: BatchPage[], repeats: Repeats) {
   const prepared: (Awaited<ReturnType<typeof preparePageAdmission>> | OperationError | undefined)[] = new Array(pages.length);
   const todo = pages.flatMap((_, index) => repeats.repeatOf[index] === undefined && !repeats.refusals.has(index) ? [index] : []);
   const prepareOne = async (index: number) => {
@@ -244,8 +225,7 @@ async function preparePages(own: OperationContext, shared: OperationContext, bat
     if (page.drop_timeline !== undefined) params.drop_timeline = page.drop_timeline;
     if (page.reason !== undefined) params.reason = page.reason;
     try {
-      // pages-02: a local batch that named no source refuses, page by page, a page that lives only in another source.
-      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params, ...(unsourced ? { unsourcedForkGuard: true as const } : {}),
+      prepared[index] = await preparePageAdmission(ctx, { operation: 'put_page', params,
         batch: { id: batchId, index, size: pages.length, requestId: pageBatchChildRequestId(batchId, index), ...(copies.length ? { repeats: copies } : {}) } });
     } catch (error) {
       if (!(error instanceof OperationError)) throw error;
@@ -275,8 +255,8 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
   if (params.pages === undefined) {
     const rows = await readBatch(ctx, batchId);
     if (!rows.length) {
-      throw opError('not_found', 'No accessible put_pages batch has that request_id, so its outcome is unknown to this caller.',
-        'Check the request_id and poll again as the writer that submitted the batch. If that writer is unavailable, ask the brain operator to check the original outcome before resending any page.');
+      throw opError('not_found', 'No accessible put_pages batch has that request_id.',
+        'Check the request_id. A batch whose every page was refused before admission has no receipt: resubmit its pages.');
     }
     const settled = await waitForWrites(ctx.engine, rows, ctx.config, remaining());
     const size = markerOf(rows[0]!)!.size;
@@ -296,14 +276,13 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
       `To check the original batch, call put_pages with only request_id ${batchId}. To write a different set of pages, use a new request_id.`);
   }
   const repeats = findRepeats(pages);
-  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats, isUnsourcedLocalPut(ctx, params));
+  const prepared = await prepareAll(ctx, batchId, sourceId, pages, repeats);
   // A grant that may not write here refuses every page alike: answer the call with that one error.
   const attempted = prepared.filter(entry => entry !== undefined);
   const first = attempted[0];
   if (first instanceof OperationError && first.code === 'permission_denied'
     && attempted.every(entry => entry instanceof OperationError && entry.code === first.code && entry.message === first.message)) throw first;
-  const conflicts = prepared.flatMap((entry, index) => entry instanceof OperationError && entry.code === 'idempotency_conflict'
-    ? [slugHoldsSecret(pages[index]!.slug) ? `pages[${index}]` : pages[index]!.slug] : []);
+  const conflicts = prepared.flatMap((entry, index) => entry instanceof OperationError && entry.code === 'idempotency_conflict' ? [pages[index]!.slug] : []);
   if (conflicts.length) {
     throw opError('idempotency_conflict', `Batch ${batchId} was already accepted with different content for ${conflicts.join(', ')}. Nothing new was admitted.`,
       `Replays must repeat the batch exactly (same pages, same order). To check the original batch, call put_pages with only request_id ${batchId}; to write the changed pages, send them in a new put_pages call with a new request_id.`);
@@ -315,7 +294,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
     if (entry === undefined) return;
     if (entry instanceof OperationError) results[index]!.refusal = entry;
     else if (entry.prior) results[index]!.row = entry.prior;
-    else { admissions.push({ index, admission: entry.admission }); Object.assign(results[index]!, { typeWarning: entry.typeWarning, secretsRedacted: entry.secretsRedacted }); }
+    else { admissions.push({ index, admission: entry.admission }); results[index]!.typeWarning = entry.typeWarning; }
   });
   if (admissions.length) {
     let admitted: WriteRequest[];
@@ -338,17 +317,9 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
     admissions.forEach((entry, position) => { results[entry.index]!.row = admitted[position]!; });
   }
   for (const [index, refusal] of repeats.refusals) results[index]!.refusal = refusal;
-  const newlyAdmittedIndexes = new Set(admissions.map(entry => entry.index));
   const journaled = results.filter(result => result.row);
   const settled = await waitForWrites(ctx.engine, journaled.map(result => result.row!), ctx.config, remaining());
   journaled.forEach((result, position) => { result.row = settled[position]!; });
-  const newlySettled = journaled.filter(result => newlyAdmittedIndexes.has(result.index) && result.row).map(result => result.row!);
-  const wireWaitMs = parseWireWriteWaitMs(params.wait_ms);
-  const rem = remaining();
-  await extractIncrementalF6ForBatch(ctx, sourceId, newlySettled, {
-    wireWaitMs,
-    deadlineAtMs: Number.isFinite(rem) ? Date.now() + rem : undefined,
-  });
   repeats.repeatOf.forEach((firstIndex, index) => {
     if (firstIndex === undefined) return;
     const original = results[firstIndex]!;
@@ -365,7 +336,7 @@ export async function submitPageBatch(ctx: OperationContext, params: Record<stri
  */
 export async function submitPageMutations(ctx: OperationContext, inputs: Array<{ operation: 'put_page' | 'add_timeline_entry'; params: Record<string, unknown> }>):
   Promise<Array<{ response: Record<string, unknown> } | { error: unknown }>> {
-  const slugs = inputs.map(input => normalizeSlug(String(input.params.slug)));
+  const slugs = inputs.map(input => String(input.params.slug).toLowerCase());
   if (new Set(slugs).size !== slugs.length) throw new TypeError('A page mutation batch writes each page once.');
   const batchId = randomUUID();
   const prepared = await withBatchAdmission(ctx, async (own, shared) => {
@@ -382,24 +353,13 @@ export async function submitPageMutations(ctx: OperationContext, inputs: Array<{
   const admitted = admissions.length ? await admitBatch(ctx, batchId, admissions) : [];
   let next = 0;
   const rows = prepared.map(entry => 'error' in entry ? null : entry.prior ?? admitted[next++]!);
-  const newlyAdmitted: WriteRequest[] = [];
-  const outcomes = await Promise.all(prepared.map(async (entry, index) => {
+  return Promise.all(prepared.map(async (entry, index) => {
     if ('error' in entry) return { error: entry.error };
     try {
       const row = await waitForWrite(ctx.engine, rows[index]!, ctx.config, ctx.writeWaitMs);
       const response = await withLiveSearchable(ctx, throwIfHeld(pendingAwareResponse(ctx, row), false));
       emitFenceNotice(ctx, response, row.slug);
-      if (!entry.prior) newlyAdmitted.push(row);
       return { response };
     } catch (error) { return { error }; }
   }));
-  const bySource = new Map<string, WriteRequest[]>();
-  for (const row of newlyAdmitted) {
-    const list = bySource.get(row.source_id);
-    if (list) list.push(row); else bySource.set(row.source_id, [row]);
-  }
-  for (const [sourceId, sourceRows] of bySource) {
-    await extractIncrementalF6ForBatch(ctx, sourceId, sourceRows, { wireWaitMs: ctx.writeWaitMs });
-  }
-  return outcomes;
 }

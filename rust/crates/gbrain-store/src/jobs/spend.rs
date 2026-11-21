@@ -30,7 +30,6 @@
 //! Time: `now` is read once per call from the store's clock; an overdue hold is `expires_at < now`,
 //! a bounce in a window is `bounced_at > now - round(ms * 1000)` µs.
 
-use super::reads::{JobOwner, owned_or_unfenced};
 use super::*;
 use crate::env::parse_iso;
 
@@ -301,9 +300,8 @@ pub struct ExpireScope {
 pub struct SpendTreeSpec {
     #[serde(default)]
     pub job_ids: Vec<i64>,
-    /// GST-4010: the fenced caller (`owned_by`); `None` is unfenced.
     #[serde(default)]
-    pub owner: Option<JobOwner>,
+    pub owner: Option<String>,
 }
 
 /// One `minion_lease_pressure_log` row.
@@ -536,69 +534,6 @@ pub(super) fn insert_res(
     save_res(tx, None, &record)
 }
 
-/// One `mcp_spend_reservations` row as the shadow seed copies it. `job_id` is not here: the seed stores NULL.
-pub(crate) struct SeedReservation {
-    pub reservation_id: String,
-    pub client_id: Option<String>,
-    pub budget_key: Option<String>,
-    /// `NUMERIC(12,4)`.
-    pub estimated_cents: f64,
-    pub actual_cents: Option<f64>,
-    pub model: String,
-    pub provider: String,
-    pub status: String,
-    pub created_at: i64,
-    pub settled_at: Option<i64>,
-    pub expires_at: i64,
-    pub estimate_known: bool,
-    pub usage_unknown_reason: Option<String>,
-}
-
-/// The shadow seed (`seed.rs`): stores a reservation with its status and times, and every index key `save_res` writes
-/// for that status. The job is NULL (`minion_jobs` is not seeded). `false` when the reservation id is already stored.
-pub(crate) fn seed_reservation(tx: &mut dyn KvWrite, row: SeedReservation) -> Result<bool> {
-    let id = uuid_bytes(&row.reservation_id)?;
-    if row.client_id.is_some() == row.budget_key.is_some() {
-        return Err(StoreError::new(
-            CONSTRAINT_VIOLATION,
-            "mcp_spend_reservations check: exactly one of client_id and budget_key",
-        ));
-    }
-    if !["pending", "settled", "expired"].contains(&row.status.as_str()) {
-        return Err(StoreError::new(
-            CONSTRAINT_VIOLATION,
-            format!(
-                "mcp_spend_reservations check: status {:?} is not pending, settled or expired",
-                row.status
-            ),
-        ));
-    }
-    if load_res(&*tx, &id)?.is_some() {
-        return Ok(false);
-    }
-    let record = ResRecord {
-        reservation_id: uuid_text(&id),
-        client_id: row.client_id,
-        budget_key: row.budget_key,
-        job_id: None,
-        estimated: numeric_4(row.estimated_cents, "estimated_cents")?,
-        actual: row
-            .actual_cents
-            .map(|c| numeric_4(c, "actual_cents"))
-            .transpose()?,
-        model: row.model,
-        provider: row.provider,
-        status: row.status,
-        created_at: row.created_at,
-        settled_at: row.settled_at,
-        expires_at: row.expires_at,
-        estimate_known: row.estimate_known,
-        usage_unknown_reason: row.usage_unknown_reason,
-    };
-    save_res(tx, None, &record)?;
-    Ok(true)
-}
-
 /// Mark every `pending` reservation past its expiry (`expires_at < now`) `expired`, among those that match the scope.
 pub(super) fn expire_res(tx: &mut dyn KvWrite, now: i64, scope: &ExpireScope) -> Result<i64> {
     let mut due = Vec::new();
@@ -746,7 +681,7 @@ impl Store {
     /// `readJobSpendTree({ jobIds, owner })`: per described job that exists, the reservations of the job itself
     /// (`self: true`) and of its descendants to depth 20 (`self: false`), as `{ root, self, settled_cents, priced,
     /// unsettled }`: the settled actual cents (null with none priced), how many settled holds carry an actual amount and
-    /// how many do not. An owner-fenced caller counts only the descendants it owns (`owned_by`). A
+    /// how many do not. An owner-fenced caller counts only the descendants whose `__owner_client_id` is the owner. A
     /// part with no reservation has no row. By job id, then the descendants before the job itself.
     pub fn read_job_spend_tree(&self, spec: &SpendTreeSpec) -> Result<Value> {
         let read = self.read()?;
@@ -757,7 +692,7 @@ impl Store {
             };
             // `tree`: the job and its descendants, one level at a time (a node's children are the rows naming it as their
             // parent), with no memory of a node already seen, as `UNION ALL` has none.
-            let mut level = vec![(top.id, owned_or_unfenced(&top, spec.owner.as_ref()))];
+            let mut level = vec![(top.id, owner_text(&top))];
             let mut nodes = Vec::new();
             for depth in 0..=20 {
                 nodes.extend(level.iter().cloned());
@@ -768,7 +703,7 @@ impl Store {
                 for (id, _) in &level {
                     for child in ids_under(&*read, &child_prefix(*id))? {
                         if let Some(c) = load(&*read, child)? {
-                            next.push((c.id, owned_or_unfenced(&c, spec.owner.as_ref())));
+                            next.push((c.id, owner_text(&c)));
                         }
                     }
                 }
@@ -779,9 +714,9 @@ impl Store {
             }
             // `[sum, priced, unsettled, any]` for the descendants (0) and the job itself (1).
             let mut part = [(0_i64, 0_i64, 0_i64, false), (0_i64, 0_i64, 0_i64, false)];
-            for (id, owned) in nodes {
+            for (id, owner) in nodes {
                 let is_self = id == root;
-                if !is_self && !owned {
+                if !is_self && spec.owner.is_some() && owner != spec.owner {
                     continue;
                 }
                 for res_id in res_ids_of_job(&*read, id)? {
@@ -941,26 +876,9 @@ impl Store {
     }
 }
 
-/// The shadow follow (`seed/follow.rs`): removes the reservation `reservation_id` and its index
-/// entries. `false` when there is none.
-pub(crate) fn remove_reservation(tx: &mut dyn KvWrite, reservation_id: &str) -> Result<bool> {
-    let id = uuid_bytes(reservation_id)?;
-    let Some(old) = load_res(&*tx, &id)? else {
-        return Ok(false);
-    };
-    if let Some(job) = old.job_id {
-        tx.delete(&res_job_key(job, &id))?;
-    }
-    if old.status == "pending" {
-        tx.delete(&res_exp_key(old.expires_at, &id))?;
-    }
-    if old.status != "settled"
-        && let Some((kind, owner)) = res_owner(&old)
-    {
-        tx.delete(&res_open_key(kind, owner, &id))?;
-    }
-    tx.delete(&res_key(&id))?;
-    Ok(true)
+/// `data->>'__owner_client_id'`.
+fn owner_text(row: &JobRecord) -> Option<String> {
+    row.data.get("__owner_client_id").and_then(jsonb_field_text)
 }
 
 #[cfg(test)]

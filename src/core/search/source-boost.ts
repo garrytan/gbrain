@@ -10,8 +10,7 @@
  * canonical brain at ~/git/brain/.
  *
  * Per brain: `gbrain config set search.source_boosts "wiki/:1.3,daily/:1.0"`
- * (`none` drops the defaults). Per process (wins over the brain per prefix;
- * `none` drops the defaults here too):
+ * (`none` drops the defaults). Per process (wins over the brain):
  * GBRAIN_SOURCE_BOOST="originals/:1.8,openclaw/chat/:0.3"
  * Hard-exclude via env: GBRAIN_SEARCH_EXCLUDE="test/,scratch/"
  */
@@ -54,9 +53,6 @@ export const DEFAULT_SOURCE_BOOSTS: Record<string, number> = {
   // `dream_generated: true` in their frontmatter; demote here keeps them
   // findable but ranked below all curated user content.
   'extracts/': 0.3,
-  // L2 action ledger entries and weekly digests: private bookkeeping of what agents did,
-  // findable but ranked below the user's own pages.
-  'actions/': 0.3,
 };
 
 /**
@@ -68,33 +64,11 @@ export const DEFAULT_SOURCE_BOOSTS: Record<string, number> = {
  * historical content users expect to find, so it is DEMOTED via
  * DEFAULT_SOURCE_BOOSTS (`archive/`: 0.5) instead of hidden.
  */
-/**
- * Underscore-prefixed retired/staging folders and stubs under `atoms/`
- * (`atoms/_culled/`, `atoms/_merged/`, `atoms/_review/`, `atoms/_extraction-*`,
- * and nested `atoms/<sub...>/_*`). Excluded from default search, `gbrain find`,
- * and `brainstorm`/`lsd` domain-bank sampling; opt back in via
- * `include_slug_prefixes: ['atoms/_']` or a targeted `gbrain find 'atoms/_culled/*'`.
- */
-export const RETIRED_ATOMS_EXCLUDE_PREFIX = 'atoms/_';
-
 export const DEFAULT_HARD_EXCLUDES: string[] = [
   'test/',
   'attachments/',
   '.raw/',
-  RETIRED_ATOMS_EXCLUDE_PREFIX,
 ];
-
-/** True when a slug is inside an underscore-prefixed retired/staging folder or stub under `atoms/`. */
-export function isRetiredAtomSlug(slug: string): boolean {
-  return slug.startsWith('atoms/') && slug.includes('/_');
-}
-
-/** True when a slug matches any hard-exclude prefix (including nested underscore segments under `atoms/` for `atoms/_`). */
-export function isHardExcludedSlug(slug: string, prefixes: readonly string[]): boolean {
-  return prefixes.some((p) =>
-    p.length > 0 && (slug.startsWith(p) || (p === RETIRED_ATOMS_EXCLUDE_PREFIX && isRetiredAtomSlug(slug))),
-  );
-}
 
 /**
  * Parse GBRAIN_SOURCE_BOOST env var.
@@ -132,18 +106,16 @@ export function parseHardExcludesEnv(env: string | undefined): string[] {
 
 /**
  * Resolve the effective boost map: defaults, then the brain's
- * `search.source_boosts` config, then the GBRAIN_SOURCE_BOOST env override
- * (both in the same `prefix:factor` format). A bare `none` entry in either
- * one drops the defaults so a brain or process with a different layout starts
- * from a neutral map (#9876: the env value used to ignore it); `none` in the
- * env value keeps the brain's own entries. Shallow merges; later layers win
- * per prefix.
+ * `search.source_boosts` config (same `prefix:factor` format; a bare `none`
+ * entry drops the defaults so a brain with a different layout starts from a
+ * neutral map), then the GBRAIN_SOURCE_BOOST env override. Shallow merges;
+ * later layers win per prefix.
  */
 export function resolveBoostMap(
   envValue: string | undefined = process.env.GBRAIN_SOURCE_BOOST,
   configValue?: string | null,
 ): Record<string, number> {
-  const dropDefaults = [configValue, envValue].some(v => (v ?? '').split(',').some(entry => entry.trim() === 'none'));
+  const dropDefaults = (configValue ?? '').split(',').some((entry) => entry.trim() === 'none');
   return {
     ...(dropDefaults ? {} : DEFAULT_SOURCE_BOOSTS),
     ...parseSourceBoostEnv(configValue ?? undefined),

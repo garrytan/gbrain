@@ -31,14 +31,9 @@
 import type { BrainEngine } from '../engine.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import { getFtsLanguage } from '../fts-language.ts';
-import { CONVERSATION_SLOT_SQL } from '../chronicle/ontology.ts';
-import { addDays } from '../temporal-grammar.ts';
-import { PAGE_EXTRACTION_SOURCE_LIST, contextHeadSql } from '../facts/gone-page-facts.ts';
-import { withdrawalCoversFactSql } from '../access/member-facts.ts';
-import { renderFragment } from '../engine-sql/fragment.ts';
 import { getEmbeddingModel } from '../ai/gateway.ts';
 import { namedEntity } from './entity-anchor.ts';
-import { poolWhere, type FactPoolScope, type FactPoolFilters, type RelevanceVector } from '../engine-sql/facts-trust.ts';
+import type { FactPoolScope, FactPoolFilters, RelevanceVector } from '../engine-sql/facts-trust.ts';
 import { CALLED_OFF } from '../engine-sql/facts-recall.ts';
 import type { HnswIterativeScanMode } from './hnsw-iterative-scan.ts';
 import { RETRACTION } from './saved-facts-match.ts';
@@ -61,13 +56,6 @@ const contentTerms = (query: string) => [...new Set(query.toLowerCase().match(WO
 /** The question's content terms: distinct words of 3+ characters, stopwords dropped, at most 12. */
 export function queryTerms(query: string): string[] {
   return contentTerms(query).slice(0, MAX_QUERY_TERMS);
-}
-
-/** A question none of whose content terms is scored (only short words and dates: "AI", "2026"). */
-export const literalQuestion = (query: string) => !contentTerms(query).some(t => !neutralWord(t));
-/** Such a question's terms as written: its distinct words, stopwords dropped, at most 12 (recall's `literalFallback`). */
-export function literalTerms(query: string): string[] {
-  return [...new Set(query.toLowerCase().match(WORD_RE) ?? [])].filter(t => !STOPWORDS.has(t)).slice(0, MAX_QUERY_TERMS);
 }
 
 export const DATED_BONUS = 0.1;
@@ -113,13 +101,11 @@ export interface FactPoolOpts {
   distinctiveTerms?: boolean;
   /** GBRA-574 B1: the named-entity arm also pools that entity's ended facts (ENDED_FACT_SQL), the most recent first. */
   history?: boolean;
-  /** Search and score a literalQuestion on its literalTerms instead of no terms (recall). */
-  literalFallback?: boolean;
 }
 
 export interface FactCandidate {
   id: number; fact: string; kind: string; entity_slug: string | null; source_id: string; source: string;
-  valid_from: Date | string | null; valid_until: Date | string | null; created_at?: Date | string | null; claim_metric: string | null; claim_period: string | null;
+  valid_from: Date | string; valid_until: Date | string | null; created_at?: Date | string | null; claim_metric: string | null; claim_period: string | null;
   /** The page the fact was taken from (its observation date) and the columns copies collapse on (capture-dedup.ts). */
   source_markdown_slug?: string | null; visibility?: string; attributed_to?: import('../engine.ts').FactAttribution | null;
   /** GBRA-574 B2: the fact's slot (facts/slots.ts), when it carries one. */
@@ -139,8 +125,6 @@ export interface FactPool {
   terms: string[];
   /** Each question and candidate word's lexemes under the brain's full-text config (empty: a stopword); null when that read failed. */
   stems: WordStems | null;
-  /** The terms are literalTerms: `scoreFactCandidates` counts short words and dates too. */
-  literal: boolean;
 }
 
 /** Word to its full-text lexemes, for `scoreFactCandidates`. */
@@ -160,23 +144,6 @@ async function wordStems(engine: BrainEngine, words: string[]): Promise<WordStem
     return null;
   }
 }
-
-/**
- * An ended fact a history read may show: superseded by a successor, or closed by a valid_until in the past while still
- * unexpired. A fact expired with no successor (forgotten or withdrawn) never matches, nor does any fact whose claim the
- * withdrawal ledger covers, nor one whose page a purge removed: a purge expires only the page's unexpired facts
- * (gone-page-facts.ts), so a superseded fact filed on or extracted from that page would otherwise come back. Only an
- * ontology observation's page is provenance; a conversation fact's slot (GBRA-574 B2) is filed on its page.
- */
-export const ENDED_FACT_SQL = `(f.superseded_by IS NOT NULL OR (f.expired_at IS NULL AND f.valid_until <= now()))
-  AND NOT EXISTS (SELECT 1 FROM fact_withdrawals w WHERE w.source_id = f.source_id AND w.visibility = f.visibility
-    AND w.fact_hash IN (gbrain_fact_fingerprint(f.fact), gbrain_fact_fingerprint_v2(f.fact), gbrain_fact_fingerprint_v1(f.fact)) AND ${withdrawalCoversFactSql('w', 'f')})
-  AND (f.source_markdown_slug IS NULL OR (f.dimension IS NOT NULL AND NOT ${CONVERSATION_SLOT_SQL})
-    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = f.source_markdown_slug))
-  AND (f.source_markdown_slug IS NOT NULL OR f.source NOT IN (${PAGE_EXTRACTION_SOURCE_LIST.map(s => `'${s}'`).join(', ')})
-    OR EXISTS (SELECT 1 FROM pages hp WHERE hp.source_id = f.source_id AND hp.slug = ${contextHeadSql('f')}))`;
-
-const COLS = 'f.id, f.fact, f.kind, f.entity_slug, f.source_id, f.source, f.valid_from, f.valid_until, f.created_at, f.claim_metric, f.claim_period, f.source_markdown_slug, f.visibility, f.attributed_to, f.dimension, f.value_hash';
 
 /** The facts embedding column's type and declared dimensions, or null when there is none. */
 async function factsEmbeddingColumn(engine: BrainEngine): Promise<{ type: string; dims: number } | null> {
@@ -205,8 +172,7 @@ function heldTerms(searched: string[], candidates: FactCandidate[]): string[] {
  */
 export async function collectFactCandidates(engine: BrainEngine, question: string, scope: FactPoolScope, queryEmbedding: Float32Array | null | undefined,
   opts: FactPoolOpts): Promise<FactPool> {
-  const literal = opts.literalFallback === true && literalQuestion(question);
-  const all = literal ? literalTerms(question) : contentTerms(question);
+  const all = contentTerms(question);
   const searched = opts.distinctiveTerms && all.length > MAX_QUERY_TERMS ? all.slice(-SEARCH_TERMS) : all.slice(0, MAX_QUERY_TERMS);
   const column = queryEmbedding?.length ? await factsEmbeddingColumn(engine) : null;
   const cosine = !!column && (column.dims <= 0 || column.dims === queryEmbedding!.length);
@@ -250,15 +216,7 @@ export async function collectFactCandidates(engine: BrainEngine, question: strin
   const candidates = [...found.values()];
   const terms = heldTerms(searched, candidates);
   const stems = await wordStems(engine, [...new Set([...terms, ...candidates.flatMap(c => [...wordsOf(c)])])].filter(w => !neutralWord(w)));
-  return { candidates, cosine, column: !!column, terms, stems, literal };
-}
-
-/**
- * The pooled facts with these ids, read again under the pool's read policy and filters, so a fact whose visibility,
- * provenance or trust narrowed after the pool read is not returned. Throws on a database error.
- */
-export async function readPooledFacts<T>(engine: BrainEngine, scope: FactPoolScope, filters: FactPoolFilters | undefined, ids: readonly number[]): Promise<T[]> {
-  return await engine.listPooledFactRows(scope, filters, ids) as unknown as T[];
+  return { candidates, cosine, column: !!column, terms, stems };
 }
 
 /**
@@ -282,98 +240,6 @@ export async function readSlotRows(engine: BrainEngine, scope: FactPoolScope, sl
   return engine.listSlotRows(scope, slots);
 }
 
-/** The pool's WHERE clause and its bound params ($1.. in order): the caller's read policy plus the filters (`poolWhere`, engine-sql/facts-trust.ts). */
-function poolPredicate(scope: FactPoolScope, filters: FactPoolFilters | undefined): { where: string; params: unknown[] } {
-  const { text, params } = renderFragment(poolWhere(scope, filters));
-  return { where: text, params };
-}
-
-/** Maximum dated facts read per branch for one entity in the general temporal-history arm. */
-export const MAX_ENTITY_DATED_FACTS = 200;
-
-/**
- * GST-4534: readable dated facts (`valid_from IS NOT NULL`) of one entity across all its keys (active rows plus
- * ended non-retired-conversation-slot rows under ENDED_FACT_SQL), enforcing the exact pool read policy and active
- * dim_status (quarantined ontology rows excluded). When `allowedDimensions` is non-empty, slotted rows are restricted
- * to those dimensions while unslotted rows (`dimension IS NULL`) stay eligible.
- */
-export async function readEntityDatedFacts(
-  engine: BrainEngine,
-  scope: FactPoolScope,
-  sourceId: string,
-  slugs: readonly string[],
-  opts: { allowedDimensions?: readonly string[]; limit?: number; targetWindows?: ReadonlyArray<{ start: string; end: string }> } = {},
-): Promise<FactCandidate[]> {
-  if (!slugs.length) return [];
-  const limit = opts.limit ?? MAX_ENTITY_DATED_FACTS;
-  const dims = opts.allowedDimensions?.length ? [...opts.allowedDimensions] : null;
-  const windows = opts.targetWindows?.length ? [...opts.targetWindows] : null;
-  const active = poolPredicate(scope, undefined);
-  const ended = poolPredicate(scope, { includeExpired: true });
-  const build = (pred: { where: string; params: unknown[] }, extra: string) => {
-    const params: unknown[] = [...pred.params, sourceId, [...slugs]];
-    let nextParam = pred.params.length + 3;
-    let dimSql = '';
-    if (dims) {
-      params.push(dims);
-      dimSql = ` AND (f.dimension IS NULL OR f.dimension = ANY($${nextParam++}::text[]))`;
-    }
-    const baseWhere = `${pred.where}${extra} AND COALESCE(f.dim_status, 'active') = 'active'
-         AND f.source_id = $${pred.params.length + 1} AND f.entity_slug = ANY($${pred.params.length + 2}::text[])
-         AND f.valid_from IS NOT NULL${dimSql}`;
-    if (!windows) {
-      params.push(limit);
-      return {
-        sql: `SELECT ${COLS} FROM facts f WHERE ${baseWhere} ORDER BY f.valid_from DESC, f.id DESC LIMIT $${nextParam}`,
-        params,
-      };
-    }
-    const wStartsParam = nextParam++;
-    const wEndsParam = nextParam++;
-    params.push(
-      windows.map(w => `${w.start}T00:00:00Z`),
-      windows.map(w => `${addDays(w.end, 1)}T00:00:00Z`),
-    );
-    params.push(limit);
-    const limParam = `$${nextParam}`;
-    return {
-      sql: `WITH w(idx, s, e) AS (
-         SELECT idx, s, e FROM unnest($${wStartsParam}::timestamptz[], $${wEndsParam}::timestamptz[]) WITH ORDINALITY AS t(s, e, idx)
-       ), matched AS (
-         SELECT ${COLS},
-           COALESCE((SELECT MAX(CASE WHEN f.valid_from >= w.s AND f.valid_from < w.e THEN 2 WHEN f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s) THEN 1 ELSE 0 END) FROM w), 0) AS _wtier,
-           COALESCE(
-             (SELECT MIN(w.idx) FROM w WHERE f.valid_from >= w.s AND f.valid_from < w.e),
-             (SELECT MIN(w.idx) FROM w WHERE f.valid_from < w.s AND (f.valid_until IS NULL OR f.valid_until > w.s)),
-             0
-           ) AS _widx
-         FROM facts f
-         WHERE ${baseWhere}
-       ), ranked AS (
-         SELECT f.*,
-           ROW_NUMBER() OVER (PARTITION BY f._widx ORDER BY f._wtier DESC, f.valid_from DESC, f.id DESC) AS _wrank
-         FROM matched f
-       )
-       SELECT ${COLS} FROM ranked f
-       ORDER BY (CASE WHEN f._wtier > 0 THEN 1 ELSE 0 END) DESC,
-         CASE WHEN f._wtier > 0 THEN f._wrank ELSE 0 END ASC,
-         f._wtier DESC, f.valid_from DESC, f.id DESC
-       LIMIT ${limParam}`,
-      params,
-    };
-  };
-  const a = build(active, '');
-  const e = build(ended, ` AND ${ENDED_FACT_SQL} AND NOT (f.dimension IS NOT NULL AND ${CONVERSATION_SLOT_SQL} AND (f.expired_at IS NOT NULL OR f.superseded_by IS NOT NULL))`);
-  const runBranch = (q: { sql: string; params: unknown[] }) => engine.executeRaw<FactCandidate>(q.sql, q.params);
-  const [activeRows, endedRows] = await Promise.all([runBranch(a), runBranch(e)]);
-  const byId = new Map<number, FactCandidate>();
-  for (const r of [...activeRows, ...endedRows]) {
-    const id = Number(r.id);
-    if (!byId.has(id)) byId.set(id, { ...r, id, entity: true });
-  }
-  return [...byId.values()].sort((x, y) => factRecency(y) - factRecency(x) || y.id - x.id);
-}
-
 /**
  * GBRA-574 F (D1): the distinct (source_id, entity_slug) pairs among `keys` that hold an active fact in the pool under
  * its read policy and have no live page at that slug (an unbacked name key), at most `limit`, by source then slug.
@@ -392,18 +258,18 @@ const NEGATED = /(?:^|[^\p{L}\p{N}'’])(?:not|never|no|[\p{L}]+n['’]t)\s+(?:[
  * GBRA-574 B5: for each fact, the later facts that retract it or call it off, oldest first. One read of the cue facts
  * about the facts' entities, the newest CALL_OFF_DEPTH per entity, under exactly the pool's read policy (active rows
  * only, so a withdrawn, forgotten or superseded fact never comes back, nor one the caller cannot read). A cue fact
- * answers a fact when it is about the same entity in the same source, is dated strictly after it (both dated, #10288), carries a cue no
+ * answers a fact when it is about the same entity in the same source, is dated strictly after it, carries a cue no
  * negation sits a word or two before (NEGATED; a cue that starts with one, "not happening", still counts), and either
  * carries the same slot (dimension and value_hash) or, on content terms other than the entity's name and the cue words,
  * has all of its terms (at least one) in the fact or shares at least two with it.
  */
 export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope, facts: readonly FactCandidate[]): Promise<Map<number, FactCandidate[]>> {
   const out = new Map<number, FactCandidate[]>();
-  const keyed = facts.filter((f): f is FactCandidate & { valid_from: Date | string } => !!f.entity_slug && f.valid_from != null);
+  const keyed = facts.filter(f => f.entity_slug);
   if (!keyed.length) return out;
   const pairs = [...new Map(keyed.map(f => [`${f.source_id}\u0000${f.entity_slug}`, f])).values()];
   const cues = await engine.listCallOffCueFacts(scope, pairs.map(f => ({ source_id: f.source_id, entity_slug: f.entity_slug! })));
-  const time = (v: Date | string | null) => (v == null ? Number.NaN : new Date(v).getTime());
+  const time = (v: Date | string) => new Date(v).getTime();
   const calledOff = (text: string) => [...text.matchAll(CALL_OFF_WORDS)].some(m => !NEGATED.test(text.slice(0, m.index)));
   const terms = (slug: string, text: string) => {
     const name = new Set(slug.toLowerCase().split(/[^\p{L}\p{N}]+/u));
@@ -412,7 +278,7 @@ export async function laterRetractions(engine: BrainEngine, scope: FactPoolScope
   for (const f of keyed) {
     const own = terms(f.entity_slug!, f.fact);
     const answers = cues.filter(r => {
-      if (r.source_id !== f.source_id || r.entity_slug !== f.entity_slug || !(time(r.valid_from) > time(f.valid_from)) || !calledOff(r.fact)) return false;
+      if (r.source_id !== f.source_id || r.entity_slug !== f.entity_slug || time(r.valid_from) <= time(f.valid_from) || !calledOff(r.fact)) return false;
       if (f.dimension && f.value_hash && r.dimension === f.dimension && r.value_hash === f.value_hash) return true;
       const theirs = [...terms(f.entity_slug!, r.fact.replace(CALL_OFF_WORDS, ' '))];
       const shared = theirs.filter(t => own.has(t)).length;
@@ -447,23 +313,17 @@ const wordsOf = (c: FactCandidate) => {
 };
 
 export const isDatedFact = (f: Pick<FactCandidate, 'valid_from' | 'created_at'>) =>
-  f.valid_from != null && !!f.created_at && Math.abs(new Date(f.valid_from).getTime() - new Date(f.created_at).getTime()) > DATED_MIN_MS;
-
-/** Newest-first sort time: the event date, or the save time when the event date is unknown (#10288). */
-export function factRecency(f: Pick<FactCandidate, 'valid_from' | 'created_at'> | undefined): number {
-  const at = f?.valid_from ?? f?.created_at;
-  return at == null ? 0 : new Date(at).getTime();
-}
+  !!f.created_at && Math.abs(new Date(f.valid_from).getTime() - new Date(f.created_at).getTime()) > DATED_MIN_MS;
 
 /**
  * Score every candidate (cosine + term share + DATED_BONUS when dated), ordered by score, newest valid_from, then id.
  * With `stems` (the pool's) a term matches a fact word sharing a lexeme, and a word with none is a stopword; dates,
- * years and auxiliaries count on neither side (both do for `literal` terms). A stem-only match adds STEM_ONLY_WEIGHT of
- * an exact one to the score (never to termShare, which admission reads), so "Roger" ranks the Roger fact above the Rogers one.
+ * years and auxiliaries count on neither side. A stem-only match adds STEM_ONLY_WEIGHT of an exact one to the score
+ * (never to termShare, which admission reads), so "Roger" ranks the Roger fact above the Rogers one.
  */
-export function scoreFactCandidates(question: string, candidates: FactCandidate[], terms = queryTerms(question), stems: WordStems | null = null, literal = false): ScoredFact[] {
+export function scoreFactCandidates(question: string, candidates: FactCandidate[], terms = queryTerms(question), stems: WordStems | null = null): ScoredFact[] {
   const lexemes = (w: string) => stems?.get(w) ?? [w];
-  const counted = (w: string) => (literal || (w.length >= 3 && !neutralWord(w))) && !STOPWORDS.has(w) && lexemes(w).length > 0;
+  const counted = (w: string) => w.length >= 3 && !STOPWORDS.has(w) && !neutralWord(w) && lexemes(w).length > 0;
   const asked = terms.filter(counted);
   return candidates.map(c => {
     const words = [...wordsOf(c)].filter(counted);
@@ -476,7 +336,7 @@ export function scoreFactCandidates(question: string, candidates: FactCandidate[
     const cosine = c.similarity ?? 0;
     return { candidate: c, cosine, matched: hits.length, terms: asked.length, termShare, score: cosine + scoredShare + (isDatedFact(c) ? DATED_BONUS : 0) };
   }).sort((a, b) => b.score - a.score
-    || factRecency(b.candidate) - factRecency(a.candidate)
+    || new Date(b.candidate.valid_from).getTime() - new Date(a.candidate.valid_from).getTime()
     || b.candidate.id - a.candidate.id);
 }
 

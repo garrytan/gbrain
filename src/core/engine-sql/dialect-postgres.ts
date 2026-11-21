@@ -51,7 +51,7 @@ export interface PostgresExecutorDeps {
 }
 
 export const POSTGRES_CAPABILITIES: DialectCapabilities = {
-  maxBindParamsPerStatement: 65_533,
+  maxBindParamsPerStatement: Number.POSITIVE_INFINITY,
   transactionAdvisoryLocks: true,
   probesEmbeddingCast: true,
 };

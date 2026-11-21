@@ -20,16 +20,16 @@
 import type { BrainEngine } from '../engine.ts';
 import type { PageReadScope, SearchResult } from '../types.ts';
 import { resolveExcludePrivatePages, worldOnlyFacts } from './private-visibility.ts';
-import { admitted, collectFactCandidates, FACTS_ARM_COSINE_MIN, factRecency, laterRetractions, queryTerms, scoreFactCandidates, type FactCandidate as PoolCandidate, type FactPoolScope } from './fact-relevance.ts';
+import { admitted, collectFactCandidates, FACTS_ARM_COSINE_MIN, laterRetractions, queryTerms, scoreFactCandidates, type FactCandidate as PoolCandidate, type FactPoolScope } from './fact-relevance.ts';
 import { readSlotHistory, slotWindows } from './slot-history.ts';
+import { pageReadFilter } from './read-policy-sql.ts';
 import { enforceTokenBudget, resultTokens } from './token-budget.ts';
 import { configFlagOn, factDateHeader, factObservationDates } from './evidence-date.ts';
 import { collapseFactReads } from '../facts/capture-dedup.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import { conversationSignal } from './evidence-delivery.ts';
 import { factsFromQuotedPages } from './transcript-quote.ts';
-import { addDays, findTimeMentions, type DayRange } from '../temporal-grammar.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
+import { findTimeMentions } from '../temporal-grammar.ts';
 import { withDecideContested, type ContestedLookup } from '../facts/contested-claims.ts';
 import type { Contested } from '../eligibility/labels.ts';
 
@@ -72,107 +72,15 @@ export function hasTemporalCue(query: string): boolean {
   return TEMPORAL_CUE.test(query);
 }
 
-const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|timeline|ever|over time|over the years|in order|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past|stints?|changed|changes|changing|evolv\w*|progression|trajectory)\b/i;
-const CURRENT_VALUE_CUE = /\b(now|nowadays|currently|current|latest(?!\s+first)|most recent(?:ly)?|newest(?!\s+first)|today|these days|at the moment|at present|presently|as of (?:today|now))\b/i;
-const PRESENT_ENDPOINT_CUE = /\b(?:(?:up\s+to|until|till|through|vs\.?|versus|compared\s+(?:to|with))\s+(?:today|now|the\s+present)|(?:(?:from|since)\s+[^?,.;]{1,40}?\s+(?:to|until|till|through)|between\s+[^?,.;]{1,40}?\s+and)\s+(?:today|now|the\s+present))\b/gi;
-const PAST_REFERENCE_CUE = /\b(?:(?:before|prior\s+to|earlier\s+than|until|till)\s+(?:[^?,.;]{0,32}?\b)?(?:current|currently|latest|most\s+recent(?:ly)?|today|now|present)\b|(?:latest|most\s+recent(?:ly)?|newest)\s+[^?,.;]{1,32}?\b(?:before|prior\s+to|until|till|in|as\s+of)\s+(?:(?:19|20)\d{2}|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)\w*\s+(?:19|20)\d{2}|q[1-4]\s+(?:19|20)\d{2})\b)/gi;
-const MIN_WINDOW_DAY = '1900-01-01';
-const BEFORE_QUALIFIER_RE = /\b(?:before|prior\s+to|earlier\s+than|up\s+until|until|till|pre-)(?:\s+the)?\s*$/i;
-const AFTER_QUALIFIER_RE = /\b(?:after|following|post-)(?:\s+the)?\s*$/i;
-const SINCE_QUALIFIER_RE = /\bsince(?:\s+the)?\s*$/i;
-const PRESENT_TAIL_RE = /^\s+(?:to|until|till|through)\s+(?:today|now|the\s+present)\b/i;
-const NON_YEAR_PREFIX_RE = /(?:\b(?:port|rfc|iso|error|code|issue|pr|bug|id|no\.?)|[#\$€£¥])\s*$/i;
-const BARE_YEAR_PREFIX_RE = /\b(?:as\s+of|since|before|prior\s+to|earlier\s+than|after|following|until|till|up\s+(?:to|until)|from|between|through|throughout|in|during|by|around|circa|for|of|pre-|post-)(?:\s+the)?\s*$/i;
-const BARE_YEAR_PAIR_PREFIX_RE = /\b(?:19|20)\d{2}\s*(?:,|and|&|or|to|through|-|–|vs\.?|versus)\s*$/i;
-const BARE_YEAR_PAIR_SUFFIX_RE = /^\s*(?:to|through|-|–|and|vs\.?|versus)\s+(?:(?:19|20)\d{2}|today|now|the\s+present)\b/i;
-const NON_YEAR_SUFFIX_RE = /^\s*(?:%|kg|km|mi|\$|k\b|m\b|b\b|or\s+(?:more|less|fewer)\b|(?:customers|users|employees|people|dollars|euros|pounds|units|items|seats|orders|points)\b)/i;
+const HISTORY_CUE = /\b(before|earlier|earliest|previous(ly)?|prior|former(ly)?|used to|originally|first|history|historically|ever|over time|in order|chronolog\w*|sequence|ago|back then|at the time|no longer|any ?more|in the past)\b/i;
 const today = () => new Date().toISOString().slice(0, 10);
 
-interface ParsedTemporalWindow extends DayRange {
-  /** True when the window strictly refers to the past (ended before asOf, or a past-starting since/after/from-to-today span). */
-  historical: boolean;
-}
-
-function applyWindowDirection(query: string, matchStart: number, matchEnd: number, raw: DayRange, asOf: string): ParsedTemporalWindow | null {
-  const prefix = query.slice(Math.max(0, matchStart - 28), matchStart);
-  const suffix = query.slice(matchEnd, Math.min(query.length, matchEnd + 28));
-  if (BEFORE_QUALIFIER_RE.test(prefix)) {
-    const end = addDays(raw.start, -1);
-    return end >= MIN_WINDOW_DAY ? { start: MIN_WINDOW_DAY, end, historical: true } : null;
-  }
-  if (AFTER_QUALIFIER_RE.test(prefix)) {
-    const start = addDays(raw.end, 1);
-    return start <= asOf ? { start, end: asOf, historical: raw.end < asOf } : null;
-  }
-  if (SINCE_QUALIFIER_RE.test(prefix) || (/\bfrom\s*$/i.test(prefix) && PRESENT_TAIL_RE.test(suffix))) {
-    return raw.start <= asOf ? { start: raw.start, end: asOf, historical: raw.start < asOf } : null;
-  }
-  return raw.start <= asOf ? { start: raw.start, end: raw.end, historical: raw.end < asOf } : null;
-}
-
-function parseTemporalWindows(query: string, asOf = today()): ParsedTemporalWindow[] {
-  const mentions = findTimeMentions(query, asOf, 'past');
-  const covered: Array<[number, number]> = [];
-  const rawEntries: Array<{ pos: number; range: ParsedTemporalWindow }> = [];
-  for (const m of mentions) {
-    const endIdx = m.index + m.cue.length;
-    covered.push([m.index, endIdx]);
-    if (m.kind === 'relative' && m.start === asOf && m.end === asOf) continue;
-    const adjusted = applyWindowDirection(query, m.index, endIdx, { start: m.start, end: m.end }, asOf);
-    if (adjusted) rawEntries.push({ pos: m.index, range: adjusted });
-  }
-  const hasOtherHistoryCue = HISTORY_CUE.test(query);
-  for (const m of query.matchAll(/\b((?:19|20)\d{2})\b/gi)) {
-    const pos = m.index ?? 0;
-    const endIdx = pos + m[0].length;
-    if (covered.some(([a, b]) => pos >= a && endIdx <= b)) continue;
-    const prefix = query.slice(Math.max(0, pos - 28), pos);
-    const suffix = query.slice(endIdx, Math.min(query.length, endIdx + 28));
-    if (NON_YEAR_PREFIX_RE.test(prefix) || NON_YEAR_SUFFIX_RE.test(suffix)) continue;
-    if (!hasOtherHistoryCue && !BARE_YEAR_PREFIX_RE.test(prefix) && !BARE_YEAR_PAIR_PREFIX_RE.test(prefix) && !BARE_YEAR_PAIR_SUFFIX_RE.test(suffix)) continue;
-    const y = m[1]!;
-    const adjusted = applyWindowDirection(query, pos, endIdx, { start: `${y}-01-01`, end: `${y}-12-31` }, asOf);
-    if (adjusted) rawEntries.push({ pos, range: adjusted });
-  }
-  rawEntries.sort((a, b) => a.pos - b.pos);
-  const seen = new Set<string>();
-  const out: ParsedTemporalWindow[] = [];
-  for (const { range } of rawEntries) {
-    const k = `${range.start}..${range.end}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
-    out.push(range);
-  }
-  return out;
-}
-
 /**
- * Past date windows explicitly named in `query` (YYYY-MM-DD inclusive), preserving directional qualifiers
- * ("before March 2020", "after 2021", "since 2020", "as of 2020", "from 2020 to today") and disjoint multi-year
- * comparisons ("2019 and 2023"). Empty for unbounded timeline questions.
- */
-export function extractTemporalWindows(query: string, asOf = today()): DayRange[] {
-  return parseTemporalWindows(query, asOf).map(({ start, end }) => ({ start, end }));
-}
-
-/**
- * Whether `query` asks for a current/present value rather than historical stints or ended facts.
- * Present-day endpoints of a timeline/comparison ("from 2020 to today", "2020 vs now", "up to today") and present-day
- * reference points inside past clauses ("before her current job", "latest valuation before 2020") are not vetoes.
- */
-export function isCurrentValueQuery(query: string): boolean {
-  const stripped = query.replace(PRESENT_ENDPOINT_CUE, ' ').replace(PAST_REFERENCE_CUE, ' ');
-  return CURRENT_VALUE_CUE.test(stripped);
-}
-
-/**
- * GBRA-574 B1 + GST-4534: whether `query` asks about the past, by a plain-English history word or a parsed historical
- * window (sharing the same temporal-grammar + bare-year/directional parser used by readSlotHistory). Current-value
- * questions (e.g. "current refund policy after the changes") are vetoed so ended facts never leak into present reads.
+ * GBRA-574 B1: whether `query` asks about the past, by a plain-English history word or a time it names (the shared
+ * temporal grammar, temporal-grammar.ts) that ended before `asOf` (today by default).
  */
 export function hasHistoryCue(query: string, asOf = today()): boolean {
-  if (isCurrentValueQuery(query)) return false;
-  return HISTORY_CUE.test(query) || parseTemporalWindows(query, asOf).some(w => w.historical);
+  return HISTORY_CUE.test(query) || findTimeMentions(query, asOf, 'past').some(m => m.end < asOf);
 }
 
 /** GBRA-574 B3: the one date `query` names (the last day of it, YYYY-MM-DD, by the shared temporal grammar), or null for none or several. */
@@ -202,21 +110,19 @@ export async function matchQueryFacts(engine: BrainEngine, query: string, scope:
   const matched = (c: FactCandidate) => { const haystack = `${c.fact} ${c.entity_slug ?? ''}`.toLowerCase(); return terms.filter(t => haystack.includes(t)).length; };
   return candidates
     .filter(c => c.entity || (c.similarity ?? -1) >= FACT_COSINE_MIN || (terms.length > 0 && matched(c) >= Math.max(Math.min(2, terms.length), Math.ceil(terms.length * TERM_SHARE_MIN))))
-    .sort((a, b) => factRecency(b) - factRecency(a) || Number(b.id) - Number(a.id))
+    .sort((a, b) => new Date(b.valid_from).getTime() - new Date(a.valid_from).getTime() || Number(b.id) - Number(a.id))
     .slice(0, MAX_FACT_ROWS);
 }
 
 /**
  * When each fact was said (evidence-date.ts `factObservationDates`, under the caller's page read policy), or null
- * when the read failed: its rows then carry `observed_unavailable` and the response is marked degraded. An engine
- * that cannot serve the read refuses: the refusal propagates, never a quiet degraded marker.
+ * when the read failed: its rows then carry `observed_unavailable` and the response is marked degraded.
  */
 async function observedDates(engine: BrainEngine, facts: FactCandidate[], readScope: PageReadScope | undefined): Promise<{ dates: Map<number, string> | null; timeZone: string | null }> {
   const timeZone = (await engine.getConfig('brain.timezone').catch(() => null))?.trim() || null;
   try {
     return { dates: await factObservationDates(engine, facts, timeZone, readScope), timeZone };
-  } catch (e) {
-    rethrowCapabilityMissing(e);
+  } catch {
     return { dates: null, timeZone };
   }
 }
@@ -231,7 +137,7 @@ function factRow(f: FactCandidate, score: number, pageSlug: string | undefined, 
     slug: `facts/${f.id}`, page_id: 0, title: f.entity_slug ? `Saved fact about ${f.entity_slug}` : 'Saved fact', type: 'note',
     chunk_text: `Saved fact (${f.kind}; valid from ${from ?? 'unknown'}${until ? ` to ${until}` : ''}; provenance: ${f.source}): ${f.fact}`,
     chunk_source: 'compiled_truth', chunk_id: -Number(f.id), chunk_index: 0, score, stale: false, source_id: f.source_id,
-    fact_row: { id: Number(f.id), valid_from: f.valid_from == null ? null : new Date(f.valid_from).toISOString(), valid_until: f.valid_until ? new Date(f.valid_until).toISOString() : null, source: f.source,
+    fact_row: { id: Number(f.id), valid_from: new Date(f.valid_from).toISOString(), valid_until: f.valid_until ? new Date(f.valid_until).toISOString() : null, source: f.source,
       ...(fromQuotedPage ? { from_quoted_page: true as const } : {}),
       ...(observed === null ? { observed_unavailable: true as const } : observed.has(Number(f.id)) ? { observed: observed.get(Number(f.id))! } : {}) },
   } as SearchResult;
@@ -246,32 +152,27 @@ async function stampSupersededClaims(engine: BrainEngine, results: SearchResult[
   const typed = facts.filter(f => f.entity_slug && f.claim_metric);
   const pages = results.filter(r => !r.fact_row && r.slug);
   if (!typed.length || !pages.length) return;
-  const rows = await engine.listTypedClaimFactsAtPages([...new Set(pages.map(r => r.slug))], [...new Set(typed.map(f => f.entity_slug!))]);
+  const rows = await engine.executeRaw<{ id: number; source_markdown_slug: string; source_id: string; entity_slug: string; claim_metric: string; claim_period: string | null; valid_from: Date | string }>(
+    `SELECT f.id, f.source_markdown_slug, f.source_id, f.entity_slug, f.claim_metric, f.claim_period, f.valid_from FROM facts f
+     WHERE f.source_markdown_slug = ANY($1::text[]) AND f.entity_slug = ANY($2::text[]) AND f.claim_metric IS NOT NULL`,
+    [[...new Set(pages.map(r => r.slug))], [...new Set(typed.map(f => f.entity_slug!))]]);
   for (const r of pages) {
     for (const old of rows.filter(o => o.source_markdown_slug === r.slug && o.source_id === (r.source_id ?? o.source_id))) {
       const newer = typed.find(f => f.entity_slug === old.entity_slug && f.claim_metric === old.claim_metric
         && (!f.claim_period || !old.claim_period || f.claim_period === old.claim_period)
-        && Number(f.id) !== Number(old.id) && f.valid_from != null && old.valid_from != null && new Date(f.valid_from).getTime() > new Date(old.valid_from).getTime());
-      if (newer?.valid_from != null) { r.superseded_claim = { fact_id: Number(newer.id), valid_from: new Date(newer.valid_from).toISOString() }; break; }
+        && Number(f.id) !== Number(old.id) && new Date(f.valid_from).getTime() > new Date(old.valid_from).getTime());
+      if (newer) { r.superseded_claim = { fact_id: Number(newer.id), valid_from: new Date(newer.valid_from).toISOString() }; break; }
     }
   }
 }
 
-/**
- * `source\0slug` keys of the facts' entity pages (page slug = fact entity_slug, same source) the caller may read: the
- * live pages the caller's read scope admits (`readAdmittedPageRefs`, the typed member every engine serves). A refused
- * read propagates; it is never read as "no readable page".
- */
+/** `source\0slug` keys of the facts' entity pages (page slug = fact entity_slug, same source) the caller may read. */
 async function readableEntityPages(engine: BrainEngine, facts: FactCandidate[], scope: PageReadScope | undefined): Promise<Set<string>> {
-  const refs = new Map<string, { source_id: string; slug: string }>();
-  for (const f of facts) if (f.entity_slug) refs.set(`${f.source_id}\u0000${f.entity_slug}`, { source_id: f.source_id, slug: f.entity_slug });
-  if (!refs.size) return new Set();
-  // Only the page-read fields: the arm's scope also carries search knobs (an evidence plan) no page read takes.
-  const read: PageReadScope = scope ? {
-    sourceId: scope.sourceId, sourceIds: scope.sourceIds, excludePrivate: scope.excludePrivate,
-    minTrust: scope.minTrust, suppressFlagged: scope.suppressFlagged,
-  } : {};
-  const rows = await engine.readAdmittedPageRefs([...refs.values()], read);
+  const slugs = [...new Set(facts.flatMap(f => f.entity_slug ? [f.entity_slug] : []))];
+  if (!slugs.length) return new Set();
+  const params: unknown[] = [slugs];
+  const filter = pageReadFilter('p', scope, params, true);
+  const rows = await engine.executeRaw<{ slug: string; source_id: string }>(`SELECT p.slug, p.source_id FROM pages p WHERE p.slug = ANY($1::text[]) AND ${filter}`, params);
   return new Set(rows.map(r => `${r.source_id}\u0000${r.slug}`));
 }
 
@@ -310,7 +211,7 @@ export async function applyFactsArm(engine: BrainEngine, query: string, results:
     const pages = results.map(r => ({ ...r }));
     const floor = pages.reduce((m, r) => (Number.isFinite(r.score) && r.score < m ? r.score : m), pages[0]?.score ?? 1);
     const shown = facts.slice(0, free);
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope);
+    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(() => new Set<string>());
     const fromQuoted = await factsFromQuotedPages(engine, shown.map(f => Number(f.id)));
     const { dates } = await observedDates(engine, shown, opts.readScope);
     let rows = shown.map((f, i) => factRow(f, floor - (i + 1) * 1e-6, f.entity_slug && pageSlugs.has(`${f.source_id}\u0000${f.entity_slug}`) ? f.entity_slug : undefined, fromQuoted.has(Number(f.id)), dates));
@@ -320,20 +221,12 @@ export async function applyFactsArm(engine: BrainEngine, query: string, results:
     }
     if (!rows.length) return results;
     const merged = [...pages, ...rows];
-    await stampSupersededClaims(engine, merged, facts).catch(unlessRefused(() => undefined));
+    await stampSupersededClaims(engine, merged, facts).catch(() => undefined);
     return merged;
-  } catch (e) {
-    // An engine that cannot serve a read refuses: the refusal is a typed stop, never a silently empty facts arm.
-    rethrowCapabilityMissing(e);
+  } catch {
     return results;
   }
 }
-
-/**
- * A fail-soft fallback for a read the answer depends on (the slot history, its windows, later retractions): a failed
- * read degrades the block as before, but an engine capability refusal rethrows, so it never reads as "no history".
- */
-const unlessRefused = <T>(fallback: () => T) => (e: unknown): T => { rethrowCapabilityMissing(e); return fallback(); };
 
 interface ReservePolicy {
   share: number;
@@ -393,25 +286,22 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const readScope: PageReadScope = opts.readScope ?? { sourceId: opts.sourceId, sourceIds: opts.sourceIds, excludePrivate: scope.excludePrivate };
     // GBRA-574 F: a history question about one slot dimension of one named entity takes every value it has had, first in line (slot-history.ts).
     let historyUnavailable = false;
-    const history = policy.dated ? await readSlotHistory(engine, query, scope, readScope).catch(unlessRefused(() => { historyUnavailable = true; return null; })) : null;
+    const history = policy.dated ? await readSlotHistory(engine, query, scope, readScope).catch(() => { historyUnavailable = true; return null; }) : null;
     const pinned = new Set((history?.rows ?? []).map(c => Number(c.id)));
     const { candidates, stems } = await collectFactCandidates(engine, query, scope, opts.queryEmbedding,
       { depth: { keyword: 50, cosine: 50, entity: policy.maxRows }, cosineForAll: true, history: policy.dated && hasHistoryCue(query) });
-    const ranked = scoreFactCandidates(query, candidates, queryTerms(query), stems)
-      .filter(s => admitted(s, 'reserve') && !pinned.has(Number(s.candidate.id))).map(s => s.candidate);
-    const seen = new Set([...pinned, ...ranked.map(c => Number(c.id))]);
-    const fallback = (history?.fallbackRows ?? []).filter(c => !seen.has(Number(c.id)));
-    const scored = [...(history?.rows ?? []), ...ranked, ...fallback];
+    const scored = [...(history?.rows ?? []), ...scoreFactCandidates(query, candidates, queryTerms(query), stems)
+      .filter(s => admitted(s, 'reserve') && !pinned.has(Number(s.candidate.id))).map(s => s.candidate)];
     if (!scored.length) return results;
     const callerRows = (await opts.rowCap?.().catch(() => 0)) ?? 0;
     const rowCap = Math.max(results.length, callerRows);
     const maxRows = policy.rowShare === null ? Math.min(policy.maxRows, callerRows || policy.maxRows) : Math.min(policy.maxRows, Math.max(1, Math.floor(rowCap * policy.rowShare)));
     // GBRA-574 A2: copies of one claim (exact fingerprint, capture-dedup.ts) take one row, shown as first stated; a differing value never merges.
     const byId = new Map(scored.map(c => [Number(c.id), c]));
-    const collapsed = await collapseFactReads(engine, scored.map(c => ({ ...c, id: Number(c.id), created_at: c.created_at ?? c.valid_from ?? new Date(0), visibility: c.visibility ?? '', attributed_to: c.attributed_to ?? null })));
+    const collapsed = await collapseFactReads(engine, scored.map(c => ({ ...c, id: Number(c.id), created_at: c.created_at ?? c.valid_from, visibility: c.visibility ?? '', attributed_to: c.attributed_to ?? null })));
     const members = collapsed.map(r => (r.collapsed_ids ?? [r.id]).map(id => byId.get(id)!));
     // GBRA-574 B5: later facts that retract or call off a pooled fact, read under the same policy.
-    const answers = policy.dated ? await laterRetractions(engine, scope, members.flat()).catch(unlessRefused(() => new Map<number, FactCandidate[]>())) : new Map<number, FactCandidate[]>();
+    const answers = policy.dated ? await laterRetractions(engine, scope, members.flat()).catch(() => new Map<number, FactCandidate[]>()) : new Map<number, FactCandidate[]>();
     const retracting = [...new Map([...answers.values()].flat().filter(r => !byId.has(r.id)).map(r => [r.id, r])).values()];
     const { dates } = await observedDates(engine, [...members.flat(), ...retracting], opts.readScope);
     const said = (c: FactCandidate) => dates?.get(Number(c.id)) ?? day(c.created_at ?? c.valid_from) ?? '';
@@ -419,8 +309,8 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     const shown = groups.map(g => g[0]!);
     // GBRA-574 B2/G4 and F: a slot value's window ends at read time, from the rows the caller may read under every key of its entity (slot-history.ts).
     const ends = await slotWindows(engine, scope, readScope, shown, history?.keys ?? null)
-      .catch(unlessRefused(() => { historyUnavailable ||= history !== null; return new Map<number, Date>(); }));
-    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope);
+      .catch(() => { historyUnavailable ||= history !== null; return new Map<number, Date>(); });
+    const pageSlugs = await readableEntityPages(engine, shown, opts.readScope).catch(() => new Set<string>());
     const fromQuoted = await factsFromQuotedPages(engine, [...shown, ...retracting].map(c => Number(c.id)));
     const asked = policy.dated ? questionDate(query) : null;
     const lookup: ContestedLookup = {};
@@ -480,7 +370,7 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
       }
     }
     if (!chosen.length) return results;
-    chosen.sort((a, b) => factRecency(a.c) - factRecency(b.c) || Number(a.c.id) - Number(b.c.id));
+    chosen.sort((a, b) => new Date(a.c.valid_from).getTime() - new Date(b.c.valid_from).getTime() || Number(a.c.id) - Number(b.c.id));
     const pagesFloor = results.reduce((m, r) => (Number.isFinite(r.score) && r.score < m ? r.score : m), results[0]?.score ?? 1);
     const pagesTop = results.reduce((m, r) => (Number.isFinite(r.score) && r.score > m ? r.score : m), results[0]?.score ?? 1);
     const placed = chosen.flatMap(({ c, row, after }) => [{ c, row }, ...after]);
@@ -490,11 +380,9 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
     let pages = (policy.rowShare === null ? results : results.slice(0, Math.max(0, Math.min(results.length, rowCap - rows.length)))).map(r => ({ ...r }));
     if (opts.tokenBudget) pages = enforceTokenBudget(pages, Math.max(1, opts.tokenBudget - rows.reduce((n, r) => n + resultTokens(r), 0))).results;
     const merged = policy.position === 'after' ? [...pages, ...rows] : [...rows, ...pages];
-    await stampSupersededClaims(engine, merged, placed.map(x => x.c)).catch(unlessRefused(() => undefined));
+    await stampSupersededClaims(engine, merged, placed.map(x => x.c)).catch(() => undefined);
     return merged;
-  } catch (e) {
-    // An engine that cannot serve a read refuses: the refusal is a typed stop, never a silently empty facts block.
-    rethrowCapabilityMissing(e);
+  } catch {
     return results;
   }
 }
@@ -506,8 +394,8 @@ async function applyFactReserve(engine: BrainEngine, query: string, results: Sea
  * go in after the top FACT_SOURCE_PAGE_RANK rows, so evidence delivery can
  * hand over the whole session. Each page is read through `getChunkWindows`
  * under the caller's read scope, so an unreadable page is absent. The row
- * count never grows (the lowest rows give way). No match or any other error:
- * the results unchanged; an engine that refuses a read refuses the caller.
+ * count never grows (the lowest rows give way). No match or any error: the
+ * results unchanged.
  */
 export async function applyFactSourcePages(engine: BrainEngine, query: string, results: SearchResult[], opts: FactsArmOpts): Promise<SearchResult[]> {
   try {
@@ -515,7 +403,10 @@ export async function applyFactSourcePages(engine: BrainEngine, query: string, r
       { depth: { keyword: 50, cosine: 50, entity: MAX_RESERVE_ROWS }, cosineForAll: true });
     const ranked = scoreFactCandidates(query, candidates, queryTerms(query), stems).filter(s => admitted(s, 'reserve')).map(s => Number(s.candidate.id));
     if (!ranked.length) return results;
-    const sources = await engine.listFactSourcePages(ranked);
+    const sources = await engine.executeRaw<{ id: number; page_id: number; slug: string; title: string | null; type: string | null }>(
+      `SELECT f.id, p.id AS page_id, p.slug, p.title, p.type FROM facts f
+       JOIN pages p ON p.source_id = f.source_id AND p.slug = f.source_markdown_slug AND p.deleted_at IS NULL
+       WHERE f.id = ANY($1::bigint[]) AND f.source_markdown_slug IS DISTINCT FROM f.entity_slug`, [ranked]);
     const rank = new Map(ranked.map((id, i) => [id, i]));
     const present = new Set(results.map(r => r.page_id));
     const wanted: typeof sources = [];
@@ -546,9 +437,7 @@ export async function applyFactSourcePages(engine: BrainEngine, query: string, r
     if (!added.length) return results;
     const rowCap = Math.max(results.length, (await opts.rowCap?.().catch(() => 0)) ?? 0);
     return [...results.slice(0, at), ...added, ...results.slice(at)].slice(0, rowCap);
-  } catch (err) {
-    // An engine that refuses a read here refuses the caller: the unchanged results would hide the refusal.
-    rethrowCapabilityMissing(err);
+  } catch {
     return results;
   }
 }

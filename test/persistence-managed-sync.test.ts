@@ -8,7 +8,6 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { getWorktreeBinding, claimWorktree, acquireWorktree } from '../src/core/persistence/ownership.ts';
-import { markGitDurable } from './helpers/git-fixture.ts';
 import { admitWrite, claimNextWrite, getWriteRequest } from '../src/core/persistence/journal.ts';
 import { localHostId } from '../src/core/persistence/identity.ts';
 import { managedSyncAuthority } from '../src/core/persistence/sync-authority.ts';
@@ -40,8 +39,6 @@ function commit(root: string, message = 'test content'): string { git(root, 'add
 async function fixture(engine: BrainEngine, files: Record<string,string>, subpath?: string) {
   const id = `sync-${randomUUID().replace(/-/g,'').slice(0,20)}`; sources.push(id);
   const root = join(home, id); mkdirSync(root); git(root, 'init', '-q');
-  // GST-3743: write-back reaches a non-default checkout only when this host commits it (durable); a foreign one stays database-only.
-  markGitDurable(root);
   for (const [path, body] of Object.entries(files)) { const full = join(root,path); mkdirSync(join(full,'..'), { recursive:true }); writeFileSync(full, body); }
   const head = commit(root);
   const sourceRoot = subpath ? join(root,subpath) : root;
@@ -192,18 +189,17 @@ test('a stale up-to-date run does not stamp a source re-added under a new incarn
     let rotated = false;
     engine.transaction = async function <T>(this: BrainEngine, run: (tx: BrainEngine) => Promise<T>): Promise<T> {
       return transaction.call(this, async tx => {
-        // The stamp is the typed markSourceSynced (sync-pass-run.ts stampManagedSourceFresh); rotate just before it.
-        const markSourceSynced = tx.markSourceSynced;
-        tx.markSourceSynced = async function (this: BrainEngine, sourceId: string, opts?: { incarnation?: string }): Promise<boolean> {
-          if (!rotated) {
+        const executeRaw = tx.executeRaw;
+        tx.executeRaw = async function <R = Record<string, unknown>>(this: BrainEngine, sql: string, params?: unknown[], opts?: { signal?: AbortSignal }): Promise<R[]> {
+          if (!rotated && /^UPDATE sources SET last_sync_at\b/.test(sql)) {
             rotated = true;
             // The source was removed and re-added after this run's discovery: same id, new incarnation.
             // The writer guard refuses an in-place incarnation change, so the fixture bypasses triggers for this one statement.
-            await tx.executeRaw('SET LOCAL session_replication_role = replica');
-            await tx.executeRaw('UPDATE sources SET incarnation=$2::uuid WHERE id=$1', [f.id, reAdded]);
-            await tx.executeRaw('SET LOCAL session_replication_role = origin');
+            await executeRaw.call(this, 'SET LOCAL session_replication_role = replica');
+            await executeRaw.call(this, 'UPDATE sources SET incarnation=$2::uuid WHERE id=$1', [f.id, reAdded]);
+            await executeRaw.call(this, 'SET LOCAL session_replication_role = origin');
           }
-          return markSourceSynced.call(this, sourceId, opts);
+          return executeRaw.call(this, sql, params, opts) as Promise<R[]>;
         };
         return run(tx);
       }) as Promise<T>;

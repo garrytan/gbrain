@@ -22,13 +22,11 @@ instead of the CLI (one connection, no per-call startup).
 | Read a known page | `gbrain get <slug>` | `get_page` |
 | Read only the part a search hit points at | `gbrain get <slug> --around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
 | What the brain knows about a person or company | `gbrain entity <slug>`, then `gbrain recall "<topic>" --json` | `entity`, `recall` |
-| Where notes disagree about an entity, or its dated history | `gbrain conflicts <slug>`, `gbrain entity-timeline <slug>` | `find_conflicts`, `entity_timeline` |
 | Links, dated events, every page of a type | `gbrain backlinks <slug>`, `gbrain timeline <slug>`, `gbrain list --type T` | `get_backlinks`, `get_timeline`, `list_pages` |
 | Save a fact the user stated | `gbrain remember "<fact>" --entity <slug> --content-origin user_said --provenance "<where>"` | `remember` |
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
-| Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
 send stderr to `/dev/null`: a refusal there (`no_brain`, `GBRAIN_DB_ACCESS`)
@@ -64,7 +62,7 @@ something, so taking it files strangers onto known contacts. Use the exact
 lookup:
 
 ```bash
-gbrain whois alice@example.com --source-id __all__ --json        # an email address
+gbrain whois alice@acme-example.com --source-id __all__ --json   # an email address
 gbrain whois "Alice Example" --source-id __all__ --json          # a display name
 ```
 
@@ -143,11 +141,12 @@ Standard directory structure:
 
 | Directory | Type | Example |
 |-----------|------|---------|
-| `people/` | person | `people/alice-example.md` |
-| `companies/` | company | `companies/acme-example.md` |
-| `deals/` | deal | `deals/acme-example-series-a.md` |
+| `people/` | person | `people/paul-graham.md` |
+| `companies/` | company | `companies/stripe.md` |
+| `deals/` | deal | `deals/stripe-series-c.md` |
 | `meetings/` | meeting | `meetings/2026-04-23-weekly-sync.md` |
 | `projects/` | project | `projects/gbrain.md` |
+| `yc/` | yc | `yc/batch-w26.md` |
 
 When creating new pages, include proper frontmatter with `type`, `title`,
 and `tags` fields.
@@ -196,8 +195,8 @@ until the canonical form lands. Silent typos would be the worst outcome
   `brain-ops`, `signal-detector`, `idea-ingest`, `enrich`,
   `perplexity-research`, and `academic-verify` all pass via this path.
 - The skill has no external-lookup references at all (`web_search`,
-  `web_fetch`, `exa`, `perplexity`, `firecrawl` or a people-data
-  provider). Trivially exempt.
+  `exa`, `perplexity`, `happenstance`, `crustdata`, `captain-api`,
+  `firecrawl`). Trivially exempt.
 
 When in doubt: declare `brain_first: exempt` explicitly OR add the
 canonical Convention callout near the top of the skill body. Both are

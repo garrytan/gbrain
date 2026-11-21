@@ -644,7 +644,6 @@ describe('engine parity: search', () => {
       searchKeywordPages: pageSlugs(await engine.searchKeywordPages('periwinkle', { excludePrivate: true }, { limit: 5, offset: 0 })),
     };
     expect(others).toEqual({ searchTitles: ['notes/refusal-probe'], searchKeywordChunks: ['notes/refusal-probe'], countKeywordPages: 1, searchKeywordPages: ['notes/refusal-probe'] });
-    expect(await engine.countKeywordPages('periwinkle')).toBe(2); // without the option the count includes the hidden page
     // The title arm reads titles only: it finds the probe by its title, and without the option it returns the hidden page too.
     expect((await engine.searchTitles('refusal probe', { limit: 5, excludePrivate: true })).map((r) => r.slug)).toEqual(['notes/refusal-probe']);
     expect((await engine.searchTitles('refusal', { limit: 5 })).map((r) => r.slug).sort()).toEqual(['notes/refusal-hidden', 'notes/refusal-probe']);

@@ -12,8 +12,9 @@
 //! - `worldOnly`: `visibility = 'world'`, or a private row `widen` admits (`facts/widen.rs`);
 //! - `excludePrivate`: the private-provenance policy (`facts/privacy.rs`);
 //! - `projectionEligibleSql('facts')`: a soft-deleted page hides the row. The quarantine clause
-//!   of that predicate is the live-page case of the check above. Its `needs_rederive` clause hides a
-//!   row a purge marked (`generations/needs_rederive.rs`). Its trust floor (`minTrust`) and flagged-fact
+//!   of that predicate is the live-page case of the check above. Its `needs_rederive` clause is
+//!   not modelled: the store has no re-derive queue, so no row is ever hidden by it (the takes
+//!   family does the same, rust/docs/store/takes.md). Its trust floor (`minTrust`) and flagged-fact
 //!   filter (`suppressFlagged`) read the row's stamped `trust_tier` and its write-gate receipts
 //!   (`trust::TrustPolicy`).
 //!
@@ -28,16 +29,14 @@
 use super::embedding::{cosine_distance, md5_hex, parse_vector, to_halfvec};
 use super::widen::world_admits;
 use super::{
-    AUDIT_ROW_SOURCES, FactRecord, OwnerOnlyCache, count_arg, entity_rows, hidden_by_deleted_page,
+    AUDIT_ROW_SOURCES, FactRecord, count_arg, entity_rows, hidden_by_deleted_page,
     hidden_by_policy, invalid, like, opt_time, source_rows,
 };
 use super::{PrivacyPolicy, QUARANTINE_KEY, VisibilityWidening};
 use crate::Store;
 use crate::env::iso;
 use crate::error::Result;
-use crate::keyword::{
-    FtsConfig, or_of_lexemes, plainto_tsquery_in, to_tsvector_in, ts_matches, ts_rank_cd,
-};
+use crate::keyword::{or_of_lexemes, plainto_tsquery, to_tsvector, ts_matches, ts_rank_cd};
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::pages::read_page;
@@ -74,8 +73,6 @@ pub struct PoolArgs {
     pub session_id: Option<String>,
     /// `filters.since`, an ISO time: `COALESCE(valid_from, created_at) >= since`.
     pub since: Option<String>,
-    /// With `since`: also the facts with no event date (`filters.includeUndated`, recall's `include_undated`, #10288).
-    pub include_undated: bool,
     /// `filters.grep` as the `ILIKE` pattern (`%escaped%`).
     pub grep: Option<String>,
     pub include_expired: bool,
@@ -102,9 +99,6 @@ pub struct RelevanceQuery {
     /// The entity arm's named entity.
     pub entity: Option<EntityRef>,
     pub limit: f64,
-    /// The text search configuration (`GBRAIN_FTS_LANGUAGE`): absent is `english`; `german` is
-    /// the other one ported, and any other name refuses.
-    pub fts_config: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -118,16 +112,16 @@ pub struct UncomparableQuery {
 }
 
 /// `poolWhere` over one row, with the clock read once.
-pub(super) struct Pool<'a> {
+struct Pool<'a> {
     args: &'a PoolArgs,
     trust: TrustPolicy,
-    pub(super) sources: BTreeSet<&'a str>,
+    sources: BTreeSet<&'a str>,
     since: Option<i64>,
     now: i64,
 }
 
 impl<'a> Pool<'a> {
-    pub(super) fn new(op: &str, args: &'a PoolArgs, now: i64) -> Result<Self> {
+    fn new(op: &str, args: &'a PoolArgs, now: i64) -> Result<Self> {
         let mut texts: Vec<(&str, &str)> = args
             .source_ids
             .iter()
@@ -153,12 +147,7 @@ impl<'a> Pool<'a> {
     }
 
     /// The `WHERE` clauses of `poolWhere`, in the order the SQL states them.
-    pub(super) fn admits(
-        &self,
-        read: &dyn KvRead,
-        row: &FactRecord,
-        owner_only: &mut OwnerOnlyCache,
-    ) -> Result<bool> {
+    fn admits(&self, read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
         let a = self.args;
         if !self.sources.contains(row.source_id.as_str()) {
             return Ok(false);
@@ -179,10 +168,7 @@ impl<'a> Pool<'a> {
         if a.world_only && !world_admits(read, &a.widen, row)? {
             return Ok(false);
         }
-        if hidden_by_policy(read, row, &a.exclude_private, owner_only)?
-            || hidden_by_deleted_page(read, row)?
-            || super::hidden_by_rederive(read, row)?
-        {
+        if hidden_by_policy(read, row, &a.exclude_private)? || hidden_by_deleted_page(read, row)? {
             return Ok(false);
         }
         if !self.trust.admits(read, "facts", row.id, row.tier())? {
@@ -200,10 +186,7 @@ impl<'a> Pool<'a> {
         {
             return Ok(false);
         }
-        // `COALESCE(valid_from, created_at) >= since`, and `valid_from IS NOT NULL` unless `includeUndated`.
-        if self.since.is_some_and(|since| {
-            (!a.include_undated && row.valid_from().is_none()) || row.at_us() < since
-        }) {
+        if self.since.is_some_and(|since| row.valid_from_us < since) {
             return Ok(false);
         }
         if let Some(pattern) = &a.grep
@@ -226,7 +209,7 @@ fn quarantined_provenance(read: &dyn KvRead, row: &FactRecord) -> Result<bool> {
 }
 
 /// `1 - (embedding <=> query)` of a comparable row, else NULL.
-pub(super) fn similarity(row: &FactRecord, vector: &Option<(Vec<f32>, &VectorArg)>) -> Value {
+fn similarity(row: &FactRecord, vector: &Option<(Vec<f32>, &VectorArg)>) -> Value {
     match vector {
         Some((target, arg)) if row.comparable(&arg.model, arg.dims) => {
             let distance = cosine_distance(row.embedding.as_deref().unwrap_or(&[]), target);
@@ -237,7 +220,7 @@ pub(super) fn similarity(row: &FactRecord, vector: &Option<(Vec<f32>, &VectorArg
 }
 
 /// One pool row as the SQL returns it: the sixteen `FACT_POOL_COLUMNS`, then `similarity`.
-pub(super) fn pool_row(row: &FactRecord, similarity: Value) -> Value {
+fn pool_row(row: &FactRecord, similarity: Value) -> Value {
     json!({
         "id": row.id,
         "fact": row.fact,
@@ -245,7 +228,7 @@ pub(super) fn pool_row(row: &FactRecord, similarity: Value) -> Value {
         "entity_slug": row.entity_slug,
         "source_id": row.source_id,
         "source": row.source,
-        "valid_from": row.valid_from().map(iso),
+        "valid_from": iso(row.valid_from_us),
         "valid_until": row.valid_until_us.map(iso),
         "created_at": iso(row.created_at_us),
         "claim_metric": row.claim_metric,
@@ -286,8 +269,7 @@ impl Store {
     /// `listFactsForRelevance` (keyword and entity arms): the pool's rows of one arm, with each
     /// row's cosine to the query vector when it is comparable. The keyword arm keeps the rows
     /// whose `to_tsvector('english', fact || ' ' || entity name)` matches the OR of the terms'
-    /// lexemes, a row matching every searched word (the AND `plainto_tsquery`) ahead of any partial
-    /// match, then best `ts_rank_cd` first, then `valid_from` and `id` descending; the entity arm
+    /// lexemes, best `ts_rank_cd` first, then `valid_from` and `id` descending; the entity arm
     /// reads the named entity's rows newest first (a future-dated row as of its `created_at`),
     /// then `id` descending.
     pub fn list_facts_for_relevance(&self, q: &RelevanceQuery) -> Result<Vec<Value>> {
@@ -311,17 +293,13 @@ impl Store {
             Some(arg) => Some((to_halfvec(&parse_vector(&arg.literal)?, None)?, arg)),
             None => None,
         };
-        let config = FtsConfig::parse(q.fts_config.as_deref())?;
-        // The keyword arm's AND query (`plainto_tsquery`) pools a fact holding every searched word ahead
-        // of any partial match; the OR of its lexemes is what a row must match to be pooled at all.
-        let (query, every_word) = if keyword {
-            let every_word = plainto_tsquery_in(config, &q.terms)?;
-            match or_of_lexemes(&every_word) {
-                Some(query) => (Some(query), Some(every_word)),
+        let query = if keyword {
+            match or_of_lexemes(&plainto_tsquery(&q.terms)?) {
+                Some(query) => Some(query),
                 None => return Ok(Vec::new()),
             }
         } else {
-            (None, None)
+            None
         };
         let read = self.read()?;
         let pool = Pool::new(OP, &q.pool, self.env.now_micros())?;
@@ -338,31 +316,27 @@ impl Store {
                 .ok_or_else(|| invalid(format!("{OP}: the entity arm needs an entity")))?;
             entity_rows(&*read, &entity.source_id, &entity.slug)?
         };
-        let mut ranked: Vec<(bool, f32, FactRecord)> = Vec::new();
-        let mut owner_only = OwnerOnlyCache::default();
+        let mut ranked: Vec<(f32, FactRecord)> = Vec::new();
         for row in candidates {
-            if !pool.admits(&*read, &row, &mut owner_only)? {
+            if !pool.admits(&*read, &row)? {
                 continue;
             }
-            let (full, rank) = match &query {
+            let rank = match &query {
                 Some(query) => {
                     let document = format!(
                         "{} {}",
                         row.fact,
                         row.entity_slug.as_deref().unwrap_or("").replace('-', " ")
                     );
-                    let vector = to_tsvector_in(config, &document)?;
+                    let vector = to_tsvector(&document)?;
                     if !ts_matches(&vector, query) {
                         continue;
                     }
-                    let full = every_word
-                        .as_ref()
-                        .is_some_and(|every| ts_matches(&vector, every));
-                    (full, ts_rank_cd(&vector, query))
+                    ts_rank_cd(&vector, query)
                 }
-                None => (false, 0.0),
+                None => 0.0,
             };
-            ranked.push((full, rank, row));
+            ranked.push((rank, row));
         }
         // Postgres sorts `real` with NaN above every number, as `total_cmp` does for a positive NaN.
         // The keyword arm breaks ties on `valid_from`; the entity arm ranks a future-dated fact by
@@ -370,21 +344,20 @@ impl Store {
         let now = self.env.now_micros();
         let time = |r: &FactRecord| {
             if keyword {
-                r.at_us()
+                r.valid_from_us
             } else {
                 super::ranked_time(r, now)
             }
         };
-        ranked.sort_by(|(fa, sa, a), (fb, sb, b)| {
-            fb.cmp(fa)
-                .then(sb.total_cmp(sa))
+        ranked.sort_by(|(sa, a), (sb, b)| {
+            sb.total_cmp(sa)
                 .then(time(b).cmp(&time(a)))
                 .then(b.id.cmp(&a.id))
         });
         Ok(ranked
             .iter()
             .take(limit)
-            .map(|(_, _, row)| pool_row(row, similarity(row, &target)))
+            .map(|(_, row)| pool_row(row, similarity(row, &target)))
             .collect())
     }
 
@@ -398,7 +371,6 @@ impl Store {
         let read = self.read()?;
         let pool = Pool::new(OP, &q.pool, self.env.now_micros())?;
         let mut counts: BTreeMap<&str, u64> = BTreeMap::new();
-        let mut owner_only = OwnerOnlyCache::default();
         for source in &pool.sources {
             for row in source_rows(&*read, source)? {
                 let candidate = (q.pool.include_expired || row.expired_at_us.is_none())
@@ -407,7 +379,7 @@ impl Store {
                     } else {
                         uncomparable_undeclared(&row, &q.model, q.dims)
                     };
-                if candidate && pool.admits(&*read, &row, &mut owner_only)? {
+                if candidate && pool.admits(&*read, &row)? {
                     *counts.entry(*source).or_default() += 1;
                 }
             }

@@ -515,18 +515,10 @@ for (const kind of testBackends()) {
         ['put_raw_data', { slug: PAGES.alice.slug, source: 'crm-example', data: {} }],
         ['extract_entities', { text: 'Alice met Bob.' }], ['ontology_propose', { subject: PAGES.alice.slug, fact: 'x' }],
         ['confirm_memory', { ref: 'p:' + SRC + '/' + PAGES.alice.slug }], ['promote_guest_note', { slug: PAGES.alice.slug }], ['loops_close', { id: 1 }],
-        // Nightly learning keep and undo: undo reverses changes through ops above (forget, loops_close, revert_version).
-        ['learned_keep', { ids: '1' }], ['learned_undo', { ids: '1' }],
         ['questions_pin', { question: 'x?' }], ['questions_refresh', { id: 1 }], ['questions_unpin', { id: 1 }],
         // Shared rows with no page: answer feedback, the ingest log and loop suppression.
         ['rate_answer', { answer_id: 'x', rating: 'up' }], ['log_ingest', { source_type: 'note', source_ref: 'x', pages_updated: [], summary: 'x' }],
         ['loops_mute', { sender: 'x@example.com' }], ['loops_unmute', { sender: 'x@example.com' }],
-        // GST-3825 H1: household records are pages every reader of them sees.
-        ['household_add', { kind: 'supply', title: 'x', cadence: '7d' }], ['household_mark', { slug: 'household/supplies/x', event: 'bought' }],
-        // GST-3824 L2: action records feed the owner's ledger totals and budgets.
-        ['log_action', { verb: 'buy', summary: 'x', currency: 'USD', spent: 1, estimated: true }], ['policy_reserve', { verb: 'buy', amount: 1, currency: 'USD', request_id: 'r1' }],
-        // GST-3827 C2: a correction writes a standing rule and changes a fact for the owner.
-        ['correct', { rule: 'Alice Example prefers short replies.' }],
       ];
       expect(new Set(deferredCalls.map(([op]) => op))).toEqual(new Set(ACTOR_DEFERRED_OPS));
       for (const [op, params] of deferredCalls) {
@@ -582,7 +574,7 @@ describe('serverInfo.description (GST-359 item 6)', () => {
     expect(MCP_SERVER_DESCRIPTION.length).toBeLessThanOrEqual(120);
     expect(MCP_SERVER_DESCRIPTION).toContain('gbrain');
     expect(MCP_SERVER_DESCRIPTION).toContain('remember');
-    // GST-4628: added the one-line find_conflicts/entity_timeline guidance clause to GBRAIN_MCP_INSTRUCTIONS.
-    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('beabe4c75a55b2e1e3c575a8b19af55d7efb8b9411928177a1204fa0f66aa6e1');
+    // GBRA-219 (#7795): the memory_conversation_mode switch clause is the only change to the instructions since this pin.
+    expect(createHash('sha256').update(GBRAIN_MCP_INSTRUCTIONS).digest('hex')).toBe('5164ac196ce534a6fd981895b8566fa85c7c1567025096f47ba19678f934bf65');
   });
 });

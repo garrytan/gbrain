@@ -110,7 +110,6 @@ const MATRIX: Row[] = [
   { name: 'volunteer_context', mode: 'skip', reason: 'session/reflex machinery; volunteer-context suites own scoping' },
   { name: 'context_pack', mode: 'skip', reason: 'verbs conformance owns it; budget-packed composite of scoped reads' },
   { name: 'delta', mode: 'skip', reason: 'session-cursor verb; conformance suite owns it — page-delta arm is session-coupled (probe: fresh writes not listed)' },
-  { name: 'learned', mode: 'skip', reason: 'ledger rows exist only after the learning_derive phase runs; test/learning-ledger.test.ts owns its source and remote scoping' },
   { name: 'find_trajectory', mode: 'skip', reason: 'typed-claim/event rows come from the extraction pipeline; eval-trajectory + facts suites own it (probe: hand-seeded claim rows do not surface)' },
   { name: 'ontology_conflicts', mode: 'skip', reason: 'conflict rows need the ontology merge pipeline cross-observation shape; D7 ontology-merge parity suite owns conflicts' },
   { name: 'get_skill', mode: 'skip', reason: 'skills catalog + brain-resident packs; skill-catalog confinement suites own it' },
@@ -134,13 +133,6 @@ const MATRIX: Row[] = [
   { name: 'get_brain_identity', mode: 'brainwide', args: {}, rationale: 'brain-level identity document by design' },
   { name: 'get_brain_health', mode: 'skip', reason: 'returns count bands with no slug or source identity, so the beta-marker scan here would pass vacuously; test/doctor-ops-remote-6696.test.ts seeds per-source write failures and pins the handler to the scalar and federated grant' },
   { name: 'whoami', mode: 'brainwide', args: {}, rationale: 'caller identity/transport echo, no page data' },
-  { name: 'policy_check', mode: 'brainwide', args: { verb: 'send' }, rationale: 'derived decision from the owner-approved agent policy (rule id, revision, state); no page data from any source' },
-  { name: 'agent_policy', mode: 'brainwide', args: {}, rationale: 'the owner-approved agent policy rules (brain-wide by design, company-only for member credentials); no page data from any source' },
-  { name: 'policy_snapshot', mode: 'brainwide', args: {}, rationale: 'the served policy snapshot (brain-wide by design, company-only for member credentials); no page data from any source' },
-  { name: 'capabilities', mode: 'brainwide', args: {}, rationale: 'per-op served/listed/callable flags for this connection; no page data' },
-  { name: 'ledger', mode: 'brainwide', args: {}, rationale: 'derived totals over the agent_action pages the caller can read (default source; a member reads its own, a guest none); no page text' },
-  { name: 'ledger_entries', mode: 'brainwide', args: {}, rationale: 'derived fields of the agent_action pages the caller can read (default source; a member reads its own, a guest none); no page body' },
-  { name: 'get_action', mode: 'skip', reason: 'reads one agent_action page by id in the default source only; test/ledger-minutes-readback.test.ts pins member, guest and source-scoped refusals' },
   { name: 'get_memory_settings', mode: 'brainwide', args: {}, rationale: 'brain-wide memory writeback config and its rule text; no page data' },
   { name: 'sources_list', mode: 'brainwide', args: {}, rationale: 'listing sources is its purpose; exposes ids/names only' },
   { name: 'request_tools', mode: 'brainwide', args: { tools: ['get_page'] }, rationale: 'tool registry surface, no page data' },
@@ -166,14 +158,8 @@ const MATRIX: Row[] = [
     expectScoped: r => { expect(r === null || leakToken(r) === null).toBe(true); } },
   { name: 'entity_identity_list', mode: 'isolated', args: {} },
   { name: 'list_pages', mode: 'isolated', args: { limit: 100 } },
-  { name: 'onboarding_status', mode: 'skip', reason: 'reads only the install receipt and the first-session record (state, counts, a reason code), never a page or a source; test/first-session-suggestion.test.ts pins its states' },
-  { name: 'propose_jobs', mode: 'skip', reason: 'answers only the install owner (propose_owner_only for every token this matrix mints); its source scope is federatedSearchScope and test/propose-jobs.test.ts pins the owner gate and the caller read filter' },
-  { name: 'at_risk', mode: 'skip', reason: 'reads only type household pages, which this fixture does not seed; test/household-team-at-risk.test.ts pins its member and team scoping through real tokens, and its prefilter is the caller\'s sources' },
-  { name: 'household_due', mode: 'skip', reason: 'reads only type household pages, which this fixture does not seed; test/household-remote.test.ts pins its source posture (a token granted another source reads no record, an out-of-grant source_id is refused) and member scoping' },
   { name: 'find_pages', mode: 'isolated', args: { pattern: '*', limit: 100 } },
   { name: 'search', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
-  // check_claims cites an allowed-claims line only from a source the caller reads (C3).
-  { name: 'check_claims', mode: 'isolated', args: { text: 'We have 77 widgets.' } },
   { name: 'query', mode: 'isolated', args: { query: 'BETAMARKER', limit: 20 } },
   // search_exact echoes its phrase, so the probe reads the matches and the unreadable-page sample.
   { name: 'search_exact', mode: 'isolated', args: { phrase: 'BETAMARKER' },
@@ -185,12 +171,6 @@ const MATRIX: Row[] = [
   { name: 'get_backlinks', mode: 'isolated', args: { slug: 'people/beta-person' } },
   { name: 'traverse_graph', mode: 'isolated', args: { slug: 'notes/beta-note', depth: 2 } },
   { name: 'get_timeline', mode: 'isolated', args: { slug: 'people/beta-person' } },
-  { name: 'find_conflicts', mode: 'isolated', args: { slug: 'people/beta-person' },
-    controlSees: r => (r as { found?: boolean }).found === true,
-    expectScoped: r => { expect((r as { found?: boolean; entity?: unknown }).found).toBe(false); expect((r as { entity?: unknown }).entity).toBeNull(); } },
-  { name: 'entity_timeline', mode: 'isolated', args: { slug: 'people/beta-person' },
-    controlSees: r => (r as { found?: boolean }).found === true,
-    expectScoped: r => { expect((r as { found?: boolean }).found).toBe(false); expect((r as { events?: unknown[] }).events).toEqual([]); } },
   { name: 'get_versions', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'get_raw_data', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'resolve_slugs', mode: 'isolated', args: { partial: 'beta' } },
@@ -198,7 +178,6 @@ const MATRIX: Row[] = [
   { name: 'whois', mode: 'isolated', args: { query: 'BETAMARKER Person' },
     controlSees: r => leakToken((r as any).matches) !== null,
     expectScoped: r => { expect(leakToken((r as any).matches)).toBeNull(); } },
-  { name: 'known_names', mode: 'skip', reason: 'refuses known_names_not_granted without owner access or the known_names scope, which this harness context lacks; grant bounds, a scalar pin and the remote read policy are pinned in test/known-names.test.ts and test/e2e/known-names.test.ts' },
   { name: 'get_chunks', mode: 'isolated', args: { slug: 'notes/beta-note' } },
   { name: 'get_ingest_log', mode: 'isolated', args: { limit: 50 } },
   { name: 'find_orphans', mode: 'isolated', args: {} },
@@ -276,11 +255,6 @@ beforeAll(async () => {
       type: 'note', title: `${MARK} Note`, compiled_truth: `${name}-secret-content ${MARK}`,
       timeline: `- ${TODAY}: ${MARK} timeline entry`, frontmatter: { marker: MARK },
     }, { sourceId: src });
-    if (name === 'beta') {
-      await engine.putPage('facts/beta-claims', {
-        type: 'facts', title: `${MARK} Facts`, compiled_truth: `- 2026-01-01: 77 ${MARK} widgets.`, frontmatter: { claims: 'allowed' },
-      }, { sourceId: src });
-    }
     // Typeless page: schema_review_orphans lists pages with NULL/empty type.
     await engine.putPage(`misc/${name}-orphan`, {
       type: 'note', title: `${MARK} Orphan`, compiled_truth: `${MARK} orphan`, frontmatter: {},

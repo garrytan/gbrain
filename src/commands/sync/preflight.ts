@@ -192,7 +192,10 @@ export async function preflightIncrementalSync(engine: BrainEngine, opts: SyncOp
     // #3583 review: NOT under --dry-run — a preview that bumps the freshness
     // heartbeat masks real staleness from doctor.
     if (opts.sourceId && !opts.dryRun) {
-      await engine.writeSourceSyncHeartbeat(opts.sourceId);
+      await engine.executeRaw(
+        `UPDATE sources SET last_sync_at = now() WHERE id = $1`,
+        [opts.sourceId],
+      );
     }
     // #3479 blocker 2: quiet runs bypass the failure gate below, and an
     // orphaned `<rename:…>` sentinel would otherwise sit open forever.
@@ -417,16 +420,16 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
     // soft-deleted.
     //
     // Resolve the source's own strategy when the caller states none. An explicit
-    // --strategy still wins for what the run imports, so the `--all` fan-out and
-    // the CLI flag are unchanged; #10649: the stored one still decides which
-    // pages the source keeps (persistedStrategy).
-    const persisted = cfg.strategy === 'markdown' || cfg.strategy === 'code' || cfg.strategy === 'auto' ? cfg.strategy : undefined;
-    // Assign the PROPERTY, never `opts = {...opts}`: this block runs inside
-    // `if (opts.sourceId)`, and replacing the object discards that narrowing,
-    // so three downstream call sites stop compiling.
-    if (opts.strategy === undefined) opts.strategy = persisted;
-    // An unset stored strategy selects as 'markdown' (classifySync).
-    opts.persistedStrategy = opts.strategy !== undefined && opts.strategy !== (persisted ?? 'markdown') ? persisted ?? 'markdown' : undefined;
+    // --strategy still wins, so the `--all` fan-out and the CLI flag are unchanged.
+    if (opts.strategy === undefined && typeof cfg.strategy === 'string') {
+      const persisted = cfg.strategy;
+      if (persisted === 'markdown' || persisted === 'code' || persisted === 'auto') {
+        // Assign the PROPERTY, never `opts = {...opts}`: this block runs inside
+        // `if (opts.sourceId)`, and replacing the object discards that narrowing,
+        // so three downstream call sites stop compiling.
+        opts.strategy = persisted;
+      }
+    }
     const remoteUrl = typeof cfg.remote_url === 'string' ? cfg.remote_url : null;
     if (remoteUrl) {
       const ownSrc = {
@@ -957,7 +960,6 @@ async function resolveWorkingTreeScope(
   const metafilePage = metafilePagePredicate(metafilePages,
     firstMetafileHead(diskMetafileHeads(gitContextRoot), gitMetafileHeads(gitContextRoot, commits).read), scopeRel);
   const syncOpts = { strategy: opts.strategy, includeHidden: opts.includeHidden, metafilePage };
-  if (scoped) Object.assign(syncOpts, { scopeRel });
 
   // Filtered working-tree counts. Renames decompose as add(to) + delete(from)
   // — the same decomposition the import path applies — so a rename-only dirty
@@ -1086,8 +1088,6 @@ async function computeFilteredDelta(
   // metafile is left untouched (matching the #1433 metafile-skip invariant).
   // #774: a rename whose destination LEFT the scope is the same class — the
   // old page's backing file is gone from this source's slice of the repo.
-  // #10649: under a one-off --strategy, the stored strategy still decides which pages the source keeps; a file removed from Git still retires its page.
-  const kept = (p: string) => opts.persistedStrategy !== undefined && isSelectedForRun(p, { ...syncOpts, strategy: opts.persistedStrategy });
   const renamedToUnsyncable = manifest.renamed
     .filter(r => inScope(r.from) && isSelectedForRun(r.from, syncOpts) &&
       !(inScope(r.to) && isSelectedForRun(r.to, syncOpts)) &&
@@ -1109,7 +1109,7 @@ async function computeFilteredDelta(
       // out here would orphan those rows (searchable forever). Mirror of the
       // metafile carve-out, in the opposite direction.
       ...manifest.deleted.filter(p => inScope(p) &&
-        (isSelectedForRun(p, syncOpts) || kept(p) || unsyncableReason(p, syncOpts) === 'malformed-path')),
+        (isSelectedForRun(p, syncOpts) || unsyncableReason(p, syncOpts) === 'malformed-path')),
       ...renamedToUnsyncable,
     ]),
     renamed: manifest.renamed.filter(r => inScope(r.to) && !excluded(r.to) && isSelectedForRun(r.to, syncOpts)),

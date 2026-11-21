@@ -13,7 +13,6 @@ import { chatKeyFix } from '../interop-notices.ts';
 import { evaluateAnswer, newEvidenceSinceWatermark, type EvaluatedSentence } from './freshness.ts';
 import { ANSWER_TOO_LONG_ERROR, MAX_OUTPUT_TOKENS_KEY, answerTooLongCap, chatKeyAvailable, resolveMaxOutputTokens, resolveQuestionModel, type BlockedReason, type RefreshOutcome } from './refresh.ts';
 import { pinId, pinScope, type PinRow } from './store.ts';
-import { worldOnlyFacts } from '../search/private-visibility.ts';
 import type { QuestionScope } from './identity.ts';
 
 export type Freshness = 'fresh' | 'stale' | 'awaiting_refresh' | 'refreshing' | 'archived';
@@ -34,9 +33,8 @@ export interface QuestionReceipt {
   page_materialized: boolean;
   freshness: Freshness;
   answer_revision: number;
-  /** `contradicted`: stale sentences whose evidence is unchanged but newer evidence states another value (counted in `stale` too). */
-  sentences: { total: number; fresh: number; stale: number; withheld: number; contradicted: number };
-  answer?: Array<Pick<EvaluatedSentence, 'id' | 'text' | 'origin' | 'stale' | 'reasons' | 'conflicts'>>;
+  sentences: { total: number; fresh: number; stale: number; withheld: number };
+  answer?: Array<Pick<EvaluatedSentence, 'id' | 'text' | 'origin' | 'stale' | 'reasons'>>;
   evidence_watermark: { page_generation: number; fact_id: number | null; at: string } | null;
   new_evidence_since_watermark: boolean;
   last_refresh_at: string | null;
@@ -64,14 +62,9 @@ function verifyStep(id: string): { argv: string[]; mcp: McpCall } {
   return { argv: statusArgv(id), mcp: { tool: 'questions_status', arguments: { id } } };
 }
 
-function refreshAction(id: string, why: string, full = false, onHost = false): Action {
-  const argv = ['gbrain', 'questions', 'refresh', id, ...(full ? ['--full'] : [])];
-  if (onHost) {
-    return { argv, consent: [], actor: 'user', why: `${why} This connection cannot refresh pins, so the owner runs it on the brain host.`,
-      user_message: `Refresh the pinned question on the brain host: ${argv.join(' ')}`, verify: verifyStep(id), requires_exclusive: false };
-  }
+function refreshAction(id: string, why: string, full = false): Action {
   return {
-    argv,
+    argv: ['gbrain', 'questions', 'refresh', id, ...(full ? ['--full'] : [])],
     mcp: { tool: 'questions_refresh', arguments: { id, ...(full ? { full: true } : {}) } },
     consent: [], actor: 'agent', why, verify: verifyStep(id), requires_exclusive: false,
   };
@@ -82,7 +75,7 @@ function lastAttemptFailed(pin: PinRow, prefix: string): boolean {
   return !pin.last_refresh_at || pin.last_attempt_at.getTime() >= pin.last_refresh_at.getTime();
 }
 
-export function fixFor(pin: PinRow, blocked: BlockedReason | null, freshness: Freshness, remote: boolean, refreshOnHost = false): Action | null {
+export function fixFor(pin: PinRow, blocked: BlockedReason | null, freshness: Freshness, remote: boolean): Action | null {
   const id = pinId(pin);
   switch (blocked) {
     case 'awaiting_consent':
@@ -113,24 +106,23 @@ export function fixFor(pin: PinRow, blocked: BlockedReason | null, freshness: Fr
         verify: verifyStep(id), requires_exclusive: false,
       };
     case 'refresh_failed':
-      if (answerTooLongCap(pin.last_error) !== null) return refreshAction(id, `The last refresh hit the old output cap; ${MAX_OUTPUT_TOKENS_KEY} has been raised since, so the next scheduled run retries it, or refresh it now.`, false, refreshOnHost);
-      return refreshAction(id, `The last refresh failed (${pin.last_error}); the previous answer is kept with its stale flags. A full refresh recomputes it from current evidence.`, true, refreshOnHost);
+      if (answerTooLongCap(pin.last_error) !== null) return refreshAction(id, `The last refresh hit the old output cap; ${MAX_OUTPUT_TOKENS_KEY} has been raised since, so the next scheduled run retries it, or refresh it now.`);
+      return refreshAction(id, `The last refresh failed (${pin.last_error}); the previous answer is kept with its stale flags. A full refresh recomputes it from current evidence.`, true);
     case 'no_worker':
-      return refreshAction(id, 'Nothing runs scheduled refreshes on this brain (no standing_questions cycle phase in the last 2 days and no autopilot), so the answer stays as it is until something refreshes it. Refresh it now; a recurring cycle needs the owner to install autopilot (gbrain autopilot --install), which a pin never does.', false, refreshOnHost);
+      return refreshAction(id, 'Nothing runs scheduled refreshes on this brain (no standing_questions cycle phase in the last 2 days and no autopilot), so the answer stays as it is until something refreshes it. Refresh it now; a recurring cycle needs the owner to install autopilot (gbrain autopilot --install), which a pin never does.');
     default:
       if (freshness === 'stale' || freshness === 'awaiting_refresh') {
-        return refreshAction(id, 'The answer needs a refresh; the next standing_questions cycle phase does it, or refresh it now.', false, refreshOnHost);
+        return refreshAction(id, 'The answer needs a refresh; the next standing_questions cycle phase does it, or refresh it now.');
       }
       return null;
   }
 }
 
-/** `ownerRead`: the brain owner's remote read (questions/service.ts), whose answer leaves out stale sentences and whose fix refreshes on the brain host. */
 export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
-  readableSources: string[] | null; includeAnswer: boolean; remote: boolean; refresh?: RefreshOutcome; ownerRead?: { takesHolders: string[] | undefined };
+  readableSources: string[] | null; includeAnswer: boolean; remote: boolean; refresh?: RefreshOutcome;
 }): Promise<QuestionReceipt> {
-  const evaluation = await evaluateAnswer(engine, pin, { readableSources: view.readableSources, worldFactsOnly: worldOnlyFacts(view.remote), ...(view.ownerRead ? { ownerRead: view.ownerRead } : {}) });
-  const pageId = await engine.readLivePageIdBySlug(pin.slug, pin.source_id);
+  const evaluation = await evaluateAnswer(engine, pin, { readableSources: view.readableSources });
+  const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [pin.source_id, pin.slug]);
   const leaseLive = pin.lease_token !== null && pin.lease_expires_at !== null && pin.lease_expires_at.getTime() > Date.now();
   const freshness: Freshness = pin.state === 'archived' ? 'archived'
     : leaseLive ? 'refreshing'
@@ -150,12 +142,10 @@ export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
   const id = pinId(pin);
   return {
     id, source_id: pin.source_id, slug: pin.slug, question: pin.question, scope: pinScope(pin), state: pin.state,
-    inactive_reason: pin.inactive_reason, publish_mode: pin.publish_mode, origin: pin.origin, page_materialized: pageId !== null,
+    inactive_reason: pin.inactive_reason, publish_mode: pin.publish_mode, origin: pin.origin, page_materialized: !!page,
     freshness, answer_revision: pin.answer_revision,
-    sentences: { total: pin.answer.length, fresh: evaluation.fresh, stale: evaluation.stale, withheld: evaluation.hidden,
-      contradicted: evaluation.sentences.filter(s => !s.hidden && s.reasons.includes('contradicted')).length },
-    ...(view.includeAnswer ? { answer: evaluation.sentences.filter(s => !s.hidden && !(view.ownerRead && s.stale))
-      .map(s => ({ id: s.id, text: s.text, origin: s.origin, stale: s.stale, reasons: s.reasons, ...(s.conflicts ? { conflicts: s.conflicts } : {}) })) } : {}),
+    sentences: { total: pin.answer.length, fresh: evaluation.fresh, stale: evaluation.stale, withheld: evaluation.hidden },
+    ...(view.includeAnswer ? { answer: evaluation.sentences.filter(s => !s.hidden).map(s => ({ id: s.id, text: s.text, origin: s.origin, stale: s.stale, reasons: s.reasons })) } : {}),
     evidence_watermark: pin.watermark_generation === null ? null
       : { page_generation: pin.watermark_generation, fact_id: pin.watermark_fact_id, at: pin.watermark_at?.toISOString() ?? '' },
     new_evidence_since_watermark: newEvidence,
@@ -163,7 +153,7 @@ export async function buildReceipt(engine: BrainEngine, pin: PinRow, view: {
     last_attempt_at: pin.last_attempt_at?.toISOString() ?? null,
     last_error: pin.last_error,
     blocked_reason: blocked,
-    fix: fixFor(pin, blocked, freshness, view.remote, !!view.ownerRead),
+    fix: fixFor(pin, blocked, freshness, view.remote),
     verify: verifyStep(id),
     spend_usd: Number(pin.spend_usd.toFixed(6)),
     refresh_attempts: pin.refresh_attempts,

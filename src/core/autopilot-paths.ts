@@ -382,12 +382,10 @@ export function autopilotPaused(): boolean {
   return existsSync(autopilotOperatorPauseMarkerPath()) || existsSync(autopilotPausedMarkerPath());
 }
 
-/** The recorded reason for the active pause (the operator pause first), or null exactly when autopilotPaused() is false. */
+/** The recorded reason for the active pause (the operator pause first), or null. */
 export function autopilotPauseReason(): string | null {
   for (const path of [autopilotOperatorPauseMarkerPath(), autopilotPausedMarkerPath()]) {
-    if (!existsSync(path)) continue;
-    try { return readFileSync(path, 'utf-8').trim() || 'pause marker present (no reason recorded)'; }
-    catch { return 'pause marker present (its reason could not be read)'; }
+    try { return readFileSync(path, 'utf-8').trim() || 'pause marker present (no reason recorded)'; } catch { /* not present */ }
   }
   return null;
 }

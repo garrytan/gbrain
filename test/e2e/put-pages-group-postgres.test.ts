@@ -21,7 +21,6 @@ import { localHostId, registerLocalWriter, withVerifiedLocalRegistration, type L
 import { disposePersistenceConsumer, preparePersistedMutation } from '../../src/core/persistence/service.ts';
 import { claimGroupFollowers, claimNextWrite, publicationGroupKey } from '../../src/core/persistence/journal.ts';
 import { executeClaimedGroup } from '../../src/core/persistence/group-publish.ts';
-import { sqlGroupPublishStore } from '../../src/core/engine-sql/group-publish-store.ts';
 import { OperationError } from '../../src/core/ops/contract.ts';
 import type { WriteRequest } from '../../src/core/persistence/model.ts';
 import { _resetWriteThroughCacheForTest } from '../../src/core/write-through.ts';
@@ -175,12 +174,9 @@ d('#6007 grouped put_pages publication on Postgres', () => {
     const head = (await claimNextWrite(engine, localHostId()))!;
     expect(head.slug).toBe('notes/l-1');
     const update = Promise.withResolvers<void>(), release = Promise.withResolvers<void>();
-    // Holds the claim transaction open between its locking read and its update, as a slow round trip would. The claim
-    // runs through the transaction's groupPublishStore() (engine-sql/group-publish-store.ts), so the store is built over
-    // this proxy and its statements pass the executeRaw below.
+    // Holds the claim transaction open between its locking read and its update, as a slow round trip would.
     const held = new Proxy(engine, { get(target, key) {
-      if (key === 'transactionDirect') return <T>(fn: (tx: typeof engine) => Promise<T>) => target.transactionDirect(tx => fn(new Proxy(tx, { get(inner, name, proxy) {
-        if (name === 'groupPublishStore') return async () => sqlGroupPublishStore(proxy);
+      if (key === 'transactionDirect') return <T>(fn: (tx: typeof engine) => Promise<T>) => target.transactionDirect(tx => fn(new Proxy(tx, { get(inner, name) {
         if (name === 'executeRaw') return async (sql: string, params?: unknown[]) => {
           if (sql.startsWith('UPDATE persistence_requests r SET state=')) { update.resolve(); await release.promise; }
           return inner.executeRaw(sql, params as never);

@@ -6,16 +6,16 @@
  * Order:
  *   1. GBRAIN_RUST_ENGINE_ADDON (an absolute path to a build you made with `bun run rust:build`) is the development
  *      override. It skips only the release checksum pin; engine_abi and target are still checked.
- *   2. An addon at `<home>/engines/rust/<engine_build>/<target>-<sha256>.node` whose SHA-256 equals the cached manifest of this
- *      gbrain version (`<home>/engines/rust/manifest-<version>.json`) loads. `gbrain engine install rust`
- *      (addon-install.ts) writes both, after it checks them against the release's checksums and build attestations.
+ *   2. An addon at `<home>/engines/rust/<engine_build>/<target>.node` whose SHA-256 equals the cached manifest of this
+ *      gbrain version (`<home>/engines/rust/manifest-<version>.json`) loads. Nothing in gbrain writes that cache yet:
+ *      fetching the release addon into it comes later, with content-addressed paths.
  *   3. Otherwise it refuses with rust_engine_addon_missing (not_installed). It never reaches the network.
  *
  * Every failure is `rust_engine_addon_missing` or `rust_engine_addon_mismatch`, raised before the brain is touched.
  * The addon is loaded with process.dlopen from a computed path: a literal `require('x.node')` would be bundled
  * into compiled executables, and the addon must not be inside them.
  */
-import { existsSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { gbrainPath } from '../config.ts';
 import { VERSION } from '../../version.ts';
@@ -64,37 +64,17 @@ export function defaultRustAddonLoaderDeps(): RustAddonLoaderDeps {
 }
 
 /** `<home>/engines/rust/manifest-<version>.json`: the release manifest that names the cached addon. */
-export function cachedManifestPath(rustDir: string, version: string): string {
+function cachedManifestPath(rustDir: string, version: string): string {
   return join(rustDir, `manifest-${version}.json`);
 }
 
-/**
- * `<home>/engines/rust/<engine_build>/<target>-<sha256>.node`. The SHA-256 is in the name because two releases with the
- * same engine_build (the rust/ sources) can pin different bytes, and installing one must not replace the file another
- * release's manifest names.
- */
-export function addonPath(rustDir: string, engineBuild: string, target: string, sha256: string): string {
-  return join(rustDir, engineBuild, `${target}-${sha256}.node`);
-}
-
-/** The installed addon path the cached manifest of `version` names for `target`, or null when it names none. */
-export function installedAddonPath(rustDir: string, version: string, target: string): string | null {
-  const manifest = readCachedManifest(rustDir, version);
-  const entry = manifest?.targets[target];
-  return manifest && entry ? addonPath(rustDir, manifest.engine_build, target, entry.sha256) : null;
-}
-
-/**
- * The file the loader opened for `addon`: the development override (the caller's GBRAIN_RUST_ENGINE_ADDON, passed in so this module reads no env), else the installed addon the
- * cached manifest of the running version names for the addon's target; null when neither names a file. The shadow child
- * (which records the file's digest in the evidence epoch) and the shadow drill (which must hash the same file) both call it.
- */
-export function loadedAddonPath(addon: { target?: unknown }, override: string | undefined): string | null {
-  return override?.trim() || installedAddonPath(gbrainPath('engines', 'rust'), VERSION, String(addon.target));
+/** `<home>/engines/rust/<engine_build>/<target>.node` */
+function addonPath(rustDir: string, engineBuild: string, target: string): string {
+  return join(rustDir, engineBuild, `${target}.node`);
 }
 
 /** Reads the cached manifest, or null when it is absent, unreadable or for another version. */
-export function readCachedManifest(rustDir: string, version: string): RustAddonManifest | null {
+function readCachedManifest(rustDir: string, version: string): RustAddonManifest | null {
   try {
     const manifest = parseRustAddonManifest(readFileSync(cachedManifestPath(rustDir, version), 'utf8'));
     return manifest && manifest.gbrain_version === version ? manifest : null;
@@ -109,40 +89,13 @@ interface Expected {
   manifest?: RustAddonManifest;
 }
 
-/**
- * The identity of the file at `path` (device, inode, size, change and modify times, to the nanosecond), or null when it cannot be read.
- * Two equal identities mean the same file with the same bytes, as far as one process can tell without reading it again.
- */
-export function addonFileIdentity(path: string): string | null {
-  try {
-    const st = statSync(path, { bigint: true });
-    return `${st.dev}:${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`;
-  } catch { return null; } // silent-read-ok: null is the typed marker; a caller that needs the identity treats the file as unreadable
-}
-
-/**
- * The file an addon was loaded from and that file's identity ({@link addonFileIdentity}) while it was loaded. `selection`: for a cached
- * release addon, the release manifest that chose the file and its identity when it was read; a reader that keeps the load compares it
- * with the manifest now, since a changed or removed manifest chooses another file (or none) for a new process.
- */
-export interface LoadedAddonFile { path: string; identity: string; selection?: { path: string; identity: string } }
-
-/**
- * Each addon path this process has opened, with the file's identity when it was first opened. Native code stays loaded for the life of
- * the process, and opening the same path again can return the code already loaded, whatever file is at the path now. So a later load of a
- * path whose file is no longer the first one names no file: its bytes may not be the code that runs. Process-wide, like the code it records.
- */
-const firstOpened = new Map<string, string | null>();
-
-function load(path: string, expected: Expected, deps: RustAddonLoaderDeps, before: string | null = addonFileIdentity(path), selection?: { path: string; identity: string }): { addon: RustAddon; file: LoadedAddonFile | null } {
+function load(path: string, expected: Expected, deps: RustAddonLoaderDeps): RustAddon {
   let addon: RustAddon;
   try {
     addon = deps.dlopen(path) as RustAddon;
   } catch (err) {
     throw addonMismatch('load_failed', `The Rust engine addon at ${path} could not be loaded: ${err instanceof Error ? err.message : String(err)}.`);
   }
-  if (!firstOpened.has(path)) firstOpened.set(path, before);
-  const first = firstOpened.get(path);
   if (addon?.engineAbi !== RUST_ENGINE_ABI) {
     throw addonMismatch('engine_abi', `The Rust engine addon at ${path} reports engine_abi ${String(addon?.engineAbi)}; this gbrain loads engine_abi ${RUST_ENGINE_ABI}.`);
   }
@@ -152,8 +105,7 @@ function load(path: string, expected: Expected, deps: RustAddonLoaderDeps, befor
   if (expected.manifest && addon.engineBuild !== expected.manifest.engine_build) {
     throw addonMismatch('engine_build', `The Rust engine addon at ${path} is engine_build ${String(addon.engineBuild)}; the gbrain v${expected.manifest.gbrain_version} release names ${expected.manifest.engine_build}.`);
   }
-  const after = addonFileIdentity(path); // a file that changed while it was loaded (or since it was checked, or since this process first opened the path) names no identity: its bytes may not be the code loaded
-  return { addon, file: before !== null && before === after && first === before ? { path, identity: before, ...(selection ? { selection } : {}) } : null };
+  return addon;
 }
 
 /**
@@ -161,15 +113,6 @@ function load(path: string, expected: Expected, deps: RustAddonLoaderDeps, befor
  * It is async because the release fetch that comes later is; today it never waits on anything.
  */
 export async function loadRustAddon(overrides: Partial<RustAddonLoaderDeps> = {}): Promise<RustAddon> {
-  return loadRustAddonSync(overrides);
-}
-
-/** {@link loadRustAddon} for a caller that cannot wait (the shadow status reader checks an evidence epoch against the addon this build would load). */
-export function loadRustAddonSync(overrides: Partial<RustAddonLoaderDeps> = {}): RustAddon {
-  return loadAddonAndFile(overrides).addon;
-}
-
-function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: RustAddon; file: LoadedAddonFile | null } {
   const deps: RustAddonLoaderDeps = { ...defaultRustAddonLoaderDeps(), ...overrides };
 
   const override = deps.env.GBRAIN_RUST_ENGINE_ADDON?.trim();
@@ -187,15 +130,12 @@ function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: Rus
     throw addonMissing('unsupported_target', `No Rust engine addon is published for ${target ?? 'this platform'}; releases carry ${RELEASE_ADDON_TARGETS.join(' and ')}.`);
   }
 
-  const manifestPath = cachedManifestPath(deps.rustDir, deps.version);
-  const manifestIdentity = addonFileIdentity(manifestPath); // before the read: a manifest replaced after it is seen as changed later, never the other way round
   const cached = readCachedManifest(deps.rustDir, deps.version);
   const entry = cached?.targets[target];
-  const path = cached && entry ? addonPath(deps.rustDir, cached.engine_build, target, entry.sha256) : null;
+  const path = cached && entry ? addonPath(deps.rustDir, cached.engine_build, target) : null;
   if (!cached || !entry || !path || !existsSync(path)) {
-    throw addonMissing('not_installed', `No Rust engine addon for gbrain v${deps.version} on ${target} is installed in ${deps.rustDir}. Run gbrain engine install rust to download and check it, or set GBRAIN_RUST_ENGINE_ADDON to a build from bun run rust:build.`);
+    throw addonMissing('not_installed', `No Rust engine addon for gbrain v${deps.version} on ${target} is installed in ${deps.rustDir}. Set GBRAIN_RUST_ENGINE_ADDON to a build from bun run rust:build.`);
   }
-  const checked = addonFileIdentity(path); // before the digest: a file replaced between the check and the load is not the file checked
   let digest: string;
   try {
     digest = deps.computeDigest(path);
@@ -205,7 +145,7 @@ function loadAddonAndFile(overrides: Partial<RustAddonLoaderDeps>): { addon: Rus
   if (digest !== entry.sha256) {
     throw addonMismatch('digest', `The Rust engine addon at ${path} has SHA-256 ${digest}; the gbrain v${deps.version} manifest names ${entry.sha256}.`);
   }
-  return load(path, { target, manifest: cached }, deps, checked, manifestIdentity === null ? undefined : { path: manifestPath, identity: manifestIdentity });
+  return load(path, { target, manifest: cached }, deps);
 }
 
 /** The two refusal codes {@link loadRustEngineAddon} reports; nothing else is ever caught. */
@@ -213,11 +153,7 @@ export type RustEngineAddonRefusalCode = 'rust_engine_addon_missing' | 'rust_eng
 
 /** What {@link loadRustEngineAddon} returns: the loaded addon, or the refusal it raised before touching the brain. */
 export type RustEngineAddonLoad =
-  /**
-   * `file`: the file the addon was loaded from and its identity at load time; null (or unset, for a load a caller built) when the file
-   * changed during the load. A caller that hashes the file compares that identity with the file's identity now (shadow epoch-inputs.ts).
-   */
-  | { ok: true; addon: RustAddon; file?: LoadedAddonFile | null }
+  | { ok: true; addon: RustAddon }
   | { ok: false; code: RustEngineAddonRefusalCode; reason: string; message: string };
 
 /**
@@ -225,13 +161,8 @@ export type RustEngineAddonLoad =
  * codes. Any other error (a bug, not a refusal) is re-thrown unchanged.
  */
 export async function loadRustEngineAddon(overrides: Partial<RustAddonLoaderDeps> = {}): Promise<RustEngineAddonLoad> {
-  return loadRustEngineAddonSync(overrides);
-}
-
-/** {@link loadRustEngineAddon} without the wait: the same refusals as a result, anything else re-thrown. */
-export function loadRustEngineAddonSync(overrides: Partial<RustAddonLoaderDeps> = {}): RustEngineAddonLoad {
   try {
-    return { ok: true, ...loadAddonAndFile(overrides) };
+    return { ok: true, addon: await loadRustAddon(overrides) };
   } catch (err) {
     if (err instanceof OperationError) {
       const code = err.code as string;

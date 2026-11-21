@@ -21,11 +21,10 @@
  *  - Seam: none in the cases that seed through typed members (no executeRaw: D18); the transaction members run inside
  *    `engine.transaction`. Seeded with real rows through typed writers: facts, takes and their pages, decide, review and trust
  *    proposals, the review queue, open loops, write gate holds and receipts, segmented pages, body stagings with their texts and
- *    manifest rows, saved versions of segmented pages and take proposals; the purge tombstones are read back with the typed
- *    listPurgeTombstones. Seeded and read back with a local raw fixture, because no typed writer exists and the Rust store keeps
- *    none of them: upload parts (page_body_staging_parts) and read-view digests (page_view_digests), which a Rust brain never
- *    holds because it refuses uploads, and core edit notices (core_edit_notices). Those two cases stop on the Rust arm's typed
- *    raw_sql refusal by name. The
+ *    manifest rows, and saved versions of segmented pages. Seeded with a local raw fixture, because no typed writer exists: upload
+ *    parts (page_body_staging_parts), read-view digests (page_view_digests), take proposals (take_proposals) and core edit notices
+ *    (core_edit_notices); the same cases read the tombstone tables (fact_purges, take_purges) and those four back with a raw
+ *    SELECT, because no typed reader exists. The Rust arm refuses those raw statements as typed refusals and stops there. The
  *    last case compares the statements on empty tables, so it pins their shape and the answer for no rows. Generated values (page
  *    ids, staging ids, version ids, revisions) are compared by relation or label, never by value, and a hash that only one
  *    engine's collation would order differently is sorted in the test.
@@ -270,11 +269,11 @@ describe('engine parity: fact purge plan, transaction and segment-storage statem
       await tx.insertHoldingPagePurges(SRC, 'private', 'hash-a', REQ, 'local_cli:me', 'because', [held]);
       await tx.insertHoldingPagePurges(SRC, 'private', 'hash-a', REQ, 'local_cli:me', null, [held]);
       await tx.insertHoldingPagePurges(SRC, 'private', 'hash-a', REQ, 'local_cli:me', 'because', []);
-      const first = await tx.insertTakePurge({ sourceId: SRC, subject: '*', claimHash: 'hash-a', requestId: REQ });
-      const again = await tx.insertTakePurge({ sourceId: SRC, subject: '*', claimHash: 'hash-a', requestId: REQ });
-      return { first, again };
+      await tx.insertTakePurge(SRC, '*', 'hash-a', REQ);
+      await tx.insertTakePurge(SRC, '*', 'hash-a', REQ);
+      return 'stored';
     });
-    expect(answers).toEqual({ first: true, again: false });
+    expect(answers).toBe('stored');
     return answers;
   });
 
@@ -473,9 +472,6 @@ describe('engine parity: fact purge plan, transaction and segment-storage statem
     return out;
   });
 
-  // Named stop on the Rust arm: the store keeps no page_body_staging_parts and no page_view_digests (a Rust brain refuses
-  // uploads by design, and its page window keeps no read-view digest cache), so the seed and the readback are SQL and the
-  // Rust arm stops on raw_sql there. A store-format change would be needed to keep them; it is not made.
   parityTest('listStagingPartEdges, deletePurgedStagingParts and deletePageViewDigests read and delete the upload parts and read-view digests, which have no typed writer', {
     methods: ['createSegmentedPageShell', 'openBodyStaging', 'transaction', 'listStagingPartEdges', 'listStagingsHoldingClaim', 'deletePurgedStagingParts', 'deletePageViewDigests', 'executeRaw'],
   }, async (engine, backend) => {
@@ -554,67 +550,45 @@ describe('engine parity: fact purge plan, transaction and segment-storage statem
     return out;
   });
 
-  parityTest('deletePurgeTakeProposals deletes the source\'s take proposals, of any status, whose claim is the purged one', {
-    methods: ['insertFact', 'loadPurgeTarget', 'insertTakeProposal', 'claimTakeProposal', 'readTakeProposal', 'transaction', 'deletePurgeTakeProposals'],
+  parityTest('deletePurgeTakeProposals and blankPurgeCoreEditNotices delete and blank the rows that quote a purged claim, which have no typed writer', {
+    methods: ['insertFact', 'loadPurgeTarget', 'transaction', 'deletePurgeTakeProposals', 'blankPurgeCoreEditNotices', 'executeRaw'],
   }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     const target = await fact(engine, 'Alice likes tea', { entity_slug: 'people/a' });
     const hash = (await engine.loadPurgeTarget(target, SRC))!.fact_hash;
-    // The take proposer's typed write; a claimed proposal is the accepted one.
-    const propose = async (sourceId: string, slug: string, claim: string, status: 'pending' | 'rejected' | 'accepted' = 'pending') => {
-      const id = await engine.insertTakeProposal({ sourceId, pageSlug: slug, contentHash: `h-${slug}-${claim}`, promptVersion: 'v1', proposalRunId: 'run',
-        claimText: claim, kind: 'take', holder: 'self', weight: 0.5, domain: null, dedupAgainst: [], modelId: 'm', status: status === 'rejected' ? 'rejected' : 'pending' });
-      if (status === 'accepted') expect(await engine.claimTakeProposal(id!, 'parity')).not.toBeNull();
-      return { id: id!, sourceId };
-    };
-    const ids = [
-      await propose(SRC, 'people/a', 'Alice likes tea'), await propose(SRC, 'people/a', 'alice  LIKES tea', 'rejected'), await propose(SRC, 'people/b', 'Alice likes tea', 'accepted'),
-      await propose(SRC, 'people/a', 'Alice likes coffee'), await propose('other', 'people/a', 'Alice likes tea'),
-    ];
-    const proposals = async () => (await Promise.all(ids.map(p => engine.readTakeProposal(p.id, p.sourceId))))
-      .flatMap(r => r ? [`${r.source_id}:${r.page_slug}:${r.claim_text}`] : []).sort();
-    const out = {
-      proposalsBefore: await proposals(),
-      ...(await engine.transaction(async tx => ({
-        deletedProposals: await tx.deletePurgeTakeProposals(SRC, hash),
-        deletedProposalsAgain: await tx.deletePurgeTakeProposals(SRC, hash),
-        deletedProposalsOtherHash: await tx.deletePurgeTakeProposals(SRC, 'not-a-hash'),
-      }))),
-      proposalsAfter: await proposals(),
-    };
-    expect(out).toEqual({
-      proposalsBefore: ['default:people/a:Alice likes coffee', 'default:people/a:Alice likes tea', 'default:people/a:alice  LIKES tea', 'default:people/b:Alice likes tea', 'other:people/a:Alice likes tea'],
-      deletedProposals: 3, deletedProposalsAgain: 0, deletedProposalsOtherHash: 0,
-      proposalsAfter: ['default:people/a:Alice likes coffee', 'other:people/a:Alice likes tea'],
-    });
-    return out;
-  });
-
-  // Named stop on the Rust arm: the store keeps no core_edit_notices (the core page guard writes them with a raw statement
-  // and no typed member writes or reads them), so the seed and the readback are SQL and the Rust arm stops on raw_sql
-  // there. A store-format change would be needed to keep them; it is not made.
-  parityTest('blankPurgeCoreEditNotices blanks the base text of the source\'s core edit notices that quote a purged claim, which have no typed writer', {
-    methods: ['transaction', 'blankPurgeCoreEditNotices', 'executeRaw'],
-  }, async (engine, backend) => {
-    await createSource(engine, backend, 'other');
+    // Take proposals are written by the take proposer with a raw statement; no typed member writes them.
+    const propose = (sourceId: string, slug: string, claim: string, status = 'pending') => engine.executeRaw(
+      `INSERT INTO take_proposals (source_id, page_slug, content_hash, prompt_version, proposal_run_id, claim_text, kind, holder, weight, model_id, status)
+       VALUES ($1, $2, 'h', 'v1', 'run', $3, 'take', 'self', 0.5, 'm', $4)`, [sourceId, slug, claim, status]);
+    await propose(SRC, 'people/a', 'Alice likes tea'); await propose(SRC, 'people/a', 'alice  LIKES tea', 'rejected'); await propose(SRC, 'people/b', 'Alice likes tea', 'accepted');
+    await propose(SRC, 'people/a', 'Alice likes coffee'); await propose('other', 'people/a', 'Alice likes tea');
+    const proposals = async () => (await engine.executeRaw<{ source_id: string; page_slug: string; claim_text: string }>(
+      'SELECT source_id, page_slug, claim_text FROM take_proposals ORDER BY source_id, page_slug, claim_text')).map(r => `${r.source_id}:${r.page_slug}:${r.claim_text}`).sort();
+    // Core edit notices are written by the core page guard with a raw statement; no typed member writes them.
     const notice = (sourceId: string, slug: string, baseText: string | null) => engine.executeRaw(
       `INSERT INTO core_edit_notices (source_id, slug, page_id, revision, base_revision, base_text, actor) VALUES ($1, $2, NULL, NULL, NULL, $3, 'remote:agent')`, [sourceId, slug, baseText]);
     await notice(SRC, 'core/a', 'Intro. Today Alice Likes Tea at noon.'); await notice(SRC, 'core/b', 'Nothing here'); await notice(SRC, 'core/c', null);
     await notice(SRC, 'core/d', 'alice likes tea'); await notice('other', 'core/a', 'Intro. Today Alice likes tea at noon.');
     const notices = async () => (await engine.executeRaw<{ source_id: string; slug: string; blank: boolean }>(
       'SELECT source_id, slug, base_text IS NULL AS blank FROM core_edit_notices ORDER BY source_id, slug')).map(r => `${r.source_id}:${r.slug}:${r.blank ? 'blank' : 'kept'}`).sort();
+
     const out = {
-      noticesBefore: await notices(),
+      proposalsBefore: await proposals(), noticesBefore: await notices(),
       ...(await engine.transaction(async tx => ({
+        deletedProposals: await tx.deletePurgeTakeProposals(SRC, hash),
+        deletedProposalsAgain: await tx.deletePurgeTakeProposals(SRC, hash),
+        deletedProposalsOtherHash: await tx.deletePurgeTakeProposals(SRC, 'not-a-hash'),
         blanked: await tx.blankPurgeCoreEditNotices(SRC, 'alice likes tea'),
         blankedAgain: await tx.blankPurgeCoreEditNotices(SRC, 'alice likes tea'),
         blankedNothing: await tx.blankPurgeCoreEditNotices(SRC, 'a claim nobody quoted'),
       }))),
-      noticesAfter: await notices(),
+      proposalsAfter: await proposals(), noticesAfter: await notices(),
     };
     expect(out).toEqual({
+      proposalsBefore: ['default:people/a:Alice likes coffee', 'default:people/a:Alice likes tea', 'default:people/a:alice  LIKES tea', 'default:people/b:Alice likes tea', 'other:people/a:Alice likes tea'],
       noticesBefore: ['default:core/a:kept', 'default:core/b:kept', 'default:core/c:blank', 'default:core/d:kept', 'other:core/a:kept'],
-      blanked: 2, blankedAgain: 0, blankedNothing: 0,
+      deletedProposals: 3, deletedProposalsAgain: 0, deletedProposalsOtherHash: 0, blanked: 2, blankedAgain: 0, blankedNothing: 0,
+      proposalsAfter: ['default:people/a:Alice likes coffee', 'other:people/a:Alice likes tea'],
       noticesAfter: ['default:core/a:blank', 'default:core/b:kept', 'default:core/c:blank', 'default:core/d:blank', 'other:core/a:kept'],
     });
     return out;
@@ -660,7 +634,7 @@ describe('engine parity: fact purge plan, transaction and segment-storage statem
   });
 
   parityTest('insertHoldingPagePurges and insertTakePurge store tombstones, one per holding page and claim, none twice, for the facts that hang off a holding page', {
-    methods: ['putPage', 'insertFacts', 'insertFact', 'loadPurgeTarget', 'transaction', 'insertHoldingPagePurges', 'insertTakePurge', 'listPurgeTombstoneMatches', 'listPurgeTombstones'],
+    methods: ['putPage', 'insertFacts', 'insertFact', 'loadPurgeTarget', 'transaction', 'insertHoldingPagePurges', 'insertTakePurge', 'listPurgeTombstoneMatches', 'executeRaw'],
   }, async (engine, backend) => {
     await createSource(engine, backend, 'other');
     await engine.putPage(HOLDING, note('Unattributed', 'a holding page'));
@@ -671,17 +645,18 @@ describe('engine parity: fact purge plan, transaction and segment-storage statem
     const bob = await fenced(engine, 'Bob likes tea', { source_markdown_slug: HOLDING, entity_slug: 'people/bob', visibility: 'private' });
     const aboutHolding = await fenced(engine, 'The holding page itself', { source_markdown_slug: HOLDING, entity_slug: HOLDING, visibility: 'private' });
     const ordinary = await fenced(engine, 'Ordinary fact', { source_markdown_slug: 'notes/ordinary', entity_slug: 'people/alice', visibility: 'private' });
-    // The typed tombstone listing: every column a purge stored (request id, actor, reason), in byte order.
-    const tombstones = async () => {
-      const own = await engine.listPurgeTombstones(SRC);
-      return {
-        facts: own.facts.map(r => ({ ...r, fact_hash: r.fact_hash === hash ? 'target' : r.fact_hash }))
-          .sort((x, y) => `${x.visibility}/${x.subject}/${x.fact_hash}`.localeCompare(`${y.visibility}/${y.subject}/${y.fact_hash}`)),
-        takes: own.takes.map(r => ({ ...r, claim_hash: r.claim_hash === hash ? 'target' : r.claim_hash }))
-          .sort((x, y) => `${x.subject}/${x.claim_hash}`.localeCompare(`${y.subject}/${y.claim_hash}`)),
-        elsewhere: (await engine.listPurgeTombstones('other')).facts.length,
-      };
-    };
+    // The tombstones have no typed reader, so a local raw read lists them.
+    const tombstones = async () => ({
+      facts: (await engine.executeRaw<{ subject: string; visibility: string; fact_hash: string; request_id: string; actor: string; reason: string | null }>(
+        'SELECT subject, visibility, fact_hash, request_id::text AS request_id, actor, reason FROM fact_purges WHERE source_id = $1 ORDER BY visibility, subject, fact_hash', [SRC]))
+        .map(r => ({ ...r, fact_hash: r.fact_hash === hash ? 'target' : r.fact_hash }))
+        .sort((x, y) => `${x.visibility}/${x.subject}/${x.fact_hash}`.localeCompare(`${y.visibility}/${y.subject}/${y.fact_hash}`)),
+      takes: (await engine.executeRaw<{ subject: string; claim_hash: string; request_id: string }>(
+        'SELECT subject, claim_hash, request_id::text AS request_id FROM take_purges WHERE source_id = $1 ORDER BY subject, claim_hash', [SRC]))
+        .map(r => ({ ...r, claim_hash: r.claim_hash === hash ? 'target' : r.claim_hash }))
+        .sort((x, y) => `${x.subject}/${x.claim_hash}`.localeCompare(`${y.subject}/${y.claim_hash}`)),
+      elsewhere: Number((await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM fact_purges WHERE source_id = 'other'`))[0]!.n),
+    });
     const before = await tombstones();
     const stored = await engine.transaction(async tx => {
       await tx.insertHoldingPagePurges(SRC, 'private', hash, REQ, 'local_cli:me', 'because', [alice, bob, aboutHolding, ordinary]);
@@ -691,10 +666,10 @@ describe('engine parity: fact purge plan, transaction and segment-storage statem
       await tx.insertHoldingPagePurges(SRC, 'private', 'hash-c', REQ, 'local_cli:me', 'none', [ordinary]);
       await tx.insertHoldingPagePurges(SRC, 'private', 'hash-e', REQ, 'local_cli:me', 'subject', [aboutHolding]);
       await tx.insertHoldingPagePurges(SRC, 'private', 'hash-d', REQ, 'local_cli:me', 'none', []);
-      await tx.insertTakePurge({ sourceId: SRC, subject: '*', claimHash: hash, requestId: REQ });
-      await tx.insertTakePurge({ sourceId: SRC, subject: '*', claimHash: hash, requestId: REQ2 });
-      await tx.insertTakePurge({ sourceId: SRC, subject: 'people/alice', claimHash: hash, requestId: REQ });
-      await tx.insertTakePurge({ sourceId: SRC, subject: '*', claimHash: 'hash-b', requestId: REQ });
+      await tx.insertTakePurge(SRC, '*', hash, REQ);
+      await tx.insertTakePurge(SRC, '*', hash, REQ2);
+      await tx.insertTakePurge(SRC, 'people/alice', hash, REQ);
+      await tx.insertTakePurge(SRC, '*', 'hash-b', REQ);
       return 'stored';
     });
     const matches = async (fact: string, visibility: string, entity: string | null) =>

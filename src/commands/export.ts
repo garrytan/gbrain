@@ -15,7 +15,6 @@ import { exportBodyLedger, inlineExportMarkdown, readExportPage, readExportWithd
 import { segmentedPageCeiling } from '../core/page-body/limits.ts';
 import { exportPolicyFiles } from '../core/access/policy-transfer.ts';
 import { isSegmentedPage } from '../core/page-body/page-shape.ts';
-import { replaceSignedStorageLinks, replaceSignedStorageLinksDeep, replaceSignedStorageLinksStream, type StableRefCount } from '../core/signed-storage-links.ts';
 
 function option(args: string[], name: string): string | undefined {
   const indices = args.flatMap((arg, i) => arg === name || arg.startsWith(name + '=') ? [i] : []);
@@ -40,7 +39,7 @@ export interface EscapedExportPage {
   fix: { argv: string[] } | null;
 }
 
-export interface ExportReport { pages: number; escaped: EscapedExportPage[]; signed_links_replaced: number }
+export interface ExportReport { pages: number; escaped: EscapedExportPage[] }
 
 interface ExportCollision { key: string; path: string; prior: string; source_id: string; slug: string }
 
@@ -86,9 +85,6 @@ Colliding planned paths and occupied output paths refuse (every collision is
 listed); nothing is overwritten. A page whose slug is not a portable file name
 (a ':', a Windows reserved name such as aux) is written under an escaped name
 with a slug: line, and import restores its slug.
-A signed storage link (an expiring URL with a token or signature in its query)
-is written as its stable reference (supabase://, s3:// or gs://<bucket>/<path>),
-or with its credential values replaced by REDACTED, never with its credential; gbrain files signed-url <path> makes a fresh link.
 Existing empty directories and unrelated files are preserved. There is no force option.
 The reserved .gbrain-export-status starts incomplete and ends with COMPLETE only
 after successful publication. On failure, preserve partial output and retry into
@@ -106,7 +102,6 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     stage = new ExportStage();
     const staged = stage;
     const escaped: EscapedExportPage[] = [];
-    const signedLinks: StableRefCount = { replaced: 0 };
     const collisions: ExportCollision[] = [];
     const owners = new Map<string, { source_id: string; label: string }>();
     const started = Date.now();
@@ -140,25 +135,19 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               if (existsSync(nativeFileTarget(repo, restoreFilePath(repo, key.slug, key.source_path, Number(key.source_path_bytes), await scannerSlugRootMode(tx, batchSource, repo))))) continue;
             }
             if (Number(key.bytes) > (key.segmented ? segmentedLimit : EXPORT_PAYLOAD_LIMIT)) throw new Error('Export page payload limit exceeded. No destination output was published.');
-            const read = await readExportPage(tx, key, withdrawals);
-            const page = read.page;
-            const exported = Object.defineProperties({}, Object.getOwnPropertyDescriptors(page)) as typeof page;
-            Object.assign(exported, { title: replaceSignedStorageLinks(page.title, signedLinks), frontmatter: replaceSignedStorageLinksDeep(page.frontmatter ?? {}, signedLinks) });
-            const snapshot = { page: exported, tags: read.tags.map(tag => replaceSignedStorageLinks(tag, signedLinks)) };
+            const snapshot = await readExportPage(tx, key, withdrawals);
+            const page = snapshot.page;
             const label = `${page.source_id}:${page.slug}`;
             const raw = Number(key.raw_count) ? await tx.getRawData(page.slug, undefined, { sourceId: page.source_id, includeDeleted: true }) : [];
             try {
               if (isSegmentedPage(page)) {
                 streamedBytes += Number(key.bytes);
-                const head = segmentedExportHead(snapshot, target.escaped);
-                const body = segmentedExportMarkdown(tx, page, exportBodyLedger(page.slug, withdrawals), '');
-                await staged.addStream(target.path, Number(key.bytes), segmentedLimit, replaceSignedStorageLinksStream((async function* () { yield head; yield* body; })(), signedLinks));
-              } else {
-                staged.add(target.path, 'file', replaceSignedStorageLinks(inlineExportMarkdown(snapshot, target.escaped), signedLinks));
-              }
+                await staged.addStream(target.path, Number(key.bytes), segmentedLimit,
+                  segmentedExportMarkdown(tx, page, exportBodyLedger(page.slug, withdrawals), segmentedExportHead(snapshot, target.escaped)));
+              } else staged.add(target.path, 'file', inlineExportMarkdown(snapshot, target.escaped));
               owners.set(target.path, { source_id: page.source_id, label });
               if (raw.length) {
-                staged.add(target.rawPath, 'file', JSON.stringify(replaceSignedStorageLinksDeep(Object.fromEntries(raw.map(row => [row.source, row.data])), signedLinks), null, 2) + '\n');
+                staged.add(target.rawPath, 'file', JSON.stringify(Object.fromEntries(raw.map(row => [row.source, row.data])), null, 2) + '\n');
                 owners.set(target.rawPath, { source_id: page.source_id, label });
               }
             } catch (error) {
@@ -187,8 +176,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
     progress.finish();
     console.log(`${restoreOnly ? 'Restored' : 'Exported'} ${stage.pages} pages to ${outDir}/`);
     printEscaped(escaped);
-    if (signedLinks.replaced) console.log(`${signedLinks.replaced} signed storage link(s) were written without their expiring credentials, as stable references (supabase://, s3:// or gs://), as the link without its query, or with REDACTED in place of each credential; gbrain files signed-url <path> makes a fresh link.`);
-    return { pages: stage.pages, escaped, signed_links_replaced: signedLinks.replaced };
+    return { pages: stage.pages, escaped };
   } catch (error) {
     console.error(`Error: Export failed: ${(error as Error).message}\nNo complete export was produced. If ${'.gbrain-export-status'} exists without a final COMPLETE line, the destination is incomplete. Preserve its files and retry into a fresh directory. See docs/storage-tiering.md#safe-export.`);
     if (stage) { stage.close(); stage = undefined; }

@@ -41,8 +41,6 @@ Five kinds of caller read a brain:
 | fact `visibility: private` | reads | reads | hidden | hidden | hidden |
 | page or fact in an owner-only source (`imessage`, `owner_only: true`), or derived from one | reads | reads | hidden | hidden | hidden, under every relaxation |
 
-The key must be written exactly `readable_by` (lowercase, with an underscore). A page that spells it another way (`Readable_By`, `readable-by`, `readableBy`) would be read as having no restriction, so `put_page`, `edit_page` and `capture` refuse it with [`readers_noncanonical`](write-refusals.md#readers_noncanonical), and sync and import hold the file.
-
 "Hidden" means the same `not_found` a missing page gets, on every read path (get_page, search, query, recall, lists,
 links, timelines, versions). Designations govern readers, not processing: restricted pages are embedded
 with the brain's configured embedding provider like any other page. See
@@ -111,25 +109,16 @@ keeps `restricted`, `confidential` and `confidentiality` as real restrictions
 Any other value of `access` or `confidentiality` is ignored: `access: personal`, a confidentiality value naming a
 health record, or free text such as `access: "PRIVATE - do not share"` makes nothing private. A page that carries one
 and no `visibility` reads like an unlabelled page: every remote caller of its source can read it (unless `readable_by`
-or a folder rule limits it), and on a source with a git checkout an unrecognized label does not keep it out of git, so it can be
-committed and pushed to the brain's git remote. When `visibility.honor_aliases` is turned off, recognized alias values
-such as `access: private` are also ignored for remote visibility (while still keeping the page out of git on
-`canonical: git` sources, not ordinary non-canonical checkouts). gbrain does not add values to the lists or rewrite
-the label.
+or a folder rule limits it), and on a source with a git checkout the label does not keep it out of git, so it can be
+committed and pushed to the brain's git remote. gbrain does not add values to the lists or rewrite the label.
 
 Instead it says so. A `put_page`, `gbrain import` or `gbrain sync` that stores such a page carries one
 `privacy_label_ignored` safety notice: it names the key and the value (an import or sync counts pages by value and names
-no page), omits the notice on a repo-less source when `readable_by` or a folder rule already limits remote readers
-(on a git-backed source, `put_page` and doctor still warn with a git-only message for unrecognized labels because
-member and folder access do not govern git placement), leaves out the git-exposure claim on a repo-less source and on
-recognized alias values of `canonical: git` sources when `visibility.honor_aliases` is off, and its fix asks the user
-before adding `visibility: private`. `gbrain doctor --only privacy_label_ignored` applies the same rules and counts the stored
-pages by value: a value containing private, confidential, secret, restricted, personal, health, therapy, sensitive,
-classified, privileged, medical, PII, do not share, eyes-only or owner-only (any case, as a word of its own or in a
-compound such as `trade secrets`, `topsecret`, `psychotherapy notes`, `privateNotes`, `mentalHealth` or
-`strictlyConfidential`, and not negated as in `non-confidential`, `not private` or `unrestricted`) is a warning, any
-other value is information, and the fix is the read-only listing `gbrain list --where <key>=<value> --json`. To keep
-such a page private, add `visibility: private` to its frontmatter.
+no page), leaves out the git sentence on a repo-less source, and its fix asks the user before adding
+`visibility: private`. `gbrain doctor --only privacy_label_ignored` counts the stored pages by value: a value containing
+private, confidential, secret, restricted, personal, health or therapy (any case) is a warning, any other value is
+information, and the fix is the read-only listing `gbrain list --where <key>=<value> --json`. To keep such a page private,
+add `visibility: private` to its frontmatter.
 
 ### Derived pages and lineage
 
@@ -371,34 +360,6 @@ purpose. A count that fails prints "count unknown" with `gbrain doctor --only op
 setup carries on. A one-person brain, or one with `access.serves` set to `one`, runs no count, and
 `gbrain access serves --no-open-pages` skips it. `--labelled-only` is
 opt-in and never applies to the owner: with the owner in the roster the run is BLOCKED before anything is written.
-
-### What no one can reach any more
-
-Doctor also warns, read-only, about the opposite problem: a shared source no enabled member's key reads
-(`access_shared_source_unread`), pages no enabled member reads, such as a leaver's pages
-(`access_pages_read_by_nobody`, see [member handover](member-handover.md)), and live keys of disabled or removed members
-(`access_disabled_member_credentials`). Each names a count, a few examples and a read-only command to look closer; the
-fixes are in [troubleshooting](troubleshooting.md#access-reach).
-
-### Who read what (`gbrain access log`, `gbrain access who-read`)
-
-Reads a member or an audience makes are logged: a read through a credential or stdio server bound to a member that
-is not the owner, a read that asserts an audience (`on_behalf_of`), and every enforced member CLI read. A row holds the
-time, the member or audience, the operation, the transport (`http`, `stdio` or `cli`), the result code (`ok` or the
-refusal's code) and the ids of the pages the read returned (search, query, recall, `get_page` and `fetch` return
-pages, `get_page` with `as_of` included; other reads, `get_page` with `known_as_of` among them, log no ids). It never holds page text, query terms or any other argument. A call refused before it
-reaches the operation and a read made at an attested scope write no row. Search and recall ids are noted before the
-response is trimmed to fit, so a row can list a page the caller did not end up receiving.
-
-```bash
-gbrain access log --member alice-example --since 7d      # her reads, and the audiences that named her
-gbrain access who-read notes/renewal-notes --since 30d   # who read this page, how often and when
-```
-
-Owner reads and unbound reads are not logged, so a brain with no members writes nothing and the owner's reads cost
-nothing extra. The rows are written after the response, in batches; a failed write drops its rows with one warning and
-never fails the read, and a hard kill loses what was still buffered. The log keeps a year and at most a million rows,
-oldest first. It lives in the database (`access_read_log`), so it works the same on a repo-less brain.
 
 ## Related
 

@@ -27,7 +27,6 @@ import { describe, expect } from 'bun:test';
 import { parityArms } from './engine-parity/harness.ts';
 import { testBackends } from './helpers/test-backends.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { reportsCapability } from '../src/core/rust-engine/store-members/catalog.ts';
 import type { Check } from '../src/commands/doctor.ts';
 import type { DoctorContext, DoctorEntry } from '../src/commands/doctor/context.ts';
 import { functionSearchPathEntry } from '../src/commands/doctor/checks/function-search-path.ts';
@@ -36,6 +35,7 @@ import { plannerStatsEntry } from '../src/commands/doctor/checks/planner-stats.t
 import { databaseEncodingEntry } from '../src/commands/doctor/checks/database-encoding.ts';
 import { sessionLaneBudgetEntry } from '../src/commands/doctor/checks/session-lane.ts';
 import { ownerHostStaleEntry } from '../src/commands/doctor/checks/owner-host-stale.ts';
+import { embeddingColumnRegistryEntry } from '../src/commands/doctor/checks/embedding-health.ts';
 import { rlsEntry, rlsEventTriggerEntry } from '../src/commands/doctor/checks/schema-health.ts';
 import { jsonbIntegrityCheck, pagesUpsertArbiterCheck, pgvectorCheck } from '../src/commands/doctor/checks/core-health.ts';
 import { checkManagedGuardSchemaDrift } from '../src/commands/doctor/checks/managed-guard.ts';
@@ -51,16 +51,6 @@ const ctxFor = (engine: BrainEngine) =>
 
 async function runEntry(engine: BrainEngine, entry: DoctorEntry): Promise<Check[]> {
   return (await entry.run(ctxFor(engine))) as Check[];
-}
-
-/** The explicit fixture for an engine that does not report `drop`: the same engine, its capability list without them. */
-function withoutCapabilities<E extends BrainEngine>(engine: E, drop: readonly string[]): E {
-  const without = new Set([...engine.capabilities].filter((c) => !drop.includes(c)));
-  return new Proxy(engine, { get: (target, prop) => {
-    if (prop === 'capabilities') return without;
-    const value = Reflect.get(target, prop, target);
-    return typeof value === 'function' ? value.bind(target) : value;
-  } });
 }
 
 /** What every arm shares: the check answered, and under which name. The per-arm answer is asserted beside it. */
@@ -117,13 +107,14 @@ describe('engine parity: catalog probes', () => {
     return { checks, gaps };
   });
 
-  parityTest('relation catalog: the column, index, JSONB, guard, upsert-index and brainstorm checks answer (skipped on Rust)', { methods: [] }, async (engine, backend) =>
+  parityTest('relation catalog: the column, index, JSONB, guard and upsert-index checks answer (skipped on Rust)', { methods: [] }, async (engine, backend) =>
     group(engine, backend, [
       ['managed_guard_schema_drift', () => checkManagedGuardSchemaDrift(engine), 'no_relation_catalog'],
       ['persistence_request_indexes', () => requestIndexesCheck(engine), 'no_planner'],
       ['jsonb_integrity', () => jsonbIntegrityCheck(engine), 'no_jsonb_storage'],
       ['pages_upsert_arbiter', () => pagesUpsertArbiterCheck(engine), 'store_keyed_pages'],
       ['brainstorm_health', () => checkBrainstormHealth(engine), 'no_relation_catalog'],
+      ['embedding_column_registry', () => runEntry(engine, embeddingColumnRegistryEntry), 'no_column_types'],
     ]));
 
   parityTest('pg_policy and server settings: the row-policy and encoding checks answer without a SQL read on Rust', { methods: [] }, async (engine, backend) => {
@@ -154,19 +145,6 @@ describe('engine parity: catalog probes', () => {
     const result = await answered(() => runEntry(engine, ownerHostStaleEntry));
     if (!result.answered) return result;
     const [check] = result.checks;
-    // The released state: the Rust store keeps the journal and serves managed mode, so the check reads the owner hosts
-    // through the topology store (no skip).
-    if (backend === 'rust') expect({ status: check?.status, outcome: (check?.details as { outcome?: unknown } | undefined)?.outcome, reason: (check?.details as { reason?: unknown } | undefined)?.reason })
-      .toEqual({ status: 'ok', outcome: undefined, reason: undefined });
-    return { answered: true, names: result.checks.map((c) => c.name), status: check?.status };
-  });
-
-  parityTest('tableExists: an engine without the journal capabilities keeps no managed write journal', { methods: [] }, async (engine, backend) => {
-    // The explicit no-capabilities fixture: this engine seen without persistence_journal and managed_persistence.
-    const bare = withoutCapabilities(engine, ['persistence_journal', 'managed_persistence']);
-    const result = await answered(() => runEntry(bare, ownerHostStaleEntry));
-    if (!result.answered) return result;
-    const [check] = result.checks;
     if (backend === 'rust') expect({ status: check?.status, message: check?.message }).toEqual({ status: 'ok', message: 'This brain keeps no managed write journal.' });
     return { answered: true, names: result.checks.map((c) => c.name), status: check?.status };
   });
@@ -185,23 +163,11 @@ describe('engine parity: catalog probes', () => {
     if (!result.answered) return result;
     const [check] = result.checks;
     if (backend === 'rust') {
-      // The Rust store reports vector_search (this expectation was stale before the journal flip: it failed on the unflipped head too).
-      expect({ status: check?.status, message: check?.message }).toEqual({ status: 'ok', message: 'Vector search is served by the engine store (no pgvector extension)' });
-    } else {
-      expect(skipped(check)).toBe(false);
-    }
-    return { answered: true, name: check?.name, status: check?.status };
-  });
-
-  parityTest('pgvector: an engine store without vector_search skips the check, naming the capability', { methods: [] }, async (engine, backend) => {
-    const result = await answered(() => pgvectorCheck(withoutCapabilities(engine, ['vector_search'])));
-    if (!result.answered) return result;
-    const [check] = result.checks;
-    if (backend === 'rust') {
+      // The Rust store does not report vector_search yet: skipped, naming the capability.
       expect({ skipped: skipped(check), capability: (check?.details as { capability?: unknown })?.capability }).toEqual({ skipped: true, capability: 'vector_search' });
     } else {
       expect(skipped(check)).toBe(false);
     }
-    return { answered: true, name: check?.name };
+    return { answered: true, name: check?.name, status: check?.status };
   });
 });

@@ -59,9 +59,10 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
     sourceIds: ctx.auth?.sourceId ? [ctx.auth.sourceId]
       : ctx.remote !== false && ctx.sourceId ? [ctx.sourceId] : undefined,
   };
-  // The grant rows through typed members (engine-sql/access-grants.ts); `lock` is the cancel path's FOR SHARE.
+  const suffix = lock ? ' FOR SHARE' : '';
   if (principal.kind === 'oauth_client') {
-    const row = await ctx.engine.readOAuthClientReceiptGrant(principal.id, { lock });
+    const [row] = await ctx.engine.executeRaw<{ scope: string; deleted_at: unknown; allowed_operations: string[] | null; source_id: string | null; bound_slug_prefixes: string[] | null }>(
+      `SELECT scope,deleted_at,allowed_operations,source_id,bound_slug_prefixes FROM oauth_clients WHERE client_id=$1${suffix}`, [principal.id]);
     if (!row || row.deleted_at != null || typeof row.scope !== 'string' || !hasScope(row.scope.split(/\s+/), 'write')
       || !operationAllowed(row.allowed_operations, operation)
       || row.bound_slug_prefixes != null && !stringArray(row.bound_slug_prefixes)) throw denied();
@@ -69,11 +70,10 @@ async function receiptAccess(ctx: OperationContext, operation: ReceiptOperation,
     access.slugPrefixes = intersectPrefixes(access.slugPrefixes, row.bound_slug_prefixes);
     access.sourceIds = intersection(access.sourceIds, row.source_id ? [row.source_id] : []);
   } else if (principal.kind === 'legacy_token') {
-    const row = await ctx.engine.readAccessTokenReceiptGrant(principal.id, { lock });
+    const [row] = await ctx.engine.executeRaw<{ scopes: unknown; revoked_at: unknown }>(
+      `SELECT scopes,revoked_at FROM access_tokens WHERE id=$1${suffix}`, [principal.id]);
     if (!row || row.revoked_at != null || !hasScope(normalizeTokenScopes(row.scopes) ?? ['read', 'write', 'admin'], 'write')) throw denied();
   } else if (principal.kind === 'local_cli' || principal.kind === 'local_stdio') {
-    // The registration row through the typed member every engine serves (engine-sql/persistence-state.ts); `lock` is
-    // the cancel path's FOR SHARE, so a revocation waits for the cancel.
     const row = await ctx.engine.readLocalWriterRow(principal.id, { lock });
     const lane = principal.kind === 'local_cli' ? 'cli' : 'stdio';
     if (!row || row.revoked_at != null || row.lane !== lane || (ctx.remote !== false) !== (lane === 'stdio')
@@ -100,7 +100,7 @@ async function hostOperatorReceipt(ctx: OperationContext, access: ReceiptAccess,
   if (ctx.remote !== false || ctx.auth || ctx.viaSubagent === true || access.principal.kind !== 'local_cli') return null;
   const { currentVerifiedLocalWriter } = await import('../persistence/identity.ts');
   if (currentVerifiedLocalWriter()?.remote) return null;
-  const rows = await ctx.engine.readWriteRequestsByRequestId(requestId);
+  const rows = await ctx.engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid LIMIT 2', [requestId]);
   const row = rows.length === 1 ? rows[0]! : null;
   if (!row || row.principal_kind === 'local_cli' || row.principal_kind === 'local_stdio') return null;
   if (access.sourceIds && !access.sourceIds.includes(row.source_id)) return null;
@@ -147,8 +147,7 @@ async function publicReceipt(ctx: OperationContext, row: WriteRequest, facts?: W
     processingOptions: intent?.processingOptions, syncOptions: intent?.syncOptions, repoPath: intent?.repoPath }) : null;
   // #5929: a trusted local reader learns when the owner that ran the attempt is on another build.
   const mismatch = ctx.remote === false ? (await import('../persistence/publication-failure.ts')).ownerBuildMismatch(row.error_detail, (await import('../../version.ts')).VERSION) : null;
-  // Only a trusted local reader sees a stored withdrawal's detail; a remote reader gets the receipt without it.
-  const withdrawn = ctx.remote === false ? (await import('../facts/withdrawal.ts')).withdrawnFromDetail(row.error_detail) : undefined;
+  const withdrawn = (await import('../facts/withdrawal.ts')).withdrawnFromDetail(row.error_detail);
   const diagnostic = isWriteErrorCode(row.error_code) ? writeFailureDiagnostic(row.error_code, row.error_message) : null;
   // #6650: the classification the receipt's own columns support, with the structured next step (verify is read-only).
   const terminal = isTerminalOrRecovering(row) ? (await import('../persistence/terminal-classify.ts')).classifyTerminal({ request_id: row.request_id, source_id: row.source_id,

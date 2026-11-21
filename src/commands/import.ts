@@ -1,5 +1,4 @@
 import { writeJsonDocument } from '../core/cli-force-exit.ts';
-import { recordF6SyncCommitted } from '../core/facts/f6-incremental.ts';
 import { cliRenderContext, renderNotice } from '../core/agent-output.ts';
 import { ignoredPrivacyLabelRunNotice } from '../core/search/ignored-privacy-labels.ts';
 import { importFenceTally, type FencesNormalized } from '../core/fence-repair/report.ts';
@@ -27,7 +26,7 @@ import {
   isImageFilePath as isImageFilePathFromSync,
   matchesAnyGlob,
   pruneDir,
-  isPathPruned, isRetiredAtomPath,
+  isPathPruned,
   isSyncMetafile,
   DEFAULT_METAFILE_PAGES_MODE, readMetafilePagesMode, type MetafilePagesMode,
   type SyncStrategy,
@@ -53,10 +52,7 @@ import { managedRootMarkerFor } from '../core/persistence/root-registry.ts';
 import { readManagedModeTyped } from '../core/persistence/ownership.ts';
 import { readPageBodyPolicy } from '../core/page-body/limits.ts';
 import { importSourceRefusal } from './import-source-refusal.ts';
-import { requestSignal } from '../core/request-signal.ts';
 import { rethrowCapabilityRefusal } from '../core/engine-capability-refusal.ts';
-import { usesPostgresImportWorkers } from '../core/sync-concurrency.ts';
-import { wrapShadowSibling } from '../shadow/state.ts';
 
 /** Return a refusal when an import target lies outside every admitted root. */
 export function configuredRootImportError(dir: string, configuredRoots: string[]): string | null {
@@ -277,7 +273,7 @@ export async function runImport(
     commit?: string; /** GBRA-217: a full sync's reason and history-gap note per file (absolute path) for the snapshot its import archives. */ history?: (filePath: string) => import('../core/page-state/versions.ts').VersionHistory | undefined;
     strategy?: SyncStrategy;
     sourceId?: string;
-    managedBookmark?: boolean; /** #8079: managed plain-directory sync, whose imports never replace a database-only edit. */ plainDirectorySync?: boolean;
+    managedBookmark?: boolean;
     /** GST-2462: the run the privacy_label_ignored notice names. */ noticeRun?: 'sync';
     /** Paths the caller keeps out of this run (#5988 holds, #8620 reserved skill paths); skipped without importing, not failures. */
     heldPaths?: Pick<ReadonlySet<string>, 'has'>;
@@ -749,7 +745,7 @@ export async function runImport(
       // unreachable when the gate is off; defense-in-depth check anyway.
       if (settled?.status === 'rejected') throw settled.reason;
       const result = settled ? settled.value : company ? await importCompanyBrainFile(eng, filePath, sourceId!) : managedImport
-        ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync })
+        ? await importManagedFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot })
         : isImageFilePath(relativePath) && process.env.GBRAIN_EMBEDDING_MULTIMODAL === 'true'
         ? await importImageFile(eng, filePath, importRelPath, { noEmbed, sourceId })
         : await importFile(eng, filePath, importRelPath, { noEmbed, sourceId, activePack: importActivePack, bodyPolicy, firstCommitAt: firstCommits?.get(filePath), history: opts.history?.(filePath) });
@@ -767,7 +763,6 @@ export async function runImport(
         imported++;
         chunksCreated += result.chunks;
         importedSlugs.push(result.slug);
-        recordF6SyncCommitted(result.slug);
         // v0.33.2: path-based checkpoint — record only on success.
         completed.add(relativePath);
         succeededPaths.push(importRelPath); // #3839
@@ -864,7 +859,7 @@ export async function runImport(
 
   async function processBatch(eng: BrainEngine, batch: string[]) {
     const settled = batch.length > 1 && !signal?.aborted ? await settleManagedImportBatch(eng, batch, file => opts.slugRoot ? relative(opts.slugRoot, file)
-      : relative(importRoot, file), rel => !!opts.heldPaths?.has(rel), { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot, plainDirectorySync: opts.plainDirectorySync }) : undefined;
+      : relative(importRoot, file), rel => !!opts.heldPaths?.has(rel), { noEmbed, sourceId, activePack: importActivePack, signal, slugRoot: opts.slugRoot }) : undefined;
     for (const [i, file] of batch.entries()) await processFile(eng, file, settled?.[i]);
   }
   let workerError: unknown;
@@ -875,7 +870,7 @@ export async function runImport(
       // string sniff) and fall back to serial when database_url is unset. Both
       // checks belt-and-suspenders so we never crash on a null assertion.
       const config = loadConfig();
-      if (!config?.database_url || !usesPostgresImportWorkers(engine.kind, config.database_url)) {
+      if (engine.kind === 'pglite' || !config?.database_url) {
         for (let i = 0, batch: string[]; i < files.length && !signal?.aborted; i += batch.length) await processBatch(engine, batch = nextImportBatch(files, i, managedImport && !company));
       } else {
         const { PostgresEngine } = await import('../core/postgres-engine.ts');
@@ -896,7 +891,7 @@ export async function runImport(
             if (signal?.aborted) break;
             const eng = new PostgresEngine();
             await connectWithRetry(eng, { database_url: databaseUrl, poolSize: workerPoolSize }, { retryConnectTimeout: true });
-            workerEngines.push(wrapShadowSibling(engine, eng)); // shadow mode samples, follows and observes a worker's writes as the primary's
+            workerEngines.push(eng);
           }
 
           // Thread-safe queue: atomic index counter (JS is single-threaded; the
@@ -979,8 +974,7 @@ export async function runImport(
   // compares to import size; warns at >=10% untyped. The doctor
   // schema_pack_consistency check (also T7) gives the persistent surface.
   // Best-effort: query failure is non-fatal.
-  // Skipped for a cancelled request: the count statement used to refuse one, and `getStats` would send its queries.
-  if (imported > 0 && !requestSignal()?.aborted) {
+  if (imported > 0) {
     try {
       const sid = sourceId ?? 'default';
       // pages.type is NOT NULL, so the untyped pages are the empty-type bucket.
@@ -1143,7 +1137,10 @@ export async function runImport(
   const totalMalformed = malformedExcluded.length + malformedFileSkips;
   if (sourceId && failures.length === 0 && totalMalformed === 0 && !opts.managedBookmark && !managedImport) {
     try {
-      const row = await engine.readSourceRow(sourceId);
+      const [row] = await engine.executeRaw<{ local_path: string | null; config: unknown }>(
+        `SELECT local_path, config FROM sources WHERE id = $1`,
+        [sourceId],
+      );
       const { sourceConfigHasRemoteUrl, parseSourceConfig } = await import('../core/sources-load.ts');
       // Connector-managed sources (config.kind: github/google, v0.47 API-backed
       // shapes) own their last_sync_at via the connector's sync path — a google
@@ -1181,9 +1178,7 @@ export async function runImport(
       }
       if (row?.local_path && coversRegisteredRoot && !sourceConfigHasRemoteUrl(row.config) && !isGitTracked && !isConnectorManaged) {
         throwIfInterrupted();
-        // A typed member, not raw SQL: an engine that runs no SQL (Rust) would refuse the statement and the catch
-        // below would swallow it, leaving the folder source "never synced".
-        await engine.markSourceSynced(sourceId);
+        await engine.executeRaw(`UPDATE sources SET last_sync_at = now() WHERE id = $1`, [sourceId]);
       }
     } catch (error) {
       if (error instanceof ImportAbortError) throw error;
@@ -1313,7 +1308,7 @@ function isCollectibleForWalker(
   // segment to waive there — that route's directory-level prune already ran
   // via unmodified `pruneDir` before a file entry is ever reached; see
   // `isPathPruned`'s doc comment for that scope note.)
-  if (isPathPruned(relPath, includeHidden)) return false;
+  if (isPathPruned(path, includeHidden)) return false;
 
   // Malformed filenames (brackets / control chars — markdown-link syntax as a
   // literal filename) are rejected on BOTH collection routes, same as
@@ -1478,7 +1473,6 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
       }
 
       if (stat.isDirectory()) {
-        if (!opts.includeHidden?.length && isRetiredAtomPath(relative(dir, full).split(sep).join('/'))) continue;
         const inodeKey = `${stat.dev}:${stat.ino}`;
         if (visitedInodes.has(inodeKey)) {
           console.warn(`[gbrain] walker cycle detected at ${full}; skipping`);
@@ -1492,7 +1486,7 @@ export function collectSyncableFiles(dir: string, opts: CollectOpts = {}): strin
         // bracket directory segment above a clean-named markdown file).
         const rel = relative(dir, full);
         if (hasMalformedPathSegment(rel)) { opts.onExcluded?.(rel); continue; }
-        if (!isCollectibleForWalker(entry, strategy, multimodalOn, opts.includeHidden, metafilePage, rel.split(sep).join('/'))) continue;
+        if (!isCollectibleForWalker(entry, strategy, multimodalOn, undefined, metafilePage, rel.split(sep).join('/'))) continue;
         files.push(full);
       }
     }

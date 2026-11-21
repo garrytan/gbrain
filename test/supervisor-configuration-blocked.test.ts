@@ -198,10 +198,8 @@ process.exit(1);`);
     const supervisorModule = pathToFileURL(join(import.meta.dir, '../src/core/minions/child-worker-supervisor.ts')).href;
     const workerPidFile = join(root, 'worker.pid');
     const worker = join(root, 'worker.ts');
-    // Written aside and renamed into place: the poll below sees no file or the whole pid, never the empty file writeFileSync creates before it writes.
-    writeFileSync(worker, `import {renameSync,writeFileSync} from 'node:fs';
-writeFileSync(${JSON.stringify(`${workerPidFile}.tmp`)},String(process.pid));
-renameSync(${JSON.stringify(`${workerPidFile}.tmp`)},${JSON.stringify(workerPidFile)});
+    writeFileSync(worker, `import {writeFileSync} from 'node:fs';
+writeFileSync(${JSON.stringify(workerPidFile)},String(process.pid));
 setInterval(()=>{},1000);`);
     const ownerScript = join(root, 'owner.ts');
     writeFileSync(ownerScript, `import {OwnerProcessingState} from ${JSON.stringify(statusModule)};
@@ -339,13 +337,9 @@ catch(error){appendFileSync(${JSON.stringify(join(root, 'publication-failures'))
     const state = new OwnerProcessingState('supervisor', 'fixture');
     const reporter = pathToFileURL(join(import.meta.dir, '../src/commands/jobs-readiness.ts')).href;
     const worker = join(root, 'late-ready.ts');
-    // The handler is armed before the reporter module loads, so a timeout signal that lands while a loaded runner is still
-    // loading it is handled once the load finishes. The kill grace is the production one: the worker exits from its handler,
-    // so a passing run never waits on it.
     writeFileSync(worker, `import {writeFileSync} from 'node:fs';
-const reporter=import(${JSON.stringify(reporter)});
-process.on('SIGTERM',async()=>{
- const {reportWorkerReady}=await reporter;
+import {reportWorkerReady} from ${JSON.stringify(reporter)};
+process.on('SIGTERM',()=>{
  try {reportWorkerReady();writeFileSync(${JSON.stringify(join(root, 'late-admission'))},'unexpected');}
  catch(error){writeFileSync(${JSON.stringify(join(root, 'late-refusal'))},String(error));}
  process.exit(1);
@@ -354,7 +348,7 @@ setInterval(()=>{},1000);`);
     let timeouts = 0;
     const sup = new ChildWorkerSupervisor({
       cliPath: process.execPath, args: [worker], processingState: state,
-      maxCrashes: 1, hardStopMaxCrashes: 1, _startupReadyTimeoutMs: 1000,
+      maxCrashes: 1, hardStopMaxCrashes: 1, _startupReadyTimeoutMs: 1000, _startupKillGraceMs: 1000,
       isStopping: () => false, onMaxCrashesExceeded: () => {},
       onEvent: event => { if (event.kind === 'worker_startup_timeout') timeouts++; },
     });

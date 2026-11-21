@@ -16,15 +16,13 @@
  * changes. `releasePartialDispositions` runs before discovery with the current
  * cap and clears the records a raised cap supersedes.
  */
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { BrainEngine } from '../engine.ts';
 import type { SqlEngine } from '../persistence/model.ts';
 import { truncateUtf8 } from '../text-safe.ts';
 import { corpusTextForExtraction } from '../context/corpus-segments.ts';
 import { AtomPageStateError, type AtomPageInput } from './extract-atoms-page-state.ts';
-import { EXTRACTION_PIPELINE_VERSION, planExtraction, type ExtractionPlan, type StoredWatermark } from '../extraction-watermark.ts';
-import { sanitizeRemoteBody } from '../remote-body.ts';
-import { createHash } from 'node:crypto';
+import { planExtraction, type ExtractionPlan, type StoredWatermark } from '../extraction-watermark.ts';
+import { publicBody } from '../mentions/aliases.ts';
 
 export const DEFAULT_EXTRACT_MAX_INPUT_CHARS = 50_000;
 export const EXTRACT_MAX_INPUT_CHARS_KEY = 'cycle.extract_atoms.max_input_chars';
@@ -59,8 +57,6 @@ export interface ExtractAtomsInput {
   inputChars: number;
   /** A page's watermark plan (extraction-watermark.ts), stored once the item's extraction succeeded. */
   plan?: ExtractionPlan;
-  /** A page's whole model input under this extractor version, stored with a complete scan (GST-4020: an edit that leaves it unchanged reuses the atoms). */
-  inputSha256?: string;
 }
 
 /**
@@ -70,27 +66,20 @@ export interface ExtractAtomsInput {
  * Large pages A7: a page whose stored watermark still matches its body reads
  * the text appended since (`watermark`); a tail read is partial input too, so
  * the #6503 disposition holds (no completion stamp, nothing retired).
- * A page is read as a world reader sees it (`sanitizeRemoteBody` over its
- * canonical body: the takes fence, facts rows other than world, withdrawn rows
- * and `omitRows`, the world rows held from world readers (GST-2891), removed),
- * so neither the prompt, the atoms nor a verified quote can carry a row a
- * remote read of the page hides; the cap and the watermark apply to that text.
+ * A page is read as a world reader sees it (`publicBody`: facts fence rows
+ * other than world and the takes fence removed), so neither the prompt, the
+ * atoms nor a verified quote can carry a row a remote read of the page hides;
+ * the cap and the watermark apply to that text.
  */
-export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number, watermark: StoredWatermark | null = null,
-  omitRows?: ReadonlySet<number>): ExtractAtomsInput {
+export function extractAtomsInput(item: ExtractAtomsItem, maxInputChars: number, watermark: StoredWatermark | null = null): ExtractAtomsInput {
   if (item.kind === 'page') {
-    const body = sanitizeRemoteBody(item.content, { omitRows });
+    const body = publicBody(item.content);
     const plan = planExtraction(body, watermark, { cap: maxInputChars, pipeline: 'extract_atoms', emptyTail: 'head' });
-    return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: body.length, plan, inputSha256: atomInputDigest(body) };
+    return { promptContent: plan.text, truncated: plan.mode !== 'full', inputChars: body.length, plan };
   }
   const text = corpusTextForExtraction(item.filePath, item.content);
   const promptContent = truncateUtf8(text, maxInputChars);
   return { promptContent, truncated: promptContent.length < text.length, inputChars: text.length };
-}
-
-/** The digest of a page's model input, keyed by the extractor version so a prompt change re-extracts. */
-export function atomInputDigest(body: string): string {
-  return createHash('sha256').update(`extract_atoms:${EXTRACTION_PIPELINE_VERSION.extract_atoms}\0${body}`).digest('hex');
 }
 
 /** The one stderr line per cut item; names the knob that raises the cap. Null for a complete appended-tail read. */
@@ -126,7 +115,6 @@ export async function releasePartialDispositions(engine: BrainEngine, sourceId: 
          AND (completed_keys->0->>'partial')::integer < $2`,
       [sourceId, maxInputChars]);
   } catch (err) {
-    rethrowCapabilityRefusal(err); // a refused statement is not a failed release: the phase must say it cannot run
     console.error(`[extract_atoms] partial-disposition release failed (cut items stay skipped): ${err instanceof Error ? err.message : String(err)}`);
   }
 }
@@ -147,10 +135,7 @@ export async function stampTranscriptTombstone(engine: BrainEngine, sourceId: st
        VALUES ($1, $2, $3, 0, TRUE, now())
        ON CONFLICT (source_id, file_path, content_hash) DO UPDATE SET tombstoned = TRUE, updated_at = now()`,
       [sourceId, filePath, contentHash.slice(0, 16)]);
-  } catch (err) {
-    rethrowCapabilityRefusal(err); // fail-soft, but a refused write is not a lost one: it would re-spend the transcript every cycle
-    /* fail-soft: transcript stays rediscoverable */
-  }
+  } catch { /* fail-soft: transcript stays rediscoverable */ }
 }
 
 /**

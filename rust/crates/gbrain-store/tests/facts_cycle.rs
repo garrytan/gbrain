@@ -7,9 +7,8 @@ use gbrain_store::env::iso;
 use gbrain_store::facts::InsertFactsArgs;
 use gbrain_store::facts::cycle::{
     BucketQuery, BulkDayQuery, EntityFactsQuery, ExtractionOutcomeQuery, FenceRowOccupantQuery,
-    PageCoordinate, PageFileOriginQuery, WorldFactCount,
+    PageCoordinate, WorldFactCount,
 };
-use gbrain_store::import_members::PageOriginRefresh;
 use gbrain_store::pages::{PageInput, PutPageOptions};
 use gbrain_store::sources::SourceInput;
 use memory_env::{Brain, T0, brain};
@@ -176,32 +175,6 @@ fn fact_subject_is_the_page_else_the_entity() {
 }
 
 #[test]
-fn fact_for_forget_reads_the_target_columns() {
-    let b = brain("cycle-forget-target");
-    let ids = insert(
-        &b,
-        "default",
-        json!([
-            { "fact": "fenced", "entity_slug": "people/a", "source_markdown_slug": "people/a", "row_num": 2, "visibility": "world" },
-            { "fact": "bare" },
-        ]),
-    );
-    let target = |id: u64| b.read_fact_for_forget(id as f64).unwrap();
-    assert_eq!(
-        target(ids[0]),
-        json!({ "id": ids[0], "source_id": "default", "entity_slug": "people/a", "row_num": 2,
-            "source_markdown_slug": "people/a", "expired_at": null, "visibility": "world" })
-    );
-    assert_eq!(
-        target(ids[1]),
-        json!({ "id": ids[1], "source_id": "default", "entity_slug": null, "row_num": null,
-            "source_markdown_slug": null, "expired_at": null, "visibility": "private" })
-    );
-    assert_eq!(target(999), Value::Null);
-    assert!(b.read_fact_for_forget(1.5).is_err());
-}
-
-#[test]
 fn facts_for_page_skip_conversation_and_soft_expired_legacy_rows() {
     let b = brain("cycle-page-facts");
     insert(
@@ -342,40 +315,6 @@ fn unconsolidated_buckets_apply_the_page_attribution_visibility_and_readers_rule
         [("people/a".to_string(), 3)]
     );
     assert!(count(&q(Some("other"), false, 1.0)).is_empty());
-}
-
-/// #9886: a claim whose only date sits in a wiki link, a Markdown link destination or right before a quoted title names a
-/// referenced document, not the fact's own date; the SQL count skips it and so does this one.
-#[test]
-fn bulk_days_skip_a_claim_date_inside_a_reference() {
-    let b = brain("cycle-bulk-reference");
-    let day = "2026-05-01T00:00:00.000Z";
-    let references = [
-        "See [[records/2024-03-14]] for the previous session",
-        "Acme Example followed up on [[meetings/2024-03-14|the kickoff]]",
-        "See [previous session](records/2024-03-14)",
-        "Acme Example delivered what 2024-03-14 \u{201c}Planning notes\u{201d} promised",
-        "\u{8fd9}\u{6b21}\u{6d3b}\u{52a8} 2024-03-14\u{300c}\u{793a}\u{4f8b}\u{300d}",
-        "See [minutes](records/(draft)/2024-03-14)",
-        "Acme Example delivered what 2024-03-14 \"Planning notes\" promised",
-    ];
-    let own = [
-        "Acme Example closed a seed round on 2025-03-14",
-        "Acme Example closed a seed round on 2025-03-14, see [[companies/acme-example]]",
-        "On 2025-03-14 Acme Example signed with [Alice Example](people/alice-example)",
-    ];
-    let mut rows = Vec::new();
-    for fact in references.iter().chain(own.iter()) {
-        rows.push(json!({ "fact": fact, "entity_slug": "companies/acme-example", "source": "bulk-import", "valid_from": day }));
-    }
-    insert(&b, "default", Value::Array(rows));
-    let days = b
-        .find_bulk_fact_days(&args(
-            json!({ "sourceIds": null, "rule": { "minFacts": 1.0, "minShare": 0.1, "minEntities": 1.0 } }),
-        ))
-        .unwrap();
-    assert_eq!(days.len(), 1);
-    assert_eq!(days[0]["dated_claims"], own.len());
 }
 
 #[test]
@@ -546,62 +485,4 @@ fn world_fact_count_hides_deleted_and_quarantined_pages_but_not_lapsed_rows() {
         4
     );
     assert_eq!(b.count_world_facts(&q(json!([]), false)).unwrap(), 0);
-}
-
-#[test]
-fn page_file_origin_reads_a_live_page_and_a_deleted_one_only_when_asked() {
-    let b = brain("cycle-file-origin");
-    for slug in ["has-origin", "no-origin", "gone"] {
-        page(&b, slug, "default", json!({}));
-    }
-    for slug in ["has-origin", "gone"] {
-        let refresh: PageOriginRefresh = args(json!({
-            "sourceId": "default", "sourcePath": format!("notes/{slug}.md"), "sourceUri": format!("file:///notes/{slug}.md"),
-        }));
-        b.refresh_page_origin(slug, &refresh).unwrap();
-    }
-    b.soft_delete_page("gone", Some("default")).unwrap();
-    let read = |slug: &str, include_deleted: bool| {
-        let q: PageFileOriginQuery =
-            args(json!({ "sourceId": "default", "slug": slug, "includeDeleted": include_deleted }));
-        b.read_page_file_origin(&q).unwrap()
-    };
-    let origin = json!({ "source_path": "notes/has-origin.md", "source_uri": "file:///notes/has-origin.md" });
-    assert_eq!(read("has-origin", false), origin);
-    assert_eq!(read("has-origin", true), origin);
-    assert_eq!(
-        read("no-origin", false),
-        json!({ "source_path": null, "source_uri": null })
-    );
-    assert_eq!(read("gone", false), Value::Null);
-    assert_eq!(
-        read("gone", true),
-        json!({ "source_path": "notes/gone.md", "source_uri": "file:///notes/gone.md" })
-    );
-    assert_eq!(read("never", true), Value::Null);
-    let other: PageFileOriginQuery = args(json!({ "sourceId": "other", "slug": "has-origin" }));
-    assert_eq!(b.read_page_file_origin(&other).unwrap(), Value::Null);
-}
-
-#[test]
-fn live_stored_body_reads_a_live_page_and_null_for_a_deleted_or_missing_one() {
-    let b = brain("cycle-live-body");
-    let input: PageInput = args(json!({
-        "type": "note", "title": "Live", "compiled_truth": "the body", "timeline": "the timeline",
-    }));
-    let options: PutPageOptions = args(json!({ "sourceId": "default" }));
-    b.put_page("guard/live", &input, &options).unwrap();
-    page(&b, "guard/gone", "default", json!({}));
-    b.soft_delete_page("guard/gone", Some("default")).unwrap();
-    let read = |source: &str, slug: &str| {
-        let q: PageCoordinate = args(json!({ "sourceId": source, "slug": slug }));
-        b.read_live_stored_body(&q).unwrap()
-    };
-    assert_eq!(
-        read("default", "guard/live"),
-        json!({ "compiled_truth": "the body", "timeline": "the timeline" })
-    );
-    assert_eq!(read("default", "guard/gone"), Value::Null);
-    assert_eq!(read("default", "guard/never"), Value::Null);
-    assert_eq!(read("other", "guard/live"), Value::Null);
 }

@@ -95,12 +95,12 @@ Keys are byte strings compared byte by byte. The first byte is the tag.
 
 | Tag | Records | Owner |
 |---|---|---|
-| `M` | meta: format record, id counters (`M next_<name>`), chunk stats, per-page segment chunk views (`M chunk_segment_view/<page id>`), per-page search timelines (`M page_search_timeline/<page id>`), owner-only marks (`M owner_only_mark/pages/<page id>`, `M owner_only_mark/global/<name>`, the held record `M owner_only_mark/held`), the seed record `M owner_only_mirror` and the native-store marker `M owner_only_native` | core |
+| `M` | meta: format record, id counters (`M next_<name>`), chunk stats, per-page segment chunk views (`M chunk_segment_view/<page id>`), per-page search timelines (`M page_search_timeline/<page id>`), owner-only marks (`M owner_only_mark/pages/<page id>`) | core |
 | `C` | config | core |
 | `S` | sources | core |
 | `P` / `I` | page by `(source, slug)` / page id to page key | core (pages) |
 | `K` | chunk by `(page id, chunk index)` | core (chunks) |
-| `T` | legacy word postings (none from store format 14; the keyword index is under `R`) | core (search) |
+| `T` | keyword postings | core (search) |
 | `V` | page versions | core (versions) |
 | `J` / `j` | journal requests | core (journal) |
 | `W` | local writers | core (journal) |
@@ -112,14 +112,12 @@ Rules:
 
 - Ids are big-endian `u64` (`keys::id_key`, `keys::page_id`). A chunk index is a big-endian `u32`. Text parts are
   UTF-8 joined by a `0x00` byte (`keys::text`); a text part never contains `0x00`.
-- **One tag per family.** Each planned family has one reserved tag below, one constant per family in `keys.rs`
-  (a tag claimed on a branch is listed in the "Tag registry" until its constant reaches this tree). A new family takes
-  a two-byte tag, `~` then one byte (see "Tag registry"). Every byte after the tag belongs to the family's module, which documents its sub-layout in its header.
+- **One tag per family.** Each planned family has one reserved tag below (also in `keys.rs`, one constant per
+  family). Every byte after the tag belongs to the family's module, which documents its sub-layout in its header.
   Use a second byte as a sub-table marker when the family has more than one table (for example `F 0x01 <id>` for
   rows and `F 0x02 <source> 0x00 <entity> 0x00 <id>` for an index).
 - **Never reuse, reorder or repurpose a byte.** A family that is not listed takes an unused byte in a reviewed
-  change to the reserved list. Byte `0x00` belongs to the storage engine adapter. The one-byte tags are nearly all
-  taken: claim a tag through the "Tag registry" below, and give a new family a two-byte tag (`~` then one byte).
+  change to the reserved list. Byte `0x00` belongs to the storage engine adapter.
 - **Id counters are family-prefixed:** `M next_<family>_id` through `pages::next_id(tx, "next_fact_id")`.
 - **A family writes only its own tag.** To read another family's records it calls that family's `pub(crate)`
   functions (for pages: `read_page`, `read_page_by_id`, `all_pages`, `scope_sources`, `find_in_scope`). To change
@@ -131,66 +129,11 @@ Rules:
   the family's `page_columns` hook ("Core hooks"). The family keeps the value under its own tag; until it adds the
   column, the page read returns the fixed default in `PAGE_ROW_DEFAULTS` (`store-codec.ts`). No family edits
   `PAGE_ROW_DEFAULTS`, `store-codec.ts` or `pages.rs`.
-- **Format.** `FORMAT_VERSION` 20 on vorflux/rust-fold-prefold (`format.rs` lists each version; it opens formats 1 to 9, 12, 13, 14 and 20), 14 on the drop-legacy-word-index branch, 13 on rust-engine/lean-keyword-writes, 12 on rust-engine/keyed-lookups-2, 9 on rust-engine/keyed-lookups and 8 on rust-engine/main (the ledger below), `engineAbi` 1, a `FORMAT` file plus `records.redb`. New tags and new records under
+- **Format.** `FORMAT_VERSION` 2, `engineAbi` 1, a `FORMAT` file plus `records.redb`. New tags and new records under
   them do not change the format version: an older build never reads a tag it does not know, and a newer build reads
-  an absent tag as "no rows". A family that changes the encoding of records that already exist on disk asks core,
-  and so does a family whose entries are derived from records that already exist, because an older build's writes
-  would leave them stale (format 9: the keyed lookups, `~k`, `rust/docs/store/keyed-index.md`).
+  an absent tag as "no rows". A family that changes the encoding of records that already exist on disk asks core.
   Format 2 keeps each chunk-stats and unfinished-request counter in its own record; a format-1 brain is upgraded in
   one write transaction when it opens, and a format-1-only build refuses a format-2 brain.
-
-- **Store format-number ledger.** Landing order decides each number: the second lander merges the first lander's head
-  with `--no-ff` and takes the next free number, so the chain stays contiguous. Check it at every intake that changes
-  `FORMAT_VERSION`.
-
-  | Format | Change | Head | State |
-  | --- | --- | --- | --- |
-  | 7 | The format master writes | `master` | landed on master |
-  | 8 | An earlier `rust-engine/main` format | `rust-engine/main` | landed on `rust-engine/main` (still read) |
-  | 9 | Keyed lookups (PR 10277) | `7896376b` | landed on `rust-engine/main` (still read) |
-  | 10 | `vector-rank-key` | `4930072d` | void as a number; renumbers at intake |
-  | 11 | Refresh evidence reads (head 2) | `66e6c7ae` | void as a number; head 2 holds 24 |
-  | 12 | Keyed lookups 2 (PR 10328, stacked on PR 10277) | `7896376b` | landed on `rust-engine/main` (still read) |
-  | 13 | Pending keyword records (`rust-engine/lean-keyword-writes`, PR 10468, merges PR 10328) | `7896376b` | landed on `rust-engine/main` (still read) |
-  | 14 | Drop the legacy word index (`rust-engine/drop-legacy-word-index`, PR 10354, merges PR 10468) | its branch | landed on `rust-engine/main` (still read) |
-  | 15 | Core-edit notices (lane 13) | none | void: the core-edit notices take 22 |
-  | 16 | Multi-user commit log (`rust-engine/mu-commit-log-format16`) | `e435301421` | void: the multi-user commit log takes 18 |
-  | 17 | extract_atoms ledgers (`rust-engine/extract-atoms-state`) | its lane | allotted |
-  | 18 | Multi-user commit log (`rust-engine/multiuser`, `LOG_FORMAT_VERSION`) | `d43f41f8df` | claimed, single claim |
-  | 19 | Privacy follow-up for seeded shadow stores (privacy port lane) | not pushed | claimed |
-  | 20 | The single-writer keyword pre-fold (`vorflux/rust-fold-prefold`, `keyword/prefold.rs`) | `5caff1d7ba` | landed on `rust-engine/main` (the format it writes) |
-  | 21 | Delete-time follower key index (`rust-engine/follow-delete-keyed-lookup`) | `4c2779000c` | claimed |
-  | 22 | Core-edit notices, row 55 (`rust-engine/core-edit-notices-rust`) | `d10f227af0` | claimed, renumbers from 15 at merge |
-  | 23 | none | none | unclaimed (a gap; no claimed number moves into it) |
-  | 24 | Page generation index (`rust-engine/refresh-evidence-reads-h2`) | `05415fc9c0` | claimed, renumbers from 18 at intake |
-
-  The next free number is 25. A head that takes a number that is not its own in this table renumbers before it lands.
-
-- **`SHADOW_ADAPTER_VERSION` ledger** (`src/shadow/evidence-epoch.ts`). One version per distinct adapter source (the
-  digest of `store-members/**`, `store-codec.ts` and `members.ts` that `test/shadow-evidence.test.ts` pins). A lander
-  that changes the source takes the next number at its final merge and recomputes the digest in the same commit; a head
-  never keeps its own number. Check it at every intake that touches `store-members/**` or `src/shadow`.
-
-  | Version | Tree |
-  | --- | --- |
-  | 6 | `rust-engine/main` f9592f7a7e (sync 17) |
-  | 7 | Batch 14, 7c85d5696f (persistence binding reads, store listings, sync identity share, stored spellings, phone, repair kinds) |
-  | 8 | `rust-engine/main` a597e7a6c6 (batch 14 plus sync 18: master's profile-facet trajectory filter, the snapshot refusals) |
-  | 9 | Batch 15 (soak counter, request index states, page window chunk reads, concept rebuild, slug-spelling repair, loud search refusals and the members tail) |
-  | 10 | Sync 19, dac09d5610 (batch 15 merged with master c341d40de3) |
-  | 11 | Batch 15b (labelled-only policy on Rust, the purge-receipt and purge-ledger members of the fact purge path) |
-  | 12 | `rust-engine/labelled-only-reads-rust` (row 32e-b-2: labelled-only and lineage reads, `callerReference` in `private-provenance.ts`). Provisional, main's 11 plus one; the trunk renumbers at intake. `rust-engine/enforced-member-writes-rust` claims a provisional number too | this branch, merged with `rust-engine/main` 85ad984039 |
-  | 12 | `rust-engine/enforced-member-writes-rust` (provisional, main's 11 plus one; the trunk renumbers at intake): the enforced member CLI's four reads in `store-members/page-mutation-reads.ts` |
-  | 12 | `rust-engine/enforced-member-writes-rust` claims a provisional number (main's 11 plus one; the trunk renumbers at intake): the enforced member CLI's four reads in `store-members/page-mutation-reads.ts` |
-  | 13 | `rust-engine/labelled-only-create-rust` (row 32e-b-3, landed on `rust-engine/main`; it claimed a provisional 12 on its branch, and the trunk renumbered it at intake): the writer's hidden-page read `readPageHiddenFromWriter` in `store-members/remote-links.ts` |
-  | 14 | `rust-engine/owner-fact-reads` claims a provisional number (main's 13 plus one; the trunk renumbers at intake): the owner's lineage read flag `ownerLineage` that `storePrivacyPolicy` in `store-members/private-provenance.ts` sends |
-  | 15 | `rust-engine/member-page-readable-rust` (row ec05 stop pin: the enforced member page read `readMemberPageReadable` in `store-members/page-mutation-reads.ts` sends `labelledOnlyTerms`); it claimed a provisional 14 on its branch; `rust-engine/owner-fact-reads` landed 14 first in batch 17, so the trunk renumbered it at intake |
-  | 16 | `rust-engine/lineage-fact-reads-rust` (row 32e-b-4: a member's fact reads under `access.members_read_lineage`, the provenance judgment in `store-members/private-provenance.ts`), merged with `rust-engine/owner-fact-reads` (14) and the sync 21 gate head 34636529a1, and the remote owner's read floor (the owner's `sources_not_readable` test) served as a caller record with `owner_only` off, and the owner lineage flags sent only with the first fact form (the plain form keeps the owner read rule for its entity gate). It claimed a provisional 15 on its branch; `rust-engine/member-page-readable-rust` landed 15 first in batch 17, so the trunk renumbered it at intake |
-  | 30 | Batch 17 (`rust-engine/main` after this batch): owner-fact-reads, lane 15, collate, ec05, lane 12's owner-only-once fact policy, 32e-b-4, the shared-skill pack row (PR 10527), the doctor raw reads, guest promotion and the OAuth fallback, folded over sync 21's 22; one number above every in-flight head (29) at the batch's final re-pin. Lane 14's doctor keyword index and lane 7 leave this batch and take a new number at their batch 18 re-merge |
-  | 39 | `rust-engine/eval-scan-parity` (provisional: the typed `listReferrerTargetSources` member takes the caller's `excludePrivate`, so `get_backlinks` answers a hidden target like a missing one on Rust; `countPagesBy` serves the caller's `untrusted` read policy). The counted set (master, `rust-engine/main`, `rust-engine/multiuser` and open PRs) had 37 as its highest number on 2026-11-29, and 38 is reserved for another open PR, so this branch takes 39; the trunk renumbers at intake |
-  | 55 | Sync 22 (`rust-engine/main` after this sync): master c2c04a57e0 merged over batch 17, the managed-row port (rows 61a, 64, 74) and the nightly-red test fixes; the number is the counted-set maximum plus one (master, `rust-engine/main`, `rust-engine/multiuser`, open PRs and the numbers 46 to 54 fixed for master, open PRs and `rust-engine/multiuser`: 54 at 3:02 PM PST Nov 29) |
-  | 56 | B18 part 1 (`vorflux/trunk-b18-p1`): `vorflux/trunk-b18` (the b18 Rust init re-port and the undated-fact fence overflow fix), `vorflux/l5-main-ports` (the swap fence through a running owner, the constant-time token digest compare, the resumed swap's run-record re-read), PR 10656 (second-process saves to a Rust brain's owner) and PR 10670 (the Rust eval harness scan parity, which held a provisional 39), merged over sync 22's 55; the number is fixed by Ember's allocation (55 sync 22, 56 b18 part 1, 57 lane E) |
-  | 30 | `rust-engine/memory-recall-dates-rust` (row 32e-b-7, which carries row 32e-b-4) and `rust-engine/labelled-only-floors-rust` (row 32e-b-5, which merges it and then batch 17) share number 30 with batch 17 above, provisional (the trunk assigns max(main, master, in-flight)+1 at intake and re-pins the digest): row 32e-b-7 serves the two reads of memory_recall that were raw SQL, `readFactWrittenDates` and `readOwnMemberFactIds`, in `store-members/facts-recall.ts`; and, on top of the lineage row, the member-page admission of `readOwnMemberFactIds` and of a fact list's widened visibility judged for a member under `access.members_read_lineage` (the caller reference of `private-provenance.ts`) and for the remote owner (`ownerMemberRecords` in `private-provenance.ts`, used by `fact-visibility.ts` and `facts-recall.ts`); `readOwnMemberFactIds` always sends the member page policy in the caller record's form, so a pending prefix that became live after the request captured the record does not hide the member's own page |
 
 Reserved tags:
 
@@ -227,14 +170,6 @@ Reserved tags:
 | telemetry | `a`, one sub-tag per table (below) | `TELEMETRY` | no |
 | jobs, the `dream_synthesis_completions` archive | `f` | `DREAM_SYNTHESIS_COMPLETION` | no |
 | entity_identities | `i` | `ENTITY_IDENTITY` | yes |
-| persistence_journal, the `derived_generations` ledger (with its attempt counters and valve windows), the `derivation_inputs` edges and their input index (`h 0x0A`, `h 0x0B`) | `h` | `DERIVED_GENERATION` | no (a source delete removes its rows) |
-| access_rules (folder rules, pending prefixes, policy state and revisions; the module owns the sub-tags) | `z` | `ACCESS_RULES` | no |
-| guest_sources (writers and trust ceiling of each guest source) | `0` | `GUEST_SOURCE` | no (a source delete removes its row) |
-| reason_purge_tombstones | `1` | `REASON_TOMBSTONE` | no |
-| session_state | `y` | `SESSION_STATE` | no |
-| access_members | `x`, sub-tags `0x01` members, `0x02` groups, `0x03` group members | `ACCESS_MEMBERS` | no |
-| secret_store (the `secret_store` entries and `secret_store_occurrence` rows; the module owns the sub-tags) | `3` | `SECRET_STORE` | yes (a hard page delete clears the occurrences' `page_id`, the purge then removes the page's occurrences and the entries only they held; a source delete removes the source's entries) |
-| family escape: the first byte of every two-byte family tag (`keys::family_tag`) | `~` | `FAMILY_ESCAPE` | no |
 
 The telemetry family (`telemetry.rs`) holds search telemetry (`src/core/search/telemetry.ts`), MCP usage
 (`src/core/mcp-usage.ts`), retrieval feedback (`src/core/feedback/`) and the budget ledger
@@ -253,56 +188,9 @@ in its module header:
 | `0x08` | `TELEMETRY_RETRIEVAL_WEIGHT` | `retrieval_weights` |
 | `0x09` | `TELEMETRY_BUDGET_LEDGER` | `budget_ledger` |
 | `0x0A` | `TELEMETRY_BUDGET_RESERVATION` | `budget_reservations` |
-| `0x0B` | `TELEMETRY_CHAT_USAGE` | `chat_usage_log` |
-| `0x0C` | `TELEMETRY_VOLUNTEER_EVENT` | `context_volunteer_events` (reserved; no writer on this branch yet) |
-| `0x0D` | `TELEMETRY_VOLUNTEER_SEQUENCE` | the `context_volunteer_events` id counter (reserved) |
-| `0x0E` | `TELEMETRY_CHRONICLE_ROW` | `chronicle_page_state` (a page or source delete removes its rows, `chronicle_state.rs`) |
-| `0x0F` | `TELEMETRY_CHRONICLE_RESERVATION` | `chronicle_judge_reservations` (read by `countRecentChronicleReservations`) |
-| `0x10` | `TELEMETRY_CHRONICLE_SEQUENCE` | the `chronicle_judge_reservations` id counter |
-| `0x11` | `TELEMETRY_ACCESS_READ_LOG` | `access_read_log` (`access_read_log.rs`) |
 
 `eval_candidates` stays with eval_capture (`Z`). A new telemetry table takes the next unused sub-tag in a reviewed
 change to this table and to `keys.rs`.
-
-### Tag registry
-
-The one-byte tags on `rust-engine/main` are the "Key layout" and "Reserved tags" tables above: every capital letter,
-every small letter but `x` and `y`, and the digits `1` and `2` (and `0` on rust-engine/guest-sources-rust). The "Reserved tags" row for `x` (`ACCESS_MEMBERS`)
-records a claim whose constant is still only on the access branches, listed below as a branch claim. This table lists every other tag claimed on any
-branch, and the reserved ones, with the owner who claimed it. The rules:
-
-- **Claim before you write.** A branch that adds a one-byte tag adds its row here in the same commit, with status
-  `branch <name>`; the row stays until the constant reaches `rust-engine/main`, and then the "Reserved tags" row is
-  the record. No row may take a byte that another row or a constant of `keys.rs` holds.
-- **The digits `4` to `9` need approval.** A digit tag is claimed only by a row whose status starts with `approved`,
-  which the manager's review grants. Once this rule is on `rust-engine/main`, the trunk refuses any digit `4`-`9`
-  tag in `keys.rs` without an approved row here (the test below fails).
-- **Every later family takes a two-byte tag.** `~` (0x7E, `keys::FAMILY_ESCAPE`) is reserved as an escape and is
-  never a one-byte family. A new family takes `~` then one byte (`keys::family_tag(b'a')` is `~a`), declared in
-  `keys.rs` as `pub const NAME: [u8; 2] = family_tag(b'a');` with a row here. The family owns every byte after the
-  two. `~` sorts after every letter and digit, so each two-byte family is one contiguous range after the one-byte
-  tags, and a prefix scan of `~a` reads family `~a` only. The family byte is never `0x00`. Adding the escape and
-  two-byte tags writes nothing on disk, so `FORMAT_VERSION` does not change.
-
-| Tag | Constant | Owner | Status |
-|---|---|---|---|
-| `x` | `ACCESS_MEMBERS` | interfaces lane (session a9fd5b22) | branch rust-engine/access-rules-rust (row 32a-1) and the access branches stacked on it |
-| `y` | `SESSION_STATE` | not named on the branch; the trunk names it at intake | branch rust-engine/sync-checkpoint and the branches that contain 4601da37e0 |
-| `0` | `GUEST_SOURCE` | lane 6 (guest sources, row 32m-3) | branch rust-engine/guest-sources-rust (from rust-engine/collate-equal 4573663d7f) |
-| `3` | `SECRET_STORE` | lane 10 | reserved (the trunk holds it for the secret store) |
-| `~` | `FAMILY_ESCAPE` | core | main once this lands: the escape for two-byte family tags |
-| `~k` | `KEYED_INDEX` | the keyed-lookups lane (the keyed lookups of `keyed_index.rs`, store formats 9 and 12) | branch rust-engine/keyed-lookups |
-| `~e` | `PAGE_EXTRACTION_STATE` | lane 8 (rust-members-tail) | branch rust-engine/rust-members-tail: the `page_extraction_state` family (the extraction watermark and partial-input receipt of a page); a hard page delete removes the page's rows; the tag `2` stays free |
-| `~g` | `GUEST_MARK` | lane 6 (guest-note save) | branch rust-engine/guest-note-save-rust: the `guest_marks` family (who a guest note was saved for); a hard page delete removes the page's mark |
-| `~p` | `GUEST_PROMOTION` | lane 6 (guest promote) | branch rust-engine/guest-promote-rust: the `guest_promotions` family (the owner kept a guest page as an owner page); a hard delete of the guest page removes its rows |
-
-Free one-byte tags: the digit `0` (released: the guest-source claim of rust-engine/collate-equal did not land, and guest sources stay refused on Rust), the digits `4` to `9` (approved rows only) and punctuation other than `~`, which stays unclaimed
-unless a reviewed change to this table names it.
-
-`rust/crates/gbrain-store/tests/keys_registry.rs` fails when two constants of `keys.rs` take one tag byte (or one
-sub-tag of a family), when these tag tables and `keys.rs` disagree, when a Tag registry row takes a byte another
-constant or row holds, when a digit `4`-`9` tag has no approved row, when a constant other than `FAMILY_ESCAPE` takes
-`~`, and when two two-byte family tags share a byte or one has no row.
 
 The `q` tag is shared. link_queries and wanted_links both key records as `q <source id> 0x00 ...`; the byte after
 `0x00` is `W` for a wanted_links record (`q <origin source id> 0x00 W <origin page id BE8> ...`), `R` for a
@@ -477,8 +365,8 @@ decided the write is allowed. The contract is the "Segment chunks" comment in `c
   for visible chunks, so a staged chunk is not searchable. `count_chunks` counts every chunk record, staged and
   retired included, as PGLite does.
 - **Publish.** The flip calls `publish_segment_chunks` in its transaction. It records the page's new generation and
-  the manifest `byte_start` of each live occurrence. It writes no postings: the legacy word postings are gone since
-  store format 14, and the keyword index (`keyword/index_writer.rs`) keeps its own postings.
+  the manifest `byte_start` of each live occurrence, and writes or removes the postings of the chunks whose
+  visibility changed.
 - **`get_chunks` filters by the current body generation.** It returns the visible chunks only, in PGLite's document
   order: segment chunks whose occurrence has a live offset by `(byte_start, local_ordinal, chunk_index)`, then the
   rest by `(local_ordinal, inline last, chunk_index)`. The output has no segment fields, as PGLite's `getChunks`
@@ -641,14 +529,9 @@ store keeps the same rule in `pages.rs`.
   `readInlinePageRegions`, `readStoredPageTier`; SQL in `engine-sql/write-guards.ts`). The store answers them in
   `write_guards.rs`, and `bindPageOrigin` runs the same origin check as `putPage`. See
   [`rust/docs/store/write-guards.md`](../../rust/docs/store/write-guards.md).
-- **File claims.** A managed removal's census of the other live pages that record the same file is two typed
-  preparation reads (`readSourceMaxPageId`, `listFileClaimCandidates`; SQL in `engine-sql/file-claims.ts`). The store
-  answers them in `file_claims.rs` by scanning the source's page records. See
-  [`rust/docs/store/file-claims.md`](../../rust/docs/store/file-claims.md).
 - **Page visibility guards.** A remote page write's reads of whether the caller sees a page, which of a list of
-  pages it reads, the opening probe of its visibility check, whether a live page fails the privacy part alone, and a
-  stored writer's slug fence are typed engine members (`readPageHiddenFromCaller`, `readCallerPageAccess`,
-  `readWriteVisibilityProbe`, `readPagePrivacyHidden`, capability `pages`;
+  pages it reads, the opening probe of its visibility check, and a stored writer's slug fence are typed engine members
+  (`readPageHiddenFromCaller`, `readCallerPageAccess`, `readWriteVisibilityProbe`, capability `pages`;
   `readWriterSlugFence`, capability `persistence_journal`; SQL in
   `engine-sql/page-visibility.ts`). The store answers the page reads in `page_visibility.rs` and the fence from
   its local writer registration; an OAuth client's fence and an unrendered caller policy refuse. See
@@ -665,21 +548,9 @@ store keeps the same rule in `pages.rs`.
   [`rust/docs/store/access-flag.md`](../../rust/docs/store/access-flag.md).
 - **Fence reads.** The fence projection's retire read and the fence guard's trust read are typed engine members
   (`listFenceRetireCandidates`, capability `facts`, SQL in `engine-sql/facts.ts`; `listFenceFactRows`, capability
-  `facts`, SQL in `engine-sql/trust-fence.ts`), and the fact rows adapter's before-state read and restore (`readFactPreimages`,
-  `restoreFactPreimage`, capability `facts`, SQL in `engine-sql/facts.ts`; its consolidation reads `readGenerationRestored`
-  and `clearTieHeldGenerationRows` are capability `persistence_journal`, SQL in `engine-sql/derived-generations.ts`), the extracted facts adapter's own-row read and retire (`listFactIdsBySourcePrefix`, `expireFactRows`, capability `facts`,
-  SQL in `engine-sql/facts.ts`), the page generation adapters' page row read (`readGenerationPageRows`, capability
-  `persistence_journal`, SQL in `engine-sql/generation-page-rows.ts`, store in `generations/page_rows.rs`), the atoms adapter's input and legacy evidence reads (`readAtomOriginInput`,
-  `listProducerVersionRows`, `listAtomWriteReceipts`, capability `persistence_journal`, SQL in
-  `engine-sql/generation-atom-reads.ts`, store in `generations/atom_reads.rs`), and the take rows
-  adapter's before-state read (`readTakePreimages`, capability `takes`, SQL in `engine-sql/takes-reads.ts`, store in `takes/reads.rs`). The store answers them in `facts/fence.rs` in the default write
+  `facts`, SQL in `engine-sql/trust-fence.ts`). The store answers them in `facts/fence.rs` in the default write
   context (no writer tier, nothing opened), so `listFenceFactRows` is empty until the Rust write context supplies the
-  writer's tier and the opened ids. See [`rust/docs/store/facts.md`](../../rust/docs/store/facts.md). The fence
-  guard's read of held timeline rows is the typed member `listHeldTimelineRows` (capability `timeline`, SQL in
-  `engine-sql/trust-fence.ts`), served from `timeline/held.rs`; see "Held timeline rows" in
-  [`rust/docs/store/timeline_queries.md`](../../rust/docs/store/timeline_queries.md). Its read of held takes is
-  `listHeldTakeRows` (capability `takes`, the same SQL text `heldRows` sent), served from `takes/held.rs`; see "Held
-  takes" in [`rust/docs/store/takes.md`](../../rust/docs/store/takes.md).
+  writer's tier and the opened ids. See [`rust/docs/store/facts.md`](../../rust/docs/store/facts.md).
 - **Parity case:** `pages.test.ts`: putPage records source_path and refuses a second live page of the same file.
 
 #### Nullable page fields (`PageText` in `pages.rs`)
@@ -903,7 +774,7 @@ Batch page reads and writes of the `pages` and `page_versions` capabilities (ser
 - **Files:** `gbrain-store/src/page_ops.rs`, `gbrain-napi/src/families/page_ops.rs`, `store-members/page-ops.ts`.
 - **Tag:** `p` (`PAGE_OPS`). Cascade on page delete: no.
 - **Members (18), capability:** `pages` (17), `page_versions` (1).
-- **Store and binding:** `readPageSnapshotsBatch` (`read_page_snapshots_batch`), `findDuplicatePage` (`find_duplicate_page`), `findDuplicatePages` (`find_duplicate_pages`), `deletePages` (`delete_pages`), `resolveSlugsByPaths` (`resolve_slugs_by_paths`), `softDeletePages` (`soft_delete_pages`), `purgeDeletedPages` (`purge_deleted_pages`), `findPages` (`find_pages`), `countPagesBy` (`count_pages_by`), `getAllSlugs` (`get_all_slugs`), `listAllPageRefs` (`list_all_page_refs`), `listPrefixSampledPages` (`list_prefix_sampled_pages`), `listCorpusSample` (`list_corpus_sample`), `getContentFlagsByPageIds` (`get_content_flags_by_page_ids`), `getUnverifiedExtractionPageIds` (`get_unverified_extraction_page_ids`), `getPageTimestamps` (`get_page_timestamps`), `getEffectiveDates` (`get_effective_dates`), `readAdmittedPageRefs` (`read_admitted_page_refs`), `readPageSynopses` (`read_page_synopses`), `readSeedTitleSlugs` (`read_seed_title_slugs`), `readLiveSlugs` (`read_live_slugs`), `readLivePageTypes` (`read_live_page_types`), `readTrigramCandidates` (`read_trigram_candidates`), `readPrefixCandidates` (`read_prefix_candidates`), `readPrefixDirs` (`read_prefix_dirs`), `readPrefixTitleMatches` (`read_prefix_title_matches`), `readNamedEntitySlugs` (`read_named_entity_slugs`), `revertToVersion` (`revert_to_version`).
+- **Store and binding:** `readPageSnapshotsBatch` (`read_page_snapshots_batch`), `findDuplicatePage` (`find_duplicate_page`), `findDuplicatePages` (`find_duplicate_pages`), `deletePages` (`delete_pages`), `resolveSlugsByPaths` (`resolve_slugs_by_paths`), `softDeletePages` (`soft_delete_pages`), `purgeDeletedPages` (`purge_deleted_pages`), `findPages` (`find_pages`), `countPagesBy` (`count_pages_by`), `getAllSlugs` (`get_all_slugs`), `listAllPageRefs` (`list_all_page_refs`), `listPrefixSampledPages` (`list_prefix_sampled_pages`), `listCorpusSample` (`list_corpus_sample`), `getContentFlagsByPageIds` (`get_content_flags_by_page_ids`), `getUnverifiedExtractionPageIds` (`get_unverified_extraction_page_ids`), `getPageTimestamps` (`get_page_timestamps`), `getEffectiveDates` (`get_effective_dates`), `revertToVersion` (`revert_to_version`).
 - **Postgres tables:** `pages` (read and soft/hard delete through `pages.rs`), `page_versions` (revert).
 - **Keys:** No rows of its own are needed for parity. Use `p` only for an index the reads need (for example `p 0x01 <source> 0x00 <source_path> 0x00 <slug>` for `resolveSlugsByPaths`, `p 0x02 <source> 0x00 <content_hash> 0x00 <page id>` for duplicate lookup), kept in step by the core page index hook (`page_index::reindex_page`; the stub is in `page_ops.rs`). For `resolveSlugsByPaths`, the core `o` key already indexes live pages by `source_path` ("Page origin"); it holds no soft-deleted pages, so a read that needs them keeps scanning `all_pages` or adds its own `p` index.
 - **Depends on:** Core page helpers (`read_page`, `all_pages`, `remove_page`, `write_page`, `snapshot_in`). `deletePages` and `purgeDeletedPages` also remove the deleted slugs from eval candidates (`retrieved_slugs`): call the eval_capture family's `pub(crate) fn remove_retrieved_slugs`, so build eval_capture first. The other tables PGLite scrubs there (retrieval events, feedback, gazetteer entries) have no Rust records; the scrub is a no-op for them until a family stores them.
@@ -961,7 +832,7 @@ Slug renames and page aliases.
 - **Depends on:** `updateSlug` moves the page key (`P`) from the old slug to the new one through core's `pages::rename_page` (built; "Core hooks"). This family versions the page first (`pages::snapshot_in`), then calls `rename_page`, then records the alias, moves its own slug bindings (`page_aliases`, statements 7 and 8 of "Rename slug rows"), and calls `cascade::rename_slug_rows` for the facts records. Links, chunks, tags, timeline and versions follow the page id and need no change.
 - **Estimate:** about 5 to 6 days.
 - **Notes:** Same capability (`pages`) as page_ops and extraction. `resolveSlugWithAliasDetailed` returns how the slug was found; keep its result fields exact.
-- **Known gap:** the Rust store keeps no `alias_text` and no `case_sensitive` flag on `page_aliases` rows, so `resolveCaseSensitiveAliases` is always empty, `readPageAliasRows` gives `alias_text: null`, and `replaceDerivedAliases` stays unserved until alias storage exists (`rust/docs/store/alias_fanout_reads.md`). `findPagesByTitles`, `resolveAliases` and `aliasCanonicalRefs` with `excludePrivate` serve modelled reader identities, private-readable grants, folder rules, labelled-only and member-lineage page policies, and owner records when the SQL text matches a freshly rendered reference record. Unmodelled caller policies, including a labelled-only audience of several identities, refuse with `engine_capability_missing`, and the caller's fail-open fallback reads that as no rows.
+- **Known gap:** the Rust store keeps no `alias_text` and no `case_sensitive` flag on `page_aliases` rows, so `resolveCaseSensitiveAliases` is always empty, `readPageAliasRows` gives `alias_text: null`, and `replaceDerivedAliases` stays unserved until alias storage exists (`rust/docs/store/alias_fanout_reads.md`). `findPagesByTitles`, `resolveAliases` and `aliasCanonicalRefs` with `excludePrivate` serve a caller's reader identity and private-readable grant; they refuse with `engine_capability_missing` for a caller whose policy differs in any other way (folder rules, lineage, an owner read), and the caller's fail-open fallback reads that as no rows.
 - **Parity cases (11, in `sync-aliases.test.ts` and `alias-trust.test.ts`):**
   - `sync-aliases.test.ts`: updateSlug renames a page in place, keeps its chunks, and returns 0 when the old slug is absent
   - `sync-aliases.test.ts`: updateSlug is source-scoped and rejects a path-traversal new slug
@@ -1027,30 +898,18 @@ Facts and their supersession chains.
     `hasHiddenFactCopy` and `ownerReachesFact` for what its withdrawal reaches, and `readFactWithdrawalClaim` for the
     claim `planFactWithdrawal` in `facts/withdrawal.ts` changes).
     The store serves them from the source, `F 0x01` and page records (`memory_mutation_reads.rs`, no new key prefix;
-    rust/docs/store/memory_mutation_reads.md). These members refuse non-integer fact ids and world-rule widenings or
-    remote provenance floors whose text matches none of the store's reference renderings. `ownerReachesFact` also
-    refuses an owner bound to a member whose policy texts match no reference rendering. Pinned by `test/engine-parity/memory-mutation-reads.test.ts`
+    rust/docs/store/memory_mutation_reads.md). The member refuses a non-integer fact id and a caller whose world rule
+    a member page or a private-facts grant widens, a remote provenance floor that is not the no-caller one, and
+    `ownerReachesFact` for an owner bound to a member. Pinned by `test/engine-parity/memory-mutation-reads.test.ts`
     and `test/engine-parity/forget-reach-reads.test.ts`.
   - The forget commit is typed too (`engine-sql/trust-withdrawals.ts`): `lockFactForWithdrawal`, `queueWithdrawalReview`,
     `listSegmentedPagesBySlug`, `bumpWithdrawnPageRevisions`, `readPageRevisions` and `appendFactForgetReason`, and
     `readFactWithdrawnRow` and `readFactWithdrawnBacking` for the `fact_withdrawn` refusal of a remember. The store
     serves them in `trust/withdrawal_commit.rs` (rust/docs/store/trust.md "The forget commit"). Pinned by
-    `test/engine-parity/forget-commit.test.ts` and `test/engine-parity/forget-remember.test.ts`. `recordFactWithdrawal`
-    itself locks the claim with `readFactWithdrawalClaim` (`lock`) and queues its review with `applyDecideReviewQueue`,
-    so `lockFactForWithdrawal`, `queueWithdrawalReview`, `listSegmentedPagesBySlug`, `bumpWithdrawnPageRevisions` and
-    `readPageRevisions` have no caller in `src/` yet. Still raw on Rust: the purge sweep's commit transaction and
-    post-commit work (`facts/purge.ts`) and the forget's post-commit chunk rebuild (`page-state/projections.ts`).
-    The write-request forget (lane 4) reaches these members and the typed `lockSourceRow`, `readFactWithdrawalClaim`,
-    `applyDecideReviewQueue` and `insertWithdrawalEffects` calls, so `recordFactWithdrawal` makes no raw statement but the
-    ledger and fence reads.
-  - The purge plan, dry run and `--match` reads are typed (`engine-sql/facts-purge.ts` from `purgeSubjectPageLive` to
-    `listNearestFactsForPurge`, and `engine-sql/facts-purge-plan.ts`, four members to `listPurgeProbeItems`). The store serves
-    them in `facts/purge_plan.rs`, `facts/purge_probe.rs` and `page_body/purge_scan.rs` (rust/docs/store/purge-plan.md);
-    it probes `links`, `timeline_entries`, `raw_data`, `wanted_links` and every other inventory table it keeps (bytea
-    `minion_attachments.content` included), answers 0 for the tables it keeps no rows of, and refuses only naming
-    `raw_data` rows. On Rust a purge plan and its dry run complete and equal PGLite. Pinned by
-    `test/engine-parity/purge-plan.test.ts`, `test/engine-parity/purge-dry-run.test.ts` and
-    `test/purge-plan-sql-pin.test.ts`.
+    `test/engine-parity/forget-commit.test.ts` and `test/engine-parity/forget-remember.test.ts`. Still raw on Rust:
+    the purge sweep (`facts/purge.ts`) and `memberPageWithdrawal`. The write-request forget (lane 4) reaches these
+    members and the typed `lockSourceRow`, `readFactWithdrawalClaim`, `applyDecideReviewQueue` and
+    `insertWithdrawalEffects` calls, so `recordFactWithdrawal` makes no raw statement but the ledger and fence reads.
   - The reads withdrawal discovery makes (`discoverWithdrawalTargets`, `facts/withdrawal-discovery.ts`) are one typed
     member, `readWithdrawalDiscovery(read)` (`engine-sql/withdrawal-discovery.ts`), tagged by `kind`: `claim_keys`,
     `provenance_pages`, `claim_matches`, `inline_fence_pages`, `segment_fence_rows`, `split_fence_slots`,
@@ -1076,16 +935,6 @@ Facts and their supersession chains.
     FTS language and the `CORRECTION_CUE` cue only. Pinned by `test/engine-parity/facts-trust-owner.test.ts`.
     `listExtractorFactsForClassification` (`store-members/facts-repair.ts`, `facts/extractor_classify.rs`) reads its
     receipts from the write journal's committed requests. Pinned by `test/engine-parity/facts-repair.test.ts`.
-    The four repair previews that list facts (`gbrain repair consolidate-ties`, `facts-rehome`, `ontology-facts` and `duplicate-facts`)
-    read through `listClosedConsolidationTies`, `listPagelessEntityFacts`, `listOntologyFactCandidates` and `listDuplicateFactRows`
-    (`facts/repair_previews.rs`); the apply of each still writes through raw SQL. Pinned by
-    `test/engine-parity/repair-facts-previews.test.ts`.
-    The previews of `fact-claim-dates` (`listFactsOnValidDay`), `url-clone-fences` (`readLivePageByPath`) and `purged-page-facts`
-    (`listPurgedPageFactCandidates`) are typed the same way, and the `captured-facts` preview was already served. Their applies
-    are typed too (`engine-sql/repair-applies.ts`, `rust/docs/store/repair-applies.md`), so they run on a Rust brain; a
-    `fact-claim-dates` page move stops by name ("repair fact-claim-dates page write"). Pinned by
-    `test/engine-parity/repair-facts-previews-2.test.ts`.
-    The scan of `facts-home` (`listFactsHomeCandidates`, `listHeldHomeRows`, `listOrphanedFenceRows`) and `readFacts`' snapshots (`readFactSnapshots`) are served from `facts/repair_home.rs`, so a strict source's preview of facts that need no folder-access read is equal on Rust; `holdingPageFor` rethrows a capability refusal rather than reading it as `access_unreadable`. The `visibility` and `open-facts` previews are typed (`engine-sql/visibility-scans.ts`, `open-facts-scans.ts`, `open-twins.ts`); a `visibility` page item or fenced fact stops at "repair visibility page write" and the `open-facts` apply at "repair open-facts privacy scan". Pinned by `test/engine-parity/repair-facts-previews-3.test.ts`.
   - Held fence cells. The world-only fact read's check of which facts-fence row lines a caller may not see
     (`eligibility/stamp.ts` `heldFenceLines`, under get_page, get_chunks, think and search_exact) is the typed member
     `listHeldFenceCells` (capability `facts`, SQL in `engine-sql/cli-reads-ops.ts`, one statement for PGLite and
@@ -1442,18 +1291,6 @@ Cross-source identity groups (migration v137): manual links, lookups, the canoni
 - **Parity cases:** `test/engine-parity/entity-identities.test.ts`.
 - **Known gap:** the store page policy has no owner-only rule, so the list refuses a policy read typed while an owner-only source exists (TODOS `rust-owner-only-page-policy`).
 
-### secret_store
-
-The secret store (GST-2988) and the page-store reads and writes of `gbrain repair secret-spans`. Detail: `rust/docs/store/secret-store.md`.
-
-- **Files:** `gbrain-store/src/secret_store.rs`, `gbrain-store/src/repair_secret_spans.rs`, `gbrain-store/src/timeline_queries/redaction.rs`, `gbrain-napi/src/families/secret_store.rs`, `store-members/secret-store.ts`.
-- **Tag:** `3` (`SECRET_STORE`). Cascade on page delete: yes (see the tag table).
-- **Keys:** `3 0x01 <entry id>` the entry; `3 0x02 <source> 0x00 <value mac>` the entry id; `3 0x03 <entry id> 0x00 <occurrence id BE8>` and `3 0x05 <source> 0x00 <slug> 0x00 <occurrence id BE8>` and `3 0x06 <page id BE8> <occurrence id BE8>` (empty, the occurrence indexes); `3 0x04 <occurrence id BE8>` the occurrence. `M next_secret_occurrence_id`.
-- **Members (31), capability:** `persistence_journal`: `findSecretEntryByMac`, `secretEntryExists`, `insertSecretEntry`, `insertSecretOccurrence`, `readSecretEntry`, `listSecretOccurrences`, `listSecretEntrySummaries`, `countSecretsByRule`, `listAllowedSecretMacs`, `listSecretKeysInUse`, `readSecretStoreSnapshot`, `insertBackupSecretEntry`, `readBackupEntryHold`, `insertBackupSecretOccurrence`, `deleteUnreferencedSecretEntry`, `listSecretHoldingPages`, `countUnreferencedSecretEntries`, `readRestorePageHit`, `markSecretEntryAllowed`, `readPageRedactionRow`, `readPageRedactionRows`, `listTimelineDedupRows`, `listVersionBodiesForRedaction`, `countPageVersionRows`, `setRetainedVersionBody`, `listChunkTextsForRedaction`, `deleteChunksByIds`, `setRedactedPageFields`, `readRawDataValue`, `setRawDataValue`, `setRedactedRowText`; the queue row after a rewrite is main's `queuePageProjectionJob`. `deletePageViewDigests` (capability `facts`) is served with no rows.
-- **Postgres tables:** `secret_store`, `secret_store_occurrence`; SQL in `src/core/engine-sql/secret-store.ts`, `secret-spans-rows.ts`.
-- **Parity cases:** `test/engine-parity/repair-secret-spans.test.ts`.
-- **Known gaps:** none for the scan, the apply (inline and segmented) and the restore. On a Rust brain `clearCodeEdgesLeavingChunks` has no `edges_backfilled_at` marker to clear (the store keeps none), and a raw data row is named by its position, not a serial id.
-
 ### timeline_queries
 
 Timeline reads by date and event projections.
@@ -1492,8 +1329,8 @@ Keyword search members of the keyword_search capability (all served), and title 
 - **Members (6), capability:** `keyword_search` (6).
 - **Store and binding:** `searchKeyword` (`search_keyword`; the hybrid arm is in `keyword/arm.rs`), `countKeywordPages` (`count_keyword_pages`), `searchKeywordPages` (`search_keyword_pages`), `searchTitles` (`search_titles`), `searchKeywordChunks` (`search_keyword_chunks`), `findByTitleFuzzy` (`find_by_title_fuzzy`).
 - **Postgres tables:** `content_chunks.search_vector`, `pages.search_vector`, title trigrams.
-- **Keys:** The keyword index of store format 4 under the `R` tag (`TRIGRAM`), one kind byte after the tag: `0x00` the index state, `0x01` chunk and `0x02` page lexeme postings, `0x03` title trigrams, `0x04` slug basenames, `0x05`/`0x06` forward records, and from store format 13 `0x07`/`0x08` pending records with the pending count at `0x09`, and from store format 20 `0x0A` the pre-fold cursor (`keyword/prefold.rs`; `keys.rs`, `rust/docs/store/keyword.md`, "Keys"). Until the state is complete every member scans the live pages and rebuilds vectors from text.
-- **Depends on:** The family writes the `ts_rank` and `ts_rank_cd` compatibility rankers (design D5) in `keyword/rank.rs` over vectors built from the row text; the core `T` postings are gone since store format 14 and were not used before it; the facts keyword arm reuses the rankers. Ports `pg_trgm` similarity for `findByTitleFuzzy` and `searchTitles`; the takes family reuses it.
+- **Keys:** The keyword index of store format 4 under the `R` tag (`TRIGRAM`), one kind byte after the tag: `0x00` the index state, `0x01` chunk and `0x02` page lexeme postings, `0x03` title trigrams, `0x04` slug basenames, `0x05`/`0x06` forward records (`keys.rs`, `rust/docs/store/keyword.md`, "Keys"). Until the state is complete every member scans the live pages and rebuilds vectors from text.
+- **Depends on:** The family writes the `ts_rank` and `ts_rank_cd` compatibility rankers (design D5) in `keyword/rank.rs` over vectors built from the row text; the core `T` postings are not used; the facts keyword arm reuses the rankers. Ports `pg_trgm` similarity for `findByTitleFuzzy` and `searchTitles`; the takes family reuses it.
 - **Estimate:** about 5 days: 3 for the members, about 2 for the `ts_rank` ranker (a judgment; the ranker came to this family after the first estimate).
 - **Notes:** Every keyword case must match PGLite exactly, order and score within `1e-6`; `search.tsv` is empty.
 - **Parity cases (4, in `links.test.ts`, `search.test.ts`):**
@@ -1530,7 +1367,7 @@ Chunk vectors and vector search.
 - **Files:** `gbrain-store/src/vectors.rs`, `gbrain-napi/src/families/vectors.rs`, `store-members/vectors.ts`.
 - **Tag:** `X` (`VECTOR`). Cascade on page delete: yes.
 - **Members (2), capability:** `vector_search` (1), `takes` (1).
-- **Store and binding:** `searchVector` (`search_vector`), `searchTakesVector` (`search_takes_vector`). `searchTakesVector` is built in the takes files: `gbrain-store/src/takes/vector_search.rs`, `gbrain-napi/src/families/takes.rs` and `store-members/takes.ts`.
+- **Store and binding:** `searchVector` (`search_vector`), `searchTakesVector` (`search_takes_vector`).
 - **Postgres tables:** Chunk and take vectors (`embedding` columns), the vector index.
 - **Keys:** `X` (core sub-layout).
 - **Depends on:** Nothing. The store serves both members with an exact scan over the stored vectors (`rust/docs/store/vectors.md`).
@@ -1627,7 +1464,7 @@ the same rows into one member, so the member counts here are smaller than the si
 
 These four sections are design only. No file, tag, constant or list entry below exists yet. The tags are proposed:
 core adds them to the reserved block in `keys.rs` and to the reserved tag table above in one reviewed change, and
-until then no family writes under them. The free lowercase bytes today are `z` (`g` is the code traversal cache) (`d`, `m` and `t` are now reserved above, `a` is telemetry, `f` is the dream synthesis completion archive, `x` is access_members and `h` is the derived generation ledger). `secret_store` takes the digit `3`: every letter is taken or reserved, and tag `2` is free (the `embedding_holds` family was dropped at the main join).
+until then no family writes under them. The free lowercase bytes today are `h i x y z` (`g` is the code traversal cache) (`d`, `m` and `t` are now reserved above, `a` is telemetry and `f` is the dream synthesis completion archive).
 
 | Family | Proposed tag | Proposed constant | Cascade on page delete | Owner |
 |---|---|---|---|---|
@@ -1865,12 +1702,16 @@ The Minion job queue, cycle locks, spend and rate leases, and wake subscriptions
     counts and inserts in one write, so no second admission can see the count before the insert. The cases in
     `test/minions-admission.test.ts` stay as they are. Budget reservations (`budget-meter.ts`) and rate leases
     (`rate-leases.ts`) follow the same rule: count, check the cap, write, in one member.
-  - Delegated admission and retry: one engine transaction. `admitJob` with a delegated client's policy runs the lock,
-    a store probe (`capacityCheck: true`, which answers a coalesce or stops where the capacity check runs and writes
-    nothing), the policy's capacity check and the store admission in one `transaction`, and `retryJob` runs its job
-    read, policy and update in one. The store admits one write transaction at a time, so the policy's count and the
-    insert are one admission. `lockOAuthClient` resolves with nothing to do: inside a transaction the store's single
-    writer holds what the row lock holds.
+  - Delegated admission and retry: the refuse-before-write guard. `admitJob` with a delegated client's policy and
+    `retryJob` run the TypeScript policy on a narrow handle (`src/core/rust-engine/delegated-policy-handle.ts`) that
+    serves the job reads, `countOpenJobsByOwner` and `readJobSourceState` from the store. When the policy has called
+    `lockOAuthClient`, the handle records it (`handle.locked()`), and the member refuses (`engine_capability_missing`)
+    before it writes anything: the lock, the capacity count and the write are separate store calls, so they are not
+    one admission. The guard stays until admission is one store write. The store keeps no `oauth_clients` or
+    `access_tokens` table, so the policy's grant read refuses the same way, and `lockOAuthClient` called directly
+    refuses too (a lock that locks nothing would hide a missing guarantee). No production caller reaches the engine
+    member on a Rust brain: its one caller, `lockDelegatedSubmission` (`src/core/minions/delegated-admission.ts:38`),
+    runs on the handle above, so the member stays refused.
   - Cycle locks. PGLite's acquire (`src/core/db-lock.ts`) is an upsert that takes a held row only when
     `ttl_expires_at` has passed and `last_refreshed_at` is null or older than the steal grace, and returns the fence
     `extract(epoch from acquired_at)`. `acquireLease` does the same check and write in one member and returns the same
@@ -2020,24 +1861,20 @@ and write provenance on content rows, and the trust records.
   [the put write path map](../research/rust-put-write-path.md#trust-hook).
 - **Write trust context (built, store side):** `gbrain_store::write_trust` holds the six trust settings
   (`gbrain.write_trust_tier`, `gbrain.write_origin`, `gbrain.write_trust_promotion`, `gbrain.write_trust_backfill`,
-  `gbrain.write_trust_keep`, `gbrain.write_open_facts`), the three attribution settings, `gbrain.guest_note` and the
-  three managed writer scope settings (`gbrain.write_sources`, `gbrain.git_protocol`, `gbrain.topology_change`) on the
-  open store, as text, with `set_config` / `current_setting(name, true)` semantics. Every `Store::write` run reads the
-  scope settings and the drain lease fences the transaction passed, and refuses a write outside them as the
-  `managed_writer_guard` trigger does (`write_scope.rs`). Brain methods: `applyWriteTrust(names, values)`,
+  `gbrain.write_trust_keep`, `gbrain.write_open_facts`) on the open store, as text, with `set_config` /
+  `current_setting(name, true)` semantics. Brain methods: `applyWriteTrust(names, values)`,
   `readWriteTrust(names)` (`(string | null)[]`) and `clearWriteTrust()`. The fence reads (`listFenceFactRows`,
   `listFenceRetireCandidates`) take the writer's tier and the opened ids from it (`Store::fence_context`);
   `trust::stamp` will take `Store::write_trust()` once the writers stamp. See
   [`rust/docs/store/write_trust.md`](../../rust/docs/store/write_trust.md).
 - **Hook (built):** the Rust engine's `applyTransactionSettings` and `readTransactionSettings`
-  (`store-members/transactions.ts`) route the thirteen names above to `applyWriteTrust` / `readWriteTrust` on the
-  transaction's store. `gbrain.persistence_protocol` and `gbrain.writer_quiesced` stay on the transaction in
-  TypeScript. `markTopologyChange` (`store-members/topology-store.ts`) sets `gbrain.topology_change` to `on` there.
-  The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
-  restores both halves. Any other custom `gbrain.*` name that no schema SQL reads, and `plan_cache_mode`, stay on the transaction; the
-  other names refuse with `engine_capability_missing` (`setting=<name>` in the detail).
-  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. `setWriteContext`
-  (`store-members/write-context.ts`) sets the scope, attribution and trust settings through the same hook.
+  (`store-members/transactions.ts`) route the six names to `applyWriteTrust` / `readWriteTrust` on the
+  transaction's store. The attribution and source-scope names (`gbrain.write_sources`, `gbrain.write_request`,
+  `gbrain.write_principal_kind`, `gbrain.write_principal_id`, `gbrain.git_protocol`) stay on the transaction in
+  TypeScript. The transaction calls `clearWriteTrust()` when it ends, at commit and at rollback; a savepoint rollback
+  restores both halves. Any other name refuses with `engine_capability_missing` (`setting=<name>` in the detail).
+  Contract: [`rust/docs/store/transactions.md`](../../rust/docs/store/transactions.md), item 12. The trust half of
+  `setWriteContext` will call the same store methods.
 - **One writer rule:** the store admits one write transaction at a time (`kv.begin_write()` holds the writer), and
   each transaction's handle has its own context, which starts empty. Two transactions opened together run one after
   the other and never read each other's settings; the shared store never reads a transaction's settings. Pinned by
@@ -2062,9 +1899,6 @@ and write provenance on content rows, and the trust records.
     stamped tier and origin (`facts/trust_reads.rs`), and `listSupersessions` and the four fact list reads
     (`listFactsByEntity`, `listFactsSince`, `listFactsKeyset`, `listFactsBySession`, which hot memory reads with the
     caller's eligibility) honour a read eligibility.
-  - Built: the trust scan's cursor, claimed-source check and id ceilings are typed members
-    (`engine-sql/trust-scan.ts`), served by `trust/scan_state.rs` and `persistence/trust_scan_cursor.rs`, so a scan on a
-    Rust brain stops and resumes as on PGLite.
   - Built: the `executeRaw` reads of `trust_tier` in core memory, the eligibility scan, belief history, page history
     (`get_versions`) and valid time are typed members (`engine-sql/trust-tier-reads.ts`). The Rust store serves
     `listCorePageRows`, the pages and facts arms of `listTrustScanRows` and `countUnscannedTrustRows`,
@@ -2075,18 +1909,14 @@ and write provenance on content rows, and the trust records.
     answers false: the store keeps no `needs_rederive` queue. `beginSnapshotRead` (`engine-sql/transaction-settings.ts`) starts the valid-time,
     fuzzy `get_page` and export transactions as one `REPEATABLE READ` snapshot; the Rust member sets no isolation level, because a
     store transaction holds the one writer from its start, and it enforces `READ ONLY` with Postgres's `25006` refusal. It refuses the takes and timeline
-    scan tables; the belief history members read the store's belief ledger (`trust/belief_history.rs`).
+    scan tables, and the belief history members refuse for the missing belief ledger (TODOS.md `rust-belief-ledger`).
     The store prunes versions as PGLite does (`version_prune.rs`), so the pick reads the same marks, and it serves the
     fence fact append's holding-page prune (`pruneHoldingPageVersions`), its occupied-row read (`readFenceRowOccupant`)
     and its page tier restore (`restorePageTrust`, through the same trust stamp as the PGLite `UPDATE`).
-    The fact purge's segmented writes are typed members the store serves (`engine-sql/segmented-purge-writes.ts`): the
-    flip's staging lock (`lockBodyStagingState`) and stale chunk delete (`deleteUnstagedSegmentChunks`), the delete of the
-    derivation rows a rewritten segment may hold (`deleteRewrittenSegmentDerivations`), the version read
-    (`listPurgeVersionBodies`, `purge_version_bodies.rs`), and `createVersion` with the purge's `preimage`.
   - `resolveAliases` serves the floor, the flagged-page filter and `excludePrivate` on both the alias page and its
-    title shadow (`alias-trust.test.ts`), including modelled reader identities, private-readable grants, folder rules,
-    labelled-only and member-lineage page policies, and owner records. Unmodelled caller policies, including a
-    labelled-only audience of several identities, still refuse `excludePrivate`, and the search fan-out reads that refusal as no aliases.
+    title shadow (`alias-trust.test.ts`), a caller's reader identity and private-readable grant included; it still
+    refuses `excludePrivate` for a caller whose member pages, grants or lineage widen the page policy, and the search
+    fan-out reads that refusal as no aliases.
   - Not yet built: the scan cursor, the claim and `max(id)` reads of the eligibility scan, and the admin slug and lifetime reads still go through `executeRaw`. The takes members keep
     their refusal.
   - Pinned by `test/engine-parity/trust-reads.test.ts` and `test/engine-parity/trust-tier-reads.test.ts` on all three engines.

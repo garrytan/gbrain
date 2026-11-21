@@ -758,8 +758,8 @@ describe('runDream — --source / --source-id (v0.41.13)', () => {
   // ─── T3: TypeError MUST propagate (not swallowed by predicate-gated catch) ─
 
   test('non-resolver-user errors propagate uncaught (T3)', async () => {
-    // Monkey-patch executeRaw to throw a synthetic TypeError on the
-    // assertSourceExists SELECT. The typed-error catch in runDream only
+    // Monkey-patch the typed listAllSources read to throw a synthetic TypeError
+    // on the assertSourceExists lookup. The typed-error catch in runDream only
     // matches resolver-user-error message shapes; a TypeError thrown
     // from any source-resolution path must bubble up with its original
     // stack trace (proving real programmer bugs are NOT hidden behind
@@ -767,23 +767,22 @@ describe('runDream — --source / --source-id (v0.41.13)', () => {
     // is shared file-wide; a leaked patch breaks every later test's
     // resetPgliteState.
     await seedSource('gamma');
-    const original = (engine as any).executeRaw;
+    const original = (engine as any).listAllSources;
     let restored = false;
     try {
-      // Throw a TypeError on the source-lookup SELECT that assertSourceExists runs.
-      // Other executeRaw calls (used by engine internals during cycle) keep
-      // working so the test exercises ONLY the resolution-path failure.
-      (engine as any).executeRaw = async function(this: PGLiteEngine, sql: string, params?: unknown[]) {
-        if (typeof sql === 'string' && /FROM\s+sources\s+WHERE\s+id\s*=/i.test(sql)) {
-          throw new TypeError('synthetic-test-bug');
-        }
-        return original.call(this, sql, params);
+      // assertSourceExists reads the active sources through the typed
+      // listAllSources member (no request snapshot is open for a CLI dream),
+      // and with --source it is the first source read runDream makes. Throw a
+      // TypeError there; every other engine read keeps working so the test
+      // exercises ONLY the resolution-path failure.
+      (engine as any).listAllSources = async function() {
+        throw new TypeError('synthetic-test-bug');
       };
       await expect(
         runDream(engine, ['--dir', repo, '--source', 'gamma', '--phase', 'lint', '--json'])
       ).rejects.toThrow(/synthetic-test-bug/);
     } finally {
-      (engine as any).executeRaw = original;
+      (engine as any).listAllSources = original;
       restored = true;
     }
     expect(restored).toBe(true);
@@ -884,19 +883,6 @@ describe('runDream — synthesize targeting flags', () => {
     expect(JSON.stringify(report.phases[0])).toContain(`could not read transcript at ${missing}`);
     const unscoped = await dreamJson(['--phase', 'synthesize']);
     expect(unscoped.phases[0].details).toMatchObject({ reason: 'not_configured' });
-  });
-
-  test('#10318 --input with a phase list that omits synthesize, or with no file, is a usage error', async () => {
-    const other = await dreamExit(['--phase', 'extract_atoms', '--input', join(repo, 'transcript-example.txt'), '--dry-run']);
-    expect(other.code).toBe(2);
-    expect(other.stderr).toContain('--input is read only by the synthesize phase');
-    for (const value of [[], ['']]) {
-      const missing = await dreamExit(['--phase', 'synthesize', '--dry-run', '--input', ...value]);
-      expect(missing.code).toBe(2);
-      expect(missing.stderr).toContain('--input <file>: missing value');
-    }
-    const both = await dreamJson(['--phase', 'lint', '--phase', 'synthesize', '--input', join(repo, '..', 'gbrain-dream-missing-transcript.txt')]);
-    expect(both.phases.map(p => p.phase)).toContain('synthesize');
   });
 
   test('--date, --from and --to reach the synthesize phase as explicit targets (they bypass the cooldown)', async () => {

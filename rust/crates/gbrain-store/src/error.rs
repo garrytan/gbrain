@@ -7,9 +7,6 @@ pub type Result<T> = std::result::Result<T, StoreError>;
 
 /// Another process (or another handle in this process) owns the brain.
 pub const STORE_LOCKED: &str = "store_locked";
-/// `open_dir` with `OpenOptions::create_missing` false found no brain in the directory (no `FORMAT`, no record file):
-/// nothing was created.
-pub const STORE_MISSING: &str = "store_missing";
 /// `FORMAT` or the format record is not a version this build reads and writes.
 pub const FORMAT_UNKNOWN: &str = "format_unknown";
 /// The file system or the storage engine failed. The write that hit it did not commit.
@@ -54,38 +51,12 @@ pub const WRITER_REJECTED: &str = "writer_rejected";
 pub const SOURCE_CHANGED: &str = "source_changed";
 /// A journal request is not in a state that allows the call.
 pub const INVALID_STATE: &str = "invalid_state";
-/// The store is fenced by an engine swap run until its route probe passes (`swap_fence.rs`). Nothing
-/// was written.
-pub const ENGINE_SWAP_WRITE_FENCED: &str = "engine_swap_write_fenced";
 /// Internal: an optimistic write transaction read something another transaction changed before
 /// it committed. `Store::write` runs the transaction again; callers do not see this code unless
 /// a write keeps losing until its retry budget is spent.
 pub const WRITE_CONFLICT: &str = "write_conflict";
-/// The brain is a shadow store the v0.60.766.0 Rust addon wrote (store format 5) and holds a record this
-/// build cannot carry over to its own shape (`seed/format_5.rs`); nothing was changed. The message names the
-/// record and the re-seed steps.
-pub const SHADOW_RESEED_REQUIRED: &str = "shadow_reseed_required";
-/// A restore changed nothing because the store holds work or state it cannot make safe: the message
-/// names the first blocker (`pending_requests`, `recovery_required`, `purge_replay` or
-/// `unclassified_state`) and its count.
-pub const RESTORE_REFUSED: &str = "restore_refused";
 /// A write inside a read-only transaction (Postgres SQLSTATE 25006, `read_only_sql_transaction`).
 pub const READ_ONLY_TRANSACTION: &str = "read_only_transaction";
-/// An input written in a form the store does not read the way Postgres does (a resolved date with
-/// a zone it does not know). Nothing was written; the engine refuses the call by name.
-pub const UNMODELED_INPUT: &str = "unmodeled_input";
-
-/// A store snapshot was cancelled (`snapshot.rs`). It removed what it had written and released
-/// its read before this error returned.
-pub const SNAPSHOT_CANCELLED: &str = "snapshot_cancelled";
-
-/// A write to a row of a managed brain that its writer's scope does not cover (`write_scope.rs`,
-/// the SQL engines' `managed_writer_guard` trigger). The message is JSON
-/// `{message, table, constraint, detail}`; nothing was written.
-pub const MANAGED_WRITER_GUARD: &str = "managed_writer_guard";
-/// A write whose transaction passed a drain lease fence while the lock expired, was released or
-/// was taken by another holder (`write_scope.rs`). The message is the lock id; nothing was written.
-pub const LEASE_LOST: &str = "lease_lost";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoreError {
@@ -107,13 +78,6 @@ impl StoreError {
 
     pub fn io(message: impl Into<String>) -> Self {
         Self::new(STORE_IO, message)
-    }
-
-    /// Whether the file system or the storage engine failed (`store_io`, `store_corrupt`), as
-    /// against a record the caller's data does not fit. A failure like this says nothing about
-    /// any one record, so a step that turns a bad record into a refusal must pass it on as it is.
-    pub fn is_storage_failure(&self) -> bool {
-        matches!(self.code, STORE_IO | STORE_CORRUPT)
     }
 }
 

@@ -29,13 +29,12 @@ import { renderCliNotices } from '../agent-markers.ts';
 import { isInteractive } from '../interaction.ts';
 import { hasScope } from '../scope.ts';
 import { localFederatedSourceIds, resolveSourceWithTier } from '../source-resolver.ts';
-import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
+import { privatePagesFilterFragmentFast, resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { pageTypesForAllowed } from '../facts/conversation-types.ts';
 import type { PrincipalGrant } from './model.ts';
 import { expandReadShared } from './read-shared.ts';
+import { sqlQueryForEngine } from '../sql-query.ts';
 import { brainServes } from '../access/serves.ts';
-import { memberFloorScope } from '../access/member-sources.ts';
-import { STDIO_MAY_ACT_FOR_KEY } from '../access/audience.ts';
 
 export const NOTICE_CODE = 'unscoped_multi_user_token';
 export const BOT_HARNESSES: readonly string[] = ['openclaw', 'hermes', 'grok-bot', 'muse'];
@@ -66,9 +65,7 @@ export interface ChatCensus { sources: string[]; chat_pages: number; channels: n
 /**
  * The sources a credential reads with no per-call source_ids, as dispatch
  * resolves them: an unscoped legacy token reads the default source plus every
- * federated source (serve-http's noGrantFederatedScope), minus other members'
- * personal sources when it is bound to a member other than the owner
- * (GST-3747, memberFloorScope); an unscoped OAuth
+ * federated source (serve-http's noGrantFederatedScope); an unscoped OAuth
  * client reads `default`; a scalar grant its source; a federated grant its
  * read set. A credential without read scope reads nothing.
  *
@@ -81,19 +78,16 @@ export interface ChatCensus { sources: string[]; chat_pages: number; channels: n
  */
 export async function credentialReadSources(engine: BrainEngine, grant: Pick<PrincipalGrant, 'principal' | 'scopes' | 'sources' | 'readShared'>, member: string | null = null): Promise<string[]> {
   if (!hasScope(grant.scopes, 'read')) return [];
-  const stored = await storedReadSources(engine, grant, member);
+  const stored = await storedReadSources(engine, grant);
   if (grant.readShared !== true || grant.sources.kind === 'none' || (grant.sources.kind === 'default' && grant.principal.kind === 'legacy_token')) return stored;
-  return (await expandReadShared(engine, stored, member)).sources;
+  return (await expandReadShared(sqlQueryForEngine(engine), stored, member)).sources;
 }
 
-async function storedReadSources(engine: BrainEngine, grant: Pick<PrincipalGrant, 'principal' | 'sources'>, member: string | null): Promise<string[]> {
+async function storedReadSources(engine: BrainEngine, grant: Pick<PrincipalGrant, 'principal' | 'sources'>): Promise<string[]> {
   switch (grant.sources.kind) {
-    case 'default': {
-      if (grant.principal.kind !== 'legacy_token') return ['default'];
-      const floor = await localFederatedSourceIds(engine, 'default', 'seed_default').catch(() => undefined);
-      if (!floor) return ['default'];
-      return (await memberFloorScope(engine, { sourceId: 'default', localFederatedSourceIds: floor }, async () => member)).localFederatedSourceIds ?? floor;
-    }
+    case 'default': return grant.principal.kind === 'legacy_token'
+      ? await localFederatedSourceIds(engine, 'default', 'seed_default').catch(() => undefined) ?? ['default']
+      : ['default'];
     case 'scalar': return [grant.sources.writeSource];
     case 'federated': return [...grant.sources.readSources];
     case 'none': return [];
@@ -106,29 +100,15 @@ async function storedReadSources(engine: BrainEngine, grant: Pick<PrincipalGrant
  * not. Tokens with no source list and switched keys read it; clients with no source list and explicit lists without
  * the switch do not, unless they name it.
  */
-/** Byte order of two column values read as text, as the C collation compares them. */
-const byText = (a: unknown, b: unknown): number => {
-  const x = String(a ?? ''), y = String(b ?? '');
-  return x < y ? -1 : x > y ? 1 : 0;
-};
-
 export async function federateReaders(engine: BrainEngine, sourceId: string): Promise<{ tokens: { read: string[]; not: string[] }; clients: { read: string[]; not: string[] } }> {
   const { grantFromTokenRow, grantFromRow, grantFromClient } = await import('./model.ts');
   const out = { tokens: { read: [] as string[], not: [] as string[] }, clients: { read: [] as string[], not: [] as string[] } };
   const member = (row: Record<string, unknown>) => typeof row.member_id === 'string' ? row.member_id : null;
-  // The live tokens by name then id (`WHERE revoked_at IS NULL ORDER BY name, id`), through the typed token listing.
-  const tokens = (await engine.listAccessTokens() as unknown as Array<Record<string, unknown>>)
-    .filter(row => row.revoked_at == null)
-    .sort((a, b) => byText(a.name, b.name) || byText(a.id, b.id));
-  for (const row of tokens) {
+  for (const row of await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY name, id')) {
     const reads = await credentialReadSources(engine, grantFromTokenRow(row), member(row));
     out.tokens[reads.includes(sourceId) ? 'read' : 'not'].push(String(row.name));
   }
-  // The clients not deleted, by name then id, through the typed client listing.
-  const clients = (await engine.listOauthClients() as unknown as Array<Record<string, unknown>>)
-    .filter(row => row.deleted_at == null)
-    .sort((a, b) => byText(a.client_name, b.client_name) || byText(a.client_id, b.client_id));
-  for (const row of clients) {
+  for (const row of await engine.executeRaw<Record<string, unknown>>("SELECT * FROM oauth_clients WHERE (to_jsonb(oauth_clients)->>'deleted_at') IS NULL ORDER BY client_name, client_id")) {
     const grant = grantFromRow(row);
     const reads = await credentialReadSources(engine, grantFromClient(grant), member(row));
     out.clients[reads.includes(sourceId) ? 'read' : 'not'].push(grant.clientName || grant.clientId);
@@ -153,7 +133,17 @@ export async function chatChannelCensus(engine: BrainEngine, sourceIds: readonly
   const empty: ChatCensus = { sources: [...sourceIds], chat_pages: 0, channels: 0, chat_sources: [] };
   if (sourceIds.length === 0) return empty;
   const hidePrivate = await resolveExcludePrivatePages(engine, true);
-  const rows = await engine.readChatCensusRows(sourceIds, CHAT_PAGE_TYPES, DM_PAGE_TYPES, hidePrivate);
+  const rows = await engine.executeRaw<{ source_id: string; chat_pages: number | string; channels: number | string }>(
+    `SELECT p.source_id, count(*) AS chat_pages,
+            count(DISTINCT CASE WHEN p.type = ANY($3::text[]) THEN 'dm:' || p.slug
+              ELSE COALESCE(NULLIF(p.frontmatter->>'channel', ''), NULLIF(p.frontmatter->>'chat', ''), NULLIF(p.frontmatter->>'conversation', ''),
+                lower(substring(p.title from '^#([A-Za-z0-9._-]+)')), '') END) AS channels
+       FROM pages p
+      WHERE p.deleted_at IS NULL AND p.type = ANY($1::text[]) AND p.source_id = ANY($2::text[])
+        ${hidePrivate ? `AND ${privatePagesFilterFragmentFast('p')}` : ''}
+      GROUP BY p.source_id ORDER BY p.source_id`,
+    [[...CHAT_PAGE_TYPES], [...sourceIds], [...DM_PAGE_TYPES]],
+  );
   return rows.reduce((c, r) => ({ ...c, chat_pages: c.chat_pages + Number(r.chat_pages), channels: c.channels + Number(r.channels), chat_sources: [...c.chat_sources, r.source_id] }), empty);
 }
 
@@ -189,18 +179,10 @@ export function subjectLabel(s: ExposureSubject): string {
 /** Source grants can separate channels only when they sit in different sources. */
 const splitBySource = (census: ChatCensus | null | undefined): boolean => !census || census.chat_sources.length >= 2;
 
-/** A stdio server a bot harness spawns: several people talk to it, so it acts for each turn's audience (config mcp.stdio_may_act_for). */
-const botStdio = (s: ExposureSubject): boolean => s.kind === 'stdio' && BOT_HARNESSES.includes(s.harness);
-
-/**
- * The binding command: a credential bound to a member; for a bot harness's stdio server, the members it may act for
- * (setup refuses --members and --stdio-member there, and the doctor check clears once the list is set); otherwise the
- * harness's people labelled and its server bound.
- */
+/** The binding command: a credential bound to a member, or the harness's people labelled and its server bound. */
 export function bindArgv(s: ExposureSubject): string[] {
   if (s.kind === 'legacy_token') return ['gbrain', 'auth', 'rescope', '--token', s.name, '--member', '<member>'];
   if (s.kind === 'oauth_client') return ['gbrain', 'auth', 'rescope', '--client', s.id, '--member', '<member>'];
-  if (botStdio(s)) return ['gbrain', 'config', 'set', STDIO_MAY_ACT_FOR_KEY, '<members>'];
   return ['gbrain', 'setup', s.harness, '--serves', 'several', '--members', '<id,...>'];
 }
 
@@ -234,7 +216,6 @@ export function remedyText(s: ExposureSubject, census?: ChatCensus | null): stri
   const target = s.kind === 'legacy_token' ? `--token ${s.name}` : s.kind === 'oauth_client' ? `--client ${s.id}` : null;
   const steps: string[] = [target
     ? `bind the credential to the person who uses this agent (gbrain auth rescope ${target} --member <id>), or, for one agent several people share, to their audience (gbrain auth rescope ${target} --may-act-for <members>; its harness then names each request's audience)`
-    : botStdio(s) ? `let this harness's server act for each person it answers (${bindArgv(s).join(' ')}, after labelling them with gbrain access serves several --members <id,...>; its harness then names each turn's audience, and a call that names none reads everything the server reads)`
     : `label each person and bind this harness's server (${bindArgv(s).join(' ')}; --stdio-member <member> when one person alone uses the harness)`];
   if (splitBySource(census)) {
     steps.push(s.kind === 'stdio'
@@ -252,8 +233,7 @@ export function exposureFix(s: ExposureSubject, census?: ChatCensus | null): Act
   const verify = { argv: ['gbrain', 'doctor', '--only', NOTICE_CODE, '--json'] };
   const message = `${subjectLabel(s)} lets the agent read every channel it reaches, so when several people use the agent it may show one person another person's messages. ${remedyText(s, census).replace(/^Fix: (.)/, (_m, c: string) => c.toUpperCase())}`;
   return { ask_user: true, argv: bindArgv(s), consent: ['credentials'], actor: 'agent', requires_exclusive: false, docs: DOCS, verify,
-    inputs: botStdio(s) ? [{ name: 'members', how: 'Ask the user who talks to this agent (gbrain access member list), comma-separated; label new people first with gbrain access serves several --members <id,...>.' }]
-      : s.kind === 'stdio'
+    inputs: s.kind === 'stdio'
       ? [{ name: 'id,...', how: 'Ask the user who talks to this agent (gbrain access member list); use --stdio-member <member> instead when one person alone uses it.' }]
       : [{ name: 'member', how: 'Ask the user which member uses this agent (gbrain access member list); when several people share it, rescope with --may-act-for <members> instead.' }],
     why: 'A bound credential reads only what its member, or each request\'s audience, may read; the secret is unchanged.', user_message: message };

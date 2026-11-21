@@ -13,11 +13,17 @@ function makeEngine(
 ): BrainEngine {
   return {
     kind: 'postgres',
-    // listAllSources: the live sources (archived ones left out), as the engines answer it.
-    listAllSources: async () => {
+    executeRaw: async <T>(sql: string, params?: unknown[]): Promise<T[]> => {
       if (opts.throwing) throw new Error('engine down');
-      return registeredSources.filter(id => !opts.archived?.includes(id))
-        .map(id => ({ id, name: id, local_path: null, last_sync_at: null, config: {} }));
+      if (sql.includes('SELECT id FROM sources WHERE id = $1')) {
+        const id = params?.[0];
+        if (typeof id !== 'string' || !registeredSources.includes(id)) return [];
+        // Mirror the real predicate: an archived row is only filtered out when
+        // the query asks for it.
+        if (sql.includes('archived = false') && opts.archived?.includes(id)) return [];
+        return [{ id } as T];
+      }
+      return [];
     },
   } as unknown as BrainEngine;
 }
@@ -53,7 +59,7 @@ describe('stdio MCP source preflight', () => {
     const engine = {
       kind: 'postgres',
       [DEGRADED_STATE]: () => true,
-      listAllSources: async () => { queries++; throw new Error('must not inspect source contents'); },
+      executeRaw: async () => { queries++; throw new Error('must not inspect source contents'); },
     } as unknown as BrainEngine;
     let stderr = '';
     const write = spyOn(process.stderr, 'write').mockImplementation(chunk => {
@@ -76,12 +82,12 @@ describe('stdio MCP source preflight', () => {
     await expect(assertStdioSourceBindable(makeEngine([], { throwing: true }), 'workspace')).resolves.toBeUndefined();
   });
 
-  test('degraded engine: preflight is skipped without reading sources', async () => {
+  test('degraded engine: preflight is skipped without touching executeRaw', async () => {
     let calls = 0;
     const engine = {
       kind: 'postgres',
       [DEGRADED_STATE]: () => true,
-      listAllSources: async () => { calls++; return []; },
+      executeRaw: async <T>(): Promise<T[]> => { calls++; return []; },
     } as unknown as BrainEngine;
     await expect(assertStdioSourceBindable(engine, 'workspace')).resolves.toBeUndefined();
     expect(calls).toBe(0);

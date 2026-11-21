@@ -25,7 +25,7 @@
  */
 import type { GBrainConfig } from './config.ts';
 import type { McpSurface } from '../mcp/surface.ts';
-import { registrationAdvertise, registrationProfile, stdioServeArgv } from './mcp-registration.ts';
+import { REGISTRATION_SURFACE, registrationAdvertise, stdioServeArgv } from './mcp-registration.ts';
 import { gbrainPath } from './config.ts';
 import { hookLauncherPath } from './setup/hook-launcher.ts';
 import { localSetupRecords } from './setup/local-receipts.ts';
@@ -180,18 +180,17 @@ function keyInput(recipe: Recipe): ActionInput[] {
   }));
 }
 
-/**
- * The enable command. `gbrain embeddings enable` opens the configured datastore itself (or the mounted brain named by
- * `--brain`), so the argv names no path and is the same on every engine; `_cfg` stays for callers that pass it.
- */
-export function enableArgv(_cfg: GBrainConfig, model: string, width: number): string[] {
+/** The datastore the enable command must target, resolved before any argv is built. */
+export function enableArgv(cfg: GBrainConfig, model: string, width: number): string[] {
   const brainId = brainIdInMemory();
   if (brainId !== 'host') {
     return ['gbrain', 'embeddings', 'enable', '--brain', brainId, '--embedding-model', model, '--embedding-dimensions', String(width)];
   }
-  // Every engine turns vectors on in place with the same command, so a fix copied between brains stays right.
-  // `init --force ... --path` would rewrite a Rust brain's config to an empty PGLite brain, so no engine prints it.
-  return ['gbrain', 'embeddings', 'enable', '--embedding-model', model, '--embedding-dimensions', String(width)];
+  // A Rust brain turns vectors on in place: `embeddings enable` keeps the Rust engine (init --force would rebuild it).
+  if (cfg.engine === 'rust') return ['gbrain', 'embeddings', 'enable', '--embedding-model', model, '--embedding-dimensions', String(width)];
+  const base = ['gbrain', 'init', '--force', '--embedding-model', model, '--embedding-dimensions', String(width)];
+  if (cfg.engine === 'postgres') return base;
+  return [...base, '--path', cfg.database_path ?? gbrainPath('brain.pglite')];
 }
 
 function datastoreLabel(cfg: GBrainConfig): string {
@@ -404,10 +403,8 @@ function lockOwnerFor(cfg: GBrainConfig): LockOwner | null {
 export type ReadinessHarness = 'claude-code' | 'codex' | 'opencode';
 export interface HarnessWiringInput {
   transport: Transport;
-  /** The surface the registration pins; default the harness's registrationProfile (`gbrain init --surface` overrides). */
+  /** The surface the registration pins; default REGISTRATION_SURFACE (`gbrain init --surface` overrides). */
   surface?: McpSurface;
-  /** The config whose `mcp.default_surface_<harness>` knob registrationProfile reads; absent = the shipped defaults. */
-  config?: GBrainConfig | null;
   /** Harnesses detected on this machine (config plane: from process-scoped agent markers). */
   harnesses: readonly ReadinessHarness[];
   lockOwner: LockOwner | null;
@@ -431,10 +428,9 @@ const SURFACE_GLOSS: Record<McpSurface, string> = {
   full: 'every operation',
 };
 
-function stdioRegistration(h: ReadinessHarness, bin: string, chosen?: McpSurface, config?: GBrainConfig | null): Action {
-  const profile = registrationProfile(h, config);
-  const surface = chosen ?? profile.surface;
-  const advertise = registrationAdvertise({ userChoseSurface: chosen !== undefined, profile });
+function stdioRegistration(h: ReadinessHarness, bin: string, chosen?: McpSurface): Action {
+  const surface = chosen ?? REGISTRATION_SURFACE;
+  const advertise = registrationAdvertise({ userChoseSurface: chosen !== undefined });
   // A setup install's hooks decision lives in its receipt, so a --no-hooks rerun would turn its hooks off: rerun with what it recorded.
   const record = h === 'opencode' ? undefined : localSetupRecords().find((r) => r.harness === h && r.name === 'gbrain' && r.status === 'installed' && r.scope !== 'project');
   const receipt = record && (() => { try { return (h === 'claude-code' ? readSetupReceipt(record.path) : readCodexSetupReceipt(record.path)).setup; } catch { return null; } })();
@@ -498,7 +494,7 @@ export function harnessWiringEntry(input: HarnessWiringInput): ReadinessEntry {
   if (harnesses.length === 0) {
     return { ...base, state: 'missing', reason: 'no_harness_detected', why: 'No agent harness was detected.',
       fix: { consent: ['persistent_install'], actor: 'user', requires_exclusive: false, docs: MEMORY_VERBS_INSTALL,
-        why: `For Claude Code or Codex, run \`gbrain setup claude-code\` or \`gbrain setup codex\` (it registers serve behind gbrain's launcher, so the session directory's bunfig.toml and .env never load). For any other host, register \`${stdioServeArgv('<absolute path to gbrain>', input.surface ?? registrationProfile('other').surface, registrationAdvertise({ userChoseSurface: input.surface !== undefined, profile: registrationProfile('other') })).join(' ')}\` as a stdio MCP server in your agent host; the install section lists the exact command per harness (Claude Code, Codex, Grok Build, opencode, OpenClaw).`,
+        why: `For Claude Code or Codex, run \`gbrain setup claude-code\` or \`gbrain setup codex\` (it registers serve behind gbrain's launcher, so the session directory's bunfig.toml and .env never load). For any other host, register \`${stdioServeArgv('<absolute path to gbrain>', input.surface ?? REGISTRATION_SURFACE, registrationAdvertise({ userChoseSurface: input.surface !== undefined })).join(' ')}\` as a stdio MCP server in your agent host; the install section lists the exact command per harness (Claude Code, Codex, Grok Build, opencode, OpenClaw).`,
         user_message: 'Which agent app should get gbrain memory? The install guide has a one-line command for each.' } };
   }
   if (lockOwner?.transport === 'http') {
@@ -516,7 +512,7 @@ export function harnessWiringEntry(input: HarnessWiringInput): ReadinessEntry {
       fix: { consent: ['persistent_install'], actor: 'user', requires_exclusive: false, docs: 'INSTALL_FOR_AGENTS.md',
         why: 'Install gbrain globally (`bun install -g github:garrytan/gbrain`) so `gbrain` resolves to an absolute path, then re-run readiness.' } };
   }
-  return { ...base, state: 'unknown', reason: 'registration_unverified', why: `${HARNESS_LABEL[h]} is the active harness; its gbrain registration has not been verified from this process.`, fix: stdioRegistration(h, input.gbrainBin, input.surface, input.config) };
+  return { ...base, state: 'unknown', reason: 'registration_unverified', why: `${HARNESS_LABEL[h]} is the active harness; its gbrain registration has not been verified from this process.`, fix: stdioRegistration(h, input.gbrainBin, input.surface) };
 }
 
 const MARKER_HARNESS: Record<string, ReadinessHarness> = {
@@ -525,12 +521,12 @@ const MARKER_HARNESS: Record<string, ReadinessHarness> = {
 
 let cachedBin: { value: string | null } | null = null;
 
-function harnessConfigEntry(transport: Transport, lockOwner: LockOwner | null, surface: McpSurface | undefined, config: GBrainConfig): ReadinessEntry {
+function harnessConfigEntry(transport: Transport, lockOwner: LockOwner | null, surface?: McpSurface): ReadinessEntry {
   if (transport !== 'cli') return harnessWiringEntry({ transport, harnesses: [], lockOwner, gbrainBin: null });
   const marker = agentProcessMarker();
   const harness = marker ? MARKER_HARNESS[marker] : undefined;
   cachedBin ??= { value: resolveGbrainBin() };
-  return harnessWiringEntry({ transport, harnesses: harness ? [harness] : [], lockOwner, gbrainBin: cachedBin.value, httpStatusServer: liveStatusMarkers()[0] ?? null, ...(surface ? { surface } : {}), config });
+  return harnessWiringEntry({ transport, harnesses: harness ? [harness] : [], lockOwner, gbrainBin: cachedBin.value, httpStatusServer: liveStatusMarkers()[0] ?? null, ...(surface ? { surface } : {}) });
 }
 
 // ── config plane ───────────────────────────────────────────────────────────
@@ -557,7 +553,7 @@ export function configReadiness(cfg: GBrainConfig, ctx: { transport: Transport; 
   const entries: ReadinessEntry[] = [embeddingsEntry(cfg), chatEntry(cfg), writebackEntry(cfg), toolSurfaceEntry(cfg)];
   const sync = syncConfigEntry(cfg);
   if (sync) entries.push(sync);
-  entries.push(harnessConfigEntry(ctx.transport, lockOwner, ctx.surface, cfg));
+  entries.push(harnessConfigEntry(ctx.transport, lockOwner, ctx.surface));
   const result: ConfigReadiness = ctx.transport === 'http'
     ? { entries: readinessHttpView(entries), lock_owner: null }
     : { entries: entries.map(e => (e.fix ? { ...e, fix: exclusiveFix(e.fix, lockOwner) } : e)), lock_owner: lockOwner };
@@ -619,7 +615,10 @@ async function bounded(probe: Prober, engine: BrainEngine): Promise<ReadinessEnt
 
 async function countWaitingJobs(engine: BrainEngine): Promise<number> {
   // PGLite facts-absorb jobs belong to the automatic facts drain (its own readiness entry), not a worker.
-  return engine.countWaitingJobs(engine.kind === 'pglite');
+  const [row] = await engine.executeRaw<{ n: number }>(engine.kind === 'pglite'
+    ? `SELECT count(*)::int AS n FROM minion_jobs WHERE status = 'waiting' AND name <> 'facts-absorb'`
+    : `SELECT count(*)::int AS n FROM minion_jobs WHERE status = 'waiting'`);
+  return Number(row?.n ?? 0);
 }
 
 const workerProbe: Prober = {
@@ -637,7 +636,7 @@ const workerProbe: Prober = {
       why: `${waiting} job(s) are waiting and no worker is running${pglite ? ' (PGLite has no background worker; jobs run with --follow or while a worker holds the brain)' : ''}.`,
       fix: pglite
         ? { argv: ['gbrain', 'jobs', 'work'], consent: [], actor: 'agent', requires_exclusive: true, why: 'Runs the waiting jobs in this process; stop it once the queue drains.', verify: VERIFY('queue_health') }
-        : { argv: ['gbrain', 'jobs', 'supervisor', 'start'], consent: [], actor: 'agent', requires_exclusive: false, why: `Starts the job supervisor, which keeps a worker running for this ${engine.kind === 'rust' ? 'brain' : 'Postgres brain'}.`, verify: VERIFY('queue_health') },
+        : { argv: ['gbrain', 'jobs', 'supervisor', 'start'], consent: [], actor: 'agent', requires_exclusive: false, why: 'Starts the job supervisor, which keeps a worker running for this Postgres brain.', verify: VERIFY('queue_health') },
     };
   },
 };
@@ -696,7 +695,8 @@ const syncProbe: Prober = {
   capability: 'sync',
   async run(engine) {
     const base = { capability: 'sync' as const, tier: 'probed' as const, http_visible: false };
-    const n = await engine.countRepoBoundSources();
+    const rows = await engine.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM sources WHERE NOT archived AND local_path IS NOT NULL AND local_path <> ''`);
+    const n = Number(rows[0]?.n ?? 0);
     if (n === 0) return { ...base, state: 'not_applicable', reason: 'no_repo_sources', why: 'No source is bound to a local repository, so `gbrain sync` has nothing to pull; pages arrive through gbrain writes and imports.' };
     return { ...base, state: 'ok', reason: 'git_sources', why: `${n} source(s) are bound to local repositories that \`gbrain sync\` reads.` };
   },

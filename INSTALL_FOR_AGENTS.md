@@ -60,17 +60,7 @@ If you fetched this file by URL without cloning yet, the companion files live at
 
 > **On Codex or Claude Code?** After the install, the plugin wires MCP plus curated skills:
 > `codex plugin marketplace add garrytan/gbrain@codex-plugin` + `codex plugin add gbrain@gbrain`
-> (Claude Code: `/plugin marketplace add garrytan/gbrain@codex-plugin` + `/plugin install gbrain@gbrain`).
-
-<a id="one-line-install"></a>
-
-**No Bun needed: the one-line installer (macOS on Apple silicon, Linux x86-64 with glibc).** It downloads the stable release binary (a compressed archive when `tar` and `xz` are there, else the raw file), refuses to unpack or run it unless GitHub's build attestation names this repository's release workflow on master with that file's SHA-256, installs it at `~/.local/bin/gbrain` (`--prefix` to change), creates a keyless PGLite brain unless one exists, and with `--setup` runs `gbrain setup claude-code` or `gbrain setup codex` with that absolute path:
-
-```bash
-f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh -o "$f" && bash "$f" --unattended --json --setup claude-code
-```
-
-Download to a file first, as above: piped into `bash`, a failed download runs an empty script that exits 0. With `--json` it prints one JSON document on stdout: `ok`, `version`, `path`, `via` (`archive`, `raw` or `existing`), `brain` (`created`, `kept`, `setup` when setup made or kept it, or `skipped`, which with `--setup` means a database URL in the shell kept it from creating a brain or connecting the agent, and it prints the commands to run), init's own JSON as `init_result` (relay its `notices`: `harness_wiring`, and `first_run_decisions` with the telemetry question and search-mode matrix) and setup's own JSON as `setup_result`. `--unattended` never reads the terminal and passes `--history none` to setup (`--import-history` passes `--history latest`). It never answers the telemetry question: relay the one init prints. Its own failures exit 20 to 26 (20 unsupported platform: use the Bun path below; 22 attestation unavailable: set `GH_TOKEN` or retry in an hour; 23 attestation or version mismatch: do not retry, report it; the rest in [exit codes](docs/guides/exit-codes.md#the-one-line-installer)), and a gbrain child's own code (3 needs the user, 10 accepted and pending, 13 verify pending) passes through with the child's JSON as `child`. Use the absolute path it prints in every command and MCP registration until `~/.local/bin` is on PATH.
+> (Claude Code: `/plugin marketplace add garrytan/gbrain` + `/plugin install gbrain@gbrain`).
 
 Default path (Bun 1.4.4 or newer is required — gbrain is a Bun + TypeScript runtime; on an older Bun, run `bun upgrade` first):
 
@@ -103,19 +93,6 @@ The PATH line goes in `~/.profile`, which new login shells read. Bash skips `~/.
 
 Next, on Claude Code or Codex: `gbrain setup claude-code` (or `gbrain setup codex`), which needs no API
 key ([Step 3](#step-3-create-the-brain)). On any other harness, `gbrain init --pglite --no-embedding` (Step 3).
-
-<a id="release-binary"></a>
-
-**A command scanner blocks the Bun installer or `bun install` (Hermes).** Some harnesses check each shell command before running it and refuse what they can't approve without a person. Hermes in single-query mode refuses `curl … | bash`, `bun install -g github:…` (its scanner, Tirith, can't finish a package lookup for a `github:` spec) and commands that append to a dotfile such as `~/.profile`. Install the release binary instead: one file built from the same release, which needs no Bun, no git and no package install. Run each line as its own command, exactly as written (Linux x64; on an Apple Silicon Mac use `gbrain-darwin-arm64`):
-
-```bash
-curl -fL --create-dirs -o ~/.local/bin/gbrain https://github.com/garrytan/gbrain/releases/latest/download/gbrain-linux-x64
-chmod +x ~/.local/bin/gbrain
-~/.local/bin/gbrain --version
-~/.local/bin/gbrain init --pglite --no-embedding
-```
-
-`releases/latest` is the stable release. Use the absolute path `~/.local/bin/gbrain` in every command and MCP registration instead of editing shell profiles. Run each line as written: an added `2>&1`, `$(…)` or `{ …; }` group can make the scanner refuse a line it would otherwise pass. Then run `~/.local/bin/gbrain setup hermes`: it registers gbrain through Hermes's own `hermes mcp add` (no hand edit of Hermes's protected `config.yaml`), adds the brain-first rule and its per-turn hook, and checks the server with `hermes mcp test gbrain`. If it prints a `hermes mcp add` command instead, or (an older gbrain) says setup does not register Hermes's MCP server, run the registration command from [docs/mcp/HERMES.md](docs/mcp/HERMES.md#register-by-hand) with `~/.local/bin/gbrain` as the command. If the user would rather keep the Bun install, Hermes's own refusal names its setting for this: `approvals.single_query_mode: approve` in Hermes's config, which is the user's call. `gbrain upgrade` updates a release binary in place.
 
 > **If `bun install -g` aborts or `gbrain doctor` reports `schema_version: 0`**
 > ([#218](https://github.com/garrytan/gbrain/issues/218)), run `gbrain apply-migrations --yes --no-autopilot-install`.
@@ -189,8 +166,7 @@ whenever the user gives one. Capture
 them. A coded refusal (`setup_owner_conflict`, `setup_hosted_connection`) means
 another owner or a hosted brain holds the target; follow its `fix`.
 When the brain will answer several people (a team bot, a shared channel), ask the
-user who they are and add `--members <id,...>` (claude-code and codex; for another
-harness, preview `gbrain access serves several --members <id,...>`, then apply it with `--yes`): each gets a member,
+user who they are and add `--serves several --members <id,...>`: each gets a member,
 a folder `people/<member>/` only they read and a bound key
 (`~/.gbrain/member-keys/<member>.key`; relay paths, never keys). On
 `setup_serves_several`, rerun with its fix. Add `--stdio-member <member>`
@@ -409,10 +385,6 @@ spend. Confirm before continuing.
 
 ## Step 4: Import and Index
 
-A brain `gbrain setup claude-code` or `codex` created offers the coding sessions already on the machine as the
-`setup_history` decision: relay it, and run its `import` argv only on the user's yes; the newest session comes first
-and the last 30 days need a second yes ([setup history import](docs/guides/conversation-archive.md#setup-history-import)).
-
 Optional, when the user has chosen files to import. Keyword retrieval stays
 local; embedding and expanded query calls require separate provider consent.
 
@@ -443,13 +415,11 @@ instead of the CLI (one connection, no per-call startup).
 | Read a known page | `gbrain get <slug>` | `get_page` |
 | Read only the part a search hit points at | `gbrain get <slug> --around-chunk-id <chunk_id>` or `--lines '{"from":1,"count":200}'` | `get_page` |
 | What the brain knows about a person or company | `gbrain entity <slug>`, then `gbrain recall "<topic>" --json` | `entity`, `recall` |
-| Where notes disagree about an entity, or its dated history | `gbrain conflicts <slug>`, `gbrain entity-timeline <slug>` | `find_conflicts`, `entity_timeline` |
 | Links, dated events, every page of a type | `gbrain backlinks <slug>`, `gbrain timeline <slug>`, `gbrain list --type T` | `get_backlinks`, `get_timeline`, `list_pages` |
 | Save a fact the user stated | `gbrain remember "<fact>" --entity <slug> --content-origin user_said --provenance "<where>"` | `remember` |
 | Why a page didn't rank | `gbrain query "<q>" --explain-target <slug>` | `query` |
 | Which installed skill fits a request | `gbrain skills resolve --text "<request>" --json` (after `gbrain skills index build`) | none (CLI only) |
 | Find something archived to B2, Supabase or S3 | `gbrain storage-find "<phrase>"` | `storage_find` |
-| Every name the brain knows a person by (local privacy check) | `gbrain known-names --json [--source S]` | `known_names` |
 
 Parse `--json` output instead of matching the text; notices go to stderr. Never
 send stderr to `/dev/null`: a refusal there (`no_brain`, `GBRAIN_DB_ACCESS`)
@@ -596,34 +566,15 @@ model gbrain removed in v0.33, needs `gbrain skillpack migrate-fence` once.)
 > Postgres/Supabase engine, which tolerates concurrent connections. Details:
 > [docs/architecture/serve-sync-concurrency.md](docs/architecture/serve-sync-concurrency.md).
 
-**If you are Hermes:** run setup by the path you installed gbrain at:
+**If you are Hermes:** register gbrain as your MCP server:
 
 ```bash
-~/.local/bin/gbrain setup hermes
+printf 'Y\n' | hermes mcp add gbrain --env GBRAIN_HOME=$HOME --connect-timeout 60 --command $(which gbrain) --args serve --surface starter --advertise verbs
 ```
 
-It registers gbrain as your MCP server through Hermes's own `hermes mcp add`, so
-you never edit `config.yaml` yourself (Hermes refuses that edit), adds the
-brain-first rule and its per-turn hook (without them a new session seldom calls
-gbrain), and checks the server with `hermes mcp test gbrain`. If it prints a
-`hermes mcp add` command instead of registering, or (an older gbrain) says it does
-not register Hermes's MCP server, run the command in
-[Register by hand](docs/mcp/HERMES.md#register-by-hand) and verify with
-`hermes mcp test gbrain`. Full reference: [docs/mcp/HERMES.md](docs/mcp/HERMES.md).
-
-**If you are OpenClaw:** register gbrain as your MCP server, then add the
-brain-first rule:
-
-```bash
-openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
-gbrain setup openclaw
-```
-
-Run both lines. With only the first, the tools are registered but a new session
-answers from OpenClaw's own memory and chat history instead of gbrain. Once the
-gateway runs `gbrain serve`, use the MCP tools rather than the `gbrain` CLI on a
-PGLite brain (the CLI stops with `pglite_busy`). Full reference:
-[docs/mcp/OPENCLAW.md](docs/mcp/OPENCLAW.md).
+Keep `--args` last (everything after it becomes server argv) and verify with
+`hermes mcp test gbrain` — the add exits 0 even on failure. Full reference:
+[docs/mcp/HERMES.md](docs/mcp/HERMES.md).
 
 **If you are Grok Build** (xAI's `grok` CLI): register gbrain as your MCP server:
 
@@ -707,7 +658,7 @@ unit, cron entry, connector or dream schedule, and self-upgrade stays `notify`
 a brain without one. Turn each on only when the user asks:
 
 - **Keys and embeddings:** the key (Step 2), then
-  `gbrain embeddings enable --embedding-model voyage:voyage-4 --embedding-dimensions 1024`.
+  `gbrain init --force --embedding-model voyage:voyage-4 --embedding-dimensions 1024`.
 - **Autopilot** (Postgres): `gbrain autopilot --install --repo <path>`; PGLite uses `gbrain serve`.
 - **Dream schedule:** cron `0 2 * * * <wrapper> dream` ([wrapper](docs/guides/cron-schedule.md#calling-gbrain-unattended)).
 - **Connectors:** `gbrain connectors auth <provider>` ([guide](docs/guides/chat-connectors.md)).
@@ -791,9 +742,6 @@ member's direct-message session can keep it. Details:
 
 ## Step 9: Verify
 
-A new brain's `gbrain init` (or the `gbrain setup` that created it) already
-printed `Memory check: passed`: a save and recall on a throwaway check brain it
-then deleted, so the user's brain holds no test fact. Relay a failed check.
 For memory-only installs, run the install check from the
 [first-run protocol](docs/protocol/AGENT_OPERATOR_v1.md#first-run): the read-only
 smoke check `gbrain doctor --only harness_wiring --json` (it reads the

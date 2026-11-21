@@ -12,7 +12,7 @@
 import type { BrainEngine } from '../engine.ts';
 import { getJob, killJobs, lockParentsOrdered, type JobRow } from './jobs.ts';
 import { WATCHDOG_SUSPECT_MARK } from '../minions/watchdog-attribution.ts';
-import { joinFragments, renderFragment, sqlFragment, trustedSql, type SqlFragment } from './fragment.ts';
+import { joinFragments, renderFragment, sqlFragment, type SqlFragment } from './fragment.ts';
 
 type Raw = Pick<BrainEngine, 'executeRaw'>;
 
@@ -33,41 +33,16 @@ export const UNREVIEWED_LIVE_JOBS_WHERE = `status IN ('waiting','active','delaye
 /** A caller's attested actor: system, external id, member and audience key (minions/types.ts `JobActor`). */
 export type JobActorTuple = readonly [string, string, string, string];
 
-/** The minion_jobs table aliases a fenced read names; each maps to its constant `alias.` prefix, so no caller text is spliced. */
-const JOB_ALIAS_PREFIX = { a: 'a.', c: 'c.', h: 'h.', j: 'j.', k: 'k.', p: 'p.', s: 's.' } as const;
-export type JobAlias = keyof typeof JOB_ALIAS_PREFIX;
-
 /**
  * True when the job's accepted actor and audience equal `actor`: the fragment form of `jobActorSql`
- * (minions/types.ts), which numbers its placeholders by hand. `alias` is one of the code-provided table aliases.
+ * (minions/types.ts), which numbers its placeholders by hand.
  */
-export function jobActorFragment(actor: JobActorTuple, alias?: JobAlias): SqlFragment {
+export function jobActorFragment(actor: JobActorTuple): SqlFragment {
   const [system, externalId, member, audience] = actor;
-  const prefix = alias ? JOB_ALIAS_PREFIX[alias] : '';
-  const grant = trustedSql(`${prefix}submission_authority->'grant'`);
-  return sqlFragment`COALESCE(${grant}->'actor'->>'system', '') = ${system}::text AND COALESCE(${grant}->'actor'->>'external_id', '') = ${externalId}::text AND COALESCE(${grant}->'actor'->>'member', '') = ${member}::text AND COALESCE(CASE WHEN jsonb_typeof(${grant}->'actingFor') = 'array' THEN (SELECT string_agg(DISTINCT e COLLATE "C", ',' ORDER BY e COLLATE "C") FROM jsonb_array_elements_text(${grant}->'actingFor') e) WHEN ${grant}->'actingFor' IS NOT NULL THEN '!' END, '') = ${audience}::text`;
+  return sqlFragment`COALESCE(submission_authority->'grant'->'actor'->>'system', '') = ${system}::text AND COALESCE(submission_authority->'grant'->'actor'->>'external_id', '') = ${externalId}::text AND COALESCE(submission_authority->'grant'->'actor'->>'member', '') = ${member}::text AND COALESCE(CASE WHEN jsonb_typeof(submission_authority->'grant'->'actingFor') = 'array' THEN (SELECT string_agg(DISTINCT e COLLATE "C", ',' ORDER BY e COLLATE "C") FROM jsonb_array_elements_text(submission_authority->'grant'->'actingFor') e) WHEN submission_authority->'grant'->'actingFor' IS NOT NULL THEN '!' END, '') = ${audience}::text`;
 }
 
-/**
- * GST-4010: the remote caller a fenced job read or control matches (minions/types.ts `JobOwner`). `principal` is the
- * verifier-derived credential every remote submission records as `submission_authority.principal`; `clientId` matches the
- * `__owner_client_id` stamp of agent rows queued before submission authority existed; `actor` is the attested actor or audience.
- */
-export interface JobOwnerSpec { principal: { kind: string; id: string } | null; clientId: string | null; actor: JobActorTuple }
-
-/**
- * True when the job belongs to `owner` (`jobOwnedSql`, minions/types.ts, as a fragment). A job with a recorded principal
- * matches on that principal only, so caller-visible data can never claim a remote job; a job with none (local or
- * pre-authority rows) matches only its `__owner_client_id` stamp. Either way its actor and audience must equal the
- * caller's. NULL when the row is missing (a LEFT JOIN), so wrap a SELECT-list use in COALESCE. `alias` is a code-provided table alias.
- */
-export function jobOwnedFragment(owner: JobOwnerSpec, alias?: JobAlias): SqlFragment {
-  const t = alias ? JOB_ALIAS_PREFIX[alias] : '';
-  const principal = trustedSql(`${t}submission_authority->'principal'`);
-  const data = trustedSql(`${t}data`);
-  return sqlFragment`((${principal}->>'kind' = ${owner.principal?.kind ?? null}::text AND ${principal}->>'id' = ${owner.principal?.id ?? null}::text)
-      OR (${principal} IS NULL AND ${data}->>'__owner_client_id' = ${owner.clientId}::text)) AND ${jobActorFragment(owner.actor, alias)}`;
-}
+const NO_ACTOR: JobActorTuple = ['', '', '', ''];
 
 // ---------------------------------------------------------------- writes on one job
 
@@ -220,36 +195,6 @@ export async function releaseWatchdogClaim(tx: Raw, id: number, lockToken: strin
   return rows.length > 0;
 }
 
-/**
- * A claim a worker just took and will not run, handed back because the pause marker appeared after the claim
- * (worker.ts `releaseClaimForPause`): the row this token locks goes to `delayed` for a minute with its lock cleared.
- * Its start time, error text, attempt counts and timeout are left as the claim set them. No status guard: only a claim
- * holds a token. Nothing is returned (a stale token matches no row).
- */
-export async function releaseClaimForPause(tx: Raw, id: number, lockToken: string): Promise<void> {
-  await tx.executeRaw(
-    `UPDATE minion_jobs
-         SET status = 'delayed', lock_token = NULL, lock_until = NULL,
-             delay_until = now() + interval '1 minute',
-             updated_at = now()
-         WHERE id = $1 AND lock_token = $2`,
-    [id, lockToken]);
-}
-
-/**
- * The same hand-back for a quiet-hours deferral (worker.ts `handleQuietHoursDefer`, verdict `defer`): the row goes to
- * `delayed` for fifteen minutes so the claim query does not take it again at once. Everything else as above.
- */
-export async function deferClaimForQuietHours(tx: Raw, id: number, lockToken: string): Promise<void> {
-  await tx.executeRaw(
-    `UPDATE minion_jobs
-           SET status = 'delayed', lock_token = NULL, lock_until = NULL,
-               delay_until = now() + interval '15 minutes',
-               updated_at = now()
-           WHERE id = $1 AND lock_token = $2`,
-    [id, lockToken]);
-}
-
 /** Appends `WATCHDOG_SUSPECT_MARK` once to a job's stacktrace, in any status, without touching `updated_at`. */
 export async function markJobWatchdogSuspect(tx: Raw, id: number): Promise<void> {
   await tx.executeRaw(
@@ -276,8 +221,9 @@ export interface CancelJobsSpec {
   reason?: string | null;
   /** Cancel a root only while it is in one of these statuses (re-checked inside the statement). */
   rootStatuses?: readonly string[] | null;
-  /** Cancel only roots this caller owns (`jobOwnedFragment`): its principal (or, for a row with none, its client stamp) and its actor. */
-  owner?: JobOwnerSpec | null;
+  /** Cancel only roots whose `data.__owner_client_id` is this client and whose accepted actor is `ownerActor`. */
+  ownerClientId?: string | null;
+  ownerActor?: JobActorTuple | null;
 }
 
 /**
@@ -288,7 +234,9 @@ export async function cancelJobs(tx: Raw, ids: readonly number[], spec: CancelJo
   if (ids.length === 0) return [];
   const idList = [...ids];
   const statusFence = spec.rootStatuses ? sqlFragment` AND status = ANY(${[...spec.rootStatuses]}::text[])` : sqlFragment``;
-  const ownerFence = spec.owner ? sqlFragment` AND ${jobOwnedFragment(spec.owner)}` : sqlFragment``;
+  const ownerFence = spec.ownerClientId != null
+    ? sqlFragment` AND (data->>'__owner_client_id' = ${spec.ownerClientId}::text AND ${jobActorFragment(spec.ownerActor ?? NO_ACTOR)})`
+    : sqlFragment``;
   const { text, params } = renderFragment(sqlFragment`WITH RECURSIVE descendants AS (
           SELECT id, 0 AS d FROM minion_jobs
            WHERE id = ANY(${idList}::int[])${statusFence}${ownerFence}
@@ -576,7 +524,6 @@ export async function renewPrivateQueueLease(tx: Raw, queue: string, ownerToken:
  * Legacy queues without metadata never take a slot.
  */
 export async function listOwnedPrivateQueues(tx: Raw, maxQueues: number): Promise<string[]> {
-  // The queue order never reaches output: it only sets the order recovery judges queues in, and queue breaks a tie only on an equal min(created_at).
   const rows = await tx.executeRaw<{ queue: string }>(
     `SELECT queue
          FROM minion_jobs
@@ -649,22 +596,6 @@ export async function readPrivateQueueState(tx: Raw, queue: string): Promise<Pri
 }
 
 // ---------------------------------------------------------------- reads
-
-/** An unfinished job's identity (`listUnfinishedJobsByName`). */
-export interface UnfinishedJobRow { id: number; name: string; status: string }
-
-/**
- * Every job of the given names that has not finished (any status but completed, failed, dead or cancelled), by id, in one
- * read: no page limit, one snapshot (remediation's report of the manual-only jobs an earlier run queued).
- */
-export async function listUnfinishedJobsByName(tx: Raw, names: readonly string[]): Promise<UnfinishedJobRow[]> {
-  const rows = await tx.executeRaw<{ id: number | string; name: string; status: string }>(
-    `SELECT id, name, status FROM minion_jobs
-          WHERE name = ANY($1::text[]) AND status NOT IN ('completed', 'failed', 'dead', 'cancelled')
-          ORDER BY id`,
-    [[...names]]);
-  return rows.map(r => ({ id: Number(r.id), name: r.name, status: r.status }));
-}
 
 /** Ids of jobs of `name` waiting since before `hours` ago, oldest update first, at most `limit`. */
 export async function listStaleWaitingJobIds(tx: Raw, name: string, hours: number, limit: number): Promise<number[]> {
@@ -830,22 +761,17 @@ export async function countOpenJobsByOwner(tx: Raw, clientId: string): Promise<n
   return Number(counts[0]?.n ?? 0);
 }
 
-/**
- * The source a remote job was accepted against: whether it is archived, when it was created, its registered root and
- * its stored config, or null. `config` is the column as the driver returns it (an object, or JSON text), so the
- * caller can refuse a malformed one.
- */
-export interface JobSourceState { archived: boolean; created_at: Date; local_path: string | null; config: unknown }
+/** The source an agent job was accepted against: whether it is archived and when it was created, or null. */
+export interface JobSourceState { archived: boolean; created_at: Date }
 
 /**
- * A remote job's source, for the job authority checks in minions/submission-authority.ts: `assertCurrentAgent` denies
- * an agent job when the source is gone, archived, or was created again after the job was accepted, and `sourceBoundary`
- * reads the registered root and config a generic job (sync, import, lint) runs under.
+ * An agent job's source, for the job authority check (`assertCurrentAgent` in minions/submission-authority.ts):
+ * the check denies the job when the source is gone, archived, or was created again after the job was accepted.
  */
 export async function readJobSourceState(tx: Raw, sourceId: string): Promise<JobSourceState | null> {
-  const [row] = await tx.executeRaw<{ archived: boolean; created_at: Date | string; local_path: string | null; config: unknown }>(
-    'SELECT archived, created_at, local_path, config FROM sources WHERE id = $1', [sourceId]);
-  return row ? { archived: row.archived, created_at: new Date(row.created_at), local_path: row.local_path ?? null, config: row.config ?? null } : null;
+  const [row] = await tx.executeRaw<{ archived: boolean; created_at: Date | string }>(
+    'SELECT archived, created_at FROM sources WHERE id = $1', [sourceId]);
+  return row ? { archived: row.archived, created_at: new Date(row.created_at) } : null;
 }
 
 /**
@@ -861,8 +787,8 @@ export interface JobPageSpec {
   status?: string;
   queue?: string;
   name?: string;
-  /** Only the jobs this caller owns (`jobOwnedFragment`). */
-  owner?: JobOwnerSpec;
+  ownerClientId?: string;
+  ownerActor?: JobActorTuple;
   /** Rows to read (the caller asks for one more than it returns). */
   limit: number;
   /** Resume after this `(created_at microseconds, id)`. */
@@ -879,7 +805,10 @@ export async function listJobPage(tx: Raw, spec: JobPageSpec): Promise<JobRow[]>
   if (spec.status) where.push(sqlFragment`status = ${spec.status}`);
   if (spec.queue) where.push(sqlFragment`queue = ${spec.queue}`);
   if (spec.name) where.push(sqlFragment`name = ${spec.name}`);
-  if (spec.owner) where.push(jobOwnedFragment(spec.owner));
+  if (spec.ownerClientId) {
+    where.push(sqlFragment`data->>'__owner_client_id' = ${spec.ownerClientId}`);
+    where.push(jobActorFragment(spec.ownerActor ?? NO_ACTOR));
+  }
   const filter = where.length ? sqlFragment`WHERE ${joinFragments(where, ' AND ')}` : sqlFragment``;
   const { text, params } = renderFragment(sqlFragment`SELECT *, ((EXTRACT(EPOCH FROM created_at) * 1000000)::bigint)::text AS created_us FROM minion_jobs ${filter}
       ORDER BY created_at DESC, id DESC LIMIT ${spec.limit}`);

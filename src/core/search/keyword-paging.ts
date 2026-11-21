@@ -6,8 +6,7 @@
  *   - every `search` reports `keyword_total` / `keyword_truncated`: distinct
  *     pages matching the strict keyword query under the call's filters and
  *     visibility (engine.countKeywordPages, never the OR-of-terms retry or a
- *     capped pool), counted in parallel with the search under a deadline (a
- *     CJK count once the search settles, #10613) and
+ *     capped pool), counted in parallel with the search under a deadline and
  *     capped at 10,000 ("10000+"); a count that misses its deadline is the
  *     `keyword_count_unavailable` degraded stage, never a number;
  *   - `match: "keyword"` enumerates exactly that set at page grain in
@@ -29,11 +28,6 @@ import { opError, type OperationContext } from '../ops/contract.ts';
 import { invalidParam } from '../ops/op-fix.ts';
 import { expandEngineTypeFilters } from '../schema-pack/query-types.ts';
 import { KEYWORD_COUNT_CAP, type KeywordPageAfter } from './keyword-statement.ts';
-import { countUnavailableReason, countWords } from './keyword-count-text.ts';
-import { hasCJK } from '../cjk.ts';
-import { loadConfigWithEngine } from '../config.ts';
-import { resolveCjkKeywordDeadlineMs } from './cjk-keyword-deadline.ts';
-import { resolveSearchDateBounds } from './date-bounds.ts';
 
 export type SearchMatch = 'hybrid' | 'keyword';
 
@@ -125,7 +119,7 @@ let countErrorLogged = false;
  * unavailable, never a number. The deadline is `floorMs`, or `searchDone`
  * settling plus KEYWORD_COUNT_GRACE_MS when that is later.
  */
-export async function countKeywordMatches(engine: BrainEngine, query: string, opts: SearchOpts & { timeoutMs?: number }, floorMs = KEYWORD_COUNT_TIMEOUT_MS, searchDone?: Promise<unknown>): Promise<KeywordCount> {
+export async function countKeywordMatches(engine: BrainEngine, query: string, opts: SearchOpts, floorMs = KEYWORD_COUNT_TIMEOUT_MS, searchDone?: Promise<unknown>): Promise<KeywordCount> {
   const timers: Array<ReturnType<typeof setTimeout>> = [];
   const sleep = (ms: number) => new Promise<void>(resolve => { timers.push(setTimeout(resolve, ms)); });
   const searchGrace = searchDone ? searchDone.then(() => {}, () => {}).then(() => sleep(KEYWORD_COUNT_GRACE_MS)) : undefined;
@@ -152,38 +146,13 @@ export async function countKeywordMatches(engine: BrainEngine, query: string, op
  * The hybrid path's count, started before the search so both run at once.
  * Types expand the way hybridSearch expands them; a filter that expands to
  * nothing matches nothing.
- *
- * #10613: a CJK count is the same unindexed LIKE scan as the bounded CJK
- * keyword arm, so beside the search it made the arm miss its deadline. It
- * starts once the search settles instead, under the same deadline, and its
- * statement is bounded by the wait left, so it never outlives the response.
  */
 export function startKeywordCount(engine: BrainEngine, query: string, types: string[] | undefined, opts: SearchOpts, searchDone?: Promise<unknown>): Promise<KeywordCount> {
-  const started = performance.now();
   return (async (): Promise<KeywordCount> => {
     const expanded = types ? (await expandEngineTypeFilters(engine, { types, ...opts })).types : undefined;
     if (expanded?.length === 0) return { total: 0, capped: false };
-    const countOpts = { ...opts, ...(expanded ? { types: expanded } : {}) };
-    if (!searchDone || !hasCJK(query)) return countKeywordMatches(engine, query, countOpts, KEYWORD_COUNT_TIMEOUT_MS, searchDone);
-    await searchDone.then(() => {}, () => {});
-    const waitMs = Math.max(KEYWORD_COUNT_TIMEOUT_MS - (performance.now() - started), KEYWORD_COUNT_GRACE_MS);
-    return countKeywordMatches(engine, query, { ...countOpts, timeoutMs: waitMs }, waitMs);
+    return countKeywordMatches(engine, query, { ...opts, ...(expanded ? { types: expanded } : {}) }, KEYWORD_COUNT_TIMEOUT_MS, searchDone);
   })().catch((): KeywordCount => ({ unavailable: 'error' }));
-}
-
-/** #9412: the `query` op's filters the count shares with its hybrid search (language, symbol kind, dates, frontmatter). */
-export function queryKeywordCountFilters(p: Record<string, unknown>, where: SearchOpts['where']): SearchOpts {
-  return {
-    ...(where ? { where } : {}),
-    language: (p.lang as string) || undefined,
-    symbolKind: (p.symbol_kind as string) || undefined,
-    ...resolveSearchDateBounds({ since: typeof p.since === 'string' ? p.since : undefined, until: typeof p.until === 'string' ? p.until : undefined }),
-  };
-}
-
-/** The `query` filters the count applied that search's keyword listing cannot take, so that listing holds more pages than the count. */
-export function queryUnlistedCountFilters(p: Record<string, unknown>): string[] {
-  return (['since', 'until', 'lang', 'symbol_kind'] as const).filter(k => typeof p[k] === 'string' && p[k] !== '');
 }
 
 /** Adds count fields (and the unavailable stage) to a built retrieval meta. */
@@ -192,20 +161,18 @@ export function withCountMeta(meta: Record<string, unknown>, extra: { meta: Reco
   return { ...meta, ...extra.meta, degraded: [...((meta.degraded as unknown[] | undefined) ?? []), extra.degraded] };
 }
 
-/** Response meta for the hybrid path: `keyword_total` / `keyword_truncated`, or the unavailable stage. `entityResolved`: the query names an entity or fanned out to another name. */
-export function keywordCountMeta(count: KeywordCount, shownThrough: number, entityResolved = false, unlisted: string[] = []): { meta: Record<string, unknown>; degraded?: DegradedStageEntry } {
+/** Response meta for the hybrid path: `keyword_total` / `keyword_truncated`, or the unavailable stage. */
+export function keywordCountMeta(count: KeywordCount, shownThrough: number): { meta: Record<string, unknown>; degraded?: DegradedStageEntry } {
   if ('unavailable' in count) {
     return { meta: { keyword_total: null }, degraded: { stage: 'keyword_count_unavailable', ...(count.unavailable === 'timeout' ? { reason: 'timeout' as const } : {}) } };
   }
-  return { meta: { keyword_total: count.total, keyword_truncated: count.capped || count.total > shownThrough, ...(count.capped ? { keyword_total_capped: true } : {}), ...(entityResolved ? { query_entity_resolved: true } : {}), ...(unlisted.length ? { keyword_unlisted_filters: unlisted } : {}) } };
+  return { meta: { keyword_total: count.total, keyword_truncated: count.capped || count.total > shownThrough, ...(count.capped ? { keyword_total_capped: true } : {}) } };
 }
 
 export interface KeywordPage {
   rows: SearchResult[];
   meta: Record<string, unknown>;
   degraded?: DegradedStageEntry;
-  /** #9936: the CJK rows read hit its statement timeout, so the page holds no rows (keyword_candidates_incomplete). */
-  bound?: DegradedStageEntry;
 }
 
 /**
@@ -214,13 +181,7 @@ export interface KeywordPage {
  */
 export async function readKeywordPage(engine: BrainEngine, p: Record<string, unknown>, opts: SearchOpts, paging: SearchPaging, limit: number, names: string[] | null = null): Promise<KeywordPage> {
   const queryText = String(p.query);
-  let bound: DegradedStageEntry | undefined;
-  const rowsRead = engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) })
-    .catch((e: unknown): SearchResult[] => {
-      if (!hasCJK(queryText) || !isTimeout(e)) throw e;
-      bound = { stage: 'keyword_candidates_incomplete', reason: 'timeout' };
-      return [];
-    });
+  const rowsRead = engine.searchKeywordPages(queryText, opts, { limit: limit + 1, ...(paging.cursor ? { after: paging.cursor } : { offset: paging.offset }) });
   const [probe, count] = await Promise.all([rowsRead, countKeywordMatches(engine, queryText, opts, KEYWORD_COUNT_TIMEOUT_MS, rowsRead)]);
   const rows = probe.slice(0, limit);
   const start = paging.cursor ? paging.cursor.shown : paging.offset;
@@ -246,20 +207,7 @@ export async function readKeywordPage(engine: BrainEngine, p: Record<string, unk
       ...(next ? { next } : {}),
     },
     ...(degraded ? { degraded } : {}),
-    ...(bound ? { bound } : {}),
   };
-}
-
-/**
- * Keyword-only search's read bounds. Either cut (the Postgres rank bound, or
- * #9936's CJK read running under the hybrid arm's deadline, #5989) reports
- * keyword_candidates_incomplete through onBound instead of an error.
- */
-export async function keywordOnlyBounds(engine: BrainEngine, query: string, onBound: (bound: DegradedStageEntry) => void, load: <T>(work: () => Promise<T>) => Promise<T> = work => work()): Promise<Pick<SearchOpts, 'cjkKeyword' | 'onKeywordIncomplete'>> {
-  const onKeywordIncomplete: SearchOpts['onKeywordIncomplete'] = reason => onBound({ stage: 'keyword_candidates_incomplete', reason });
-  if (!hasCJK(query)) return { onKeywordIncomplete };
-  const deadlineMs = resolveCjkKeywordDeadlineMs(await load(() => loadConfigWithEngine(engine).catch(() => null)));
-  return { onKeywordIncomplete, cjkKeyword: { deadlineMs, onMeta: m => { if (m.incomplete) onBound({ stage: 'keyword_candidates_incomplete', reason: m.reason }); } } };
 }
 
 /**
@@ -272,15 +220,18 @@ export function keepEnumeratedRows<T extends SearchResult>(enumerated: SearchRes
   return enumerated.map(r => byPage.get(r.page_id) ?? { ...r, chunk_text: '', evidence_omitted: true });
 }
 
+const countWords = (n: number, capped: boolean | undefined) => `${capped ? `${n}+` : n} page${n === 1 && !capped ? '' : 's'}`;
+
 /**
  * The model-visible line after the rows (null when the call carries no
  * count): which set the rows are, which set the count covers, and the next
  * call. Reads only `_meta.retrieval` keys this module writes.
  */
-export function searchCountLine(rows: unknown, retrieval: unknown, tool = 'search'): string | null {
+export function searchCountLine(rows: unknown, retrieval: unknown): string | null {
   if (retrieval === null || typeof retrieval !== 'object') return null;
   const r = retrieval as Record<string, unknown>;
-  const reason = countUnavailableReason(r) === 'timeout' ? 'timed out' : 'failed';
+  const stage = Array.isArray(r.degraded) ? r.degraded.find(d => (d as { stage?: unknown })?.stage === 'keyword_count_unavailable') : undefined;
+  const reason = (stage as { reason?: unknown } | undefined)?.reason === 'timeout' ? 'timed out' : 'failed';
   if (r.match === 'keyword') {
     const names = Array.isArray(r.match_names) && r.match_names.length > 1
       ? ` for any of this entity's names (${(r.match_names as string[]).map(n => `"${n}"`).join(', ')})` : '';
@@ -297,7 +248,5 @@ export function searchCountLine(rows: unknown, retrieval: unknown, tool = 'searc
   const count = typeof r.keyword_total === 'number'
     ? `Keyword matches: ${countWords(r.keyword_total, r.keyword_total_capped === true)} (pages matching the query's keywords, not a count of these rows)`
     : `Keyword match count unavailable (${reason}; not a count of zero)`;
-  const unlisted = Array.isArray(r.keyword_unlisted_filters) && r.keyword_unlisted_filters.length
-    ? ` That listing ignores ${(r.keyword_unlisted_filters as string[]).join(', ')}, so it also holds pages this count left out.` : '';
-  return `[gbrain search] Rows are a ranked top-K, not proof of coverage. ${count}. List every keyword match with ${tool === 'search' ? '' : 'the search tool and '}match: "keyword".${unlisted}`;
+  return `[gbrain search] Rows are a ranked top-K, not proof of coverage. ${count}. List every keyword match with match: "keyword".`;
 }

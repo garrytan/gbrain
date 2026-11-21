@@ -295,7 +295,7 @@ describe('engine parity: dream-cycle statements', () => {
     await engine.putPage('atoms/imported', atom('Imported', { concepts: ['z'], imported_from: 'elsewhere' }));
     await engine.putPage('atoms/note', note('Note', 'Not an atom', { concepts: ['n'] }));
     const atoms = (await engine.listDreamAtomPages('default'))
-      .map(row => ({ slug: row.slug, title: row.title, body: row.compiled_truth, revision: /^\d+$/.test(row.revision), frontmatter: fm(row.frontmatter), private: row.private }))
+      .map(row => ({ slug: row.slug, title: row.title, body: row.compiled_truth, frontmatter: fm(row.frontmatter), private: row.private }))
       .sort((a, b) => a.slug.localeCompare(b.slug));
     expect(atoms.map(a => a.slug)).toEqual(['atoms/one', 'atoms/priv']);
     // An atom is a derived page: the privacy filter reads it as private whatever its frontmatter says.
@@ -358,21 +358,15 @@ describe('engine parity: dream-cycle statements', () => {
     expect(readers).toEqual([2]);
     const readersNone = await engine.listReadersSourcedFactIds([]);
 
-    // GST-4049: the close is read from the successor fact's effective time, never later than an expiry the fact holds.
-    const until = new Date('2026-03-04T05:06:07.123Z');
-    const later = await typed('MRR is 50k', { valid_from: until });
-    const ttl = await typed('Has an earlier expiry', { valid_until: new Date('2026-03-01T00:00:00.000Z') });
-    await engine.setConsolidatedFactValidUntil(later, mrr);
-    await engine.setConsolidatedFactValidUntil(later, mrr);
-    await engine.setConsolidatedFactValidUntil(later, ttl);
-    await engine.setConsolidatedFactValidUntil(999_999_999, plain);
-    const closed = [mrr, plain, ttl];
+    const until = new Date('2026-03-04T05:06:07.000Z');
+    await engine.setConsolidatedFactValidUntil(until, mrr);
+    await engine.setConsolidatedFactValidUntil(until, mrr);
     const validUntil = async () => (await engine.listFactsByEntity('default', 'people/a', { activeOnly: false }))
-      .filter(fact => closed.includes(Number(fact.id)))
-      .map(fact => ({ at: closed.indexOf(Number(fact.id)), until: fact.valid_until ? new Date(fact.valid_until).toISOString() : null }))
+      .filter(fact => Number(fact.id) === mrr || Number(fact.id) === plain)
+      .map(fact => ({ at: ids.indexOf(Number(fact.id)), until: fact.valid_until ? new Date(fact.valid_until).toISOString() : null }))
       .sort((a, b) => a.at - b.at);
     const written = await validUntil();
-    expect(written).toEqual([{ at: 0, until: until.toISOString() }, { at: 1, until: null }, { at: 2, until: '2026-03-01T00:00:00.000Z' }]);
+    expect(written).toEqual([{ at: 0, until: until.toISOString() }, { at: 1, until: null }]);
     return { values, shapes, noIds, readers, readersNone, written };
   });
 

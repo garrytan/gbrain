@@ -15,7 +15,6 @@ import { parseInlineCitationTimelineEntries, findTimelineSourceDelimiter, parseT
 import { isDatedTimelineLine, isValidDate, supersededInlineCitationEntries } from './timeline-citations.ts';
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from './engine.ts';
-import { syncRows, type SyncExec } from './engine-sql/managed-sync-store.ts';
 import { firstMaterializedMarkerIndex } from './timeline-marker.ts';
 import { BodyReadStopped, bodyBlocks, detachedValue, retainedGenerationBlocks } from './page-body/segment-blocks.ts';
 
@@ -311,10 +310,12 @@ const STORED_ROWS_PAGE = 5_000;
  * Each stored non-event timeline row of a page (`date_text` is `date::text`, unrecordedCanonicalTimeline's form),
  * STORED_ROWS_PAGE rows at a time by id, so a page with many rows is never held as one array.
  */
-export async function eachStoredTimelineRow(engine: SyncExec, pageId: number,
+export async function eachStoredTimelineRow(engine: Pick<BrainEngine, 'executeRaw'>, pageId: number,
   fn: (row: StoredTimelineTuple & { date_text: string }) => void): Promise<void> {
   for (let after = 0; ;) {
-    const rows = await syncRows<StoredTimelineTuple & { date_text: string }>(engine, 'stored_timeline_page', [pageId, after, STORED_ROWS_PAGE]);
+    const rows = await engine.executeRaw<StoredTimelineTuple & { date_text: string }>(
+      `SELECT id, to_char(date, 'YYYY-MM-DD') AS date, date::text AS date_text, source, summary, detail FROM timeline_entries
+        WHERE page_id = $1 AND event_page_id IS NULL AND id > $2 ORDER BY id LIMIT $3`, [pageId, after, STORED_ROWS_PAGE]);
     for (const row of rows) fn(row);
     if (rows.length < STORED_ROWS_PAGE) return;
     after = Number(rows[rows.length - 1]!.id);
@@ -371,8 +372,7 @@ export const versionTimelineScan = (): VersionTimelineScan => ({ done: false, pr
  * row locked and only while the page is still at that revision; a page that moved deletes nothing and returns no rows.
  */
 export async function retractRemovedTimelineEntries(
-  engine: Pick<BrainEngine, 'executeRaw' | 'readManifest' | 'readSegmentTexts' | 'readSegmentedPageHead' | 'readSegmentedVersionBodyBytes' | 'listStoredTimelineRows'
-    | 'listTimelineVersionWitnesses' | 'readTimelineVersionBody' | 'readPageTrustRows'>,
+  engine: Pick<BrainEngine, 'executeRaw' | 'readManifest' | 'readSegmentTexts' | 'readSegmentedPageHead' | 'readSegmentedVersionBodyBytes' | 'listStoredTimelineRows'>,
   slug: string,
   sourceId: string,
   current: string | TimelineTextKeys,
@@ -401,13 +401,16 @@ export async function retractRemovedTimelineEntries(
       }
       return { produced: [...found.produced], superseded: [...found.superseded] };
     };
-    const versions = await engine.listTimelineVersionWitnesses(sourceId, slug);
+    const versions = await engine.executeRaw<{ id: number; body_storage: string; page_id: number; generation: number | null; content_hash: string | null }>(
+      `SELECT v.id, v.body_storage, v.page_id, v.body_generation AS generation, v.content_hash FROM page_versions v JOIN pages p ON p.id = v.page_id
+        WHERE p.source_id = $1 AND p.slug = $2 ORDER BY v.id DESC`, [sourceId, slug]);
     for (const version of versions) {
       let witness: VersionWitness;
       let found: { produced: string[]; superseded: string[] };
       if (version.body_storage !== 'segmented') {
         if (opts.stop?.()) throw new BodyReadStopped(slug);
-        const body = await engine.readTimelineVersionBody(Number(version.page_id), Number(version.id));
+        const [body] = await engine.executeRaw<{ compiled_truth: string; timeline: string | null; head: string; tail: string }>(
+          `SELECT compiled_truth, timeline, md5(compiled_truth) AS head, md5(coalesce(timeline, '')) AS tail FROM page_versions WHERE id = $1`, [version.id]);
         if (!body) continue;
         witness = { id: Number(version.id), storage: 'inline', digests: [body.head, body.tail] };
         const cached = `inline:${body.head}:${body.tail}`;
@@ -463,7 +466,7 @@ export async function retractRemovedTimelineEntries(
   // W1 #6783 §12 (a): a row more trusted than the page's restatement, or held by an open contest, stays; the owner decides.
   const [{ contestHeldRows, heldRows }, { derivedWriteTrust }, { storedTrustTier }] = await Promise.all([
     import('./trust/fence-guard.ts'), import('./trust/taint.ts'), import('./trust/tier.ts')]);
-  const [page] = await engine.readPageTrustRows({ keys: [{ source_id: sourceId, slug }], includeDeleted: true });
+  const [page] = await engine.executeRaw<{ id: number; trust_tier: string | null }>('SELECT id, trust_tier FROM pages WHERE source_id = $1 AND slug = $2', [sourceId, slug]);
   const writer = derivedWriteTrust({ channel: 'derive:timeline', inputs: page ? [{ table: 'pages', id: Number(page.id), tier: storedTrustTier(page.trust_tier) }] : [], projection: true }).tier;
   const held = page ? await heldRows(engine as BrainEngine, 'timeline_entries', Number(page.id), found.map(row => Number(row.id)), { writer, pending: true }) : new Map();
   const orphans = found.filter(row => !held.has(Number(row.id)));

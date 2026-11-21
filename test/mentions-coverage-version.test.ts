@@ -22,7 +22,7 @@ import type { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import {
-  ALIAS_DERIVATION_VERSION, INDEX_VERSION_STAMP, MENTION_COUNT_MARGIN_SECONDS, MENTION_EXTRACTOR_VERSION, countMentionDuePages, runMentionPass,
+  ALIAS_DERIVATION_VERSION, INDEX_VERSION_STAMP, MENTION_EXTRACTOR_VERSION, countMentionDuePages, runMentionPass,
 } from '../src/core/mentions/pass.ts';
 import { mentionCoverageNotice, readMentionCoverage } from '../src/core/mentions/coverage.ts';
 import { mentionIndexUpgradeNotice } from '../src/core/mentions/upgrade-notice.ts';
@@ -59,18 +59,6 @@ async function asPreviousRelease(opts: { aliasOnly?: boolean } = {}) {
     [opts.aliasOnly ? `;v${MENTION_EXTRACTOR_VERSION}.${ALIAS_DERIVATION_VERSION - 1}` : '']);
 }
 
-/**
- * Pages written longer ago than MENTION_COUNT_MARGIN_SECONDS: an unchanged brain. A status row's `counted_at` is the
- * count's time less that margin, and coverage adds the index-due pages written since it to the saved count, so a due
- * page written inside the margin is in both numbers (an over-count the next scan of the page ends). These cases measure
- * exact counts of an unchanged brain, so its pages are older than the margin; the in-margin double count has its own
- * cases in mentions-coverage-count-gap.test.ts. One second past the margin is enough: every count in a case is taken
- * after its pages were written, so `counted_at` is later than the aged `updated_at`.
- */
-async function ageBeyondMargin() {
-  await engine.executeRaw("UPDATE pages SET updated_at = updated_at - (($1::int + 1) * interval '1 second')", [MENTION_COUNT_MARGIN_SECONDS]);
-}
-
 async function statusRow() {
   const [row] = await engine.executeRaw<{ state: string; pending: number; policy_fingerprint: string | null }>(
     "SELECT state, pending, policy_fingerprint FROM mention_index_status WHERE source_id = 'default'");
@@ -97,7 +85,6 @@ describe('coverage after a version bump on an unchanged brain', () => {
     expect(await readMentionCoverage(engine, ['default'])).toMatchObject({ state: 'complete', pending_pages: 0 });
     const linksBefore = await mentionLinks(engine);
 
-    await ageBeyondMargin();
     await asPreviousRelease();
     const [written] = await engine.executeRaw<{ n: number }>(
       "SELECT count(*)::int AS n FROM pages p, mention_index_status m WHERE m.source_id = 'default' AND p.updated_at >= m.counted_at");
@@ -138,7 +125,6 @@ describe('coverage after a version bump on an unchanged brain', () => {
     await sweep(engine);
     const linksBefore = await mentionLinks(engine);
     expect(linksBefore.length).toBe(9);
-    await ageBeyondMargin();
     await asPreviousRelease();
 
     const realNow = Date.now;
@@ -218,7 +204,6 @@ describe('derivation settings on an indexed brain', () => {
     await sweep(engine);
     expect(await mentionLinks(engine)).toEqual(['notes/n1 -> crm/123', 'tickets/t1 -> crm/123']);
     expect(await readMentionCoverage(engine, ['default'])).toMatchObject({ state: 'complete' });
-    await ageBeyondMargin();
   };
 
   test.each([

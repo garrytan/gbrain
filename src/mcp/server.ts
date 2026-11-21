@@ -336,25 +336,6 @@ export async function stdioAmbientOpts(engine: BrainEngine, writeback: Writeback
   });
 }
 
-/**
- * Onboarding PR 2 (d13): the hook lane a stdio serve answers for. 'owner' only when its member binding
- * (--stdio-member, else config mcp.stdio_member) is nobody or the brain owner; a member-bound, read-only or
- * unreadable binding gets nothing pushed.
- */
-export async function stdioFirstSessionLane(engine: BrainEngine, opts: { readOnly: boolean; stdioMember?: string }): Promise<'owner' | 'member' | 'read_only'> {
-  if (opts.readOnly) return 'read_only';
-  try {
-    const { stdioMemberId } = await import('../core/access/caller.ts');
-    if ((opts.stdioMember ?? await stdioMemberId(engine, { strict: true })) === null) return 'owner';
-    const member = (await stdioMemberIdentity(engine, opts.stdioMember)).find(p => p.startsWith('member:'))?.slice('member:'.length);
-    if (!member) return 'member';
-    const { ownerMemberId } = await import('../core/access/owner.ts');
-    return member === await ownerMemberId(engine) ? 'owner' : 'member';
-  } catch {
-    return 'member';
-  }
-}
-
 export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpSurface; surfaceSource?: SurfaceSource; invalidSurfaceEnv?: string; sourceGuard?: boolean; onBootPhase?: (phase: string) => void; access?: McpAccess; advertise?: McpSurface; stdioMember?: string } = {}) {
   const config = loadConfig();
   const bootPhase = (phase: string) => { try { opts.onBootPhase?.(phase); } catch { /* diagnostic only */ } };
@@ -459,12 +440,11 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
   // subtraction happens per request (stdioVisibleTools) — no caching, so a
   // `gbrain config set mcp.publish_skills true` takes effect on the next
   // tools/list without a serve restart (matches the HTTP transports).
-  server.setRequestHandler(ListToolsRequestSchema, async () => trackStdioRpc(() => gate.list(async () => {
-    if (statusMode && isEngineDegraded(engine)) return { tools: [STATUS_TOOL_DEF] };
-    const tools = buildToolDefs(await listing.listed(await stdioVisibleTools(engine, session.surfacedOps)), { strictParams });
-    listing.noteServed(tools.map(t => t.name));
-    return { tools };
-  })));
+  server.setRequestHandler(ListToolsRequestSchema, async () => trackStdioRpc(() => gate.list(async () => ({
+    tools: statusMode && isEngineDegraded(engine)
+      ? [STATUS_TOOL_DEF]
+      : buildToolDefs(await listing.listed(await stdioVisibleTools(engine, session.surfacedOps)), { strictParams }),
+  }))));
 
   // #4583 (fixes #4564's misrouted-write symptom): once-per-process advisory
   // for unscoped default writes on a multi-source brain; latch semantics live
@@ -541,7 +521,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       surface: session.surface,
       // WP4 (D2): stdio has no per-client rows; its surface is the ceiling
       // request_tools bounds its catalog by; its {surface} call widens the session.
-      surfaceCeiling: session.surface, stdioSurface: session, revealTools: listing.reveal, isListed: listing.isListed, servedToClient: listing.servedToClient,
+      surfaceCeiling: session.surface, stdioSurface: session, revealTools: listing.reveal, isListed: listing.isListed,
       resultRows,
     }), dispatchRenderContext);
   })));
@@ -567,14 +547,12 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
     const lean = readOnlyServeSkipsResidentDuties(!!session.readOnly, engine.kind);
     const persistence = lean ? undefined : await servePersistenceIpcProvider(engine, residentPersistenceConfig(config) ?? { engine: engine.kind });
     bootPhase('resolve_ipc_bind');
-    const firstSessionLane = await stdioFirstSessionLane(engine, { readOnly: lean || !!session.readOnly, stdioMember: opts.stdioMember });
-    ipcBinding = await bindResolveIpcForServe(engine, ipcSourceId, persistence, { rememberCallable: () => !session.allowedOps || session.allowedOps.has('remember'), lean, firstSessionLane });
+    ipcBinding = await bindResolveIpcForServe(engine, ipcSourceId, persistence, { rememberCallable: () => !session.allowedOps || session.allowedOps.has('remember'), lean });
     import('../core/onboard/mcp-onboarding.ts').then(m => m.startOnboardingRefresher(engine, { idle: () => _stdioRpcsInFlight === 0 })).catch(() => { /* coaching is best-effort */ });
     if (lean) return void process.stderr.write(READ_ONLY_SERVE_NOTE);
 
     // v0.45.7 ambient recall: age out stale session cursors once per serve boot (7-day TTL, indexed DELETE). Best-effort — GC failure never blocks serve.
     gcSessionContextState(engine).catch(() => {});
-    import('../core/household/at-risk.ts').then(m => m.refreshAtRiskCandidates(engine)).catch(() => {}); // R2-Q: at_risk candidates rebuilt once per boot
 
     // Startup maintenance sweep [ENG-5][CX-P0.1+P0.3]: the serve process is
     // the lock owner, so it runs the bounded sweep that ingests the corpus +
@@ -667,9 +645,7 @@ export async function handleToolCall(
   engine: BrainEngine,
   tool: string,
   params: Record<string, unknown>,
-  opts?: { sourceId?: string; localFederatedSourceIds?: string[]; writeWaitMs?: number;
-    /** The trusted local caller named no source / took it from the cwd checkout (OperationContext.localSourceImplicit). */
-    localSourceImplicit?: boolean; localSourceFromCheckout?: boolean },
+  opts?: { sourceId?: string; localFederatedSourceIds?: string[]; writeWaitMs?: number },
 ): Promise<unknown> {
   const [{ operations }, { buildOperationContext }] = await Promise.all([import('../core/operations.ts'), loadDispatch()]);
   const op = operations.find(o => o.name === tool);
@@ -688,7 +664,6 @@ export async function handleToolCall(
     ...(opts?.localFederatedSourceIds
       ? { localFederatedSourceIds: opts.localFederatedSourceIds }
       : {}),
-    ...(opts?.localSourceImplicit ? { localSourceImplicit: true, ...(opts.localSourceFromCheckout ? { localSourceFromCheckout: true } : {}) } : {}),
   });
 
   return op.handler(ctx, safeParams);

@@ -948,21 +948,18 @@ describe('#3583 review: --dry-run must not mutate persistent brain state', () =>
     await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     expect(await engine.getPage('people/carol')).not.toBeNull();
 
-    // Modify + commit so the file enters manifest.modified; under a stored
+    // Modify + commit so the file enters manifest.modified; under
     // strategy=code it is then "modified but un-syncable" — the cleanup
-    // class that used to be hard-deleted BEFORE the dry-run return. (#10649:
-    // a one-off --strategy override no longer retires pages the source keeps,
-    // so the source's own strategy is narrowed.)
+    // class that used to be hard-deleted BEFORE the dry-run return.
     writeFileSync(join(repo, 'people/carol.md'), personMd('Carol', 'Carol updated body.'));
     execSync('git add -A && git commit -m "update carol"', { cwd: repo, stdio: 'pipe' });
-    await engine.executeRaw(`UPDATE sources SET config = coalesce(config, '{}'::jsonb) || '{"strategy":"code"}'::jsonb WHERE id = $1`, [SYNC_OPTS.sourceId]);
 
-    const dry = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, dryRun: true });
+    const dry = await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'code', dryRun: true });
     expect(dry.status).toBe('dry_run');
     expect(await engine.getPage('people/carol')).not.toBeNull();
 
     // Control: the real run keeps the pre-existing cleanup behavior.
-    await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
+    await performSync(engine, { repoPath: repo, ...SYNC_OPTS, strategy: 'code' });
     expect(await engine.getPage('people/carol')).toBeNull();
   });
 });
@@ -984,14 +981,11 @@ describe('#3583 review: orphan-sentinel self-heal probe/clear race', () => {
     // Preserve the dynamic receiver: import transaction clones inherit this
     // interceptor and must query their own transaction, including after restore.
     const origExecuteRaw = engine.executeRaw;
-    const origProbe = engine.readRenameIdentityRows;
     let probeCalls = 0;
-    // The orphan probe is activeSlugsBySourcePath, which reads through the
-    // typed readRenameIdentityRows member with no slugs.
-    (engine as unknown as { readRenameIdentityRows: typeof origProbe }).readRenameIdentityRows =
-      (async function (this: PGLiteEngine, sourceId: string, paths: readonly string[], slugs: readonly string[]) {
-        const res = await origProbe.call(this, sourceId, paths, slugs);
-        if (slugs.length === 0) {
+    (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+        const res = await origExecuteRaw.call(this, sql, params);
+        if (sql.includes('source_path = ANY')) {
           probeCalls++;
           if (probeCalls === 1) {
             await engine.putPage('people/dana-old-revenant', {
@@ -1005,12 +999,12 @@ describe('#3583 review: orphan-sentinel self-heal probe/clear race', () => {
           }
         }
         return res;
-      }) as typeof origProbe;
+      }) as typeof engine.executeRaw;
     try {
       const result = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
       expect(result.status).toBe('up_to_date');
     } finally {
-      (engine as unknown as { readRenameIdentityRows: typeof origProbe }).readRenameIdentityRows = origProbe;
+      (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw = origExecuteRaw;
     }
 
     // The duplicate is real, so its sentinel survives...
@@ -1317,14 +1311,11 @@ describe('#3583 review: a writer landing AFTER the second probe gets its sentine
     // final and the clear is committed. The post-clear verify probe must
     // detect the row and RESTORE the sentinel.
     const origExecuteRaw = engine.executeRaw;
-    const origProbe = engine.readRenameIdentityRows;
     let probeCalls = 0;
-    // The orphan probe is activeSlugsBySourcePath, which reads through the
-    // typed readRenameIdentityRows member with no slugs.
-    (engine as unknown as { readRenameIdentityRows: typeof origProbe }).readRenameIdentityRows =
-      (async function (this: PGLiteEngine, sourceId: string, paths: readonly string[], slugs: readonly string[]) {
-        const res = await origProbe.call(this, sourceId, paths, slugs);
-        if (slugs.length === 0) {
+    (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+        const res = await origExecuteRaw.call(this, sql, params);
+        if (sql.includes('source_path = ANY')) {
           probeCalls++;
           if (probeCalls === 2) {
             await engine.putPage('people/dana-old-late-writer', {
@@ -1338,12 +1329,12 @@ describe('#3583 review: a writer landing AFTER the second probe gets its sentine
           }
         }
         return res;
-      }) as typeof origProbe;
+      }) as typeof engine.executeRaw;
     try {
       const result = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
       expect(result.status).toBe('up_to_date');
     } finally {
-      (engine as unknown as { readRenameIdentityRows: typeof origProbe }).readRenameIdentityRows = origProbe;
+      (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw = origExecuteRaw;
     }
 
     // Probe #1 and #2 (orphan verdict) + probe #3 (post-clear verify).
@@ -1392,14 +1383,11 @@ describe('#3583 review: the failure-gate clear paths also verify-and-restore', (
     execSync('git add -A && git commit -m "unrelated addition"', { cwd: repo, stdio: 'pipe' });
 
     const origExecuteRaw = engine.executeRaw;
-    const origProbe = engine.readRenameIdentityRows;
     let probeCalls = 0;
-    // The orphan probe is activeSlugsBySourcePath, which reads through the
-    // typed readRenameIdentityRows member with no slugs.
-    (engine as unknown as { readRenameIdentityRows: typeof origProbe }).readRenameIdentityRows =
-      (async function (this: PGLiteEngine, sourceId: string, paths: readonly string[], slugs: readonly string[]) {
-        const res = await origProbe.call(this, sourceId, paths, slugs);
-        if (slugs.length === 0) {
+    (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+        const res = await origExecuteRaw.call(this, sql, params);
+        if (sql.includes('source_path = ANY')) {
           probeCalls++;
           if (probeCalls === 2) {
             // After the double-probe verdict is final, before the gate clears.
@@ -1414,12 +1402,12 @@ describe('#3583 review: the failure-gate clear paths also verify-and-restore', (
           }
         }
         return res;
-      }) as typeof origProbe;
+      }) as typeof engine.executeRaw;
     try {
       const result = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
       expect(result.status).toBe('synced');
     } finally {
-      (engine as unknown as { readRenameIdentityRows: typeof origProbe }).readRenameIdentityRows = origProbe;
+      (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw = origExecuteRaw;
     }
 
     expect(await engine.getPage('people/dana-old-gate-writer')).not.toBeNull();
@@ -1449,23 +1437,21 @@ describe('#3583 review: the failure-gate clear paths also verify-and-restore', (
     // Both orphan probes succeed (empty) → clear commits; the post-clear
     // VERIFY probe (third matching SELECT) throws. Fail-closed means every
     // cleared sentinel comes back.
-    const origProbe = engine.readRenameIdentityRows;
+    const origExecuteRaw = engine.executeRaw;
     let probeCalls = 0;
-    // The orphan probe is activeSlugsBySourcePath, which reads through the
-    // typed readRenameIdentityRows member with no slugs.
-    (engine as unknown as { readRenameIdentityRows: typeof origProbe }).readRenameIdentityRows =
-      (async function (this: PGLiteEngine, sourceId: string, paths: readonly string[], slugs: readonly string[]) {
-        if (slugs.length === 0) {
+    (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+        if (sql.includes('source_path = ANY')) {
           probeCalls++;
           if (probeCalls === 3) throw new Error('injected verify-probe outage');
         }
-        return origProbe.call(this, sourceId, paths, slugs);
-      }) as typeof origProbe;
+        return origExecuteRaw.call(this, sql, params);
+      }) as typeof engine.executeRaw;
     try {
       const result = await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
       expect(result.status).toBe('up_to_date');
     } finally {
-      (engine as unknown as { readRenameIdentityRows: typeof origProbe }).readRenameIdentityRows = origProbe;
+      (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw = origExecuteRaw;
     }
 
     expect(probeCalls).toBe(3);
@@ -1541,18 +1527,21 @@ describe('#3583 review: a throwing bookmark advance can no longer lose a sentine
     writeFileSync(join(repo, 'people/newfile.md'), personMd('New', 'New person.'));
     execSync('git add -A && git commit -m "unrelated addition"', { cwd: repo, stdio: 'pipe' });
 
-    const origAdvance = engine.advanceSourceCommit;
-    (engine as unknown as { advanceSourceCommit: typeof engine.advanceSourceCommit }).advanceSourceCommit =
-      (async () => {
-        throw new Error('injected advance outage');
-      }) as typeof engine.advanceSourceCommit;
+    const origExecuteRaw = engine.executeRaw;
+    (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw =
+      (async function (this: PGLiteEngine, sql: string, params?: unknown[]) {
+        if (sql.includes('UPDATE sources SET last_commit')) {
+          throw new Error('injected advance outage');
+        }
+        return origExecuteRaw.call(this, sql, params);
+      }) as typeof engine.executeRaw;
     let threw = false;
     try {
       await performSync(engine, { repoPath: repo, ...SYNC_OPTS });
     } catch {
       threw = true;
     } finally {
-      (engine as unknown as { advanceSourceCommit: typeof engine.advanceSourceCommit }).advanceSourceCommit = origAdvance;
+      (engine as unknown as { executeRaw: typeof engine.executeRaw }).executeRaw = origExecuteRaw;
     }
     expect(threw).toBe(true);
 

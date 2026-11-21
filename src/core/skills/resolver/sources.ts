@@ -20,22 +20,19 @@
  * <claude dir>/settings.json), each install path read as a --dir root whose
  * skills are namespaced `<plugin>:<skill>` (readClaudePluginSources).
  *
- * Directories: a symlink whose target leaves the root is followed only when
- * it points at a skill folder (a directory holding SKILL.md, which is then
- * read under the link's path) or is itself a SKILL.md file, the way gstack
- * and other installers link skills from a checkout; any other such symlink
- * is skipped (symlink_outside_root). Loops are cut by real path. Skills
+ * Directories: only real paths are read. A symlink whose target leaves the
+ * root is skipped (symlink_outside_root); loops are cut by real path. Skills
  * are visited breadth-first (shallower first, then path order) and the --dir
  * order is precedence: the first skill with an id wins and later ones are
  * skipped as duplicate_id with the path that won. An id is the skill's
  * frontmatter name (else its directory name), prefixed with `<plugin>:` when
  * an ancestor holds a Claude Code plugin manifest (.claude-plugin/plugin.json).
  */
-import { existsSync, lstatSync, readdirSync, realpathSync, statSync, type Stats } from 'node:fs';
-import { basename, dirname, join, relative, sep } from 'node:path';
+import { existsSync, lstatSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { basename, dirname, join, sep } from 'node:path';
 import { ResolverError } from './errors.ts';
-import { readBounded, readHeadRegular } from './fsutil.ts';
-import { boundBody, cleanText, parseReferenceDoc, parseSkillDoc, parseSkillJobs, REF_FILE_CAP_BYTES, restricted, SKILL_FILE_CAP_BYTES, type ReferenceDoc, type SkillJob } from './frontmatter.ts';
+import { readBounded, readHead } from './fsutil.ts';
+import { boundBody, cleanText, parseSkillDoc, SKILL_FILE_CAP_BYTES } from './frontmatter.ts';
 import { parseRoutingTable } from './routing.ts';
 import { listingKey, skippedEntry } from './catalog-files.ts';
 export { fingerprintChanged } from './catalog-files.ts';
@@ -50,15 +47,9 @@ export const ROUTING_FILE_CAP_BYTES = 1024 * 1024;
 const MAX_ID = 256;
 const MAX_NAME = 256;
 const MAX_DESCRIPTION = 8192;
-const MAX_TRIGGERS = 256;
+const MAX_TRIGGERS = 64;
 const MAX_TRIGGER_CHARS = 512;
-const MAX_ROUTING_ROWS = 256;
-const MAX_REF_FILES = 64;
-const MAX_REF_SUBDIRS = 64;
-const MAX_TOTAL_REF_FILES = 16_384;
-const MAX_REF_TRIGGERS = 256;
-const MAX_REF_DESC_CHARS = 8192;
-const MAX_REF_BODY_BYTES = 8 * 1024;
+const MAX_ROUTING_ROWS = 64;
 
 export interface SkillRecord {
   id: string;
@@ -68,23 +59,8 @@ export interface SkillRecord {
   triggers: string[];
   routing: string[];
   body: string;
-  /** Bounded triggers, child names and headings extracted from <skillDir>/references/*.md. */
-  refTriggers?: string[];
-  /** Bounded child descriptions extracted from <skillDir>/references/*.md (indexed in description, never shown in summary). */
-  refDescription?: string;
-  /** Bounded body excerpts extracted from <skillDir>/references/*.md. */
-  refBody?: string;
-  /** Per-file bounded child reference docs extracted from <skillDir>/references/*.md for child-scoped scoring. */
-  refs?: ReferenceDoc[];
   path?: string;
   namespace?: string;
-  /** Loads when a turn names it; never suggested by a match or the picker. */
-  deprecated?: true;
-  replacedBy?: string;
-  /** `audience: owner` frontmatter: suggested and pinned only in the agent owner's own sessions. */
-  audience?: 'owner';
-  /** `gbrain_jobs`: the jobs the skill says it does for gbrain propose. */
-  jobs?: SkillJob[];
 }
 
 export type SkipReason = 'duplicate_id' | 'not_model_invocable' | 'ineligible' | 'symlink_outside_root' | 'unreadable' | 'invalid_entry';
@@ -134,264 +110,14 @@ function pluginNamespace(skillDir: string, root: string, cache: Map<string, stri
   return undefined;
 }
 
-/**
- * Read a regular file while verifying (dev, ino) against st. Retries once on atomic
- * replacement while re-validating symlink confinement; returns raced: true if a regular
- * file keeps changing across attempts so callers can mark the fingerprint stale.
- */
-export function allowSkillRetryTarget(
-  targetReal: string,
-  targetStat: Stats,
-  prevRealDir: string,
-  isSym: boolean,
-  inside: (p: string) => boolean,
-): boolean {
-  const base = basename(targetReal);
-  return targetStat.isFile() && dirname(targetReal) === prevRealDir && !skippedEntry(base) && (isSym ? (inside(targetReal) || base === 'SKILL.md') : base === 'SKILL.md');
-}
-
-export function readRegularWithRetry(
-  full: string,
-  real: string,
-  st: Stats,
-  cap: number,
-  allowTarget: (targetReal: string, targetStat: Stats) => boolean,
-  reader: typeof readHeadRegular = readHeadRegular,
-): { head: { bytes: Buffer; size: number; mtimeMs: number } | null; real: string; raced: boolean } {
-  let curReal = real;
-  let curSt = st;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    let head: { bytes: Buffer; size: number; mtimeMs: number } | null = null;
-    let errCode: string | undefined;
-    try {
-      head = reader(curReal, cap, curSt);
-    } catch (e) {
-      errCode = (e as NodeJS.ErrnoException | null)?.code;
-      if (errCode !== 'ENOENT' && errCode !== 'ELOOP') return { head: null, real: curReal, raced: false };
-    }
-    if (head) return { head, real: curReal, raced: false };
-    let nextReal: string;
-    let nextSt: Stats;
-    try {
-      nextReal = realpathSync(full);
-      nextSt = statSync(nextReal);
-    } catch (e) {
-      const code = (e as NodeJS.ErrnoException | null)?.code;
-      return { head: null, real: curReal, raced: code === 'ENOENT' };
-    }
-    if (!nextSt.isFile() || !allowTarget(nextReal, nextSt)) return { head: null, real: curReal, raced: false };
-    if (errCode !== 'ENOENT' && nextReal === curReal && nextSt.dev === curSt.dev && nextSt.ino === curSt.ino) return { head: null, real: curReal, raced: false };
-    curReal = nextReal;
-    curSt = nextSt;
-  }
-  return { head: null, real: curReal, raced: true };
-}
-
-function readSkillReferences(
-  skillDir: string,
-  inside: (p: string) => boolean,
-  fp: DirFingerprint,
-  fpDirsSeen: Set<string>,
-  budget: { visited: number; refFiles: number },
-): Pick<SkillRecord, 'refTriggers' | 'refDescription' | 'refBody' | 'refs'> {
-  if (budget.refFiles >= MAX_TOTAL_REF_FILES) return {};
-  let skillReal: string;
-  try { skillReal = realpathSync(skillDir); } catch { return {}; }
-  const nestedSkillCache = new Map<string, boolean>();
-  const hasNestedSkill = (p: string, isDir: boolean): boolean => {
-    if (isDir && p === skillReal) return true;
-    const rel = relative(skillReal, p);
-    if (!rel) return false;
-    const segs = rel.split(sep).filter(Boolean);
-    const limit = isDir ? segs.length : segs.length - 1;
-    let cur = skillReal;
-    for (let i = 0; i < limit; i++) {
-      cur = join(cur, segs[i]!);
-      let has = nestedSkillCache.get(cur);
-      if (has === undefined) {
-        if (++budget.visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
-        try {
-          const curMtime = statSync(cur).mtimeMs;
-          const curListed = readdirSync(cur, { withFileTypes: true });
-          has = curListed.some(e => e.name === 'SKILL.md');
-          if (!fpDirsSeen.has(cur)) {
-            fpDirsSeen.add(cur);
-            fp.dirs.push([cur, curMtime, listingKey(cur, curListed)]);
-          }
-        } catch {
-          has = existsSync(join(cur, 'SKILL.md'));
-        }
-        nestedSkillCache.set(cur, has);
-      }
-      if (has) return true;
-    }
-    return false;
-  };
-  const allowed = (p: string) => {
-    if (!inside(p) || !(p === skillReal || p.startsWith(skillReal + sep))) return false;
-    const rel = relative(skillReal, p);
-    return !rel || !rel.split(sep).some(seg => seg !== '' && skippedEntry(seg));
-  };
-  const refRoot = join(skillDir, 'references');
-  let rootReal: string;
-  try {
-    lstatSync(refRoot);
-    rootReal = realpathSync(refRoot);
-    if (!allowed(rootReal) || !statSync(rootReal).isDirectory()) return {};
-  } catch { // silent-read-ok: optional references/ folder may be absent or a broken symlink
-    return {};
-  }
-  if (hasNestedSkill(rootReal, true)) return {};
-  const visited = new Set<string>([rootReal]);
-  const seenFiles = new Set<string>();
-  const queue: [string, number][] = [[refRoot, 0]];
-  const triggers: string[] = [];
-  const seenTrig = new Set<string>();
-  const descs: string[] = [];
-  let descChars = 0;
-  const bodies: string[] = [];
-  let bodyBytes = 0;
-  const refs: ReferenceDoc[] = [];
-  const pending: Array<{ parsed: ReferenceDoc; childDesc: string; childBody: string }> = [];
-  let refCount = 0;
-  let subdirsQueued = 0;
-
-  while (queue.length && refCount < MAX_REF_FILES && budget.refFiles < MAX_TOTAL_REF_FILES) {
-    if (++budget.visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
-    const [dir, depth] = queue.shift()!;
-    let listed;
-    try {
-      const mtime = statSync(dir).mtimeMs;
-      listed = readdirSync(dir, { withFileTypes: true });
-      if (!fpDirsSeen.has(dir)) { fpDirsSeen.add(dir); fp.dirs.push([dir, mtime, listingKey(dir, listed)]); }
-    } catch { continue; }
-    const names = listed.map(e => e.name).filter(n => !skippedEntry(n)).sort();
-    for (const name of names) {
-      if (refCount >= MAX_REF_FILES || budget.refFiles >= MAX_TOTAL_REF_FILES) break;
-      const full = join(dir, name);
-      let real: string;
-      let st;
-      try {
-        const l = lstatSync(full);
-        if (l.isSymbolicLink()) {
-          real = realpathSync(full);
-          if (!allowed(real)) continue;
-          st = statSync(real);
-        } else {
-          st = l;
-          real = realpathSync(full);
-          if (!allowed(real)) continue;
-        }
-      } catch { continue; }
-      if (st.isDirectory()) {
-        if (depth < 1 && subdirsQueued < MAX_REF_SUBDIRS && !visited.has(real) && !hasNestedSkill(real, true)) {
-          visited.add(real);
-          subdirsQueued++;
-          queue.push([full, depth + 1]);
-        }
-        continue;
-      }
-      const lowerName = name.toLowerCase();
-      const lowerReal = basename(real).toLowerCase();
-      if (!st.isFile() || lowerName === 'skill.md' || lowerReal === 'skill.md' || !lowerName.endsWith('.md') || !lowerReal.endsWith('.md')) continue;
-      if (hasNestedSkill(real, false) || seenFiles.has(real)) continue;
-      const refRead = readRegularWithRetry(
-        full,
-        real,
-        st,
-        REF_FILE_CAP_BYTES,
-        (tr, ts) => allowed(tr) && ts.isFile() && basename(tr).toLowerCase().endsWith('.md') && basename(tr).toLowerCase() !== 'skill.md' && !hasNestedSkill(tr, false),
-      );
-      if (!refRead.head) {
-        if (refRead.raced) fp.files.push([refRead.real, -1, -1]);
-        continue;
-      }
-      real = refRead.real;
-      if (seenFiles.has(real)) continue;
-      const head = refRead.head;
-      seenFiles.add(real);
-      const text = head.bytes.toString('utf8');
-      refCount++;
-      budget.refFiles++;
-      fp.files.push([real, head.size, head.mtimeMs]);
-      const stemName = name.slice(0, -3);
-      const parsed = parseReferenceDoc(text, stemName);
-      let childDesc = '';
-      if (parsed.description && descChars < MAX_REF_DESC_CHARS) {
-        const chunk = cut(parsed.description, MAX_REF_DESC_CHARS - descChars);
-        if (chunk) { descs.push(chunk); descChars += chunk.length + 1; childDesc = chunk; }
-      }
-      let childBody = '';
-      if (parsed.body && bodyBytes < MAX_REF_BODY_BYTES) {
-        const rem = MAX_REF_BODY_BYTES - bodyBytes;
-        const buf = Buffer.from(parsed.body, 'utf8');
-        const chunk = buf.length <= rem ? parsed.body : buf.subarray(0, rem).toString('utf8').replace(/\uFFFD+$/, '');
-        if (chunk) { bodies.push(chunk); bodyBytes += Buffer.byteLength(chunk, 'utf8') + 1; childBody = chunk; }
-      }
-      pending.push({ parsed, childDesc, childBody });
-    }
-  }
-  const childTrigs: string[][] = pending.map(() => []);
-  const childSeen: Set<string>[] = pending.map(() => new Set());
-  let dupAssoc = 0;
-  const maxDupAssoc = MAX_REF_TRIGGERS * 3;
-  const admit = (idx: number, rawTrig: string) => {
-    const c = cut(rawTrig, MAX_TRIGGER_CHARS);
-    if (!c) return;
-    const key = c.toLowerCase();
-    if (childSeen[idx]!.has(key)) return;
-    if (!seenTrig.has(key)) {
-      if (seenTrig.size >= MAX_REF_TRIGGERS) return;
-      seenTrig.add(key);
-      triggers.push(c);
-      childSeen[idx]!.add(key);
-      childTrigs[idx]!.push(c);
-    } else if (dupAssoc < maxDupAssoc) {
-      dupAssoc++;
-      childSeen[idx]!.add(key);
-      childTrigs[idx]!.push(c);
-    }
-  };
-  let maxSec = 0;
-  for (let i = 0; i < pending.length; i++) {
-    const p = pending[i]!.parsed;
-    const nPrimary = p.primaryTriggerCount ?? p.triggers.length;
-    for (let j = 0; j < nPrimary; j++) admit(i, p.triggers[j]!);
-    const sec = p.triggers.length - nPrimary;
-    if (sec > maxSec) maxSec = sec;
-  }
-  for (let slot = 0; slot < maxSec; slot++) {
-    for (let i = 0; i < pending.length; i++) {
-      const p = pending[i]!.parsed;
-      const nPrimary = p.primaryTriggerCount ?? p.triggers.length;
-      const t = p.triggers[nPrimary + slot];
-      if (t !== undefined) admit(i, t);
-    }
-  }
-  for (let i = 0; i < pending.length; i++) {
-    const { childDesc, childBody } = pending[i]!;
-    const ct = childTrigs[i]!;
-    if (ct.length || childDesc || childBody) refs.push({ triggers: ct, description: childDesc, body: childBody });
-  }
-  return {
-    ...(triggers.length ? { refTriggers: triggers } : {}),
-    ...(descs.length ? { refDescription: descs.join(' . ') } : {}),
-    ...(bodies.length ? { refBody: bodies.join('\n') } : {}),
-    ...(refs.length ? { refs } : {}),
-  };
-}
-
 /** Read --dir sources in precedence order; rootNamespaces[i] names dirs[i]'s skills when no plugin manifest does. */
-export function readDirSources(dirs: readonly string[], rootNamespaces: readonly (string | undefined)[] = [], harness?: string): SourceRead {
-  // #9559: Claude Code's Skill tool loads only <root>/<name>/SKILL.md, never a checkout's nested copies.
-  const maxDepth = harness === 'claude-code' ? 1 : MAX_DEPTH;
+export function readDirSources(dirs: readonly string[], rootNamespaces: readonly (string | undefined)[] = []): SourceRead {
   const skills: SkillRecord[] = [];
   const skipped: SkippedSkill[] = [];
   const fp: DirFingerprint = { dirs: [], files: [] };
-  const fpDirsSeen = new Set<string>();
   const seen = new Map<string, string>();
   const nsCache = new Map<string, string | null>();
-  const budget = { visited: 0, refFiles: 0 };
+  let visited = 0;
   let files = 0;
   for (const [di, given] of dirs.entries()) {
     let root: string;
@@ -403,64 +129,41 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
       throw unreadable(given, (e as NodeJS.ErrnoException).code ?? 'unreadable');
     }
     const visitedReal = new Set<string>([root]);
-    const readable = [root];
-    const inside = (p: string) => readable.some(r => p === r || p.startsWith(r + sep));
     let level: string[] = [root];
-    for (let depth = 0; level.length && depth <= maxDepth; depth++) {
+    for (let depth = 0; level.length && depth <= MAX_DEPTH; depth++) {
       const next: string[] = [];
       for (const dir of level) {
-        if (++budget.visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
+        if (++visited > MAX_DIRS_VISITED) throw tooLarge(`more than ${MAX_DIRS_VISITED} directories under the --dir roots`);
         let entries: string[];
         try {
           const mtime = statSync(dir).mtimeMs;
           const listed = readdirSync(dir, { withFileTypes: true });
-          if (!fpDirsSeen.has(dir)) { fpDirsSeen.add(dir); fp.dirs.push([dir, mtime, listingKey(dir, listed)]); }
+          fp.dirs.push([dir, mtime, listingKey(dir, listed)]);
           entries = listed.map(e => e.name).filter(n => !skippedEntry(n)).sort();
         } catch { skipped.push({ reason: 'unreadable', path: dir }); continue; }
         for (const name of entries) {
           const full = join(dir, name);
           let real = full;
-          let at = full;
           let st;
-          let isSym = false;
           try {
             const l = lstatSync(full);
             if (l.isSymbolicLink()) {
-              isSym = true;
               real = realpathSync(full);
+              if (real !== root && !real.startsWith(root + sep)) { skipped.push({ reason: 'symlink_outside_root', path: full }); continue; }
               st = statSync(real);
-              if (inside(real)) at = real;
-              else if (st.isDirectory() && existsSync(join(real, 'SKILL.md'))) readable.push(real);
-              else if (!(st.isFile() && name === 'SKILL.md' && basename(real) === 'SKILL.md')) { skipped.push({ reason: 'symlink_outside_root', path: full }); continue; }
             } else st = l;
           } catch { skipped.push({ reason: 'unreadable', path: full }); continue; }
           if (st.isDirectory()) {
-            if (depth < maxDepth && !visitedReal.has(real)) { visitedReal.add(real); next.push(at); }
+            if (!visitedReal.has(real)) { visitedReal.add(real); next.push(real); }
             continue;
           }
-          if (!st.isFile() || name !== 'SKILL.md' || (harness === 'claude-code' && depth !== 1)) continue;
+          if (!st.isFile() || name !== 'SKILL.md') continue;
           if (++files > MAX_SKILLS) throw tooLarge(`more than ${MAX_SKILLS} SKILL.md files`);
-          let prevRealDir: string;
-          try { prevRealDir = realpathSync(dirname(real)); } catch { skipped.push({ reason: 'unreadable', path: full }); continue; }
-          const skillRead = readRegularWithRetry(
-            full,
-            real,
-            st,
-            SKILL_FILE_CAP_BYTES,
-            (tr, ts) => allowSkillRetryTarget(tr, ts, prevRealDir, isSym, inside),
-          );
-          if (!skillRead.head) {
-            const failPath = isSym ? skillRead.real : real;
-            if (skillRead.raced) fp.files.push([failPath, -1, -1]);
-            skipped.push({ reason: 'unreadable', path: failPath });
-            continue;
-          }
-          if (isSym) real = skillRead.real;
-          const head = skillRead.head;
-          const text = head.bytes.toString('utf8');
-          fp.files.push([real, head.size, head.mtimeMs]);
+          let text: string;
+          try { text = readHead(real, SKILL_FILE_CAP_BYTES).bytes.toString('utf8'); } catch { skipped.push({ reason: 'unreadable', path: real }); continue; }
+          fp.files.push([real, st.size, st.mtimeMs]);
           const doc = parseSkillDoc(text);
-          const skillDir = dirname(at);
+          const skillDir = dirname(real);
           const name0 = cut(doc.name ?? basename(skillDir), MAX_NAME);
           const ns = pluginNamespace(skillDir, root, nsCache) ?? rootNamespaces[di];
           const id = cut(ns ? `${ns}:${name0}` : name0, MAX_ID);
@@ -469,9 +172,8 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
           const won = seen.get(id);
           if (won !== undefined) { skipped.push({ reason: 'duplicate_id', id, path: real, kept: won }); continue; }
           seen.set(id, real);
-          const refs = readSkillReferences(skillDir, inside, fp, fpDirsSeen, budget);
           skills.push({ id, name: name0, description: cut(doc.description, MAX_DESCRIPTION), ...(doc.whenToUse ? { whenToUse: cut(doc.whenToUse, MAX_DESCRIPTION) } : {}),
-            triggers: boundTriggers(doc.triggers), routing: [], body: doc.body, ...refs, path: real, ...(ns ? { namespace: ns } : {}), ...deprecation(doc.deprecated, doc.replacedBy), ...(doc.audience ? { audience: doc.audience } : {}), ...(doc.jobs ? { jobs: doc.jobs } : {}) });
+            triggers: boundTriggers(doc.triggers), routing: [], body: doc.body, path: real, ...(ns ? { namespace: ns } : {}) });
         }
       }
       level = next.sort();
@@ -479,9 +181,6 @@ export function readDirSources(dirs: readonly string[], rootNamespaces: readonly
   }
   return { kind: 'dir', skills, skipped, fingerprint: fp };
 }
-
-const deprecation = (deprecated: boolean | undefined, replacedBy: string | undefined): Pick<SkillRecord, 'deprecated' | 'replacedBy'> =>
-  deprecated ? { deprecated: true, ...(replacedBy ? { replacedBy: cut(replacedBy, MAX_ID) } : {}) } : {};
 
 /** gbrain's own bundled skills (owner audience), ids `gbrain:<name>`. */
 export async function readBundledSource(): Promise<SourceRead> {
@@ -491,14 +190,13 @@ export async function readBundledSource(): Promise<SourceRead> {
   const skills: SkillRecord[] = b.bundledSkills('owner').map(s => {
     const text = b.bundledSkillText(s);
     const description = cleanText(oneLineDescription(parseSkillFrontmatter(text)?.raw ?? '', text.replace(/^---\n[\s\S]*?\n---\n?/, '')));
-    const doc = parseSkillDoc(text);
-    return { id: `gbrain:${s.name}`, name: s.name, description, triggers: boundTriggers(b.bundledSkillTriggers(s).map(cleanText)), routing: [], body: boundBody(text), namespace: 'gbrain', ...deprecation(doc.deprecated, doc.replacedBy), ...(doc.jobs ? { jobs: doc.jobs } : {}) };
+    return { id: `gbrain:${s.name}`, name: s.name, description, triggers: boundTriggers(b.bundledSkillTriggers(s).map(cleanText)), routing: [], body: boundBody(text), namespace: 'gbrain' };
   });
   return { kind: 'bundled', skills, skipped: [] };
 }
 
 function invalid(message: string): ResolverError {
-  return new ResolverError('skill_source_invalid', message, { suggestion: 'Pass a JSON array of {id, name, description, when_to_use?, triggers?, routing?, body?, path?, eligible?, disable_model_invocation?, deprecated?, replaced_by?, gbrain_jobs?} objects, or OpenClaw\'s skills list --json output as is (at most 10,000 entries, 64 MB).' });
+  return new ResolverError('skill_source_invalid', message, { suggestion: 'Pass a JSON array of {id, name, description, when_to_use?, triggers?, routing?, body?, path?, eligible?, disable_model_invocation?} objects, or OpenClaw\'s skills list --json output as is (at most 10,000 entries, 64 MB).' });
 }
 
 const optStr = (v: unknown) => v === undefined || typeof v === 'string';
@@ -516,14 +214,14 @@ function settledBody(text: string): string {
 function badField(o: Record<string, unknown>, openclaw: boolean): string | null {
   if (!openclaw && (typeof o.id !== 'string' || !o.id.trim() || o.id.length > MAX_ID)) return `id (a required string of at most ${MAX_ID} characters)`;
   if (typeof o.name !== 'string' || !o.name.trim() || (openclaw && o.name.length > MAX_ID)) return 'name (a required string)';
-  for (const f of ['description', 'when_to_use', 'body', 'path', 'replaced_by', 'audience'] as const) if (!optStr(o[f])) return `${f} (a string)`;
+  for (const f of ['description', 'when_to_use', 'body', 'path'] as const) if (!optStr(o[f])) return `${f} (a string)`;
   for (const f of ['triggers', 'routing'] as const) if (!optStrList(o[f])) return `${f} (an array of strings)`;
-  for (const f of ['eligible', 'disable_model_invocation', 'deprecated', ...(openclaw ? [...OPENCLAW_HIDDEN, 'modelVisible'] : [])]) if (!optBool(o[f])) return `${f} (a boolean)`;
+  for (const f of ['eligible', 'disable_model_invocation', ...(openclaw ? [...OPENCLAW_HIDDEN, 'modelVisible'] : [])]) if (!optBool(o[f])) return `${f} (a boolean)`;
   return null;
 }
 
 /**
- * An adapter's catalog snapshot: `[{id, name, description, when_to_use?, triggers?, routing?, body?, path?, eligible?, disable_model_invocation?, deprecated?, replaced_by?, audience?, gbrain_jobs?}]`,
+ * An adapter's catalog snapshot: `[{id, name, description, when_to_use?, triggers?, routing?, body?, path?, eligible?, disable_model_invocation?}]`,
  * `{skills: [...]}`, or OpenClaw's `skills list --json` document.
  */
 export function readJsonSource(text: string): SourceRead {
@@ -555,12 +253,10 @@ export function readJsonSource(text: string): SourceRead {
     if (seen.has(id)) { skipped.push({ reason: 'duplicate_id', id, kept: id }); return; }
     seen.set(id, id);
     const whenToUse = cut(cleanText(o.when_to_use ?? ''), MAX_DESCRIPTION);
-    const jobs = parseSkillJobs(o.gbrain_jobs).jobs;
     skills.push({ id, name: cut(cleanText(o.name), MAX_NAME), description: cut(cleanText(o.description ?? ''), MAX_DESCRIPTION), ...(whenToUse ? { whenToUse } : {}),
       triggers: boundTriggers(((o.triggers as string[] | undefined) ?? []).map(cleanText).filter(Boolean)),
       routing: ((o.routing as string[] | undefined) ?? []).map(cleanText).filter(Boolean).slice(0, MAX_ROUTING_ROWS),
-      body: typeof o.body === 'string' ? bodyOf(o.body) : '', ...at, ...deprecation(o.deprecated === true, typeof o.replaced_by === 'string' ? cleanText(o.replaced_by) : undefined),
-      ...(restricted(o.audience) ? { audience: 'owner' as const } : {}), ...(jobs.length ? { jobs } : {}) });
+      body: typeof o.body === 'string' ? bodyOf(o.body) : '', ...at });
   });
   if (bytes <= JSON_SOURCE_CAP_BYTES) return { kind: 'json', skills, skipped, snapshot: text };
   for (const e of list) { const o = e as Record<string, unknown>; if (typeof o.body === 'string') o.body = settledBody(o.body); }
@@ -584,13 +280,7 @@ export function mergeSkillFolders(json: SourceRead, folders: SourceRead): Source
     const f = byName.get(s.name) ?? byName.get(s.id);
     if (!f) return s;
     return { ...s, description: s.description || f.description, ...(s.whenToUse ?? f.whenToUse ? { whenToUse: s.whenToUse ?? f.whenToUse } : {}),
-      triggers: s.triggers.length ? s.triggers : f.triggers, body: s.body || f.body,
-      ...(s.refTriggers ?? f.refTriggers ? { refTriggers: s.refTriggers ?? f.refTriggers } : {}),
-      ...(s.refDescription ?? f.refDescription ? { refDescription: s.refDescription ?? f.refDescription } : {}),
-      ...(s.refBody ?? f.refBody ? { refBody: s.refBody ?? f.refBody } : {}),
-      ...(s.refs ?? f.refs ? { refs: s.refs ?? f.refs } : {}),
-      ...(s.path ?? f.path ? { path: s.path ?? f.path } : {}),
-      ...deprecation(s.deprecated ?? f.deprecated, s.replacedBy ?? f.replacedBy), ...(s.audience ?? f.audience ? { audience: s.audience ?? f.audience } : {}), ...(s.jobs ?? f.jobs ? { jobs: s.jobs ?? f.jobs } : {}) };
+      triggers: s.triggers.length ? s.triggers : f.triggers, body: s.body || f.body, ...(s.path ?? f.path ? { path: s.path ?? f.path } : {}) };
   });
   return { ...json, skills };
 }

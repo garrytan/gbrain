@@ -285,8 +285,6 @@ CREATE INDEX IF NOT EXISTS idx_pages_slug_basename ON pages (source_id, (regexp_
 -- index (idx_pages_title_lower_hash, a hash index: a page title has no length limit, #9779) is not here: v240 and
 -- v326 build it online, and this file replays on every boot, where a plain CREATE INDEX would block page writes.
 CREATE INDEX IF NOT EXISTS idx_pages_slug_trgm ON pages USING GIN (slug gin_trgm_ops);
--- v335: idx_pages_spelling_key (the key of every stored slug spelling, src/core/slug-spelling-key.ts) is not here for the
--- same reason: v335 builds it online, and a replay of this file on an upgrading brain would build it with a plain CREATE INDEX.
 -- v0.13.1 #170: avoids 14.6s seqscan on large brains when listing pages newest-first.
 CREATE INDEX IF NOT EXISTS idx_pages_updated_at_desc ON pages (updated_at DESC);
 -- v0.18.0: source-scoped scans (per /plan-eng-review Section 4).
@@ -1051,69 +1049,6 @@ CREATE TABLE IF NOT EXISTS extract_atoms_transcript_state (
 CREATE INDEX IF NOT EXISTS extract_atoms_transcript_state_tombstoned_idx
   ON extract_atoms_transcript_state (source_id, content_hash)
   WHERE tombstoned;
-
--- model_batches, model_batch_items, model_batch_attempts, model_batch_source_grants
--- (#9820 / migration v346): the ledger of the opt-in Anthropic batch route
--- (src/core/ai/batch/ledger.ts). RLS: the v35 auto_rls_on_create_table trigger.
-CREATE TABLE IF NOT EXISTS model_batches (
-  id                 TEXT PRIMARY KEY,
-  provider           TEXT NOT NULL DEFAULT 'anthropic',
-  provider_batch_id  TEXT,
-  phase              TEXT NOT NULL,
-  source_id          TEXT NOT NULL,
-  source_incarnation TEXT,
-  model              TEXT NOT NULL,
-  scope_fingerprint  TEXT NOT NULL,
-  state              TEXT NOT NULL,
-  request_count      INTEGER NOT NULL,
-  manifest_hash      TEXT NOT NULL,
-  reserved_usd       DOUBLE PRECISION NOT NULL DEFAULT 0,
-  settled_usd        DOUBLE PRECISION NOT NULL DEFAULT 0,
-  spend_reservations TEXT,
-  last_error         TEXT,
-  created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
-  expires_at         TIMESTAMPTZ,
-  ended_at           TIMESTAMPTZ,
-  collected_at       TIMESTAMPTZ,
-  deleted_at         TIMESTAMPTZ
-);
-CREATE INDEX IF NOT EXISTS model_batches_open_idx ON model_batches (phase, source_id, state);
-CREATE TABLE IF NOT EXISTS model_batch_items (
-  id               BIGSERIAL PRIMARY KEY,
-  phase            TEXT NOT NULL,
-  source_id        TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  origin_kind      TEXT NOT NULL,
-  origin_key       TEXT NOT NULL,
-  request_hash     TEXT NOT NULL,
-  generation       INTEGER NOT NULL DEFAULT 1,
-  state            TEXT NOT NULL,
-  batch_attempts   INTEGER NOT NULL DEFAULT 0,
-  result_body      TEXT,
-  publication_ref  TEXT,
-  created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  updated_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
-  applied_at       TIMESTAMPTZ,
-  UNIQUE (phase, source_id, origin_kind, origin_key, request_hash)
-);
-CREATE INDEX IF NOT EXISTS model_batch_items_state_idx ON model_batch_items (phase, source_id, state);
-CREATE TABLE IF NOT EXISTS model_batch_attempts (
-  batch_id      TEXT NOT NULL REFERENCES model_batches(id) ON DELETE CASCADE,
-  custom_id     TEXT NOT NULL,
-  item_id       BIGINT REFERENCES model_batch_items(id) ON DELETE SET NULL,
-  request_hash  TEXT NOT NULL,
-  reserved_usd  DOUBLE PRECISION NOT NULL DEFAULT 0,
-  outcome       TEXT,
-  usage         TEXT,
-  settled_usd   DOUBLE PRECISION,
-  PRIMARY KEY (batch_id, custom_id)
-);
-CREATE INDEX IF NOT EXISTS model_batch_attempts_item_idx ON model_batch_attempts (item_id);
-CREATE TABLE IF NOT EXISTS model_batch_source_grants (
-  source_id          TEXT PRIMARY KEY REFERENCES sources(id) ON DELETE CASCADE,
-  source_incarnation TEXT NOT NULL,
-  warning_version    INTEGER NOT NULL,
-  granted_at         TIMESTAMPTZ NOT NULL DEFAULT now()
-);
 
 -- chat_usage_log (#4218 / migration v140): durable per-call chat usage
 -- ledger. One row per SUCCESSFUL gateway.chat() call, written fire-and-forget
@@ -2040,8 +1975,6 @@ CREATE TABLE IF NOT EXISTS extract_atoms_page_state (
   -- #6503 (migration v240): the max_input_chars cap a cut page was read under;
   -- discovery skips it until the cap rises. NULL when not partial.
   partial_input_chars INTEGER,
-  -- GST-4020 (migration v341): digest of the model input a complete scan read.
-  input_sha256 TEXT,
   PRIMARY KEY (source_incarnation, page_id, content_hash)
 );
 CREATE INDEX IF NOT EXISTS extract_atoms_page_state_tombstoned_idx
@@ -3608,34 +3541,14 @@ CREATE TABLE IF NOT EXISTS write_gate_holds (
   created_at       TIMESTAMPTZ NOT NULL DEFAULT now(),
   last_seen_at     TIMESTAMPTZ NOT NULL DEFAULT now(),
   decided_at       TIMESTAMPTZ,
-  decided_by       TEXT,
-  page_id          BIGINT,
-  page_candidates  BIGINT[]
+  decided_by       TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS write_gate_holds_bound_dedupe_idx ON write_gate_holds (source_id, page_id, fingerprint, detector_version) WHERE page_id IS NOT NULL;
-CREATE UNIQUE INDEX IF NOT EXISTS write_gate_holds_unbound_dedupe_idx ON write_gate_holds (source_id, slug, fingerprint, detector_version) WHERE page_id IS NULL AND page_candidates IS NULL;
-CREATE INDEX IF NOT EXISTS write_gate_holds_page_idx ON write_gate_holds (source_id, page_id) WHERE status = 'held' AND page_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS write_gate_holds_dedupe_idx ON write_gate_holds (source_id, slug, fingerprint, detector_version);
 CREATE INDEX IF NOT EXISTS write_gate_holds_status_idx ON write_gate_holds (status, source_id, id);
 DO $rls$ BEGIN
   IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
     ALTER TABLE write_gate_receipts ENABLE ROW LEVEL SECURITY;
     ALTER TABLE write_gate_holds ENABLE ROW LEVEL SECURITY;
-  END IF;
-END $rls$;
-
-CREATE TABLE IF NOT EXISTS write_gate_hold_rechecks (
-  id               BIGSERIAL PRIMARY KEY,
-  source_id        TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  hold_id          BIGINT NOT NULL,
-  observed_version TEXT NOT NULL,
-  survivor_ids     BIGINT[] NOT NULL DEFAULT '{}',
-  queued_at        TIMESTAMPTZ NOT NULL DEFAULT now()
-);
-CREATE INDEX IF NOT EXISTS write_gate_hold_rechecks_queue_idx ON write_gate_hold_rechecks (queued_at, id);
-CREATE INDEX IF NOT EXISTS write_gate_hold_rechecks_hold_idx ON write_gate_hold_rechecks (hold_id);
-DO $rls$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
-    ALTER TABLE write_gate_hold_rechecks ENABLE ROW LEVEL SECURITY;
   END IF;
 END $rls$;
 -- END GENERATED from src/core/write-gate-schema.ts (WRITE_GATE_SCHEMA_SQL)
@@ -3864,34 +3777,6 @@ CREATE TABLE IF NOT EXISTS sync_notifier_sources (
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
--- Learning ledger (migration v334, nightly learning): pointers to what each cycle learned, no copied text.
--- BEGIN GENERATED from src/core/learning/schema.ts (LEARNING_ITEMS_SCHEMA_SQL). Edit that file, then run: bun run build:schema
-CREATE TABLE IF NOT EXISTS learning_items (
-  id                BIGSERIAL PRIMARY KEY,
-  run_id            UUID NOT NULL,
-  source_id         TEXT NOT NULL REFERENCES sources(id) ON DELETE CASCADE,
-  created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
-  kind              TEXT NOT NULL CHECK (kind IN ('fact_added','you_wrote','promise_found','page_filled','conflict_found','duplicate_to_confirm')),
-  target_table      TEXT NOT NULL CHECK (target_table IN ('facts','decide_proposals','open_loops','page_versions','pages')),
-  target_id         BIGINT NOT NULL,
-  subject_slug      TEXT,
-  subject_source_id TEXT,
-  prior_revision    TEXT,
-  state             TEXT NOT NULL DEFAULT 'pending' CHECK (state IN ('pending','kept','undone','answered','expired')),
-  shown_at          TIMESTAMPTZ,
-  decided_at        TIMESTAMPTZ,
-  decided_by        TEXT,
-  member_id         TEXT,
-  CONSTRAINT learning_items_target_uniq UNIQUE (kind, target_table, target_id)
-);
-CREATE INDEX IF NOT EXISTS learning_items_source_state_created_idx ON learning_items (source_id, state, created_at);
-DO $rls$ BEGIN
-  IF EXISTS (SELECT 1 FROM pg_roles r WHERE pg_has_role(current_user, r.oid, 'USAGE') AND (r.rolbypassrls OR r.rolsuper)) THEN
-    ALTER TABLE learning_items ENABLE ROW LEVEL SECURITY;
-  END IF;
-END $rls$;
--- END GENERATED from src/core/learning/schema.ts (LEARNING_ITEMS_SCHEMA_SQL)
-
 -- Last statement: pg_temp ends every gbrain function's pinned search_path (#7632), after any CREATE OR REPLACE above reset it.
 -- BEGIN GENERATED from src/core/function-search-path.ts (FUNCTION_SEARCH_PATH_HARDENING_SQL). Edit that file, then run: bun run build:schema
 DO $harden$
@@ -3900,7 +3785,7 @@ BEGIN
   FOR f IN SELECT p.oid::regprocedure AS sig, substr(c.setting, 13) AS path
     FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace CROSS JOIN LATERAL unnest(p.proconfig) AS c(setting)
     WHERE n.nspname = 'public' AND p.prokind = 'f' AND c.setting IN ('search_path=pg_catalog, public', 'search_path=pg_catalog')
-      AND p.proname IN ('auto_enable_rls', 'bump_page_generation_clock_fn', 'bump_page_generation_fn', 'enforce_minion_queue_protocol', 'gbrain_access_derive_page_readers', 'gbrain_access_folder_rules', 'gbrain_access_lineage_rules', 'gbrain_access_mark_restricted', 'gbrain_access_norm_readers', 'gbrain_access_origin_closed_for', 'gbrain_access_origin_hidden_for', 'gbrain_access_origin_labelled_for', 'gbrain_access_origin_restricted', 'gbrain_access_pending_covers', 'gbrain_access_readers', 'gbrain_access_refresh_serves', 'gbrain_access_refresh_serves_trigger', 'gbrain_access_stamp_folder_rules', 'gbrain_access_state_unreadable', 'gbrain_advance_page_revision', 'gbrain_advance_tag_revision', 'gbrain_bump_trust_generation', 'gbrain_clear_atom_page_state', 'gbrain_concept_inputs_private', 'gbrain_count_git_canonical_sources', 'gbrain_count_modifications', 'gbrain_forget_page_retrievals', 'gbrain_fts_input', 'gbrain_graduation_fence', 'gbrain_guard_content_author', 'gbrain_guard_deferred_request', 'gbrain_guard_effect_protocol', 'gbrain_guard_guest_records', 'gbrain_guard_inserted_facts', 'gbrain_guard_protocol_activation', 'gbrain_guard_request_protocol', 'gbrain_guard_skill_publication', 'gbrain_lease_shared_skill_delivery', 'gbrain_mark_derivation_scope_entry', 'gbrain_note_writer', 'gbrain_owner_only_held', 'gbrain_owner_only_hold', 'gbrain_owner_only_lineage', 'gbrain_owner_only_lineage_strict', 'gbrain_owner_only_mark_derived', 'gbrain_owner_only_marks_denied', 'gbrain_owner_only_read_mode', 'gbrain_owner_only_reads_complete', 'gbrain_owner_only_row_deleted', 'gbrain_owner_only_source_changed', 'gbrain_preserve_fact_withdrawal', 'gbrain_queue_page_projection', 'gbrain_refuse_purged_fact', 'gbrain_refuse_purged_page', 'gbrain_refuse_purged_take', 'gbrain_refuse_purging_derivation', 'gbrain_release_refresh_barrier', 'gbrain_require_managed_writer', 'gbrain_require_persistence_protocol', 'gbrain_snapshot_version_trust', 'gbrain_stamp_revision_attribution', 'gbrain_stamp_trust_tier', 'gbrain_stamp_version_attribution', 'gbrain_stamp_write_attribution', 'gbrain_try_jsonb', 'notify_minion_job_change', 'update_chunk_search_vector', 'update_page_search_vector')
+      AND p.proname IN ('auto_enable_rls', 'bump_page_generation_clock_fn', 'bump_page_generation_fn', 'enforce_minion_queue_protocol', 'gbrain_access_derive_page_readers', 'gbrain_access_folder_rules', 'gbrain_access_lineage_rules', 'gbrain_access_mark_restricted', 'gbrain_access_norm_readers', 'gbrain_access_origin_closed_for', 'gbrain_access_origin_hidden_for', 'gbrain_access_origin_labelled_for', 'gbrain_access_origin_restricted', 'gbrain_access_pending_covers', 'gbrain_access_readers', 'gbrain_access_refresh_serves', 'gbrain_access_refresh_serves_trigger', 'gbrain_access_stamp_folder_rules', 'gbrain_access_state_unreadable', 'gbrain_advance_page_revision', 'gbrain_advance_tag_revision', 'gbrain_bump_trust_generation', 'gbrain_clear_atom_page_state', 'gbrain_concept_inputs_private', 'gbrain_count_git_canonical_sources', 'gbrain_count_modifications', 'gbrain_forget_page_retrievals', 'gbrain_fts_input', 'gbrain_graduation_fence', 'gbrain_guard_deferred_request', 'gbrain_guard_effect_protocol', 'gbrain_guard_guest_records', 'gbrain_guard_inserted_facts', 'gbrain_guard_protocol_activation', 'gbrain_guard_request_protocol', 'gbrain_guard_skill_publication', 'gbrain_lease_shared_skill_delivery', 'gbrain_mark_derivation_scope_entry', 'gbrain_owner_only_held', 'gbrain_owner_only_hold', 'gbrain_owner_only_lineage', 'gbrain_owner_only_lineage_strict', 'gbrain_owner_only_mark_derived', 'gbrain_owner_only_marks_denied', 'gbrain_owner_only_read_mode', 'gbrain_owner_only_reads_complete', 'gbrain_owner_only_row_deleted', 'gbrain_owner_only_source_changed', 'gbrain_preserve_fact_withdrawal', 'gbrain_queue_page_projection', 'gbrain_refuse_purged_fact', 'gbrain_refuse_purged_page', 'gbrain_refuse_purged_take', 'gbrain_refuse_purging_derivation', 'gbrain_release_refresh_barrier', 'gbrain_require_managed_writer', 'gbrain_require_persistence_protocol', 'gbrain_snapshot_version_trust', 'gbrain_stamp_revision_attribution', 'gbrain_stamp_trust_tier', 'gbrain_stamp_version_attribution', 'gbrain_stamp_write_attribution', 'gbrain_try_jsonb', 'notify_minion_job_change', 'update_chunk_search_vector', 'update_page_search_vector')
       AND pg_has_role(current_user, p.proowner, 'USAGE')
     ORDER BY 1
   LOOP

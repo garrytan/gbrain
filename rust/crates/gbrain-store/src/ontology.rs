@@ -1,5 +1,5 @@
 //! Ontology dimensions over facts (BrainEngine mergeOntologyFact, getOntology,
-//! discoverOntologyDimensions, findOntologyConflicts, listOntologyStreamSlugs, readOntologyRival).
+//! discoverOntologyDimensions, findOntologyConflicts).
 //!
 //! The ontology owns no records of its own: an observation is a `facts` row whose `dimension`,
 //! `value`, `value_hash` and `dim_status` columns are set, written and read through the facts
@@ -16,9 +16,8 @@ use crate::Store;
 use crate::env::{iso, parse_iso};
 use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::facts::{
-    COUNTER, FactRecord, OwnerOnlyCache, PrivacyPolicy, check_row, entity_rows,
-    hidden_by_deleted_page, hidden_by_policy, real, require_fact_source, source_rows, stint_holder,
-    write_fact,
+    COUNTER, FactRecord, PrivacyPolicy, check_row, entity_rows, hidden_by_deleted_page,
+    hidden_by_policy, real, require_fact_source, source_rows, stint_holder, write_fact,
 };
 use crate::kv::{KvRead, KvWrite};
 use crate::links::no_nul;
@@ -132,12 +131,7 @@ impl OntologyQuery {
     /// provenance or entity page, the private-provenance policy under `exclude_private`, a
     /// `life/diary/` provenance under `exclude_diary`, the visibility list and the confidence
     /// floor.
-    fn admits(
-        &self,
-        read: &dyn KvRead,
-        r: &FactRecord,
-        owner_only: &mut OwnerOnlyCache,
-    ) -> Result<bool> {
+    fn admits(&self, read: &dyn KvRead, r: &FactRecord) -> Result<bool> {
         // SQL binds the floor as the column's REAL type, so compare at f32: a stored 0.7 is
         // 0.699999988 and still meets a floor of 0.7.
         #[allow(clippy::cast_possible_truncation)]
@@ -160,8 +154,7 @@ impl OntologyQuery {
         {
             return Ok(false);
         }
-        Ok(!hidden_by_deleted_page(read, r)?
-            && !hidden_by_policy(read, r, &self.exclude_private, owner_only)?)
+        Ok(!hidden_by_deleted_page(read, r)? && !hidden_by_policy(read, r, &self.exclude_private)?)
     }
 }
 
@@ -287,114 +280,6 @@ impl Store {
         })
     }
 
-    /// `listOntologyStreamSlugs(sourceId, entitySlug, dimension)`: the distinct non-null
-    /// `source_markdown_slug` of every open (unexpired, unclosed) non-conversation row of the
-    /// entity's dimension, in byte order. `dimension` is already normalised.
-    pub fn list_ontology_stream_slugs(
-        &self,
-        source_id: &str,
-        entity_slug: &str,
-        dimension: &str,
-    ) -> Result<Vec<String>> {
-        const OP: &str = "listOntologyStreamSlugs";
-        no_nul(
-            OP,
-            &[
-                ("sourceId", source_id),
-                ("entitySlug", entity_slug),
-                ("dimension", dimension),
-            ],
-        )?;
-        let read = self.read()?;
-        Ok(entity_rows(&*read, source_id, entity_slug)?
-            .into_iter()
-            .filter(|r| {
-                r.dimension.as_deref() == Some(dimension)
-                    && r.expired_at_us.is_none()
-                    && r.valid_until_us.is_none()
-                    && !r.conversation_slot()
-            })
-            .filter_map(|r| r.source_markdown_slug)
-            .collect::<BTreeSet<_>>()
-            .into_iter()
-            .collect())
-    }
-
-    /// `listBeliefStreamSlugs(table, ids)`: the ledger stream slug of each listed row found, by
-    /// id, once each: a fact's `source_markdown_slug` else its `entity_slug`, a take's page slug, a
-    /// page's own slug (deleted pages included); null where a fact has neither. `table` is
-    /// `facts`, `takes` or `pages`; the caller filters, removes repeats and sorts.
-    pub fn list_belief_stream_slugs(&self, table: &str, ids: &[i64]) -> Result<Vec<Value>> {
-        let read = self.read()?;
-        let wanted: BTreeSet<u64> = ids
-            .iter()
-            .filter_map(|id| u64::try_from(*id).ok())
-            .collect();
-        let mut out = Vec::new();
-        for id in wanted {
-            let slug = match table {
-                "facts" => match crate::facts::read_fact(&*read, id)? {
-                    Some(fact) => Some(fact.source_markdown_slug.or(fact.entity_slug)),
-                    None => None,
-                },
-                "takes" => match crate::takes::read_take(&*read, id)? {
-                    Some(take) => {
-                        crate::pages::read_page_by_id(&*read, take.page_id)?.map(|p| Some(p.slug))
-                    }
-                    None => None,
-                },
-                "pages" => crate::pages::read_page_by_id(&*read, id)?.map(|p| Some(p.slug)),
-                other => {
-                    return Err(StoreError::invalid(format!(
-                        "listBeliefStreamSlugs: the stream slugs of facts, takes and pages, not \"{other}\""
-                    )));
-                }
-            };
-            if let Some(slug) = slug {
-                out.push(json!(slug));
-            }
-        }
-        Ok(out)
-    }
-
-    /// `readOntologyRival(sourceId, entitySlug, dimension, excludeId)`: `{ id, trust_tier }` of
-    /// the newest open, active, non-conversation row of the entity's dimension other than
-    /// `excludeId` (the stint mergeOntologyFact left open), or null. `dimension` is already
-    /// normalised.
-    pub fn read_ontology_rival(
-        &self,
-        source_id: &str,
-        entity_slug: &str,
-        dimension: &str,
-        exclude_id: i64,
-    ) -> Result<Value> {
-        const OP: &str = "readOntologyRival";
-        no_nul(
-            OP,
-            &[
-                ("sourceId", source_id),
-                ("entitySlug", entity_slug),
-                ("dimension", dimension),
-            ],
-        )?;
-        let read = self.read()?;
-        let rival = entity_rows(&*read, source_id, entity_slug)?
-            .into_iter()
-            .filter(|r| {
-                r.dimension.as_deref() == Some(dimension)
-                    && r.id as i64 != exclude_id
-                    && r.expired_at_us.is_none()
-                    && r.valid_until_us.is_none()
-                    && status_active(r)
-                    && !r.conversation_slot()
-            })
-            .max_by(newest);
-        Ok(match rival {
-            Some(r) => json!({ "id": r.id, "trust_tier": r.trust_tier }),
-            None => Value::Null,
-        })
-    }
-
     /// `getOntology(entitySlug, opts)`: the newest visible observation of each dimension as of
     /// `asof` (now when unset), in dimension order.
     pub fn get_ontology(&self, q: &OntologyQuery) -> Result<Vec<Value>> {
@@ -403,7 +288,6 @@ impl Store {
         let asof = time_arg(OP, "asof", &q.asof)?.unwrap_or_else(|| self.env.now_micros());
         let read = self.read()?;
         let mut best: BTreeMap<String, FactRecord> = BTreeMap::new();
-        let mut owner_only = OwnerOnlyCache::default();
         for r in q.rows(&*read, true)? {
             let Some(dimension) = r.dimension.clone() else {
                 continue;
@@ -412,7 +296,7 @@ impl Store {
                 || r.valid_from_us > asof
                 || r.valid_until_us.is_some_and(|until| until <= asof)
                 || !(q.include_quarantined || status_active(&r))
-                || !q.admits(&*read, &r, &mut owner_only)?
+                || !q.admits(&*read, &r)?
             {
                 continue;
             }
@@ -431,7 +315,7 @@ impl Store {
                     "value": r.value,
                     "confidence": real(r.confidence),
                     "source": r.source_markdown_slug,
-                    "valid_from": r.valid_from().map(iso),
+                    "valid_from": iso(r.valid_from_us),
                     "valid_to": r.valid_until_us.map(iso),
                     "status": r.dim_status.as_deref().unwrap_or(ACTIVE),
                     "fact_id": r.id,
@@ -477,12 +361,11 @@ impl Store {
         q.check("findOntologyConflicts")?;
         let read = self.read()?;
         let mut groups: BTreeMap<(bool, String, String), Vec<FactRecord>> = BTreeMap::new();
-        let mut owner_only = OwnerOnlyCache::default();
         for r in q.rows(&*read, false)? {
             if !slot_row(&r)
                 || r.valid_until_us.is_some()
                 || !status_active(&r)
-                || !q.admits(&*read, &r, &mut owner_only)?
+                || !q.admits(&*read, &r)?
             {
                 continue;
             }

@@ -21,7 +21,7 @@
  * Adding a transcript (Lane H journey goldens): append a TRANSCRIPTS entry
  * naming its golden file, transport, expected `next` and narration. Journey
  * goldens (`journey/*.json`) are recorded by test/agent-journey.serial.test.ts
- * and its -silent-stdin, -mcp and -missing-brain siblings from real runs; their placeholders render as fixed example values.
+ * from real runs; their placeholders render as fixed example values.
  * Drift test: test/agent-protocol-doc.test.ts.
  */
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
@@ -211,11 +211,9 @@ export const TRANSCRIPTS: readonly Transcript[] = [
     after: (doc) => {
       const env = body(doc);
       const options = ((env.decisions as Json[])[0].options as Json[]).map(o => `\`${o.id}\``).join(' or ');
-      return `\`reason: ${env.reason}\` names the owner (\`lock_owner.pid\`, and \`lock_owner.started_at\` when known). \`fix.next\` is \`${(env.fix as Json).next}\` because only the user can close `
+      return `\`reason: ${env.reason}\` names the owner (\`lock_owner.pid\`). \`fix.next\` is \`${(env.fix as Json).next}\` because only the user can close `
         + `the other session: the agent relays \`user_message\` and offers ${options}. Calling \`gbrain_status\` again after the owner exits `
-        + 'opens the brain in place and the full tool list arrives through `tools/list_changed`.'
-        + (env.expected === true ? ' The owner here is another agent session\'s stdio serve (Claude Code and Codex open at once), so the payload carries `expected: true`: '
-          + 'tell the user nothing needs fixing, and offer `share_http` only if they want memory tools in both sessions at once.' : '');
+        + 'opens the brain in place and the full tool list arrives through `tools/list_changed`.';
     },
   },
 ];

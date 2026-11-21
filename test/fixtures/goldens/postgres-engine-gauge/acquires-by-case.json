@@ -21,24 +21,8 @@
       "raw": 1
     },
     "addTimelineEntry#default": {},
-    "advanceSourceCommit#clearNewest": {
-      "raw": 1
-    },
-    "advanceSourceCommit#default": {
-      "raw": 1
-    },
-    "advanceSourceCommit#newest": {
-      "raw": 1
-    },
-    "advanceSourcePurgeEpoch#default": {
-      "raw": 1
-    },
-    "advanceSyncCheckpoint#default": {
-      "raw": 1
-    },
     "batchLoadEmotionalInputs#default": {},
     "batchLoadEmotionalInputs#slugs": {},
-    "clearCodeEdgesLeavingChunks#default": {},
     "clearCodeTraversalCache#allSources": {
       "raw": 1
     },
@@ -53,9 +37,6 @@
     },
     "countPagesBy#grouped+since+remote": {},
     "countPagesBy#totals": {},
-    "countRepoBoundSources#default": {
-      "raw": 1
-    },
     "countSourcePages#default": {
       "raw": 1
     },
@@ -88,8 +69,6 @@
     "deleteFactsForPage#excludeSourcePrefixes+preserveExpiredLegacy": {},
     "deletePage#default": {},
     "deletePages#default": {},
-    "deleteSourceRecord#default": {},
-    "deleteSourceRecord#expiredArchiveOnly": {},
     "discoverOntologyDimensions#default": {},
     "discoverOntologyDimensions#sourceIds": {},
     "expireFact#default": {},
@@ -218,9 +197,6 @@
     "getVersions#metadataOnly": {},
     "getVersions#sourceId": {},
     "getVersions#sourceIds": {},
-    "holdPageEmbedding#default": {
-      "raw": 1
-    },
     "insertFact#default": {},
     "insertFact#noEntity": {},
     "insertFact#supersedeId+embedding": {},
@@ -246,9 +222,6 @@
     "isSourceClaimed#default": {
       "raw": 1
     },
-    "listActiveSourceConfigs#default": {
-      "raw": 1
-    },
     "listActiveTakesForPages#allowList": {},
     "listActiveTakesForPages#default": {},
     "listAllPageRefs#default": {},
@@ -266,8 +239,6 @@
       "raw": 1
     },
     "listEnrichCandidates#default": {},
-    "listEnrichCandidates#owner-contact": {},
-    "listEnrichCandidates#owner-contact-no-owner": {},
     "listEnrichCandidates#sourceId": {},
     "listEnrichCandidates#sourceIds+reenrich": {},
     "listEntityKeyRows#after": {},
@@ -284,8 +255,6 @@
     "listFiles#default": {},
     "listFiles#page_slug": {},
     "listFilesForPage#default": {},
-    "listKnownNames#person": {},
-    "listKnownNames#remote": {},
     "listLinkSources#default": {},
     "listLinkSources#sourceId": {},
     "listLinkSources#sourceIds": {},
@@ -307,19 +276,7 @@
     "listPages#updated_after": {},
     "listPrefixSampledPages#default": {},
     "listPrefixSampledPages#sourceIds": {},
-    "listQuarantinedSlugs#default": {
-      "raw": 1
-    },
-    "listSourceIds#default": {
-      "raw": 1
-    },
     "listSourceLocalPaths#default": {},
-    "listSourcePathPages#default": {
-      "raw": 1
-    },
-    "listSourcePathRows#default": {
-      "raw": 1
-    },
     "listSourceRoutingRows#default": {
       "raw": 1
     },
@@ -354,27 +311,15 @@
     "listTakes#sourceId": {},
     "listTakes#sourceIds+excludePrivate": {},
     "loadContradictionsTrend#default": {},
-    "lockAllSourceRows#share": {
-      "raw": 1
-    },
-    "lockAllSourceRows#update": {
-      "raw": 1
-    },
     "lockPageKeys#default": {
       "raw": 4,
       "tx": 1
-    },
-    "lockSourceForUpdate#default": {
-      "raw": 1
     },
     "lockSourceRow#default": {
       "raw": 1
     },
     "markPagesAttendanceBlocked#default": {},
     "markPagesExtractedBatch#default": {},
-    "markSourceSynced#default": {
-      "raw": 1
-    },
     "mergeOntologyFact#corroborate": {},
     "mergeOntologyFact#insert": {},
     "mergeOntologyFact#supersede": {},
@@ -408,50 +353,13 @@
     "readEmbeddingStateCounts#ops": {
       "raw": 1
     },
-    "readFirstSourceId#default": {
-      "raw": 1
-    },
-    "readLiveIdentityHolders#default": {
-      "raw": 1
-    },
-    "readPageIdentity#default": {
-      "raw": 1
-    },
-    "readPageSizeRows#default": {
-      "raw": 1
-    },
-    "readPageSizeRows#slugs": {
-      "raw": 1
-    },
     "readPageSnapshot#default": {},
     "readPageSnapshot#sourceId": {},
     "readPageSnapshotsBatch#default": {},
-    "readReasonPurgeTombstones#default": {
-      "raw": 1
-    },
-    "readReasonPurgeTombstones#pair": {
-      "raw": 1
-    },
-    "readRenameIdentityRows#default": {
-      "raw": 1
-    },
-    "readSoleSourceId#default": {
-      "raw": 1
-    },
     "readSourceChunkerVersion#default": {
       "raw": 1
     },
-    "readSourceDeleteImpact#default": {},
-    "readSourceLastCommit#default": {
-      "raw": 1
-    },
     "readSourceRow#default": {
-      "raw": 1
-    },
-    "readSourcesNotReadable#default": {
-      "raw": 1
-    },
-    "readSourcesNotReadable#factsFloor": {
       "raw": 1
     },
     "refreshPageBody#default": {},
@@ -466,7 +374,6 @@
       "raw": 5,
       "tx": 1
     },
-    "renameSource#default": {},
     "replaceDerivedLinks#default": {
       "raw": 12,
       "tx": 1
@@ -564,7 +471,7 @@
     "traversePathsDetailed#out+sourceId+linkType": {},
     "updatePageContextualRetrievalState#default": {},
     "updateSlug#moved": {
-      "raw": 19,
+      "raw": 18,
       "tx": 1
     },
     "updateSlug#noop": {
@@ -599,16 +506,7 @@
     },
     "upsertEventProjection#default": {},
     "upsertFile#default": {},
-    "writeContradictionsRun#default": {},
-    "writeReasonPurgeTombstones#default": {
-      "raw": 1
-    },
-    "writeSourceSyncHeartbeat#default": {
-      "raw": 1
-    },
-    "writeSourceUpstreamObservation#default": {
-      "raw": 1
-    }
+    "writeContradictionsRun#default": {}
   },
   "normalizer": "gauge-acquires-by-case-v1"
 }

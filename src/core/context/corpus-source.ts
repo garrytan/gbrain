@@ -247,7 +247,8 @@ export type CorpusFileSource =
   | { ok: false; reason: CorpusSourceHold };
 
 async function soleSourceId(engine: BrainEngine): Promise<string | null> {
-  return engine.readSoleSourceId();
+  const ids = await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id LIMIT 2');
+  return ids.length === 1 ? ids[0].id : null;
 }
 
 /**

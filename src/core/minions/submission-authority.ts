@@ -4,7 +4,6 @@ import { createHash } from 'node:crypto';
 import { realpathSync, statSync } from 'node:fs';
 import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
-import { readJobPrincipal as readJobPrincipalOver } from '../engine-sql/access-control.ts';
 import type { AuthInfo, OperationContext } from '../ops/contract.ts';
 import { OperationError, opError } from '../ops/contract.ts';
 import { catalogueError } from '../error-catalogue.ts';
@@ -49,10 +48,6 @@ export interface RemoteJobAuthority {
     worktreeRoot: string | null;
     jobName: RemoteJobName;
     allowedOperations?: string[] | null;
-    /** GST-4010: the audience or attested actor the submitting call declared, as RemoteAgentAuthority records them; every
-     *  owner-fenced job read and control matches them (jobOwnedSql), so people behind one credential never see each other's jobs. */
-    actingFor?: string[];
-    actor?: { system: string; external_id: string; member: string };
   };
   payloadHash: string;
 }
@@ -83,11 +78,6 @@ export function authorityDigest(value: unknown): string {
     : v;
   return createHash('sha256').update(JSON.stringify(stable(value))).digest('hex');
 }
-/** The declared audience (`actingFor`) and attested actor of a remote grant are well formed, and at most one is present. */
-function actingForInvalid(g: Record<string, unknown>): boolean {
-  return (g.actingFor !== undefined && (!Array.isArray(g.actingFor) || !g.actingFor.length || g.actingFor.length > 50 || !g.actingFor.every(v => typeof v === 'string' && v.length))) ||
-    (g.actor !== undefined && (g.actingFor !== undefined || !parseStoredActor(g.actor)));
-}
 export function parseSubmissionAuthority(value: unknown): SubmissionAuthority | null {
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch { return null; } }
   const a = record(value);
@@ -100,7 +90,8 @@ export function parseSubmissionAuthority(value: unknown): SubmissionAuthority | 
         typeof g.sourceId !== 'string' || !isValidSourceId(g.sourceId) || typeof g.sourceCreatedAt !== 'string' ||
         !Array.isArray(g.allowedTools) || !g.allowedTools.length || !g.allowedTools.every(v => typeof v === 'string' && v.length) ||
         !Array.isArray(g.allowedSlugPrefixes) || !g.allowedSlugPrefixes.every(v => typeof v === 'string') ||
-        actingForInvalid(g) ||
+        (g.actingFor !== undefined && (!Array.isArray(g.actingFor) || !g.actingFor.length || g.actingFor.length > 50 || !g.actingFor.every(v => typeof v === 'string' && v.length))) ||
+        (g.actor !== undefined && (g.actingFor !== undefined || !parseStoredActor(g.actor))) ||
         (g.surface !== undefined && !['verbs', 'starter', 'full'].includes(g.surface as string)) ||
         typeof a.payloadHash !== 'string' || !/^[a-f0-9]{64}$/.test(a.payloadHash)) return null;
     return structuredClone(a) as unknown as RemoteAgentAuthority;
@@ -113,7 +104,7 @@ export function parseSubmissionAuthority(value: unknown): SubmissionAuthority | 
       typeof g.sourceId !== 'string' || !isValidSourceId(g.sourceId) ||
       typeof g.sourceCreatedAt !== 'string' || typeof g.canonicalRoot !== 'string' || !g.canonicalRoot ||
       !(g.worktreeRoot === null || typeof g.worktreeRoot === 'string') ||
-      !REMOTE_JOB_NAMES.includes(g.jobName as RemoteJobName) || actingForInvalid(g) || typeof a.payloadHash !== 'string' ||
+      !REMOTE_JOB_NAMES.includes(g.jobName as RemoteJobName) || typeof a.payloadHash !== 'string' ||
       !/^[a-f0-9]{64}$/.test(a.payloadHash)) return null;
   return structuredClone(a) as unknown as RemoteJobAuthority;
 }
@@ -124,7 +115,8 @@ export function assertSameAuthority(actual: unknown, expected: SubmissionAuthori
 }
 
 async function sourceBoundary(engine: BrainEngine, sourceId: string, jobName: RemoteJobName) {
-  const source = await engine.readJobSourceState(sourceId);
+  const [source] = await engine.executeRaw<Record<string, unknown>>(
+    'SELECT id, local_path, config, archived, created_at FROM sources WHERE id = $1', [sourceId]);
   if (!source || source.archived !== false || typeof source.local_path !== 'string' || !source.local_path) {
     deny('an active source with a registered filesystem root is required',
       `Source ${sourceId} must be active and registered with a directory on the brain host. The brain host operator checks it with gbrain sources list --json.`);
@@ -146,18 +138,11 @@ async function sourceBoundary(engine: BrainEngine, sourceId: string, jobName: Re
   try { worktreeRoot = realpathSync(discoverGitRoot(canonicalRoot)); }
   catch { if (jobName === 'sync') deny('remote sync requires an existing Git working tree; initialize or restore it locally',
     `Source ${sourceId}'s root is not inside a Git working tree, so sync has nothing to diff. Submit import for it instead, or have the brain host operator restore the checkout.`); }
-  return { canonicalRoot, worktreeRoot, sourceCreatedAt: source.created_at.toISOString() };
+  return { canonicalRoot, worktreeRoot, sourceCreatedAt: new Date(source.created_at as string).toISOString() };
 }
 
-/**
- * An engine the principal check reads through: an OAuth client through readOauthClient, a legacy token through its
- * typed readJobPrincipal, or (a test double) only executeRaw.
- */
-export type JobPrincipalEngine = Pick<BrainEngine, 'readOauthClient'> & (Pick<BrainEngine, 'readJobPrincipal'> | Pick<BrainEngine, 'executeRaw'>);
-
-export async function assertCurrentRemoteJobPrincipal(engine: JobPrincipalEngine, authority: RemoteJobAuthority): Promise<void> {
+export async function assertCurrentRemoteJobPrincipal(engine: BrainEngine, authority: RemoteJobAuthority): Promise<void> {
   const { principal, grant } = authority;
-  const read = (p: RemoteJobAuthority['principal']) => 'readJobPrincipal' in engine ? engine.readJobPrincipal(p) : readJobPrincipalOver(engine, p);
   let scopes: string[], sourceId: string | undefined;
   if (principal.kind === 'oauth_client') {
     // No fallback projections: an incomplete auth schema cannot authorize background work.
@@ -177,7 +162,8 @@ export async function assertCurrentRemoteJobPrincipal(engine: JobPrincipalEngine
       }
     }
   } else {
-    const row = await read(principal);
+    const [row] = await engine.executeRaw<Record<string, unknown>>(
+      'SELECT * FROM access_tokens WHERE id = $1', [principal.id]);
     if (!row || row.revoked_at != null) deny('legacy token is missing or revoked', `Legacy token ${principal.id} was revoked, so this job does not run. Reconnect with a current credential and submit a new job.`);
     const tokenGrant = grantFromTokenRow(row);
     if (tokenGrant.permissionsMalformed) deny('malformed token permissions', `Legacy token ${principal.id}'s stored permissions cannot be read. Ask the brain host operator to reissue the credential, then submit a new job.`);
@@ -217,13 +203,10 @@ export async function prepareRemoteJob(
   const data: Record<string, unknown> = name === 'sync'
     ? { repoPath: boundary.canonicalRoot, sourceId, noPull: !pull, noEmbed: true, noExtract: true, auto_embed_backfill: false }
     : { dir: boundary.canonicalRoot, sourceId, ...(name === 'import' ? { noEmbed: true } : {}) };
-  const { currentCallerAccess } = await import('../search/private-visibility.ts');
-  const { actor, audience: actingFor } = currentCallerAccess();
   const authority: RemoteJobAuthority = {
     version: 1, kind: 'remote_generic', principal: { ...principal },
     grant: { scopes: [...ctx.auth!.scopes], sourceId, ...boundary, jobName: name as RemoteJobName,
-      allowedOperations: ctx.auth?.allowedOperations == null ? null : [...ctx.auth.allowedOperations],
-      ...(actor ? { actor: { ...actor } } : actingFor?.length ? { actingFor: [...actingFor] } : {}) },
+      allowedOperations: ctx.auth?.allowedOperations == null ? null : [...ctx.auth.allowedOperations] },
     payloadHash: authorityDigest(data),
   };
   await assertCurrentRemoteJobPrincipal(ctx.engine, authority);

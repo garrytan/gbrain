@@ -435,7 +435,7 @@ pub struct RankEntityRow {
 
 /// `retiredPageSql`: canonical false/no, a superseded_by or merged_into value, or an alias /
 /// redirect status word.
-pub(crate) fn retired(fm: &Map<String, Value>) -> bool {
+fn retired(fm: &Map<String, Value>) -> bool {
     let canonical = pg_lower(&fm_text(fm, "canonical").unwrap_or_default());
     canonical == "false"
         || canonical == "no"
@@ -554,7 +554,7 @@ impl Store {
                     && !input
                         .exclude_slug_prefixes
                         .iter()
-                        .any(|p| crate::search::slug_matches_hard_exclude(&page.slug, p.as_str()));
+                        .any(|p| !p.is_empty() && page.slug.starts_with(p.as_str()));
                 if in_scope
                     && sources.live(&page.source_id)?
                     && match &input.exclude_private {
@@ -935,7 +935,7 @@ impl Store {
             .skip(offset)
             .take(limit)
             .map(|page| ExtractionPendingRow {
-                extracted_from: page.frontmatter.field_text("source"),
+                extracted_from: fm_text(&page.frontmatter, "source"),
                 created_at: timestamptz_text(page.created_at_us),
                 slug: page.slug,
                 title: page.title,

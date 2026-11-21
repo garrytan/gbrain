@@ -57,8 +57,6 @@ export async function absentRecordedFile(engine: BrainEngine, sourceId: string, 
   if (!sourcePath || !isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile })) return null;
   const target = await resolvePageWriteTarget(engine, page.slug, sourceId, { includeDeleted: true });
   if (!target.ok || inSyncableTree(target.filePath)) return null;
-  const scopeRel = () => relative(target.writeRoot, target.filePath).split('\\').join('/');
-  if (!isSyncable(sourcePath, { metafilePage: isNestedSkipMetafile, scopeRel })) return null;
   if (!isNestedSkipMetafile(sourcePath)) return sourcePath;
   // GBRA-150: a nested metafile's page is reconciled only when it is typed (as last committed, since its file is gone).
   const [source] = await engine.executeRaw<{ local_path: string | null; last_commit: string | null }>('SELECT local_path, last_commit FROM sources WHERE id=$1', [sourceId]);
@@ -135,10 +133,11 @@ function recordedMetafilePage(metafilePages: MetafilePagesMode, root: string, la
  */
 export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: string): Promise<MissingRecordedFiles | null> {
   if (await managedPersistenceEnabled(engine)) return null;
-  const [source] = await engine.readDoctorSources('detached', { sourceId });
+  const [source] = await engine.executeRaw<{ local_path: string | null; strategy: SyncStrategy | null; last_commit: string | null }>(
+    "SELECT local_path, config->>'strategy' AS strategy, last_commit FROM sources WHERE id=$1 AND archived IS NOT TRUE", [sourceId]);
   const root = source?.local_path;
   if (!root || !existsSync(root) || !statSync(root).isDirectory()) return null;
-  const strategy = (source.strategy ?? 'markdown') as SyncStrategy;
+  const strategy = source.strategy ?? 'markdown';
   const rows = await engine.executeRaw<{ slug: string; source_path: string }>(
     `SELECT slug, source_path FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND NULLIF(btrim(source_path), '') IS NOT NULL
       ORDER BY id LIMIT ${scanLimit + 1}`, [sourceId]);
@@ -147,9 +146,8 @@ export async function scanMissingRecordedFiles(engine: BrainEngine, sourceId: st
   const fileOf = (row: { slug: string; source_path: string }) => resolveSourceLocalFilePath(root, row.source_path, row.slug, mode) ?? join(root, row.source_path);
   const files = new Map(rows.map(row => [row.source_path, relative(root, fileOf(row)).split('\\').join('/')]));
   const metafilePages = await readMetafilePagesMode(engine);
-  const scopeRel = (path: string) => files.get(path) ?? path;
-  const metafilePage = recordedMetafilePage(metafilePages, root, source.last_commit, scopeRel);
-  const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage, scopeRel }));
+  const metafilePage = recordedMetafilePage(metafilePages, root, source.last_commit, path => files.get(path) ?? path);
+  const inspected = rows.slice(0, scanLimit).filter(row => isSyncable(row.source_path, { strategy, metafilePage }));
   const result: MissingRecordedFiles = { source_id: sourceId, pages: [], inspected: inspected.length, truncated, limit: scanLimit };
   if (!inspected.length) return result;
   const { collectSyncableFiles } = await import('../../commands/import.ts');

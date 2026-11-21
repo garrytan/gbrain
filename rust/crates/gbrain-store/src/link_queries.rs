@@ -13,10 +13,8 @@
 //! listLinkSources, getBacklinkCounts, rewriteLinks, relationalFanout, relationalChainHop,
 //! getAdjacencyBoosts, findOrphanPages, hasSupersedeEdges, supersedingPageSlugs, pagesLinkingTo;
 //! site_reads: inboundLinkCoverage, listJunkEntityHubs, countEntityPages, entityGraphCoverage,
-//! entityFeatureCoverage, countDatedMeetingPages,
 //! countForeignEdges, listLivePageSummaries, countInboundLinks, listLinkEndpointPages,
-//! listPagesTitledIn, wordLexemes, probePageTypes; listAttendedOriginSlugs (the attendance origins a sync's link
-//! extraction reconciles).
+//! listPagesTitledIn, wordLexemes.
 //!
 //! Reads and writes go through the core links helpers (`put_link`, `delete_link`, `out_links`,
 //! `in_links`) and the page and source readers.
@@ -36,7 +34,6 @@
 
 use crate::Store;
 use crate::chunks::{in_live_body, read_chunks, read_segment_view, segmented};
-use crate::env::iso;
 use crate::error::{INVALID_ARGUMENT, INVALID_STATE, REVISION_CONFLICT, Result, StoreError};
 use crate::facts::{OwnerOnlyCache, PrivacyPolicy, page_hidden};
 use crate::keys;
@@ -46,42 +43,30 @@ use crate::pages::{
     PageRecord, all_pages, clean, find_in_scope, next_id, read_page, read_page_by_id,
 };
 use crate::sources::read_source;
+use crate::timeline_queries::jsonb_field_text;
 use crate::trust::{TrustPolicy, TrustTier};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::rc::Rc;
 
-mod edge_filter;
-use edge_filter::edge_passes;
-pub use edge_filter::{DuringWindow, EdgeTemporalPolicy};
 pub(crate) mod link_temporal;
-mod manual_links;
 pub use link_temporal::{
     ApplyTemporalInput, ApplyTemporalResult, EdgeValidityCounts, EdgeValidityInput, EvidenceInput,
     InboundEdgeRow, KeysForOriginInput, KeysForPagesInput, KeysTouchingInput, ManualRelationship,
     ManualWriteInput, ManualWriteResult, NoteRow, NoteRowsInput, PageStatusInput, PageStatusRow,
-    RecordMetadataInput, RecordMetadataRows, ReferrerGroupInput, ReferrerGroupRow,
-    ReferrerPageDetailRow, ReferrerPageDetailsInput, ReferrerRecordCandidateInput,
-    ReferrerRecordCandidateRow, ReferrerRecordPageRow, ReferrerRow, ReferrerRowInput,
-    ReferrerTargetCountInput, ReferrerTargetCountRow, ReferrerTargetSourcesInput, ReferrerTypeRow,
-    RelationshipEvidence, RelationshipKey, SearchVectorCounts, StaleKeysInput, StateWrite,
+    RecordMetadataInput, RecordMetadataRows, RelationshipEvidence, RelationshipKey,
+    SearchVectorCounts, StaleKeysInput, StateWrite,
 };
-pub use manual_links::{ManualLinkRead, ManualLinkWrite};
-mod atom_backlog;
-pub use atom_backlog::{AtomBacklogQuery, ConnectorExclusion};
-mod projection_backlog;
-pub use projection_backlog::ProjectionBacklogRow;
-pub(crate) mod retrieval_coverage;
+mod retrieval_coverage;
 pub use retrieval_coverage::{
     CoverageRelevance, CoverageScope, PendingCount, PendingCountInput, ReadinessRow,
     RebuildProgress,
 };
 mod site_reads;
 pub use site_reads::{
-    EndpointsInput, EntityPagesInput, FeatureCoverageInput, ForeignEdgesInput, InboundCountInput,
-    InboundCoverageInput, JunkHubsInput, LinkContextAsk, LongPageSizeInput, TitledInput,
-    TypeProbeInput,
+    EndpointsInput, EntityPagesInput, ForeignEdgesInput, InboundCountInput, InboundCoverageInput,
+    JunkHubsInput, LinkContextAsk, TitledInput,
 };
 
 /// The frontmatter key that hides a page (`quarantineFilterFragment`).
@@ -216,8 +201,6 @@ pub struct FanoutOptions {
     pub depth: u32,
     pub include_mentions: bool,
     pub limit: usize,
-    /// `temporal` with the walk's `excludePrivate`: the relationship filter on every step edge.
-    pub temporal: Option<EdgeTemporalPolicy>,
     /// `requiresSafeChunks(opts)`: a node's canonical chunk is read only from a page sealed at the safe fence.
     pub require_safe_chunks: bool,
 }
@@ -239,9 +222,6 @@ pub struct ChainHopOptions {
     pub object_types: Vec<String>,
     pub degree_link_types: Vec<String>,
     pub neighbor_cap: usize,
-    /// `temporal` with the hop's `excludePrivate`: the relationship filter on every step and
-    /// degree edge.
-    pub temporal: Option<EdgeTemporalPolicy>,
     /// `requiresSafeChunks(opts)`: the next page's canonical chunk is read only from a page sealed at the safe fence.
     pub require_safe_chunks: bool,
     /// `textGate` of readChainHop, decided by the TypeScript member (it knows the caller): `body` returns an edge's
@@ -431,7 +411,7 @@ fn protected_body(read: &dyn KvRead, page: &PageRecord, kinds: &[&str]) -> Resul
 }
 
 /// `rankingLinkSql`: the link may feed a ranking signal.
-pub(crate) fn ranks(link: &LinkRecord) -> bool {
+fn ranks(link: &LinkRecord) -> bool {
     !NON_RANKING_LINK_TYPES.contains(&link.link_type.as_str())
 }
 
@@ -453,7 +433,7 @@ fn touching(read: &dyn KvRead, page_id: u64) -> Result<Vec<LinkRecord>> {
 }
 
 /// Every link in the store.
-pub(crate) fn all_links(read: &dyn KvRead) -> Result<Vec<LinkRecord>> {
+fn all_links(read: &dyn KvRead) -> Result<Vec<LinkRecord>> {
     let mut raw = Vec::new();
     scan_prefix(read, &[keys::LINK], false, &mut |_, v| {
         raw.push(v.to_vec());
@@ -465,7 +445,7 @@ pub(crate) fn all_links(read: &dyn KvRead) -> Result<Vec<LinkRecord>> {
 }
 
 /// The links a page authored (`origin_page_id = id`), in id order.
-pub(crate) fn origin_links(read: &dyn KvRead, origin_id: u64) -> Result<Vec<LinkRecord>> {
+fn origin_links(read: &dyn KvRead, origin_id: u64) -> Result<Vec<LinkRecord>> {
     let mut refs = Vec::new();
     scan_prefix(
         read,
@@ -893,47 +873,6 @@ struct FanoutNode {
 }
 
 impl Store {
-    /// `listAttendedOriginSlugs(sourceId, slugs?)`: the slugs of `source_id`'s pages (soft-deleted
-    /// ones too, as the SQL reads them; only those in `slugs` when given) that authored an
-    /// `attended` link to themselves from the `markdown`, `wikilink-resolved` or `frontmatter`
-    /// producer, in slug order. The SQL engines return them in no set order.
-    pub fn list_attended_origin_slugs(
-        &self,
-        source_id: &str,
-        slugs: Option<&[String]>,
-    ) -> Result<Vec<String>> {
-        let read = self.read()?;
-        let pages: Vec<PageRecord> = match slugs {
-            Some(slugs) => {
-                let wanted: BTreeSet<&str> = slugs.iter().map(String::as_str).collect();
-                let mut pages = Vec::new();
-                for slug in wanted {
-                    pages.extend(read_page(&*read, source_id, slug)?);
-                }
-                pages
-            }
-            None => all_pages(&*read)?
-                .into_iter()
-                .filter(|p| p.source_id == source_id)
-                .collect(),
-        };
-        let mut out = BTreeSet::new();
-        for page in pages {
-            let attended = origin_links(&*read, page.id)?.iter().any(|l| {
-                l.link_type == "attended"
-                    && l.to_page_id == page.id
-                    && matches!(
-                        l.link_source.as_deref(),
-                        Some("markdown" | "wikilink-resolved" | "frontmatter")
-                    )
-            });
-            if attended {
-                out.insert(page.slug);
-            }
-        }
-        Ok(out.into_iter().collect())
-    }
-
     /// `replaceDerivedLinks` and `replaceDerivedLinksBatch`: every origin in order, in one write
     /// transaction; any failure rolls every origin back. Returns `[{ created, removed }]`.
     pub fn replace_derived_links(&self, items: &[DerivedItem]) -> Result<Vec<Value>> {
@@ -1147,7 +1086,7 @@ impl Store {
             out.push(json!({
                 "slug": page.slug,
                 "title": page.title,
-                "domain": page.frontmatter.field_text("domain"),
+                "domain": page.frontmatter.get("domain").and_then(jsonb_field_text),
                 "type": page.page_type,
                 "quarantined": page.frontmatter.contains_key(QUARANTINE_KEY),
                 "source_id": page.source_id,
@@ -1191,8 +1130,20 @@ impl Store {
     /// `hasSupersedeEdges()`: whether any link has `link_type = 'supersedes'`, on any page in
     /// any source (the SQL probe reads `links` alone).
     pub fn has_supersede_edges(&self) -> Result<bool> {
-        // The supersedes links have their own keyed entries (`keyed_index.rs`).
-        crate::keyed_index::has_supersedes(&*self.read()?)
+        let read = self.read()?;
+        let mut found = false;
+        let mut failed = None;
+        scan_prefix(&*read, &[keys::LINK], false, &mut |_, v| {
+            match serde_json::from_slice::<LinkRecord>(v) {
+                Ok(link) => found = link.link_type == SUPERSEDES,
+                Err(e) => failed = Some(StoreError::from(e)),
+            }
+            !found && failed.is_none()
+        })?;
+        match failed {
+            Some(e) => Err(e),
+            None => Ok(found),
+        }
     }
 
     /// `supersedingPageSlugs(ids, policy?)`: the distinct `[{ to_page_id, by_slug }]` rows of
@@ -1355,7 +1306,6 @@ impl Store {
                 edges: Vec::new(),
             });
         }
-        let today = iso(self.env.now_micros())[..10].to_string();
         let mut nodes: HashMap<u64, FanoutNode> = HashMap::new();
         let mut incident: HashMap<u64, Vec<LinkRecord>> = HashMap::new();
         while let Some(row) = stack.pop() {
@@ -1411,11 +1361,6 @@ impl Store {
                     || link_types
                         .as_ref()
                         .is_some_and(|t| !t.contains(link.link_type.as_str()))
-                {
-                    continue;
-                }
-                if let Some(temporal) = &options.temporal
-                    && !edge_passes(&*read, &link, temporal, &today)?
                 {
                     continue;
                 }
@@ -1505,13 +1450,6 @@ impl Store {
             suppress_flagged: options.suppress_flagged,
         };
         let cap = options.neighbor_cap.clamp(1, 1000);
-        let today = iso(self.env.now_micros())[..10].to_string();
-        let live = |link: &LinkRecord| -> Result<bool> {
-            match &options.temporal {
-                Some(temporal) => edge_passes(&*read, link, temporal, &today),
-                None => Ok(true),
-            }
-        };
         let has = |list: &[String], v: &str| list.iter().any(|x| x == v);
         let frontier: BTreeSet<u64> = frontier.iter().copied().collect();
         let toward_object = options.toward == "object";
@@ -1535,8 +1473,7 @@ impl Store {
                 ) else {
                     continue;
                 };
-                if lf.source_id != lt.source_id || !pages.origin_ok(&link, &scope)? || !live(&link)?
-                {
+                if lf.source_id != lt.source_id || !pages.origin_ok(&link, &scope)? {
                     continue;
                 }
                 let forward = has(&options.subject_types, &lf.page_type)
@@ -1628,7 +1565,6 @@ impl Store {
                     || !has(&options.degree_link_types, &link.link_type)
                     || !not_mentions(&link)
                     || !ranks(&link)
-                    || !live(&link)?
                 {
                     continue;
                 }

@@ -36,7 +36,6 @@ beforeAll(async () => {
 afterAll(async () => {
   __setChatTransportForTests(null);
   resetGateway();
-  __resetFactsDrainNoticesForTests();
   await engine.disconnect();
 });
 beforeEach(async () => {

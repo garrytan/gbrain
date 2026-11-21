@@ -59,7 +59,6 @@ import {
   type NagState,
 } from '../skillpack/nag-state.ts';
 import type { AdvisorCollector, AdvisorContext, AdvisorFinding } from './types.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 /** Minimum 30d call volume before a per-client fit finding fires. */
 export const MIN_CALLS_FOR_FIT = 10;
@@ -104,14 +103,13 @@ function clientResolvedSurface(
   return defaultSurface ?? 'full';
 }
 
-/** Each OAuth client's stored surface by client id; null on a brain whose table cannot answer (exported for tests). */
-export async function readClientSurfaces(ctx: Pick<AdvisorContext, 'engine'>): Promise<Map<string, unknown> | null> {
+async function readClientSurfaces(ctx: AdvisorContext): Promise<Map<string, unknown> | null> {
   try {
-    // Every client row, deleted ones included, as the old raw read returned them; the order does not matter here.
-    const rows = await ctx.engine.listOauthClients();
+    const rows = await ctx.engine.executeRaw<{ client_id: string; surface: unknown }>(
+      `SELECT client_id, surface FROM oauth_clients`,
+    );
     return new Map(rows.map((r) => [r.client_id, r.surface]));
-  } catch (e) {
-    rethrowCapabilityRefusal(e);
+  } catch {
     // Pre-v127 brain (no surface column) or no oauth_clients table: the fit
     // finding's fix command could not work anyway — skip check (a).
     return null;

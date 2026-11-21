@@ -7,14 +7,12 @@
  * cancel ONLY the jobs it owns (fenced SQL-side on
  * `data->>'__owner_client_id'` — the predicate submit_agent stamps).
  * Foreign-owned and missing ids share one uniform error (anti-enumeration).
- * The local CLI and an admin credential bound to the brain owner stay unfenced;
- * GST-4010: any other remote admin credential is fenced to its own jobs.
+ * Admin/local callers stay unfenced.
  */
 import { describe, test, expect, beforeAll, afterAll, beforeEach } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { MinionQueue } from '../src/core/minions/queue.ts';
 import { operationsByName, type OperationContext } from '../src/core/operations.ts';
-import { withCallerAccess } from '../src/core/search/private-visibility.ts';
 
 let engine: PGLiteEngine;
 let queue: MinionQueue;
@@ -52,8 +50,6 @@ const agentCtx = (clientId = 'agent-a') =>
 const adminCtx = () =>
   ctx({ auth: { clientId: 'admin-tok', scopes: ['admin'] } as OperationContext['auth'] });
 const localCtx = () => ctx({ remote: false });
-/** An admin call from a credential bound to the brain owner (dispatch sets CallerAccess.owner for it). */
-const asOwner = <T>(fn: () => Promise<T>) => withCallerAccess({ owner: true }, fn);
 
 let seedSeq = 0;
 async function seedJob(owner: string | null, name = 'subagent'): Promise<number> {
@@ -108,22 +104,15 @@ describe('get_job / get_job_progress — ownership fence', () => {
     await expect(get_job.handler(noIdentity, { id })).rejects.toThrow(/client identity/);
   });
 
-  test('local CLI and an owner-bound admin token stay unfenced', async () => {
+  test('admin token and local CLI stay unfenced', async () => {
     const theirs = await seedJob('agent-b');
-    expect(((await asOwner(() => get_job.handler(adminCtx(), { id: theirs }))) as { id: number }).id).toBe(theirs);
+    expect(((await get_job.handler(adminCtx(), { id: theirs })) as { id: number }).id).toBe(theirs);
     expect(((await get_job.handler(localCtx(), { id: theirs })) as { id: number }).id).toBe(theirs);
-  });
-
-  test('GST-4010: an admin token not bound to the owner reads only its own jobs', async () => {
-    const theirs = await seedJob('agent-b');
-    const mine = await seedJob('admin-tok');
-    await expect(get_job.handler(adminCtx(), { id: theirs })).rejects.toThrow(/not found/i);
-    expect(((await get_job.handler(adminCtx(), { id: mine })) as { id: number }).id).toBe(mine);
   });
 });
 
 describe('list_jobs — ownership fence', () => {
-  test('agent lists only its own jobs; a non-owner admin only its own; the owner and local CLI see all', async () => {
+  test('agent lists only its own jobs; admin sees all', async () => {
     await seedJob('agent-a');
     await seedJob('agent-a');
     await seedJob('agent-b');
@@ -133,8 +122,7 @@ describe('list_jobs — ownership fence', () => {
     expect(mine.length).toBe(2);
     for (const j of mine) expect(j.data.__owner_client_id).toBe('agent-a');
 
-    expect((await list_jobs.handler(adminCtx(), {})) as unknown[]).toEqual([]);
-    const all = (await asOwner(() => list_jobs.handler(adminCtx(), {}))) as unknown[];
+    const all = (await list_jobs.handler(adminCtx(), {})) as unknown[];
     expect(all.length).toBe(4);
     const local = (await list_jobs.handler(localCtx(), {})) as unknown[];
     expect(local.length).toBe(4);
@@ -167,10 +155,9 @@ describe('cancel_job — ownership fence rides the recursive cancel', () => {
     expect(row[0]!.status).toBe('waiting');
   });
 
-  test('owner-bound admin cancel stays unfenced; a non-owner admin cannot cancel a foreign job', async () => {
+  test('admin cancel stays unfenced', async () => {
     const theirs = await seedJob('agent-b');
-    await expect(cancel_job.handler(adminCtx(), { id: theirs })).rejects.toThrow(/Cannot cancel/);
-    const cancelled = (await asOwner(() => cancel_job.handler(adminCtx(), { id: theirs }))) as { status: string };
+    const cancelled = (await cancel_job.handler(adminCtx(), { id: theirs })) as { status: string };
     expect(cancelled.status).toBe('cancelled');
   });
 });

@@ -115,15 +115,13 @@ export const REASON_LOG_OPTIONS: readonly string[] = ['-z', '--first-parent', '-
 /**
  * The second `git log` gbrain runs in an untrusted checkout, the direction-evidence history read (persistence/git-gap.ts
  * `readPathHistory`): a raw listing (modes and full blob ids, no patch) of every commit, merges against their first
- * parent, in topological order (a descendant always before its ancestors, whatever the commit clocks say), with no renames,
- * so only tree entries are compared and no filter, textconv or external diff runs. Every option is required. With
- * `--stdin` (its own shape) the caller writes `--` first, so every record Git reads from stdin is a pathspec, never a
- * revision or an option.
+ * parent, with no renames, so only tree entries are compared and no filter, textconv or external diff runs. Every option
+ * is required.
  */
-export const HISTORY_LOG_OPTIONS: readonly string[] = ['-z', '--raw', '--no-abbrev', '--full-history', '--topo-order', '--root', '--diff-merges=first-parent', '--no-renames',
-  '--no-relative', '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=%x1e%H%x1f%ct'];
-/** Each `log` shape allowed: its options exactly, all of them. `--stdin` only with the full history shape. */
-const LOG_SHAPES: ReadonlyArray<readonly string[]> = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS, [...HISTORY_LOG_OPTIONS, '--stdin']];
+export const HISTORY_LOG_OPTIONS: readonly string[] = ['-z', '--raw', '--no-abbrev', '--full-history', '--root', '--diff-merges=first-parent', '--no-renames', '--no-relative',
+  '--no-ext-diff', '--no-textconv', '--no-show-signature', '--format=%x1e%H%x1f%ct'];
+/** Each `log` shape allowed: its options exactly, all of them. */
+const LOG_SHAPES: ReadonlyArray<readonly string[]> = [REASON_LOG_OPTIONS, HISTORY_LOG_OPTIONS];
 
 /**
  * The exact options each allowed plumbing subcommand may take; anything not
@@ -181,16 +179,6 @@ export function hardenedGitSync(root: string, args: string[], limits: { timeoutM
   if (run.error) return { ok: false, reason: 'unavailable' };
   if (run.status !== 0) return { ok: false, reason: 'exit', ...(run.status === null ? {} : { status: run.status }), ...(limits.stderr && run.stderr ? { stderr: run.stderr.toString('utf8') } : {}) };
   return { ok: true, stdout: run.stdout };
-}
-
-/**
- * GBRA-706: whether HEAD in `root` is a branch with no commit yet (a fresh `git init`). Only Git's clean signal counts:
- * `rev-parse --verify --quiet HEAD` exits exactly 1 with nothing on stderr. A timeout, a lock or any other failure is
- * not proof the repository is empty (the same rule as sync-git.ts classifyHeadProbeError).
- */
-export function unbornHead(root: string): boolean {
-  const probe = hardenedGitSync(root, ['rev-parse', '--verify', '--quiet', 'HEAD'], { timeoutMs: 30_000, maxBytes: 4096, stderr: true });
-  return !probe.ok && probe.reason === 'exit' && probe.status === 1 && !(probe.stderr ?? '').trim();
 }
 
 export type HardenedGitStreamResult = { ok: true; exitCode: 0; signal: null; bytes: number; endsWithNul: boolean }

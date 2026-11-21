@@ -12,12 +12,9 @@
  * transcript/note containers; otherwise ties break on GREATEST(updated_at,
  * last_retrieved_at) — "last_touched" is the card's OUTPUT name, not a
  * column. Multi-hit → best match wins, runners-up land in `suggestions`.
- * Miss → `found: false` + keyword near-misses with create_safety hints. A
- * missing name never throws; a pre-page_aliases brain still resolves via arm 2
- * (same posture as the shipped reflex). A lookup read that FAILS is never read
- * as a miss: it reports `entity_lookup_failed` (a DegradedStageEntry, the
- * shape search uses) beside whatever the remaining arms found, and the Rust
- * engine's typed capability refusal passes through untouched.
+ * Miss → `found: false` + keyword near-misses with create_safety hints. NEVER
+ * throws for data reasons; each arm is guarded so a pre-page_aliases brain
+ * still resolves via arm 2 (same posture as the shipped reflex).
  *
  * Privacy: `summary` runs through safeSynopsis (the get_page fence boundary);
  * facts respect visibility for remote callers (world-only).
@@ -25,7 +22,6 @@
 
 import { annotateTemporalRow, LIVENESS_EXEMPT_LINK_TYPES, type TemporalAnnotation } from '../link-validity.ts';
 import type { BrainEngine, FactRow } from '../engine.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 import type { TrustTier } from '../trust/tier.ts';
 import type { ReadEligibility } from '../eligibility/policy.ts';
@@ -36,14 +32,13 @@ import { storedEdge, worldLinkContexts } from '../eligibility/fence-overlay.ts';
 import { loadRelationshipNotes, relationshipNoteKey } from '../link-relationship-notes.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { isIdentityEntity, slugify } from '../entities/resolve.ts';
-import { lookupReadFailed, nameVariantsEnabled, readPossibleDuplicates, resolveNameVariant, type PossibleDuplicate } from './entity-variants.ts';
+import { nameVariantsEnabled, readPossibleDuplicates, resolveNameVariant, type PossibleDuplicate } from './entity-variants.ts';
 import { readTextMentions, type TextMentions } from './entity-text-mentions.ts';
 import type { NameMatchKind } from '../entities/name-variants.ts';
 import { exactMatchPreference } from '../entities/exact-match-preference.ts';
 import { safeSynopsis } from '../context/retrieval-reflex.ts';
 import { stampEvidence, markKeywordHits } from '../search/evidence.ts';
-import type { DegradedStageEntry, Link, SearchResult } from '../types.ts';
-import { isMissingSchemaObject } from '../utils.ts';
+import type { Link, SearchResult } from '../types.ts';
 import type { NewerMentions } from '../mentions/newer-mentions.ts';
 import { linkableTypesFor, loadLinkableTypes, loadSourcePack, readMentionPolicy, type MentionPolicy, type PackTypes } from '../mentions/policy.ts';
 import { readMentionCoverage, type MentionCoverage } from '../mentions/coverage.ts';
@@ -55,6 +50,7 @@ import { factEntitySlugs } from '../mentions/siblings.ts';
 import { applySlotEnds } from '../search/slot-ends.ts';
 import { overlaidBoundedRows } from '../page-window/bounded-lead.ts';
 import { ENTITY_CARD_COLUMNS_SQL } from '../engine-sql/entity-reads.ts';
+import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 
 const EDGE_CAP = 10;
 const OPEN_THREADS_CAP = 3;
@@ -203,8 +199,6 @@ export interface EntityCardResult {
   ambiguous?: true;
   /** #6723: the source of the resolved page (absent on a miss). */
   source_id?: string;
-  /** A lookup read failed (`entity_lookup_failed`): a miss or a hit here is not proof the entity is absent or the best match. */
-  degraded?: DegradedStageEntry[];
   /**
    * #6724: the full fact rows the card read (newest first, visibility and
    * eligibility already applied), for context_pack's `entity_facts`. Never part
@@ -314,13 +308,13 @@ export type EntityCandidates =
   | { kind: 'miss'; suggestions: EntitySuggestion[]; ambiguous?: true }
   | { kind: 'withheld' };
 
-/** Resolve a trimmed, non-empty name to its candidates. A failed read is reported through `opts.degraded`, never as a miss. */
+/** Resolve a trimmed, non-empty name to its candidates. Every arm is fail-soft. */
 export async function selectEntityCandidates(
   engine: BrainEngine,
   sourceId: string,
   trimmed: string,
   scope: EntityLookupScope,
-  opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
+  opts: { omitQuarantined?: boolean; suggest?: boolean; variants?: boolean } = {},
 ): Promise<EntityCandidates> {
   const { privatePagesFilterForCaller } = await import('../search/private-visibility.ts');
   // Predicate text lives ONCE (private-visibility.ts). The two candidate reads
@@ -349,12 +343,10 @@ export async function selectEntityCandidates(
     try {
       const aliasMap = await engine.resolveAliases([norm], { sourceId });
       for (const hit of aliasMap.get(norm) ?? []) consider(hit.slug, ARM_ALIAS);
-    } catch (err) {
+    } catch (e) {
       // An engine that cannot serve the read refuses the lookup; degrading would print "not found".
-      rethrowCapabilityRefusal(err);
-      // Only the pre-migration brain (no page_aliases table yet) has an empty alias arm by design [E3]; any other
-      // failure leaves the alias arm unread and says so.
-      if (!isMissingSchemaObject(err, 'table', 'page_aliases')) lookupReadFailed(err, opts.degraded);
+      rethrowCapabilityMissing(e);
+      /* no page_aliases table — degrade to arm 2 [E3] */
     }
   }
 
@@ -364,9 +356,8 @@ export async function selectEntityCandidates(
   try {
     rows = await engine.readEntityCardRows(sourceId, { titleLc, slugs: exactSlugs, slugLike: `%/${slug || trimmed}` },
       { excludePrivate: scope.excludePrivate });
-  } catch (err) {
-    rethrowCapabilityRefusal(err);
-    lookupReadFailed(err, opts.degraded);
+  } catch (e) {
+    rethrowCapabilityMissing(e);
     rows = [];
   }
   const rowBySlug = new Map<string, CardPageRow>();
@@ -382,10 +373,9 @@ export async function selectEntityCandidates(
     try {
       const extra = await engine.readEntityCardRows(sourceId, { slugs: missing }, { excludePrivate: scope.excludePrivate });
       for (const r of extra) rowBySlug.set(r.slug, r);
-    } catch (err) {
-      rethrowCapabilityRefusal(err);
-      // A stale alias row hydrates to no page (zero rows, no error, dropped above); a read that throws is a failure.
-      lookupReadFailed(err, opts.degraded);
+    } catch (e) {
+      rethrowCapabilityMissing(e);
+      /* stale alias rows — drop */
     }
   }
 
@@ -415,7 +405,7 @@ export async function selectEntityCandidates(
     const variants = opts.variants && await nameVariantsEnabled(engine)
       ? await resolveNameVariant<CardPageRow>(engine, sourceId, trimmed, {
         selectColumns: CARD_ROW_COLUMNS, privatePredicate, entityTypes: scope.entityTypes, omitQuarantined: opts.omitQuarantined,
-        retirementPrivacy: scope.excludePrivate ? 'caller' : 'none', degraded: opts.degraded })
+        retirementPrivacy: scope.excludePrivate ? 'caller' : 'none' })
       : { matches: [] };
     const variantSuggestions = (matches: typeof variants.matches): EntitySuggestion[] => matches.map(m => ({
       slug: m.row.slug, title: m.row.title ?? m.row.slug, create_safety: 'exists', source_id: sourceId }));
@@ -460,7 +450,7 @@ export async function selectAcrossSources(
   sources: readonly string[],
   trimmed: string,
   remote: boolean,
-  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean; degraded?: DegradedStageEntry[] } = {},
+  opts: { omitQuarantined?: boolean; scopes?: Map<string, Promise<EntityLookupScope>>; variants?: boolean } = {},
 ): Promise<{ sourceId: string; scope: EntityLookupScope; selected: EntityCandidates }> {
   let first: { sourceId: string; scope: EntityLookupScope; selected: EntityCandidates } | undefined;
   const variantHits: Array<{ sourceId: string; scope: EntityLookupScope; selected: Extract<EntityCandidates, { kind: 'hit' }> }> = [];
@@ -468,7 +458,7 @@ export async function selectAcrossSources(
   for (const sourceId of sources) {
     if (opts.scopes && !opts.scopes.has(sourceId)) opts.scopes.set(sourceId, entityLookupScope(engine, sourceId, remote));
     const scope = await (opts.scopes?.get(sourceId) ?? entityLookupScope(engine, sourceId, remote));
-    const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: first === undefined, variants: opts.variants, degraded: opts.degraded });
+    const selected = await selectEntityCandidates(engine, sourceId, trimmed, scope, { omitQuarantined: opts.omitQuarantined, suggest: first === undefined, variants: opts.variants });
     // #7160: an exact hit in any source beats a name-variant guess, and a guess must be unique across every source read.
     if (selected.kind === 'hit' && !selected.match) return { sourceId, scope, selected };
     if (selected.kind === 'hit') variantHits.push({ sourceId, scope, selected });
@@ -496,21 +486,17 @@ export async function buildEntityCard(
   // Covers entity, context_pack, and delta (all route through buildEntityCard).
   // #6723: the source with the hit owns the card; every read below uses it.
   const sources = opts.sources?.length ? opts.sources : [sourceId];
-  const lookupDegraded: DegradedStageEntry[] = [];
-  const { sourceId: hitSource, scope, selected } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants, degraded: lookupDegraded });
-  // A failed lookup read rides every outcome below: the caller must not read a miss (or the best of what was read) as final.
-  const degraded = lookupDegraded.length ? { degraded: lookupDegraded } : {};
-  if (selected.kind === 'withheld') return { found: false, suggestions: [], ...degraded };
+  const { sourceId: hitSource, scope, selected } = await selectAcrossSources(engine, sources, trimmed, opts.remote, { omitQuarantined: opts.omitQuarantined, variants: opts.variants });
+  if (selected.kind === 'withheld') return { found: false, suggestions: [] };
   if (selected.kind === 'miss') {
     const ambiguous = selected.ambiguous ? { ambiguous: selected.ambiguous } : {};
-    if (!opts.includeReferences) return { found: false, suggestions: selected.suggestions, ...ambiguous, ...degraded };
+    if (!opts.includeReferences) return { found: false, suggestions: selected.suggestions, ...ambiguous };
     const textMentions = await readTextMentions(engine, sources, trimmed, { remote: opts.remote, excludePrivate: scope.excludePrivate, omitQuarantined: opts.omitQuarantined });
     return {
       found: false, suggestions: selected.suggestions,
-      coverage: await readMentionCoverage(engine, [...sources], { excludePrivate: scope.excludePrivate }).catch(failOpen(undefined)),
+      coverage: await readMentionCoverage(engine, [...sources]).catch(failOpen(undefined)),
       ...(textMentions?.total || textMentions?.unread ? { text_mentions: textMentions } : {}),
       ...ambiguous,
-      ...degraded,
     };
   }
 
@@ -542,7 +528,6 @@ export async function buildEntityCard(
     source_id: hitSource,
     factRows,
     ...(runnersUp.length ? { suggestions: runnersUp } : {}),
-    ...degraded,
   };
 }
 
@@ -558,7 +543,7 @@ async function cardReferences(engine: BrainEngine, sourceId: string, row: CardPa
     const { pack } = await loadLinkableTypes(engine, sourceId);
     const { total, groups } = await readReferrerGroups(engine, { slug: row.slug, sourceId, referrerSources: [sourceId], excludePrivate, pack,
       keepVisibility: opts.remote ? ['world'] : ['private', 'world'], eligibility: opts.eligibility });
-    let coverage = await readMentionCoverage(engine, [sourceId], { excludePrivate });
+    let coverage = await readMentionCoverage(engine, [sourceId]);
     if (coverage.state !== 'disabled' && !entityTypes.has(row.type ?? '')) coverage = { ...coverage, state: 'type_not_linkable', degraded: true };
     const referenced_by = groups.map((g): ReferenceGroupView => {
       const rows = g.rows.map(({ source_id: _s, ...rest }) => rest);
@@ -730,7 +715,7 @@ async function assembleCard(
     if (openThreads.length >= OPEN_THREADS_CAP) break;
     if (f.kind !== 'commitment') continue;
     if (f.id !== undefined && loopFactIds.has(f.id)) continue; // already surfaced via its loop
-    openThreads.push({ kind: 'commitment', text: f.fact, date: (f.valid_from ?? f.created_at).toISOString(), ...trustFields(f.trust_tier, f.write_origin) });
+    openThreads.push({ kind: 'commitment', text: f.fact, date: f.valid_from?.toISOString() ?? null, ...trustFields(f.trust_tier, f.write_origin) });
   }
   if (openThreads.length < OPEN_THREADS_CAP) {
     const cutoff = Date.now() - OPEN_THREAD_TIMELINE_WINDOW_DAYS * 24 * 60 * 60 * 1000;
@@ -820,7 +805,7 @@ async function nearMissSuggestions(
       source_id: r.source_id ?? sourceId,
     }));
   } catch (e) {
-    rethrowCapabilityRefusal(e);
+    rethrowCapabilityMissing(e);
     return [];
   }
 }

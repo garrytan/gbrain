@@ -40,9 +40,6 @@ function parseTypes(ctx: OperationContext, p: Record<string, unknown>): string[]
     throw invalidParam(ctx, 'find_pages', 'types', 'find_pages: types must be page-type strings.', { example: ctx.remote === false ? '["person","company"]' : ['person', 'company'] });
   }
   const types = [...new Set((raw as string[]).map((type) => type.trim()).filter(Boolean))];
-  if (raw.length > 0 && types.length === 0) {
-    throw invalidParam(ctx, 'find_pages', 'types', 'find_pages: an explicit type selector must include a non-empty page type.', { example: ctx.remote === false ? '["person"]' : ['person'] });
-  }
   return types.length > 0 ? types : undefined;
 }
 

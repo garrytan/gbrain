@@ -1,11 +1,7 @@
 /**
  * REAL-binary door test — the gbrain CLAUDE CODE PLUGIN (the codex door's
  * sibling; see codex-plugin-install-real.serial.test.ts for the full contract
- * map). Stages the slim plugin tree a release publishes (the `codex-plugin`
- * branch): a CLEAN `git archive HEAD` run through
- * scripts/assemble-plugin-dist.sh, the script release.yml publishes with. The
- * development repo's own files (CLAUDE.md, src/, test/) are not part of the
- * plugin, so they are not staged. Then:
+ * map). Stages a CLEAN tree via `git archive HEAD`, then:
  *
  *   1. VALIDATE + INSTALL (no auth turn): `claude plugin validate . --strict`,
  *      `claude plugin marketplace add <stage>`, `claude plugin install
@@ -44,14 +40,8 @@ const CLAUDE_BIN = resolveClaudeBinary();
 const PLUGIN_CAPABLE = !!CLAUDE_BIN && claudeSupportsPlugins(CLAUDE_BIN);
 
 function stageCleanTree(): string {
-  const tree = mkdtempSync(join(tmpdir(), 'gb-cplugin-tree-'));
   const stage = mkdtempSync(join(tmpdir(), 'gb-cplugin-stage-'));
-  try {
-    execFileSync('sh', ['-c', `git -C '${REPO_ROOT}' archive HEAD | tar -x -C '${tree}'`]);
-    execFileSync('bash', [join(tree, 'scripts', 'assemble-plugin-dist.sh'), tree, stage]);
-  } finally {
-    rmSync(tree, { recursive: true, force: true });
-  }
+  execFileSync('sh', ['-c', `git -C '${REPO_ROOT}' archive HEAD | tar -x -C '${stage}'`]);
   return stage;
 }
 
@@ -88,7 +78,7 @@ describe.skipIf(!PLUGIN_CAPABLE)('claude plugin door — VALIDATE + INSTALL (no 
       const validate = run([CLAUDE_BIN!, 'plugin', 'validate', stage, '--strict']);
       expect(validate.code, validate.stdout + validate.stderr).toBe(0);
 
-      // (b) marketplace add from the staged slim tree.
+      // (b) marketplace add from the CLEAN staged tree.
       const addMkt = run([CLAUDE_BIN!, 'plugin', 'marketplace', 'add', stage]);
       expect(addMkt.code, addMkt.stderr).toBe(0);
 

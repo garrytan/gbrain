@@ -21,7 +21,6 @@ import { atomicWriteFileSync } from '../atomic-write.ts';
 import { withFilesystemPublication } from '../persistence/filesystem-guard.ts';
 import type { BrainEngine } from '../engine.ts';
 import { digest } from '../persistence/digest.ts';
-import { syncRows, type SyncExec } from '../engine-sql/managed-sync-store.ts';
 import { connectorDbCursorKey, readConnectorDbCursor, writeConnectorDbCursor } from './db-cursor.ts';
 import { connectorCheckpointKey, connectorIdentity, isConnectorSourceKind, type ConnectorKind } from '../persistence/connector-identity.ts';
 import { connectorStateKey } from '../persistence/connector-state.ts';
@@ -31,8 +30,7 @@ import { sortSourcesById, sourceConfigText, sourceRecordsRawConfig } from '../so
 
 export const HOLD_RETRY_OP = 'connector-hold-retry';
 
-/** An engine or a view of one; a Rust brain answers each named statement natively (syncRows). */
-type Exec = SyncExec;
+type Exec = Pick<BrainEngine, 'executeRaw'>;
 /** An engine that also reads the `sources` rows through their typed members. */
 type SourceExec = Exec & Pick<BrainEngine, 'listSourceRecords' | 'readSourceIncarnation'>;
 
@@ -75,8 +73,9 @@ export async function readConnectorCursorState(engine: Exec, source: ConnectorSo
   if (!isConnectorSourceKind(kind)) return null;
   const identity = connectorIdentity(kind, source.config, source.local_path);
   if (managed ?? await managedBrain(engine)) {
-    const [row] = await syncRows<{ completed_keys: Array<{ state?: Record<string, unknown> | null }> }>(engine, 'checkpoint_keys',
-      ['managed-connector', connectorCheckpointKey(source.id, source.incarnation, identity)]);
+    const [row] = await engine.executeRaw<{ completed_keys: Array<{ state?: Record<string, unknown> | null }> }>(
+      "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1",
+      [connectorCheckpointKey(source.id, source.incarnation, identity)]);
     return row?.completed_keys?.[0]?.state ?? null;
   }
   if (usesDbCursor(kind)) return (await readConnectorDbCursor(engine, connectorDbCursorKey(source.id, source.incarnation, identity))).state;
@@ -135,7 +134,8 @@ async function evaluateHoldCarry(engine: Exec, source: ConnectorSourceRow, hostI
   }
   // Nothing to carry and no copy left behind by an earlier, aborted deactivation.
   if (!items && !(classic && 'item_holds' in classic)) return null;
-  const [owner] = await syncRows<{ owner: string | null }>(engine, 'source_owner_host', [source.id]);
+  const [owner] = await engine.executeRaw<{ owner: string | null }>(`SELECT w.owner_host_id::text AS owner FROM persistence_source_bindings b
+    JOIN persistence_worktrees w ON w.id=b.worktree_id WHERE b.source_id=$1 LIMIT 1`, [source.id]);
   const foreign = owner?.owner && owner.owner !== hostId ? owner.owner : undefined;
   return { holds, carry: { source_id: source.id, items, state_file: file, ...(unreadable ? { unreadable } : {}), ...(foreign ? { owner_host: foreign } : {}) } };
 }
@@ -192,24 +192,34 @@ export async function carryHoldsToClassicState(engine: SourceExec, hostId: strin
   return carried;
 }
 
-export async function readHoldRetryKeys(engine: Exec & Partial<Pick<BrainEngine, 'readOpCheckpointRecord'>>, sourceId: string, incarnation: string): Promise<string[]> {
-  const stored = engine.readOpCheckpointRecord ? (await engine.readOpCheckpointRecord(HOLD_RETRY_OP, connectorStateKey(sourceId, incarnation)))?.completed_keys
-    : (await syncRows<{ completed_keys: unknown[] }>(engine, 'checkpoint_keys', [HOLD_RETRY_OP, connectorStateKey(sourceId, incarnation)]))[0]?.completed_keys;
-  const keys = (stored as Array<{ keys?: unknown }> | undefined)?.[0]?.keys;
+export async function readHoldRetryKeys(engine: Exec, sourceId: string, incarnation: string): Promise<string[]> {
+  const [row] = await engine.executeRaw<{ completed_keys: Array<{ keys?: unknown }> }>(
+    'SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [HOLD_RETRY_OP, connectorStateKey(sourceId, incarnation)]);
+  const keys = row?.completed_keys?.[0]?.keys;
   return Array.isArray(keys) ? keys.filter((k): k is string => typeof k === 'string') : [];
 }
 
 /** Adds keys to the source's retry request (idempotent; a repeated request schedules nothing new). */
 export async function requestHoldRetry(engine: Exec, sourceId: string, incarnation: string, keys: string[]): Promise<void> {
-  await syncRows(engine, 'hold_retry_request', [HOLD_RETRY_OP, connectorStateKey(sourceId, incarnation), sourceId, JSON.stringify(keys)]);
+  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+      VALUES($1,$2,jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,'keys',$4::text::jsonb,'requested_at',now())))
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=jsonb_build_array(jsonb_build_object('version',1,'source_id',$3::text,
+      'keys',(SELECT COALESCE(jsonb_agg(DISTINCT k),'[]'::jsonb) FROM (
+        SELECT jsonb_array_elements_text(COALESCE(op_checkpoints.completed_keys->0->'keys','[]'::jsonb)) AS k
+        UNION SELECT jsonb_array_elements_text($4::text::jsonb)) keys),
+      'requested_at',now())),updated_at=now()`,
+  [HOLD_RETRY_OP, connectorStateKey(sourceId, incarnation), sourceId, JSON.stringify(keys)]);
 }
 
 /** Removes the keys a run attempted; keys requested meanwhile stay. */
 export async function clearHoldRetryKeys(engine: Exec, sourceId: string, incarnation: string, attempted: string[]): Promise<void> {
   if (!attempted.length) return;
   const fingerprint = connectorStateKey(sourceId, incarnation);
-  await syncRows(engine, 'hold_retry_clear', [HOLD_RETRY_OP, fingerprint, attempted]);
-  await syncRows(engine, 'hold_retry_drop_empty', [HOLD_RETRY_OP, fingerprint]);
+  await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,keys}',
+      (SELECT COALESCE(jsonb_agg(k),'[]'::jsonb) FROM jsonb_array_elements_text(completed_keys->0->'keys') k WHERE NOT (k = ANY($3::text[])))),
+      updated_at=now() WHERE op=$1 AND fingerprint=$2`, [HOLD_RETRY_OP, fingerprint, attempted]);
+  await engine.executeRaw(`DELETE FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 AND jsonb_array_length(completed_keys->0->'keys')=0`,
+    [HOLD_RETRY_OP, fingerprint]);
 }
 
 interface HeldReceipt { request_id: string; source_id: string; principal_id: string; principal_kind: string; intent: Record<string, unknown> | null }
@@ -226,16 +236,18 @@ function stableId(value: unknown): string {
  * Returns false when the receipt is gone, not failed, or has recovery.
  */
 export async function writeHeldRetryPointer(engine: Exec, sourceId: string, requestId: string): Promise<boolean> {
-  const [row] = await syncRows<HeldReceipt>(engine, 'held_failed_receipt', [requestId, sourceId]);
+  const [row] = await engine.executeRaw<HeldReceipt>(`SELECT request_id::text AS request_id,source_id,principal_id,principal_kind,intent
+      FROM persistence_requests WHERE request_id=$1::uuid AND source_id=$2 AND state IN ('failed','conflict') AND recovery IS NULL`, [requestId, sourceId]);
   if (!row?.intent || typeof row.intent.checkpointKey !== 'string') return false;
   const baseRequestId = typeof row.intent.retryBase === 'string' ? row.intent.retryBase : row.request_id;
-  const [existing] = await syncRows<{ completed_keys: Array<{ attempt?: number; requestId?: string; pending?: boolean }> }>(engine, 'checkpoint_keys',
-    ['managed-connector-retry', baseRequestId]);
+  const [existing] = await engine.executeRaw<{ completed_keys: Array<{ attempt?: number; requestId?: string; pending?: boolean }> }>(
+    "SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector-retry' AND fingerprint=$1", [baseRequestId]);
   const current = existing?.completed_keys?.[0];
   if (current?.pending) return true;
   const attempt = Number(current?.attempt ?? row.intent.retryAttempt ?? 0) + 1;
   const pointer = { checkpointKey: row.intent.checkpointKey, principalId: row.principal_id, principalKind: row.principal_kind, baseRequestId,
     retryOf: row.request_id, attempt, requestId: stableId({ baseRequestId, retryOf: row.request_id, attempt }), pending: true };
-  await syncRows(engine, 'slice_put', ['managed-connector-retry', baseRequestId, JSON.stringify([pointer])]);
+  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-connector-retry',$1,$2::text::jsonb)
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [baseRequestId, JSON.stringify([pointer])]);
   return true;
 }

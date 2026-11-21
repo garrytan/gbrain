@@ -13,9 +13,7 @@
  * no such chat in reach is reported as information, so a brain with nothing
  * to separate yet is not marked unhealthy. A credential holding --may-act-for
  * is skipped: the per-person fix names it, and its notice says a call that
- * names no audience reads its full grant. So are the bot harnesses' stdio servers once config mcp.stdio_may_act_for is
- * set (GST-4043): their fix sets it, and each turn's audience then bounds what the server reads; a Claude Code channel
- * plugin keeps its finding, since its fix is setup claude-code --serves several.
+ * names no audience reads its full grant.
  * A remote caller (run_doctor only) gets counts, never credential names.
  * Not applicable on a brain that serves one person (access.serves).
  */
@@ -28,8 +26,6 @@ import type { Check } from '../../doctor.ts';
 import { connectedEngine, type DoctorContext, type DoctorEntry } from '../context.ts';
 import { infoCheck } from '../check-fix.ts';
 import { brainServes } from '../../../core/access/serves.ts';
-import { STDIO_MAY_ACT_FOR_KEY } from '../../../core/access/audience.ts';
-import { normalizePrincipal } from '../../../core/access/principals.ts';
 
 interface Finding { subject: ExposureSubject; label: string; reasons: string[]; census: ChatCensus }
 
@@ -48,11 +44,11 @@ async function runUnscopedMultiUserToken(ctx: DoctorContext): Promise<Check[]> {
   };
   const credentials: Array<{ subject: ExposureSubject; grant: PrincipalGrant; member?: string | null }> = [];
   const actsForAudience = (row: Record<string, unknown>) => Array.isArray(row.may_act_for) && row.may_act_for.length > 0;
-  for (const row of await engine.listActiveAccessTokenRows()) {
+  for (const row of await engine.executeRaw<Record<string, unknown>>('SELECT * FROM access_tokens WHERE revoked_at IS NULL ORDER BY created_at, id')) {
     if (actsForAudience(row)) continue;
     credentials.push({ subject: { kind: 'legacy_token', name: String(row.name) }, grant: grantFromTokenRow(row), member: typeof row.member_id === 'string' ? row.member_id : null });
   }
-  for (const row of await engine.listActiveOauthClientRows()) {
+  for (const row of await engine.executeRaw<Record<string, unknown>>('SELECT * FROM oauth_clients WHERE deleted_at IS NULL ORDER BY client_id')) {
     if (actsForAudience(row)) continue;
     const grant = grantFromRow(row);
     credentials.push({ subject: { kind: 'oauth_client', id: grant.clientId, name: grant.clientName || undefined }, grant: grantFromClient(grant), member: typeof row.member_id === 'string' ? row.member_id : null });
@@ -64,13 +60,10 @@ async function runUnscopedMultiUserToken(ctx: DoctorContext): Promise<Check[]> {
     if (reasons.length) findings.push({ subject, label: subjectLabel(subject), reasons, census: c });
   }
   const local: Finding[] = [];
-  const mayActFor = await engine.getConfig(STDIO_MAY_ACT_FOR_KEY);
-  const entries = mayActFor?.trim() === 'none' ? [] : (mayActFor ?? '').split(',').map(s => s.trim()).filter(Boolean);
-  const actsForStdioAudience = entries.length > 0 && entries.every(e => e === '*' || e === 'guest' || !!normalizePrincipal(e));
   if (!ctx.remote) {
     const plugins = claudeCodeChannelPlugins();
     const harnesses = [...new Set([
-      ...(actsForStdioAudience ? [] : readBrainFirstLedger().filter(e => e.status === 'installed' && BOT_HARNESSES.includes(e.harness)).map(e => e.harness)),
+      ...readBrainFirstLedger().filter(e => e.status === 'installed' && BOT_HARNESSES.includes(e.harness)).map(e => e.harness),
       ...(plugins.length ? ['claude-code'] : []),
     ])];
     const stdio = harnesses.length ? await census(await stdioReadSources(engine)) : null;

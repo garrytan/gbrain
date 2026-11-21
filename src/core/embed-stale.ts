@@ -23,12 +23,14 @@ import { readContentChunksEmbeddingDim } from './embedding-dim-check.ts';
 import type { BrainEngine } from './engine.ts';
 import type { Chunk, ChunkInput, StaleChunkRow } from './types.ts';
 import { embedBatchWithBackoff, restampIfDemotedToTitleTier } from './embed-retry.ts';
-import { isAIInvocationPolicyError } from './ai/invocation-guard.ts';
 import { wrapChunkTextsForStoredMode } from './embedding-context.ts';
 import { healOversizedPageChunks, healedChunksToStaleRows } from './embed-oversize-heal.ts';
 import { healAndReportOverLength } from './embed-overlength-heal.ts';
-import { hasSignatureDrift, invalidateStaleSignatureEmbeddingsGuarded, splitEmbeddingSignature } from './embedding-invalidation.ts';
-import { resolveActiveEmbeddingColumnFromEngine } from './search/embedding-column.ts';
+import { hasSignatureDrift, invalidateStaleSignatureEmbeddingsGuarded, splitEmbeddingSignature, currentSpaceChunkPredicate } from './embedding-invalidation.ts';
+import {
+  resolveActiveEmbeddingColumnFromEngine,
+  quoteIdentifier,
+} from './search/embedding-column.ts';
 import { type DbPacer, createNoopPacer, observed } from './db-pacer.ts';
 import { embeddingSendBlocked, embeddingsDisabled } from './embedding-disabled.ts';
 import { resolveStaleEmbedConcurrency } from './embed-concurrency.ts';
@@ -36,8 +38,8 @@ import { AbortError } from './abort-check.ts';
 import { contentDriftSweepLine, runContentDriftSweep, type ContentDriftSweepStatus } from './content-drift-sweep.ts';
 import { meterPageBatch, spendGrant } from './page-embedding-budget.ts';
 import { acquirePageEmbeddingLease, stillPendingChunks } from './page-embedding-lease.ts';
+import { chunkGenerationFilter, chunkVisibleFilter, currentTextProjectionFilter } from './search/safe-chunks.ts';
 import { embedSegmentedPage, embedSegmentedRows, readSegmentedEmbedPage, type SegmentedEmbedOpts } from './page-body/segmented-embedding.ts';
-import { rethrowCapabilityMissing } from './rust-engine/errors.ts';
 
 /**
  * W0 fix-wave (Tier-1 #3, CONFIRMED): the ONE carry-through field list for
@@ -195,7 +197,16 @@ export async function stampIfPageProvenanceComplete(
     // Signature is `<provider:model>:<dims>`; the model part is what
     // upsertChunks records in content_chunks.model.
     const { model, dims } = splitEmbeddingSignature(signature);
-    if (!await tx.readPageProvenanceComplete(slug, sourceId, model, dims, column)) return false;
+    const colId = quoteIdentifier(column);
+    const rows = await tx.executeRaw<{ complete: boolean }>(
+      `SELECT count(*) > 0
+              AND bool_and(${currentSpaceChunkPredicate(colId, 1, 4)}) AS complete
+         FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+        WHERE p.slug = $2 AND p.source_id = $3 AND ${chunkVisibleFilter('p', 'cc', currentTextProjectionFilter)}
+          AND EXISTS (SELECT 1 FROM sources s WHERE s.id=p.source_id AND NOT s.archived)`,
+      [model, slug, sourceId, dims],
+    );
+    if (rows[0]?.complete !== true) return false;
     await tx.setPageEmbeddingSignature(slug, { sourceId, signature });
     return true;
   });
@@ -268,11 +279,11 @@ export async function probeEmbedder(
  * page's provenance when it is complete, and return true; false for an inline page.
  */
 async function embedSegmentedStaleRows(engine: BrainEngine, stale: readonly StaleChunkRow[], result: { embedded: number; pagesProcessed: number },
-  opts: Omit<SegmentedEmbedOpts, 'beforeInstall'> & { stamp?: ProvenanceStamp; pacer: DbPacer; assertOwned?: (tx?: BrainEngine) => Promise<void>; cancelled: () => boolean }): Promise<boolean> {
+  opts: Omit<SegmentedEmbedOpts, 'beforeInstall'> & { stamp?: ProvenanceStamp; pacer: DbPacer; assertOwned?: (tx?: BrainEngine) => Promise<void>; stopped: () => boolean }): Promise<boolean> {
   const page = await observed(opts.pacer, () => readSegmentedEmbedPage(engine, { id: stale[0]!.page_id }));
   if (!page) return false;
   const installed = (await embedSegmentedRows(engine, page, stale, { ...opts,
-    beforeInstall: async tx => { await opts.assertOwned?.(tx); if (opts.cancelled()) throw new AbortError(); } }))?.installed;
+    beforeInstall: async tx => { await opts.assertOwned?.(tx); if (opts.stopped()) throw new AbortError(); } }))?.installed;
   if (opts.stamp && installed) await stampIfPageProvenanceComplete(engine, page.slug, page.source_id, opts.stamp);
   result.embedded += installed ?? 0;
   if (installed) result.pagesProcessed += 1;
@@ -299,7 +310,9 @@ export async function embedStalePages(
   // registry-routed brain, which would re-embed every chunk on every phase
   // end. Resolved once per call; fallback keeps the per-page log+skip
   // contract (a broken registry surfaces at the upsert, loudly).
-  const staleColumn = (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name;
+  const staleColId = quoteIdentifier(
+    (await resolveActiveEmbeddingColumnFromEngine(engine, { fallbackToLegacy: true })).name,
+  );
   for (const slug of slugs) {
     if (opts.signal?.aborted) {
       result.aborted = true;
@@ -315,18 +328,25 @@ export async function embedStalePages(
         if (page.embedded) result.pagesProcessed += 1;
         continue;
       }
-      const pageId = await engine.readLivePageIdBySlug(slug, sourceId);
-      if (pageId === null) continue;
-      const page = { id: pageId };
+      const [page] = await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id = $1 AND slug = $2 AND deleted_at IS NULL', [sourceId, slug]);
+      if (!page) continue;
       await using lease = await acquirePageEmbeddingLease(engine, page.id, { signal: opts.signal });
       if (lease.busy) continue;
       // SUP-3874: split legacy oversized rows before embedding so a single
       // pre-cap chunk cannot permanently fail the page.
       await healOversizedPageChunks(engine, slug, { sourceId });
       const prepared = await readProjectionSnapshot(engine, slug, sourceId, { requireLiveSource: true });
-      if (!prepared || prepared.snapshot.page.id !== pageId) continue;
+      if (!prepared || prepared.snapshot.page.id !== page.id) continue;
       const existing = prepared.chunks;
-      const staleIdx = new Set(await engine.listUnembeddedChunkIndexes(slug, sourceId, staleColumn));
+      const staleIdx = new Set(
+        (await engine.executeRaw<{ chunk_index: number }>(
+          `SELECT cc.chunk_index
+             FROM content_chunks cc JOIN pages p ON p.id = cc.page_id
+            WHERE p.slug = $1 AND p.source_id = $2 AND cc.${staleColId} IS NULL AND ${chunkGenerationFilter('p', 'cc')}
+            ORDER BY cc.chunk_index`,
+          [slug, sourceId],
+        )).map(r => r.chunk_index),
+      );
       if (staleIdx.size === 0) continue;
       const pageRow = prepared.snapshot.page;
       const metered = await meterPageBatch(engine, pageRow, existing.filter(c => staleIdx.has(c.chunk_index)), { signature: opts.embeddingSignature ?? null });
@@ -362,18 +382,12 @@ export async function embedStalePages(
         result.aborted = true;
         return result;
       }
-      // A page that fails is skipped; an engine that cannot embed it refuses the whole call instead of reporting 0.
-      rethrowCapabilityMissing(e);
       process.stderr.write(`\n  [embed-stale] error on ${sourceId}/${slug}: ${e instanceof Error ? e.message : String(e)}\n`);
     }
   }
   return result;
 }
 
-/**
- * A spend refusal only stops claiming new keys; a request a sibling already sent was paid for, so its install
- * checks key on abort and deadline alone (GST-4106).
- */
 export async function embedStaleForSource(
   engine: BrainEngine,
   sourceId: string,
@@ -402,8 +416,7 @@ export async function embedStaleForSource(
   };
   if (await embeddingSendBlocked(engine)) return await embeddingsDisabled(engine) ? { ...result, done: true } : { ...result, done: true, complete: false };
   const signature = opts.embeddingSignature;
-  let refused: unknown;
-  const cancelled = () => !!signal?.aborted || Date.now() >= (opts.deadline ?? Infinity), stopped = () => refused !== undefined || cancelled();
+  const stopped = () => !!signal?.aborted || Date.now() >= (opts.deadline ?? Infinity);
   if (stopped()) return { ...result, aborted: true };
   await opts.assertOwned?.();
   if (stopped()) return { ...result, aborted: true };
@@ -552,7 +565,7 @@ export async function embedStaleForSource(
       const slug = stale[0].slug;
       try {
         await opts.assertOwned?.();
-        if (stopped() || await embedSegmentedStaleRows(engine, stale, result, { embedFn, signal, signature, stamp, pacer, assertOwned: opts.assertOwned, cancelled })) return;
+        if (stopped() || await embedSegmentedStaleRows(engine, stale, result, { embedFn, signal, signature, stamp, pacer, assertOwned: opts.assertOwned, stopped })) return;
         await using lease = await acquirePageEmbeddingLease(engine, stale[0].page_id, { signal, deadline: opts.deadline });
         if (lease.busy) return;
         // SUP-3874: split legacy oversized chunk_text before embedding.
@@ -589,7 +602,7 @@ export async function embedStaleForSource(
         await opts.assertOwned?.();
         if (stopped()) return;
         const embeddings = await spendGrant(metered.grant, () => embedFn(wrapChunkTextsForStoredMode(pageRow, stale), { abortSignal: signal }));
-        if (cancelled()) return;
+        if (stopped()) return;
         const dimensions = signature ? splitEmbeddingSignature(signature).dims
           : prepared.embeddingColumn.name === 'embedding' ? (await readContentChunksEmbeddingDim(engine)).dims : prepared.embeddingColumn.dimensions;
         if (embeddings.length !== stale.length || embeddings.some(v => !v || v.length !== dimensions || !v.every(Number.isFinite))) {
@@ -611,19 +624,18 @@ export async function embedStaleForSource(
         // with context demotion in the same transaction as its vector writes.
         const install = await observed(pacer, () => engine.transaction(async tx => {
           await opts.assertOwned?.(tx);
-          if (cancelled()) throw new AbortError();
+          if (stopped()) throw new AbortError();
           await lease.assertHeld(tx);
           const installed = await installPageEmbeddings(tx, prepared, merged);
           if (stamp) await stampIfPageProvenanceComplete(tx, slug, keySourceId, stamp);
           if (stale.length === existing.length && installed.complete) await restampIfDemotedToTitleTier(tx, prepared.snapshot.page, slug, keySourceId);
           await opts.assertOwned?.(tx);
-          if (cancelled()) throw new AbortError();
+          if (stopped()) throw new AbortError();
           return installed;
         }));
         result.embedded += install.installed;
         if (install.complete || install.installed > 0) result.pagesProcessed += 1;
       } catch (e: unknown) {
-        if (isAIInvocationPolicyError(e)) { refused ??= e; return; }
         result.failures = (result.failures ?? 0) + stale.length;
         // Aborted mid-fetch is expected; treat as graceful exit.
         if (stopped()) return;
@@ -642,8 +654,9 @@ export async function embedStaleForSource(
       while (nextIdx < keys.length && !stopped()) {
         const idx = nextIdx++;
         await embedOneKey(keys[idx]);
-        // Cooperative DB-contention pace between keys (no-op when unpaced); its AbortError
-        // on cancel is a graceful worker exit, and the for(;;) loop returns aborted next tick.
+        // Cooperative DB-contention pace between keys (no-op when unpaced).
+        // pace() throws AbortError on cancel — treat as graceful worker exit;
+        // the for(;;) loop sees signal.aborted and returns aborted next tick.
         try {
           await pacer.pace(signal);
         } catch (e) {
@@ -655,7 +668,6 @@ export async function embedStaleForSource(
 
     const numWorkers = Math.min(concurrency, keys.length);
     await Promise.all(Array.from({ length: numWorkers }, () => worker()));
-    if (refused !== undefined) throw refused;
     if (stopped()) return { ...result, aborted: true };
 
     if (opts.onProgress) {

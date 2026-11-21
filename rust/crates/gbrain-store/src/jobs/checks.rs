@@ -7,16 +7,9 @@
 use super::reads::{hours_us, is_unreviewed, live_rows};
 use super::status::{Like, like_matches, like_tokens};
 use super::*;
-use crate::env::{iso, parse_iso};
-use crate::keys;
-use crate::kv::scan_prefix;
-use crate::stats::IngestRecord;
-use crate::timeline_queries::{jsonb_field_text, timestamptz_text};
+use crate::env::parse_iso;
+use crate::timeline_queries::timestamptz_text;
 use std::cmp::Reverse;
-use std::collections::BTreeMap;
-
-const DAY_US: i64 = 86_400_000_000;
-const HOUR_US: i64 = 3_600_000_000;
 
 /// `readGlobalMaintenanceDeaths` arguments.
 #[derive(Debug, Clone, Deserialize)]
@@ -160,74 +153,6 @@ fn source_of(row: &JobRecord, field: &str) -> String {
         .get(field)
         .and_then(jsonb_field_text)
         .unwrap_or_else(|| "default".into())
-}
-
-/// `result ->> field` of a job (NULL when the result is missing or not an object).
-fn result_text(row: &JobRecord, field: &str) -> Option<String> {
-    row.result.as_ref()?.get(field).and_then(jsonb_field_text)
-}
-
-/// `COALESCE((result->>field)::numeric, 0)`; text that is not a number is the cast's error.
-fn result_numeric(row: &JobRecord, field: &str) -> Result<f64> {
-    match result_text(row, field) {
-        Some(text) => numeric_text(&text),
-        None => Ok(0.0),
-    }
-}
-
-/// `text::numeric` read as a double; text that is not a number is the cast's error.
-pub(crate) fn numeric_text(text: &str) -> Result<f64> {
-    let t = text.trim();
-    let lower = t.to_ascii_lowercase();
-    let n = match lower.trim_start_matches(['+', '-']) {
-        "nan" | "inf" | "infinity" => t.parse::<f64>().ok(),
-        _ if t
-            .bytes()
-            .all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'+' | b'-' | b'e' | b'E')) =>
-        {
-            t.parse::<f64>().ok()
-        }
-        _ => None,
-    };
-    n.ok_or_else(|| {
-        StoreError::invalid(format!("invalid input syntax for type numeric: \"{text}\""))
-    })
-}
-
-/// The `LIMITED` filter of `LAST_SYNC_JOB_SQL`: a completed run the usage limit stopped part-way, not for pending writes.
-fn sync_limited(row: &JobRecord) -> bool {
-    row.status == "completed"
-        && result_text(row, "status").as_deref() == Some("partial")
-        && result_text(row, "stopped_on").as_deref() == Some("usage_limit")
-        && !matches!(
-            result_text(row, "reason").as_deref(),
-            Some("writer_pending" | "timeout")
-        )
-}
-
-/// The `LANDED` filter: added + modified + deleted > 0 (a numeric NaN sorts above every number).
-fn sync_landed(row: &JobRecord) -> Result<bool> {
-    let sum = result_numeric(row, "added")?
-        + result_numeric(row, "modified")?
-        + result_numeric(row, "deleted")?;
-    Ok(sum.is_nan() || sum > 0.0)
-}
-
-/// The `SUBSTANTIVE` filter: not queued, not running under a live lock, not skipped, not a run stopped on pending writes.
-fn sync_substantive(row: &JobRecord, now: i64) -> bool {
-    let waiting = matches!(
-        row.status.as_str(),
-        "waiting" | "delayed" | "waiting-children" | "paused"
-    );
-    let live = row.status == "active" && row.lock_until.is_some_and(|l| l > now);
-    let skipped = row.status == "completed"
-        && (result_text(row, "skipped").as_deref() == Some("true")
-            || (result_text(row, "stopped_on").as_deref() == Some("usage_limit")
-                && matches!(
-                    result_text(row, "reason").as_deref(),
-                    Some("writer_pending" | "timeout")
-                )));
-    !(waiting || live || skipped)
 }
 
 impl Store {
@@ -385,68 +310,6 @@ impl Store {
         // The SQL counts in a window over the rows it returns: no rows, no total.
         let total = if jobs.is_empty() { 0 } else { rows.len() };
         Ok(json!({ "total": total, "jobs": jobs }))
-    }
-
-    /// `listPersistentWriterContention`: per source, the `facts:absorb` ingest rows of the last 24 hours whose summary
-    /// head (up to the first `:`) is `reason` and that no completed `facts-absorb` job of the same page (slug and
-    /// source) finished at or after, when they persist: more than ten, or the oldest over an hour old. By source in
-    /// byte order. Resolves `[{ source_id, n, oldest }]` with `oldest` an ISO time.
-    pub fn list_persistent_writer_contention(&self, reason: &str) -> Result<Vec<Value>> {
-        let now = self.env.now_micros();
-        let read = self.read()?;
-        // The latest finish of a completed facts-absorb job per page: a row is covered when it is not before it.
-        let mut finished: HashMap<(String, String), i64> = HashMap::new();
-        for row in rows_with_status(&*read, "completed")? {
-            let (Some(slug), Some(at)) = (
-                row.data.get("slug").and_then(jsonb_field_text),
-                row.finished_at,
-            ) else {
-                continue;
-            };
-            if row.name == "facts-absorb" {
-                let best = finished
-                    .entry((slug, source_of(&row, "sourceId")))
-                    .or_insert(i64::MIN);
-                *best = (*best).max(at);
-            }
-        }
-        let mut groups: BTreeMap<String, (u64, i64)> = BTreeMap::new();
-        let mut failure = None;
-        scan_prefix(
-            &*read,
-            &[keys::INGEST_LOG],
-            true,
-            &mut |_, v| match serde_json::from_slice::<IngestRecord>(v) {
-                Ok(l) if l.created_at_us < now - DAY_US => false,
-                Ok(l)
-                    if l.source_type == "facts:absorb"
-                        && l.summary.split(':').next() == Some(reason) =>
-                {
-                    let covered = finished
-                        .get(&(l.source_ref.clone(), l.source_id.clone()))
-                        .is_some_and(|at| *at >= l.created_at_us);
-                    if !covered {
-                        let group = groups.entry(l.source_id).or_insert((0, i64::MAX));
-                        group.0 += 1;
-                        group.1 = group.1.min(l.created_at_us);
-                    }
-                    true
-                }
-                Ok(_) => true,
-                Err(e) => {
-                    failure = Some(StoreError::from(e));
-                    false
-                }
-            },
-        )?;
-        if let Some(e) = failure {
-            return Err(e);
-        }
-        Ok(groups
-            .into_iter()
-            .filter(|(_, (n, oldest))| *n > 10 || *oldest < now - HOUR_US)
-            .map(|(source_id, (n, oldest))| json!({ "source_id": source_id, "n": n, "oldest": iso(oldest) }))
-            .collect())
     }
 
     /// `readLegacyJobAuthority`: the live jobs whose authority is not the application authority,
@@ -677,90 +540,6 @@ impl Store {
             .collect();
         rows.sort_by_key(|r| r.id);
         Ok(rows.iter().map(facts_absorb_json).collect())
-    }
-    /// `readLastSyncJob`: the newest `sync` job of a source (by `created_at`, then id) and, when
-    /// `fresh_since` is given, when its usage-limited run that landed pages started to count.
-    pub fn read_last_sync_job(
-        &self,
-        source_id: &str,
-        fresh_since: Option<&str>,
-    ) -> Result<Option<Value>> {
-        let since = match fresh_since {
-            Some(text) => Some(parse_iso(text).ok_or_else(|| {
-                StoreError::invalid(format!(
-                    "readLastSyncJob: freshSince is not an ISO timestamp: {text}"
-                ))
-            })?),
-            None => None,
-        };
-        let read = self.read()?;
-        let local_path = crate::sources::read_source(&*read, source_id)?.and_then(|s| s.local_path);
-        let now = self.env.now_micros();
-        let jobs: Vec<JobRecord> = all_rows(&*read)?
-            .into_iter()
-            .filter(|r| {
-                if r.name != "sync" {
-                    return false;
-                }
-                let field = |k: &str| r.data.get(k).and_then(jsonb_field_text);
-                match field("sourceId").or_else(|| field("source_id")) {
-                    Some(id) => id == source_id,
-                    None => match field("repoPath") {
-                        None => source_id == "default",
-                        Some(repo) => local_path.as_deref() == Some(repo.as_str()),
-                    },
-                }
-            })
-            .collect();
-        let at = |r: &JobRecord| r.finished_at.or(r.started_at).unwrap_or(r.created_at);
-        let Some(last) = jobs.iter().max_by_key(|r| (r.created_at, r.id)) else {
-            return Ok(None);
-        };
-        let mut usage_limited_since = None;
-        if let Some(since) = since {
-            let (mut landed_created, mut landed_at, mut broken_created) =
-                (None::<i64>, None::<i64>, None::<i64>);
-            for r in jobs.iter().filter(|r| at(r) >= since) {
-                let limited = sync_limited(r);
-                if limited && sync_landed(r)? {
-                    landed_created = landed_created.max(Some(r.created_at));
-                    landed_at = landed_at.max(Some(at(r)));
-                }
-                if !limited && sync_substantive(r, now) {
-                    broken_created = broken_created.max(Some(r.created_at));
-                }
-            }
-            let landed_later = match (broken_created, landed_created) {
-                (None, _) => true,
-                (Some(b), Some(l)) => b < l,
-                (Some(_), None) => false,
-            };
-            if landed_later {
-                usage_limited_since = landed_at;
-            }
-        }
-        let live = if last.status != "active" {
-            Some(false)
-        } else {
-            last.lock_until.map(|l| l > now)
-        };
-        let partial_causes = last
-            .result
-            .as_ref()
-            .and_then(|r| r.get("partial_causes"))
-            .cloned()
-            .unwrap_or(Value::Null);
-        Ok(Some(json!({
-            "job_id": last.id,
-            "status": last.status,
-            "result_status": result_text(last, "status"),
-            "failed_files": result_text(last, "failedFiles"),
-            "partial_causes": partial_causes,
-            "live": live,
-            "started_at": last.started_at.map(iso),
-            "at": iso(at(last)),
-            "usage_limited_since": usage_limited_since.map(iso),
-        })))
     }
 }
 

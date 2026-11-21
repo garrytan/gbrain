@@ -22,13 +22,6 @@
  *   `embedding_disabled`, `embedding_unconfigured`, `projection_pending`,
  *   `no_replacement_obligation`).
  *
- * A single-page effect of a former binding (its worktree retired by
- * `writer deactivate` or replaced by a transfer, #10434) settles only through
- * the read-only `reconciled` and `superseded` proofs, run under this host's
- * current binding of the same source incarnation after the source guard passes
- * again for that binding; its outcome names the former worktree. A multi-target
- * or scan effect, or one that would need a retry, stays `owner_unavailable`.
- *
  * Every state change is a compare-and-set on state, attempts, execution token
  * and recovery. A candidate that changed since planning is `changed_since_preview`.
  * Two failed effects are not candidates (GBRA-130 A-15): one with parked targets
@@ -44,11 +37,9 @@ import { EmbeddingDisabledError } from '../embedding-dim-check.ts';
 import { MAX_RATE_LIMIT_RETRIES } from '../embed-retry.ts';
 import { digest } from './digest.ts';
 import { guardEffectSource } from './effect-recovery.ts';
-import { getWorktreeBinding } from './ownership.ts';
 import { assertEmbeddingEffectEnabled, readEmbeddingEffectProjection, selectedEffectPage } from './effects.ts';
 import { targetedWithdrawalEffect } from './effect-targets.ts';
 import type { PersistenceEffect } from './effect-model.ts';
-import { embeddingCandidateWhere, type EmbeddingCandidate } from '../engine-sql/persistence-effect-scans.ts';
 import { declarePersistenceProtocol } from './protocol.ts';
 
 export type EmbeddingSettlementOutcome = 'reconciled' | 'superseded' | 'retry_queued' | 'blocked' | 'changed_since_preview';
@@ -62,16 +53,27 @@ export interface EmbeddingSettlement {
   pending_chunks?: number;
 }
 
-export type { EmbeddingCandidate };
-
-/** The failed effects a retry does not help: parked targets (`retry-effects` retries those) and a zero-norm refusal. */
-const NEVER_RETRIED = ['targets_parked', EMBEDDING_ZERO_NORM] as const;
+export interface EmbeddingCandidate {
+  effect_id: string; source_id: string; slug: string; request_id: string; state: 'queued' | 'failed'; attempts: number; chars: number;
+}
 
 /** Stale queued (over an hour, or re-queued by this repair and not yet settled) and failed embedding effects of committed writes. */
-export const EMBEDDING_CANDIDATE_WHERE = embeddingCandidateWhere(NEVER_RETRIED);
+export const EMBEDDING_CANDIDATE_WHERE = `e.kind='embedding' AND r.state='committed' AND e.recovery IS NULL AND e.execution_token IS NULL
+  AND (e.state='failed' OR e.state='queued' AND (e.updated_at < now() - interval '1 hour' OR e.data ? 'repair_requeued_at'))
+  AND NOT (e.state='failed' AND e.error_code IN ('targets_parked','${EMBEDDING_ZERO_NORM}'))`;
 
-export function listEmbeddingCandidates(engine: Pick<BrainEngine, 'listEmbeddingCandidates'>, sourceIds: string[]): Promise<EmbeddingCandidate[]> {
-  return engine.listEmbeddingCandidates(sourceIds, NEVER_RETRIED);
+export async function listEmbeddingCandidates(engine: Pick<BrainEngine, 'executeRaw'>, sourceIds: string[]): Promise<EmbeddingCandidate[]> {
+  const rows = await engine.executeRaw<EmbeddingCandidate>(`SELECT e.id::text AS effect_id, r.source_id, r.slug, r.request_id::text AS request_id,
+      e.state, e.attempts, COALESCE(CASE
+        WHEN e.data ? 'page_id' THEN (SELECT length(p.compiled_truth) + length(COALESCE(p.timeline,'')) FROM pages p WHERE p.id = (e.data->>'page_id')::int)
+        WHEN e.data ? 'targets' THEN (SELECT SUM(length(p.compiled_truth) + length(COALESCE(p.timeline,''))) FROM pages p
+          JOIN jsonb_array_elements(e.data->'targets') t ON p.id = (t->>'page_id')::int)
+        ELSE (SELECT SUM(length(p.compiled_truth) + length(COALESCE(p.timeline,''))) FROM pages p WHERE p.source_id = e.source_id AND p.deleted_at IS NULL)
+      END, 0)::bigint AS chars
+    FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id
+    WHERE ${EMBEDDING_CANDIDATE_WHERE} AND (r.source_id = ANY($1::text[])
+      OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = r.source_id AND s.incarnation = r.source_incarnation)) ORDER BY e.id`, [sourceIds]);
+  return rows.map(row => ({ ...row, attempts: Number(row.attempts), chars: Number(row.chars) }));
 }
 
 function configuredSignature(config: GBrainConfig | null): string | null {
@@ -100,16 +102,14 @@ function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandi
   opts: { dryRun: boolean; config: GBrainConfig | null; hostId: string; runId?: string }, settled: (requestId: string) => void): Promise<EmbeddingSettlement> {
   return engine.transaction(async tx => {
     await declarePersistenceProtocol(tx);
-    let [effect] = await tx.executeRaw<PersistenceEffect & { request_state: string }>(`SELECT e.*, r.state AS request_state
+    const [effect] = await tx.executeRaw<PersistenceEffect & { request_state: string }>(`SELECT e.*, r.state AS request_state
       FROM persistence_effects e JOIN persistence_requests r ON r.id = e.request_id WHERE e.id = $1 FOR UPDATE OF e`, [candidate.effect_id]);
     if (!effect || effect.kind !== 'embedding' || effect.request_state !== 'committed' || effect.state !== candidate.state
       || Number(effect.attempts) !== candidate.attempts || effect.execution_token !== null || effect.recovery) {
       return { outcome: 'changed_since_preview' };
     }
-    let formerWorktreeId: string | null = null;
     const commit = async (outcome: Record<string, unknown>): Promise<boolean> => {
       if (opts.dryRun) return true;
-      if (formerWorktreeId) outcome = { ...outcome, former_worktree_id: formerWorktreeId };
       const rows = await tx.executeRaw(`UPDATE persistence_effects SET state='committed', error_code=NULL, claim_expires_at=NULL,claim_owner=NULL,
           outcome=$3::text::jsonb, data=data-'repair_requeued_at', updated_at=now()
         WHERE id=$1 AND state=$2 AND attempts=$4 AND execution_token IS NULL AND recovery IS NULL RETURNING id`,
@@ -124,25 +124,10 @@ function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandi
     }
     try { await guardEffectSource(tx, effect, opts.hostId); }
     catch (error) {
-      if (!(error instanceof OperationError && ['owner_unavailable', 'source_changed'].includes(error.code))) throw error;
-      // #10434: an effect recorded under a worktree that deactivate or a transfer replaced can never run there again. When this
-      // host owns the source's current binding for the same incarnation, the read-only proofs below run under that binding;
-      // anything that would need a retry stays blocked.
-      const current = await getWorktreeBinding(tx, effect.source_id, opts.hostId);
-      if (!effect.worktree_id || !current || current.worktree_id === effect.worktree_id || current.state !== 'active'
-        || current.owner_host_id !== opts.hostId || current.source_incarnation !== effect.source_incarnation) {
-        return { outcome: 'blocked', reason: 'owner_unavailable' };
-      }
-      formerWorktreeId = effect.worktree_id;
-      effect = { ...effect, worktree_id: current.worktree_id };
-      try { await guardEffectSource(tx, effect, opts.hostId); }
-      catch (retry) {
-        if (retry instanceof OperationError && ['owner_unavailable', 'source_changed'].includes(retry.code)) return { outcome: 'blocked', reason: 'owner_unavailable' };
-        throw retry;
-      }
+      if (error instanceof OperationError && ['owner_unavailable', 'source_changed'].includes(error.code)) return { outcome: 'blocked', reason: 'owner_unavailable' };
+      throw error;
     }
     const scanning = targetedWithdrawalEffect(effect) || effect.data.source_scan === true;
-    if (formerWorktreeId && scanning) return { outcome: 'blocked', reason: 'owner_unavailable' };
     const snapshot = await selectedEffectPage(tx, effect);
     let pendingChunks: number | undefined;
     if (scanning) {
@@ -189,7 +174,6 @@ function settleInTransaction(engine: BrainEngine, candidate: Pick<EmbeddingCandi
       }
       pendingChunks = pending.length;
     }
-    if (formerWorktreeId) return { outcome: 'blocked', reason: 'owner_unavailable' };
     await tx.executeRaw("SELECT key FROM config WHERE key='embedding_disabled' FOR SHARE");
     try { await assertEmbeddingEffectEnabled(tx, opts.config); }
     catch (error) {

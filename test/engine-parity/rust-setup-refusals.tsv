@@ -1,0 +1,51 @@
+file	case	kind
+test/engine-parity/chunks.test.ts	the same slug in two sources keeps separate chunk sets under sourceId scoping	served-member-declines
+test/engine-parity/cli-reads-export.test.ts	listAccessPolicySourceIds lists each source with folder rules in id order	seed-raw-sql
+test/engine-parity/entity-identities.test.ts	listEntityIdentityRows refuses on Rust for a caller whose folder rules widen the page policy	served-member-declines
+test/engine-parity/entity-identities.test.ts	listEntityIdentityRows under excludePrivate hides a member page of an owner_only flag from a non-owner caller	served-member-declines
+test/engine-parity/entity-identities.test.ts	listEntityIdentityRows under excludePrivate hides a seed page of an owner_only flag from a non-owner caller	served-member-declines
+test/engine-parity/entity-identities.test.ts	listEntityIdentityRows under excludePrivate hides a member page of an imessage-kind source from a non-owner caller	served-member-declines
+test/engine-parity/entity-identities.test.ts	listEntityIdentityRows under excludePrivate hides a seed page of an imessage-kind source from a non-owner caller	served-member-declines
+test/engine-parity/entity-reads.test.ts	readRetirementHop under the read floor for a remote caller hides a private page on the SQL engines and refuses typed on Rust	served-member-declines
+test/engine-parity/extract-takes.test.ts	extractTakesFromDb projects a page fence, prunes and replaces the rows that left it, and keeps a more trusted take with a contest	seed-raw-sql
+test/engine-parity/extract-takes.test.ts	extractTakesFromFs projects the checkout's fences onto their pages, skips a page not in the brain and a quarantined page	seed-raw-sql
+test/engine-parity/facts-purge.test.ts	listFactsReconcileBacklog leaves out a page reconciled at its revision and marks an invalid attempt at it	seed-raw-sql
+test/engine-parity/facts-purge.test.ts	listSingleFactMetadata reads the fence position, trust tier and claim slot of the named facts	served-member-declines
+test/engine-parity/facts-repair.test.ts	countPurgedPageFacts takes a purge record of the head slug written after the fact as evidence	seed-raw-sql
+test/engine-parity/facts-repair.test.ts	listUnwithdrawnFacts lists the expired facts a fence generation retired, by source and page in C order, with withdrawal and duplicate	seed-raw-sql
+test/engine-parity/forget-reach-reads.test.ts	ownerReachesFact for an owner bound to a member reads its pages under the owner read rule	served-member-declines
+test/engine-parity/import-path.test.ts	readTransactionSettings and applyTransactionSettings read and set settings inside the transaction only	served-member-declines
+test/engine-parity/import-path.test.ts	readLedgerSource probes a source: an unknown id is null, a plain source has no coverage, and the batch probe reads the managed mode	seed-raw-sql
+test/engine-parity/import-path.test.ts	isFolderRestricted is false for an open folder and true under a folder rule or a pending prefix	seed-raw-sql
+test/engine-parity/jobs-queue.test.ts	retryJob runs a delegated client's retry policy through the retry transaction	served-member-declines
+test/engine-parity/jobs.test.ts	admitJob runs a delegated client's lock and capacity check inside the admission	served-member-declines
+test/engine-parity/persistence-declaration.test.ts	a write to a managed worktree refuses on an engine without managed persistence, naming that capability	served-member-declines
+test/engine-parity/persistence-declaration.test.ts	a skill bundle write refuses on an engine without managed persistence, naming that capability	served-member-declines
+test/engine-parity/persistence-declaration.test.ts	every admission branch a plain write reaches ends typed: admit, replay, changed replay, background pause, and a managed sync job past the cap	served-member-declines
+test/engine-parity/retrieval-coverage.test.ts	search/retrieval-coverage: a count that reaches the cap reports the same could-affect, or refuses	served-member-declines
+test/engine-parity/search-privacy.test.ts	getChunkPage: excludePrivate scoped to the other source, to the owner-only source and to a list of both	served-member-declines
+test/engine-parity/segmented-body.test.ts	updateSlug of a segmented page versions it by reference on PGLite and is a typed refusal on the Rust store	served-member-declines
+test/engine-parity/transaction-settings.test.ts	a setting name the Rust engine does not keep refuses on Rust	served-member-declines
+test/engine-parity/traversal-cache.test.ts	a bind Postgres rejects is logged and skipped by the put, and the read of it is a miss, on every arm	served-member-declines
+test/engine-parity/traversal-cache.test.ts	a generation or xmin beyond 2^53 is stored on the SQL arms; the Rust store refuses it rather than round it	served-member-declines
+test/engine-parity/trust-tier-reads.test.ts	listTrustScanRows and countUnscannedTrustRows read the takes and timeline entries at a listed stored tier	served-member-declines
+test/engine-parity/trust-tier-reads.test.ts	readBeliefHistoryRows and listVisibleBeliefLifetimes answer an empty ledger and an unknown lifetime, and Rust refuses both for its missing ledger	served-member-declines
+test/engine-parity/trust-write-gate.test.ts	listTrustAllowRuleRows lists the allow rules trust allow adds, active and by source; the add refuses on Rust	seed-raw-sql
+test/engine-parity/write-attribution.test.ts	readWriteAttributionNames for an OAuth client: no name on SQL engines; the Rust store has no client table	served-member-declines
+test/engine-parity/write-attribution.test.ts	readWriteAttributionNames for a legacy token: no name on SQL engines; the Rust store has no token table	served-member-declines
+test/engine-parity/write-misc.test.ts	a minted token refuses on Rust and lists newest first on the SQL engines	seed-raw-sql
+test/engine-parity/write-misc.test.ts	notifierCoverageRecorded answers true once a source has an observed head	seed-raw-sql
+test/engine-parity/write-misc.test.ts	readSynopsisTierConfig lists no synopsis source on a fresh brain	seed-raw-sql
+test/engine-parity/write-misc.test.ts	listSynopsisSourceIds lists live synopsis sources by id, not archived ones	seed-raw-sql
+test/engine-parity/write-misc.test.ts	restrictFolder, the access-rule write, refuses on Rust and restricts the folder on the SQL engines	seed-raw-sql
+test/engine-parity/write-misc.test.ts	the folder-rule write (proposeRevision) refuses typed on Rust and applies the rule on the SQL engines	seed-raw-sql
+test/engine-parity/write-misc.test.ts	listAppliedPolicyRevisions gives each source with access state its newest applied revision, null when none is applied	seed-raw-sql
+test/engine-parity/write-misc.test.ts	readMayActFor reads only the live row it names: a revoked token, a deleted client and another credential permit nothing	seed-raw-sql
+test/engine-parity/write-misc.test.ts	readAudiencePrincipals answers only enabled members with their own groups and only existing groups	seed-raw-sql
+test/engine-parity/write-misc.test.ts	readAccessMembers lists live members with their own groups, removed ones only when asked, and matches ids exactly	seed-raw-sql
+test/engine-parity/write-misc.test.ts	readAccessCredentials answers only live credentials with the exact token name or member binding	seed-raw-sql
+test/engine-parity/write-misc.test.ts	listAudienceAccessMembers lists only enabled, untombstoned audience members, by id	seed-raw-sql
+test/engine-parity/write-misc.test.ts	readLiveMember answers only an enabled, untombstoned member with its own groups, through live bindings	seed-raw-sql
+test/engine-parity/write-misc.test.ts	readFolderAccess reads the rules the readers meet and every pending prefix, and folderAccessForAll keeps the rules every identity meets	seed-raw-sql
+test/engine-parity/write-misc.test.ts	getWorktreeBinding reads the claimed binding with this host's paths, and null host columns for another host	seed-raw-sql
+test/engine-parity/write-misc.test.ts	isSourceClaimed is true for a source claimed at its current incarnation, false once the incarnation moves	seed-raw-sql

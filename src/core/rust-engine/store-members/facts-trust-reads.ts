@@ -4,15 +4,13 @@
  * `listUnpreviewedTrustFacts` (src/core/engine-sql/facts-doctor.ts) and `listRestatedPrivateCopies`
  * (src/core/engine-sql/facts-trust.ts).
  *
- * `listSingleFactMetadata` serves the remote provenance floor (`remoteProvenanceFloorSql`) through `storeFloorPolicy`, as
- * `findActiveSingleFact` does (a caller whose labelled-only grant or owner read changes the floor refuses), and refuses an
- * id that PGLite cannot bind as `int[]` (a fraction or a width past int4). Its SQL has no `ORDER BY`; the
+ * `listSingleFactMetadata` refuses the remote provenance floor (`remoteProvenanceFloorSql`), as `findActiveSingleFact`
+ * does, and an id that PGLite cannot bind as `int[]` (a fraction or a width past int4). Its SQL has no `ORDER BY`; the
  * store answers in id order. `listUnpreviewedTrustFacts` refuses a limit that is not a non-negative integer rather
  * than guess at PGLite's `LIMIT` error.
  */
 import type { BrainEngine } from '../../engine.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { storeFloorPolicy } from './private-provenance.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
 
@@ -20,12 +18,11 @@ const INT4_MIN = -2_147_483_648;
 const INT4_MAX = 2_147_483_647;
 
 export const listSingleFactMetadata: Member<'listSingleFactMetadata'> = (brain, opts) => {
+  if (opts.remoteFloor) refuseMember('listSingleFactMetadata', 'the remote provenance floor');
   if (opts.ids.some((id) => !Number.isInteger(id) || id < INT4_MIN || id > INT4_MAX)) {
     refuseMember('listSingleFactMetadata', 'an id that is not an int4');
   }
-  const remoteFloor = opts.remoteFloor ? storeFloorPolicy('listSingleFactMetadata') : undefined;
-  return storeCall({ member: 'listSingleFactMetadata' },
-    () => brain.listSingleFactMetadata({ sourceId: opts.sourceId, ids: opts.ids, remoteFloor }));
+  return storeCall({ member: 'listSingleFactMetadata' }, () => brain.listSingleFactMetadata({ sourceId: opts.sourceId, ids: opts.ids }));
 };
 
 export const listUnpreviewedTrustFacts: Member<'listUnpreviewedTrustFacts'> = (brain, limit) => {

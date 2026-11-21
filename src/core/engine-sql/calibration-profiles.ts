@@ -35,13 +35,11 @@ export interface CalibrationProfileRow {
 }
 
 /**
- * Which profile to read. `holder` unset reads any holder; `holders` with two or more names reads any of them. `sourceIds` (when set, even empty: an empty list matches
+ * Which profile to read. `holder` unset reads any holder. `sourceIds` (when set, even empty: an empty list matches
  * nothing) wins over `sourceId`; an empty `sourceId` is no filter.
  */
 export interface LatestCalibrationProfileSpec {
   holder?: string;
-  /** Owner-holder aliases: when more than one, the profile of any of them is read and `holder` is ignored. */
-  holders?: readonly string[];
   sourceId?: string;
   sourceIds?: readonly string[];
 }
@@ -89,7 +87,6 @@ export interface VoiceGateHealth {
 export async function getLatestCalibrationProfile(tx: Raw, spec: LatestCalibrationProfileSpec): Promise<CalibrationProfileRow | null> {
   const sourceIds = spec.sourceIds ? [...spec.sourceIds] : null;
   const sourceId = sourceIds === null && spec.sourceId ? spec.sourceId : null;
-  const holders = spec.holders && spec.holders.length > 1 ? [...spec.holders] : null;
   const rows = await tx.executeRaw<CalibrationProfileRow>(
     `SELECT id::text AS id, source_id, holder, wave_version, generated_at, published,
             total_resolved, brier, accuracy, partial_rate, grade_completion,
@@ -99,9 +96,8 @@ export async function getLatestCalibrationProfile(tx: Raw, spec: LatestCalibrati
       WHERE ($1::text IS NULL OR holder = $1)
         AND ($2::text[] IS NULL OR source_id = ANY($2::text[]))
         AND ($3::text IS NULL OR source_id = $3)
-        AND ($4::text[] IS NULL OR holder = ANY($4::text[]))
       ORDER BY generated_at DESC, id DESC LIMIT 1`,
-    [holders ? null : spec.holder ?? null, sourceIds, sourceId, holders],
+    [spec.holder ?? null, sourceIds, sourceId],
   );
   const row = rows[0];
   if (!row) return null;

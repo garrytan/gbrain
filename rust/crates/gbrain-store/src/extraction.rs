@@ -22,6 +22,7 @@ use crate::error::{INVALID_ARGUMENT, Result, StoreError};
 use crate::kv::{KvRead, KvWrite};
 use crate::page_columns::PageColumns;
 use crate::pages::{PageRecord, all_pages, read_page, write_page};
+use crate::sources::read_source;
 use crate::{Store, get_json, keys, put_json};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -48,22 +49,8 @@ fn record_key(page_id: u64) -> Vec<u8> {
     keys::id_key(keys::EXTRACTION, &[page_id])
 }
 
-/// The shadow seed (`seed.rs`): stores a page's extraction columns as another engine holds them.
-pub(crate) fn seed_record(
-    tx: &mut dyn KvWrite,
-    page_id: u64,
-    record: &ExtractionRecord,
-) -> Result<()> {
-    write_record(tx, page_id, record)
-}
-
 fn read_record(read: &dyn KvRead, page_id: u64) -> Result<ExtractionRecord> {
     Ok(get_json(read, &record_key(page_id))?.unwrap_or_default())
-}
-
-/// The page's `links_extracted_at` in microseconds; `None` is NULL.
-pub(crate) fn links_extracted_at_us(read: &dyn KvRead, page_id: u64) -> Result<Option<i64>> {
-    Ok(read_record(read, page_id)?.links_extracted_at_us)
 }
 
 fn write_record(tx: &mut dyn KvWrite, page_id: u64, record: &ExtractionRecord) -> Result<()> {
@@ -136,14 +123,6 @@ pub struct ExtractedRef {
     pub extracted_at: Option<String>,
 }
 
-/// One page of `readPageComparisonColumns`.
-#[derive(Debug, Clone, Default, Deserialize)]
-#[serde(default)]
-pub struct ComparisonRef {
-    pub slug: String,
-    pub source_id: String,
-}
-
 /// One ref of `markPagesAttendanceBlocked`.
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default)]
@@ -205,13 +184,18 @@ fn has_reserved_key(frontmatter: &Map<String, Value>) -> bool {
     RESERVED_KEYS.iter().any(|k| frontmatter.contains_key(*k))
 }
 
-/// The guest sources among the pages' sources (`guestSourceSql`: config `guest` is `true` or `"true"`, or the
-/// source has a guest row).
+/// The guest sources among the pages' sources: config `guest` is `true` or `"true"`
+/// (`config->>'guest' = 'true'`).
 pub(crate) fn guest_sources(read: &dyn KvRead, pages: &[PageRecord]) -> Result<BTreeSet<String>> {
     let ids: BTreeSet<&str> = pages.iter().map(|p| p.source_id.as_str()).collect();
     let mut guests = BTreeSet::new();
     for id in ids {
-        if crate::guest_sources::source_is_guest(read, id)? {
+        let guest = read_source(read, id)?.is_some_and(|s| match s.config.get("guest") {
+            Some(Value::Bool(b)) => *b,
+            Some(Value::String(s)) => s == "true",
+            _ => false,
+        });
+        if guest {
             guests.insert(id.to_string());
         }
     }
@@ -444,34 +428,6 @@ impl Store {
             }
             Ok(marked.len() as u64)
         })
-    }
-
-    /// `readPageComparisonColumns(refs)`: the shadow write comparison's read of three stored page
-    /// columns no other read returns. One row `{ source_id, slug, links_extracted_at,
-    /// links_attendance_blocked_revision, embedding_signature }` per ref that names a page
-    /// (soft-deleted ones included; a ref with no page has no row). `links_extracted_at` is the
-    /// microseconds since the epoch as text, the form the comparison reads the primary in; an
-    /// unset column is null. Read only.
-    pub fn read_page_comparison_columns(&self, refs: &[ComparisonRef]) -> Result<Vec<Value>> {
-        let read = self.read()?;
-        let mut rows = Vec::with_capacity(refs.len());
-        for r in refs {
-            let Some(page) = read_page(&*read, &r.source_id, &r.slug)? else {
-                continue;
-            };
-            let record = read_record(&*read, page.id)?;
-            let signature = read
-                .get(&crate::embeddings::signature_key(page.id))?
-                .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
-            rows.push(json!({
-                "source_id": page.source_id,
-                "slug": page.slug,
-                "links_extracted_at": record.links_extracted_at_us.map(|us| us.to_string()),
-                "links_attendance_blocked_revision": record.links_attendance_blocked_revision,
-                "embedding_signature": signature,
-            }));
-        }
-        Ok(rows)
     }
 
     /// `countStaleFrontmatterKeyPages({ sourceIds })`: `{ source_id, n }` per source that has live

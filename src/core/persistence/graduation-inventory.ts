@@ -8,8 +8,6 @@
 import type { BrainEngine } from '../engine.ts';
 import { opError } from '../ops/contract.ts';
 import { LATEST_VERSION } from '../migrate.ts';
-import type { CatalogForeignKey, CatalogRelation } from '../engine-sql/graduation-catalog.ts';
-import { refuseKeyspaceStore, rethrowCapabilityMissing } from '../rust-engine/errors.ts';
 import type { ColumnTransform, Inventory, InventoryClass, InventoryEntry, LossKind } from './engine-graduation.types.ts';
 
 type EngineKind = 'pglite' | 'postgres';
@@ -43,7 +41,6 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('access_policy_migrations', 'operational', 'In-flight folder-policy store switches (git and database) and their receipts.'),
     carry('access_policy_revisions', 'security', 'Folder-policy revision history: desired rules, change class, proposer and approver.'),
     carry('access_policy_state', 'security', 'One row per source with a folder policy; the lock row access_rules and its history hang off.'),
-    carry('access_read_log', 'operational', 'Member and audience read audit (who read which page ids, kept a year); dropping it would lose the record of who read what.'),
     carry('access_rules', 'security', 'Applied folder rules that pages.folder_rule_ids names; on a repo-less source they are the record.'),
     carry('access_tokens', 'security', 'Legacy bearer tokens and their unified grant columns; token hashes keep authorizing on the target.'),
     carry('belief_commit_marks', 'user_data', 'Belief ledger post-commit observations; without them carried events would read as unproven (W2 visibility).'),
@@ -102,7 +99,6 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('guest_sources', 'security', 'Which sources hold outside-guest notes, their writer list and tier ceiling; dropping it would let any writer add owner-tier pages there.'),
     carry('ingest_applied_captures', 'operational', 'Applied /ingest captures by job idempotency key, so a re-run or a replay of a capture after graduation still writes nothing.'),
     carry('ingest_log', 'operational', 'Ingestion log.'),
-    carry('learning_items', 'user_data', 'The learning ledger: what each night recorded and whether the owner was shown, kept, undid or answered it; that history cannot be rebuilt from the targets.'),
     carry('links', 'user_data', 'Page graph links.'),
     carry('link_edge_proposals', 'user_data', 'Relationship contradiction proposals with the user\'s accept/reject/undo decisions and the paid judge results behind them.'),
     carry('link_relationships', 'user_data', 'Temporal relationship state; recorded_at and retired_at keep when the brain first and last saw a relationship, which a rebuild cannot recover.'),
@@ -130,14 +126,9 @@ export const GRADUATION_INVENTORY: Inventory = {
     }),
     carry('minion_lease_pressure_log', 'operational', 'Lease pressure log.'),
     carry('minion_self_fix_log', 'operational', 'Self-fix log.'),
-    carry('model_batch_attempts', 'operational', 'Batch membership (#9820): which custom id of which batch carried which item, with its hold and settled cost; dropping it would leave sent batches unmatched and their holds unsettled.'),
-    carry('model_batch_items', 'user_data', 'Batch route items (#9820): each page or transcript request with its state and, until applied, its stored model answer; dropping them would resend paid requests or lose answers already paid for.'),
-    carry('model_batch_source_grants', 'user_data', 'The owner\'s consent for a private source to batch (#9820), bound to the source incarnation; dropping it only withholds batching, carrying it keeps the owner\'s choice.'),
-    carry('model_batches', 'operational', 'Batches sent to Anthropic (#9820) with provider id, state and money held and settled; dropping them would orphan open batches at the provider and their holds.'),
     carry('needs_rederive', 'user_data', 'Derived rows hidden by purge pending re-derivation (#5575); dropping them would resurface purged-derived content.'),
     carry('oauth_clients', 'security', 'OAuth clients and their grants; client secrets stay valid.'),
     carry('oauth_grant_audit', 'security', 'OAuth grant change audit trail.'),
-    carry('oauth_refresh_rotations', 'security', 'Rotated refresh token hashes per sign-in family; dropping them loses reuse detection and the short reuse grace (#9364).'),
     carry('oauth_tokens', 'security', 'Issued OAuth access and refresh token hashes.'),
     carry('op_checkpoint_paths', 'operational', 'Resumable operation checkpoints.'),
     carry('op_checkpoints', 'operational', 'Resumable operation checkpoints.'),
@@ -163,10 +154,8 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('page_segment_derivation_purges', 'operational', 'Recorded purge sweeps of segment derivation rows still in progress, with their cursor and claim; without them a graduated brain stops refusing claimed text and never finishes sweeping it out of copied derivation rows.'),
     carry('page_segment_texts', 'user_data', 'Segment texts of segmented page bodies, stored once per source; without them a large page has no body.'),
     carry('page_versions', 'user_data', 'Page revision history with attribution.'),
-    carry('page_write_guards', 'operational', 'Lock anchors a page write inserts and then locks (INSERT ... ON CONFLICT DO NOTHING, SELECT ... FOR UPDATE), per source incarnation and slug; they hold no data, so a lost row is made again by the next write. The Rust shadow seed does not copy them (a lock anchor, rust/docs/store/seed.md): the Rust store holds the same lock on the page key.'),
+    carry('page_write_guards', 'user_data', 'Page write guards per source incarnation and slug.'),
     carry('pages', 'user_data', 'Pages with ids, knowledge_revision, revision attribution and timestamps.'),
-    carry('people_candidate_labels', 'operational', 'Optional model labels for people candidates (paid); without them the cycle labels every candidate again.'),
-    carry('people_promotion_receipts', 'user_data', 'Receipts of the owner\'s people promotes: what each moved and created, so undo can reverse it exactly.'),
     carry('persistence_counters', 'operational', 'Request admission counters; carried and recomputable from the carried requests.'),
     carry('persistence_effects', 'operational', 'Postcommit outbox; orphaned claims reset so the target worker can claim them, delayed effects keep next_attempt_at.', {
       transforms: [
@@ -238,7 +227,6 @@ export const GRADUATION_INVENTORY: Inventory = {
     carry('wake_subscriptions', 'operational', 'Report-back watches (Wakeshift): open ones point at jobs minion_jobs carries and at Wakeshift subscriptions that outlive the move, so a wake still arrives after graduation.'),
     carry('wake_terms_acceptances', 'operational', 'Members\' acceptances of the operator\'s Wakeshift terms; dropping them would ask every member to agree again.'),
     carry('wanted_links', 'user_data', 'Unresolved authored links (wanted pages); the edge appears when the target page is written, so they are not re-derived without a full re-extraction.'),
-    carry('write_gate_hold_rechecks', 'operational', 'Held writes a purge kept for another page, waiting for the maintenance sweep to check them again; dropping them would leave a held write two side-by-side purges left behind in the database.'),
     carry('write_gate_holds', 'user_data', 'Facts and takes the write gate held for the owner\'s review (#5575); dropping them would lose content awaiting release or drop.'),
     carry('write_gate_receipts', 'user_data', 'Write-gate verdicts (flag/quarantine) per persisted row (#5575); dropping them would forget which agent-written instructions are unconfirmed.'),
 
@@ -256,9 +244,6 @@ export const GRADUATION_INVENTORY: Inventory = {
     entry('gbrain_cycle_locks', 'discard', 'operational', 'TTL run locks; every row is an orphan under the kernel lock.'),
     entry('budget_reservations', 'discard', 'operational', 'Daily-ledger holds (src/core/budget/daily-ledger.ts) that expire within minutes; budget_ledger carries the day\'s totals, so a hold dropped mid-graduation stays counted as reserved until its UTC day ends (only tightening that day\'s cap).'),
     entry('subagent_rate_leases', 'discard', 'operational', 'Job-owned concurrency leases that expire.'),
-    entry('engine_writer_coverage_gaps', 'discard', 'operational', 'Swap eligibility gap rows (shadow mode only): when the source brain could not record a writer; the target starts its own window.'),
-    entry('engine_writer_observations', 'discard', 'operational', 'Swap eligibility writer observations (shadow mode only): which processes wrote the source brain; the target starts its own window.'),
-    entry('engine_writer_sessions', 'discard', 'operational', 'Swap eligibility writing connections (shadow mode only, recorded by the writer hooks on the source brain); the target starts its own window.'),
     entry('persistence_consumers', 'discard', 'operational', 'Per-process consumer heartbeat rows (#6317): each is renewed every 10 s by a live process on the source host and lapses in 90 s; the target\'s consumers write their own rows.'),
     entry('sync_notifier_leases', 'discard', 'operational', 'Host notifier lease (GBRA-133): renewed every heartbeat by a live resident on the source engine and lapses in two; the target\'s residents claim their own.'),
     entry('sync_notifier_sources', 'discard', 'operational', 'Per-source notifier runtime state and coverage (GBRA-133), written by the source engine\'s resident; the target\'s resident re-observes HEAD, and a classic source\'s syncer host is recorded again by its next sync on the target (until then it reads not monitored).'),
@@ -275,25 +260,19 @@ export function expectedRelations(engine: EngineKind, inv: Inventory = GRADUATIO
   return inv.entries.filter(e => e.engines[engine]).map(e => e.relation).sort();
 }
 
-/**
- * Tables, partitioned tables, views, materialized views and foreign tables in the current schema. An engine whose
- * store keeps keyspaces, not relations (the Rust engine), refuses by name: graduation copies SQL relations only.
- */
-export async function listRelations(engine: BrainEngine): Promise<readonly CatalogRelation[]> {
-  const catalog = await engine.listCatalogRelations();
-  if (catalog.store !== 'sql') {
-    refuseKeyspaceStore('listRelations', `graduation copies SQL relations; this store keeps ${catalog.keyspaces.length} keyspaces of format ${catalog.formatVersion} instead`);
-  }
-  return catalog.relations;
+/** Tables, partitioned tables, views, materialized views and foreign tables in the current schema. */
+export async function listRelations(engine: BrainEngine): Promise<readonly { relation: string; kind: 'table' | 'view' }[]> {
+  const rows = await engine.executeRaw<{ relname: string; relkind: string }>(`SELECT c.relname, c.relkind::text AS relkind FROM pg_class c
+    JOIN pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname=current_schema() AND c.relkind IN ('r','p','v','m','f') AND NOT c.relispartition
+    ORDER BY c.relname COLLATE "C"`);
+  return rows.map(r => ({ relation: r.relname, kind: r.relkind === 'v' || r.relkind === 'm' ? 'view' : 'table' }));
 }
 
 async function schemaVersion(engine: BrainEngine): Promise<number | null> {
   try {
-    return await engine.readCatalogSchemaVersion();
-  } catch (e) {
-    rethrowCapabilityMissing(e);
-    return null;
-  }
+    const [row] = await engine.executeRaw<{ value: string }>("SELECT value FROM config WHERE key='version'");
+    return row ? Number(row.value) : null;
+  } catch { return null; }
 }
 
 /** Throws graduation_unclassified_table when the live relation set differs from the inventory for this engine. */
@@ -330,9 +309,19 @@ export async function assertRelationSet(engine: BrainEngine, kind: EngineKind, i
     });
 }
 
-/** Every FK constraint in the current schema. An engine that keeps no list of its references refuses by name. */
-export async function foreignKeys(engine: BrainEngine): Promise<readonly CatalogForeignKey[]> {
-  return engine.listCatalogForeignKeys();
+interface ForeignKey { name: string; child: string; parent: string; childColumns: string[]; parentColumns: string[] }
+
+/** Every FK constraint in the current schema, read from pg_constraint. */
+export async function foreignKeys(engine: BrainEngine): Promise<readonly ForeignKey[]> {
+  const rows = await engine.executeRaw<{ name: string; child: string; parent: string; child_cols: string; parent_cols: string }>(`SELECT c.conname AS name,
+      ch.relname AS child, pa.relname AS parent,
+      (SELECT json_agg(a.attname ORDER BY k.ord) FROM unnest(c.conkey) WITH ORDINALITY k(n,ord) JOIN pg_attribute a ON a.attrelid=c.conrelid AND a.attnum=k.n)::text AS child_cols,
+      (SELECT json_agg(a.attname ORDER BY k.ord) FROM unnest(c.confkey) WITH ORDINALITY k(n,ord) JOIN pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.n)::text AS parent_cols
+    FROM pg_constraint c JOIN pg_class ch ON ch.oid=c.conrelid JOIN pg_class pa ON pa.oid=c.confrelid
+    JOIN pg_namespace n ON n.oid=c.connamespace
+    WHERE c.contype='f' AND n.nspname=current_schema()
+    ORDER BY ch.relname COLLATE "C", c.conname COLLATE "C"`);
+  return rows.map(r => ({ name: r.name, child: r.child, parent: r.parent, childColumns: JSON.parse(r.child_cols), parentColumns: JSON.parse(r.parent_cols) }));
 }
 
 /** Kahn's algorithm over parent -> child edges (self-FKs ignored), ties broken by name; throws on a cycle. */

@@ -2,10 +2,8 @@ import { closeSync, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readF
 import { dirname } from 'node:path';
 import type { BrainEngine } from '../engine.ts';
 import { isEngineCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { chargeCapabilityRefusal, settleCapabilityRefusal } from './capability-retry.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { OperationError, opError } from '../ops/contract.ts';
-import { inStoredSlugScope } from './legacy-slug-put.ts';
 import { readFix } from '../ops/op-fix.ts';
 import type { Action } from '../agent-output.ts';
 import { pageIdentityError, rememberAcceptsPageCreatedSince } from './page-identity.ts';
@@ -46,12 +44,12 @@ import { assertManagedFilesystemWrite } from './filesystem-guard.ts';
 import { beforeStagePath, fileContentBytes, fileContentHash, hashDescriptor, hashFile, isStreamedContent, LARGE_FILE_MIN_BYTES, stageBeforeCopy, stageStreamedContent, type StreamedFileContent } from './large-file.ts';
 import { declarePublication, publicationTransaction } from './publication-deadline.ts';
 import { PAGE_CHANGED_DURING_PREPARATION_MESSAGE, writeFailureDiagnostic } from './verb-errors.ts';
-import { assertMutationProtocol, assertSharedSkillPersistence, declareDurablePersistence, isPersistenceDeclaration } from './protocol.ts';
+import { assertMutationProtocol, assertSharedSkillPersistence, declareDurablePersistence, isPersistenceDeclaration, PERSISTENCE_PROTOCOL_PREDICATE } from './protocol.ts';
 import { assertBundleRecoveryBinding, bundleFileHash, prepareBundleRecovery, publishStagedBundleFile, stageBundleFile, type MutationFile } from './bundle-files.ts';
 import { assertKnowledgePublicationAllowed } from '../shared-skills/knowledge-guard.ts';
 import { classifyMirrorPage, sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { headCommit, landedCommit, PENDING_IMPORT, SYNC_HELD } from './pending-import.ts';
-import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, sharedFileAudienceReason, type SharedFileAudienceReason, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, capabilityRefusalDetail, type CapabilityRefusalDetail, databaseRefusal, ownerExceptionFailure, stagingFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
+import { CANONICAL_FILE_MISSING, CHECKOUT_REFUSAL_ORIGINS, type CheckoutRefusalOrigin, GRANDFATHER_RETIRED, SOURCE_CHANGED_ORIGINS, type SourceChangedDetail, type SourceChangedOrigin, capabilityRefusalDetail, databaseRefusal, ownerExceptionFailure, stagingFailureDetail, withAttempt, type PublicationFailure, type PublicationFailureDetail, type PublicationStage } from './publication-failure.ts';
 import { SYNC_CURSOR_REPLACED, SYNC_PASS_SUPERSEDED } from './sync-checkpoint-replaced.ts';
 import { fenceFailureDetail } from '../fence-repair/refusal.ts';
 import { withdrawalFailureDetail } from '../facts/withdrawal.ts';
@@ -76,7 +74,7 @@ interface PreparedMutationBase {
   /** #7866: a content no-op whose chunks all hold a vector for their text: publication queues no embedding effect (`embedding_state: current`). */
   embeddingCurrent?: boolean;
   /** Why a page write bound to a worktree publishes no file (receipt `write_through.skipped`). */
-  databaseOnlyReason?: 'db_only' | 'unbound_source' | 'mirror_read_only' | 'sync_excluded' | 'shared_origin' | 'origin_twin' | 'detached' | 'committed_file' | 'foreign_checkout';
+  databaseOnlyReason?: 'db_only' | 'unbound_source' | 'mirror_read_only' | 'sync_excluded' | 'shared_origin' | 'origin_twin' | 'detached' | 'committed_file';
   /** #6517: the receipt's `write_through.warning` for a database-only publication, set by `validate` under the publication guards. */
   databaseOnlyWarning?: string;
   /**
@@ -231,10 +229,6 @@ function sourceChangedDetail(message: string): SourceChangedDetail | undefined {
   const { reason } = writeFailureDiagnostic('source_changed', message);
   return (SOURCE_CHANGED_ORIGINS as readonly string[]).includes(reason) ? { origin: reason as SourceChangedOrigin } : undefined;
 }
-function sharedFileAudienceDetail(error: OperationError): { origin: SharedFileAudienceReason } | undefined {
-  const origin = error.code === 'local_conflict' ? sharedFileAudienceReason({ origin: error.reason }) : undefined;
-  return origin ? { origin } : undefined;
-}
 function requestError(error: unknown): PublicationFailure {
   if (error instanceof OperationError) {
     // #6188: a typed fence refusal keeps its location in the bounded detail, which outlives receipt compaction.
@@ -245,9 +239,7 @@ function requestError(error: unknown): PublicationFailure {
       ?? (error.code === 'source_changed' && (error.reason === PENDING_IMPORT || error.reason === SYNC_HELD) ? { origin: error.reason } : undefined)
       ?? stagingFailureDetail(error)
       ?? capabilityRefusalDetail(error)
-      ?? (error.code === 'source_changed' ? sourceChangedDetail(error.message) : undefined)
-      // A shared-file audience refusal keeps its closed reason, so the stored response names the same cause.
-      ?? sharedFileAudienceDetail(error);
+      ?? (error.code === 'source_changed' ? sourceChangedDetail(error.message) : undefined);
     return { code: error.code, message: error.message, ...(detail ? { detail } : {}) };
   }
   const refusal = databaseRefusal(error);
@@ -395,22 +387,11 @@ export async function releaseChargedInterruption(engine: BrainEngine, row: Write
 export async function finishUnpublishedFailure(engine: BrainEngine, row: WriteRequest, error: unknown,
   stage: PublicationStage = 'publication'): Promise<WriteRequest> {
   // An engine that cannot yet record a publication step refused before anything published: the write goes back to
-  // queued under its own name, so no claim stays running and an engine that has the step can publish it. The same
-  // engine refuses again on every claim, so after PUBLICATION_CAPABILITY_ATTEMPTS the write ends failed with the typed
-  // refusal, and the writes queued behind it in its source go on. A refusal in preparation is not a publication step:
-  // it ends failed below, typed, in one attempt.
+  // queued under its own name, so no claim stays running and a later engine that has the step publishes it. A refusal
+  // in preparation is not a publication step: it ends failed below, typed, in one attempt.
   if (stage === 'publication' && isEngineCapabilityRefusal(error)) {
-    const charge = chargeCapabilityRefusal(row.id);
-    if (charge.release) {
-      await releaseUnpublishedClaim(engine, row, 'engine_capability_missing');
-      return (await getWriteRequestById(engine, row.id))!;
-    }
-    const refused = withAttempt(requestError(error), stage, engine);
-    const done = await completeThroughTypedMembers(engine, row, { ...refused,
-      message: `${refused.message} It was refused at publication on ${charge.attempts} claims, the limit (${charge.limit}); it is not claimed again.`,
-      ...(refused.detail ? { detail: { ...(refused.detail as CapabilityRefusalDetail), attempts: charge.attempts, limit: charge.limit } } : {}) });
-    if (isTerminal(done)) settleCapabilityRefusal(row.id);
-    return done;
+    await releaseUnpublishedClaim(engine, row, 'engine_capability_missing');
+    return (await getWriteRequestById(engine, row.id))!;
   }
   const charged = await releaseChargedInterruption(engine, row, error, stage);
   if (charged) return charged;
@@ -575,7 +556,11 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       }
       // Recheck after native exclusion, before reserving or touching any sink.
       // A terminal receipt may still own unresolved physical cleanup.
-      if (await (await engine.publicationJournalStore()).recoveryBlocker(row.worktree_id!, row.id)) {
+      const blocked = await engine.executeRaw(`SELECT 1 FROM persistence_requests
+        WHERE worktree_id=$1::uuid AND id<>$2::uuid AND recovery IS NOT NULL
+        UNION ALL SELECT 1 FROM persistence_effects WHERE worktree_id=$1::uuid AND recovery IS NOT NULL LIMIT 1`,
+      [row.worktree_id, row.id]);
+      if (blocked.length) {
         await releaseUnpublishedClaim(engine, row, 'recovery_required');
         return (await getWriteRequestById(engine, row.id))!;
       }
@@ -645,9 +630,8 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
     }
     const done = await publicationTransaction(engine, async tx => {
       await declarePublication(tx);
-      const journal = await tx.publicationJournalStore();
-      const liveBinding = await guardOwnership(tx, journal, row, hostId);
-      if (prepared.sourceExclusive && !prepared.exclusiveSources?.length) await tx.lockSourceForUpdate(row.source_id);
+      const liveBinding = await guardOwnership(tx, row, hostId);
+      if (prepared.sourceExclusive && !prepared.exclusiveSources?.length) await tx.executeRaw('SELECT id FROM sources WHERE id=$1 FOR UPDATE', [row.source_id]);
       if (prepared.exclusiveSources?.length) await lockCoreSources(tx, prepared.sourceExclusive ? [row.source_id, ...prepared.exclusiveSources] : prepared.exclusiveSources);
       if (binding && String(liveBinding?.owner_epoch) !== String(binding.owner_epoch)) throw opError('owner_unavailable', 'Owner epoch changed before publication.',
         `Source ${row.source_id}'s canonical owner changed (a transfer or re-claim) after request ${row.request_id} was prepared, so this host published nothing for it. Inspect the owner and the request before resubmitting; do not claim or transfer the source to push this write through.`,
@@ -658,7 +642,7 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
       // A file publication stamps `publication_started` on the row lock it takes anyway; the stamp lives and dies
       // with this transaction either way (control.ts reads a rolled-back stamp as "never started").
       const current = recovery
-        ? await journal.markPublicationStarted(row.id)
+        ? (await tx.executeRaw<WriteRequest>('UPDATE persistence_requests SET publication_started=true WHERE id=$1::uuid RETURNING *', [row.id]))[0]
         : await tx.lockWriteRequest(row.id);
       if (!current || current.execution_token !== row.execution_token || current.state !== 'running') throw opError('write_claim_lost', 'Execution claim changed before publication.',
         `Another worker took over request ${row.request_id} (its execution claim expired or was reassigned) before this attempt published, so this attempt wrote nothing and the current holder decides the outcome. Inspect the request rather than resubmitting it.`,
@@ -808,11 +792,6 @@ export async function publishMutation(engine: BrainEngine, row: WriteRequest, pr
 
 export async function recoverPublication(engine: BrainEngine, id: string, hostId = hostIdFor(engine), alreadyLocked = false,
   terminalError?: PublicationFailure, capacityAlreadyHeld = false, hooks: PublicationHooks = {}): Promise<WriteRequest> {
-  const request = await getWriteRequestById(engine, id);
-  return inStoredSlugScope(request ?? { operation: '', slug: '' }, () => recoverPublicationRow(engine, id, hostId, alreadyLocked, terminalError, capacityAlreadyHeld, hooks));
-}
-async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: string, alreadyLocked: boolean,
-  terminalError: PublicationFailure | undefined, capacityAlreadyHeld: boolean, hooks: PublicationHooks): Promise<WriteRequest> {
   let row = await getWriteRequestById(engine, id);
   if (!row) throw opError('not_found', 'Write request not found.',
     'The write request is no longer in the journal (it was compacted or never existed), so there is nothing to recover. Inspect the canonical owners for requests that still need recovery.',
@@ -828,7 +807,9 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
   const releaseCapacity = capacityAlreadyHeld ? null : tryAcquirePublicationCapacity(engine);
   try {
     if (!capacityAlreadyHeld && !releaseCapacity) {
-      return await (await engine.publicationJournalStore()).blockCapacity(id) ?? row;
+      const [blocked] = await engine.executeRaw<WriteRequest>(`UPDATE persistence_requests SET blocked_reason='writer_pool_capacity',updated_at=now()
+        WHERE id=$1::uuid AND recovery IS NOT NULL AND state IN ('running','recovering') AND ${PERSISTENCE_PROTOCOL_PREDICATE} RETURNING *`, [id]);
+      return blocked ?? row;
     }
     if (!isTerminal(row)) await upgradeRecoveryStaging(engine, 'persistence_requests', id, row.worktree_id!, 'restore');
     const adoption = isTerminal(row) ? null : await adoptionRecoveryEvidence(engine, row, binding);
@@ -836,10 +817,9 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
     const pinned = adoptionPin(row);
     row = await engine.transaction(async tx => {
       await declareDurablePersistence(tx);
-      const journal = await tx.publicationJournalStore();
-      await journal.shareWorktree(row!.worktree_id!);
+      await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE', [row!.worktree_id]);
       await lockCounters(tx, ['brain', principalKey(requestPrincipal(row!)), `worktree:${row!.worktree_id}`]);
-      const current = (await tx.lockWriteRequest(id))!;
+      const [current] = await tx.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE id=$1::uuid FOR UPDATE', [id]);
       if (!current.recovery) return current;
       // #8869: the adoption proof was read before this transaction; a request or HEAD that moved since leaves the recovery pending.
       if (adoption && !isTerminal(current) && (adoptionPin(current) !== pinned || await headCommit(adoption.root) !== adoption.head)) throw opError('recovery_required',
@@ -849,7 +829,7 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
       const records = recoveryFiles(current.recovery);
       let landed: string | null = null;
       if (isBundleRecovery(current.recovery)) {
-        const owner = await guardOwnership(tx, journal, current, hostId);
+        const owner = await guardOwnership(tx, current, hostId);
         if (!owner) throw opError('owner_unavailable', 'Skill recovery requires its canonical owner.',
           `This host no longer holds source ${current.source_id}'s current owner epoch, so shared-skill request ${current.request_id} stays recovering until its owner finishes it. Inspect the owner; its resident writer finishes the recovery.`,
           { fix: ownerStatusFix(current.source_id) });
@@ -904,7 +884,10 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
       catch (error) {
         if (!(error instanceof OperationError) || !['unexpected_staging_bytes','unexpected_file_bytes','storage_error'].includes(error.code)) throw error;
         const reason = error.code === 'unexpected_staging_bytes' ? error.code : 'unexpected_file_bytes';
-        return (await journal.blockRecovery(id, reason))!;
+        const [blocked] = await tx.executeRaw<WriteRequest>(`UPDATE persistence_requests SET
+          state=CASE WHEN state IN ('committed','conflict','failed','cancelled') THEN state ELSE 'recovering' END,
+          blocked_reason=$2,updated_at=now() WHERE id=$1::uuid RETURNING *`, [id, reason]);
+        return blocked;
       }
       // A delivered or durable terminal outcome is immutable. Only its known
       // temporary files are cleaned; its canonical file is never restored.
@@ -921,8 +904,12 @@ async function recoverPublicationRow(engine: BrainEngine, id: string, hostId: st
       // G7b: a door commit that landed before its row is named on the receipt, whatever the replay's outcome.
       const kept = landed ? { persistence: { git_state: 'committed', git_commit: landed, landed_before_row: true } } : null;
       if (failure && !replayLanded) return completeWrite(tx, current, failureState(failure.code), kept ?? {}, failure);
-      for (const key of ['brain', `worktree:${current.worktree_id}`]) await tx.addPersistenceCounters(key, { recovery_bytes: -Number(current.recovery_bytes) });
-      return (await journal.requeueRecovered(id, kept, failure !== undefined))!;
+      for (const key of ['brain', `worktree:${current.worktree_id}`]) await tx.executeRaw('UPDATE persistence_counters SET recovery_bytes=recovery_bytes-$2 WHERE key=$1', [key, Number(current.recovery_bytes)]);
+      const [queued] = await tx.executeRaw<WriteRequest>(`UPDATE persistence_requests SET state='queued',execution_token=NULL,
+        claim_expires_at=NULL,recovery=NULL,recovery_bytes=0,publication_started=false,blocked_reason=NULL,outcome=COALESCE($2::text::jsonb,outcome),
+        ${failure ? 'error_code=NULL,error_message=NULL,error_detail=NULL,' : ''}updated_at=now()
+        WHERE id=$1::uuid RETURNING *`, [id, kept ? JSON.stringify(kept) : null]);
+      return queued;
     });
     if (isTerminal(row) && row.blocked_reason !== 'unexpected_staging_bytes') {
       await faultPoint('publication_recovery:before_clear', { requestId: row.request_id, sourceId: row.source_id, operation: row.operation });

@@ -38,19 +38,11 @@
  * the live path; integrity failure is fail-closed.
  *
  * Published asset matrix mirrors `.github/workflows/release.yml`:
- *   darwin-arm64 → gbrain-darwin-arm64 (+ gbrain-darwin-arm64.tar.xz)
- *   linux-x64    → gbrain-linux-x64    (+ gbrain-linux-x64.tar.xz)
- *
- * The `.tar.xz` archive holds one file, `gbrain`, byte-identical to the raw
- * binary, and carries its own build-provenance attestation. When the release has
- * it and this machine can unpack it (system tar, plus xz on Linux), the update
- * downloads the archive (about a quarter of the bytes), verifies the archive's
- * attestation, unpacks it and continues as above. A missing archive, a failed
- * archive download or a failed unpack falls back to the raw binary; an archive
- * that fails its attestation does not.
+ *   darwin-arm64 → gbrain-darwin-arm64
+ *   linux-x64    → gbrain-linux-x64
  */
 
-import { chmodSync, closeSync, fsyncSync, lstatSync, mkdtempSync, openSync, readFileSync, realpathSync, renameSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, closeSync, fsyncSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { execFileSync } from './spawn.ts';
 import { createHash } from 'node:crypto';
@@ -88,8 +80,7 @@ export type BinarySelfUpdateReason =
   | 'integrity_failed'
   | 'version_mismatch'
   | 'smoke_failed'
-  | 'replace_failed'
-  | 'managed_by_homebrew';
+  | 'replace_failed';
 
 /** One attested subject: an artifact name + its SHA-256 (hex, no `sha256:` prefix). */
 export interface AttestedSubject {
@@ -119,26 +110,6 @@ export function expectedAssetName(platform: NodeJS.Platform, arch: NodeJS.Archit
   if (platform === 'darwin' && arch === 'arm64') return 'gbrain-darwin-arm64';
   if (platform === 'linux' && arch === 'x64') return 'gbrain-linux-x64';
   return null;
-}
-
-/** The compressed archive of the same binary, or null when no asset is published. */
-export function expectedArchiveName(platform: NodeJS.Platform, arch: NodeJS.Architecture): string | null {
-  const name = expectedAssetName(platform, arch);
-  return name ? `${name}.tar.xz` : null;
-}
-
-/** The command that upgrades a Homebrew install; the self-updater never replaces a binary Homebrew owns. */
-export const HOMEBREW_UPGRADE_COMMAND = 'brew upgrade gbrain && gbrain post-upgrade';
-
-/** True when `path` resolves into a Homebrew Cellar keg for gbrain. */
-export function isHomebrewManaged(path: string): boolean {
-  let real: string;
-  try {
-    real = realpathSync(path);
-  } catch {
-    return false;
-  }
-  return /\/Cellar\/gbrain\//.test(real);
 }
 
 /** Pick the download URL for this platform/arch from a release's asset list. */
@@ -180,12 +151,6 @@ export interface BinarySelfUpdateDeps {
    * against crafted attestation data (the network is the only mocked seam).
    */
   fetchAttestation?: (digest: string) => Promise<ParsedAttestation[] | null>;
-  /** Whether this machine can unpack a `.tar.xz`. Default: `tar` on PATH, plus `xz` on Linux (GNU tar shells out to it). */
-  archiveSupported?: (platform: NodeJS.Platform) => boolean;
-  /** Unpack the archive's single `gbrain` entry to `destPath`. Default runs the system tar. Throws on failure. */
-  extractArchive?: (archivePath: string, destPath: string) => void;
-  /** Whether `targetPath` belongs to a Homebrew install. Default: `isHomebrewManaged`. */
-  homebrewManaged?: (targetPath: string) => boolean;
   platform?: NodeJS.Platform;
   arch?: NodeJS.Architecture;
 }
@@ -277,32 +242,6 @@ function defaultCheckVersion(stagedPath: string, expectedVersion: string): boole
   }
 }
 
-function defaultArchiveSupported(platform: NodeJS.Platform): boolean {
-  return Bun.which('tar') !== null && (platform !== 'linux' || Bun.which('xz') !== null);
-}
-
-/**
- * Unpack only the `gbrain` entry into a private directory beside `destPath`, require a regular file, then move it to
- * `destPath`. -o (no-same-owner in both GNU tar and bsdtar) keeps a root-run update from taking the build runner's uid.
- */
-export function defaultExtractArchive(archivePath: string, destPath: string): void {
-  const dir = mkdtempSync(join(dirname(destPath), '.gbrain-unpack.'));
-  try {
-    execFileSync('tar', ['-xJof', archivePath, '-C', dir, 'gbrain'], { stdio: 'ignore', timeout: 120_000 });
-    const out = join(dir, 'gbrain');
-    if (!lstatSync(out).isFile()) throw new Error('archive entry gbrain is not a regular file');
-    const fd = openSync(out, 'r+');
-    try {
-      fsyncSync(fd);
-    } finally {
-      closeSync(fd);
-    }
-    renameSync(out, destPath);
-  } finally {
-    rmSync(dir, { recursive: true, force: true });
-  }
-}
-
 export function defaultComputeDigest(path: string): string {
   return createHash('sha256').update(readFileSync(path)).digest('hex');
 }
@@ -337,68 +276,27 @@ export function parseAttestationBundle(bundle: any): ParsedAttestation | null {
   }
 }
 
-/**
- * Reads the build-provenance attestations GitHub holds for a SHA-256. When GH_TOKEN or GITHUB_TOKEN is set it is sent
- * as a bearer token first, because unauthenticated calls share GitHub's 60-an-hour limit per IP address, which CI
- * runners exhaust; with neither set the call stays keyless. Any authenticated attempt that yields no usable attestation
- * (a refused or rate-limited token, a token that is not a valid header value, a network error) is followed by one
- * keyless attempt, so an ambient token never blocks a read the keyless call can make.
- * Returns null when no attempt yields a usable attestation, after telling `onUnavailable` why each attempt failed: the
- * HTTP status with the rate-limit headers, or the error. An attempt with the token reports only that it failed, because a
- * header error can quote the token, and Bun's verbose fetch logging stays off for these requests, so the token is never
- * printed or part of that detail.
- */
-export async function defaultFetchAttestation(
-  digest: string,
-  onUnavailable?: (detail: string) => void,
-): Promise<ParsedAttestation[] | null> {
-  const token = process.env.GH_TOKEN?.trim() || process.env.GITHUB_TOKEN?.trim() || '';
-  const failures: string[] = [];
-  for (const auth of token ? [true, false] : [false]) {
-    const label = auth ? 'with a GitHub token' : 'no GitHub token';
-    try {
-      const res = await fetch(`${ATTESTATION_API_BASE}${digest}`, {
-        headers: {
-          'User-Agent': 'gbrain-self-upgrade',
-          Accept: 'application/vnd.github+json',
-          ...(auth ? { Authorization: `Bearer ${token}` } : {}),
-        },
-        signal: AbortSignal.timeout(10_000),
-        verbose: false,
-      });
-      // 404 (no attestation), 403/429 (rate limit), any non-2xx → "unavailable"
-      // (caller fails closed), never "verified".
-      if (!res.ok) {
-        const remaining = res.headers.get('x-ratelimit-remaining');
-        const reset = Number(res.headers.get('x-ratelimit-reset'));
-        failures.push(
-          [
-            `HTTP ${res.status} from the GitHub attestation API (${label})`,
-            remaining === null ? null : `x-ratelimit-remaining ${remaining}`,
-            Number.isFinite(reset) && reset > 0 ? `x-ratelimit-reset ${new Date(reset * 1000).toISOString()}` : null,
-          ].filter(Boolean).join(', '),
-        );
-        continue;
-      }
-      const data = (await res.json()) as any;
-      const raw = Array.isArray(data?.attestations) ? data.attestations : [];
-      const parsed = raw
-        .map((a: any) => parseAttestationBundle(a?.bundle))
-        .filter((p: ParsedAttestation | null): p is ParsedAttestation => p !== null);
-      if (parsed.length > 0) return parsed;
-      // Reachable but no usable attestation (none, or only malformed bundles) is
-      // also unavailable.
-      failures.push(`the GitHub attestation API returned no usable build attestation (${label})`);
-    } catch (err) {
-      failures.push(
-        auth
-          ? `the GitHub attestation API could not be read (${label})`
-          : `the GitHub attestation API could not be read (${label}): ${err instanceof Error ? err.message : String(err)}`,
-      );
-    }
+export async function defaultFetchAttestation(digest: string): Promise<ParsedAttestation[] | null> {
+  try {
+    const res = await fetch(`${ATTESTATION_API_BASE}${digest}`, {
+      headers: { 'User-Agent': 'gbrain-self-upgrade', Accept: 'application/vnd.github+json' },
+      signal: AbortSignal.timeout(10_000),
+    });
+    // 404 (no attestation), 403 (unauthenticated rate limit, 60/hr), any non-2xx
+    // → treat as "unavailable" (caller fails closed), never as "verified".
+    if (!res.ok) return null;
+    const data = (await res.json()) as any;
+    const raw = Array.isArray(data?.attestations) ? data.attestations : [];
+    const parsed = raw
+      .map((a: any) => parseAttestationBundle(a?.bundle))
+      .filter((p: ParsedAttestation | null): p is ParsedAttestation => p !== null);
+    // Distinguish "endpoint reachable but no usable attestation" (null →
+    // unavailable) from "reachable with data" (return the list, possibly empty
+    // only if all bundles were malformed, which we also treat as unavailable).
+    return parsed.length > 0 ? parsed : null;
+  } catch {
+    return null;
   }
-  onUnavailable?.(failures.join('; '));
-  return null;
 }
 
 /**
@@ -466,16 +364,10 @@ export async function runBinarySelfUpdate(
   const checkVersion = deps.checkVersion ?? defaultCheckVersion;
   const computeDigest = deps.computeDigest ?? defaultComputeDigest;
   const fetchAttestation = deps.fetchAttestation ?? defaultFetchAttestation;
-  const archiveSupported = deps.archiveSupported ?? defaultArchiveSupported;
-  const extractArchive = deps.extractArchive ?? defaultExtractArchive;
-  const homebrewManaged = deps.homebrewManaged ?? isHomebrewManaged;
 
   const assetName = expectedAssetName(platform, arch);
   if (!assetName) {
     return { ok: false, reason: 'unsupported_platform' };
-  }
-  if (homebrewManaged(targetPath)) {
-    return { ok: false, reason: 'managed_by_homebrew', error: `Homebrew owns this binary; run: ${HOMEBREW_UPGRADE_COMMAND}`, asset: assetName };
   }
 
   const release = await fetchRelease();
@@ -491,44 +383,19 @@ export async function runBinarySelfUpdate(
 
   // Stage in a temp sibling so the rename is same-filesystem (atomic).
   const staged = join(dirname(targetPath), `.${assetName}.tmp.${process.pid}.${_tmpCounter++}`);
-
-  // Prefer the compressed archive. Its attestation is checked before it is unpacked, and a failed check is final;
-  // only a missing archive, a failed download or a failed unpack falls back to the raw binary.
-  let verified = false;
-  const archiveName = expectedArchiveName(platform, arch)!;
-  const archiveUrl = release.assets.find((a) => a.name === archiveName)?.url;
-  if (archiveUrl && archiveSupported(platform)) {
-    const stagedArchive = `${staged}.tar.xz`;
-    try {
-      await download(archiveUrl, stagedArchive);
-      const archiveFailure = await verifyIntegrity(stagedArchive, archiveName, computeDigest, fetchAttestation);
-      if (archiveFailure) {
-        return { ok: false, reason: archiveFailure, asset: archiveName, targetVersion };
-      }
-      extractArchive(stagedArchive, staged);
-      verified = true;
-    } catch {
-      safeUnlink(staged);
-    } finally {
-      safeUnlink(stagedArchive);
-    }
+  try {
+    await download(url, staged);
+  } catch (e) {
+    safeUnlink(staged);
+    return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName, targetVersion };
   }
 
-  if (!verified) {
-    try {
-      await download(url, staged);
-    } catch (e) {
-      safeUnlink(staged);
-      return { ok: false, reason: 'download_failed', error: errMsg(e), asset: assetName, targetVersion };
-    }
-
-    // Integrity BEFORE chmod/exec: never make an unverified binary executable and
-    // never run its `--version` smoke test. Fail-closed on unavailable or mismatch.
-    const integrityFailure = await verifyIntegrity(staged, assetName, computeDigest, fetchAttestation);
-    if (integrityFailure) {
-      safeUnlink(staged);
-      return { ok: false, reason: integrityFailure, asset: assetName, targetVersion };
-    }
+  // Integrity BEFORE chmod/exec: never make an unverified binary executable and
+  // never run its `--version` smoke test. Fail-closed on unavailable or mismatch.
+  const integrityFailure = await verifyIntegrity(staged, assetName, computeDigest, fetchAttestation);
+  if (integrityFailure) {
+    safeUnlink(staged);
+    return { ok: false, reason: integrityFailure, asset: assetName, targetVersion };
   }
 
   try {

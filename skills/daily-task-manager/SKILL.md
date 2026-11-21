@@ -1,7 +1,6 @@
 ---
 name: daily-task-manager
 version: 2.0.0
-audience: owner
 description: |
   Task lifecycle management with stable task IDs. Add, complete, defer, remove,
   and review tasks with deterministic action routing and fail-closed ambiguity
@@ -18,6 +17,7 @@ tools:
   - put_page
   - add_timeline_entry
 mutating: true
+upstream: daily-task-manager@fc834ee
 ---
 
 # Daily Task Manager
@@ -44,7 +44,7 @@ For `review`, return the grouped active-task list instead of a single task_id. W
 
 ## Tool Interface
 
-Use ONLY the declared tools. `get_page("ops/tasks")` to read, `put_page("ops/tasks", …)` to write, `add_timeline_entry` for the audit trail, `search` for cross-referencing. Do not shell out to `gbrain` CLI verbs from this skill; the tools are the interface. (When the user runs this manually outside an agent, the CLI equivalents are `gbrain get ops/tasks` / `gbrain put ops/tasks` — equivalents only, not the skill's interface. Put it back to the source the `get` read it from: add `--source-id <that source>`, or the put is refused when `ops/tasks` lives in another source.)
+Use ONLY the declared tools. `get_page("ops/tasks")` to read, `put_page("ops/tasks", …)` to write, `add_timeline_entry` for the audit trail, `search` for cross-referencing. Do not shell out to `gbrain` CLI verbs from this skill; the tools are the interface. (When the user runs this manually outside an agent, the CLI equivalents are `gbrain get ops/tasks` / `gbrain put ops/tasks` — equivalents only, not the skill's interface.)
 
 ## Action Routing
 

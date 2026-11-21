@@ -22,6 +22,7 @@ import { parseMarkdown, resolveParsedSubtype, serializePageToMarkdown, type Pars
 import { keepStoredStamps } from './align-stored.ts';
 import { resolveSlugForPath, slugifyPath, isCodeFilePath, isImageFilePath } from '../sync.ts';
 import { prepareManagedSyncImage } from './sync-image.ts';
+import { SOURCE_CONFIG_OBJECT_SQL } from '../source-config-sql.ts';
 import { sameCanonicalImport } from '../page-state/import-guard.ts';
 import { assertPageRevision } from '../page-state/types.ts';
 import { sealImportedPage, sealPageTextProjection } from '../page-state/projections.ts';
@@ -31,12 +32,10 @@ import { fenceBody, withoutBody } from '../page-body/page-shape.ts';
 import { pipelined, transactionMemo } from '../page-state/transactions.ts';
 import { prepareCanonicalProjections } from './canonical-projections.ts';
 import { sliceMemo } from './slice-memo.ts';
-import { foreignCheckout } from './git-durability-policy.ts';
 import { withoutSafetyAssessments } from './reconcile-safety.ts';
 import { digest, sha256 } from './digest.ts';
 import { preserveProtectedTakes } from './protected-takes.ts';
 import { getWorktreeBinding } from './ownership.ts';
-import { storedWriterReadsHeld } from './page-visibility.ts';
 import { sourceMirrorReadOnly } from './mirror-read-only.ts';
 import { writeThroughConfigured } from './switches.ts';
 import { isSourceDbOnlySlug } from './source-storage.ts';
@@ -67,7 +66,7 @@ import { frontmatterSlugConflictMessage } from './verb-errors.ts';
 import { chunkerStamp } from '../chunkers/code.ts';
 import { addFencesNormalized, clearGitHold, clearGitHoldRetryPaths, countGitHolds, recordSyncImportProvenance, settledDeletionHolds, type DeletionCandidate, type FencesTally, syncDiskProvenance, syncImportParser, syncImportParserFor, type SyncImportProvenanceBase } from './sync-holds.ts';
 import { clearSyncSlice, writeSyncSlice, type SyncSliceState } from './sync-slices.ts';
-import { CHECKPOINT_MOVED_MESSAGE, emptySyncScope, slugModeMismatchCause } from './sync-slug-mode.ts';
+import { CHECKPOINT_MOVED_MESSAGE, emptySyncScope, pinnedSlugModeMismatch, slugModeMismatchCause } from './sync-slug-mode.ts';
 import { readPagePurgeTombstones } from './page-purge.ts';
 import { recordSyncDeleteTombstone } from './sync-delete-tombstones.ts';
 import { fenceWhere } from '../fence-repair/refusal.ts';
@@ -80,8 +79,6 @@ import { VERSION } from '../../version.ts';
 import { bindOrigin } from './origin-guard.ts';
 import { segmentedOutcome } from './searchable.ts';
 import { isQuarantined } from '../quarantine.ts';
-import { HELD_DELETION_HEAD_MOVED } from './sync-page-fault.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 /** The options that select a managed sync cursor (its key), recorded so a refusal can print the exact retry. */
 export interface SyncCursorOptions { full: boolean; workingTree: boolean; srcSubpath: string | null; exclude: string[]; includeHidden: string[]; strategy: string | null }
@@ -148,8 +145,6 @@ export interface PassStamp {
   retryTaken: string[]; releasedHolds: string[];
   /** GBRA-133: deleted-side holds whose file is gone; the stamp releases those whose page is no longer live. */
   deletionCandidates?: DeletionCandidate[];
-  /** LC-1: the level's removal-pending paths (sync-removal-pending.ts), recorded on the converged stamp. */
-  removalPending?: Array<{ path: string; stat: string }> | null;
   selectionFp: string; parserFp: string; pack: string | null;
   /** The pass ran a full round (resets `passes_since_full`). */
   full: boolean;
@@ -161,8 +156,6 @@ export interface PassStamp {
   rescreen?: true;
   /** #6926, folded into 4b: the stamp rides the round's last import (sync-pass-fold.ts), with what its proof needs of the round. */
   fold?: PassFold;
-  /** GST-3534: the HEAD the pass saw past the commit it stamps (an older commit a confirm read settled); the stamp records the marker. */
-  behind?: string;
 }
 /**
  * #5984: the source-wide part of sync validation (managed mode, configured
@@ -176,7 +169,11 @@ export interface PassStamp {
  */
 export interface SyncCursorFence { run_id: string; request_id: string | null; group: string[] | null; index: string | number | null }
 async function readSyncCursorFence(tx: BrainEngine, cursorKey: string): Promise<SyncCursorFence | undefined> {
-  const [held] = await syncRows<SyncCursorFence>(tx, 'sync_cursor_fence', [cursorKey]);
+  const [held] = await tx.executeRaw<SyncCursorFence>(
+    `SELECT completed_keys->0->>'runId' AS run_id,completed_keys->0->'pending'->>'requestId' AS request_id,completed_keys->0->>'index' AS index,
+      (SELECT jsonb_agg(m->>'requestId') FROM (SELECT m FROM jsonb_array_elements(COALESCE(completed_keys->0->'group','[]'::jsonb)) m
+        UNION ALL SELECT m FROM jsonb_array_elements(COALESCE(completed_keys->0->'window','[]'::jsonb)) g, jsonb_array_elements(g) m) members) AS group
+     FROM op_checkpoints WHERE op='managed-sync' AND fingerprint=$1 FOR KEY SHARE`, [cursorKey]);
   return held;
 }
 const sharedValidations = new WeakMap<object, Map<string, Promise<SyncCursorFence | null>>>();
@@ -197,7 +194,7 @@ async function sourceSyncChecks(tx: BrainEngine, row: WriteRequest, p: SyncInten
   const [, , held] = await pipelined(tx, [
     () => assertManagedSyncActive(tx, true),
     async () => {
-      const [configuredSource] = await syncRows<{ local_path: string | null }>(tx, 'source_local_path_shared', [row.source_id]);
+      const [configuredSource] = await tx.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1 FOR SHARE', [row.source_id]);
       assertConfiguredSyncRoot(root, configuredSource?.local_path ?? null);
     },
     () => p.passId || !p.cursorKey ? Promise.resolve(undefined) : readSyncCursorFence(tx, p.cursorKey),
@@ -333,7 +330,7 @@ export function screenSyncImport(input: SyncImportScreenInput): { screen: Import
   const newerWorkingTree = !input.companyApproval && !!base && !input.lineEndingOnly && input.rawHash !== sha256(content) && !sameCanonicalImport(base, parsedInput);
   const gateSource = input.writeGateSource;
   const gateTrust = gateSource ? ownerPageTrust({ frontmatter: parsedInput.frontmatter, sourceConfig: gateSource.config, channel: 'managed_sync_import', sourceUri: sourcePath }) : null;
-  const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: resolveSlugForPath(sourcePath), createsPage: !snapshot, fences: 'coordinated', holdNoncanonicalPrivate: true,
+  const screen = screenImportContent({ content, path: `${slug}.md`, activePack, expectedSlug: resolveSlugForPath(sourcePath), fences: 'coordinated', holdNoncanonicalPrivate: true,
     ...(input.normalize === false ? { normalize: false } : {}),
     slugExempt: declared => snapshot?.page.source_path != null && syncOriginPath(snapshot.page.source_path) === syncOriginPath(sourcePath) && declared === snapshot.page.slug,
     slugConflictMessage: (found, expected) => frontmatterSlugConflictMessage(sourcePath, found, expected),
@@ -396,7 +393,8 @@ async function resolveSyncOrigin(engine: BrainEngine, row: WriteRequest, p: Sync
   let working = p.working;
   if (p.kind === 'managed_sync_delete' && working === undefined && !p.passId) {
     enterClaimStep(clock, 'manifest_entry', undefined, 'db');
-    const [manifest] = await syncRows<{ entry: { path: string; sourcePath: string; action: string; working: boolean; pageId?: number | null } }>(engine, 'manifest_entry', [p.runId, p.index]);
+    const [manifest] = await engine.executeRaw<{ entry: { path: string; sourcePath: string; action: string; working: boolean; pageId?: number | null } }>(
+      "SELECT completed_keys->$2::integer AS entry FROM op_checkpoints WHERE op='managed-sync-manifest' AND fingerprint=$1", [p.runId, p.index]);
     const entry = manifest?.entry;
     if (!entry || entry.path !== p.path || entry.sourcePath !== p.sourcePath || entry.action !== 'delete' ||
         typeof entry.working !== 'boolean' || (entry.pageId ?? null) !== row.page_id) {
@@ -562,13 +560,18 @@ export async function publishPassStamp(tx: BrainEngine, row: WriteRequest, p: Sy
   const stamp = p.stamp!;
   if (stamp.configured) {
     const emptyScope = read.emptyScope ?? emptySyncScope(root, syncGitTopLevel(root, p.passId!));
-    const { advanced, pinnedSlugMode: pinned } = await advanceManagedCheckpoint(tx, { sourceId: row.source_id, incarnation: row.source_incarnation,
-      commit: p.target, from: p.from, acceptAtCommit: true, slugMode: p.slugMode, keepPinnedSlugMode: emptyScope });
+    const changed = await tx.executeRaw(`UPDATE sources SET last_commit=$3,last_sync_at=now(),
+      config=jsonb_set(${SOURCE_CONFIG_OBJECT_SQL},'{slug_root_mode}',to_jsonb(CASE WHEN $6::boolean THEN COALESCE(config->>'slug_root_mode',$5::text) ELSE $5::text END)),
+      newest_content_at=(SELECT MAX(updated_at) FROM pages WHERE source_id=$1 AND deleted_at IS NULL)
+      WHERE id=$1 AND incarnation=$2::uuid AND (last_commit IS NOT DISTINCT FROM $4 OR last_commit=$3)
+      AND ($6::boolean OR config->>'slug_root_mode' IS NULL OR config->>'slug_root_mode'=$5) RETURNING id`,
+    [row.source_id, row.source_incarnation, p.target, p.from, p.slugMode, emptyScope]);
+    const pinned = !changed.length && !emptyScope ? await pinnedSlugModeMismatch(tx, row.source_id, row.source_incarnation, p.slugMode) : null;
     if (pinned) throw syncPublicationRefusal('slug_root_mode_mismatch', `The source pins slug_root_mode=${pinned}, but this sync ran under ${p.slugMode}.`, row, p, slugModeMismatchCause(row.source_id, pinned, p.slugMode));
-    if (!advanced) throw syncPublicationRefusal('revision_conflict', CHECKPOINT_MOVED_MESSAGE, row, p,
+    if (!changed.length) throw syncPublicationRefusal('revision_conflict', CHECKPOINT_MOVED_MESSAGE, row, p,
       `Another sync moved the commit checkpoint of ${row.source_id} while this pass published.`);
     // The closed episode re-imported every page except those already at the current chunker (sync-classify.ts `inPlace`).
-    if (stamp.stampChunker) await syncRows(tx, 'source_chunker_stamp', [row.source_id, chunkerStamp()]);
+    if (stamp.stampChunker) await tx.executeRaw('UPDATE sources SET chunker_version=$2 WHERE id=$1', [row.source_id, chunkerStamp()]);
   }
   await recordPassTail(tx, row.source_id, p.passId!, { changed: read.changed, extract: stamp.extract, ...(stamp.since ? { since: stamp.since } : {}) });
   await recordPassFenceTrend(tx, { worktreeId: row.worktree_id!, sourceId: row.source_id, passId: p.passId!, since: pass.value.obligations.converged?.request_hwm ?? null, prefix: read.trend });
@@ -578,12 +581,12 @@ export async function publishPassStamp(tx: BrainEngine, row: WriteRequest, p: Sy
     { prior: pass.value.obligations.converged?.writeback });
   const value: ManagedSyncPassValue = structuredClone(pass.value);
   const at = new Date().toISOString(), prior = value.obligations.converged;
-  value.obligations.converged = { target: p.target, at, ...watermark, ...(stamp.rescreen ? { open_at_stamp: null } : {}), ...(stamp.removalPending !== undefined ? { removal_pending: stamp.removalPending } : {}),
+  value.obligations.converged = { target: p.target, at, ...watermark, ...(stamp.rescreen ? { open_at_stamp: null } : {}),
     parser_fp: stamp.parserFp, pack: stamp.pack, selection_fp: stamp.selectionFp, last_full_at: stamp.full || !prior ? at : prior.last_full_at,
     passes_since_full: stamp.full || !prior ? 0 : prior.passes_since_full + 1 };
   if (stamp.closesEpisode) delete value.obligations.episode;
   if (stamp.configured) delete value.obligations.slug_mode;
-  Object.assign(value.obligations, { not_converged_streak: 0, mismatch: {}, faults: {}, stuck_since: null, stamped_behind: stamp.behind ? { commit: p.target, head_seen: stamp.behind } : stamp.configured ? undefined : value.obligations.stamped_behind });
+  Object.assign(value.obligations, { not_converged_streak: 0, mismatch: {}, faults: {}, stuck_since: null });
   value.telemetry = { ...value.telemetry, outcome: 'synced', stop_reason: stamp.configured ? null : 'selection_scoped', ended_at: at, remaining: 0,
     duration_ms: Date.parse(at) - Date.parse(value.telemetry.started_at) };
   if (!await writePassRow(tx, value)) throw syncPublicationRefusal(SYNC_PASS_SUPERSEDED, PASS_LEASE_LOST_MESSAGE, row, p,
@@ -596,7 +599,7 @@ export async function publishPassStamp(tx: BrainEngine, row: WriteRequest, p: Sy
  * the sync imports committed since the previous stamp's watermark. A pass that stopped before its stamp is counted by the
  * next stamp, once, so a completed pass always has its trend row and a normalization is never counted twice.
  */
-export async function recordPassFenceTrend(tx: Pick<BrainEngine, 'executeRaw' | 'upsertFenceTrendRunRecord'>, scope: { worktreeId: string; sourceId: string; passId: string; since: string | null; prefix?: FenceTrendPrefix }): Promise<void> {
+export async function recordPassFenceTrend(tx: Pick<BrainEngine, 'executeRaw'>, scope: { worktreeId: string; sourceId: string; passId: string; since: string | null; prefix?: FenceTrendPrefix }): Promise<void> {
   // #9646: the requests up to the prefix were tallied before the publication; a prefix read from another watermark is not used.
   const prefix = scope.prefix && scope.prefix.since === scope.since ? scope.prefix : undefined;
   const rows = await fenceTrendRows(tx, scope, prefix?.through ?? scope.since ?? '0', null, prefix?.open);
@@ -617,10 +620,12 @@ export interface FenceTrendPrefix { since: string | null; through: string; open?
  */
 // Both reads select `sequence::text AS sequence`; ORDER BY names the column, since the bare name sorts the text alias ('10' < '9').
 function fenceTrendRows(engine: Pick<BrainEngine, 'executeRaw'>, scope: { worktreeId: string; sourceId: string }, after: string, upTo: string | null, open: string[] = []) {
-  const rows = (name: 'fence_trend_range' | 'fence_trend_open' | 'fence_trend_after', params: unknown[]) =>
-    syncRows<{ path: string | null; fences: Array<{ class: string }>; sequence?: string }>(engine, name, params);
-  return upTo !== null ? rows('fence_trend_range', [scope.worktreeId, scope.sourceId, after, upTo])
-    : open.length ? rows('fence_trend_open', [scope.worktreeId, scope.sourceId, after, `{${open.join(',')}}`]) : rows('fence_trend_after', [scope.worktreeId, scope.sourceId, after]);
+  const range = upTo !== null ? 'sequence > $3::bigint AND sequence <= $4::bigint'
+    : open.length ? '(sequence > $3::bigint OR sequence = ANY($4::text::bigint[]))' : 'sequence > $3::bigint';
+  return engine.executeRaw<{ path: string | null; fences: Array<{ class: string }>; sequence?: string }>(`SELECT intent->>'path' AS path, outcome->'fences_normalized' AS fences${upTo === null ? '' : ', sequence::text AS sequence'}
+    FROM persistence_requests WHERE worktree_id=$1::uuid AND source_id=$2 AND ${range} AND state='committed'
+      AND intent->>'kind'='managed_sync_import' AND intent->>'passId' IS NOT NULL AND jsonb_typeof(outcome->'fences_normalized')='array' ORDER BY persistence_requests.sequence`,
+  upTo !== null ? [scope.worktreeId, scope.sourceId, after, upTo] : open.length ? [scope.worktreeId, scope.sourceId, after, `{${open.join(',')}}`] : [scope.worktreeId, scope.sourceId, after]);
 }
 
 /**
@@ -633,12 +638,13 @@ function fenceTrendRows(engine: Pick<BrainEngine, 'executeRaw'>, scope: { worktr
  */
 export async function readFenceTrendPrefix(engine: Pick<BrainEngine, 'executeRaw'>, scope: { worktreeId: string; sourceId: string; incarnation: string }): Promise<FenceTrendPrefix> {
   const since = (await readPassRow(engine, scope.sourceId, scope.incarnation))?.value.obligations.converged?.request_hwm ?? null;
-  const [newest] = await syncRows<{ through: string | null }>(engine, 'max_request_sequence');
+  const [newest] = await engine.executeRaw<{ through: string | null }>('SELECT max(sequence)::text AS through FROM persistence_requests');
   const floor = BigInt(since ?? '0'), through = BigInt(newest?.through ?? '0');
   // Read before the tally: an import open now that commits during it is skipped here and read by the publication, once.
   // The worktree's open requests are few, and persistence_requests_open indexes exactly them by sequence.
-  const open = through > floor ? (await syncRows<{ sequence: string }>(engine, 'open_import_sequences',
-    [scope.worktreeId, String(floor), String(through), scope.sourceId])).map(row => row.sequence) : [];
+  const open = through > floor ? (await engine.executeRaw<{ sequence: string }>(`SELECT sequence::text AS sequence FROM persistence_requests
+    WHERE worktree_id=$1::uuid AND sequence > $2::bigint AND sequence <= $3::bigint AND state IN ('queued','deferred','running','recovering')
+      AND source_id=$4 AND intent->>'kind'='managed_sync_import' ORDER BY persistence_requests.sequence`, [scope.worktreeId, String(floor), String(through), scope.sourceId])).map(row => row.sequence) : [];
   const skip = new Set(open);
   let tally: FencesTally | undefined;
   for (let low = floor; low < through; low += BigInt(FENCE_TREND_PAGE)) {
@@ -650,21 +656,10 @@ export async function readFenceTrendPrefix(engine: Pick<BrainEngine, 'executeRaw
   return { since, through: String(through > floor ? through : floor), ...(open.length ? { open } : {}), ...(tally ? { tally } : {}) };
 }
 
-/**
- * The managed sync checkpoint of both publications (`publishPassStamp` and `applyManagedSyncCheckpoint`): when the source
- * is still the run's incarnation and its `last_commit` is still `from` (or already `commit` with `acceptAtCommit`), and its
- * pinned slug mode allows the run, sets `last_commit`, `last_sync_at`, `newest_content_at` and `config.slug_root_mode`.
- * A refused checkpoint changes nothing; `pinnedSlugMode` names a pinned mode that differs from the run's (not read when
- * the run keeps the pinned mode), else null. Runs in the caller's transaction.
- */
-export async function advanceManagedCheckpoint(tx: BrainEngine, input: { sourceId: string; incarnation: string; commit: string | null;
-  from: string | null; acceptAtCommit: boolean; slugMode: 'git-root' | 'source-root'; keepPinnedSlugMode: boolean }): Promise<{ advanced: boolean; pinnedSlugMode: string | null }> {
-  return tx.advanceSyncCheckpoint(input);
-}
-
 /** The checkpoint request's publication: the whole run committed, so `last_commit` (and the slug-root pin) advance under the guard. */
 async function applyManagedSyncCheckpoint(tx: BrainEngine, row: WriteRequest, p: SyncIntent, root: string, releaseHold: (tx: BrainEngine, path: string | null) => Promise<void>): Promise<Record<string, unknown>> {
-  const [cursor] = await syncRows<{ completed_keys: [{ runId: string; index: number; total: number }] }>(tx, 'cursor_keys_locked', [p.cursorKey]);
+  const [cursor] = await tx.executeRaw<{ completed_keys: [{ runId: string; index: number; total: number }] }>(
+    "SELECT completed_keys FROM op_checkpoints WHERE op='managed-sync' AND fingerprint=$1 FOR UPDATE", [p.cursorKey]);
   // #6513: validation passed under this run; a replacement that landed since is the same supersession, not an index lag.
   const replaced = checkpointCursorReplaced({ kind: p.kind, runId: p.runId ?? '' }, cursor?.completed_keys[0]?.runId, row.source_id);
   if (replaced) throw syncPublicationRefusal(replaced.code, replaced.message, row, p, replaced.cause);
@@ -672,7 +667,7 @@ async function applyManagedSyncCheckpoint(tx: BrainEngine, row: WriteRequest, p:
     throw syncPublicationRefusal('revision_conflict', 'The sync cursor is not fully committed.', row, p,
       `Not every page write of this sync run has committed, so the checkpoint of ${row.source_id} did not advance.`);
   }
-  const [manifest] = await syncRows<{ count: number }>(tx, 'manifest_length', [p.runId]);
+  const [manifest] = await tx.executeRaw<{ count: number }>("SELECT jsonb_array_length(completed_keys) AS count FROM op_checkpoints WHERE op='managed-sync-manifest' AND fingerprint=$1", [p.runId]);
   if (!manifest || Number(manifest.count) !== p.total) throw syncPublicationRefusal('storage_error', 'The immutable sync manifest is incomplete.', row, p,
     `The immutable manifest of this sync run is incomplete, so the checkpoint of ${row.source_id} did not advance.`);
   const incomplete = await findIncompleteSyncReceipt(tx, row.worktree_id!, p.runId, p.supersededRequests ?? [], p.settled ?? null);
@@ -684,16 +679,21 @@ async function applyManagedSyncCheckpoint(tx: BrainEngine, row: WriteRequest, p:
   // #5522: an overtaken run accepts a source another cursor already checkpointed at this exact target.
   // #6694: at the repository root both slug modes give the same slugs, so the checkpoint keeps whichever mode the source pins.
   const emptyScope = emptySyncScope(root, syncGitTopLevel(root, p.runId));
-  const { advanced, pinnedSlugMode: pinned } = await advanceManagedCheckpoint(tx, { sourceId: row.source_id, incarnation: row.source_incarnation,
-    commit: settled ? p.target : p.from, from: p.from, acceptAtCommit: p.overtaken === true, slugMode: p.slugMode, keepPinnedSlugMode: emptyScope });
+  const changed = await tx.executeRaw(`UPDATE sources SET last_commit=$3,last_sync_at=now(),
+    config=jsonb_set(${SOURCE_CONFIG_OBJECT_SQL},'{slug_root_mode}',to_jsonb(CASE WHEN $7::boolean THEN COALESCE(config->>'slug_root_mode',$5::text) ELSE $5::text END)),
+    newest_content_at=(SELECT MAX(updated_at) FROM pages WHERE source_id=$1 AND deleted_at IS NULL)
+    WHERE id=$1 AND incarnation=$2::uuid AND (last_commit IS NOT DISTINCT FROM $4 OR ($6::boolean AND last_commit=$3))
+    AND ($7::boolean OR config->>'slug_root_mode' IS NULL OR config->>'slug_root_mode'=$5) RETURNING id`,
+  [row.source_id, row.source_incarnation, settled ? p.target : p.from, p.from, p.slugMode, p.overtaken === true, emptyScope]);
+  const pinned = !changed.length && !emptyScope ? await pinnedSlugModeMismatch(tx, row.source_id, row.source_incarnation, p.slugMode) : null;
   if (pinned) throw syncPublicationRefusal('slug_root_mode_mismatch', `The source pins slug_root_mode=${pinned}, but this sync ran under ${p.slugMode}.`, row, p, slugModeMismatchCause(row.source_id, pinned, p.slugMode));
-  if (!advanced) throw syncPublicationRefusal('revision_conflict', CHECKPOINT_MOVED_MESSAGE, row, p,
+  if (!changed.length) throw syncPublicationRefusal('revision_conflict', CHECKPOINT_MOVED_MESSAGE, row, p,
     `Another sync moved the commit checkpoint of ${row.source_id} while this run published.`);
   await recordSliceCursor(tx, row, p, settled);
   // #5566: a full walk re-chunked every stale page, so acknowledge the chunker version as the legacy gate does. (A pass's
   // full episode stamps through its own checkpoint, above; the pages it admits without a reparse are already current.)
-  if (settled && (p.from === null || p.syncOptions?.full === true)) await syncRows(tx, 'source_chunker_stamp', [row.source_id, chunkerStamp()]);
-  await syncRows(tx, 'cursor_mark_done', [p.cursorKey]);
+  if (settled && (p.from === null || p.syncOptions?.full === true)) await tx.executeRaw('UPDATE sources SET chunker_version=$2 WHERE id=$1', [row.source_id, chunkerStamp()]);
+  await tx.executeRaw("UPDATE op_checkpoints SET completed_keys=jsonb_set(completed_keys,'{0,done}','true'::jsonb),updated_at=now() WHERE op='managed-sync' AND fingerprint=$1", [p.cursorKey]);
   // #6712 PR 2 (L5): the tail (statistics, links) runs after the lease is released; it is owed from this commit on.
   await recordSyncTail(tx, row.source_id, p.cursorKey!, p.runId!);
   for (const path of p.releasedHolds ?? []) await releaseHold(tx, path);
@@ -750,24 +750,6 @@ function keepDbOnlyLabels(root: string, slug: string, base: Snapshot | undefined
   return withStoredLabels(text, base.page.frontmatter as Record<string, unknown>, incoming ?? parseMarkdown(text, `${slug}.md`).frontmatter) ?? text;
 }
 
-/** GST-3648: a held deletion was checked for a move at the pass's target; a commit since then can move its file, so it publishes only while HEAD is still that target. */
-function assertHeldDeletionHeadUnmoved(root: string, row: WriteRequest, p: SyncIntent): void {
-  if (p.kind !== 'managed_sync_delete' || !p.heldDeletion) return;
-  let head: string | null = null;
-  try { head = syncGit(root, ['rev-parse', 'HEAD']).trim(); } catch { /* unreadable: refused below */ }
-  if (head !== p.target) throw syncPublicationRefusal('source_changed', HELD_DELETION_HEAD_MOVED, row, p,
-    `HEAD of ${row.source_id} is no longer ${p.target.slice(0, 12)}, the commit the deletion of ${row.slug} was checked against for a move, so it published nothing; the page stays live and the next pass checks it again.`);
-}
-
-/**
- * The owner check of the household subject rule for a sync row, decided once at prepare so a rename re-import inside
- * the apply transaction reads nothing outside it. Only a page with a household_role asks.
- */
-async function householdOwnerOf(engine: BrainEngine, authority: WriteRequest['authority'], frontmatters: Array<Record<string, unknown> | null | undefined>): Promise<() => Promise<boolean>> {
-  const owner = frontmatters.some(fm => fm?.household_role !== undefined) && await storedWriterReadsHeld(engine, authority);
-  return async () => owner;
-}
-
 /** #8729: a screen (`screening`) publishes nothing, so the segmented staging its import opened is aborted (unbounded: past the screen's deadline too) as soon as the import hands it over, never left live beside the admitted write's. */
 async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _config: GBrainConfig, clock: ClaimPhaseClock | undefined,
   screening: { unsaved: true } | undefined, at: { root?: string; trend?: FenceTrendPrefix }): Promise<SyncPreparedMutation> {
@@ -800,7 +782,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const root = at.root = join(binding.local_path, binding.relative_path);
   enterClaimStep(clock, 'configured_root', undefined, 'db');
   await sliceMemo(unbounded, `configured-root\0${row.source_id}\0${root}`, async () => {
-    const [configuredSource] = await syncRows<{ local_path: string | null }>(engine, 'source_local_path', [row.source_id]);
+    const [configuredSource] = await engine.executeRaw<{ local_path: string | null }>('SELECT local_path FROM sources WHERE id=$1', [row.source_id]);
     assertConfiguredSyncRoot(root, configuredSource?.local_path ?? null);
   });
   if (p.kind !== 'managed_sync_checkpoint') {
@@ -839,7 +821,6 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
           'sync.admission paused destructive sync writes before this deletion published.', row, p,
           `sync.admission is not normal, so the deletion of ${row.slug} in ${row.source_id} published nothing; the page stays live and the next pass re-reads the level.`);
       },
-      async () => assertHeldDeletionHeadUnmoved(root, row, p),
       async () => {
         // GBRA-133 S-22: a deletion whose name became a directory has no file to compare.
         if (p.path !== null && !p.body_ref && !p.committedOnly && (p.kind === 'managed_sync_delete' && directoryAt(root, p.path) ? null : syncRawHash(root, p.path)) !== p.rawHash) throw syncPublicationRefusal('source_changed', 'The imported file changed after sync admission.', row, p,
@@ -854,7 +835,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       async () => { if (origin && originContext) await assertRenameSource(tx); },
     ]);
     if (p.companyApproval) {
-      const [source] = await syncRows<{ config: unknown }>(tx, 'source_config', [row.source_id]);
+      const [source] = await tx.executeRaw<{ config: unknown }>('SELECT config FROM sources WHERE id=$1', [row.source_id]);
       const policy = companyBrainProfile(source?.config);
       if (!policy || policy.planDigest !== p.companyApproval.planDigest || policy.extractorVersion !== p.companyApproval.extractorVersion || policy.approvedRevision !== p.target ||
         companyBrainPolicyFingerprint(policy, row.source_id) !== p.companyApproval.policyFingerprint) {
@@ -963,7 +944,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   let prepared: PreparedContentImport | undefined;
   enterClaimStep(clock, 'import_content', undefined, 'db');
   // #6188: the import reuses this screen's fence verdict for the same bytes (one fence scan per file at prepare).
-  const importOptions = { ...source, noEmbed: true, remote: row.authority.remote, householdOwner: await householdOwnerOf(engine, row.authority, [parsedInput.frontmatter, base?.page.frontmatter]), preserveGateMarkers: true, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
+  const importOptions = { ...source, noEmbed: true, remote: row.authority.remote, preserveGateMarkers: true, activePack, coordinated: true, fences: 'coordinated' as const, boundedChunkWrites: true as const, writeGate: await ownerGateInput(engine, row, parsedInput.frontmatter, p.sourcePath),
     ...(importContent === p.content && screen.status === 'importable' ? { fenceScreen: screen.fences ?? null } : {}),
     filename: basename(p.sourcePath).replace(/\.mdx?$/i, ''), sourcePath: p.sourcePath, allowEmptyOverwrite: true, history,
     segmentedOwner: { kind: 'sync' as const, principalKind: row.principal_kind, principalId: row.principal_id, baseRevision: base?.revision ?? null } };
@@ -994,10 +975,10 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
   const overlay = digest(canonical(parsed, parsed.tags)) !== digest(canonical({ ...ready.parsedPage, type: renamedType ?? ready.parsedPage.type }, tags));
   const fenceFixes = ready.result.fences_normalized ?? [];
   if (overlay && p.companyApproval) throw companyWritebackRefusal(row, p, fenceFixes);
-  // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes. GST-3743: so does every import of a checkout nothing on this host commits (foreignCheckout).
+  // #5409: a read-only mirror keeps its canonical metadata in the database only; its checkout stays the remote's bytes.
   enterClaimStep(clock, 'mirror_check', undefined, 'db');
-  const databaseOnlyReason = overlay && await sourceMirrorReadOnly(engine, row.source_id) ? 'mirror_read_only' as const : await sliceMemo(unbounded, `foreign\0${row.source_id}`, () => foreignCheckout(engine, row.source_id, binding)) ? 'foreign_checkout' as const : undefined;
-  const canonicalFile = overlay && !databaseOnlyReason && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
+  const mirrorReadOnly = overlay && await sourceMirrorReadOnly(engine, row.source_id);
+  const canonicalFile = overlay && !mirrorReadOnly && writeThroughConfigured(await engine.getConfig('sync.write_through')) ? serializePageToMarkdown(renderedPage, tags) : null;
   const writeback = canonicalWritebackNeeded(row, p, p.content, canonicalFile);
   // A rename projects against the moved page (same id), so its pinned timeline rows carry over.
   enterClaimStep(clock, 'canonical_projections', undefined, 'db');
@@ -1016,7 +997,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
     deferEmbedding: p.processingOptions?.noEmbed || p.embedDeferred === true, ...(!(p.processingOptions?.noEmbed || p.embedDeferred === true) && ready.noop && !moved && snapshot && await chunksEmbeddedAsIs(engine, snapshot.page.id) ? { embeddingCurrent: true } : {}),
     ...(ready.afterCommit || renamed ? { afterCommit: async (target: BrainEngine) => { await published.afterCommit?.(target); } } : {}),
     ...(writeback ? { file: { root, path: join(root, p.path), content: canonicalFile, expectedBeforeHash: p.rawHash } } : {}),
-    ...(databaseOnlyReason ? { databaseOnlyReason } : {}),
+    ...(mirrorReadOnly ? { databaseOnlyReason: 'mirror_read_only' as const } : {}),
     apply: async (tx, preimage) => {
       let applied = ready;
       if (renamed) {
@@ -1024,7 +1005,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
         // `old -> new` in slug_aliases; the file content is then prepared against it.
         if (await tx.updateSlug(renamed.slug, row.slug, source) !== 1) throw syncPublicationRefusal('page_identity_changed', 'The renamed page could not move to its new slug.', row, p,
           `Page ${renamed.slug} could not move to ${row.slug}.`);
-        if (renamedType) await syncRows(tx, 'page_set_type', [row.source_id, row.slug, renamedType]);
+        if (renamedType) await tx.executeRaw('UPDATE pages SET type=$3 WHERE source_id=$1 AND slug=$2', [row.source_id, row.slug, renamedType]);
         let movedImport: PreparedContentImport | undefined;
         await importFromContent(tx, row.slug, importContent, { ...importOptions, reuseSegments: ready.segmented,
           prepare: async value => { movedImport = value; return value.result; } });
@@ -1040,7 +1021,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       // Hash no-ops still repair a missing physical origin under the same guard (a page write records it itself).
       if (applied.noop && p.sourcePath) await bindOrigin(tx, { sourceId: row.source_id, slug: row.slug, sourcePath: p.sourcePath, scope: originScope });
       // #6536: the page now records this file as its origin, so it is no longer a #5254 database-only page.
-      await syncRows(tx, 'page_clear_unbound', [row.source_id, row.slug]);
+      await tx.executeRaw("UPDATE pages SET database_only_reason=NULL WHERE source_id=$1 AND slug=$2 AND database_only_reason='unbound_source'", [row.source_id, row.slug]);
       // #5984: the one read of the page after its last page write (the projections
       // below and the seal leave its revision unchanged): read-back check, projection
       // target, seal input, receipt revision and effects.
@@ -1065,7 +1046,7 @@ async function prepareSyncMutation(unbounded: BrainEngine, row: WriteRequest, _c
       return { status: moved ? 'renamed' : applied.noop ? 'skipped' : snapshot ? 'updated' : 'created', slug: row.slug, source_id: row.source_id,
         chunks: applied.result.chunks, noop: applied.noop && !moved, imported_file: true, ...(moved ? { renamed_from: moved.slug } : {}), ...writeState,
         ...(recovery?.length ? { recovered_frontmatter: true } : {}), ...(commentValue ? { comment_value: true } : {}),
-        ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes), ...(writeback ? {} : { fences_database_only: true }) } : {}) };
+        ...(fenceFixes.length ? { fences_normalized: fenceFixesWire(fenceFixes) } : {}) };
     } };
   return preparedImport;
 }

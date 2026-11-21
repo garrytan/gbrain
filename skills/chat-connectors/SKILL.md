@@ -226,4 +226,5 @@ Follow the [agent operator protocol](../conventions/agent-operator-protocol.md) 
 - **setup** (host-side brain provisioning) — this skill assumes a brain already
   exists.
 
-The behavior contract is the sections above.
+This section exists for the conformance test; the behavior contract is the
+sections above.

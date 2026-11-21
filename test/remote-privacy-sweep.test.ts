@@ -167,7 +167,6 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   query: { query: 'WORLDSWEEP' },
   assemble_evidence: { hits: [{ source_id: 'default', slug: WORLD_FENCE_SLUG, chunk_id: 0 }], return_unit: 'page' },
   recall: { entity: WORLD_PAGE_SLUG },
-  check_claims: { text: 'We have 3 widgets.' },
   memory_recall: { query: WORLD.fact },
   memory_write: { facts: [{ fact: 'fresh sweep fact', provenance: 'sweep' }], idempotency_key: 'sweep-key' },
   memory_propose: { kind: 'timeline', target: WORLD_PAGE_SLUG, date: '2026-01-01', summary: 'sweep proposal', idempotency_key: 'sweep-propose-key' },
@@ -188,11 +187,6 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   get_chunks: { slug: WORLD_FENCE_SLUG },
   resolve_slugs: { partial: 'world-page' },
   whois: { query: WORLD.pageTitle },
-  known_names: {},
-  policy_check: { verb: 'send' },
-  log_action: { verb: 'send', summary: 'Sent the sweep note', request_id: '6007a5e0-0000-4000-8000-0000000000a1' },
-  policy_reserve: { verb: 'spend', amount: 1, currency: 'USD', summary: 'Sweep hold', request_id: '6007a5e0-0000-4000-8000-0000000000a2' },
-  get_action: { action_id: 'actions/2026/01/01kdz00000aaaaaaaaaaaaaaaa' },
   volunteer_context: { window: 'Recent discussion about WORLDSWEEP topics and pages.' },
   chronicle_day: { date: '2026-01-02' },
   chronicle_since: { date: '2020-01-01' },
@@ -200,9 +194,6 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   chronicle_last_seen: { entity: WORLD_PAGE_SLUG },
   find_experts: { topic: 'WORLDSWEEP' },
   find_trajectory: { entity_slug: WORLD_PAGE_SLUG },
-  find_conflicts: { slug: WORLD_PAGE_SLUG },
-  entity_timeline: { slug: WORLD_PAGE_SLUG },
-  learned: { since: '2000-01-01' },
   find_contradictions: {},
   search_by_image: {},
   sources_status: { id: 'default' },
@@ -239,9 +230,6 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
   // A valid mode, so the call reaches the publish gate (pinned off in beforeAll) instead of failing validation.
   set_memory_writeback: { mode: 'off' },
   memory_conversation_mode: { mode: 'all' },
-  household_add: { kind: 'supply', title: 'Sweep supply', cadence: '7d' },
-  correct: { rule: 'Sweep rule: call the sweep page by its title.', scope: 'team' },
-  household_mark: { slug: 'household/supplies/sweep-missing', event: 'bought' },
 };
 
 // Per-(op × shape) overrides for ops whose behavior legitimately differs
@@ -252,15 +240,13 @@ const PARAM_FACTORY: Record<string, Record<string, unknown>> = {
 const COORDINATED_WRITES = new Set(['put_page', 'put_pages', 'capture', 'delete_page', 'restore_page', 'revert_version', 'edit_page', 'append_page',
   'remember', 'forget', 'add_tag', 'remove_tag', 'add_timeline_entry',
   'takes_add', 'takes_update', 'takes_supersede', 'takes_resolve',
-  'get_write_request', 'list_write_requests', 'cancel_write_request', 'household_add', 'household_mark', 'correct']);
+  'get_write_request', 'list_write_requests', 'cancel_write_request']);
 
 const EXPECTED_BY_SHAPE: Record<string, Partial<Record<Shape, Outcome>>> = {
   whoami: { scalar: 'error', federated: 'ok' },
   list_jobs: { scalar: 'error', federated: 'ok' },
   // The switch needs a connection that can call remember: the read-only federated grant cannot.
   memory_conversation_mode: { scalar: 'ok', federated: 'error' },
-  // known_names_unavailable/source_bound: the scalar default read cannot reach every source that holds pages.
-  known_names: { scalar: 'error', federated: 'data' },
 };
 
 // ── Expected outcome per op ──────────────────────────────────────────────
@@ -292,8 +278,6 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   query: 'data',
   assemble_evidence: 'data',
   recall: 'data',
-  // C3: the sweep corpus holds no allowed-claims page, so the check answers not_found.
-  check_claims: 'ok',
   memory_recall: 'data',
   entity: 'data',
   delta: 'data',
@@ -305,7 +289,6 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   get_chunks: 'data',
   resolve_slugs: 'data',
   whois: 'data',
-  known_names: 'data',
   get_backlinks: 'data',
   traverse_graph: 'data',
   rank_entities: 'data',
@@ -316,19 +299,6 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   search_modes: 'ok',
   get_brain_identity: 'ok',
   whoami: 'ok', // base unused — per-shape override in EXPECTED_BY_SHAPE (above)
-  policy_check: 'ok',
-  onboarding_status: 'ok',
-  onboarding_off: 'error', // onboarding_owner_only: the sweep's remote caller is not the install's owner
-  propose_jobs: 'error', // propose_owner_only: the sweep's remote caller is not the install's owner
-  propose_decide: 'error', // propose_owner_only, as above
-  agent_policy: 'ok',
-  policy_snapshot: 'ok',
-  capabilities: 'ok',
-  ledger: 'ok',
-  get_action: 'error', // ledger_action_not_found: the sweep's caller passes an action_id that names no action
-  ledger_entries: 'ok',
-  log_action: 'ok',
-  policy_reserve: 'ok',
   sources_list: 'ok',
   sources_status: 'ok',
   sources_resolve_path: 'error',
@@ -337,9 +307,6 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   find_contradictions: 'ok',
   find_experts: 'ok',
   find_trajectory: 'ok',
-  find_conflicts: 'ok',
-  entity_timeline: 'ok',
-  learned: 'ok',
   find_anomalies: 'ok',
   get_recent_salience: 'ok',
   chronicle_day: 'ok',
@@ -471,19 +438,8 @@ const EXPECTED_OUTCOME: Record<string, Outcome> = {
   // semantics are pinned in test/ops-loops.test.ts (single-source grant
   // required for loops_close; loops_mute denied outside caller scope).
   loops_close: 'error',
-  // GST-3825 H1: the fixture holds no household record, so household_due answers empty and household_mark finds none.
-  household_due: 'ok',
-  household_add: 'ok',
-  at_risk: 'ok',
-  // C2: an unbound credential's rule is saved proposed (the owner approves it), so the call succeeds.
-  correct: 'ok',
-  household_mark: 'error',
   loops_mute: 'error',
   loops_unmute: 'error',
-  // Nightly learning PR 2: the generic invocation omits the required `ids` → validation error. Remote semantics
-  // (only readable items, the owner command for questions) are pinned in test/learning-decide.test.ts.
-  learned_keep: 'error',
-  learned_undo: 'error',
   // agent contract v1 A6: the generic invocation omits the required `code` → validation error.
   mute_notice: 'error',
   // C4 pinned questions are owner-private: a sweep caller cannot read private

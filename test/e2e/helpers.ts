@@ -11,7 +11,6 @@ import { readFileSync, existsSync, readdirSync, statSync } from 'fs';
 import { join, resolve, relative, dirname, basename, extname } from 'path';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { ORIGIN_INDEX } from '../../src/core/persistence/origin-index.ts';
-import { v328 } from '../../src/core/schema-migrations/v328-owner-only-reads-complete.ts';
 import * as db from '../../src/core/db.ts';
 import { importFromContent } from '../../src/core/import-file.ts';
 import { parseMarkdown } from '../../src/core/markdown.ts';
@@ -187,11 +186,6 @@ export async function setupDB(options: { replayMigrations?: boolean } = {}): Pro
   // #6948: a test that seeds legacy origin twins drops pages_live_origin_key, which the migrations do not rebuild on
   // an already-migrated database; the emptied tables hold no twin, so every file starts with the index a fresh brain has.
   await engine.executeRaw(ORIGIN_INDEX.sql);
-  // Red 6: a database reused across branches can be stamped at or past v328 (another branch's migration took the number,
-  // or a test dropped one) without v328's owner-only functions, and the migrations never rerun it. Every remote recall
-  // by a non-owner then fails on gbrain_owner_only_read_mode(). v328 is CREATE OR REPLACE only and no later migration
-  // redefines these functions, so replaying it gives every file the functions a fresh brain has.
-  await engine.executeRaw(v328.sql);
   return engine;
 }
 

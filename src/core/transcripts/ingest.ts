@@ -39,7 +39,6 @@
  * must never skip work permanently.
  */
 
-import { IMPORTER_INGESTED_VIA, importerWroteLiveTextSql } from './importer-provenance.ts';
 import type { BrainEngine } from '../engine.ts';
 import { randomUUID } from 'node:crypto';
 import { importFromContent } from '../import-file.ts';
@@ -55,7 +54,7 @@ import { unchangedPutPage } from '../persistence/put-page-screen.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { SPEAKER_OWNER_KEY } from '../identity/speaker-owner.ts';
 import { canonicalJson } from '../remediation-step.ts';
-import { TRANSCRIPT_PROVIDER_ERROR, TRANSCRIPT_PROVIDER_RE, type FileDiagnostics, type ParsedSession, type TranscriptAdapter, type TranscriptFormat } from './types.ts';
+import type { FileDiagnostics, ParsedSession, TranscriptAdapter, TranscriptFormat } from './types.ts';
 import { detectAdapter, type DetectResult } from './detect.ts';
 import {
   loadImportRedactionPatterns,
@@ -86,7 +85,6 @@ export interface TranscriptsIngestOpts {
   paths: string[];
   /** Explicit format wins over detection. */
   format?: TranscriptFormat;
-  provider?: string;
   /** Per-file format harness discovery already established; used when no explicit format is set. */
   discoveredFormats?: ReadonlyMap<string, TranscriptFormat>;
   /** Parse + redact + render + report; ZERO engine writes. */
@@ -128,7 +126,7 @@ export interface TranscriptsIngestOpts {
 
 export interface IngestSessionOutcome {
   sessionId: string;
-  harness: string;
+  harness: TranscriptFormat;
   baseSlug: string;
   parts: number;
   /** Per-part import statuses (dry-run: 'planned'; 'pending': accepted, not yet published). */
@@ -224,9 +222,6 @@ export async function runTranscriptsIngest(
   engine: BrainEngine,
   opts: TranscriptsIngestOpts,
 ): Promise<TranscriptsIngestResult> {
-  if (opts.provider !== undefined && !TRANSCRIPT_PROVIDER_RE.test(opts.provider)) {
-    throw new Error(TRANSCRIPT_PROVIDER_ERROR);
-  }
   const result: TranscriptsIngestResult = {
     files: [],
     pages: { imported: 0, skipped: 0, errored: 0, planned: 0, pending: 0 },
@@ -327,7 +322,7 @@ export async function runTranscriptsIngest(
 
         const outcome: IngestSessionOutcome = {
           sessionId: session.meta.sessionId,
-          harness: opts.provider ?? session.meta.harness,
+          harness: session.meta.harness,
           baseSlug: '',
           parts: 0,
           statuses: [],
@@ -356,9 +351,9 @@ export async function runTranscriptsIngest(
           pageCeiling ??= opts.dryRun ? Math.floor(PAGE_MAX_BYTES * PAGE_CEILING_FILL) : await transcriptPageCeiling(engine);
           const stored = opts.dryRun
             ? { layout: 'single' as const, partTargetBytes: pageCeiling, existingSlug: null, titleOverCap: false, unmarked: false }
-            : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling, opts.provider);
+            : await storedTranscriptLayout(engine, opts.sourceId ?? 'default', session.meta, pageCeiling);
           if (ownerMember === undefined) ownerMember = opts.dryRun ? null : await ownerMemberId(engine);
-          const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap, provider: opts.provider,
+          const rendered = renderSessionParts(redacted, { sourcePath: path, layout: stored.layout, partTargetBytes: stored.partTargetBytes, existing: stored.titleOverCap,
             ...(stored.unmarked ? {} : { owner: { member: ownerMember } }) });
           if (stored.existingSlug) adoptExistingBaseSlug(rendered, stored.existingSlug);
           outcome.baseSlug = rendered.baseSlug;
@@ -430,7 +425,6 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   rendered: RenderSessionResult; outcome: IngestSessionOutcome; result: TranscriptsIngestResult;
 }): Promise<boolean> {
   const { coordinator, items, path, session, redacted, rendered, outcome, result } = run;
-  const sourceKind = `transcript:${outcome.harness}`;
   // The RESOLVED base slug: identity dedup can resolve part 1 to an
   // EXISTING page under a different slug (same session id, changed
   // title or corrected start date) — raw-data writes and stale-part
@@ -442,7 +436,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
     let r: { slug: string; status: 'imported' | 'skipped' | 'error' };
     try {
       await preserveForeignFrontmatter(engine, opts.sourceId ?? 'default', part);
-      const provenance = { source_kind: sourceKind, source_uri: path, ingested_via: 'cli:transcripts-ingest' };
+      const provenance = { source_kind: `transcript:${session.meta.harness}`, source_uri: path, ingested_via: 'cli:transcripts-ingest' };
       r = coordinator
         ? await submitTranscriptPart(coordinator, engine, opts.sourceId, part, provenance)
         : await importFromContent(engine, part.slug, part.content, {
@@ -488,6 +482,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
   // the pages and then died before putRawData, and hash-skips
   // would otherwise make that hole permanent.
   if (redacted.session.meta.raw) {
+    const rawSource = `transcript:${session.meta.harness}`;
     // Skipped re-runs COMPARE, never assume: existence alone is
     // not freshness — a private pattern added AFTER the first
     // import must refresh the stored copy, and a prior run can
@@ -502,7 +497,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
       // re-imported, see the "resurrects the page" e2e). No
       // includeDeleted flag: the probe must never read through a
       // soft-delete the hash check did not.
-      const existing = await engine.getRawData(resolvedBaseSlug, sourceKind, {
+      const existing = await engine.getRawData(resolvedBaseSlug, rawSource, {
         sourceId: opts.sourceId,
       });
       // Key-order-insensitive compare: JSONB hands keys back in
@@ -515,7 +510,7 @@ async function importSession(engine: BrainEngine, opts: TranscriptsIngestOpts, r
           canonicalJson(JSON.parse(JSON.stringify(redacted.session.meta.raw)));
     }
     if (needsRaw) {
-      await engine.putRawData(resolvedBaseSlug, sourceKind, redacted.session.meta.raw, {
+      await engine.putRawData(resolvedBaseSlug, rawSource, redacted.session.meta.raw, {
         sourceId: opts.sourceId,
       });
     }
@@ -677,6 +672,9 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
   return Math.floor(Math.min(policy.maxBytes, block) * PAGE_CEILING_FILL);
 }
 
+/** The provenance the importer stamps on every part it writes (importFromContent and the coordinated put_page). */
+const IMPORTER_INGESTED_VIA = 'cli:transcripts-ingest';
+
 /**
  * How a session renders, from what is stored (one query by the part 1 and
  * part 2 identities, which also finds part 1's slug for adoption). The
@@ -687,14 +685,21 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * ceiling. A split session is never re-rendered as one page.
  *
  * `transcript_import` is ordinary frontmatter that any writer can set, so its
- * `of` and `part_bytes` are read only from a part whose LIVE text the importer
- * wrote (importerWroteLiveTextSql, GST-4056). `pages.ingested_via` can't say
- * that: every later write keeps the first write's stamp, so a remote edit of
- * an imported page still reads `cli:transcripts-ingest`; and the revision's
- * attribution moves with tag changes and maintenance. The page's content
- * author changes only with its text, and a remote write names its own
- * operation. So a remote edit can't choose the layout or the part size, and a
- * re-embed or tag change of a genuine part never makes it untrusted. A part 2 is
+ * `of` and `part_bytes` are read only from a part whose LIVE revision the
+ * importer wrote. `pages.ingested_via` can't say that: a managed write keeps
+ * the first write's stamp (persistence/page-prepare.ts), so a remote put_page
+ * over an imported page still reads `cli:transcripts-ingest`. The live
+ * revision's writer is the write attribution (`revision_write_request_id`):
+ *   - a journaled request wrote it: trusted when that request is the local
+ *     CLI's and its own intent carries the importer's provenance (a remote
+ *     request's intent is always server-stamped `mcp:<operation>`);
+ *   - its request has left the journal: trusted when the revision's principal
+ *     is the local CLI and the page carries the importer's stamp;
+ *   - no request wrote it (the direct importer on an unmanaged brain, a write
+ *     from before attribution): trusted when `ingested_via` is the importer's
+ *     or NULL; a remote write is always a journaled request, and on this path
+ *     it also replaces the stamp with `mcp:<operation>`.
+ * So a remote edit can't choose the layout or the part size. A part 2 is
  * split evidence only under the same rule: its id is derivable from part 1's,
  * so any writer can put a page carrying it anywhere. A split session the
  * importer rewrote still reads as split from part 1 (no `of`), or from a
@@ -703,14 +708,16 @@ export async function transcriptPageCeiling(engine: BrainEngine): Promise<number
  * trusted, a part 2 at part 1's slug plus `-p2` counts whoever wrote it. A `part_bytes` is accepted only between PART_TARGET_BYTES
  * (or the ceiling, when that is lower) and the current ceiling.
  */
-async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number, provider?: string):
+async function storedTranscriptLayout(engine: BrainEngine, sourceId: string, meta: ParsedSession['meta'], pageCeiling: number):
   Promise<{ layout: TranscriptLayout; partTargetBytes: number; existingSlug: string | null; titleOverCap: boolean; unmarked: boolean }> {
-  const [first, second] = [transcriptPartId(meta, 1, provider), transcriptPartId(meta, 2, provider)];
+  const [first, second] = [transcriptPartId(meta, 1), transcriptPartId(meta, 2)];
   const rows = await engine.executeRaw<{ slug: string; title: string; fid: string; ti: unknown; trusted: boolean; marked: boolean }>(
     `SELECT p.slug, p.title, p.frontmatter->>'id' AS fid, p.frontmatter->'transcript_import' AS ti,
             (p.frontmatter->'${SPEAKER_OWNER_KEY}') IS NOT NULL AS marked,
-            ${importerWroteLiveTextSql('p', '$4', { legacy: true })} AS trusted
-       FROM pages p
+            CASE WHEN p.revision_write_request_id IS NULL THEN p.ingested_via IS NULL OR p.ingested_via = $4
+                 WHEN r.id IS NOT NULL THEN r.principal_kind = 'local_cli' AND r.intent->>'ingested_via' IS NOT DISTINCT FROM $4
+                 ELSE p.revision_principal_kind IS NOT DISTINCT FROM 'local_cli' AND p.ingested_via IS NOT DISTINCT FROM $4 END AS trusted
+       FROM pages p LEFT JOIN persistence_requests r ON r.id = p.revision_write_request_id
       WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.frontmatter->>'id' IN ($2, $3) ORDER BY p.id`,
     [sourceId, first, second, IMPORTER_INGESTED_VIA],
   );

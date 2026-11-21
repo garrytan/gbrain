@@ -4,7 +4,7 @@
  * both engines. Both statements run on the executor they are given, so a transaction engine
  * reads and sets them inside its own transaction. The names are code constants, never user
  * input; they are still bound as parameters and checked against the setting-name alphabet.
- * `beginSnapshotRead` sets the isolation of a read transaction; `beginReadCommitted` sets READ COMMITTED.
+ * `beginSnapshotRead` sets the isolation of a read transaction.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { LegacyUnscopedRead } from './brands.ts';
@@ -100,14 +100,6 @@ export async function applyTransactionSettings(exec: SqlExecutor, names: readonl
  */
 export async function beginSnapshotRead(tx: Pick<BrainEngine, 'executeRaw'>, opts: { readOnly?: boolean } = {}): Promise<void> {
   await tx.executeRaw(opts.readOnly ? 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY' : 'SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-}
-
-/**
- * Starts the current transaction `READ COMMITTED`, whatever the database's default isolation, so each later statement
- * reads what committed before it. Runs on the transaction engine as its first statement, as beginSnapshotRead does.
- */
-export async function beginReadCommitted(tx: Pick<BrainEngine, 'executeRaw'>): Promise<void> {
-  await tx.executeRaw('SET TRANSACTION ISOLATION LEVEL READ COMMITTED');
 }
 
 /**

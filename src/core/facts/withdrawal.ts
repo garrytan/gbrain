@@ -8,7 +8,6 @@ import { dropPurgedFenceRows } from './purge-overlay.ts';
 import { coverageActive, noteBelief, readLedgerSource, withBeliefBatch } from '../belief/ledger.ts';
 import { createPageVersion } from '../page-state/versions.ts';
 import { validateSlug } from '../utils.ts';
-import { dropWithdrawnLabels } from '../people/purge.ts';
 
 export interface WithdrawalCommit {
   withdrawn: boolean;
@@ -118,7 +117,6 @@ export async function recordFactWithdrawal(
       const inserted = await tx.insertFactWithdrawal(sourceId, row.visibility, row.fact, row.subject, opts.publication?.withdrawnAt ?? null);
       const expired = await tx.expireFactsByWithdrawal(sourceId, row.visibility, row.fact, row.subject);
       noteBelief({ kind: 'withdrawn', factIds: expired.map(r => Number(r.id)) });
-      await dropWithdrawnLabels(tx, sourceId, expired.map(r => Number(r.id)));
       if (!inserted) return { withdrawn: false, pages: [] };
       // Overnight semantic review (decide review lane): queued with the ledger row so a late commit is never skipped.
       // Not queued when the caller opted out (`semantic_review: false`, also used by review-accepted withdrawals).

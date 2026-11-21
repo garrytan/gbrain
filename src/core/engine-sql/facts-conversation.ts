@@ -21,11 +21,8 @@ export type { EngineRawRead } from './cli-reads-ops.ts';
 export type { ConversationPageEntry } from '../facts/conversation-publication.ts';
 export type { SourceWindow } from '../page-body/derivations.ts';
 
-/** Context note the people promote writes on the facts it moves (people/moves.ts); a promoted fact carries its derived row like a relinked one. */
-export const PROMOTE_NOTE = 'entity promoted from candidate';
 /** The SQL predicate (on alias `f`) of a derived row the free conversation relink linked. */
-export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
-  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')`;
+export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND COALESCE(f.context, '') LIKE '%entity relinked from %'`;
 /** Context marker `gbrain repair conversation-labels` appends to the rows it retires. */
 export const LABEL_RETIRED_MARKER = 'retired: conversation-labels';
 
@@ -35,6 +32,8 @@ const CONVERSATION_SOURCE_SQL = `f.source LIKE 'cli:extract-conversation-facts%'
 const CONVERSATION_SLOT_SQL = `COALESCE(source, '') LIKE 'cli:extract-conversation-facts%'`;
 /** The window key of an anchored fact: its occurrence, ordinal and text digest. */
 const WINDOW_KEY_SQL = `(f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha')`;
+/** A clear's two OR-ed reasons to expire a row instead of deleting it: an open loop or a later fact points at it. */
+const REFERENCED_SQL = 'EXISTS (SELECT 1 FROM open_loops o WHERE o.fact_id=f.id) OR EXISTS (SELECT 1 FROM facts g WHERE g.superseded_by=f.id)';
 /** GBRA-574 B2: a row kept expired gives up its slot, so the replacement can hold the same slot key. */
 const UNSLOT_SQL = 'dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL';
 
@@ -135,15 +134,12 @@ export async function countActiveConversationFacts(raw: EngineRawRead, sourceId:
   return Number(row?.n ?? 0);
 }
 
-/**
- * The value hash of the slot's latest conversation-source value at or before `validFrom`, null when there is none. A row with no
- * event date (#10288) is as of its save time; the caller passes the incoming row's date, or now when it has none.
- */
+/** The value hash of the slot's latest conversation-source value at or before `validFrom`, null when there is none. */
 export async function readConversationSlotValueHash(raw: EngineRawRead, sourceId: string, entitySlug: string, dimension: string,
   validFrom: Date | string): Promise<{ value_hash: string } | null> {
   const { text, params } = renderFragment(sqlFragment`SELECT value_hash FROM facts
       WHERE source_id=${sourceId} AND entity_slug=${entitySlug} AND dimension=${dimension} AND value_hash IS NOT NULL AND expired_at IS NULL AND superseded_by IS NULL AND ${trustedSql(CONVERSATION_SLOT_SQL)}
-        AND COALESCE(valid_from, created_at) <= ${new Date(validFrom).toISOString()}::timestamptz ORDER BY COALESCE(valid_from, created_at) DESC, id DESC LIMIT 1`);
+        AND valid_from <= ${new Date(validFrom).toISOString()}::timestamptz ORDER BY valid_from DESC, id DESC LIMIT 1`);
   const [prior] = await raw<{ value_hash: string }>(text, params);
   return prior ?? null;
 }
@@ -160,7 +156,7 @@ export async function listPurgeTombstoneMatches(raw: EngineRawRead, sourceId: st
   return raw<{ ord: number | string }>(`SELECT n.ord FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) WITH ORDINALITY AS n(fact, visibility, entity_slug, source, ord)
     WHERE NOT (n.source IN ('cli:extract-conversation-facts:terminal:v2','cli:extract-conversation-facts:non-extractable:v2','cli:extract-conversation-facts:terminal') AND n.fact IN ('EXTRACTION_COMPLETE','EXTRACTION_NOT_APPLICABLE')) AND EXISTS (SELECT 1 FROM fact_purges p WHERE p.source_id=$1 AND p.visibility=n.visibility
       AND (p.subject IN ('*', n.entity_slug) OR COALESCE(strpos(n.entity_slug, '/') = 0 AND NOT EXISTS (SELECT 1 FROM pages unbacked_page
-    WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash IN (gbrain_fact_fingerprint(n.fact), gbrain_fact_fingerprint_v2(n.fact)))`,
+    WHERE unbacked_page.source_id = $1 AND unbacked_page.slug = n.entity_slug AND unbacked_page.deleted_at IS NULL), false)) AND p.fact_hash=gbrain_fact_fingerprint(n.fact))`,
   [sourceId, claims.facts, claims.visibilities, claims.entitySlugs, claims.sources]);
 }
 
@@ -170,7 +166,7 @@ export async function maxConversationRowNum(raw: EngineRawRead, sourceId: string
   return top?.n ?? null;
 }
 
-export interface HeldFactSlotRow { entity_slug: string; dimension: string; value_hash: string; valid_from: Date | string | null }
+export interface HeldFactSlotRow { entity_slug: string; dimension: string; value_hash: string; valid_from: Date | string }
 
 /** The slot keys the page's facts already hold. */
 export async function listHeldFactSlots(raw: EngineRawRead, sourceId: string, slug: string): Promise<HeldFactSlotRow[]> {
@@ -178,10 +174,10 @@ export async function listHeldFactSlots(raw: EngineRawRead, sourceId: string, sl
     'SELECT entity_slug, dimension, value_hash, valid_from FROM facts WHERE source_id=$1 AND source_markdown_slug=$2 AND dimension IS NOT NULL', [sourceId, slug]);
 }
 
-/** The page's active conversation facts, audit rows aside: what a clear would lose that a window extraction may not see again. */
+/** The page's conversation facts, audit rows aside: what a clear would lose that a window extraction may not see again. */
 export async function countPageConversationFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<number> {
   const { text, params } = renderFragment(sqlFragment`SELECT count(*)::text AS count FROM facts f WHERE f.source_id=${sourceId} AND f.source_markdown_slug=${slug}
-    AND ${trustedSql(CONVERSATION_SOURCE_SQL)} AND f.expired_at IS NULL AND NOT (f.source = ANY(${[...AUDIT_ROW_SOURCES]}::text[]))`);
+    AND ${trustedSql(CONVERSATION_SOURCE_SQL)} AND NOT (f.source = ANY(${[...AUDIT_ROW_SOURCES]}::text[]))`);
   const [row] = await raw<{ count: string }>(text, params);
   return Number(row?.count ?? 0);
 }
@@ -204,49 +200,32 @@ export async function countConversationFactsOutsideWindows(raw: EngineRawRead, s
 }
 
 /**
- * #10443: narrows the page's expired extractor copies of the claims `facts` to private, matched by claim fingerprint, so history
- * never shows a claim wider than the active row that replaced it.
- */
-export async function narrowConversationExpiredCopies(raw: EngineRawRead, sourceId: string, slug: string, facts: string[]): Promise<void> {
-  await raw(`UPDATE facts SET visibility='private' WHERE source_id=$1 AND source_markdown_slug=$2
-    AND source LIKE 'cli:extract-conversation-facts%' AND expired_at IS NOT NULL AND visibility <> 'private'
-    AND gbrain_fact_fingerprint(fact) IN (SELECT gbrain_fact_fingerprint(n) FROM unnest($3::text[]) AS n)`, [sourceId, slug, facts]);
-}
-
-/**
- * Clears a page's prior extractor batch before a replacement without losing history (#10443): every active extractor fact is
- * expired and keeps its row, so active reads drop it while `recall --include-expired` and the open loops and `superseded_by`
- * links that reference it keep it. A row `gbrain facts relink --conversation` linked is expired the same way, so the replacement
- * inherits its entity (conversation-relink-carry.ts). Only the page's audit checkpoint rows are deleted (a window clear leaves
- * them). With `windows`, only the page's anchored facts whose window key is in `keys` (`keep` false) or not in it (`keep` true),
- * and its unanchored facts when `unanchored`. Returns the rows removed from the active batch.
+ * Clears a page's prior extractor batch before a replacement, keeping the history other records depend on: a row an open loop
+ * or another fact's `superseded_by` references is expired, never deleted, and rows `gbrain repair conversation-labels` retired
+ * stay expired. A row `gbrain facts relink --conversation` linked is expired too, so the replacement inherits its entity; the
+ * previous clear's expired relinked rows go first. With `windows`, only the page's anchored facts whose window key is in `keys`
+ * (`keep` false) or not in it (`keep` true), and its unanchored facts when `unanchored`. Returns the rows removed from the
+ * active batch.
  */
 export async function clearConversationPageFacts(raw: EngineRawRead, sourceId: string, slug: string,
   windows?: { keys: readonly string[]; keep: boolean; unanchored: boolean }): Promise<number> {
-  const audits = [...AUDIT_ROW_SOURCES];
-  const run = async <T>(fragment: SqlFragment): Promise<T[]> => {
+  const page = windows
+    ? sqlFragment`f.source_id=${sourceId} AND f.source_markdown_slug=${slug} AND ${trustedSql(CONVERSATION_SOURCE_SQL)} AND NOT (f.source = ANY(${[...AUDIT_ROW_SOURCES]}::text[])) AND (CASE WHEN f.source_window IS NULL THEN ${windows.unanchored}::boolean ELSE (${trustedSql(WINDOW_KEY_SQL)} = ANY(${[...windows.keys]}::text[])) <> ${windows.keep}::boolean END)`
+    : sqlFragment`f.source_id=${sourceId} AND f.source_markdown_slug=${slug} AND ${trustedSql(CONVERSATION_SOURCE_SQL)}`;
+  const run = (fragment: SqlFragment) => {
     const { text, params } = renderFragment(fragment);
-    return raw<T>(text, params);
+    return raw<{ count: string }>(text, params);
   };
-  if (windows) {
-    // A window clear reuses $3 (the audit sources) in each statement, so its two statements are static strings with the
-    // constants spelled out; test/facts-conversation-sites-sql-pin.test.ts pins them against CONVERSATION_SOURCE_SQL,
-    // WINDOW_KEY_SQL and UNSLOT_SQL.
-    const params = [sourceId, slug, audits, windows.unanchored, [...windows.keys], windows.keep];
-    await raw(`UPDATE facts f SET dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND NOT (f.source = ANY($3::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`, params);
-    const [expired] = await raw<{ count: string }>(`WITH up AS (UPDATE facts f SET expired_at=now(), dimension=NULL, value=NULL, value_hash=NULL, dim_status=NULL
-    WHERE f.source_id=$1 AND f.source_markdown_slug=$2 AND f.source LIKE 'cli:extract-conversation-facts%' AND NOT (f.source = ANY($3::text[])) AND (CASE WHEN f.source_window IS NULL THEN $4::boolean ELSE ((f.source_window->>'occurrence_id') || ':' || (f.source_window->>'window_ordinal') || ':' || (f.source_window->>'window_text_sha') = ANY($5::text[])) <> $6::boolean END) AND f.expired_at IS NULL AND NOT (f.source = ANY($3::text[])) RETURNING 1)
-    SELECT COUNT(*)::text AS count FROM up`, params);
-    return Number(expired?.count ?? 0);
-  }
-  const page = sqlFragment`f.source_id=${sourceId} AND f.source_markdown_slug=${slug} AND ${trustedSql(CONVERSATION_SOURCE_SQL)}`;
-  await run(sqlFragment`UPDATE facts f SET ${trustedSql(UNSLOT_SQL)} WHERE ${page} AND NOT (f.source = ANY(${audits}::text[])) AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`);
-  const [audit] = await run<{ count: string }>(sqlFragment`WITH del AS (DELETE FROM facts f WHERE ${page} AND f.source = ANY(${audits}::text[]) RETURNING 1)
+  await run(sqlFragment`DELETE FROM facts f WHERE ${page} AND f.expired_at IS NOT NULL AND ${trustedSql(RELINKED_DERIVED_ROW)} AND NOT (${trustedSql(REFERENCED_SQL)})`);
+  await run(sqlFragment`UPDATE facts f SET ${trustedSql(UNSLOT_SQL)} WHERE ${page} AND f.expired_at IS NOT NULL AND f.dimension IS NOT NULL`);
+  const [relinked] = await run(sqlFragment`WITH up AS (UPDATE facts f SET expired_at=now(), ${trustedSql(UNSLOT_SQL)}
+    WHERE ${page} AND f.expired_at IS NULL AND ${trustedSql(RELINKED_DERIVED_ROW)} RETURNING 1) SELECT COUNT(*)::text AS count FROM up`);
+  const [expired] = await run(sqlFragment`WITH up AS (UPDATE facts f SET expired_at=now(), ${trustedSql(UNSLOT_SQL)}
+    WHERE ${page} AND f.expired_at IS NULL AND (${trustedSql(REFERENCED_SQL)}) RETURNING 1) SELECT COUNT(*)::text AS count FROM up`);
+  const [deleted] = await run(sqlFragment`WITH del AS (DELETE FROM facts f
+    WHERE ${page} AND NOT (${trustedSql(REFERENCED_SQL)}) AND COALESCE(f.context,'') NOT LIKE '%${trustedSql(LABEL_RETIRED_MARKER)}%' AND NOT (${trustedSql(RELINKED_DERIVED_ROW)}) RETURNING 1)
     SELECT COUNT(*)::text AS count FROM del`);
-  const [expired] = await run<{ count: string }>(sqlFragment`WITH up AS (UPDATE facts f SET expired_at=now(), ${trustedSql(UNSLOT_SQL)}
-    WHERE ${page} AND f.expired_at IS NULL AND NOT (f.source = ANY(${audits}::text[])) RETURNING 1)
-    SELECT COUNT(*)::text AS count FROM up`);
-  return Number(audit?.count ?? 0) + Number(expired?.count ?? 0);
+  return Number(relinked?.count ?? 0) + Number(expired?.count ?? 0) + Number(deleted?.count ?? 0);
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -315,7 +294,7 @@ export interface UnlinkedConversationRow {
 export async function listUnbackedConversationRows(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<UnbackedConversationRow[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.fact, f.context, f.visibility, f.source_markdown_slug AS slug, f.attributed_to, f.entity_slug FROM facts f
       WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ANY(${slugs}::text[]) AND ${trustedSql(UNBACKED_FACT_SQL)} AND ${derivedConversationFragment()}
-      ORDER BY f.source_markdown_slug COLLATE "C", f.id`);
+      ORDER BY f.source_markdown_slug, f.id`);
   return raw<UnbackedConversationRow>(text, params);
 }
 
@@ -323,7 +302,7 @@ export async function listUnbackedConversationRows(raw: EngineRawRead, sourceId:
 export async function listUnlinkedConversationRows(raw: EngineRawRead, sourceId: string, slugs: string[]): Promise<UnlinkedConversationRow[]> {
   const { text, params } = renderFragment(sqlFragment`SELECT f.id, f.fact, f.context, f.visibility, f.source_markdown_slug AS slug, f.attributed_to FROM facts f
       WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ANY(${slugs}::text[]) AND ${trustedSql(ACTIVE_UNLINKED_FACT_SQL)} AND ${derivedConversationFragment()}
-      ORDER BY f.source_markdown_slug COLLATE "C", f.id`);
+      ORDER BY f.source_markdown_slug, f.id`);
   return raw<UnlinkedConversationRow>(text, params);
 }
 
@@ -353,17 +332,14 @@ export async function lockPageById(raw: EngineRawRead, pageId: number): Promise<
 // relinked-row carry (src/core/facts/conversation-relink-carry.ts)
 // ---------------------------------------------------------------------------------------------------------------------
 
-export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string; carried: boolean }
+export interface ClearedRelinkedFactRow { fact: string; entity_slug: string; context: string }
 
-/**
- * The page's expired conversation facts, newest first (#10443: expired rows are kept as history, so the caller takes each claim's
- * newest prior row). `carried` marks a row a relink had linked to a still-live entity page, whose entity a replacement inherits.
- */
+/** The page's expired conversation facts that a relink had linked to a still-live entity page, newest first. */
 export async function listClearedRelinkedFacts(raw: EngineRawRead, sourceId: string, slug: string): Promise<ClearedRelinkedFactRow[]> {
-  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context, (${trustedSql(RELINKED_DERIVED_ROW)}
-        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)) AS carried
-      FROM facts f
+  const { text, params } = renderFragment(sqlFragment`SELECT f.fact, f.entity_slug, f.context FROM facts f
       WHERE f.source_id = ${sourceId} AND f.source_markdown_slug = ${slug} AND f.source LIKE 'cli:extract-conversation-facts%' AND f.expired_at IS NOT NULL
+        AND ${trustedSql(RELINKED_DERIVED_ROW)}
+        AND EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
       ORDER BY f.id DESC`);
   return raw<ClearedRelinkedFactRow>(text, params);
 }

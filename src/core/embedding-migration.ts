@@ -115,7 +115,7 @@ const ifNotExists = (def: string) => def.replace(/^CREATE (UNIQUE )?INDEX /, 'CR
  * IF NOT EXISTS on CREATE INDEX makes the operation safe to re-run during
  * `--resume`.
  */
-export async function runSchemaTransition(engine: BrainEngine, targetDim: number, assertOwned?: MigrationLeaseAssert): Promise<DeferredAnnIndex[]> {
+export async function runSchemaTransition(engine: BrainEngine, targetDim: number, assertOwned?: (tx: BrainEngine) => Promise<void>): Promise<DeferredAnnIndex[]> {
   // Sink-side guard: targetDim is interpolated into DDL below. Every current
   // caller validates upstream, but a future programmatic caller passing an
   // unvalidated value must fail HERE, not become SQL in an admin DDL path
@@ -124,9 +124,8 @@ export async function runSchemaTransition(engine: BrainEngine, targetDim: number
     throw new Error(`runSchemaTransition: targetDim must be a positive integer, got ${String(targetDim)}`);
   }
   const deferred = await engine.transaction(async (tx) => {
-    await assertOwned?.(tx, { rowLock: false }); // #9864: lock the lease rows after the census, right before the DDL (#6587)
-    await assertRetainedEmbeddingRebuildability(tx, targetDim);
     await assertOwned?.(tx);
+    await assertRetainedEmbeddingRebuildability(tx, targetDim);
     // #4252: capture every index the DROP COLUMN below will cascade-drop.
     // pg_depend holds the exact column→index dependency edges the cascade
     // follows, so this also catches indexes that reference the column only
@@ -540,7 +539,16 @@ export async function readDimPinnedWidths(
       // (readContentChunksEmbeddingDim pins nspname; transitionDimPinnedColumn
       // pins table_schema) — a same-named table in another schema on a shared
       // database must not feed a wrong width into the repair DDL or verify.
-      const rows = await engine.readEmbeddingColumnTypmod(t.table);
+      const rows = await engine.executeRaw<{ dim: number | null }>(
+        `SELECT a.atttypmod AS dim
+           FROM pg_attribute a
+           JOIN pg_class c ON c.oid = a.attrelid
+           JOIN pg_namespace n ON n.oid = c.relnamespace
+          WHERE n.nspname = 'public' AND c.relkind = 'r'
+            AND c.relname = $1 AND a.attname = 'embedding'
+            AND a.attnum > 0 AND NOT a.attisdropped`,
+        [t.table],
+      );
       if (rows.length === 0) continue; // table/column absent
       const dim = rows[0]?.dim;
       out.push({ table: t.table, dims: typeof dim === 'number' && dim > 0 ? dim : null });
@@ -799,18 +807,32 @@ export async function readMigrationStatus(engine: BrainEngine): Promise<Migratio
 
   let census: Array<{ signature: string | null; pages: number }> = [];
   try {
-    const rows = await engine.readEmbeddingSignatureCensus();
+    const rows = await engine.executeRaw<{ signature: string | null; pages: number }>(
+      `SELECT embedding_signature AS signature, count(*)::int AS pages
+         FROM pages WHERE deleted_at IS NULL
+        GROUP BY embedding_signature ORDER BY count(*) DESC LIMIT 5`,
+    );
     census = rows.map((r) => ({ signature: r.signature, pages: Number(r.pages) }));
   } catch { /* report empty */ }
 
   let factsPending: number | null = null;
   try {
-    factsPending = await engine.countUnembeddedLiveFacts([...AUDIT_ROW_SOURCES]);
+    const rows = await engine.executeRaw<{ n: number }>(
+      `SELECT count(*)::int AS n FROM facts
+        WHERE embedding IS NULL AND expired_at IS NULL
+          AND NOT (source = ANY($1::text[]))`,
+      [[...AUDIT_ROW_SOURCES]],
+    );
+    factsPending = Number(rows[0]?.n ?? 0);
   } catch { /* facts table absent — report null */ }
 
   let synopsisTier: number | null = null;
   try {
-    synopsisTier = await engine.countSynopsisTierPages();
+    const rows = await engine.executeRaw<{ n: number }>(
+      `SELECT count(*)::int AS n FROM pages
+        WHERE deleted_at IS NULL AND contextual_retrieval_mode = 'per_chunk_synopsis'`,
+    );
+    synopsisTier = Number(rows[0]?.n ?? 0);
   } catch { /* report null */ }
 
   let staleVsTarget: MigrationStatusReport['stale_vs_target'] = { target: null, stale: null, false_stamped: null };
@@ -843,7 +865,13 @@ export async function readMigrationStatus(engine: BrainEngine): Promise<Migratio
   // #4306 visibility: intentionally-skipped pages with NULL vectors.
   let embedSkipNull: number | null = null;
   try {
-    embedSkipNull = await engine.countEmbedSkipNullChunks();
+    const rows = await engine.executeRaw<{ n: number }>(
+      `SELECT count(*)::int AS n FROM content_chunks cc
+         JOIN pages p ON p.id = cc.page_id
+        WHERE cc.embedding IS NULL
+          AND (COALESCE(p.frontmatter, '{}'::jsonb) ? 'embed_skip')`,
+    );
+    embedSkipNull = Number(rows[0]?.n ?? 0);
   } catch { /* report null */ }
 
   let blockedProjectionPages: number | null = null;
@@ -1003,7 +1031,6 @@ export interface MigrationVerify {
      *  must never silently hide them. */
     embed_skip_null_chunks: number;
     marker: 'none' | 'same_target' | 'different_target' | 'corrupt';
-    db_plane_ok: boolean;
     file_plane_ok: boolean;
   };
 }
@@ -1131,11 +1158,6 @@ export async function verifyMigrationComplete(
     // blocker for THIS target; readMigrationStatus surfaces it.
   }
 
-  // #10231: a database label other than the target (an older release stored it without its provider) is not converged; a run rewrites only the label.
-  const dbModel = await engine.getConfig('embedding_model'), dbDims = await engine.getConfig('embedding_dimensions');
-  const dbPlaneOk = dbModel === target.toModel && Number(dbDims) === target.toDims;
-  if (!dbPlaneOk) blockers.push(`database config records ${dbModel ?? '(no model)'} at ${dbDims ?? '(no dimensions)'}d, target is ${target.toModel} at ${target.toDims}d`);
-
   const fp = opts.filePlane;
   const filePlaneOk = fp
     ? fp.model === target.toModel && Number(fp.dims) === target.toDims
@@ -1159,7 +1181,6 @@ export async function verifyMigrationComplete(
       chunkless_pages: chunkless,
       embed_skip_null_chunks: embedSkipNull,
       marker: markerState,
-      db_plane_ok: dbPlaneOk,
       file_plane_ok: filePlaneOk,
     },
   };
@@ -1313,9 +1334,8 @@ export async function applyEmbeddingMigration(
 
     // 5. File plane + gateway (the embed pipeline reads file/env, not DB).
     if (opts.persistConfig) await engine.transaction(async tx => {
-      await opts.assertOwned?.(tx, { rowLock: false }); // #9864: lock the lease rows after the census, right before the write
-      await assertRetainedEmbeddingRebuildability(tx, plan.to_dims, plan.to_model, plan);
       await opts.assertOwned?.(tx);
+      await assertRetainedEmbeddingRebuildability(tx, plan.to_dims, plan.to_model, plan);
       await opts.persistConfig!(plan.to_model, plan.to_dims, tx);
     });
 

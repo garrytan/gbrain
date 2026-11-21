@@ -55,13 +55,10 @@ describe('engine parity coverage list', () => {
     }
   });
 
-  test('arm capabilities: every arm runs managed persistence (Rust on a single-host store), only the SQL arms raw SQL, only Postgres holds the schema lock', () => {
-    expect(PARITY_ARMS.map((arm) => [arm, [...armCapabilities(arm, {})].sort()])).toEqual([
-      ['pglite', ['managed_persistence', 'raw_sql']], ['postgres', ['managed_persistence', 'raw_sql', 'schema_migration_lock']], ['rust', ['managed_persistence']],
+  test('arm capabilities: SQL arms run raw SQL and managed persistence, only Postgres holds the schema lock, Rust has none yet', () => {
+    expect(PARITY_ARMS.map((arm) => [arm, [...armCapabilities(arm)].sort()])).toEqual([
+      ['pglite', ['managed_persistence', 'raw_sql']], ['postgres', ['managed_persistence', 'raw_sql', 'schema_migration_lock']], ['rust', []],
     ]);
-    // The old lifted-hold mode (rust-managed.ts) changes nothing now that a single-host Rust store reports it.
-    expect([...armCapabilities('rust', { GBRAIN_TEST_RUST_MANAGED: '1' })]).toEqual(['managed_persistence']);
-    expect([...armCapabilities('pglite', { GBRAIN_TEST_RUST_MANAGED: '1' })].sort()).toEqual(['managed_persistence', 'raw_sql']);
     expect([missingCapability('raw_sql'), missingCapability('schema_migration_lock'), missingCapability('managed_persistence')]).toEqual([
       { kind: 'refuses', label: 'refuses:raw_sql' }, { kind: 'n/a', label: 'n/a:postgres-only' },
       { kind: 'refuses', label: 'refuses:managed_persistence' },

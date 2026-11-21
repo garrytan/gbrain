@@ -18,8 +18,6 @@
 #
 # Env overrides:
 #   GBRAIN_VERIFY_TIMEOUT       per-check wallclock cap, seconds (default 120)
-#   GBRAIN_VERIFY_TYPECHECK_TIMEOUT  typecheck's own cap, seconds (default
-#                               250; the larger of this and GBRAIN_VERIFY_TIMEOUT applies)
 #   GBRAIN_VERIFY_SKIP_TYPECHECK=1  leave typecheck out: test.yml's typecheck job
 #                               runs tsc in parallel under its own measured timeout
 #   GBRAIN_VERIFY_LOG_DIR       where to write per-check logs (default tempdir,
@@ -147,8 +145,6 @@ CHECKS=(
   "check:skills-manifest"
   # GBRA-225: skills.lock.history.json covers the lock and only grows.
   "check:skills-lock-history"
-  # G3: once skills/moved-skills.json names a destination, no unlisted skill folder.
-  "check:moved-skills"
   "check:no-pii-agent-voice"
   "check:synthetic-corpus-privacy"
   "check:operations-filter-bypass"
@@ -189,9 +185,6 @@ CHECKS=(
   # GBRA-130: per-item catches that test an error code against a list and
   # rethrow the rest only shrink; baseline scripts/item-allowlist-catches-baseline.tsv.
   "check:item-allowlist-catches"
-  # A catch that turns a failed read into an empty answer only falls; baseline
-  # scripts/silent-read-catches-baseline.tsv (rules: scripts/silent-read-rules.ts).
-  "check:silent-read-catches"
   # EO10 (refactor wave 1): engine-sql/ and schema-migrations/ never import
   # back up into the engine façades or migrate.ts (ESM TDZ cycles).
   "check:layering"
@@ -311,18 +304,6 @@ if [ "$#" -gt 0 ] && [ "${1:-}" != "" ]; then
 fi
 
 TIMEOUT="${GBRAIN_VERIFY_TIMEOUT:-120}"
-# typecheck is the one check whose normal run is longer than the shared cap: a cold standalone
-# `tsc --noEmit` took 123 s on an 8-core Linux host (2026-12-01), and in the pool, beside every
-# other check, it crossed 120 s on every verify that day while tsc alone passed. Its cap is about twice
-# the measured time. Every other check keeps TIMEOUT.
-TYPECHECK_TIMEOUT="${GBRAIN_VERIFY_TYPECHECK_TIMEOUT:-250}"
-for v in "$TIMEOUT" "$TYPECHECK_TIMEOUT"; do
-  if ! printf '%s' "$v" | grep -qE '^[0-9]+$'; then echo "ERROR: invalid verify timeout: $v" >&2; exit 2; fi
-done
-# check_timeout <check>: the wallclock cap, in seconds, for that check.
-check_timeout() {
-  if [ "$1" = "typecheck" ] && [ "$TYPECHECK_TIMEOUT" -gt "$TIMEOUT" ]; then echo "$TYPECHECK_TIMEOUT"; else echo "$TIMEOUT"; fi
-}
 
 # Per-check temp dir. Each check gets its own subdir so writes can't race
 # on shared scratch state (the checks themselves are read-only — they grep
@@ -359,7 +340,7 @@ fi
 ensure_pglite_snapshot "verify-parallel"
 
 START_TS=$(date +%s)
-echo "[verify-parallel] running ${#ALL_CHECKS[@]} checks: ${#CHECKS[@]} in the pool, then ${#SOLO_CHECKS[@]} solo (pool=$MAX_PAR, timeout=${TIMEOUT}s, typecheck=$(check_timeout typecheck)s, logs=$LOG_DIR)" >&2
+echo "[verify-parallel] running ${#ALL_CHECKS[@]} checks: ${#CHECKS[@]} in the pool, then ${#SOLO_CHECKS[@]} solo (pool=$MAX_PAR, timeout=${TIMEOUT}s, logs=$LOG_DIR)" >&2
 
 # ──────────────────────────────────────────────────────────────────────────
 # Spawn one background process per check. Each child captures its own exit
@@ -377,11 +358,10 @@ spawn_check() {
   SAFE_NAMES+=("$safe")
   LOG_FILE="$LOG_DIR/$safe.log"
   EXIT_FILE="$LOG_DIR/$safe.exit"
-  cap=$(check_timeout "$c")
   (
     started=$(date +%s)
     if [ -n "$TIMEOUT_BIN" ]; then
-      "$TIMEOUT_BIN" "${cap}s" bun run "$c" > "$LOG_FILE" 2>&1
+      "$TIMEOUT_BIN" "${TIMEOUT}s" bun run "$c" > "$LOG_FILE" 2>&1
       rc=$?
     else
       bun run "$c" > "$LOG_FILE" 2>&1 &
@@ -401,7 +381,7 @@ spawn_check() {
           if [ -n "$stop" ]; then kill "$n" 2>/dev/null; wait "$n" 2>/dev/null; exit 0; fi
           wait "$n"
         }
-        nap "$cap" && kill -TERM "$pid" 2>/dev/null && \
+        nap "$TIMEOUT" && kill -TERM "$pid" 2>/dev/null && \
           nap 5 && kill -KILL "$pid" 2>/dev/null ) </dev/null >/dev/null 2>&1 &
       cap_pid=$!
       wait "$pid" 2>/dev/null
@@ -496,7 +476,7 @@ for i in "${!ALL_CHECKS[@]}"; do
     FAIL=$((FAIL + 1))
     FAIL_NAMES+=("$c")
     if [ "$rc" = "124" ]; then
-      FAIL_REPORT+=$'\n--- '"$c"' (TIMED OUT after '"$(check_timeout "$c")"'s) ---'$'\n'
+      FAIL_REPORT+=$'\n--- '"$c"' (TIMED OUT after '"${TIMEOUT}"'s) ---'$'\n'
     else
       FAIL_REPORT+=$'\n--- '"$c"' (rc='"$rc"') ---'$'\n'
     fi

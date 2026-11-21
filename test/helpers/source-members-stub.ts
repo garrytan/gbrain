@@ -1,13 +1,11 @@
 /**
  * Typed `sources` members for hermetic stub engines. Production code reads `sources` through these BrainEngine members
  * (listAllSources, getSource, listLocalPathSources, listSourceRoutingRows, listSourceRecords, countDefaultSourceSplit,
- * listStaleSyncSourceIds, readSourceIncarnation, listOnboardingSources, readSourceState, and the guest and company-brain lookups) instead of `executeRaw`, so a stub engine that used to answer SQL text spreads these instead.
+ * listStaleSyncSourceIds, readSourceIncarnation, and the guest and company-brain lookups) instead of `executeRaw`, so a stub engine that used to answer SQL text spreads these instead.
  * Each member answers as the engine-sql statement does: the same filters, the same order, the same row shape.
  */
 import type { GuestSourceLookupRow, SourceDetailRow, SourceIncarnationRow, SourceRecordRow, SourceRow } from '../../src/core/engine.ts';
-import type { ActiveSourceConfigRow, DefaultSourceSplit, LocalPathSourceRow, SourceCheckRow, SourceRoutingRow } from '../../src/core/engine-sql/sources.ts';
-import type { OnboardingSourceRow } from '../../src/core/engine-sql/writer-status.ts';
-import type { SourceStateRow } from '../../src/core/engine-sql/write-misc.ts';
+import type { DefaultSourceSplit, LocalPathSourceRow, SourceRoutingRow } from '../../src/core/engine-sql/sources.ts';
 
 export interface StubSourceRow {
   id: string;
@@ -56,12 +54,6 @@ export function stubSourceMembers(sources: readonly StubSourceRow[] | (() => rea
     if (error) throw error;
   };
   return {
-    /** Content setup's source read (engine-sql/content-setup.ts): the live source with its incarnation and path, or null. */
-    async readContentSetupSource(sourceId: string): Promise<{ id: string; incarnation: string; local_path: string | null } | null> {
-      enter('readContentSetupSource');
-      const row = rows().find(r => r.id === sourceId && !r.archived);
-      return row ? { id: row.id, incarnation: row.incarnation, local_path: row.local_path } : null;
-    },
     async listAllSources(o?: { includeArchived?: boolean; localPathOnly?: boolean }): Promise<SourceRow[]> {
       enter('listAllSources');
       return defaultFirst(rows())
@@ -84,20 +76,6 @@ export function stubSourceMembers(sources: readonly StubSourceRow[] | (() => rea
       const flag = hasPages();
       return byId(rows()).map(({ id, local_path, archived, config }) => ({ id, local_path, archived, config, default_has_pages: flag }));
     },
-    /** The one source row a source check reads (readSourceRow), or null for an unknown id. */
-    async readSourceRow(id: string): Promise<SourceCheckRow | null> {
-      enter('readSourceRow');
-      const r = rows().find(row => row.id === id);
-      return r ? { id: r.id, local_path: r.local_path, config: r.config, archived: r.archived } : null;
-    },
-    /** The active sources with their raw config (listActiveSourceConfigs). */
-    async listActiveSourceConfigs(): Promise<ActiveSourceConfigRow[]> {
-      // The same `sources` table as listSourceRecords: a test that makes the table unavailable through listSourceRecords makes this read fail too, as master's one statement did.
-      const unavailable = opts.fail?.('listSourceRecords');
-      if (unavailable) throw unavailable;
-      enter('listActiveSourceConfigs');
-      return byId(rows()).filter(r => !r.archived).map(({ id, config }) => ({ id, config, archived: false }));
-    },
     async listSourceRecords(): Promise<SourceRecordRow[]> {
       enter('listSourceRecords');
       return defaultFirst(rows()).map(({ id, name, local_path, last_commit, last_sync_at, config, created_at, archived }) =>
@@ -116,18 +94,6 @@ export function stubSourceMembers(sources: readonly StubSourceRow[] | (() => rea
       enter('readSourceIncarnation');
       const r = rows().find(row => row.id === id);
       return r ? { config: r.config, incarnation: r.incarnation } : null;
-    },
-    /** The live sources' id, root, incarnation and kind, in byte order of id (listOnboardingSources). */
-    async listOnboardingSources(sourceId: string | null): Promise<OnboardingSourceRow[]> {
-      enter('listOnboardingSources');
-      return byId(rows()).filter(r => !r.archived && (sourceId === null || r.id === sourceId))
-        .map(({ id, local_path, incarnation, config }) => ({ id, local_path, incarnation, kind: typeof config.kind === 'string' ? config.kind : null }));
-    },
-    /** The source row's incarnation, archived flag, local path and config (readSourceState), or null for an unknown id. */
-    async readSourceState(id: string): Promise<SourceStateRow | null> {
-      enter('readSourceState');
-      const r = rows().find(row => row.id === id);
-      return r ? { incarnation: r.incarnation, archived: r.archived, local_path: r.local_path, config: r.config } : null;
     },
     /** The guest_sources lookup (readGuestSourceRow) for a brain with no guest sources: every source answers "not a guest". */
     async readGuestSourceRow(_id: string): Promise<GuestSourceLookupRow> {

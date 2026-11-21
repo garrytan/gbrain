@@ -9,27 +9,23 @@ import type { Action } from '../agent-output.ts';
 import { catalogFix, policyFix, skillHeadFix } from './fixes.ts';
 import { enforceClientSlugFence, enforceSubagentSlugFence } from '../ops/context.ts';
 import { authorizeStoredRequest, authorizeWrite, submissionAuthority } from '../persistence/authority.ts';
-import { admitWrite, admitWriteInTransaction, assertReplayIntent, completeWrite, getWriteRequest, intentDigest, type WriteAdmission } from '../persistence/journal.ts';
+import { admitWrite, assertReplayIntent, getWriteRequest, intentDigest } from '../persistence/journal.ts';
 import { initializeLocalPersistence, pageMutationSource, requestPrincipalForContext } from '../persistence/page-mutations.ts';
 import { getWorktreeBinding } from '../persistence/ownership.ts';
 import { assertSharedSkillPersistence } from '../persistence/protocol.ts';
+import { requireManagedPersistence } from '../rust-engine/errors.ts';
 import { assertPersistenceAccepting, waitForWrite, writeResponse } from '../persistence/service.ts';
 import { digest, requireUuid, sha256, stableJson } from '../persistence/digest.ts';
-import { decoratePublicationOutcome, type PreparedMutation } from '../persistence/coordinator.ts';
+import type { PreparedMutation } from '../persistence/coordinator.ts';
 import type { WriteAuthority, WriteRequest } from '../persistence/model.ts';
 import { hostIdFor } from '../persistence/identity.ts';
 import { withCoordinatedWrite } from '../persistence/context.ts';
 import { requestAttribution } from '../persistence/attribution.ts';
 import { normalizeSkillFiles, skillMetadata, skillName, skillPath } from './manifest.ts';
-import { refuseNewCaseCollisions } from './case-collisions.ts';
 import { forgetSharedPacks } from './knowledge-guard.ts';
 import { assertSkillCapability, assertStoredSkillCapability, publicationEnabled, readSharedSkillPolicy, setSharedSkillPolicy } from './policy.ts';
-import { sourceIsOwnerOnly } from '../access/owner-only.ts';
-import { storedOwnerSpeaksForItself } from '../persistence/page-visibility.ts';
 import { SHARED_SKILL_LIMITS, type SharedSkillFile, type SharedSkillPolicy, type SharedSkillPutInput, type SkillMetadata, type StoredSkillFile, type StoredSkillRevision } from './model.ts';
 import { assertSharedSkillRetentionCapacity, pruneSharedSkillRevisionsInTransaction, sharedSkillRetentionCapacity, sharedSkillRetentionStatus } from './retention.ts';
-import { isRustBrain, rustCheck, rustHeadKeys, rustHeads, rustRetention, rustSource, rustWritePack } from './rust-publication.ts';
-import { discardRustStaging, publishRustCanonicalFiles, stageRustCanonicalFiles } from './rust-canonical-files.ts';
 
 interface PackRow { pack_id: string; revision: string; manifest: Record<string, unknown>; manifest_hash: string; }
 type HeadKey = Pick<StoredSkillRevision, 'name' | 'revision' | 'deleted'>;
@@ -47,12 +43,8 @@ interface HostAdoption {
   initial_files?: Record<string, string>;
   expected_hashes?: Record<string, string | null>;
   mode?: 'proposal';
-  /** The skills were read from the source's checkout (adoptSharedSkillpack without explicit skills). */
-  from_checkout?: true;
 }
-type SkillAuthority = WriteAuthority & { skillSlugsUsed?: string[]; skillAdoptionPreconditions?: Record<string, string | null>; skillAdoptionInventory?: Record<string, string | null>;
-  /** Which loss check an adoption gets: 'checkout' (a pack adoption read from the checkout), 'proposal' (import_skill_proposal) or 'explicit' (packaged skills). Absent on requests accepted before the check existed. */
-  skillAdoptionCheck?: 'checkout' | 'proposal' | 'explicit' };
+type SkillAuthority = WriteAuthority & { skillSlugsUsed?: string[]; skillAdoptionPreconditions?: Record<string, string | null>; skillAdoptionInventory?: Record<string, string | null> };
 const DOCTOR_FIX = readFix('Shows the brain host\'s storage and catalog health so the inconsistency can be reported with evidence.', { argv: ['gbrain', 'doctor', '--json'] });
 function ownerStatusFix(sourceId: string, ctx?: OperationContext): Action {
   const argv = ['gbrain', 'sources', 'writer', 'status', '--source', sourceId, '--json'];
@@ -90,41 +82,34 @@ function canonicalRead(root: string, relative: string): Buffer | null {
   }
   return readFileSync(cursor);
 }
-/** A Rust brain has no worktree owner: its canonical root is the live source's registered local_path (rust-publication.ts). */
 async function sourceRoot(engine: BrainEngine, sourceId: string, incarnation: string, ctx?: OperationContext) {
-  const rust = isRustBrain(engine) ? await rustSource(engine, sourceId) : null;
-  const binding = rust ? null : await getWorktreeBinding(engine, sourceId);
-  if (rust ? rust.archived || rust.incarnation !== incarnation
-    : !binding || binding.source_incarnation !== incarnation || binding.state !== 'active' || !binding.owner_host_id) {
+  const binding = await getWorktreeBinding(engine, sourceId);
+  if (!binding || binding.source_incarnation !== incarnation || binding.state !== 'active' || !binding.owner_host_id) {
     throw opError('owner_unavailable', 'Shared skills require an active designated canonical source owner.',
       `Source ${sourceId} has no active designated canonical owner at this incarnation, so nothing was published. The brain host's operator inspects it with gbrain sources writer status --source ${sourceId} --json; claiming ownership is their decision.`,
       { fix: ownerStatusFix(sourceId, ctx) });
   }
-  if (rust ? !rust.local_path : binding!.owner_host_id !== hostIdFor(engine) || !binding!.local_path) {
+  if (binding.owner_host_id !== hostIdFor(engine) || !binding.local_path) {
     throw opError('owner_unavailable', 'The designated owner must prepare this publication.',
       `Source ${sourceId}'s canonical owner is another host (or has no local checkout here), so publish through that host or a connection to its gbrain server. gbrain sources writer status --source ${sourceId} --json names the owner.`,
       { fix: ownerStatusFix(sourceId, ctx) });
   }
-  const aliases = rust ? rust.aliases : (await engine.executeRaw<{ source_id: string }>(`SELECT b.source_id FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation
-    WHERE b.worktree_id=$1::uuid AND b.relative_path=$2 AND b.source_id<>$3 AND NOT s.archived`, [binding!.worktree_id, binding!.relative_path, sourceId])).map(row => row.source_id);
+  const aliases = await engine.executeRaw<{ source_id: string }>(`SELECT b.source_id FROM persistence_source_bindings b JOIN sources s ON s.id=b.source_id AND s.incarnation=b.source_incarnation
+    WHERE b.worktree_id=$1::uuid AND b.relative_path=$2 AND b.source_id<>$3 AND NOT s.archived`, [binding.worktree_id, binding.relative_path, sourceId]);
   if (aliases.length) {
     throw opError('source_root_conflict', 'Multiple active sources alias this canonical skill root; resolve ownership before publishing.',
-      `Sources ${aliases.join(', ')} share source ${sourceId}'s canonical skill root. The brain host's operator archives or rebinds the extra sources before anything publishes; gbrain sources writer status --source ${sourceId} --json shows the bindings.`,
+      `Sources ${aliases.map(row => row.source_id).join(', ')} share source ${sourceId}'s canonical skill root. The brain host's operator archives or rebinds the extra sources before anything publishes; gbrain sources writer status --source ${sourceId} --json shows the bindings.`,
       { fix: ownerStatusFix(sourceId, ctx) });
   }
-  const root = rust ? resolve(rust.local_path!) : resolve(binding!.local_path!, binding!.relative_path);
+  const root = resolve(binding.local_path, binding.relative_path);
   if (realpathSync(root) !== root) {
     throw opError('local_conflict', 'Canonical source root contains a symlink.',
       `Source ${sourceId}'s registered checkout resolves through a symlink. The brain host's operator re-registers the source at its real path before anything publishes; gbrain sources writer status --source ${sourceId} --json shows the binding.`,
       { fix: ownerStatusFix(sourceId, ctx) });
   }
-  return { binding: { worktree_id: binding?.worktree_id ?? null, topology_generation: binding?.topology_generation ?? null }, root };
+  return { binding, root };
 }
-/** The source incarnation's sealed pack row, through the typed member every engine serves. */
-const packRow = (engine: BrainEngine, sourceId: string, incarnation: string): Promise<PackRow | undefined> =>
-  engine.readSharedSkillPackRow(sourceId, incarnation);
 async function headKeys(engine: BrainEngine, sourceId: string, incarnation: string, packId: string): Promise<HeadKey[]> {
-  if (isRustBrain(engine)) return rustHeadKeys(engine, sourceId, incarnation, packId, SHARED_SKILL_LIMITS.catalogSkills + 1);
   return engine.executeRaw<HeadKey>(`SELECT name,revision,deleted FROM shared_skill_heads
     WHERE source_id=$1 AND source_incarnation=$2::uuid AND pack_id=$3 ORDER BY name LIMIT $4`,
   [sourceId, incarnation, packId, SHARED_SKILL_LIMITS.catalogSkills + 1]);
@@ -167,15 +152,9 @@ function packInventory(pack: PackRow | undefined, keys: HeadKey[], sourceId: str
   if (names.size !== active.size) throw inventoryError('revision_conflict', 'The sealed pack inventory omits current skill heads.', sourceId);
   return inventory;
 }
-/** The named heads' revisions; with `metadataOnly`, only name, metadata and deleted, never file content. */
-async function heads(engine: BrainEngine, sourceId: string, incarnation: string, packId: string, names: string[], metadataOnly = false): Promise<StoredSkillRevision[]> {
+async function heads(engine: BrainEngine, sourceId: string, incarnation: string, packId: string, names: string[]): Promise<StoredSkillRevision[]> {
   if (!names.length) return [];
-  if (isRustBrain(engine)) {
-    const rows = await rustHeads(engine, sourceId, incarnation, packId, names);
-    // The metadata-only read never hands a caller file content, on either engine (#10560).
-    return metadataOnly ? rows.map(({ name, metadata, deleted }) => ({ name, metadata, deleted }) as StoredSkillRevision) : rows;
-  }
-  return engine.executeRaw<StoredSkillRevision>(`SELECT ${metadataOnly ? 'r.name,r.metadata,r.deleted' : 'r.*'} FROM shared_skill_heads h JOIN shared_skill_revisions r
+  return engine.executeRaw<StoredSkillRevision>(`SELECT r.* FROM shared_skill_heads h JOIN shared_skill_revisions r
     ON r.source_id=h.source_id AND r.source_incarnation=h.source_incarnation AND r.pack_id=h.pack_id AND r.name=h.name AND r.revision=h.revision
     WHERE h.source_id=$1 AND h.source_incarnation=$2::uuid AND h.pack_id=$3 AND h.name=ANY($4::text[]) ORDER BY h.name`, [sourceId, incarnation, packId, names]);
 }
@@ -194,24 +173,6 @@ function validateDisclosure(files: StoredSkillFile[], metadata: SkillMetadata, p
 function affectedSkills(current: PackSkill[], name: string, files: StoredSkillFile[]): PackSkill[] {
   const changedShared = new Map(files.filter(f => f.path.startsWith('skills/conventions/')).map(({ content: _content, ...file }) => [file.path, stableJson(file)]));
   return current.filter(row => row.name === name || row.files.some(file => changedShared.has(file.path) && changedShared.get(file.path) !== stableJson(file)));
-}
-/**
- * The files a dependent would hold once the proposed shared files replace its copies, found by walking depends_on
- * the way rebuildDependentClosure does but without copying or re-encoding any content. Files that become unreachable
- * drop out. A missing dependency or a cycle stops the walk here; preparation reports those errors.
- */
-function reachableAfterReplacement(name: string, previous: StoredSkillFile[], replacements: Map<string, StoredSkillFile>): StoredSkillFile[] {
-  const available = new Map(previous.map(file => [file.path, file]));
-  for (const [path, file] of replacements) available.set(path, file);
-  const reached = new Map<string, StoredSkillFile>();
-  const pending = [`skills/${name}/SKILL.md`];
-  for (let path = pending.pop(); path !== undefined; path = pending.pop()) {
-    const file = available.get(path);
-    if (!file || reached.has(path)) continue;
-    reached.set(path, file);
-    pending.push(...file.depends_on);
-  }
-  return [...reached.values()];
 }
 function rebuildDependentClosure(name: string, previous: StoredSkillFile[], replacements: Map<string, StoredSkillFile>): StoredSkillFile[] {
   const available = new Map(previous.map(file => [file.path, file]));
@@ -246,6 +207,7 @@ function rebuildDependentClosure(name: string, previous: StoredSkillFile[], repl
 }
 export async function submitSharedSkillMutation(ctx: OperationContext, operation: 'put_skill' | 'delete_skill', params: Record<string, unknown>, adoption?: HostAdoption): Promise<Record<string, unknown>> {
   assertPersistenceAccepting(ctx.engine);
+  requireManagedPersistence(ctx.engine, operation, 'a skill bundle write publishes to the protocol-2 canonical owner of a managed checkout');
   assertSkillCapability(ctx, 'skill_editor', operation);
   if (adoption && ctx.remote !== false) {
     throw opError('permission_denied', 'Pack adoption requires trusted host authority.',
@@ -275,14 +237,12 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
     await submissionAuthority(ctx, prior.operation, prior.source_id, prior.source_incarnation, prior.slug);
     await authorizeStoredRequest(ctx.engine, prior);
     await assertStoredSkillCapability(ctx.engine, prior.authority, 'skill_editor');
-    await assertOwnerOnlySkillAuthority(ctx.engine, prior.source_id, prior.authority);
     for (const target of (prior.authority as SkillAuthority).skillSlugsUsed ?? [prior.slug]) await authorizeWrite(ctx.engine, prior.authority, prior.operation, target);
     assertReplayIntent(prior, intentDigest({ operation, sourceId, slug, callerIntent }));
     return writeResponse(await waitForWrite(ctx.engine, prior, ctx.config, ctx.writeWaitMs));
   }
   await assertSharedSkillPersistence(ctx.engine);
-  const [source] = isRustBrain(ctx.engine) ? [await rustSource(ctx.engine, sourceId)].filter(row => row !== null)
-    : await ctx.engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1', [sourceId]);
+  const [source] = await ctx.engine.executeRaw<{ incarnation: string; archived: boolean }>('SELECT incarnation,archived FROM sources WHERE id=$1', [sourceId]);
   if (!source || source.archived || params.source_incarnation !== undefined && params.source_incarnation !== source.incarnation) {
     throw opError('source_changed', 'The publication source is no longer active at this incarnation.',
       `Source ${sourceId} was archived or recreated since this skill was read, so nothing was published. List the catalog again for its current source_incarnation and revisions, then resubmit with a new request_id.`,
@@ -291,8 +251,7 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const { binding, root } = await sourceRoot(ctx.engine, sourceId, source.incarnation, ctx);
   const authority: SkillAuthority = await submissionAuthority(ctx, operation, sourceId, source.incarnation, slug);
   await assertStoredSkillCapability(ctx.engine, authority, 'skill_editor');
-  await assertOwnerOnlySkillAuthority(ctx.engine, sourceId, authority);
-  const pack = await packRow(ctx.engine, sourceId, source.incarnation);
+  const [pack] = await ctx.engine.executeRaw<PackRow>('SELECT * FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [sourceId, source.incarnation]);
   if (pack && pack.pack_id !== packId) {
     throw opError('invalid_params', 'The source has a different canonical pack identity.',
       `Source ${sourceId}'s canonical pack is ${pack.pack_id}; pass pack_id ${pack.pack_id}, or publish pack ${packId} to a different source.`,
@@ -304,11 +263,9 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const current = await heads(ctx.engine, sourceId, source.incarnation, packId, proposedNames);
   const old = current.find(r => r.name === name);
   if ((old?.revision ?? null) !== expected) {
-    const conflict = opError('revision_conflict', 'The skill changed since the supplied revision.',
+    throw opError('revision_conflict', 'The skill changed since the supplied revision.',
       `Read ${packId}/${name} again, reapply the change to its current revision (null if it no longer exists), and resubmit with a new request_id.`,
       { fix: skillHeadFix(sourceId, packId, name) });
-    if (old?.deleted && old.revision) conflict.detail = `deleted_revision:${old.revision}`;
-    throw conflict;
   }
   if (operation === 'delete_skill' && (!old || old.deleted)) {
     throw opError('skill_not_found', 'There is no active skill to delete.',
@@ -357,11 +314,6 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
     affected.push({ name: proposal.name, revision: keys.find(key => key.name === proposal.name)?.revision ?? null });
   }
   authority.skillSlugsUsed = affected.map(r => `skills/${r.name}/SKILL.md`).sort();
-  if (adoption) {
-    const check = adoption.mode === 'proposal' ? 'proposal' : adoption.from_checkout ? 'checkout' : 'explicit';
-    for (const proposal of proposals) refuseLossyAdoption(sourceId, proposal, current.find(r => r.name === proposal.name && !r.deleted), check);
-    authority.skillAdoptionCheck = check;
-  }
   if (adoption) authority.skillAdoptionPreconditions = Object.fromEntries(proposals.map(p => [p.name, p.expected_revision]));
   if (adoption?.expected_hashes) authority.skillAdoptionInventory = { ...adoption.expected_hashes };
   for (const target of authority.skillSlugsUsed) await authorizeWrite(ctx.engine, authority, operation, target);
@@ -372,11 +324,6 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
       `A skill that shares files with ${packId}/${name} changed while this publication was being admitted, so nothing was accepted. Read ${packId}/${name} again and resubmit with a new request_id.`,
       { fix: skillHeadFix(sourceId, packId, name) });
   }
-  const replacement = new Map(proposals.flatMap(p => p.files).filter(f => f.path.startsWith('skills/conventions/')).map(f => [f.path, f]));
-  const rebuiltDependents = current.filter(head => dependents.includes(head.name) && !head.deleted)
-    .map(head => ({ name: head.name, metadata: head.metadata, files: reachableAfterReplacement(head.name, head.files, replacement) }));
-  refuseDependentWidening(sourceId, rebuiltDependents, current, ctx.remote === false);
-  await refuseHiddenExposure(ctx.engine, sourceId, source.incarnation, packId, inventory, proposals, rebuiltDependents, current, policy.policy.audiences, ctx.remote === false);
   const manifestBytes = canonicalRead(root, 'skillpack.json');
   if (!pack && manifestBytes && (!adoption || adoption.mode === 'proposal')) {
     throw opError('approval_required', 'An unadopted skillpack already exists on disk. A trusted host must adopt its complete reviewed inventory before individual skill publication.',
@@ -396,7 +343,6 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
         `skillpack.json in source ${sourceId}'s checkout must name pack ${packId} and set brain_resident: true. Publish with the pack_id the manifest declares, or have the brain host's operator correct the manifest.`);
     }
   }
-  if (adoption?.mode === 'proposal') refuseManifestLoss(sourceId, manifest, keys, proposals);
   if (!pack && adoption && manifestInput) {
     if (!Array.isArray(manifest.skills) || manifest.skills.some(path => typeof path !== 'string' || !/^skills\/[a-z0-9][a-z0-9_-]*$/.test(path)) ||
       manifest.skills.some(path => !proposals.some(proposal => path === `skills/${proposal.name}`))) {
@@ -429,12 +375,6 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
     }
     extraFiles[path] = content;
   }
-  const inventoryPaths = ['skillpack.json', ...inventory.flatMap(entry => entry.files.map(file => file.path))];
-  // A dependent is compared with the files it keeps once the shared files are replaced, as prepare rebuilds it.
-  const rebuiltPaths = new Map(rebuiltDependents.map(entry => [entry.name, entry.files.map(file => file.path)]));
-  refuseNewCaseCollisions(sourceId, inventoryPaths, ['skillpack.json', ...Object.keys(extraFiles), ...allProposedFiles.map(file => file.path),
-    ...inventory.filter(entry => !proposals.some(p => p.name === entry.name))
-      .flatMap(entry => rebuiltPaths.get(entry.name) ?? entry.files.map(file => file.path))], ctx.remote === false);
   const touched = new Set([...allProposedFiles.map(f => f.path), ...current.filter(r => affected.some(p => p.name === r.name)).flatMap(r => r.files.map(f => f.path)), ...Object.keys(extraFiles)]);
   for (const [path, expectedHash] of Object.entries(adoption?.expected_hashes ?? {})) {
     if (path !== 'skillpack.json') skillPath(path);
@@ -473,45 +413,10 @@ export async function submitSharedSkillMutation(ctx: OperationContext, operation
   const intent: PublicationIntent = { pack_id: packId, name, expected_revision: expected, policy_epoch: policy.epoch,
     affected: affected.map(r => ({ name: r.name, revision: r.revision ?? null })), expected_pack_revision: pack?.revision ?? null,
     manifest_before_hash: manifestBytes ? sha256(manifestBytes) : null, original_manifest: manifestMetadata, before_hashes: beforeHashes, proposals, extra_files: extraFiles };
-  const admission = { origin: ctx.admissionOrigin, principal, operation, sourceId, sourceIncarnation: source.incarnation, slug, requestId,
+  const row = await admitWrite(ctx.engine, { origin: ctx.admissionOrigin, principal, operation, sourceId, sourceIncarnation: source.incarnation, slug, requestId,
     targetKind: 'skill_bundle', protocolVersion: 2, callerIntent, intent: intent as unknown as Record<string, unknown>, authority,
-    worktreeId: binding.worktree_id, topologyGeneration: binding.topology_generation } as const;
-  if (isRustBrain(ctx.engine)) return writeResponse(await publishOnRust(ctx, admission));
-  const row = await admitWrite(ctx.engine, admission);
+    worktreeId: binding.worktree_id, topologyGeneration: binding.topology_generation });
   return writeResponse(await waitForWrite(ctx.engine, row, ctx.config, ctx.writeWaitMs));
-}
-
-/**
- * A Rust brain publishes in the submitting process, with no resident owner: the admission, the pack and head CAS with
- * the retention prune, the revisions, heads and pack row, and the committed receipt run in one store transaction, each
- * store write through the store's FlaggingWriter. The canonical files are checked against their prepared hashes and
- * staged (temp + fsync) inside it, and renamed over their paths after it commits; a refusal rolls the whole transaction
- * back, admission included, and removes the staging (rust/docs/store/shared-skill-members.md, "Publication").
- */
-async function publishOnRust(ctx: OperationContext, admission: WriteAdmission): Promise<WriteRequest> {
-  let staged: ReturnType<typeof stageRustCanonicalFiles> = [];
-  try {
-    const receipt = await ctx.engine.transaction(async tx => {
-      const row = await admitWriteInTransaction(tx, admission);
-      const prepared = await prepareSharedSkillMutation(tx, row, ctx.config);
-      await prepared.validate?.(tx);
-      staged = stageRustCanonicalFiles(prepared.files ?? [], row);
-      const outcome = await withCoordinatedWrite(tx, [row.source_id], () => prepared.apply(tx, null), requestAttribution(row));
-      decoratePublicationOutcome(row, prepared, outcome, null, staged.length, true);
-      return completeWrite(tx, row, 'committed', outcome);
-    });
-    publishRustCanonicalFiles(staged);
-    return receipt;
-  } finally { discardRustStaging(staged); }
-}
-
-async function assertOwnerOnlySkillAuthority(engine: BrainEngine, sourceId: string, authority: WriteAuthority): Promise<void> {
-  if (!authority.remote) return;
-  if (!await sourceIsOwnerOnly(engine, sourceId)) return;
-  if (await storedOwnerSpeaksForItself(engine, authority)) return;
-  throw opError('permission_denied',
-    `Source "${sourceId}" is owner-only; only credentials bound to the enabled brain owner speaking for itself may publish or delete skills there.`,
-    'Use a credential bound to the brain owner (without an attested non-owner actor, shared-room audience, or slug fence), or target a shared skills source.');
 }
 
 export async function prepareSharedSkillMutation(engine: BrainEngine, row: WriteRequest, config: GBrainConfig): Promise<PreparedMutation> {
@@ -524,9 +429,8 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
   await assertSharedSkillPersistence(engine);
   await authorizeStoredRequest(engine, row);
   await assertStoredSkillCapability(engine, row.authority, 'skill_editor');
-  await assertOwnerOnlySkillAuthority(engine, row.source_id, row.authority);
   const { root } = await sourceRoot(engine, row.source_id, row.source_incarnation);
-  const currentPack = await packRow(engine, row.source_id, row.source_incarnation);
+  const [currentPack] = await engine.executeRaw<PackRow>('SELECT * FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [row.source_id, row.source_incarnation]);
   const keys = await headKeys(engine, row.source_id, row.source_incarnation, intent.pack_id);
   const inventory = packInventory(currentPack, keys, row.source_id);
   const changedAfterAdmission = (message: string) => opError('revision_conflict', message,
@@ -537,12 +441,6 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
     throw changedAfterAdmission('The pack or a skill in its closure changed after admission.');
   }
   const proposals = intent.proposals;
-  // A queued adoption is checked again before it touches the checkout; one accepted before the check existed gets the
-  // strictest (checkout) check, so a request from an older release never republishes a skill from SKILL.md alone.
-  const adoptionAuthority = row.authority as SkillAuthority;
-  if (adoptionAuthority.skillAdoptionPreconditions) {
-    for (const proposal of proposals) refuseLossyAdoption(row.source_id, proposal, current.find(r => r.name === proposal.name && !r.deleted), adoptionAuthority.skillAdoptionCheck ?? 'checkout');
-  }
   const replacement = new Map(proposals.flatMap(p => p.files).map(f => [f.path, f]));
   const revisions = intent.affected.map(target => {
     const old = current.find(r => r.name === target.name);
@@ -553,20 +451,11 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
       deleted: target.name === intent.name && row.operation === 'delete_skill',
       files };
   });
-  // A request accepted before this check existed is checked here too, before it touches the checkout.
-  const rebuiltDependents = revisions.filter(revision => !proposals.some(p => p.name === revision.name) && !revision.deleted);
-  refuseDependentWidening(row.source_id, rebuiltDependents, current, false);
-  // The approved audiences do not depend on the legacy flag, and apply refuses a request whose policy epoch changed.
-  const approved = (await readSharedSkillPolicy(engine, row.source_id, row.source_incarnation, false)).policy.audiences;
-  await refuseHiddenExposure(engine, row.source_id, row.source_incarnation, intent.pack_id, inventory, proposals, rebuiltDependents, current, approved, false);
   const revisionByName = new Map(revisions.map(r => [r.name, r]));
   const next = [...inventory.filter(entry => !revisionByName.has(entry.name)), ...revisions.filter(entry => !entry.deleted).map(entry => ({
     name: entry.name, revision: entry.revision, files: entry.files.map(({ content: _content, ...file }) => file),
   }))];
   const allFiles = new Set(next.flatMap(entry => entry.files.map(file => file.path)));
-  // A request accepted before the case check existed is checked here too, before it touches the checkout.
-  refuseNewCaseCollisions(row.source_id, ['skillpack.json', ...inventory.flatMap(entry => entry.files.map(file => file.path))],
-    ['skillpack.json', ...Object.keys(intent.extra_files), ...allFiles], false);
   const changedFiles = new Map<string, StoredSkillFile | null>();
   for (const file of proposals.flatMap(p => p.files)) changedFiles.set(file.path, file);
   for (const file of current.filter(r => revisions.some(p => p.name === r.name)).flatMap(r => r.files)) if (!allFiles.has(file.path)) changedFiles.set(file.path, null);
@@ -591,7 +480,6 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
         ...Object.entries(intent.extra_files).map(([path, content]) => ({ path: join(root, path), root, content: Buffer.from(content), expectedBeforeHash: intent.before_hashes[path] ?? null }))]),
     async validate(tx) {
       await assertStoredSkillCapability(tx, row.authority, 'skill_editor', true);
-      await assertOwnerOnlySkillAuthority(tx, row.source_id, row.authority);
       for (const target of intent.affected) await authorizeWrite(tx, row.authority, row.operation, `skills/${target.name}/SKILL.md`, true);
       const ctx = { engine: tx, config } as OperationContext;
       const policy = await readSharedSkillPolicy(tx, row.source_id, row.source_incarnation, await publicationEnabled(ctx), true);
@@ -601,14 +489,6 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
           { fix: policyFix(row.source_id) });
       }
       for (const revision of revisions) validateDisclosure(revision.files, revision.metadata, policy.policy, policy.epoch === 'legacy-prose' || policy.epoch === 'consent-required', row.source_id);
-      if (isRustBrain(tx)) {
-        const checked = await rustCheck(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, packId: intent.pack_id,
-          expectedPackRevision: intent.expected_pack_revision, heads: intent.affected, revisions: revisions.map(({ metadata, files }) => ({ metadata, files })) });
-        if ('conflict' in checked) throw changedAfterAdmission(checked.conflict === 'pack' ? 'The pack changed after this request was accepted.' : 'A skill in the dependency closure changed.');
-        prunedRevisions = checked.pruned;
-        assertSharedSkillRetentionCapacity(checked.capacity, revisions.length, checked.incoming_bytes, !row.authority.remote);
-        return;
-      }
       const [pack] = await tx.executeRaw<Pick<PackRow, 'revision'>>('SELECT revision FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid FOR UPDATE', [row.source_id, row.source_incarnation]);
       if ((pack?.revision ?? null) !== intent.expected_pack_revision) throw changedAfterAdmission('The pack changed after this request was accepted.');
       for (const target of [...intent.affected].sort((a, b) => a.name.localeCompare(b.name))) {
@@ -624,22 +504,21 @@ export async function prepareSharedSkillMutation(engine: BrainEngine, row: Write
     },
     async apply(tx) {
       for (const revision of revisions) {
-        await tx.writeSharedSkillRevision({ sourceId: row.source_id, incarnation: row.source_incarnation, packId: intent.pack_id, name: revision.name,
-          revision: revision.revision, metadata: revision.metadata, files: revision.files, deleted: revision.deleted, policyEpoch: intent.policy_epoch, requestId: row.id });
+        await tx.executeRaw(`INSERT INTO shared_skill_revisions(source_id,source_incarnation,pack_id,name,revision,metadata,files,deleted,policy_epoch,request_id)
+          VALUES($1,$2::uuid,$3,$4,$5::uuid,$6::text::jsonb,$7::text::jsonb,$8,$9,$10::uuid)`,
+        [row.source_id, row.source_incarnation, intent.pack_id, revision.name, revision.revision, JSON.stringify(revision.metadata), JSON.stringify(revision.files), revision.deleted, intent.policy_epoch, row.id]);
+        await tx.executeRaw(`INSERT INTO shared_skill_heads(source_id,source_incarnation,pack_id,name,revision,metadata,deleted,policy_epoch)
+          VALUES($1,$2::uuid,$3,$4,$5::uuid,$6::text::jsonb,$7,$8) ON CONFLICT(source_id,source_incarnation,pack_id,name)
+          DO UPDATE SET revision=excluded.revision,metadata=excluded.metadata,deleted=excluded.deleted,policy_epoch=excluded.policy_epoch,updated_at=now()`,
+        [row.source_id, row.source_incarnation, intent.pack_id, revision.name, revision.revision, JSON.stringify(revision.metadata), revision.deleted, intent.policy_epoch]);
       }
-      if (isRustBrain(tx)) {
-        await rustWritePack(tx, { sourceId: row.source_id, incarnation: row.source_incarnation, packId: intent.pack_id, revision: packRevision,
-          manifest, manifestHash: sha256(manifestContent) });
-      } else {
-        await tx.executeRaw(`INSERT INTO shared_skill_packs(source_id,source_incarnation,pack_id,revision,manifest,manifest_hash)
-          VALUES($1,$2::uuid,$3,$4::uuid,$5::text::jsonb,$6) ON CONFLICT(source_id,source_incarnation)
-          DO UPDATE SET revision=excluded.revision,manifest=excluded.manifest,manifest_hash=excluded.manifest_hash`,
-        [row.source_id, row.source_incarnation, intent.pack_id, packRevision, JSON.stringify(manifest), sha256(manifestContent)]);
-      }
+      await tx.executeRaw(`INSERT INTO shared_skill_packs(source_id,source_incarnation,pack_id,revision,manifest,manifest_hash)
+        VALUES($1,$2::uuid,$3,$4::uuid,$5::text::jsonb,$6) ON CONFLICT(source_id,source_incarnation)
+        DO UPDATE SET revision=excluded.revision,manifest=excluded.manifest,manifest_hash=excluded.manifest_hash`,
+      [row.source_id, row.source_incarnation, intent.pack_id, packRevision, JSON.stringify(manifest), sha256(manifestContent)]);
       forgetSharedPacks(tx);
       const primary = revisions.find(r => r.name === intent.name)!;
-      const retained = !row.authority.remote
-        ? await (isRustBrain(tx) ? rustRetention : sharedSkillRetentionStatus)(tx, row.source_id, row.source_incarnation) : undefined;
+      const retained = !row.authority.remote ? await sharedSkillRetentionStatus(tx, row.source_id, row.source_incarnation) : undefined;
       return { status: primary.deleted ? 'deleted' : 'published', source_id: row.source_id, source_incarnation: row.source_incarnation,
         pack_id: intent.pack_id, name: intent.name, revision: primary.revision,
         affected_skills: revisions.map(r => ({ name: r.name, revision: r.revision })), delivery: 'canonical_committed',
@@ -656,12 +535,6 @@ export interface AdoptSharedSkillpackOptions {
   skills?: SharedSkillPutInput[];
   initial_files?: Record<string, string>;
   expected_hashes?: Record<string, string | null>;
-  /**
-   * The source incarnation the caller checked (the migration's inventory and owner check). A source removed and
-   * recreated since then refuses source_changed before anything is admitted; the request carries this incarnation,
-   * so the publication transaction refuses a replacement that lands later.
-   */
-  expected_incarnation?: string;
 }
 export async function importSharedSkillProposal(ctx: OperationContext, params: Record<string, unknown>) {
   if (ctx.remote !== false) {
@@ -678,234 +551,12 @@ export async function importSharedSkillProposal(ctx: OperationContext, params: R
   }
   return submitSharedSkillMutation(ctx, 'put_skill', input, { mode: 'proposal', skills: [input as unknown as SharedSkillPutInput], expected_hashes: hashes as Record<string, string | null> });
 }
-/**
- * An adoption never loses what a sealed skill was published with. Its proposal must keep the sealed revision's
- * effective private flag, requirements, tools_declared (when the sealed revision recorded it), description and triggers,
- * whatever their source, and must not widen the audience of a file both hold. A pack adoption from the checkout
- * (check 'checkout') republishes from SKILL.md alone, so it must also keep every sealed file and the SKILL.md's own
- * media type and dependencies. Refusing happens before anything is written; the remedy is a reviewed import that
- * states the same values.
- */
-function refuseLossyAdoption(sourceId: string, proposal: { name: string; files: StoredSkillFile[]; metadata: SkillMetadata },
-  sealed: StoredSkillRevision | undefined, check: 'checkout' | 'proposal' | 'explicit'): void {
-  if (!sealed || check === 'explicit') return;
-  const sorted = (list: readonly string[] | undefined) => JSON.stringify([...(list ?? [])].sort());
-  const reasons: string[] = [];
-  const was = sealed.metadata, now = proposal.metadata;
-  if (Boolean(was.private) !== Boolean(now.private)) reasons.push(was.private ? 'it is published private' : 'it is published visible');
-  if (sorted(was.requirements) !== sorted(now.requirements) || (was.tools_declared !== undefined && was.tools_declared !== now.tools_declared)) reasons.push('its requirements would change');
-  if (was.description !== now.description || sorted(was.triggers) !== sorted(now.triggers)) reasons.push('its description or triggers would change');
-  for (const file of sealed.files) {
-    const next = proposal.files.find(candidate => candidate.path === file.path);
-    if (!next) { if (check === 'checkout') reasons.push(`it holds ${file.path}, which would be deleted`); continue; }
-    if (next.audience.some(audience => !file.audience.includes(audience))) reasons.push(`${file.path} would reach a wider audience`);
-    if (check === 'checkout' && file.path === `skills/${proposal.name}/SKILL.md`
-      && (file.media_type !== next.media_type || sorted(file.depends_on) !== sorted(next.depends_on))) reasons.push('its SKILL.md has its own media type or dependencies');
-  }
-  if (!reasons.length) return;
-  const remedy = check === 'checkout'
-    ? 'Publish the reviewed change to this skill with import_skill_proposal on the brain host, with its full file set, its expected_hashes and the same private, requirements, description and triggers values'
-    : 'Resubmit the import with its full file set and the same private, requirements, description and triggers values as the published skill';
-  throw opError('local_conflict', `skills/${proposal.name} was not adopted: ${reasons.join('; ')}. ${remedy}; nothing was written and no file was deleted.`,
-    `skills/${proposal.name} in source ${sourceId} is already published, and adopting this proposal would lose or widen what it was published with. ${remedy}. Check the skill's visibility and file set after publishing.`);
-}
-
-/**
- * A publication rebuilds every other skill that holds a changed shared convention file with the proposed copy. Those
- * skills did not propose anything, so none of their files may reach a wider audience or change file class through the
- * rebuild: a restricted convention would otherwise become readable through a skill nobody reviewed. Content changes and
- * narrower audiences still apply. Refusing happens before anything is written. Only a trusted local caller is told
- * which skills hold the file (`detailed`); a remote caller or a queued request's receipt names only the shared paths it
- * proposed, so a hidden skill's name and file class stay hidden. Both messages are bounded whatever the closure size.
- */
-function refuseDependentWidening(sourceId: string, rebuilt: Array<{ name: string; files: StoredSkillFile[] }>, sealed: StoredSkillRevision[], detailed: boolean): void {
-  const reasons: string[] = [];
-  const paths = new Set<string>();
-  let holders = 0;
-  for (const dependent of rebuilt) {
-    const was = sealed.find(revision => revision.name === dependent.name && !revision.deleted);
-    let conflicted = false;
-    for (const file of dependent.files) {
-      const prior = was?.files.find(candidate => candidate.path === file.path);
-      if (!prior) continue;
-      // 'readers' covers every principal (policy.ts approvedFiles), so a file already published to readers cannot widen.
-      const widens = !prior.audience.includes('readers') && file.audience.some(audience => !prior.audience.includes(audience));
-      if (!widens && file.file_class === prior.file_class) continue;
-      conflicted = true; paths.add(file.path);
-      reasons.push(widens ? `skills/${dependent.name} would publish ${file.path} to a wider audience`
-        : `skills/${dependent.name} would publish ${file.path} as ${file.file_class} instead of ${prior.file_class}`);
-    }
-    if (conflicted) holders++;
-  }
-  if (!reasons.length) return;
-  const what = detailed ? bounded(reasons)
-    : `${bounded([...paths])} would reach a wider audience or another file class in ${holders} other skill${holders === 1 ? '' : 's'} that already hold${holders === 1 ? 's' : ''} it`;
-  throw opError('local_conflict', `The publication was refused: ${what}. Nothing was written.`,
-    `Another skill in source ${sourceId} already publishes the shared file with a narrower audience or another file class, and this publication would change it there without that skill being reviewed. Give the file the same file_class and an audience no wider than the other skill already has, or fork it under this skill's own directory and point depends_on there, then submit again with a new request_id.`);
-}
-
-/** At most three items, so a refusal stays inside a queued request's receipt reservation however many skills it names. */
-const bounded = (items: string[], separator = '; ') => items.slice(0, 3).join(separator) + (items.length > 3 ? `${separator}and ${items.length - 3} more` : '');
-
-/**
- * Who can read a file through one skill. The catalog shows a file only when both the skill's SKILL.md audience and the
- * file's own audience admit the caller under the source policy's approved audiences, and never shows a private skill to a
- * remote caller (catalog.ts).
- */
-function effectiveAudience(metadata: Pick<SkillMetadata, 'private' | 'audience'>, file: Pick<StoredSkillFile, 'audience'>, approved: string[]): string[] {
-  if (metadata.private) return [];
-  const skill = metadata.audience.filter(audience => approved.includes(audience));
-  const own = file.audience.filter(audience => approved.includes(audience));
-  if (skill.includes('readers')) return own;
-  if (own.includes('readers')) return skill;
-  return own.filter(audience => skill.includes(audience));
-}
-
-/** The callers both audiences admit, where 'readers' admits every principal (policy.ts approvedFiles). */
-function overlap(left: string[], right: string[]): string[] {
-  if (left.includes('readers')) return right;
-  if (right.includes('readers')) return left;
-  return left.filter(audience => right.includes(audience));
-}
-
-type Holder = { name: string; files: Array<Pick<StoredSkillFile, 'path' | 'audience'>>; metadata: Pick<SkillMetadata, 'private' | 'audience'> };
-type Exposure = { prior: Set<string>; after: Set<string> };
-
-/**
- * The shared convention files this publication would show to callers no sealed holder showed them to: through a
- * proposal, or through another skill the rewrite gives the file. The audiences come only from the affected skills, so
- * a republication that keeps every file's reach reads no other skill's head. An affected skill vouches only for the
- * callers it showed the file to before and still shows it to now, so a holder that drops the file or narrows its own
- * audience cannot hand its old reach to another skill.
- */
-function exposureCandidates(affected: Holder[], sealed: StoredSkillRevision[], approved: string[]): Map<string, Exposure> {
-  const found = new Map<string, Exposure>();
-  const entry = (path: string) => found.get(path) ?? found.set(path, { prior: new Set(), after: new Set() }).get(path)!;
-  for (const skill of affected) {
-    for (const file of skill.files) if (file.path.startsWith('skills/conventions/')) effectiveAudience(skill.metadata, file, approved).forEach(a => entry(file.path).after.add(a));
-  }
-  for (const skill of affected) {
-    const was = sealed.find(revision => revision.name === skill.name && !revision.deleted);
-    for (const file of was?.files ?? []) {
-      const now = skill.files.find(kept => kept.path === file.path);
-      if (!found.has(file.path) || !now) continue;
-      overlap(effectiveAudience(was!.metadata, file, approved), effectiveAudience(skill.metadata, now, approved)).forEach(a => entry(file.path).prior.add(a));
-    }
-  }
-  for (const [path, { prior, after }] of found) if (prior.has('readers') || [...after].every(a => prior.has(a))) found.delete(path);
-  return found;
-}
-
-/**
- * The skills that hold one of those files and that the publication does not change. Their files come from the sealed
- * inventory and only their head metadata is read, never file content, and only when a file can reach new callers.
- */
-async function unchangedHolders(engine: BrainEngine, sourceId: string, incarnation: string, packId: string, inventory: PackSkill[],
-  affected: Holder[], candidates: Map<string, Exposure>): Promise<Holder[]> {
-  if (!candidates.size) return [];
-  const holding = inventory.filter(entry => !affected.some(skill => skill.name === entry.name) && entry.files.some(file => candidates.has(file.path)));
-  if (!holding.length) return [];
-  const rows = await heads(engine, sourceId, incarnation, packId, holding.map(entry => entry.name), true);
-  return rows.filter(row => !row.deleted).map(row => ({ name: row.name, files: holding.find(entry => entry.name === row.name)!.files, metadata: row.metadata }));
-}
-
-/**
- * A publication must not show a shared convention file to callers that no sealed holder already showed it to while
- * a skill that keeps holding it hides it from them. A readers file in a skill whose SKILL.md audience is narrower, or
- * that is private, is not public. Only a skill that held the file before and keeps it can authorize a new reach, and
- * only as far as every such skill now shows it. A file that no skill held before, or that no holder keeps, has nothing to hide.
- */
-async function refuseHiddenExposure(engine: BrainEngine, sourceId: string, incarnation: string, packId: string, inventory: PackSkill[],
-  proposals: Holder[], rebuilt: Holder[], sealed: StoredSkillRevision[], approved: string[], detailed: boolean): Promise<void> {
-  const affected = [...proposals, ...rebuilt];
-  const candidates = exposureCandidates(affected, sealed, approved);
-  const unchanged = await unchangedHolders(engine, sourceId, incarnation, packId, inventory, affected, candidates);
-  const reasons: string[] = [];
-  const paths: string[] = [];
-  const holders = new Set<string>();
-  let narrowing = 0;
-  for (const [path, { prior, after }] of candidates) {
-    const sealedHolds = (name: string) => sealed.some(revision => revision.name === name && !revision.deleted && revision.files.some(file => file.path === path));
-    const keeps = (skill: Holder) => skill.files.some(file => file.path === path);
-    const reach = (skills: Holder[]) => skills.flatMap(skill => skill.files.filter(file => file.path === path).flatMap(file => effectiveAudience(skill.metadata, file, approved)));
-    for (const a of reach(unchanged)) prior.add(a);
-    // 'readers' covers every principal (policy.ts approvedFiles), so a file some holder already shows to readers cannot widen.
-    if (prior.has('readers')) continue;
-    // Every skill that held the file and keeps it, whether this publication changes it or not. A new reach is authorized
-    // only as far as each of them now shows the file, so a skill that keeps hiding it limits every other skill's gain,
-    // including a skill in the same batch, while a sole holder may still widen its own publication.
-    const keepers = [...affected.filter(skill => sealedHolds(skill.name) && keeps(skill)), ...unchanged.filter(keeps)];
-    if (!keepers.length) continue;
-    const shown = (skill: Holder) => new Set(reach([skill]));
-    const covers = (audiences: Set<string>, a: string) => audiences.has('readers') || audiences.has(a);
-    const common = keepers.map(shown).reduce((left, right) => left.has('readers') ? right : new Set([...left].filter(a => covers(right, a))));
-    const authorized = new Set([...prior, ...common]);
-    if ([...after].every(a => covers(authorized, a))) continue;
-    const remaining = keepers.filter(skill => [...after].some(a => !covers(shown(skill), a)));
-    // A holder in this publication that now shows the file to fewer callers than it did: its own narrowing limits the
-    // other skill's gain, so the refusal says so instead of reading as a hidden skill the caller never touched.
-    const was = (skill: Holder) => sealed.find(revision => revision.name === skill.name && !revision.deleted)!;
-    const narrowed = remaining.filter(skill => affected.includes(skill) && reach([{ ...skill, ...was(skill) }]).some(a => !covers(shown(skill), a)));
-    paths.push(path);
-    for (const skill of remaining) holders.add(skill.name);
-    if (narrowed.length === remaining.length) narrowing++;
-    const names = bounded(remaining.map(skill => `skills/${skill.name}`), ', ');
-    reasons.push(narrowed.length === remaining.length
-      ? `${path} would reach a wider audience than ${names} ${remaining.length === 1 ? 'gives' : 'give'} it after narrowing ${remaining.length === 1 ? 'its' : 'their'} own audience in this publication`
-      : `${path} would reach a wider audience than ${names} ${remaining.length === 1 ? 'gives' : 'give'} it`);
-  }
-  if (!reasons.length) return;
-  const count = holders.size;
-  const what = detailed ? bounded(reasons)
-    : `${bounded(paths)} would reach a wider audience than the ${count} skill${count === 1 ? '' : 's'} that already hold${count === 1 ? 's' : ''} it give${count === 1 ? 's' : ''} it`;
-  const selfNarrowed = narrowing === reasons.length;
-  throw opError('local_conflict', `The publication was refused: ${what}. Nothing was written.`, selfNarrowed
-    ? `A skill in source ${sourceId} that holds the shared file narrows its own audience in this publication, and another skill would show the file to the callers it stops showing it to. A skill that keeps a shared file limits every other skill's audience for it, so keep the holder's audience, or fork the file under the gaining skill's own directory and point depends_on there, then submit again with a new request_id.`
-    : `A skill in source ${sourceId} holds the shared file but shows it to fewer callers, because its SKILL.md audience is narrower or it is private, and this publication would show the file to more callers through another skill. Give the file an audience no wider than that skill gives it, or fork it under the publishing skill's own directory and point depends_on there, then submit again with a new request_id.`,
-    { reason: selfNarrowed ? 'shared_file_holder_narrowed' : 'shared_file_hidden_holder' });
-}
-
-/** An import regenerates skillpack.json from the sealed heads, so a skill the checkout declares but never published would vanish from it. */
-function refuseManifestLoss(sourceId: string, manifest: Record<string, unknown>, keys: HeadKey[], proposals: Array<{ name: string }>): void {
-  const declared = (Array.isArray(manifest.skills) ? manifest.skills : []).filter((path): path is string => typeof path === 'string' && path.startsWith('skills/')).map(path => path.slice('skills/'.length));
-  const unpublished = declared.filter(name => !keys.some(key => key.name === name && !key.deleted) && !proposals.some(proposal => proposal.name === name));
-  if (unpublished.length) {
-    throw opError('local_conflict', `The import was not published: skillpack.json declares ${unpublished.map(name => `skills/${name}`).join(', ')}, which ${unpublished.length === 1 ? 'is' : 'are'} not published yet, and the import would drop ${unpublished.length === 1 ? 'it' : 'them'} from the manifest; nothing was written.`,
-      `Adopt or publish ${unpublished.map(name => `skills/${name}`).join(', ')} first (or remove ${unpublished.length === 1 ? 'it' : 'them'} from skillpack.json), then import again in source ${sourceId}.`);
-  }
-}
-
-/**
- * The SKILL.md files and the manifest that adoption read must be the exact bytes the operator reviewed: admission reads
- * the checkout again later, so a file changed in between would otherwise be published unreviewed.
- */
-function assertReviewedBytes(sourceId: string, inputs: SharedSkillPutInput[], manifestBytes: Buffer | null, reviewed: Record<string, string | null>): void {
-  const read: Array<[string, Buffer | null]> = [['skillpack.json', manifestBytes],
-    ...inputs.flatMap(input => input.files.map(file => [file.path, Buffer.from(file.content, file.encoding === 'base64' ? 'base64' : 'utf8')] as [string, Buffer]))];
-  for (const [path, bytes] of read) {
-    if (!Object.hasOwn(reviewed, path) && path !== 'skillpack.json') {
-      throw opError('local_conflict', 'A file adoption would publish was not in the reviewed inventory.',
-        `${path} in source ${sourceId}'s checkout has no reviewed hash, so it was not published. Review the current inventory (it now includes this file), then adopt again; nothing was written.`);
-    }
-    if (!Object.hasOwn(reviewed, path)) continue;
-    if ((bytes === null ? null : sha256(bytes)) !== reviewed[path]) {
-      throw opError('local_conflict', 'The reviewed inventory changed before publication.',
-        `${path} in source ${sourceId}'s checkout changed after its hash was reviewed. Review the current file, recompute its SHA-256 in expected_hashes, and submit again; nothing was written.`);
-    }
-  }
-}
 export async function adoptSharedSkillpack(ctx: OperationContext, sourceId: string, options: AdoptSharedSkillpackOptions = {}) {
   if (ctx.remote !== false) {
     throw opError('permission_denied', 'Canonical pack adoption is a trusted host operation.',
       'Only the gbrain CLI on the brain host adopts canonical packs (gbrain init and the shared-content migration do it); a remote connection publishes individual skills with put_skill instead.');
   }
-  const found = await ctx.engine.readSourceIncarnationArchived(sourceId);
-  const source = found && !found.archived ? found : undefined;
-  if (source && options.expected_incarnation !== undefined && source.incarnation !== options.expected_incarnation) {
-    throw opError('source_changed', 'The adoption source was recreated since it was checked.',
-      `Source ${sourceId} now has another incarnation than the one its inventory and owner were checked at, so nothing was adopted. Run the migration again; it inventories the new source first.`,
-      { fix: readFix('Lists the registered sources and whether each is archived.', { argv: ['gbrain', 'sources', 'list', '--json'] }) });
-  }
+  const [source] = await ctx.engine.executeRaw<{ incarnation: string }>('SELECT incarnation FROM sources WHERE id=$1 AND NOT archived', [sourceId]);
   if (!source) {
     throw opError('source_changed', 'The adoption source is not active.',
       `Source ${sourceId} is archived or not registered; adopt the pack into an active source.`,
@@ -949,7 +600,6 @@ export async function adoptSharedSkillpack(ctx: OperationContext, sourceId: stri
       ...((exclusions as string[] | undefined)?.some(value => value === name || value === relative) ? { private: true } : {}),
       files: [{ path: `${relative}/SKILL.md`, content: content.toString('utf8'), file_class: 'prose' as const }] };
   });
-  if (!options.skills && options.expected_hashes) assertReviewedBytes(sourceId, inputs, manifestBytes, options.expected_hashes);
   if (!inputs.length) {
     throw opError('invalid_params', 'No declared skill bundle is available to adopt.',
       `Source ${sourceId}'s skillpack.json declares no skills. Add its skills/ entries to the manifest (or pass the skills explicitly), then adopt again.`);
@@ -970,7 +620,7 @@ export async function adoptSharedSkillpack(ctx: OperationContext, sourceId: stri
     for (const input of inputs) if (Object.hasOwn(accepted, input.name)) input.expected_revision = accepted[input.name];
     const acceptedInventory = (prior.authority as SkillAuthority).skillAdoptionInventory;
     if (expectedHashes && acceptedInventory) {
-      const pack = await packRow(ctx.engine, sourceId, source.incarnation);
+      const [pack] = await ctx.engine.executeRaw<PackRow>('SELECT * FROM shared_skill_packs WHERE source_id=$1 AND source_incarnation=$2::uuid', [sourceId, source.incarnation]);
       const changed = Object.keys(expectedHashes).filter(path => expectedHashes![path] !== acceptedInventory[path]);
       if (changed.length === 1 && changed[0] === 'skillpack.json' && pack?.manifest_hash === expectedHashes['skillpack.json']) {
         expectedHashes = { ...expectedHashes, 'skillpack.json': acceptedInventory['skillpack.json'] };
@@ -979,6 +629,6 @@ export async function adoptSharedSkillpack(ctx: OperationContext, sourceId: stri
   }
   const input = inputs[0];
   const receipts = [await submitSharedSkillMutation(ctx, 'put_skill', { ...input, pack_id: packId, source_id: sourceId,
-    source_incarnation: source.incarnation, request_id: requestId }, { skills: inputs, initial_files: options.initial_files, expected_hashes: expectedHashes, ...(options.skills ? {} : { from_checkout: true }) })];
+    source_incarnation: source.incarnation, request_id: requestId }, { skills: inputs, initial_files: options.initial_files, expected_hashes: expectedHashes })];
   return { schema_version: 2 as const, source_id: sourceId, source_incarnation: source.incarnation, pack_id: packId, receipts };
 }

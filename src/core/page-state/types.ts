@@ -25,8 +25,6 @@ export interface PageWriteOptions extends PageMutationPrecondition {
    * `none` tier, whose stamp also clears tier vectors.
    */
   contextualRetrieval?: { mode: string; corpusGeneration: string | null };
-  /** GST-4056: store the page's `content_author` exactly, none when it is null (an engine migration copy; EXACT_AUTHOR_MARK). */
-  exactContentAuthor?: boolean;
 }
 
 export interface PageKey {
@@ -103,17 +101,6 @@ export class PageRevisionConflictError extends Error {
       : PAGE_CHANGED_AFTER_READ_MESSAGE);
     this.name = 'PageRevisionConflictError';
     this.code = expectedRevision === undefined && currentRevision !== null ? 'revision_required' : 'revision_conflict';
-  }
-}
-
-export type ProjectionConflictField = 'text_projection_revision' | 'chunk_digest' | 'indexing_context';
-
-/** Canonical state can stay unchanged while another worker replaces its projection. */
-export class PageProjectionConflictError extends PageRevisionConflictError {
-  constructor(expected: string, current: string, readonly changed: readonly ProjectionConflictField[], readonly slug: string, readonly sourceId: string) {
-    super(expected, current);
-    this.name = 'PageProjectionConflictError';
-    this.message = `The search projection of ${slug} (source ${sourceId}) changed during preparation (${changed.join(', ')}) at the same page revision; nothing was installed. Re-read its current snapshot before retrying.`;
   }
 }
 

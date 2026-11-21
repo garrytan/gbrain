@@ -27,8 +27,6 @@ import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { sqlEngineKind } from '../src/core/sql-engine-kind.ts';
 import { isEngineCapabilityRefusal } from '../src/core/engine-capability-refusal.ts';
-import { capabilitiesForEngineKind } from '../src/core/engine-capabilities.ts';
-import { remoteAccessRefusal } from '../src/mcp/engine-access-refusal.ts';
 
 function accessError(msg = 'connect ECONNREFUSED 127.0.0.1:5432'): Error & { code: string } {
   const e = new Error(msg) as Error & { code: string };
@@ -179,10 +177,7 @@ describe('a refused lexical option reaches the caller', () => {
 // The rethrow above is a no-op for PGLite and Postgres because neither engine
 // raises engine_capability_missing: outside the Rust engine, the one raiser
 // (`capabilityMissing`) is called only by `sqlEngineKind`, which returns for
-// both SQL kinds and refuses any other kind, and by two shared-skill steps that
-// call it only behind a Rust-brain check (main join da99c637a7: the cli-members
-// line's Rust refusals for canonical pack adoption and for activation with an
-// expected state; main's guard named sqlEngineKind alone).
+// both SQL kinds and refuses any other kind.
 describe('no PGLite or Postgres path raises engine_capability_missing', () => {
   test('sqlEngineKind returns for pglite and postgres and refuses anything else', () => {
     expect(sqlEngineKind('pglite', 'm')).toBe('pglite');
@@ -206,30 +201,6 @@ describe('no PGLite or Postgres path raises engine_capability_missing', () => {
       }
     };
     walk(root);
-    // topology-stop.ts raises it only behind `!servesRawSql(engine)`, which is false on PGLite and Postgres: the Rust engine's named
-    // refusal of a topology change (unbound-claim-rust). The parked-push retry's refusal goes through a named helper in rust-engine/errors.ts.
-    // mcp/engine-access-refusal.ts refuses a remote caller only on an engine without `access_control`; PGLite and Postgres report it,
-    // so they never reach that call (pinned by the next test). core/access/handover.ts raises it the same way: a handover's apply and undo
-    // refuse on a brain without raw SQL before they write (refuseHandoverWrites). core/persistence/connector-kind-stop.ts raises it
-    // only when the engine's kind is 'rust' (refuseUnservedManagedConnector returns first on PGLite and Postgres): a managed sync of
-    // a connector kind the Rust store does not serve yet refuses before any fetch (row 74a).
-    // core/persistence/unbound-source.ts raises it only behind `lacksRawSql(engine)`, false on PGLite and Postgres: a database-only
-    // write to a source with no canonical owner refuses on an engine without raw SQL before it is admitted.
-    expect(callers.sort()).toEqual(['core/access/handover.ts', 'core/persistence/connector-kind-stop.ts',
-      'core/persistence/topology-stop.ts', 'core/persistence/unbound-source.ts', 'core/sql-engine-kind.ts', 'mcp/engine-access-refusal.ts']);
-    // Shared-skill publish and activation no longer raise it: since the Rust skill-adoption follow-up (PR 10527) a swapped
-    // Rust brain runs both through core/shared-skills/rust-publication.ts behind isRustBrain.
-    // test-reads-source-ok[structural]: the guard proves where the only raiser is called from, which no runtime probe can show.
-    const publication = readFileSync(join(root, 'core/shared-skills/publication.ts'), 'utf8');
-    expect(publication).toContain('if (isRustBrain(ctx.engine)) return writeResponse(await publishOnRust(ctx, admission));');
-  });
-
-  test('the MCP remote-caller refusal never fires on PGLite or Postgres', () => {
-    for (const kind of ['pglite', 'postgres'] as const) {
-      for (const remote of [true, undefined]) {
-        expect(remoteAccessRefusal({ kind, capabilities: capabilitiesForEngineKind(kind) }, 'get_page', remote)).toBeNull();
-      }
-    }
-    expect(isEngineCapabilityRefusal(remoteAccessRefusal({ kind: 'rust' }, 'get_page', true))).toBe(true);
+    expect(callers).toEqual(['core/sql-engine-kind.ts']);
   });
 });

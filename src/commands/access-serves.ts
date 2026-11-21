@@ -24,11 +24,6 @@
  * while that list is still the one setup last gave the key (permissions.setup_reads): a key changed by hand is skipped
  * and named with the rescope command, a source archived since is dropped from the list, and a key whose write source is
  * archived is BLOCKED (its write source never moves); any other kept key (today's default or scalar grant) is never changed. The preview names the list and what `company` holds.
- * GST-4043: without --source the run labels GBRAIN_SOURCE, then sources.default, not literal `default`; the directory it
- * runs from (a .gbrain-source file, a registered checkout) never decides where member keys write. A re-run on another source moves a list key setup minted (its list still the one setup gave it)
- * to write to that source, keeping what it read; any other key writing elsewhere is skipped with its rescope command.
- * GST-4069: that command makes the move alone (the new write source plus what the key reads now). An empty --source is
- * refused, and so is GBRAIN_SOURCE=__all__ without --source, since the members are labelled in one source.
  */
 import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative } from 'node:path';
@@ -36,7 +31,6 @@ import type { BrainEngine } from '../core/engine.ts';
 import { configDir } from '../core/config.ts';
 import { hashToken } from '../core/utils.ts';
 import { opError } from '../core/ops/contract.ts';
-import { sqlEngineKind } from '../core/sql-engine-kind.ts';
 import { usageError } from '../cli/cli-error.ts';
 import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { normalizeRule, ruleIdForPrefix, type FolderRule } from '../core/access/folder-rules.ts';
@@ -49,7 +43,6 @@ import { COMPANY_SOURCE_ID, memberKeyReadSources, openPagesLines, readOpenPages,
 import { rescopeLegacyToken } from '../core/grants/legacy-token.ts';
 import { coerceLegacyPermissions } from '../core/legacy-token-scope.ts';
 import type { OpenPages } from '../core/access/open-pages.ts';
-import { ALL_SOURCES, resolveSourceId } from '../core/source-resolver.ts';
 import { addFolderRules, currentFolderRules } from './access-rules.ts';
 import { mintToken } from './auth-mint.ts';
 import { rescopeArchiveAfter, rescopeArchiveBefore } from './archive-rescope.ts';
@@ -81,11 +74,8 @@ export interface ServesReceipt {
    * today), so labelled-only members still read the company pages. A re-run only adds readers.
    */
   company_rule?: { source: string; id: string; prefix: string; readers: string[]; adds?: string[]; action: 'add' | 'keep' | 'blocked'; detail?: string; write?: RuleWrite };
-  /**
-   * GBRA-585 A: reads = the source list a minted or list key holds once the run is done; adds = what a re-run adds to a kept list key.
-   * GST-4043: moves = the write source a kept list key setup minted leaves for this run's source (the run's source writes first in reads).
-   */
-  keys: Array<{ member: string; token_name: string; path: string; action: 'mint' | 'keep' | 'skipped' | 'blocked'; detail?: string; reads?: string[]; adds?: string[]; moves?: string }>;
+  /** GBRA-585 A: reads = the source list a minted or list key holds once the run is done; adds = what a re-run adds to a kept list key. */
+  keys: Array<{ member: string; token_name: string; path: string; action: 'mint' | 'keep' | 'skipped' | 'blocked'; detail?: string; reads?: string[]; adds?: string[] }>;
   /** GBRA-585 A: what the keys this run mints write and read, and what the company source holds when they read it. */
   reads?: { write: string; sources: string[]; company: { pages: number; calls: number } | null };
   key_dir: string;
@@ -142,12 +132,12 @@ async function planOwner(engine: BrainEngine, requested: string): Promise<NonNul
 }
 
 /** Live tokens and OAuth clients bound to no member, with the rescope command that binds each to `owner`. */
-export async function unboundCredentials(engine: BrainEngine, owner: string): Promise<NonNullable<ServesReceipt['unbound']>> {
-  const tokens = await engine.listUnboundTokenNames();
-  const clients = await engine.listUnboundClientIds();
+async function unboundCredentials(engine: BrainEngine, owner: string): Promise<NonNullable<ServesReceipt['unbound']>> {
+  const tokens = await engine.executeRaw<{ name: string }>('SELECT DISTINCT name FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NULL ORDER BY name');
+  const clients = await engine.executeRaw<{ client_id: string }>('SELECT client_id FROM oauth_clients WHERE deleted_at IS NULL AND member_id IS NULL ORDER BY client_id');
   return [
-    ...tokens.map(name => ({ kind: 'token' as const, name, command: `gbrain auth rescope --token ${name} --member ${owner}` })),
-    ...clients.map(id => ({ kind: 'client' as const, name: id, command: `gbrain auth rescope --client ${id} --member ${owner}` })),
+    ...tokens.map(t => ({ kind: 'token' as const, name: t.name, command: `gbrain auth rescope --token ${t.name} --member ${owner}` })),
+    ...clients.map(c => ({ kind: 'client' as const, name: c.client_id, command: `gbrain auth rescope --client ${c.client_id} --member ${owner}` })),
   ];
 }
 
@@ -194,31 +184,23 @@ async function plan(engine: BrainEngine, roster: string[], sourceId: string, lab
   for (const id of roster) {
     const name = memberKeyName(id);
     const path = join(keyDir, `${id}.key`);
-    const token = await engine.readLiveAccessToken(name);
+    const [token] = await engine.executeRaw<{ member_id: string | null; token_hash: string; source_grant: string | null; source_id: string | null; federated_read: unknown; permissions: unknown }>('SELECT member_id, token_hash, source_grant, source_id, federated_read, permissions FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [name]);
     if (members.find(m => m.id === id)?.action === 'blocked') keys.push({ member: id, token_name: name, path, action: 'blocked', detail: 'the member is not enabled' });
     else if (!token && existsSync(path)) keys.push({ member: id, token_name: name, path, action: 'blocked', detail: `a key file is already at ${path} but no live key is named ${name} (another brain's key, or one revoked by hand); move or delete the file, then run this again` });
     else if (!token) keys.push({ member: id, token_name: name, path, action: 'mint', reads: desired });
     else if (token.member_id !== id) keys.push({ member: id, token_name: name, path, action: 'blocked', detail: `a token named ${name} exists but is not bound to ${id}; revoke it (gbrain auth revoke ${name}) or bind it (gbrain auth rescope --token ${name} --member ${id})` });
     else if (!existsSync(path)) keys.push({ member: id, token_name: name, path, action: 'blocked', detail: `the key ${name} exists but its file is gone and a key is shown only once; revoke it (gbrain auth revoke ${name}) and run this again to mint a new one` });
     else if (hashToken(readFileSync(path, 'utf8').trim()) !== token.token_hash) keys.push({ member: id, token_name: name, path, action: 'blocked', detail: `the file does not hold the live key ${name} (it was revoked and made again, or another brain wrote it); revoke it (gbrain auth revoke ${name}), delete ${path} and run this again to mint a new one` });
-    else if (token.source_grant !== 'federated' && (token.source_id ?? 'default') === sourceId) keys.push({ member: id, token_name: name, path, action: 'keep' });
-    else if (token.source_grant !== 'federated') {
-      keys.push({ member: id, token_name: name, path, action: 'skipped',
-        detail: `it writes to ${token.source_id ?? 'default'} and setup did not mint it with a source list, so setup leaves it as it is; to move it to ${sourceId}, run gbrain auth rescope --token ${name} --sources ${[...new Set([sourceId, token.source_id ?? 'default'])].join(',')}` });
-    } else {
+    else if (token.source_grant !== 'federated' || token.source_id !== sourceId) keys.push({ member: id, token_name: name, path, action: 'keep' });
+    else {
       const held = textList(token.federated_read);
       const adds = desired.filter(s => !held.includes(s));
-      const active = new Set(await engine.filterUnarchivedSourceIds([...held, token.source_id ?? 'default']));
-      const live = held.filter(s => active.has(s));
-      const reads = [...live, ...adds];
+      const active = new Set((await engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = ANY($1::text[]) AND archived IS NOT TRUE', [held])).map(r => r.id));
+      const reads = [...held.filter(s => active.has(s)), ...adds];
       const minted = setupReads(token.permissions);
-      if (!active.has(token.source_id ?? 'default')) {
+      if (!active.has(sourceId)) {
         keys.push({ member: id, token_name: name, path, action: 'blocked', reads: held,
-          detail: `its write source ${token.source_id} is archived, so setup leaves the key as it is and never moves where it writes; repoint it with gbrain auth rescope --token ${name} --sources <new write source>${reads.length ? `,${reads.join(',')}` : ''}, or revoke it with gbrain auth revoke ${name}` });
-      } else if (token.source_id !== sourceId) {
-        if (minted && sameSet(minted, held) && minted[0] === token.source_id) keys.push({ member: id, token_name: name, path, action: 'keep', reads: [...new Set([sourceId, ...reads])], moves: token.source_id ?? 'default', adds });
-        else keys.push({ member: id, token_name: name, path, action: 'skipped', reads: held,
-          detail: `it writes to ${token.source_id} and its source list (${held.join(', ')}) is not the one setup gave it, so setup leaves it as it is; to move it to ${sourceId}, run gbrain auth rescope --token ${name} --sources ${[...new Set([sourceId, ...live])].join(',')}` });
+          detail: `its write source ${sourceId} is archived, so setup leaves the key as it is and never moves where it writes; repoint it with gbrain auth rescope --token ${name} --sources <new write source>${reads.length ? `,${reads.join(',')}` : ''}, or revoke it with gbrain auth revoke ${name}` });
       } else if (adds.length && !(minted && sameSet(minted, held))) {
         keys.push({ member: id, token_name: name, path, action: 'skipped', reads: held,
           detail: `its source list (${held.join(', ')}) is not the one setup gave it${minted ? ` (${minted.join(', ')})` : ''}, so setup leaves it as it is and does not add ${adds.join(', ')}; to add them, run gbrain auth rescope --token ${name} --sources ${reads.join(',')}` });
@@ -257,7 +239,9 @@ const setupReads = (permissions: unknown): string[] | undefined => {
 };
 
 async function recordSetupReads(engine: BrainEngine, name: string, reads: string[]): Promise<void> {
-  await engine.recordTokenSetupReads(name, reads);
+  await engine.executeRaw(
+    "UPDATE access_tokens SET permissions = COALESCE(permissions, '{}'::jsonb) || jsonb_build_object('setup_reads', $2::text[]) WHERE name = $1 AND revoked_at IS NULL AND (permissions IS NULL OR jsonb_typeof(permissions) = 'object')",
+    [name, reads]);
 }
 
 /**
@@ -265,7 +249,8 @@ async function recordSetupReads(engine: BrainEngine, name: string, reads: string
  * each with the rescope command that drops it. Unfederating never narrows such a list, so `sources unfederate` names them.
  */
 export async function keysStillReading(engine: BrainEngine, sourceId: string): Promise<Array<{ token: string; member: string; command: string }>> {
-  const rows = await engine.listKeysReadingSource(sourceId);
+  const rows = await engine.executeRaw<{ name: string; member_id: string; federated_read: unknown }>(
+    "SELECT name, member_id, federated_read FROM access_tokens WHERE revoked_at IS NULL AND member_id IS NOT NULL AND source_grant = 'federated' AND source_id <> $1 AND $1 = ANY(federated_read) ORDER BY name", [sourceId]);
   return rows.map(r => ({ token: r.name, member: r.member_id, command: `gbrain auth rescope --token ${r.name} --sources ${textList(r.federated_read).filter(s => s !== sourceId).join(',')}` }));
 }
 
@@ -278,7 +263,9 @@ export async function keysStillReadingNotice(engine: BrainEngine, sourceId: stri
 
 /** The live pages in the company source, and how many are imported calls (company/calls/<date>-<title>). */
 async function companyCounts(engine: BrainEngine): Promise<{ pages: number; calls: number }> {
-  return engine.countCompanyPages(COMPANY_SOURCE_ID);
+  const [row] = await engine.executeRaw<{ pages: number | string; calls: number | string }>(
+    "SELECT count(*)::int AS pages, count(*) FILTER (WHERE slug LIKE 'company/calls/%')::int AS calls FROM pages WHERE source_id = $1 AND deleted_at IS NULL", [COMPANY_SOURCE_ID]);
+  return { pages: Number(row?.pages ?? 0), calls: Number(row?.calls ?? 0) };
 }
 
 /** The open pages once this run's members, keys and rules are in place (the preview counts what it is about to add). */
@@ -298,7 +285,7 @@ async function unlabeledOutside(engine: BrainEngine, sourceId: string, rules: Se
 
 const blocked = (r: ServesReceipt): boolean => [...r.members, ...(r.owner ? [r.owner] : []), ...r.rules, ...(r.company_rule ? [r.company_rule] : []), ...r.keys].some(x => x.action === 'blocked');
 
-export function writeKeyFile(path: string, token: string): void {
+function writeKeyFile(path: string, token: string): void {
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   chmodSync(dirname(path), 0o700);
   const tmp = `${path}.${process.pid}.tmp`;
@@ -311,16 +298,11 @@ function abortAfter(step: string): void {
   if (process.env.GBRAIN_SETUP_ABORT_AFTER === step) throw new Error(`GBRAIN_SETUP_ABORT_AFTER=${step}: stopped on purpose after ${step}.`);
 }
 
-/** Plans, and with `apply` writes, the several-people labelling; a failure is reported in the receipt, never thrown (except the refusal before any write below). */
+/** Plans, and with `apply` writes, the several-people labelling; a failure is reported in the receipt, never thrown. */
 export async function labelSeveral(engine: BrainEngine, roster: string[], sourceId: string, apply: boolean, json: boolean, opts: { labelledOnly?: boolean; owner?: string } = {}): Promise<ServesReceipt> {
   const labelledOnly = opts.labelledOnly === true;
   const receipt = await plan(engine, roster, sourceId, labelledOnly, opts.owner);
   if (!apply || blocked(receipt)) return receipt;
-  // Adding a folder rule (its preview count, access-rules.ts previewRules) still runs raw SQL, which a Rust brain
-  // refuses: refuse before the first write, not after the members.
-  if (receipt.rules.some(r => r.action === 'add') || receipt.company_rule?.action === 'add') {
-    sqlEngineKind(engine.kind, 'gbrain access serves several --yes that adds a folder rule');
-  }
   receipt.applied = true;
   try {
     for (const m of receipt.members.filter(x => x.action === 'add')) await addMember(engine, m.id, { beforeWrite: () => rescopeArchiveBefore(engine, m.id, 'add') });
@@ -355,12 +337,12 @@ export async function labelSeveral(engine: BrainEngine, roster: string[], source
       try {
         writeKeyFile(k.path, minted.token);
       } catch (e) {
-        await engine.revokeAccessTokenById(minted.id);
+        await engine.executeRaw('UPDATE access_tokens SET revoked_at = now() WHERE id = $1 AND revoked_at IS NULL', [minted.id]);
         throw e;
       }
       abortAfter('serves-key');
     }
-    for (const k of receipt.keys.filter(x => x.action === 'keep' && (x.adds?.length || x.moves))) {
+    for (const k of receipt.keys.filter(x => x.action === 'keep' && x.adds?.length)) {
       await rescopeLegacyToken(engine, { target: { name: k.token_name }, sources: k.reads!, reset: [], refreshOperations: false, allNew: false, dryRun: false, json: true });
       await recordSetupReads(engine, k.token_name, k.reads!);
     }
@@ -393,7 +375,7 @@ export function receiptLines(r: ServesReceipt): string[] {
     ...r.rules.map(x => `  rule       ${x.prefix} readable by ${x.readers.map(p => p.replace(/^member:/, '')).join(', ')} (${verb(x.action)})${x.detail ? `: ${x.detail}` : ''}`),
     ...(r.rule_write ? [writeLine(r.rule_write)] : []),
     ...companyRuleLines(r),
-    ...r.keys.map(k => `  key        ${k.member}: ${k.path} (${verb(k.action)}${k.action === 'blocked' ? '' : ', 0600'}; token ${k.token_name}${k.moves ? `; ${r.applied ? 'now writes to' : 'will write to'} ${r.source_id} instead of ${k.moves}` : ''}${k.adds?.length ? `; ${r.applied ? 'now also reads' : 'will also read'} ${k.adds.join(', ')}` : ''})${k.detail ? `: ${k.detail}` : ''}`),
+    ...r.keys.map(k => `  key        ${k.member}: ${k.path} (${verb(k.action)}${k.action === 'blocked' ? '' : ', 0600'}; token ${k.token_name}${k.adds?.length ? `; ${r.applied ? 'now also reads' : 'will also read'} ${k.adds.join(', ')}` : ''})${k.detail ? `: ${k.detail}` : ''}`),
     ...readsLines(r),
     ...(writePending(r.rule_write) ? [`  The rules are not enforced yet: finish with gbrain access resume --source ${r.source_id}`] : []),
     ...(writePending(r.company_rule?.write) && !companyHeld(r) ? [`  The company rule is not enforced yet: finish with gbrain access resume --source ${r.company_rule!.source}`] : []),
@@ -441,7 +423,7 @@ function ownerVerb(action: NonNullable<ServesReceipt['owner']>['action'], applie
 /** The --labelled-only re-run for the members it would still change: never the owner, a BLOCKED member or one already labelled-only. */
 function labelledOnlyCommand(r: ServesReceipt): { labelledOnly?: string } {
   const ids = r.members.filter(m => m.action !== 'blocked' && !m.labelled_only && m.id !== r.open_pages?.owner).map(m => m.id);
-  return ids.length ? { labelledOnly: `gbrain access serves several --members ${ids.join(',')} --source ${r.source_id} --labelled-only --yes` } : {};
+  return ids.length ? { labelledOnly: `gbrain access serves several --members ${ids.join(',')}${r.source_id === 'default' ? '' : ` --source ${r.source_id}`} --labelled-only --yes` } : {};
 }
 
 export const receiptOk = (r: ServesReceipt): boolean => !r.error && !blocked(r) && !ruleWritePending(r) && (!r.applied || r.unlabeled.length === 0);
@@ -460,13 +442,7 @@ export async function runAccessServes(engine: BrainEngine, mode: string | undefi
   const roster = readRoster(flagValue(args, '--members'), flagValue(args, '--members-file'));
   if (!roster.length) throw rosterEmpty('gbrain access serves several');
   const owner = flagValue(args, '--owner');
-  const flag = flagValue(args, '--source');
-  if (flag !== undefined && !flag.trim()) throw usageError('--source is empty, so it names no source.', 'Name the source the members are labelled in, as in --source default, or drop --source to label GBRAIN_SOURCE, then sources.default.');
-  const pinned = process.env.GBRAIN_SOURCE?.trim() || null;
-  if (flag === undefined && pinned === ALL_SOURCES) throw usageError('GBRAIN_SOURCE=__all__ spans every source, and the members are labelled in one source.', 'Name that source with --source <id> (gbrain sources list shows them), or unset GBRAIN_SOURCE to label sources.default.');
-  const named = flag ?? pinned ?? ((await engine.getConfig('sources.default'))?.trim() || 'default');
-  const source = await resolveSourceId(engine, named, undefined, { skipLocalSignals: true });
-  const r = await labelSeveral(engine, roster, source, args.includes('--yes'), json, { labelledOnly: args.includes('--labelled-only'), ...(owner !== undefined ? { owner: assertAccessId(owner) } : {}) });
+  const r = await labelSeveral(engine, roster, flagValue(args, '--source') ?? 'default', args.includes('--yes'), json, { labelledOnly: args.includes('--labelled-only'), ...(owner !== undefined ? { owner: assertAccessId(owner) } : {}) });
   if (r.applied) await rescopeArchiveAfter(engine);
   console.log(json ? JSON.stringify(r, null, 2) : receiptLines(r).join('\n'));
   if (!receiptOk(r)) setCliExitVerdict(1);

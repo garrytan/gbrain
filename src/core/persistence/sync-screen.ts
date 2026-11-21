@@ -21,7 +21,7 @@ import { OperationError, opError } from '../ops/contract.ts';
 import { loadImportSanityConfig, screenNormalized, type ContentRefusal, type ImportSanityConfig, type ImportScreenResult } from '../import-screen.ts';
 import { fencesNormalizeEnabled } from '../fence-repair/config.ts';
 import type { FenceFix } from '../fence-repair/types.ts';
-import { parseMarkdown, RECOVERY_VERSION, RESERVED_FRONTMATTER_KEYS, type IntendedRefusal } from '../markdown.ts';
+import { parseMarkdown, RECOVERY_VERSION, type IntendedRefusal } from '../markdown.ts';
 import { fenceMessage, type FenceMessageLocation } from '../fence-repair/reasons.ts';
 import { completeFenceLocation, FENCE_VERSION, type ReceiptFenceLocation } from '../fence-repair/refusal.ts';
 import { QUOTE_SCREEN_VERSION } from '../fence-repair/quote-markers.ts';
@@ -42,7 +42,6 @@ import { committedContentOrMissing, filterOwnedRefusal, missingAttributesRefusal
 import type { SyncProcessingOptions } from './sync-authority.ts';
 import { gitHoldItem, readSyncHoldPolicy, readSyncImportProvenance, type GitHoldCode, type GitHoldItem, type GitHoldRecord, type PreparationStallMeta, type SyncHoldPolicy } from './sync-holds.ts';
 import type { WriteRequest } from './model.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 type Snapshot = Awaited<ReturnType<BrainEngine['readPageSnapshot']>>;
 export type HeldEntry = Pick<GitHoldRecord, 'path' | 'source_path' | 'slug' | 'page_id' | 'code' | 'message' | 'upstream_version' | 'meta'>;
@@ -125,19 +124,15 @@ export function driftBaselineContent(gitRoot: string, entry: Pick<SyncEntry, 'dr
 }
 
 /**
- * GST-2568: whether the stored frontmatter differs from a file's only by keys gbrain itself wrote to the database: copies of
- * the parser's reserved keys (`type`, `title`, `tags`, `slug`, kept by older imports, #6454; the columns hold them), the
- * grandfather's `validate: false` (#6429), and (GST-3328) a schema-pack retype's `legacy_type` and `subtype` while the
- * file still names the `legacy_type` (align-stored.ts keepRetypeStamp), each absent from the file. A page with any other
- * difference (a protected key, a label) is not treated as unchanged since that file.
+ * GST-2568: whether the stored frontmatter differs from a file's only by keys gbrain itself wrote to the database: a copy of
+ * the reserved `type` key (older imports) and the grandfather's `validate: false` (#6429), each absent from the file. A
+ * page with any other difference (a protected key, a label) is not treated as unchanged since that file.
  */
 export function onlyDerivedKeysAdded(content: string, stored: Record<string, unknown> | null | undefined): boolean {
-  const { frontmatter: file, type } = parseMarkdown(content, 'derived-keys.md');
+  const file = parseMarkdown(content, 'derived-keys.md').frontmatter;
   const page = stored ?? {};
-  const retyped = typeof page.legacy_type === 'string' && page.legacy_type === type && !Object.hasOwn(file, 'legacy_type');
   return [...new Set([...Object.keys(file), ...Object.keys(page)])].every(key => digest(file[key] ?? null) === digest(page[key] ?? null)
-    || !Object.hasOwn(file, key) && ((RESERVED_FRONTMATTER_KEYS as readonly string[]).includes(key) || key === 'validate' && page[key] === false
-      || retyped && (key === 'legacy_type' || key === 'subtype')));
+    || !Object.hasOwn(file, key) && (key === 'type' || key === 'validate' && page[key] === false));
 }
 
 /** #7199: whether the page still holds what the entry's baseline or one of its earlier committed versions (`driftHistory`) imports, tried in order. */
@@ -329,7 +324,7 @@ function runWriteGateSource(engine: BrainEngine, run: SyncScreenRun, sourceId: s
   let read = writeGateSourceByRun.get(run);
   if (!read) {
     read = (async () => {
-      const [row] = await syncRows<{ config: Record<string, unknown> | string | null }>(engine, 'source_config', [sourceId]);
+      const [row] = await engine.executeRaw<{ config: Record<string, unknown> | string | null }>('SELECT config FROM sources WHERE id=$1', [sourceId]);
       const config = typeof row?.config === 'string' ? JSON.parse(row.config) as Record<string, unknown> : row?.config ?? null;
       const allowRules = await listTrustAllowRules(engine, { sourceIds: [sourceId] }).catch(() => []);
       return { sourceId, config, allowRules };

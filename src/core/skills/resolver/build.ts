@@ -12,7 +12,7 @@
  * triggered skill near the line does not reorder a live session.
  */
 import { createHash, randomBytes } from 'node:crypto';
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { VERSION } from '../../../version.ts';
 import { ResolverError } from './errors.ts';
@@ -26,8 +26,6 @@ import { applyRouting, JSON_INPUT_CAP_BYTES, mergeSkillFolders, readBundledSourc
 import { TOKENIZER_ID } from './tokenize.ts';
 import { BLOCK_TOKEN_CAP, BLOCK_TOKENIZER, HARNESSES } from './block.ts';
 import { readResolverSettings } from './config.ts';
-import { PICKER_DESCRIPTION_CHARS, PICKER_PROMPT_VERSION } from './router.ts';
-import { embedCatalog, turnEmbedder, VECTOR_RETRY_CODES, vectorsIneligible, type VectorsReceipt, type VectorsSkip } from './vectors.ts';
 
 export const RECEIPT_SCHEMA_VERSION = 1;
 export const T_SHARE_ON = 0.25;
@@ -64,16 +62,10 @@ export interface BuildReceipt {
     hints: 'shown' | 'names_only';
     harness: string | null;
     routing: { file: string; rows: number; unmatched: number; stat: [string, number, number] } | null;
-    /** 1 when the index records each skill's `audience: owner` (a catalog built before that is treated as stale for a turn outside the owner's sessions). */
-    audiences?: 1;
-    /** How many skills declare `gbrain_jobs`; absent when none does (or the catalog was built before jobs were recorded). */
-    declared_jobs?: number;
   };
   ranker: { id: string; version: number; variant: Variant; params: (typeof VARIANT_PARAMS)[Variant]; calibration_split_sha256: string; tokenizer: string; k: number; hint_chars: number; trigger_share: number };
   index: { file: 'index.bin'; index_hash: string; size: number; n_terms: number; n_postings: number; truncated_skills: number };
   block: { token_cap: number; tokenizer: string };
-  /** The skill vectors beside the index (vectors.bin), or why the catalog has none. */
-  vectors: VectorsReceipt | VectorsSkip;
   build: { args: string[]; rebuild_argv: string[] | null; ms: number; built_at: string; generation: number };
 }
 
@@ -100,15 +92,11 @@ function gbrainCommit(): string | null {
 }
 
 const sha = (s: string | Uint8Array) => createHash('sha256').update(s).digest('hex');
-/** A skill's description as the model picker reads it (picker.json): whitespace collapsed, at most PICKER_DESCRIPTION_CHARS. */
-const pickerDescription = (d: string) => d.split(/\s+/).filter(Boolean).join(' ').slice(0, PICKER_DESCRIPTION_CHARS);
 const bodyHash = (s: SkillRecord) => sha(s.body);
 
 /** sha256 over every effective input that affects ranking, eligibility or loading. */
 export function catalogHash(skills: readonly SkillRecord[], skipped: readonly SkippedSkill[], routingRows: number, scope: string): string {
-  const rows = skills.map(s => [s.id, s.name, s.description, s.whenToUse ?? '', s.triggers, s.routing, bodyHash(s), s.path ?? '', s.namespace ?? '',
-    ...(s.refs?.length ? [{ refDocs: s.refs.map(r => [r.triggers, r.description, r.body ? sha(r.body) : '']) }] : s.refTriggers || s.refDescription || s.refBody ? [{ refs: [s.refTriggers ?? [], s.refDescription ?? '', s.refBody ? sha(s.refBody) : ''] }] : []),
-    ...(s.deprecated ? [{ deprecated: s.replacedBy ?? true }] : []), ...(s.audience ? [{ audience: s.audience }] : []), ...(s.jobs ? [{ jobs: s.jobs }] : [])]);
+  const rows = skills.map(s => [s.id, s.name, s.description, s.whenToUse ?? '', s.triggers, s.routing, bodyHash(s), s.path ?? '', s.namespace ?? '']);
   const skips = skipped.map(k => [k.reason, k.id ?? '', k.path ?? '', k.kept ?? '']).sort((a, b) => (JSON.stringify(a) < JSON.stringify(b) ? -1 : 1));
   return sha(JSON.stringify({ v: 1, skills: rows, skipped: skips, routing_rows: routingRows, scope }));
 }
@@ -152,7 +140,7 @@ function validateBuild(input: BuildInput): void {
 
 async function readSource(input: BuildInput): Promise<SourceRead> {
   if (input.claudePlugins !== undefined) return readClaudePluginSources(input.claudePlugins);
-  if (input.fromJson === undefined && input.dirs?.length) return readDirSources(input.dirs, [], input.harness);
+  if (input.fromJson === undefined && input.dirs?.length) return readDirSources(input.dirs);
   if (input.bundled) return readBundledSource();
   const text = input.fromJsonStdin ? input.fromJson! : (() => {
     const b = readBounded(input.fromJson!, JSON_INPUT_CAP_BYTES);
@@ -175,10 +163,10 @@ interface Prepared { records: SkillRecord[]; skipped: SkippedSkill[]; source: So
 export const RACY_MTIME_MS = 25;
 const RACY_REREADS = 2;
 
-function newestStat(source: SourceRead, routing: [string, number, number] | undefined, nowMs: number): number {
-  let newest = routing && routing[2] <= nowMs ? routing[2] : -Infinity;
-  for (const [, m] of source.fingerprint?.dirs ?? []) if (m > newest && m <= nowMs) newest = m;
-  for (const [, , m] of source.fingerprint?.files ?? []) if (m > newest && m <= nowMs) newest = m;
+function newestStat(source: SourceRead, routing: [string, number, number] | undefined): number {
+  let newest = routing?.[2] ?? -Infinity;
+  for (const [, m] of source.fingerprint?.dirs ?? []) if (m > newest) newest = m;
+  for (const [, , m] of source.fingerprint?.files ?? []) if (m > newest) newest = m;
   return newest;
 }
 
@@ -186,10 +174,9 @@ async function prepare(input: BuildInput): Promise<Prepared> {
   let source = await readSource(input);
   let routingInfo = input.routing ? applyRouting(source.skills, input.routing) : null;
   for (let reread = 0; source.fingerprint && reread < RACY_REREADS; reread++) {
-    const nowMs = Date.now();
-    const wait = newestStat(source, routingInfo?.stat, nowMs) + RACY_MTIME_MS - nowMs;
+    const wait = newestStat(source, routingInfo?.stat) + RACY_MTIME_MS - Date.now();
     if (wait <= 0) break;
-    await new Promise(r => setTimeout(r, Math.min(wait, RACY_MTIME_MS)));
+    await new Promise(r => setTimeout(r, wait));
     source = await readSource(input);
     routingInfo = input.routing ? applyRouting(source.skills, input.routing) : null;
   }
@@ -204,40 +191,21 @@ async function prepare(input: BuildInput): Promise<Prepared> {
 
 const removedError = () => new ResolverError('skill_index_removed', 'The catalog was removed while this build ran, so nothing was published.', { suggestion: 'Run the build again if the catalog should exist.' });
 
-export async function buildSkillIndex(input: BuildInput, opts: { home?: string; now?: () => number; env?: NodeJS.ProcessEnv } = {}): Promise<BuildReceipt> {
+export async function buildSkillIndex(input: BuildInput, opts: { home?: string; now?: () => number } = {}): Promise<BuildReceipt> {
   const started = performance.now();
   validateBuild(input);
   const home = opts.home ?? resolverHome();
   const dir = catalogDir(home, input.catalog);
   ensureDir(dir);
-  const dirId = (): string | null => { try { const s = statSync(dir, { bigint: true }); return `${s.dev}:${s.ino}`; } catch { return null; } };
-  let pin: number | null = null;
-  try { pin = openSync(dir, 'r'); } catch { /* a platform that cannot open a directory compares the path's identity alone */ }
-  const unpin = () => { if (pin !== null) { try { closeSync(pin); } catch { /* closed */ } pin = null; } };
-  const born = dirId();
   const previous = readReceipt(home, input.catalog);
-  const scope = input.scope ?? 'user';
-  const env = opts.env ?? process.env;
-  const ineligible = vectorsIneligible(input.harness, scope);
-  let early: Prepared | null = null;
-  let earlyVectors: Awaited<ReturnType<typeof embedCatalog>> | null = null;
-  let lease: Awaited<ReturnType<typeof acquireLease>>;
-  try {
-    early = ineligible === null && !('skip' in turnEmbedder(home, env)) ? await prepare(input).catch(() => null) : null;
-    earlyVectors = early ? await embedCatalog(early.records, early.catalog_hash, ineligible, home, env) : null;
-    lease = await acquireLease(join(dir, 'lock'), { purpose: 'build', leaseMs: BUILD_LEASE_MS, generation: (previous?.build.generation ?? 0) + 1, retries: 3, waitMs: 250, now: opts.now });
-  } catch (e) {
-    unpin();
-    throw (e as NodeJS.ErrnoException)?.code === 'ENOENT' ? removedError() : e;
-  }
-  if (dirId() !== born) { releaseLease(lease); unpin(); throw removedError(); }
+  const lease = await acquireLease(join(dir, 'lock'), { purpose: 'build', leaseMs: BUILD_LEASE_MS, generation: (previous?.build.generation ?? 0) + 1, retries: 3, waitMs: 250, now: opts.now });
   const { args, fix } = buildArgs(input);
   try {
     const p = await prepare(input);
     const { variant, share } = chooseVariant(p.records, previous?.ranker.variant);
     const { bytes, truncatedSkills } = encodeIndex(p.records, variant);
     const header = JSON.parse(new TextDecoder().decode(bytes.subarray(44, 44 + new DataView(bytes.buffer).getUint32(8, true))));
-    const vectors = earlyVectors && early!.catalog_hash === p.catalog_hash ? earlyVectors : await embedCatalog(p.records, p.catalog_hash, ineligible, home, env);
+    const scope = input.scope ?? 'user';
     const receipt: BuildReceipt = {
       schema_version: RECEIPT_SCHEMA_VERSION, gbrain_version: VERSION, gbrain_commit: gbrainCommit(),
       catalog: {
@@ -247,22 +215,18 @@ export async function buildSkillIndex(input: BuildInput, opts: { home?: string; 
           : p.source.kind === 'claude_plugins' ? { kind: 'claude_plugins', claude_dir: resolve(input.claudePlugins!) }
           : { kind: 'json', snapshot: 'source.json', ...(input.fromJsonStdin ? { stdin: true } : { file: resolve(input.fromJson!) }), ...(input.dirs?.length ? { dirs: input.dirs.map(d => resolve(d)) } : {}) },
         fingerprint_sha256: p.source.fingerprint ? sha(JSON.stringify(p.source.fingerprint)) : null,
-        skill_count: p.records.length, skipped: p.skipped, scope, hints: scope === 'project' ? 'names_only' : 'shown', harness: input.harness ?? null, routing: p.routing, audiences: 1,
-        ...(p.records.some(s => s.jobs) ? { declared_jobs: p.records.filter(s => s.jobs).length } : {}),
+        skill_count: p.records.length, skipped: p.skipped, scope, hints: scope === 'project' ? 'names_only' : 'shown', harness: input.harness ?? null, routing: p.routing,
       },
       ranker: { id: RANKER_ID, version: RANKER_VERSION, variant, params: VARIANT_PARAMS[variant], calibration_split_sha256: CALIBRATION_SPLIT_SHA256, tokenizer: TOKENIZER_ID, k: 5, hint_chars: HINT_CHARS, trigger_share: share },
       index: { file: 'index.bin', index_hash: sha(bytes), size: bytes.length, n_terms: header.n_terms, n_postings: header.n_postings, truncated_skills: truncatedSkills },
       block: { token_cap: BLOCK_TOKEN_CAP, tokenizer: BLOCK_TOKENIZER },
-      vectors: 'bytes' in vectors ? vectors.receipt : VECTOR_RETRY_CODES.includes(vectors.skipped) ? { ...vectors, attempts: (previous?.vectors && 'skipped' in previous.vectors && VECTOR_RETRY_CODES.includes(previous.vectors.skipped) ? previous.vectors.attempts ?? 1 : 0) + 1 } : vectors,
       build: { args, rebuild_argv: fix, ms: 0, built_at: new Date((opts.now ?? Date.now)()).toISOString(), generation: lease.record.generation },
     };
-    if (!holdsLease(lease) || dirId() !== born) throw removedError();
+    if (!holdsLease(lease) || !existsSync(dir)) throw removedError();
     try {
       if (p.source.kind === 'json') writeFileDurable(join(dir, 'source.json'), p.source.snapshot!);
       if (p.source.fingerprint) writeFileDurable(join(dir, 'fingerprint.json'), JSON.stringify({ fingerprint: p.source.fingerprint, routing: p.routing?.stat ?? null }));
       writeFileDurable(join(dir, 'index.bin'), bytes);
-      if ('bytes' in vectors) writeFileDurable(join(dir, 'vectors.bin'), vectors.bytes); else rmSync(join(dir, 'vectors.bin'), { force: true });
-      writeFileDurable(join(dir, 'picker.json'), `${JSON.stringify({ v: 1, catalog_hash: p.catalog_hash, prompt_version: PICKER_PROMPT_VERSION, skills: p.records.map(s => [s.id, pickerDescription(s.description)]) })}\n`);
       receipt.build.ms = Math.round(performance.now() - started);
       writeFileDurable(join(dir, 'receipt.json'), `${JSON.stringify(receipt, null, 2)}\n`);
     } catch (e) {
@@ -274,12 +238,11 @@ export async function buildSkillIndex(input: BuildInput, opts: { home?: string; 
     return receipt;
   } catch (e) {
     try {
-      if (dirId() === born) writeFileDurable(join(dir, 'build.log'), `${JSON.stringify({ at: new Date().toISOString(), code: e instanceof ResolverError ? e.code : 'skill_resolver_internal', message: e instanceof ResolverError ? e.message : (e as Error).name })}\n`);
+      if (existsSync(dir)) writeFileDurable(join(dir, 'build.log'), `${JSON.stringify({ at: new Date().toISOString(), code: e instanceof ResolverError ? e.code : 'skill_resolver_internal', message: e instanceof ResolverError ? e.message : (e as Error).name })}\n`);
     } catch { /* best effort */ }
     throw e;
   } finally {
     releaseLease(lease);
-    unpin();
   }
 }
 
@@ -322,12 +285,11 @@ export async function catalogStatus(name: string, opts: { home?: string } = {}):
   let indexVerified = false;
   try { indexVerified = sha(readFileSync(join(dir, 'index.bin'))) === r.index.index_hash; } catch { /* missing */ }
   let staleReason: string | null = indexVerified ? null : 'index_hash_mismatch';
-  if (!staleReason && (r.ranker?.id !== RANKER_ID || r.ranker?.version !== RANKER_VERSION || r.ranker?.tokenizer !== TOKENIZER_ID)) staleReason = 'ranker_changed';
   if (!staleReason && r.gbrain_version !== VERSION) staleReason = 'gbrain_version_changed';
   if (!staleReason) {
     try {
       const src = r.catalog.source;
-      const input: BuildInput = { catalog: name, ...(src.kind === 'dir' ? { dirs: src.dirs } : src.kind === 'bundled' ? { bundled: true } : src.kind === 'claude_plugins' ? { claudePlugins: src.claude_dir } : { fromJson: join(dir, 'source.json'), ...(src.dirs?.length ? { dirs: src.dirs } : {}) }), ...(r.catalog.routing ? { routing: r.catalog.routing.file } : {}), ...(r.catalog.harness ? { harness: r.catalog.harness } : {}), scope: r.catalog.scope };
+      const input: BuildInput = { catalog: name, ...(src.kind === 'dir' ? { dirs: src.dirs } : src.kind === 'bundled' ? { bundled: true } : src.kind === 'claude_plugins' ? { claudePlugins: src.claude_dir } : { fromJson: join(dir, 'source.json'), ...(src.dirs?.length ? { dirs: src.dirs } : {}) }), ...(r.catalog.routing ? { routing: r.catalog.routing.file } : {}), scope: r.catalog.scope };
       const p = await prepare(input);
       if (p.catalog_hash !== r.catalog.catalog_hash) staleReason = src.kind === 'json' ? 'snapshot_changed' : 'source_changed';
     } catch (e) {

@@ -24,17 +24,14 @@ export interface SyncAttempt {
   managed_next: Action | null;
   /** Why the attempt could not be read; the state is then `no_attempt`. */
   unreadable?: string;
-  /** GST-3452: the newest sync job is running now (active, its job lock not expired). */
-  live_job?: true;
-  /** GST-3452: when that running job started, ISO. */
-  live_job_started_at?: string;
-  /**
-   * GST-3452: the newest run inside the fail age that stopped only at a provider usage or rate limit (`stopped_on: usage_limit`,
-   * no writes pending) and landed pages, when every later run that finished also only hit the limit (queued, running,
-   * skipped and limited runs with writes pending pass); ISO.
-   */
-  usage_limited_since?: string;
 }
+
+const JOB_SQL = `SELECT id AS job_id, status, result->>'status' AS result_status, result->>'failedFiles' AS failed_files,
+    COALESCE(finished_at, started_at, created_at) AS at
+  FROM minion_jobs WHERE name='sync'
+    AND (COALESCE(data->>'sourceId', data->>'source_id')=$1 OR (COALESCE(data->>'sourceId', data->>'source_id') IS NULL
+      AND (data->>'repoPath' IS NULL AND $1='default' OR data->>'repoPath'=(SELECT local_path FROM sources WHERE id=$1))))
+  ORDER BY created_at DESC, id DESC LIMIT 1`;
 
 const iso = (value: unknown): string | null => {
   if (value === null || value === undefined) return null;
@@ -42,37 +39,31 @@ const iso = (value: unknown): string | null => {
   return Number.isFinite(date.getTime()) ? date.toISOString() : null;
 };
 
-async function lastSyncJob(engine: BrainEngine, sourceId: string, freshSince: string | null): Promise<Omit<SyncAttempt, 'managed_next'> | null> {
-  let row: Awaited<ReturnType<BrainEngine['readLastSyncJob']>>;
+async function lastSyncJob(engine: BrainEngine, sourceId: string): Promise<Omit<SyncAttempt, 'managed_next'> | null> {
+  let rows: Array<{ job_id: number | string | null; status: string | null; result_status: string | null; failed_files: string | null; at: unknown }>;
   try {
-    row = await engine.readLastSyncJob(sourceId, freshSince);
+    rows = await engine.executeRaw(JOB_SQL, [sourceId]);
   } catch (error) {
     if (isMissingSchemaObject(error, 'table', 'minion_jobs')) return null;
     throw error;
   }
-  if (!row) return null;
-  const queued = ['waiting', 'delayed', 'active', 'waiting-children', 'paused'].includes(row.status) && !(row.status === 'active' && row.live !== true);
+  const row = rows?.[0];
+  if (!row || row.job_id === null || row.job_id === undefined || typeof row.status !== 'string') return null;
+  const queued = ['waiting', 'delayed', 'active', 'waiting-children', 'paused'].includes(row.status);
   const failed = Number(row.failed_files ?? 0);
-  const since = iso(row.usage_limited_since);
-  const started = row.live === true ? iso(row.started_at) : null;
-  const causes = Array.isArray(row.partial_causes) ? row.partial_causes.filter((c): c is string => typeof c === 'string') : [];
-  const outcome = causes.length ? row.result_status + ': ' + causes.join('; ') : row.result_status;
   return {
     state: queued ? 'attempt_queued' : 'last_attempt_unsuccessful',
     last_attempt_at: iso(row.at),
-    result: row.result_status ? `${row.status} (${outcome})` : row.status,
+    result: row.result_status ? `${row.status} (${row.result_status})` : row.status,
     held: Number.isFinite(failed) ? failed : 0,
     job_id: Number(row.job_id),
-    ...(row.live === true ? { live_job: true as const, ...(started ? { live_job_started_at: started } : {}) } : {}),
-    ...(since ? { usage_limited_since: since } : {}),
   };
 }
 
-/** `freshSinceMs`: sync_freshness's fail age; without it no usage-limited run is read. */
-export async function readLastSyncAttempt(engine: BrainEngine, sourceId: string, managed: boolean, freshSinceMs?: number): Promise<SyncAttempt> {
+export async function readLastSyncAttempt(engine: BrainEngine, sourceId: string, managed: boolean): Promise<SyncAttempt> {
   const none: SyncAttempt = { state: 'no_attempt', last_attempt_at: null, result: null, held: 0, job_id: null, managed_next: null };
   try {
-    const job = await lastSyncJob(engine, sourceId, freshSinceMs === undefined ? null : new Date(freshSinceMs).toISOString());
+    const job = await lastSyncJob(engine, sourceId);
     if (!managed) return job ? { ...job, managed_next: null } : none;
     const { readSyncStatus } = await import('./persistence/sync-status.ts');
     const status = await readSyncStatus(engine, sourceId);
@@ -88,8 +79,6 @@ export async function readLastSyncAttempt(engine: BrainEngine, sourceId: string,
       held: held || job?.held || 0,
       job_id: job?.job_id ?? null,
       managed_next: status.next,
-      ...(job?.live_job ? { live_job: true as const, ...(job.live_job_started_at ? { live_job_started_at: job.live_job_started_at } : {}) } : {}),
-      ...(newerJob && job!.usage_limited_since ? { usage_limited_since: job!.usage_limited_since } : {}),
     };
   } catch (error) {
     return { ...none, unreadable: error instanceof Error ? error.message : String(error) };

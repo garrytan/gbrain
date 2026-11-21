@@ -38,7 +38,6 @@ import {
 import { DEFAULT_METAFILE_PAGES_MODE, isMarkdownFilePath, isSyncable, pruneDir, readMetafilePagesMode, slugifyPath, type MetafilePagesMode } from './sync.ts';
 import { diskMetafileHeads, metafilePagePredicate } from './sync-metafile-pages.ts';
 import { relativeEscapesRoot } from './path-confine.ts';
-import { rethrowCapabilityMissing } from './rust-engine/errors.ts';
 
 export type { ParseValidationCode };
 
@@ -759,9 +758,8 @@ export async function scanBrainSources(
         } else {
           dbPageCount = await opts.dbPageCountForSource(src.id);
         }
-      } catch (e) {
-        // A throwing COUNT is a failed count, not a deadline verdict; an engine that cannot count refuses.
-        rethrowCapabilityMissing(e);
+      } catch {
+        // A throwing COUNT is a failed count, not a deadline verdict.
         dbPageCount = null;
       }
     }
@@ -1010,8 +1008,22 @@ export function walkDir(
 
 async function listSources(engine: BrainEngine, sourceId?: string): Promise<SourceRow[]> {
   if (sourceId) {
-    return engine.readDoctorSources('brain_writer_by_id', { sourceId });
+    const rows = await engine.executeRaw<SourceRow>(
+      `SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE id = $1`,
+      [sourceId],
+    );
+    return rows;
   }
-  // #3880: archived sources are excluded from automatic all-source scanning (the fallback for pre-v34 brains is in the read).
-  return engine.readDoctorSources('brain_writer_live');
+  // #3880: archived sources are excluded from automatic all-source scanning.
+  // The archived column is v34+ — fall back on older brains (house style per
+  // pickSoleNonDefaultSource).
+  try {
+    return await engine.executeRaw<SourceRow>(
+      `SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE local_path IS NOT NULL AND archived IS NOT TRUE ORDER BY id`,
+    );
+  } catch {
+    return engine.executeRaw<SourceRow>(
+      `SELECT id, local_path, config->>'kind' AS kind FROM sources WHERE local_path IS NOT NULL ORDER BY id`,
+    );
+  }
 }

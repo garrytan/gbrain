@@ -63,7 +63,6 @@ import { originConflictHold } from './sync-screen.ts';
 import { readSyncFile } from './sync-discovery.ts';
 import { frontmatterIdentity } from '../sync-rename-identity.ts';
 import { applyHeldDeletions, newHeldDeletionState, type HeldDeletionState } from './sync-held-deletions.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 /** Legacy pages the sweep screens per pass after the incarnation's first full round (design §2.7, [estimated]). */
 export const PASS_LEGACY_SWEEP_MAX = 500;
@@ -160,7 +159,7 @@ export async function applyPassRound(engine: BrainEngine, level: ShadowLevel, in
       if (!grantSees(level, entry, input.grantPrefixes) && !entry.result.settled) settleAs(entry, { settled: true, action: 'none', classAction: 'none' });
     }
   }
-  if (input.heldDeletions && !input.remote && input.admission === 'normal') await applyHeldDeletions(engine, level, input.context, state.heldDeletions, input.passId);
+  if (input.heldDeletions && !input.remote && input.admission === 'normal') await applyHeldDeletions(engine, level, input.context, state.heldDeletions);
   await applyDeleteValve(engine, level, input, state);
   if (input.remote) {
     // #6948: a remote pass writes no hold, so a path several live pages claim is left as it is for the owner's pass to hold.
@@ -293,9 +292,11 @@ async function skipDanglingLinks(engine: BrainEngine, level: ShadowLevel, input:
   if (level.mode === 'committed' && links.length) links = keepCommittedLinks(links, committedSymlinks(level.gitRoot, level.head, links.map(link => link.entry.path)));
   if (!links.length) return;
   const slugs = [...new Set(links.flatMap(link => link.slug ? [link.slug] : []))];
-  const live = new Set(slugs.length ? (await syncRows<{ slug: string }>(engine, 'live_slugs', [level.sourceId, slugs])).map(row => row.slug) : []);
+  const live = new Set(slugs.length ? (await engine.executeRaw<{ slug: string }>('SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND slug=ANY($2::text[])',
+    [level.sourceId, slugs])).map(row => row.slug) : []);
   const skipped = links.filter(link => !link.slug || !live.has(link.slug));
-  const holds = new Set((await syncRows<{ path: string }>(engine, 'unreadable_hold_paths', [GIT_HOLD_OP, skipped.filter(link => link.entry.state.hold).map(link => gitHoldFingerprint(level.sourceId, level.incarnation, link.path))])).map(row => row.path));
+  const holds = new Set((await engine.executeRaw<{ path: string }>(`SELECT completed_keys->0->>'path' AS path FROM op_checkpoints WHERE op=$1 AND fingerprint=ANY($2::text[])
+    AND completed_keys->0->>'code'='file_unreadable'`, [GIT_HOLD_OP, skipped.filter(link => link.entry.state.hold).map(link => gitHoldFingerprint(level.sourceId, level.incarnation, link.path))])).map(row => row.path));
   const settled = skipped.filter(link => !link.entry.state.hold || holds.has(link.path));
   await inFencedSlices(engine, level.sourceId, settled.filter(link => holds.has(link.path)), async (tx, link) => {
     if (await clearGitHold(tx, { sourceId: level.sourceId, incarnation: level.incarnation, path: link.path, observedAt: input.observedAt })) state.dangling.released++;
@@ -363,15 +364,8 @@ async function writePassHolds(engine: BrainEngine, level: ShadowLevel, input: Pa
     } else if (r.cls === 'deleted_edited') {
       const purged = r.state === 'purged_differs';
       const slug = purged ? (await readStoredMarker(engine, level, passEntryPaths(level, entry.path).sourcePath))?.slug ?? resolveSlugForPath(passEntryPaths(level, entry.path).sourcePath) ?? null : entry.slug;
-      // LC-1: a restored file (the deleted page's own bytes back in the checkout) is held the same way, and says so.
-      const restored = r.restored === true;
-      pending.push({ entry, code: 'file_drift', slug, kind: purged ? 'purged_differs' : 'tombstone_edited', ...(!purged && entry.revision ? { pageId: entry.pageId } : {}), meta: { side: 'deleted', state: purged ? 'purged_differs' : 'tombstone_edited', ...(restored ? { restored: true as const } : {}),
-        // LC-1: the tombstone's revision, so a purge or a restore of the page since moves the hold (movedDriftHolds) and the
-        // next pass re-screens it instead of keeping a tombstone_edited hold over a page that is gone or live again.
-        ...(!purged && entry.revision ? { page_revision: entry.revision } : {}) },
-        message: purged ? (restored ? `${path}: page ${slug ?? path} was purged, and the file is back with the bytes it held, so sync held the file instead of bringing the purged page back without your yes; the rest of the source synced.`
-          : `${path}: page ${slug ?? path} was purged, and the file differs from the bytes it held, so sync held the file instead of importing it as a new page; the rest of the source synced.`)
-          : restored ? `${path}: page ${slug} was deleted in the database, and the file is back with the bytes it had, so sync held the file instead of restoring the page without your yes; the rest of the source synced.`
+      pending.push({ entry, code: 'file_drift', slug, kind: purged ? 'purged_differs' : 'tombstone_edited', meta: { side: 'deleted', state: purged ? 'purged_differs' : 'tombstone_edited' },
+        message: purged ? `${path}: page ${slug ?? path} was purged, and the file differs from the bytes it held, so sync held the file instead of importing it as a new page; the rest of the source synced.`
           : `${path}: page ${slug} was deleted in the database, and the file changed since, so sync held the file instead of reviving the page; the rest of the source synced.` });
     }
   }
@@ -389,7 +383,7 @@ export async function holdPassIdentities(engine: BrainEngine, level: ShadowLevel
     message: `${passEntryPaths(level, entry.path).path} maps to page ${slug}, whose file is gone, but its frontmatter id '${ids.file}' differs from the page's id '${ids.page}', so it is a different document; sync held it and kept the page instead of giving the file that page's facts, links and history; the rest of the source synced.` })));
 }
 
-type PendingHold = { entry: ShadowPath; code: GitHoldCode; message: string; slug: string | null; meta: Partial<GitHoldMeta>; kind: keyof PassApplyState['holds']; pageId?: number | null };
+type PendingHold = { entry: ShadowPath; code: GitHoldCode; message: string; slug: string | null; meta: Partial<GitHoldMeta>; kind: keyof PassApplyState['holds']; pageId?: null };
 const spellingKey = (sourcePath: string) => sourcePath.replaceAll('\\', '/').toLowerCase();
 /** The level's spelling twins by their folded spelling (only built when a round has one). */
 function spellingGroups(level: ShadowLevel): Map<string, string[]> {
@@ -447,7 +441,8 @@ async function writeRecords(engine: BrainEngine, level: ShadowLevel, writes: Rec
   for (const write of writes) recorded.add(write.pageId);
   return engine.transaction(async tx => {
     await assertDrainLease(tx, level.sourceId);
-    const rows = await syncRows<{ id: number | string; revision: string }>(tx, 'pages_revisions_shared', [level.sourceId, writes.map(write => write.pageId)]);
+    const rows = await tx.executeRaw<{ id: number | string; revision: string }>('SELECT id, knowledge_revision::text AS revision FROM pages WHERE source_id=$1 AND deleted_at IS NULL AND id=ANY($2::int[]) FOR SHARE',
+      [level.sourceId, writes.map(write => write.pageId)]);
     const current = new Map(rows.map(row => [Number(row.id), row.revision]));
     const fenced = writes.filter(write => current.get(write.pageId) === write.revision);
     await recordSyncImportProvenances(tx, fenced.map(write => write.record));

@@ -4,7 +4,6 @@ import { __setChatTransportForTests } from '../src/core/ai/gateway.ts';
 import { submitPageMutation } from '../src/core/persistence/page-mutations.ts';
 import { rebuildNote, selectPurgeCandidates } from '../src/core/persistence/purge-deleted.ts';
 import { REBUILD_LINK_COLUMNS, REBUILD_STORES } from '../src/core/persistence/concept-rebuild.ts';
-import { CARRIED_LINK_COLUMNS, CARRY_LINKS_SQL } from '../src/core/engine-sql/concept-rebuild.ts';
 import { installFaultHook } from '../src/core/persistence/fault-points.ts';
 import { runPages } from '../src/commands/pages.ts';
 import { runMaintain } from '../src/commands/maintain.ts';
@@ -14,14 +13,6 @@ import { requirePostgresTestDatabase, testBackends } from './helpers/test-backen
 import { MODEL, CONCEPT, NEW, atom, members, reply, put, deletePage, unmanagedWhile, age, raw, printedJson, purge, synthesize, state, heldConcept } from './helpers/concept-rebuild-9653.ts';
 
 afterEach(() => { installFaultHook(undefined); __setChatTransportForTests(null); });
-
-test('the link carry writes exactly the link columns the census marks carried', () => {
-  // engine-sql/concept-rebuild.ts spells the carry's columns out (its SQL guard rejects computed text); this pins them
-  // to REBUILD_LINK_COLUMNS, which the census below pins to the links table.
-  const carried = Object.entries(REBUILD_LINK_COLUMNS).filter(([, v]) => v === 'carried').map(([k]) => k);
-  expect([...CARRIED_LINK_COLUMNS] as string[]).toEqual(carried);
-  expect(CARRY_LINKS_SQL).toContain(`INSERT INTO links (${CARRIED_LINK_COLUMNS.join(', ')})`);
-});
 
 for (const backend of testBackends()) {
   const databaseUrl = backend === 'postgres' ? requirePostgresTestDatabase() : undefined;
@@ -79,7 +70,7 @@ for (const backend of testBackends()) {
           'emotional_weight_recomputed_at', 'chunker_version', 'ingested_via', 'ingested_at', 'source_kind', 'embedding_signature',
           'links_attendance_blocked_revision', 'links_attendance_blocked_at', 'revision_write_request_id', 'revision_principal_kind',
           'revision_principal_id', 'trust_tier', 'write_origin', 'body_bytes', 'truth_bytes', 'body_lines', 'body_generation', 'segment_count',
-          'segmenter_version', 'body_flags', 'links_extract_failure', 'version_history_gap_at', 'content_author', 'content_author_hash'].map(c => [c, 'regenerated'] as const),
+          'segmenter_version', 'body_flags', 'links_extract_failure', 'version_history_gap_at'].map(c => [c, 'regenerated'] as const),
       ]);
       const PAGE_TABLES: Record<string, 'held' | 'regenerated'> = Object.fromEntries([
         ...['files', 'link_edge_proposals', 'link_transitions', 'links', 'page_label_guards', 'raw_data', 'tags', 'takes', 'timeline_entries',

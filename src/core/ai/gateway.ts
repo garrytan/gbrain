@@ -33,7 +33,7 @@ import { createAnthropic } from '@ai-sdk/anthropic';
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { z } from 'zod';
 
-import { DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, capBatchItems, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, truncateEmbedInputs } from './embed-batch-plan.ts';
+import { DEFAULT_CHARS_PER_TOKEN, DEFAULT_SAFETY_FACTOR, embedRequestMaxInputTokens, planEmbedRequests, rerankRequestMaxInputTokens, truncateEmbedInputs } from './embed-batch-plan.ts';
 export { splitByTokenBudget, capBatchItems, NO_BATCH_CAP_SUB_BATCH_ITEMS } from './embed-batch-plan.ts';
 import { BudgetTracker, type BudgetReservation } from '../budget/budget-tracker.ts';
 import { failedCallUsage, recordOnTracker } from './budget-record.ts';
@@ -132,8 +132,8 @@ import {
 import { logRerankFailure, type RerankFailureReason } from '../rerank-audit.ts';
 import { rerankViaDecide } from './decide/rerank-adapter.ts';
 import { runDecide, type DecideContext, type DecideRequest, type DecideResult } from './decide/index.ts';
-const DEFAULT_EXPANSION_MODEL = 'anthropic:claude-haiku-5-5';
-const DEFAULT_CHAT_MODEL = 'anthropic:claude-sonnet-5-5';
+const DEFAULT_EXPANSION_MODEL = 'anthropic:claude-haiku-4-5-20251001';
+const DEFAULT_CHAT_MODEL = 'anthropic:claude-sonnet-4-6';
 // v0.35.0.0+: reranker runtime fallback. Used only when search.reranker.enabled
 // is set AND no explicit reranker_model is configured. #3657 seam: the value is
 // `DEFAULT_RERANKER_MODEL` imported from ./defaults.ts (ONE constant, shared with
@@ -1247,9 +1247,9 @@ const voyageCompatFetch = (async (input: RequestInfo | URL, init?: RequestInit) 
       }
     }
     if (json.usage && typeof json.usage === 'object' && json.usage.prompt_tokens === undefined) {
-      // Usage the provider did not report is unknown, never a measured zero.
-      if (typeof json.usage.total_tokens === 'number') json.usage.prompt_tokens = json.usage.total_tokens;
-      else delete json.usage;
+      json.usage.prompt_tokens = typeof json.usage.total_tokens === 'number'
+        ? json.usage.total_tokens
+        : 0;
       modified = true;
     }
     if (!modified) return resp;
@@ -1402,9 +1402,9 @@ export const perplexityCompatFetch = (async (input: RequestInfo | URL, init?: Re
       }
     }
     if (json.usage && typeof json.usage === 'object' && json.usage.prompt_tokens === undefined) {
-      // Usage the provider did not report is unknown, never a measured zero.
-      if (typeof json.usage.total_tokens === 'number') json.usage.prompt_tokens = json.usage.total_tokens;
-      else delete json.usage;
+      json.usage.prompt_tokens = typeof json.usage.total_tokens === 'number'
+        ? json.usage.total_tokens
+        : 0;
       modified = true;
     }
     if (!modified) return resp;
@@ -1632,6 +1632,7 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
   // global default. resolveEmbeddingProvider validates the override at the
   // recipe layer — bad model strings throw AIConfigError with a clear hint.
   const resolveTarget = opts?.embeddingModel ?? getEmbeddingModel();
+  const tracker = __budgetStore.getStore() ?? null;
   const { model, recipe, modelId } = await resolveEmbeddingProvider(resolveTarget);
   const truncated = truncateEmbedInputs(texts);
 
@@ -1655,25 +1656,57 @@ export async function embed(texts: string[], opts?: EmbedOpts): Promise<Float32A
   const envCap = Number.isFinite(envCapRaw) && envCapRaw > 0 ? envCapRaw : undefined;
   // #4616: empty inputs never reach the provider; screenEmbeddings refuses them per item.
   const sent = sendableEmbeddingInputs(truncated);
-  const planned = sent.length ? planEmbedRequests(sent.map(i => truncated[i]!), recipe, effectiveSafetyFactor(recipe), envCap) : [];
-  // Under a cap or a job's spend guard each provider request is admitted and
-  // settled on its own, so split where the SDK would otherwise split one
-  // invocation into several requests behind a single hold.
-  const bounded = hasAIInvocationGuard() || __budgetStore.getStore()?.cap !== undefined;
-  const perCall: unknown = bounded && planned.length ? await model.maxEmbeddingsPerCall : undefined;
-  const batches = typeof perCall === 'number' && Number.isSafeInteger(perCall) && perCall > 0
-    ? planned.flatMap(batch => capBatchItems(batch, perCall)) : planned;
+  const batches = sent.length ? planEmbedRequests(sent.map(i => truncated[i]!), recipe, effectiveSafetyFactor(recipe), envCap) : [];
+
+  // Reserve the worst-case batch tokens after every preflight that can throw
+  // (dims, batch planning), so a config error leaves no hold; record() below settles it.
+  const charsPerToken = recipe.touchpoints?.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN;
+  const totalChars = truncated.reduce((s, t) => s + t.length, 0);
+  const reservation = tracker?.reserve({
+    modelId: `${recipe.id}:${modelId}`, estimatedInputTokens: Math.ceil(totalChars / Math.max(charsPerToken, 1)), maxOutputTokens: 0, kind: 'embed', label: 'gateway.embed',
+  });
 
   const allEmbeddings: Float32Array[] = [];
-  for (const batch of batches) {
-    allEmbeddings.push(...await embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, resolveTarget, opts));
+  let _embedThrew = false;
+  // Provider-reported input tokens summed across sub-batches; null as soon as
+  // any sub-batch's provider did not report (all-or-nothing: a partial sum
+  // would undercharge the budget while looking measured).
+  let reportedTokens: number | null = 0;
+  try {
+    for (const batch of batches) {
+      const result = await embedSubBatch(batch, model, providerOpts, expected, recipe, modelId, opts);
+      allEmbeddings.push(...result.embeddings);
+      reportedTokens = reportedTokens !== null && result.reportedTokens !== null
+        ? reportedTokens + result.reportedTokens
+        : null;
+    }
+    return screenEmbeddings(truncated, sent, allEmbeddings, `${recipe.id}:${modelId}`);
+  } catch (err) {
+    _embedThrew = true;
+    throw err;
+  } finally {
+    if (tracker) {
+      // Charge what the provider reported (embedMany surfaces usage.tokens)
+      // when every sub-batch reported it; otherwise fall back to the
+      // chars-per-token estimate over the truncated input. On failure, A3
+      // amended says charge the pessimistic estimate — embed has no output
+      // side, so the input estimate IS the worst case.
+      const measured = !_embedThrew && reportedTokens !== null && reportedTokens > 0
+        ? reportedTokens
+        : null;
+      recordOnTracker(tracker, {
+        modelId: `${recipe.id}:${modelId}`,
+        reservation,
+        requestedModelId: resolveTarget,
+        inputTokens: measured ?? Math.ceil(totalChars / Math.max(charsPerToken, 1)),
+        outputTokens: 0,
+        embeddingDims: expected,
+        kind: 'embed',
+        label: _embedThrew ? 'gateway.embed.failed' : 'gateway.embed',
+        estimated: measured === null,
+      });
+    }
   }
-  return screenEmbeddings(truncated, sent, allEmbeddings, `${recipe.id}:${modelId}`);
-}
-
-/** Only a request-size rejection or a provider's documented unbilled refusal is known not to have billed. */
-function unbilledEmbedAttempt(recipeId: string, err: unknown): boolean {
-  return isTokenLimitError(err) || isUnbilledEmbeddingRejection(recipeId, err);
 }
 
 /**
@@ -1745,12 +1778,10 @@ export function __getShrinkStateForTests(recipeId: string): ShrinkEntry | undefi
  * Embed a single sub-batch with automatic halving on token-limit errors.
  * If the batch is already at MIN_SUB_BATCH and still fails, throws.
  *
- * Every provider attempt, each half of a split included, holds its own
- * reservation on the ambient BudgetTracker and settles it to the provider's
- * reported usage. Under a cap the hold is the request's input ceiling, which
- * is also what an attempt with unknown usage, or one that may have billed
- * before failing, is charged; uncapped telemetry uses the chars-per-token
- * estimate instead.
+ * `reportedTokens` is the provider's usage.tokens for this sub-batch (summed
+ * across halves when the batch split), or null when the provider did not
+ * report usage — the caller's budget record falls back to the chars-per-token
+ * estimate in that case.
  */
 async function embedSubBatch(
   texts: string[],
@@ -1759,23 +1790,12 @@ async function embedSubBatch(
   expectedDims: number,
   recipe: Recipe,
   modelId: string,
-  requestedModelId: string,
   opts?: EmbedOpts,
-): Promise<Float32Array[]> {
-  const tracker = __budgetStore.getStore() ?? null;
-  const capped = tracker?.cap !== undefined;
-  const servedModel = `${recipe.id}:${modelId}`;
-  const ceiling = embedRequestMaxInputTokens(texts, recipe, modelId);
-  const estimate = Math.ceil(texts.reduce((n, text) => n + text.length, 0) / Math.max(recipe.touchpoints.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN, 1));
-  const charge = capped ? ceiling : estimate;
-  const reservation = tracker?.reserve({ modelId: servedModel, estimatedInputTokens: charge, maxOutputTokens: 0, kind: 'embed', label: 'gateway.embed' });
-  const record = { modelId: servedModel, reservation, requestedModelId, embeddingDims: expectedDims, kind: 'embed' as const };
+): Promise<{ embeddings: Float32Array[]; reportedTokens: number | null }> {
   try {
-    // A guard or a cap admits one attempt per hold, so the SDK's hidden retries are off; an uncapped metered page step makes only the attempts it reserved for.
-    const maxRetries = hasAIInvocationGuard() || capped ? 0 : opts?.maxRetries ?? tracker?.providerRetries;
-    let sent = false;
-    const callTransport = () => invokeAI({ operation: 'gateway.embed', kind: 'embedding', model: servedModel,
-      maxInputTokens: ceiling, maxOutputTokens: 0, estimatedInputTokens: estimate }, () => (sent = true, _embedTransport({
+    const maxRetries = hasAIInvocationGuard() ? 0 : opts?.maxRetries ?? __budgetStore.getStore()?.providerRetries; // PR 4 (Wave B incremental derivation, transcripts): an embed in a metered page step makes only the attempts it reserved for
+    const callTransport = () => invokeAI({ operation: 'gateway.embed', kind: 'embedding', model: `${recipe.id}:${modelId}`,
+      maxInputTokens: embedRequestMaxInputTokens(texts, recipe, modelId), maxOutputTokens: 0, estimatedInputTokens: Math.ceil(texts.reduce((n, text) => n + text.length, 0) / (recipe.touchpoints.embedding?.chars_per_token ?? DEFAULT_CHARS_PER_TOKEN)) }, () => _embedTransport({
       model,
       values: texts,
       providerOptions: providerOpts,
@@ -1785,26 +1805,16 @@ async function embedSubBatch(
       // deadline) — shorter wins.
       abortSignal: withDefaultTimeout(opts?.abortSignal, AI_EMBED_TIMEOUT_MS),
       ...(maxRetries !== undefined ? { maxRetries } : {}),
-    })), sdkInvocationUsage, err => unbilledEmbedAttempt(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : null);
+    }), sdkInvocationUsage, err => isTokenLimitError(err) || isUnbilledEmbeddingRejection(recipe.id, err) ? { inputTokens: 0, outputTokens: 0 } : null);
     // Carry the threaded input_type across the SDK boundary via
     // __embedInputTypeStore (the adapter strips it from providerOptions —
     // see the store's doc comment). Populated only when dimsProviderOptions
     // actually emitted one, so non-asymmetric paths run store-empty and the
     // fetch shims leave their wire bodies untouched.
     const threadedInputType = providerOpts?.openaiCompatible?.input_type;
-    let result;
-    try {
-      result = await (threadedInputType === 'query' || threadedInputType === 'document'
-        ? __embedInputTypeStore.run(threadedInputType, callTransport)
-        : callTransport());
-    } catch (err) {
-      if (!sent) tracker?.release(reservation);
-      else recordOnTracker(tracker, { ...record, label: 'gateway.embed.failed', ...failedCallUsage(err, { inputTokens: unbilledEmbedAttempt(recipe.id, err) ? 0 : charge, outputTokens: 0 }) });
-      throw err;
-    }
-    const usageTokens = (result as { usage?: { tokens?: unknown } }).usage?.tokens;
-    const measured = typeof usageTokens === 'number' && Number.isFinite(usageTokens) && usageTokens > 0 ? usageTokens : null;
-    recordOnTracker(tracker, { ...record, label: 'gateway.embed', inputTokens: measured ?? charge, outputTokens: 0, estimated: measured === null });
+    const result = await (threadedInputType === 'query' || threadedInputType === 'document'
+      ? __embedInputTypeStore.run(threadedInputType, callTransport)
+      : callTransport());
 
     if (!Array.isArray(result.embeddings) || result.embeddings.length !== texts.length) {
       throw new AIConfigError(
@@ -1821,7 +1831,13 @@ async function embedSubBatch(
     }
 
     recordSubBatchSuccess(recipe);
-    return embeddings.map((e: number[]) => new Float32Array(e));
+    const usageTokens = (result as { usage?: { tokens?: unknown } }).usage?.tokens;
+    return {
+      embeddings: embeddings.map((e: number[]) => new Float32Array(e)),
+      reportedTokens: typeof usageTokens === 'number' && Number.isFinite(usageTokens) && usageTokens > 0
+        ? usageTokens
+        : null,
+    };
   } catch (err) {
     if (isAIInvocationPolicyError(err)) throw err;
     // On token-limit error, tighten the recipe's effective safety factor
@@ -1830,9 +1846,14 @@ async function embedSubBatch(
     if (isTokenLimitError(err) && texts.length > MIN_SUB_BATCH) {
       shrinkOnMiss(recipe);
       const mid = Math.ceil(texts.length / 2);
-      const left = await embedSubBatch(texts.slice(0, mid), model, providerOpts, expectedDims, recipe, modelId, requestedModelId, opts);
-      const right = await embedSubBatch(texts.slice(mid), model, providerOpts, expectedDims, recipe, modelId, requestedModelId, opts);
-      return [...left, ...right];
+      const left = await embedSubBatch(texts.slice(0, mid), model, providerOpts, expectedDims, recipe, modelId, opts);
+      const right = await embedSubBatch(texts.slice(mid), model, providerOpts, expectedDims, recipe, modelId, opts);
+      return {
+        embeddings: [...left.embeddings, ...right.embeddings],
+        reportedTokens: left.reportedTokens !== null && right.reportedTokens !== null
+          ? left.reportedTokens + right.reportedTokens
+          : null,
+      };
     }
     reportEmbeddingAuthFailure(recipe, err);
     throw normalizeAIError(err, `embed(${recipe.id}:${modelId})`, redactKeys, embeddingModelNotFoundHint());
@@ -3556,7 +3577,7 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
   refuseUnscoped();
   await discoverBeforeOpenAICall(opts.model ?? gw().config?.chat_model);
   const fallbackChain = opts.allowFallback === false ? undefined : gw().config?.chat_fallback_chain;
-  if (fallbackChain?.length) return chatWithFallback(opts, opts.model ?? getChatModel(), fallbackChain, chat, { onRefusal: gw().config?.chat_fallback_on_refusal === true });
+  if (fallbackChain?.length) return chatWithFallback(opts, opts.model ?? getChatModel(), fallbackChain, chat, { onRefusal: gw().config?.chat_fallback_on_refusal !== false });
   const tracker = __budgetStore.getStore() ?? null;
   const modelStrEarly = opts.model ?? getChatModel();
 
@@ -3592,59 +3613,18 @@ export async function chat(opts: ChatOpts): Promise<ChatResult> {
   }
 }
 
-/**
- * Whether `modelStr` can ride the batch lane (src/core/ai/batch/): the native
- * Anthropic recipe, an API key in this engine's scope and the official
- * endpoint. Returns the scoped key, or the reason the call keeps the normal route.
- */
-export function batchLaneEligibility(modelStr: string): { ok: true; apiKey: string; modelId: string } | { ok: false; reason: string } {
-  let resolved: ReturnType<typeof resolveRecipe>;
-  try { resolved = resolveRecipe(modelStr); } catch { return { ok: false, reason: 'unknown_model' }; }
-  const { parsed, recipe } = resolved;
-  if (recipe.implementation !== 'native-anthropic') return { ok: false, reason: `provider ${recipe.id} has no batch route (native Anthropic API keys only)` };
-  let cfg: AIGatewayConfig;
-  try { cfg = configFor(recipe, 'chat'); } catch { return { ok: false, reason: 'the Anthropic provider is not configured for this engine' }; }
-  const apiKey = cfg.env.ANTHROPIC_API_KEY;
-  if (!apiKey) return { ok: false, reason: 'no Anthropic API key in this engine scope' };
-  if (resolveNativeBaseUrl('anthropic', cfg)) return { ok: false, reason: 'a custom Anthropic base URL (proxy) is configured' };
-  return { ok: true, apiKey, modelId: parsed.modelId };
-}
-
-/**
- * One chat on the batch lane. The request goes to a fresh, uncached native
- * Anthropic client whose `fetch` is the lane's local capture/replay fetch, so
- * the cached client an interactive call uses is never touched. Nothing reaches
- * the network here: no budget reservation or record, no usage row, no
- * invocation guard, no SDK retry and no fallback model. The lane admits and
- * settles the money itself, when it submits a batch and when results arrive.
- */
-export async function chatOnBatchLane(opts: ChatOpts, laneFetch: typeof fetch): Promise<ChatResult> {
-  const { BatchLaneUnsupported } = await import('./batch/errors.ts');
-  refuseUnscoped();
-  if (opts.tools?.length) throw new BatchLaneUnsupported('tool-using calls do not batch');
-  const modelStr = opts.model ?? getChatModel();
-  const eligible = batchLaneEligibility(modelStr);
-  if (!eligible.ok) throw new BatchLaneUnsupported(eligible.reason);
-  const maxOutputTokens = opts.thinking === 'off' ? thinkingOffOutputCap(modelStr, opts.maxTokens ?? defaultMaxOutputTokens(modelStr)) : (opts.maxTokens ?? defaultMaxOutputTokens(modelStr));
-  const model = createAnthropic({ apiKey: eligible.apiKey, fetch: laneFetch }).languageModel(eligible.modelId);
-  return chatAdmitted(opts, {
-    tracker: null, modelStrEarly: modelStr, estimatedInputTokens: 0, maxOutputTokens,
-    chatRecord: { requestedModelId: modelStr, purpose: opts.purpose, label: 'gateway.chat.batch_lane' },
-  }, { model });
-}
-
 /** One admitted chat attempt: the provider call plus its budget record. */
 async function chatAdmitted(opts: ChatOpts, admitted: {
   tracker: BudgetTracker | null; modelStrEarly: string; estimatedInputTokens: number; maxOutputTokens: number;
   chatRecord: { requestedModelId: string; purpose?: string; label: string; reservation?: BudgetReservation };
-}, lane?: { model: any }): Promise<ChatResult> {
+}): Promise<ChatResult> {
   const { tracker, modelStrEarly, estimatedInputTokens, maxOutputTokens, chatRecord } = admitted;
 
   // Test seam: when a test transport is installed, route through it without
   // touching provider resolution, AI SDK, or any network. See
   // __setChatTransportForTests. Production paths see _chatTransport === null.
   if (gw().providers) configFor(resolveRecipe(modelStrEarly).recipe, 'chat');
-  if (_chatTransport && !lane) {
+  if (_chatTransport) {
     let res: ChatResult | null = null;
     let threw: unknown = null;
     try {
@@ -3677,9 +3657,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
   }
 
   const modelStr = modelStrEarly;
-  const { model, recipe, modelId } = lane
-    ? (({ parsed, recipe: r }) => ({ model: lane.model, recipe: r, modelId: parsed.modelId }))(resolveRecipe(modelStr))
-    : await resolveChatProvider(modelStr);
+  const { model, recipe, modelId } = await resolveChatProvider(modelStr);
   const cfg = requireConfig();
 
   const supportsCache = chatSupportsPromptCache(recipe, modelId);
@@ -3767,7 +3745,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
 
   let _budgetRecorded = false;
   const _recordBudget = (usage: { inputTokens: number; outputTokens: number; failed?: boolean; estimated?: boolean }): void => {
-    if (_budgetRecorded || lane) return;
+    if (_budgetRecorded) return;
     _budgetRecorded = true;
     recordOnTracker(tracker, { ...chatRecord, modelId: `${recipe.id}:${modelId}`, ...usage });
   };
@@ -3807,9 +3785,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     ? jsonSchemaOutput(opts.responseSchema)
     : undefined;
 
-  const generate = (out: typeof output) => (lane
-    ? (args: any) => _generateTextTransport({ ...args, maxRetries: 0 })
-    : (args: any) => guardedGeneration(modelStr, _generateTextTransport, args))({
+  const generate = (out: typeof output) => guardedGeneration(modelStr, _generateTextTransport, {
     model,
     system: systemParam,
     messages: toModelMessages(repairToolPairing(opts.messages), cacheControlValue) as any,
@@ -3834,10 +3810,9 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
     } catch (err) {
       if (!output || isAIInvocationPolicyError(err) || !isStructuredOutputRejection(err)) throw err;
       gw().structuredOutputRejected.add(recipe.id);
-      // Failure class only: a provider's error text can echo the request URL or a key.
       console.warn(
         `[ai.gateway] ${recipe.id} rejected response_format json_schema; retrying without a schema ` +
-        `and skipping it for the rest of this process: structured_output_rejected`,
+        `and skipping it for the rest of this process: ${(err as Error)?.message ?? String(err)}`,
       );
       result = await generate(undefined);
     }
@@ -3903,8 +3878,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
       ...(typeof reasoningTokens === 'number' && Number.isFinite(reasoningTokens) ? { reasoning_tokens: reasoningTokens } : {}),
     };
     // #4218 success boundary: durable usage ledger (fire-and-forget, fail-open).
-    // A batch-lane answer is paid and recorded once, at its batch's settlement.
-    if (!lane) recordChatUsage({
+    recordChatUsage({
       model: `${recipe.id}:${modelId}`,
       provider: recipe.id,
       usage: { ...usageOut, cache_write_tokens: usageOut.cache_creation_tokens },
@@ -3922,7 +3896,7 @@ async function chatAdmitted(opts: ChatOpts, admitted: {
       providerMetadata,
     };
   } catch (err) {
-    if (isAIInvocationPolicyError(err) || lane) throw err;
+    if (isAIInvocationPolicyError(err)) throw err;
     // Pessimistic fallback (A3 amended): when err.usage isn't there, charge
     // the worst-case ceiling — better to overcount on failure than under.
     _recordBudget(failedCallUsage(err, { inputTokens: estimatedInputTokens, outputTokens: maxOutputTokens }));

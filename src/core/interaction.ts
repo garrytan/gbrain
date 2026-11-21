@@ -9,7 +9,6 @@
  * `src/core/confirm-prompt.ts` re-export them for one release.
  */
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { fstatSync, readFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { PAGE_MAX_BYTES } from './page-size-policy.ts';
@@ -20,43 +19,12 @@ export interface InteractiveProbe {
 }
 
 /** Process-scoped markers only: a variable set inside an agent's child process, never a user-level home dir. */
-export const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID'] as const;
+const AGENT_MARKERS = ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_CI', 'OPENCODE', 'OPENCODE_PID'] as const;
 
 /** The first agent-process marker present in env, or null. Never CODEX_HOME (a human's shell sets it). */
 export function agentProcessMarker(env: NodeJS.ProcessEnv = process.env): string | null {
   for (const k of AGENT_MARKERS) if (env[k]) return k;
   return null;
-}
-
-/** Variables a human's own shell sets, so their presence says nothing about an agent. */
-const HUMAN_SHELL_VARS: ReadonlySet<string> = new Set(['CODEX_HOME', 'OPENCLAW_HOME']);
-/** gbrain's own child processes: an agent job, the in-agent setup flow, a session agent. */
-const AGENT_CHILD_MARKER_VARS = ['GBRAIN_JOB_CHILD', 'GBRAIN_JOB_CHILD_CLI', 'GBRAIN_IN_AGENT_SETUP', 'GBRAIN_SESSION_AGENT'] as const;
-
-/**
- * The wider net an owner-only write uses (agent policy): AGENT_MARKERS, any other CODEX_* or
- * OPENCLAW_* variable an agent harness sets in its children, and gbrain's own agent children.
- * A marker can only add a refusal; its absence never proves the owner is at the keyboard.
- */
-export function ownerWriteAgentMarker(given?: NodeJS.ProcessEnv): string | null {
-  const env = given ?? process.env;
-  const direct = agentProcessMarker(env);
-  if (direct) return direct;
-  for (const k of AGENT_CHILD_MARKER_VARS) if (env[k]) return k;
-  for (const k of Object.keys(env).sort()) {
-    if (env[k] && !HUMAN_SHELL_VARS.has(k) && (k.startsWith('CODEX_') || k.startsWith('OPENCLAW_'))) return k;
-  }
-  return given === undefined ? delegatedAgentMarker.getStore() ?? null : null;
-}
-
-const delegatedAgentMarker = new AsyncLocalStorage<string>();
-
-/**
- * GST-4183: a resident owner (gbrain serve) runs a call its local CLI delegated under that CLI's agent marker, so the
- * agent policy guard and every owner-only check see the calling agent, not the serve's own environment.
- */
-export function withDelegatedAgentMarker<T>(marker: string | undefined, fn: () => T): T {
-  return marker ? delegatedAgentMarker.run(marker, fn) : fn();
 }
 
 const truthy = (v: string | undefined) => v !== undefined && v !== '' && v !== '0' && v.toLowerCase() !== 'false';

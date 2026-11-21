@@ -7,7 +7,7 @@
 //   - T4 onboard checks: runAllOnboardChecks (extra remediations)
 //   - T12 render: buildOnboardReport + renderHuman
 //
-// Three modes, plus --propose (src/commands/onboard-propose.ts: bring mail, calendar and agent sessions in, then rank jobs):
+// Three modes:
 //   --check    (default): print plan, no submission
 //   --auto:               run the plan's job steps (requires --max-usd); a
 //                         manual-only step (unify-types, takes bootstrap) is
@@ -18,7 +18,6 @@
 // `--json` switches to the stable JSON envelope. No CLI mode → human render.
 
 import type { BrainEngine } from '../core/engine.ts';
-import type { CliDispatchContext } from '../cli/command-table.ts';
 import { computeRemediationPlan, runRemediation } from '../core/remediation/index.ts';
 import { runAllOnboardChecks } from '../core/onboard/checks.ts';
 import { buildOnboardReport, renderHuman } from '../core/onboard/render.ts';
@@ -31,12 +30,7 @@ function parseInt10(args: string[], flag: string): number | null {
   return isNaN(v) ? null : v;
 }
 
-export async function runOnboard(engine: BrainEngine, args: string[], dispatch: Pick<CliDispatchContext, 'makeContext'> = {}): Promise<void> {
-  if (args.includes('--propose')) {
-    const { runOnboardPropose } = await import('./onboard-propose.ts');
-    await runOnboardPropose(engine, args, dispatch);
-    return;
-  }
+export async function runOnboard(engine: BrainEngine, args: string[]): Promise<void> {
   const check = args.includes('--check') || (!args.includes('--auto') && !args.includes('--history'));
   const auto = args.includes('--auto');
   const history = args.includes('--history');

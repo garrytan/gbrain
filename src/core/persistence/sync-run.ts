@@ -25,7 +25,7 @@ import { prepareManagedSyncMutation, type SyncCursorOptions, type SyncIntent } f
 import { streamedSyncBodyRef, type SyncBodyRef } from './sync-streamed.ts';
 import { startClaimPhase } from './claim-phase.ts';
 import { screeningRequest } from './noop-kernel.ts';
-import { noopWaiversEnabled, prescreenedHead, raceSyncBudget, screenWaiver, syncPreparationBudgetMs, unfinishedPageRequestParams, waiveNoopEntry, waiveNoopRun, waivePrescreenedRun, waiverBatchEnabled, type NoopWaiver, type WaiverRunEntry } from './sync-waivers.ts';
+import { noopWaiversEnabled, prescreenedHead, raceSyncBudget, screenWaiver, syncPreparationBudgetMs, unfinishedPageRequestParams, UNFINISHED_PAGE_REQUEST_SQL, waiveNoopEntry, waiveNoopRun, waivePrescreenedRun, waiverBatchEnabled, type NoopWaiver, type WaiverRunEntry } from './sync-waivers.ts';
 import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { currentCompanyBrainSync, getCompanyBrainProfile, readCompanyBrainPlan } from '../company-brain/profile.ts';
@@ -54,7 +54,7 @@ import { fenceReceiptLocation } from '../fence-repair/refusal.ts';
 import { managedSyncWriteDiagnostic, writeWaitOf } from './sync-write-diagnostic.ts';
 import { checkpointSuperseded } from './sync-checkpoint-replaced.ts';
 import { publicFailureDetail } from './publication-failure.ts';
-import { dependentHold, fileDriftHold, sharedOriginSurvivor, fileChangedAfterAdmission, heldDeletionHeadMoved, headCommittedBytes, liveRevision, idempotentDeletionProof, originFaultHold, pageChangeProof, pageChangedHold, pinnedWorktreeConflict, receiptPageFaultHold, worktreeDirtyHold } from './sync-page-fault.ts';
+import { dependentHold, fileDriftHold, sharedOriginSurvivor, fileChangedAfterAdmission, headCommittedBytes, liveRevision, idempotentDeletionProof, originFaultHold, pageChangeProof, pageChangedHold, pinnedWorktreeConflict, receiptPageFaultHold, worktreeDirtyHold } from './sync-page-fault.ts';
 import { faultPoint } from './fault-points.ts';
 import { syncReceiptWait } from './sync-receipt-wait.ts';
 import { directoryAt, filterOwnedRefusal, freezeFaultHold, noteFrozen, nullBytesRefusal } from './sync-entry-fault.ts';
@@ -73,15 +73,12 @@ import { withSyncTail } from './sync-tail.ts';
 import { assertDrainLease, currentDrainLease, leaseHeldResult, readDrainHolder, withDrainLease } from './sync-lease.ts';
 import { LockUnavailableError, syncLockId } from '../db-lock.ts';
 import { currentSubmissionAuthority } from '../minions/submission-authority.ts';
-import { recordF6SyncCommitted } from '../facts/f6-incremental.ts';
 import { assertPassAdmission, isPassBatchKey, passBatchStep, passedOverBefore, passRequestId, readPassBatch, setPassBatch, type PassEntry } from './sync-pass-batch.ts';
 import type { PassStamp } from './sync-prepare.ts';
-import { runSyncPass, stampManagedSourceFresh } from './sync-pass-run.ts';
+import { runSyncPass } from './sync-pass-run.ts';
 import { serr } from '../console-prefix.ts';
 import { noteIdentityDowngrades } from '../sync-identity-downgrades.ts';
 import { isContentRefusal } from '../import-screen.ts';
-import { requireManagedPersistence } from '../rust-engine/errors.ts';
-import { syncRows } from '../engine-sql/managed-sync-store.ts';
 
 export interface ManagedSyncWriteDiagnostic {
   source_id: string;
@@ -227,12 +224,12 @@ class MissingSyncManifest extends OperationError {
 }
 async function readCursor(engine: BrainEngine, key: string, cached?: Cursor): Promise<Cursor | null> {
   if (isPassBatchKey(key)) return readPassBatch<Cursor>(key);
-  const [row] = await syncRows<{ completed_keys: [CursorHeader] }>(engine, 'checkpoint_keys', [OP, key]);
+  const [row] = await engine.executeRaw<{ completed_keys: [CursorHeader] }>('SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [OP, key]);
   const value = row?.completed_keys?.[0];
   if (!value) return null;
   let entries = cached?.runId === value.runId ? cached.entries : undefined;
   if (!entries) {
-    const [manifest] = await syncRows<{ completed_keys: Cursor['entries'] }>(engine, 'checkpoint_keys', [`${OP}-manifest`, value.runId]);
+    const [manifest] = await engine.executeRaw<{ completed_keys: Cursor['entries'] }>('SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [`${OP}-manifest`, value.runId]);
     entries = manifest?.completed_keys;
   }
   if (!entries || entries.length !== value.total) throw new MissingSyncManifest(value);
@@ -248,10 +245,10 @@ async function saveCursor(engine: BrainEngine, key: string, before: Cursor | nul
       assertActive?.();
       return current;
     }
-    await syncRows(tx, 'sync_commit_on');
+    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
     if (requireIdle) {
-      await syncRows(tx, 'worktree_lock', [next.binding.worktree_id]);
-      const active = await syncRows(tx, 'source_unfinished_request', [next.sourceId]);
+      await tx.executeRaw('SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR UPDATE', [next.binding.worktree_id]);
+      const active = await tx.executeRaw("SELECT id FROM persistence_requests WHERE source_id=$1 AND (state IN ('queued','running','recovering') OR recovery IS NOT NULL) LIMIT 1", [next.sourceId]);
       if (active.length) {
         const current = (await readCursor(tx, key, before ?? undefined))!;
         assertActive?.();
@@ -273,17 +270,18 @@ async function writeCursor(tx: BrainEngine, key: string, before: Cursor | null, 
   if (isPassBatchKey(key)) return await passBatchStep(tx, key, before && JSON.stringify(header(before)), next, JSON.stringify(header(next)), inTx) ? next : currentCursor(tx, key, next);
   await assertDrainLease(tx, next.sourceId);
   if (before === null) {
-    if (synchronous) await syncRows(tx, 'sync_commit_on');
-    await syncRows(tx, 'cursor_manifest_insert', [`${OP}-manifest`, next.runId, JSON.stringify(next.entries)]);
-    const inserted = await syncRows(tx, 'cursor_insert', [OP, key, JSON.stringify([header(next)])]);
+    if (synchronous) await tx.executeRaw("SELECT set_config('synchronous_commit','on',true)");
+    await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb) ON CONFLICT DO NOTHING`, [`${OP}-manifest`, next.runId, JSON.stringify(next.entries)]);
+    const inserted = await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES($1,$2,$3::text::jsonb) ON CONFLICT DO NOTHING RETURNING fingerprint`, [OP, key, JSON.stringify([header(next)])]);
     // #6278 (B7): what rides a fresh cursor's save (the retry schedule it consumed) commits only with the insert that won.
     if (inserted.length) await inTx?.(tx);
   } else {
     // #5984: the settings, the compare-and-swap and the manifest touch go out together; a won swap is the saved cursor.
     const [, saved] = await pipelined(tx, [
-      () => synchronous ? syncRows(tx, 'sync_commit_on') : Promise.resolve([]),
-      () => syncRows(tx, 'cursor_swap', [OP, key, JSON.stringify([header(before)]), JSON.stringify([header(next)])]),
-      () => syncRows(tx, 'checkpoint_touch', [`${OP}-manifest`, next.runId]),
+      () => synchronous ? tx.executeRaw("SELECT set_config('synchronous_commit','on',true)") : Promise.resolve([]),
+      () => tx.executeRaw(`UPDATE op_checkpoints SET completed_keys=$4::text::jsonb,updated_at=now()
+      WHERE op=$1 AND fingerprint=$2 AND completed_keys=$3::text::jsonb RETURNING fingerprint`, [OP, key, JSON.stringify([header(before)]), JSON.stringify([header(next)])]),
+      () => tx.executeRaw('UPDATE op_checkpoints SET updated_at=now() WHERE op=$1 AND fingerprint=$2', [`${OP}-manifest`, next.runId]),
     ]) as [unknown, unknown[]];
     // #5988: a hold write or clear commits with the cursor step that passes its entry, never without it.
     if (saved.length) await inTx?.(tx);
@@ -483,11 +481,11 @@ async function freezeEntryOnce(engine: BrainEngine, cursor: Cursor, key: string,
     }
     // #6712 PR 1: an import whose page moved since its file was last imported runs only as a proven no-op (sync-prescreen.ts).
     // #7931: a file that holds the page as prepareFileTarget and repair file-drift read it (format-insensitive) is one too;
-    // GST-2568: and so is a page that holds its file's baseline (or an earlier committed version) in that same reading. A streamed file is never compared, so it is held.
-    if (entry.drift && !occupantRebound && snapshot && (bodyRef !== null || content !== null && !(image ? sameImageBytes(imageBytes, snapshot.page)
+    // GST-2568: and so is a page that holds its file's baseline (or an earlier committed version) in that same reading.
+    if (entry.drift && !occupantRebound && content !== null && snapshot && !(image ? sameImageBytes(imageBytes, snapshot.page)
       : await sameContentAtOrigin(engine, cursor, entry, key, snapshot, content, rawHash, lineEndingOnly, run.signal)
         || await fileMatchesSnapshot(engine, slug, content, snapshot, entry.sourcePath).catch(() => false) || await pageHoldsDriftBaseline(cursor.gitRoot, entry, async baseline => await sameContentAtOrigin(engine, cursor, entry, key, snapshot, baseline, null, false, run.signal, true)
-        || baseline !== null && onlyDerivedKeysAdded(baseline, snapshot.page.frontmatter) && await fileMatchesSnapshot(engine, slug, baseline, snapshot, entry.sourcePath).catch(() => false))))) {
+        || baseline !== null && onlyDerivedKeysAdded(baseline, snapshot.page.frontmatter) && await fileMatchesSnapshot(engine, slug, baseline, snapshot, entry.sourcePath).catch(() => false)))) {
       if (!holdsOn) throw syncRunRefusal('file_drift', 'An import would overwrite a database version of the page that sync never saw.', retry, `Page ${slug} in source ${cursor.sourceId} ${entry.drift === 'unknown' ? `differs from ${entry.path} and has no import record to tell whether the file or the database changed` : `changed in the database since ${entry.path} was last imported, and the file differs from it`}, so the run stopped before admitting it (sync.holds=fail).`);
       const proof = await pageChangeProof(engine, { sourceId: cursor.sourceId, incarnation: cursor.incarnation, pageId, expectedRevision: null }); assertActive();
       return { hold: fileDriftHold(entry, slug, pageId, frozenIntent, { sides: entry.drift, revision: snapshot.revision, proof, sharedOrigin: await sharedOriginSurvivor(engine, cursor.sourceId, entry.sourcePath), baseline: entry.driftBaseline ?? null }) };
@@ -589,6 +587,8 @@ const heldWrite = (held: Cursor, hold: HeldEntry, observedAt: string, entry: { b
 /** #6278: the terminal code an owner stamps on a request whose preparation never settled within its attempts (Lane A, consumer.ts). */
 export const PREPARATION_STALLED = 'preparation_stalled';
 const preparationStalled = (row: Pick<WriteRequest, 'state' | 'error_code'>) => row.state === 'failed' && outOfAttemptsHold(row.error_code);
+/** The run's page requests, as `persistence_requests_sync_run_open` indexes them. */
+const SYNC_PAGE_KINDS_SQL = "intent->>'kind' IN ('managed_sync_import','managed_sync_delete')";
 /** The `gbrain sync` arguments a hold or receipt prints to resume this cursor with its own options. */
 const resumeArgsOf = (cursor: Cursor, run: { syncOptions: SyncCursorOptions; repoPath?: string }) => cursor.resumeArgs ??
   managedSyncResumeArgs({ sourceId: cursor.sourceId, processingOptions: cursor.processingOptions, syncOptions: cursor.syncOptions ?? run.syncOptions, repoPath: run.repoPath });
@@ -615,8 +615,9 @@ async function holdUnderGate(engine: BrainEngine, input: { cursor: Cursor; key: 
     const saved = await engine.transaction(async tx => {
       assertActive();
       await tx.lockPageKeys(keys);
-      if ((await syncRows(tx, 'unfinished_page_request', unfinishedPageRequestParams(cursor, pending))).length) return null;
-      const stale = await syncRows<{ request_id: string }>(tx, 'stale_page_requests', [cursor.binding.worktree_id, cursor.runId, String(index)]);
+      if ((await tx.executeRaw(UNFINISHED_PAGE_REQUEST_SQL, unfinishedPageRequestParams(cursor, pending))).length) return null;
+      const stale = await tx.executeRaw<{ request_id: string }>(`SELECT request_id::text AS request_id FROM persistence_requests WHERE worktree_id=$1::uuid AND intent->>'runId'=$2
+        AND ${SYNC_PAGE_KINDS_SQL} AND intent->>'index'=$3 AND state IN ('failed','cancelled','conflict')`, [cursor.binding.worktree_id, cursor.runId, String(index)]);
       const converted = [...new Set([...(cursor.convertedFromFailed ?? []), ...stale.map(row => row.request_id), pending.requestId])];
       return writeCursor(tx, key, cursor, withHeldKeys(advanceHeld(base, converted, index), input.hold), async inner => {
         await heldWrite(cursor, input.hold, input.observedAt, cursor.entries[index])(inner);
@@ -839,7 +840,7 @@ async function alreadyImportedAtOrigin(engine: BrainEngine, cursor: Cursor, entr
   } catch (error) {
     if (!(error instanceof OperationError) || error.code !== 'page_identity_changed' || entry.action !== 'import' || (entry.pageId ?? null) !== null
       || entry.renameFrom || cursor.companyPlan || !cursor.processingOptions) throw error;
-    const [source] = await syncRows<{ incarnation: string }>(engine, 'source_incarnation_plain', [cursor.sourceId]);
+    const [source] = await engine.executeRaw<{ incarnation: string }>('SELECT incarnation::text FROM sources WHERE id=$1', [cursor.sourceId]);
     const occupant = await engine.readPageSnapshot(entry.slug!, { sourceId: cursor.sourceId, includeDeleted: true });
     if (source?.incarnation !== cursor.incarnation || !occupant || occupant.page.deleted_at != null || occupant.page.source_path == null
       || !sameSyncOrigin(occupant.page.source_path, entry.sourcePath, originScope, occupant.page.slug)) throw error;
@@ -882,7 +883,8 @@ function cursorIntent(cursor: Cursor, key: string): Pick<SyncIntent, 'cursorKey'
 function countCommitted(counts: Cursor['counts'], pending: Pending, outcome: WriteRequest['outcome']): void {
   if (outcome?.noop !== true) {
     if (pending.intent.kind === 'managed_sync_delete') counts.deleted++;
-    else { if (pending.intent.renameFrom) counts.renamed = (counts.renamed ?? 0) + 1; else if (pending.pageId === null) counts.added++; else counts.modified++; recordF6SyncCommitted(pending.slug, { pageId: pending.pageId, revision: typeof outcome?.revision === 'string' && outcome.revision ? outcome.revision : null }); }
+    else if (pending.intent.renameFrom) counts.renamed = (counts.renamed ?? 0) + 1;
+    else if (pending.pageId === null) counts.added++; else counts.modified++;
   }
   counts.chunks += Number(outcome?.chunks ?? 0); if (outcome?.pass_stamp === 'folded') counts.folded = true;
   if ((outcome?.recovered_frontmatter || outcome?.comment_value) && pending.intent.path) counts.recovered = addRecovered(counts.recovered,
@@ -890,7 +892,7 @@ function countCommitted(counts: Cursor['counts'], pending: Pending, outcome: Wri
   const sizeState = outcome?.size_state as PageSizeState | undefined;
   if (sizeState && typeof outcome?.slug === 'string') counts.sizeStates = addSizeState(counts.sizeStates, { slug: outcome.slug, ...(pending.intent.path ? { path: pending.intent.path } : {}), ...sizeState });
   const fences = outcome?.fences_normalized;
-  if (Array.isArray(fences) && fences.length && pending.intent.path) counts.fences = addFencesNormalized(counts.fences, pending.intent.path, fences as Array<{ class: string }>, outcome?.fences_database_only === true);
+  if (Array.isArray(fences) && fences.length && pending.intent.path) counts.fences = addFencesNormalized(counts.fences, pending.intent.path, fences as Array<{ class: string }>);
 }
 interface BulkPass { settings: BulkSettings; perMemberMs: number | null;
   /** Groups this pass formed, and the heads of window groups it admitted (saved and admitted in one transaction). */
@@ -1273,7 +1275,6 @@ export interface RetryWait { request_id: string; kind: string | null; slug: stri
  * returns `sync_drain_lease_held` (resumable). A dry run takes no lease.
  */
 export async function performManagedSync(engine: BrainEngine, opts: SyncOpts, slice?: { maxPages: number; maxMs: number }): Promise<SyncResult> {
-  requireManagedPersistence(engine, 'performManagedSync', 'a managed sync imports a managed worktree through the persistence coordinator');
   if (opts.dryRun) return performManagedPass(engine, opts, slice);
   // GBRA-218: every managed pass (sync, drain, sources refresh, git conversion, owner slice) applies the committed folder rules.
   return (await import('../access/policy-git.ts')).withCommittedPolicy(engine, opts.sourceId ?? 'default', opts.repoPath, () => performLeasedPass(engine, opts, slice));
@@ -1320,7 +1321,8 @@ async function performManagedPass(engine: BrainEngine, opts: SyncOpts, slice?: {
 function admitPendingWrite(engine: BrainEngine, key: string, admitting: Cursor, pending: Pending, assertActive: () => void) {
   return retryWriteAdmission(pending.requestId, remaining => engine.transaction(async tx => {
     assertActive();
-    await syncRows(tx, 'admission_settings', [`${Math.min(1000, remaining)}ms`, `${remaining}ms`]);
+    await tx.executeRaw("SELECT set_config('synchronous_commit','on',true),set_config('lock_timeout',$1,true),set_config('statement_timeout',$2,true)",
+      [`${Math.min(1000, remaining)}ms`, `${remaining}ms`]);
     const accepted = await admitWriteInTransaction(tx, { requestId: pending.requestId, operation: 'submit_job',
       sourceId: admitting.sourceId, sourceIncarnation: admitting.incarnation, slug: pending.slug, pageId: pending.pageId,
       worktreeId: admitting.binding.worktree_id, topologyGeneration: admitting.binding.topology_generation, ownerEpoch: admitting.binding.owner_epoch,
@@ -1332,7 +1334,8 @@ function admitPendingWrite(engine: BrainEngine, key: string, admitting: Cursor, 
       const head = readPassBatch<Cursor>(key)?.pending;
       if (head?.requestId !== pending.requestId || digest(head.intent) !== digest(pending.intent)) throw new CursorMoved();
     } else {
-      const [held] = await syncRows<{ request_id: string | null; same: boolean | null }>(tx, 'pending_intent_held', [OP, key, JSON.stringify(pending.intent)]);
+      const [held] = await tx.executeRaw<{ request_id: string | null; same: boolean | null }>(`SELECT completed_keys->0->'pending'->>'requestId' AS request_id,
+        completed_keys->0->'pending'->'intent' = $3::text::jsonb AS same FROM op_checkpoints WHERE op=$1 AND fingerprint=$2 FOR SHARE`, [OP, key, JSON.stringify(pending.intent)]);
       if (held?.request_id !== pending.requestId || held.same !== true) throw new CursorMoved();
     }
     await assertDrainLease(tx, admitting.sourceId);
@@ -1345,12 +1348,12 @@ function admitPendingWrite(engine: BrainEngine, key: string, admitting: Cursor, 
 /** A pass's recovered, normalized and converted totals, summed over its batches. */
 type PassTotals = { recovered?: Cursor['counts']['recovered']; fences?: FencesTally; converted: string[] };
 function foldPassTotals(totals: PassTotals, done: Cursor): void {
-  const stayed = (totals.fences?.database_only ?? 0) + (done.counts.fences?.database_only ?? 0), sum = (a: Record<string, number> = {}, b: Record<string, number> = {}) => Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map(k => [k, (a[k] ?? 0) + (b[k] ?? 0)]));
+  const sum = (a: Record<string, number> = {}, b: Record<string, number> = {}) => Object.fromEntries([...new Set([...Object.keys(a), ...Object.keys(b)])].map(k => [k, (a[k] ?? 0) + (b[k] ?? 0)]));
   const { recovered, fences } = done.counts;
   if (recovered) totals.recovered = { count: (totals.recovered?.count ?? 0) + recovered.count, sample_paths: [...totals.recovered?.sample_paths ?? [], ...recovered.sample_paths].slice(0, 5),
     ...((totals.recovered?.comment_values ?? 0) + (recovered.comment_values ?? 0) ? { comment_values: (totals.recovered?.comment_values ?? 0) + (recovered.comment_values ?? 0) } : {}) };
   if (fences) totals.fences = { count: (totals.fences?.count ?? 0) + fences.count, by_class: sum(totals.fences?.by_class, fences.by_class),
-    sample_paths: [...totals.fences?.sample_paths ?? [], ...fences.sample_paths].slice(0, 5), dirs: sum(totals.fences?.dirs, fences.dirs), ...(stayed ? { database_only: stayed } : {}) };
+    sample_paths: [...totals.fences?.sample_paths ?? [], ...fences.sample_paths].slice(0, 5), dirs: sum(totals.fences?.dirs, fences.dirs) };
   totals.converted = [...new Set([...totals.converted, ...done.convertedFromFailed ?? []])];
 }
 
@@ -1359,7 +1362,7 @@ async function companyRetryOwed(engine: BrainEngine, cursor: Cursor, companyStop
   run: { processingOptions: NonNullable<Cursor['processingOptions']>; syncOptions: Cursor['syncOptions']; repoPath: string | undefined; assertActive: () => void }): Promise<boolean> {
   const { processingOptions, syncOptions, assertActive } = run;
   const failed = cursor.pending ? await getWriteRequest(engine, admittedBy(cursor.pending, cursor), cursor.pending.requestId) : null;
-  const unfinished = await syncRows(engine, 'source_unfinished_request', [cursor.sourceId]);
+  const unfinished = await engine.executeRaw("SELECT id FROM persistence_requests WHERE source_id=$1 AND (state IN ('queued','running','recovering') OR recovery IS NOT NULL) LIMIT 1", [cursor.sourceId]);
   assertActive();
   // #6712: a legacy knock-on is re-frozen in place by the drain (refreezeInPlace), within its stop bound.
   // The approved manifest pins the content, so a content refusal this version recorded replays until the approval changes.
@@ -1392,7 +1395,7 @@ async function recordRunFailure(engine: BrainEngine, error: unknown, run: { curs
   // A refresh fence, write back-pressure, a lost connection or a statement timeout is not a sync failure to record: the
   // cursor and its frozen manifest stay, and the next pass resumes them (`unrecordedStop`).
   if (!unrecordedStop(error)) {
-    const [stored] = cursor ? [] : await syncRows<{ completed_keys: [CursorHeader] }>(engine, 'checkpoint_keys', [OP, key]);
+    const [stored] = cursor ? [] : await engine.executeRaw<{ completed_keys: [CursorHeader] }>('SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [OP, key]);
     const failedCursor = cursor ?? stored?.completed_keys?.[0];
     const { failure } = await recordManagedSyncFailure(engine, { source_id: context.sourceId, source_incarnation: context.incarnation, path: cursor?.entries[cursor.index]?.path ?? failedCursor?.pending?.intent.path ?? `<${phase}>`, code,
       message: error instanceof Error ? error.message : String(error), request_id: failedCursor?.pending?.requestId ?? null,
@@ -1413,7 +1416,7 @@ async function resolvePassCursor(engine: BrainEngine, input: { sourceId: string;
   const resolution = await resolveManagedCursor(engine, { sourceId: input.sourceId, incarnation: input.incarnation, company: input.company, assertActive: input.assertActive,
     readOnly: input.dryRun, foldIn: !input.remote });
   const header = resolution.waitFor && !input.dryRun
-    ? (await syncRows<{ completed_keys: [CursorHeader] }>(engine, 'checkpoint_keys', [OP, resolution.key]))[0]?.completed_keys?.[0] : undefined;
+    ? (await engine.executeRaw<{ completed_keys: [CursorHeader] }>('SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2', [OP, resolution.key]))[0]?.completed_keys?.[0] : undefined;
   if (!header) return { key: resolution.key };
   return { key: resolution.key, waiting: { ...result(header, 'partial', 'writer_pending'), ...(input.remote ? {} : { retryWait: { ...resolution.waitFor!, retry_after_ms: 5000 } }) } };
 }
@@ -1481,7 +1484,8 @@ async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxP
         if (!cursor.pending) {
           // A source remains fair in both directions: foreground gets service, then sync earns one bounded batch even if new interactive work keeps arriving.
           if (creditedPages && performance.now() - creditStarted >= 250) creditedPages = 0;
-          const [foreground] = await syncRows(engine, 'foreground_request', [cursor.binding.worktree_id]);
+          const [foreground] = await engine.executeRaw(`SELECT id FROM persistence_requests WHERE worktree_id=$1::uuid
+            AND state IN ('queued','running','recovering') AND NOT(COALESCE(intent->>'kind','') LIKE 'managed_sync_%') LIMIT 1`, [cursor.binding.worktree_id]);
           assertActive();
           if ((foregroundQueued = Boolean(foreground))) bulk.foregroundAt = performance.now();
           if (foreground && creditedPages === 0 && !bulk.foregroundFirst) {
@@ -1569,8 +1573,8 @@ async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxP
         // #6712 PR 4b (design v3.2 §2): a pass's write refused because its file changed after admission is the level moving, not a
         // page failure: the entry is passed over and the next round classifies the new level (a level that never settles ends the
         // pass not_converged); its receipt read again (same level: an uncommitted edit) and a pinned-worktree conflict hold worktree_dirty below. So is an import whose
-        // page identity another writer changed after the freeze (a repair created the page at its slug): its page moved. GST-3648: a held deletion too.
-        if (cursor.passId && (((fileChangedAfterAdmission(done) || heldDeletionHeadMoved(done)) && !passedOverBefore(cursor.passId, pending.requestId)) || (done.error_code === 'page_identity_changed'
+        // page identity another writer changed after the freeze (a repair created the page at its slug): its page moved.
+        if (cursor.passId && ((fileChangedAfterAdmission(done) && !passedOverBefore(cursor.passId, pending.requestId)) || (done.error_code === 'page_identity_changed'
           && await liveRevision(engine, context.sourceId, pending) !== (pending.intent.expected_revision == null ? null : String(pending.intent.expected_revision))))) {
           cursor = await saveCursor(engine, key, cursor, committedPast({ ...cursor, counts: { ...cursor.counts } }, pending));
           await faultPoint('sync:passed_over', { sourceId: cursor.sourceId, path: pending.intent.path ?? undefined });
@@ -1678,7 +1682,7 @@ async function runManagedSync(engine: BrainEngine, opts: SyncOpts, slice: { maxP
         // A complete check that found nothing is still a sync: stamp the freshness heartbeat for this incarnation only (#6712 PR 2: and release what left the source).
         await engine.transaction(tx => withCoordinatedWrite(tx, [context.sourceId], async () => {
           assertActive(); await releaseDiscoveredHolds(tx, fresh);
-          return stampManagedSourceFresh(tx, context.sourceId, context.incarnation);
+          return tx.executeRaw('UPDATE sources SET last_sync_at=now() WHERE id=$1 AND incarnation=$2::uuid', [context.sourceId, context.incarnation]);
         }, principalAttribution(authority.writer.principal)));
         await clearManagedSyncFailureAfterSuccess(engine, key);
         assertActive();

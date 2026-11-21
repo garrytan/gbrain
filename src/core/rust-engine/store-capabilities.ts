@@ -12,26 +12,20 @@ import { STORE_MEMBERS } from './store-members/index.ts';
 
 /**
  * Capabilities held back even when every member is served, each with the callers that still run raw SQL outside the
- * member table. A held `persistence_journal` would start no persistence listener (rust-engine/owner-ipc/client.ts
- * `rustOwnerServesPersistence`). A capability leaves this table when its last blocking caller is typed.
- *
- * `managed_persistence` is served (lane LM slices 1 and 2): worktree admission, ownership, compareFileTarget, publication
- * and its recovery, the managed Git effects and Git durability, the topology locks and the source lifecycle, the
- * moved-checkout check, managed link edits, the refresh barrier and import holds, grouped admission, the owner recovery
- * scans, the managed clone and managed sync all run on typed members, equal to PGLite and Postgres on all three parity
- * arms (test/engine-parity/managed-*-on-rust.test.ts).
- *
- * Managed mode coordinates a checkout with native file locks on one host (withTopologyLocks, GBRAIN_HOME/locks). That is
- * the single-host store this branch ships. Managed mode on a multi-user store waits for the multi-user branch (slice 3),
- * which moves those locks and the managed claims to I-5 leases; this table holds nothing back here.
+ * member table. Reporting `persistence_journal` would start a persistence listener and route CLI writes to an owner that
+ * refuses them partway with owner_unavailable (rust-engine/owner-ipc/client.ts `rustOwnerServesPersistence`). A
+ * capability leaves this table when its last blocking caller is typed.
  */
-export const HELD_FOR_CALLERS: Partial<Record<Capability, readonly string[]>> = {};
+export const HELD_FOR_CALLERS: Partial<Record<Capability, readonly string[]>> = {
+  persistence_journal: [
+    'segmentedGateEvidence (persistence/writer-versions.ts): the segmented-storage gate evidence answers no writer here',
+    'queuePublicationEffects (persistence/effect-journal.ts): the publication effects insert, where a forwarded put stops',
+  ],
+};
 
 /** Capabilities withheld until every capability they need is reported. */
 export const CAPABILITY_REQUIRES: Partial<Record<Capability, readonly Capability[]>> = {
   persistence_journal: ['transactions'],
-  // A managed worktree's writes go through the write journal; without it a worktree could be claimed but never written.
-  managed_persistence: ['persistence_journal', 'transactions'],
 };
 
 export function servedCapabilities(): EngineCapabilities {

@@ -15,7 +15,6 @@
 import type { BrainEngine } from './engine.ts';
 import { parseSourceConfig } from './sources-load.ts';
 import { readManagedMode } from './persistence/managed-mode.ts';
-import { rethrowCapabilityRefusal } from './engine-capability-refusal.ts';
 import { syncContentDirectory } from './sync-applicability.ts';
 
 /**
@@ -43,17 +42,13 @@ export function isSyncDisabledConfig(config: unknown): boolean {
  * with the typed `storage_error`; this filter never routes a write.
  */
 export async function loadActivationPendingSourceIds(
-  engine: Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'writerReleaseStore'>>,
+  engine: Pick<BrainEngine, 'executeRaw'>,
 ): Promise<Set<string>> {
   try {
     if (await readManagedMode(engine)) return new Set();
-    // The typed binding list on every engine; an executeRaw-only view of one keeps the statement.
-    const ids = engine.writerReleaseStore ? await (await engine.writerReleaseStore()).boundSourceIds()
-      : (await engine.executeRaw<{ source_id: string }>('SELECT b.source_id FROM persistence_source_bindings b')).map((r) => r.source_id);
-    return new Set(ids);
-  } catch (error) {
-    // An engine that cannot read the bindings says so instead of marking nothing pending.
-    rethrowCapabilityRefusal(error);
+    const rows = await engine.executeRaw<{ source_id: string }>('SELECT b.source_id FROM persistence_source_bindings b');
+    return new Set(rows.map((r) => r.source_id));
+  } catch {
     return new Set();
   }
 }

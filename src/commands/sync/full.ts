@@ -13,7 +13,6 @@ import {
   unsyncableReason,
   matchesAnyGlob,
   loadSyncFailures,
-  clearFailures,
   formatCodeBreakdown,
   formatFailedFileList,
   applySyncFailureGate,
@@ -44,7 +43,6 @@ import { buildPartialResult } from '../../core/sync-lock.ts';
 import { noteCommittedProgress } from '../../core/forward-progress.ts';
 import {
   MASS_RECONCILE_RATIO,
-  inSlugByteOrder,
   planReconcileDeletes,
   listEverCommittedPaths,
   massReconcileAllowed,
@@ -123,10 +121,9 @@ export async function performFullSync(
   await moveHeldRenames(engine, holds, holdRoot);
   // GBRA-217: a re-import of a source that already has pages reads its reasons from the whole history (a first sync creates
   // every page, so it archives no snapshot to annotate and runs no scan).
-  // Soft-deleted pages count: the source has imported before.
-  const known = (await engine.countSourcePages(opts.sourceId ?? 'default', { includeDeleted: true })) > 0;
+  const [known] = await engine.executeRaw<{ any: boolean }>('SELECT EXISTS (SELECT 1 FROM pages WHERE source_id = $1) AS any', [opts.sourceId ?? 'default']);
   const reasons = await scanClassicReasons(engine, { sourceId: opts.sourceId, company, anchorPath, gitRoot: gitContextRoot, from: null, to: headCommit,
-    imports: known ? 1 : 0 });
+    imports: known?.any === true ? 1 : 0 });
   let result: import('../import.ts').RunImportResult;
   try {
     result = await runImport(engine, importArgs, {
@@ -212,9 +209,6 @@ export async function performFullSync(
   // clear-then-verify-restore semantics.
   await sweepOrphanedRenameSentinels(engine, fullSourceId, fullFailureSet);
   if (!fullGate.advanced) return withReasonNotices(await reportBlockedFullSync(engine, opts, anchorPath, headCommit, result, fullGate), reasons, opts.sourceId);
-  // #10454: the source is now re-anchored at headCommit, so an open `<head>` (history rewrite) sentinel is resolved, as
-  // the incremental path resolves it once pin ancestry verifies (#2734). Only after the advance: a blocked run keeps it.
-  if (loadSyncFailures().some(e => e.source_id === fullSourceId && e.path === '<head>')) clearFailures(fullSourceId, ['<head>']);
   if (fullGate.acknowledged > 0) {
     serr(`  Acknowledged ${fullGate.acknowledged} failure(s) and advanced past them.`);
   }
@@ -432,11 +426,10 @@ async function reconcileFullSyncDeletes(
     const scopeGitPath = gitRelativePath(gitContextRoot, syncScopeRoot);
     const rowRoot = slugRoot ?? syncScopeRoot;
     const lastSynced = gitMetafileHeads(gitContextRoot, [previousCommit]);
-    const scopeRel = (path: string) => slugRoot && scopeGitPath && path.startsWith(`${scopeGitPath}/`) ? path.slice(scopeGitPath.length + 1) : path;
     const metafilePage = metafilePagePredicate(metafilePages,
       firstMetafileHead(diskMetafileHeads(rowRoot), path => lastSynced.read(slugRoot || !scopeGitPath ? path : `${scopeGitPath}/${path}`)),
-      scopeRel);
-    const reconcileSyncOpts = { ...(opts.strategy ? { strategy: opts.strategy } : {}), ...(opts.includeHidden ? { includeHidden: opts.includeHidden } : {}), ...(slugRoot && scopeGitPath ? { scopeRel } : {}), metafilePage };
+      path => slugRoot && scopeGitPath && path.startsWith(`${scopeGitPath}/`) ? path.slice(scopeGitPath.length + 1) : path);
+    const reconcileSyncOpts = { ...(opts.strategy ? { strategy: opts.strategy } : {}), metafilePage };
     // collectSyncableFiles returns ABSOLUTE paths; source_path is stored
     // repo-relative (importFile uses `relative(dir, filePath)`), so relativize
     // to the same form before membership-testing — otherwise every page looks
@@ -464,7 +457,10 @@ async function reconcileFullSyncDeletes(
     // #5988 (E13): the old page of a held rename keeps its origin until the
     // renamed file imports; its file being gone does not make it stale.
     const heldOrigins = await heldRenameOrigins(engine, sid);
-    const rows = inSlugByteOrder(await engine.listSourcePathPages(sid)).filter(row => !heldOrigins.has(row.source_path));
+    const rows = (await engine.executeRaw<{ slug: string; source_path: string | null }>(
+      `SELECT slug, source_path FROM pages WHERE source_id = $1 AND source_path IS NOT NULL AND deleted_at IS NULL`,
+      [sid],
+    )).filter(row => !heldOrigins.has(row.source_path!));
     // #774: a scoped full sync is authoritative ONLY for its scope — pages
     // whose source_path lives outside the subpath (e.g. from an earlier
     // root-level sync of this source) are out of this walk's sight and must

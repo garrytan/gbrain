@@ -28,7 +28,6 @@ import { refreshProjectionStatistics } from '../core/search/projection-statistic
 import { estimateTokens } from '../core/chunkers/code.ts';
 import { getEmbeddingModelName, estimateEmbeddingCostUsd } from '../core/embedding.ts';
 import { consentGate, engineConsentEnv, tokenmaxUncappedEnv } from '../core/consent-cli.ts';
-import { embeddingsDisabled } from '../core/embedding-disabled.ts';
 import type { CapSource } from '../core/consent.ts';
 import { createProgress } from '../core/progress.ts';
 import { getCliOptions, cliOptsToProgressOptions } from '../core/cli-options.ts';
@@ -193,7 +192,6 @@ export async function runReindexCode(
   engine: BrainEngine,
   opts: ReindexCodeOpts = {},
 ): Promise<ReindexCodeResult> {
-  if (!opts.noEmbed && await embeddingsDisabled(engine)) opts = { ...opts, noEmbed: true };
   const batchSize = opts.batchSize ?? 100;
   let model: string;
   try { model = getEmbeddingModelName(); }
@@ -414,12 +412,7 @@ export async function runReindexCodeCli(engine: BrainEngine, args: string[]): Pr
   const yes = args.includes('--yes') || args.includes('-y');
   const json = args.includes('--json');
   const force = args.includes('--force');
-  let noEmbed = args.includes('--no-embed');
-  if (!noEmbed && await embeddingsDisabled(engine)) {
-    noEmbed = true;
-    process.stderr.write('[reindex-code] Embeddings are disabled on this brain (keyless install), so this rebuilds code chunks and symbols without vectors, '
-      + 'as --no-embed does: free, and keyword and code-def search use the result.\n');
-  }
+  const noEmbed = args.includes('--no-embed');
 
   // v0.41.15.0 (T11, D9): --workers N for per-batch parallelism.
   let workers: number | undefined;

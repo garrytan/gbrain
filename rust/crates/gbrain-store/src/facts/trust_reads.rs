@@ -6,15 +6,10 @@
 //! (`trust/write_gate.rs`). Neither needs a key range of its own.
 //!
 //! The TypeScript member (src/core/rust-engine/store-members/facts-trust-reads.ts) refuses what the
-//! store does not model: an id that is not an `int4`, a `listUnpreviewedTrustFacts` limit that is
-//! not a non-negative integer, and the remote provenance floor of a caller whose labelled-only grant
-//! or owner read changes it (`storeFloorPolicy`).
+//! store does not model: `listSingleFactMetadata` under the remote provenance floor, an id that is
+//! not an `int4`, and a `listUnpreviewedTrustFacts` limit that is not a non-negative integer.
 
-use super::privacy::PrivacyPolicy;
-use super::{
-    FactRecord, OwnerOnlyCache, ROW, count_arg, entity_rows, hidden_by_policy, read_fact,
-    rows_under, source_rows,
-};
+use super::{FactRecord, ROW, count_arg, entity_rows, read_fact, rows_under, source_rows};
 use crate::Store;
 use crate::error::Result;
 use crate::keys;
@@ -26,15 +21,12 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
 
-/// `listSingleFactMetadata({ sourceId, ids, remoteFloor })`.
+/// `listSingleFactMetadata({ sourceId, ids, remoteFloor: false })`.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SingleFactMetadataQuery {
     pub source_id: String,
     pub ids: Vec<i64>,
-    /// `remoteProvenanceFloorSql('facts')` when the caller passes `remoteFloor`.
-    #[serde(default)]
-    pub remote_floor: Option<PrivacyPolicy>,
 }
 
 /// `listRestatedPrivateCopies({ sourceId, claim, entity, writer })`.
@@ -72,8 +64,7 @@ pub(crate) fn all_fact_rows(read: &dyn crate::kv::KvRead) -> Result<Vec<FactReco
 impl Store {
     /// `listSingleFactMetadata`: the fence position, stored trust tier and claim slot of each fact
     /// of `sourceId` whose id is in `ids` (`id = ANY(ids)`: a repeated id answers once, an id no row
-    /// has answers nothing), less a fact the remote provenance floor hides. The SQL has no
-    /// `ORDER BY`; the store answers in id order.
+    /// has answers nothing). The SQL has no `ORDER BY`; the store answers in id order.
     pub fn list_single_fact_metadata(&self, q: &SingleFactMetadataQuery) -> Result<Vec<Value>> {
         no_nul("listSingleFactMetadata", &[("sourceId", &q.source_id)])?;
         let read = self.read()?;
@@ -83,14 +74,11 @@ impl Store {
             .filter_map(|&id| u64::try_from(id).ok())
             .collect();
         let mut out = Vec::with_capacity(wanted.len());
-        let mut owner_only = OwnerOnlyCache::default();
         for id in wanted {
             let Some(row) = read_fact(&*read, id)? else {
                 continue;
             };
-            if row.source_id != q.source_id
-                || hidden_by_policy(&*read, &row, &q.remote_floor, &mut owner_only)?
-            {
+            if row.source_id != q.source_id {
                 continue;
             }
             out.push(json!({

@@ -20,9 +20,9 @@
 //!    takes the lower of the old tier and its own; an explicit lowering in the same write also
 //!    counts. The origin is replaced unless the write set it itself.
 //!
-//! The guest-source rules of the trigger (`source_writer_restricted`, `guest_attribution_missing`,
-//! `guest_page_immutable` and the per-source tier ceiling) read the `guest_sources` record, so they
-//! run in the writers (`guest_sources.rs`), not in this pure function; see rust/docs/store/trust.md.
+//! Not built: the guest-source rules of the trigger (`source_writer_restricted`,
+//! `guest_attribution_missing`, `guest_page_immutable` and the per-source tier ceiling). The Rust
+//! store has no `guest_sources` table; see rust/docs/store/trust.md.
 
 use crate::error::{INVALID_ARGUMENT, StoreError};
 use serde_json::{Map, Value};
@@ -213,18 +213,6 @@ pub fn page_frontmatter_content(frontmatter: &Map<String, Value>) -> Map<String,
     content
 }
 
-/// [`page_frontmatter_content`] of a stored page's frontmatter, with Postgres's digits kept, so
-/// a change in kept digits alone (`98765432109876543210` to `...211`) counts as a content change.
-pub(crate) fn page_frontmatter_content_exact(
-    frontmatter: &crate::jsonb_exact::Exact<Map<String, Value>>,
-) -> crate::jsonb_exact::Exact<Map<String, Value>> {
-    let mut content = frontmatter.clone();
-    for key in TRUST_EPHEMERAL_FRONTMATTER_KEYS {
-        content.remove(key);
-    }
-    content
-}
-
 /// The trust context of one write: PGLite's `gbrain.write_trust_tier`, `gbrain.write_origin`,
 /// `gbrain.write_trust_promotion`, `gbrain.write_trust_backfill` and `gbrain.write_trust_keep`,
 /// plus the write's actor from the three attribution settings.
@@ -243,9 +231,6 @@ pub struct WriteTrust {
     /// The actor (`gbrain.write_request`, `gbrain.write_principal_kind`,
     /// `gbrain.write_principal_id`) the timeline write receipt stamps. Not a trust input.
     pub attribution: crate::write_trust::WriteAttribution,
-    /// `gbrain.guest_note` is set and equals `gbrain.write_request`: the write publishes a guest note (the guest-source
-    /// rules, guest_sources.rs `guard_page`).
-    pub guest_note_is_request: bool,
 }
 
 /// The row the stamp applies to.

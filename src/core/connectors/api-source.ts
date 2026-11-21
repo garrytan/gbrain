@@ -31,8 +31,6 @@ import { isWriteTargetContained } from '../path-confine.ts';
 import { slugifyPath } from '../sync.ts';
 import { isSegmentedPage } from '../page-body/page-shape.ts';
 import { connectorFactsSession, retireFactsFromPage } from '../facts/retire.ts';
-import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
-import { CONNECTOR_AUTHOR_PREFIX } from '../persistence/content-author-schema.ts';
 
 export const DAY_MS = 86_400_000;
 
@@ -74,9 +72,9 @@ export function runScoped(error: unknown): boolean {
 
 /** Records the provider's reset time so the scheduler does not resubmit before it (D1). */
 export async function recordRateLimit(engine: BrainEngine, sourceId: string, retryAt: number): Promise<void> {
-  // Best-effort (the caller rethrows the provider error next), except that an engine that cannot record it says so.
-  await engine.writeOpCheckpointRecord('connector-rate-limit', sourceId, [{ version: 1, retry_at: new Date(retryAt).toISOString() }])
-    .catch((e: unknown) => { rethrowCapabilityRefusal(e); });
+  await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('connector-rate-limit',$1,$2::text::jsonb)
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`,
+  [sourceId, JSON.stringify([{ version: 1, retry_at: new Date(retryAt).toISOString() }])]).catch(() => undefined);
 }
 
 export function connectorBindingMissing(label: string, sourceId: string): OperationError {
@@ -157,7 +155,6 @@ export async function publishConnectorPage(ctx: ConnectorPublishCtx, page: Conne
     }
     const { importFromContent } = await import('../import-file.ts');
     const result = await importFromContent(engine, slug, markdown, { noEmbed: true, sourceId, sourcePath: relPath, preserveGateMarkers: true, holdNoncanonicalPrivate: true,
-      content_author: `${CONNECTOR_AUTHOR_PREFIX}${ctx.tag}`,
       ...(ctx.gated ? { writeGate: { tier: 'external_untrusted' as const, origin: { channel: `connector:${ctx.tag}`, connector: ctx.tag, source_uri: relPath }, requestId: null } } : {}) });
     if (result.status === 'error' || result.error) throw new Error(result.error ?? `Import failed for ${relPath}`);
     status = result.status === 'imported' ? 'imported' : 'skipped';

@@ -22,9 +22,6 @@ import { transientDatabaseFailure, transientInterruption } from '../persistence/
 import { registerEngineView } from '../persistence/switches.ts';
 import { syncPreparationBudgetMs } from '../persistence/sync-waivers.ts';
 import { requestConfigValue } from '../config-snapshot.ts';
-import { rethrowCapabilityMissing } from '../rust-engine/errors.ts';
-import { lacksRawSql } from '../engine-capabilities.ts';
-import { isRuleSlug } from '../rules/record.ts';
 import { isFenceHold, pageHasFile, planManagedPage, type UnfencedFactRow } from './unfenced-facts.ts';
 
 export interface HeldFactMoveOutcome {
@@ -55,10 +52,7 @@ export async function holdingHome(engine: BrainEngine, sourceId: string, entity:
   Promise<{ slug: string } | { refused: 'page_rule' | 'access_unreadable' } | null> {
   if ((await getWorktreeBinding(engine, sourceId))?.canonical_git !== true) return null;
   if (/^(false|0|off|no)$/i.test(await engine.getConfig('sync.write_through') ?? 'true')) return null;
-  // The SQL engines read it deadline-bound (planningView); the Rust engine, which runs no raw SQL, reads the snapshot.
-  if (entity !== null && entity !== UNATTRIBUTED_MEMORY_SLUG && (lacksRawSql(engine)
-    ? !!(await engine.readPageSnapshot(entity, { sourceId, includeDeleted: true }))?.page.deleted_at
-    : await engine.heldEntityPageDeleted(sourceId, entity))) return null;
+  if (entity !== null && entity !== UNATTRIBUTED_MEMORY_SLUG && await engine.heldEntityPageDeleted(sourceId, entity)) return null;
   return holdingPageFor(engine, sourceId, entity);
 }
 
@@ -69,8 +63,6 @@ export async function holdingPageFor(engine: BrainEngine, sourceId: string, enti
   const access = await engine.readHeldAccessState(sourceId, entity).catch((error: unknown) => {
     // GST-2667: an error the persistence consumer prepares again (a cancel, a stale plan, contention, a lost connection) is rethrown, never a refusal.
     if (error instanceof PreparationDeadlineError || transientDatabaseFailure(error) || transientInterruption(error)) throw error;
-    // An engine without raw SQL refuses the access read by name; that is never a folder-access refusal, so it stops the caller.
-    rethrowCapabilityMissing(error);
     return null;
   });
   const row = access?.[0];
@@ -141,7 +133,6 @@ export type HoldingHome = Awaited<ReturnType<typeof holdingHome>>;
 export async function heldRowDestination(engine: BrainEngine, sourceId: string, key: string, from: string,
   home: (key: string) => Promise<HoldingHome> = k => holdingHome(engine, sourceId, k)):
   Promise<{ slug: string; kind: 'page' | 'create' | 'rehome' } | { unmovable: string } | null> {
-  if (isRuleSlug(key)) return null;
   const target = await heldFactTarget(engine, sourceId, key);
   if (target && 'ambiguous' in target) return { unmovable: ambiguousHeldReason(target.ambiguous) };
   if (target) return { slug: target.slug, kind: 'page' };
@@ -220,9 +211,6 @@ export async function moveRuledSharedHeld(engine: BrainEngine, sourceId: string)
  * holdingHome's config read included, ends on the server at `deadlineAt` (its wait for a pool connection too), and one ended there rejects as a
  * PreparationDeadlineError. PGLite plans on the engine.
  */
-/** The entity resolver's typed reads (entities/resolve.ts) a plan reaches through heldFactTarget: once raw statements, each takes the plan's deadline. */
-const PLAN_TYPED_READS = new Set(['readLivePageTypes', 'readTrigramCandidates', 'readNamedEntitySlugs', 'readPrefixCandidates', 'readRetirementHop', 'readLiveSlugs', 'readPrefixDirs', 'readPrefixTitleMatches',
-  'findExactBasenameCandidates', 'findFuzzyEntityCandidates']);
 const DEADLINE_BOUND: ReadonlySet<PropertyKey> = new Set(['resolveAliases', 'heldEntityPageDeleted', 'readHeldAccessState', 'heldTargetPageLive', 'listHeldMoveRows',
   'listStruckHeldRows', 'readHeldRowVisibility', 'heldMoveDue', 'readHeldConfigValue']);
 
@@ -243,10 +231,9 @@ function planningView(engine: BrainEngine, deadlineAt: number): BrainEngine {
     const value = Reflect.get(target, key, target);
     // The alias read and each held-move read run on the engine's own executeRaw: bound to the view, they take the deadline too.
     if (DEADLINE_BOUND.has(key)) return value.bind(view);
-    // holdingHome's writer-binding read and the strict resolver's typed reads (heldFactTarget) are typed members: the
-    // engine ends each at the same deadline.
-    if (key === 'getWorktreeBinding' || (typeof key === 'string' && PLAN_TYPED_READS.has(key))) return (...args: unknown[]) =>
-      withReadDeadline(deadlineAt, () => (value as (...a: unknown[]) => Promise<unknown>).apply(target, args)).catch((error: unknown) => {
+    // holdingHome's writer-binding read is a typed member: the engine ends it at the same deadline.
+    if (key === 'getWorktreeBinding') return (sourceId: string, hostId: string | null) =>
+      withReadDeadline(deadlineAt, () => target.getWorktreeBinding(sourceId, hostId)).catch((error: unknown) => {
         if (error instanceof ReadDeadlineError) throw new PreparationDeadlineError('held_move_plan', null, error);
         if (isStatementTimeout(error)) throw new PreparationDeadlineError('held_move_plan', error.code, error);
         throw error;

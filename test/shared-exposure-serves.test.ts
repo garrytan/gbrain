@@ -18,7 +18,7 @@ import { sharedTokenNotice } from '../src/core/grants/shared-exposure.ts';
 import { unscopedMultiUserTokenEntry } from '../src/commands/doctor/checks/unscoped-multi-user-token.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { runCli, envWithoutDatabaseUrl } from './helpers/cli-spawn.ts';
+import { runCli } from './helpers/cli-spawn.ts';
 import type { DoctorContext } from '../src/commands/doctor/context.ts';
 
 const CODE = 'unscoped_multi_user_token';
@@ -104,8 +104,7 @@ describe('brain that serves several people', () => {
     const client = sharedTokenNotice({ kind: 'oauth_client', id: 'c1' }, { census, serves: 'several' })!;
     expect(client.fix!.argv).toEqual(['gbrain', 'auth', 'rescope', '--client', 'c1', '--member', '<member>']);
     const bot = sharedTokenNotice({ kind: 'stdio', harness: 'openclaw' }, { harness: 'openclaw', serves: 'several' })!;
-    expect(bot.why).toContain('Fix: let this harness\'s server act for each person it answers (gbrain config set mcp.stdio_may_act_for <members>, after labelling them with gbrain access serves several --members <id,...>');
-    expect(bot.why).not.toContain('gbrain setup openclaw --serves several');
+    expect(bot.why).toContain('Fix: label each person and bind this harness\'s server (gbrain setup openclaw --serves several --members <id,...>');
   });
 });
 
@@ -129,7 +128,7 @@ describe('install routes on a one-person brain', () => {
     for (const [i, title] of ['#alpha-team, Jul 2', '#beta-team, Jul 3'].entries()) {
       const file = join(b.root, 'p' + i + '.md');
       writeFileSync(file, page(title));
-      const put = Bun.spawnSync(['sh', '-c', '\'' + b.bin + '\' put chats/p' + i + ' < \'' + file + '\''], { env: Object.fromEntries(Object.entries({ ...envWithoutDatabaseUrl(), ...b.env }).filter(([, v]) => v !== undefined)) as Record<string, string> });
+      const put = Bun.spawnSync(['sh', '-c', '\'' + b.bin + '\' put chats/p' + i + ' < \'' + file + '\''], { env: Object.fromEntries(Object.entries({ ...process.env, ...b.env }).filter(([, v]) => v !== undefined)) as Record<string, string> });
       expect(put.exitCode).toBe(0);
     }
     const token = await runCli(['auth', 'create', 'owner-bot'], { env: b.env, cwd: b.root });

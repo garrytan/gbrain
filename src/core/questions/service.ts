@@ -9,12 +9,11 @@
  * paid preapproval (consent.preapprove.paid.max_usd_per_run) covers it. A pin
  * never installs a scheduler.
  */
-import { refusePinStore } from '../rust-engine/question-stops.ts';
 import type { OperationContext } from '../ops/contract.ts';
 import { opError } from '../ops/contract.ts';
 import { hostOnlyError, invalidParam, readFix } from '../ops/op-fix.ts';
-import { assertSourceInCallerScope, assertSourceInCallerWriteScope, enforceClientSlugFence, readHolders, sourceScopeOpts } from '../ops/context.ts';
-import { callerIsOwner, resolveExcludePrivatePages, worldOnlyFacts } from '../search/private-visibility.ts';
+import { assertSourceInCallerScope, assertSourceInCallerWriteScope, enforceClientSlugFence, sourceScopeOpts } from '../ops/context.ts';
+import { resolveExcludePrivatePages } from '../search/private-visibility.ts';
 import { readConsentPreapprovals } from '../consent-preapproval.ts';
 import { ALL_SOURCES } from '../source-id.ts';
 import { BudgetMeter, loadAllowUnpriced, loadPricingOverrides, parseBudgetUsd } from '../cycle/budget-meter.ts';
@@ -33,25 +32,13 @@ const MAX_WAIT_MS = 300_000;
 /** Test seams: an injected chat function and publication hooks (production callers pass none). */
 export interface QuestionsDeps { chat?: QuestionChatFn; hooks?: RefreshHooks }
 
-export interface CallerAccess {
-  readableSources: string[] | null;
-  remote: boolean;
-  /** questions_list and questions_status by the brain owner's own credential: pins and evidence follow its page reads. */
-  ownerRead?: { takesHolders: string[] | undefined };
-}
-
-const OWNER_READ_OPS = new Set(['questions_list', 'questions_status']);
+export interface CallerAccess { readableSources: string[] | null; remote: boolean }
 
 /**
  * Owner-capable callers: the trusted local CLI, or a remote grant that reads
  * private pages (the operator opted remote readers into private pages) and is
- * not slug-fenced or a delegated subagent. Where private pages stay hidden,
- * a credential bound to the brain owner (GST-2059) also qualifies for
- * questions_list and questions_status, under the same fence and delegation
- * rules; it sees only pins whose question page it reads and evidence it
- * reads (ownerRead). Everyone
- * else is refused with the CLI equivalent, so restricted grants never learn a
- * question or answer.
+ * not slug-fenced or a delegated subagent. Everyone else is refused with the
+ * CLI equivalent, so restricted grants never learn a question or answer.
  */
 export async function requireOwnerCapable(ctx: OperationContext, op: string, cli: string[]): Promise<CallerAccess> {
   if (ctx.remote === false) {
@@ -59,17 +46,16 @@ export async function requireOwnerCapable(ctx: OperationContext, op: string, cli
     return { readableSources: scope.sourceIds ?? null, remote: false };
   }
   const excludePrivate = await resolveExcludePrivatePages(ctx.engine, ctx.remote);
-  const ownerRead = excludePrivate && OWNER_READ_OPS.has(op) && callerIsOwner();
   const restricted = ctx.viaSubagent === true || (ctx.auth?.boundSlugPrefixes?.length ?? 0) > 0
     || ctx.auth?.fenceProjectionDegraded === true || ctx.auth?.grantProjectionDegraded === true;
-  if ((excludePrivate && !ownerRead) || restricted) {
+  if (excludePrivate || restricted) {
     throw hostOnlyError(ctx, 'question_owner_only', `${op}: pinned questions are owner-private, and this connection cannot read private pages.`, cli,
       'Pinned questions and their answers are private to the brain owner in this version. This connection is a restricted grant (it cannot read private pages' +
-      `${restricted ? ', or it is slug-fenced or delegated' : ''}), so the owner runs the command on the brain host. A credential bound to the brain owner (gbrain auth rescope --member <owner>) lists pins and reads their status; an operator who wants this MCP connection to manage pins sets search.remote_private_pages=visible, which also shows it every private page.`);
+      `${restricted ? ', or it is slug-fenced or delegated' : ''}), so the owner runs the command on the brain host. An operator who wants this MCP connection to manage pins sets search.remote_private_pages=visible, which also shows it every private page.`);
   }
   const scope = sourceScopeOpts(ctx);
   const readable = scope.sourceIds ?? (scope.sourceId !== undefined ? [scope.sourceId] : null);
-  return { readableSources: readable, remote: true, ...(ownerRead ? { ownerRead: { takesHolders: readHolders(ctx) } } : {}) };
+  return { readableSources: readable, remote: true };
 }
 
 function defaultSource(ctx: OperationContext): string {
@@ -89,8 +75,8 @@ async function parseScope(ctx: OperationContext, raw: unknown, op: string): Prom
   const source = typeof s.source === 'string' && s.source.trim() ? s.source.trim() : defaultSource(ctx);
   if (!/^[a-z0-9][a-z0-9_-]{0,63}$/i.test(source)) throw invalidParam(ctx, op, 'scope', `${op}: scope.source is not a valid source id.`, { example: { source: 'default' } });
   assertSourceInCallerScope(ctx, source);
-  const live = await ctx.engine.readSourceRow(source);
-  if (!live || live.archived) {
+  const [live] = await ctx.engine.executeRaw<{ id: string }>('SELECT id FROM sources WHERE id = $1 AND NOT archived', [source]);
+  if (!live) {
     throw opError('not_found', `Unknown source: ${source}`, 'Pass a source id from sources_list.',
       { fix: readFix('Lists the sources this connection can read.', { argv: ['gbrain', 'sources', 'list'], mcp: { tool: 'sources_list', arguments: {} } }) });
   }
@@ -119,7 +105,7 @@ async function resolvePin(ctx: OperationContext, access: CallerAccess, rawId: un
     { fix: readFix('Lists the pinned questions this connection can read, with their ids.', { argv: ['gbrain', 'questions', 'list', '--json'], mcp: { tool: 'questions_list', arguments: {} } }) });
   if (!parsed) throw notFound();
   if (access.readableSources && !access.readableSources.includes(parsed.sourceId)) throw notFound();
-  const pin = await getPin(ctx.engine, parsed.sourceId, parsed.slug, { readablePage: !!access.ownerRead });
+  const pin = await getPin(ctx.engine, parsed.sourceId, parsed.slug);
   if (!pin) throw notFound();
   return pin;
 }
@@ -150,7 +136,7 @@ async function boundedRefresh(ctx: OperationContext, pin: PinRow, opts: { full: 
 
 async function receiptFor(ctx: OperationContext, access: CallerAccess, sourceId: string, slug: string, includeAnswer: boolean, refresh?: RefreshOutcome): Promise<QuestionReceipt> {
   const pin = (await getPin(ctx.engine, sourceId, slug))!;
-  const receipt = await buildReceipt(ctx.engine, pin, { ...access, includeAnswer, refresh });
+  const receipt = await buildReceipt(ctx.engine, pin, { readableSources: access.readableSources, includeAnswer, remote: access.remote, refresh });
   if (receipt.blocked_reason || receipt.freshness === 'stale') {
     ctx.emitNotice?.({
       code: 'pinned_answer_stale', kind: 'degraded',
@@ -186,9 +172,6 @@ export async function pinQuestion(ctx: OperationContext, p: Record<string, unkno
     if (!local) assertSourceInCallerWriteScope(ctx, scope.source);
     const slug = questionSlug(question, scope);
     if (!local) enforceClientSlugFence(ctx, slug, 'questions_pin');
-    // A pin writes its row, then reads and writes its question page and may refresh: refuse before the insert where a
-    // later step would refuse, so no engine holds a pin without its page.
-    refusePinStore(ctx.engine, 'pin (the question page read and the refresh need the page generation and the answer writes)');
     ({ row: pin, created } = await insertPin(ctx.engine, {
       sourceId: scope.source, slug, question, scope, state: desired.state, inactiveReason: desired.inactiveReason,
       publishMode: 'publish', createdBy: local ? 'cli' : `mcp:${ctx.auth?.clientId ?? ctx.transport ?? 'stdio'}`,
@@ -220,9 +203,9 @@ export async function listQuestions(ctx: OperationContext, p: Record<string, unk
   } else if (access.remote && !sources) {
     sources = [defaultSource(ctx)];
   }
-  const pins = await listPins(ctx.engine, { ...(sources ? { sourceIds: sources } : {}), includeArchived: p.include_archived === true, readablePage: !!access.ownerRead });
+  const pins = await listPins(ctx.engine, { ...(sources ? { sourceIds: sources } : {}), includeArchived: p.include_archived === true });
   const questions: QuestionReceipt[] = [];
-  for (const pin of pins) questions.push(await buildReceipt(ctx.engine, pin, { ...access, includeAnswer: false }));
+  for (const pin of pins) questions.push(await buildReceipt(ctx.engine, pin, { readableSources: access.readableSources, includeAnswer: false, remote: access.remote }));
   const count = (f: (r: QuestionReceipt) => boolean) => questions.filter(f).length;
   return {
     questions,
@@ -287,7 +270,7 @@ export async function pinnedAnswersForPack(ctx: OperationContext, entities: Arra
   let withheld = 0;
   const withheldIds: string[] = [];
   for (const pin of pins) {
-    const evaluation = await evaluateAnswer(ctx.engine, pin, { readableSources: access.readableSources, worldFactsOnly: worldOnlyFacts(ctx.remote) });
+    const evaluation = await evaluateAnswer(ctx.engine, pin, { readableSources: access.readableSources });
     const fresh = evaluation.sentences.filter(s => !s.stale && !s.hidden).map(s => s.text);
     const held = evaluation.stale + evaluation.hidden;
     if (held > 0) { withheld += held; withheldIds.push(pinId(pin)); }

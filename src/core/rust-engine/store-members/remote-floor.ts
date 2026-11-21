@@ -4,7 +4,7 @@
  */
 import { currentCallerAccess, privacyAliasSql, remoteProvenanceFloorSql, withCallerAccess, withoutCallerAccess } from '../../search/private-visibility.ts';
 import { refuseMember } from './common.ts';
-import { matchFloorRecord, normalizeConceptInputs, ownerOnlyFormIn, type StoreOwnerOnlyForm, type StorePrivacyPolicy } from './private-provenance.ts';
+import { normalizeConceptInputs, ownerOnlyFormIn, type StoreOwnerOnlyForm } from './private-provenance.ts';
 
 /**
  * The remote provenance floor as the store reads it: the rendering with no caller record (which reads pending folder
@@ -12,13 +12,9 @@ import { matchFloorRecord, normalizeConceptInputs, ownerOnlyFormIn, type StoreOw
  * schema version (remotePolicy). The floor never reads the caller's identity, and the store keeps no folder rule or
  * pending coverage, so those forms differ only in text the store answers the same way, except `restricted: false`,
  * which drops the origin test, and the owner-only test's form (closed, the schema-320 fn form, or none for an owner),
- * both sent as settings. A labelled-only caller and a caller whose record holds pending folder prefixes render the floor
- * for a record of those grants ({@link matchFloorRecord}); the store is sent the labelled-only terms and the prefixes, and
- * judges the fact and its provenance page by them. Any other rendering refuses.
+ * both sent as settings. Any other rendering refuses.
  */
-export function storeRemoteFloor(member: string): {
-  honorAliases: boolean; restricted: boolean; ownerOnly: StoreOwnerOnlyForm;
-} & Pick<StorePrivacyPolicy, 'labelledOnly' | 'folderCoverage' | 'callerRecord'> {
+export function storeRemoteFloor(member: string): { honorAliases: boolean; restricted: boolean; ownerOnly: StoreOwnerOnlyForm } {
   const got = normalizeConceptInputs(remoteProvenanceFloorSql('facts'));
   const floor = (text: string, restricted: boolean) =>
     ({ honorAliases: text.includes(privacyAliasSql('pp')), restricted, ownerOnly: ownerOnlyFormIn(text, 'facts', 'facts') });
@@ -26,8 +22,8 @@ export function storeRemoteFloor(member: string): {
   if (got === normalizeConceptInputs(unscoped)) return floor(unscoped, true);
   const { restricted, owner, remotePolicy } = currentCallerAccess();
   const fresh = withoutCallerAccess(() => withCallerAccess({ restricted, owner, remotePolicy }, () => remoteProvenanceFloorSql('facts')));
-  if (got === normalizeConceptInputs(fresh)) return floor(fresh, restricted);
-  const record = matchFloorRecord(got);
-  if (!record) refuseMember(member, 'a remote provenance floor the store does not model (a labelled-only audience, a relaxed privacy setting or other grants)');
-  return { ...floor(record.sql, restricted), ...record.flags };
+  if (got !== normalizeConceptInputs(fresh)) {
+    refuseMember(member, 'a remote provenance floor the store does not model (a labelled-only caller, folder coverage or a relaxed privacy setting)');
+  }
+  return floor(fresh, restricted);
 }

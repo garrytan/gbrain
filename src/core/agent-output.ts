@@ -17,7 +17,6 @@ import { OperationError, __registerOperationErrorRenderer, provesNotAdmitted, ty
 import { StructuredAgentError } from './errors.ts';
 import { canonicalCodeFor, codeEntry, codeClass, codeRetryable, exitCodeForCode } from './error-catalogue.ts';
 import { VERB_NAMES } from './verbs.ts';
-import { isEngineCapabilityRefusal } from './engine-capability-refusal.ts';
 import { classifyPgAccessError, formatDbAccessMarker } from './pg-access-classify.ts';
 import { isReadOnlyTransactionError } from './postgres-engine/read-write-transactions.ts';
 import { redactConnectionInfo } from './audit/redact-connection-info.ts';
@@ -25,7 +24,6 @@ import { redactUrlsInText } from './url-redact.ts';
 import { parseRepoBase } from './repo-base.ts';
 import { recordAgentContractEvent } from './agent-contract-log.ts';
 import { cliRouting, pinRouting, type FixRouting } from './fix-routing.ts';
-import { noteCliErrorCode } from './telemetry/error-tally.ts';
 
 export const CONTRACT_VERSION = 1 as const;
 
@@ -345,8 +343,7 @@ export function noticeBlock(n: RenderedNotice): string {
 
 const HTTP_DROP_KEYS = new Set(['pid', 'lock_owner', 'path', 'data_dir', 'database_path', 'asset']);
 const ABS_PATH_RE = /(?:^|(?<=[\s'"`(=]))(?:\/(?:home|Users|root|tmp|var|private|opt|srv|mnt|etc)\/[^\s'"`)]*|[A-Za-z]:\\[^\s'"`)]*|~\/[^\s'"`)]*)/g;
-// No letter or digit before it, so `owner_pid=123` in a detail is redacted too (`\b` does not break after `_`).
-const PID_RE = /(?<![A-Za-z0-9])(PID|pid)\s*[:=]?\s*\d+/g;
+const PID_RE = /\b(PID|pid)\s*[:=]?\s*\d+/g;
 const KEY_NAME_RE = /\b[A-Z][A-Z0-9]*_(?:API_KEY|TOKEN|SECRET)\b/g;
 
 function redactString(s: string): string {
@@ -589,11 +586,6 @@ const ROWS: Row[] = [
         ...(e.withdrawn ? { withdrawn: e.withdrawn } : {}),
         ...(e.writableSourceIds ? { writable_source_ids: e.writableSourceIds } : {}),
         ...(e.retryable !== undefined ? { retryable: e.retryable } : {}),
-        // MEMORY_VERBS v1 lists no engine_capability_missing code: a verb whose engine refuses a member it needs answers
-        // `unavailable` (a required dependency cannot serve), with the refusal named in `detail`.
-        ...(isVerbOp(ctx) && isEngineCapabilityRefusal(e)
-          ? { error: 'unavailable', code: 'unavailable', detail: e.detail ?? `${e.code}: ${e.message}`, protocol_version: 1 as const }
-          : {}),
       };
     },
   },
@@ -793,15 +785,6 @@ function dbParts(e: unknown, ctx: AgentErrorContext): EnvelopeParts | undefined 
       ...(verb ? { detail: 'schema_missing', protocol_version: 1 as const } : {}),
     };
   }
-  if (d.reason === 'storage_interrupted') {
-    // #10408: a fault on the database host's storage; db-repair only probes the connection, which still answers.
-    return {
-      error: verb ? 'unavailable' : 'database_error', code: verb ? 'unavailable' : 'database_error', reason: d.reason,
-      message: d.message, suggestion: `${formatDbAccessMarker(d)}. ${d.remediation}`,
-      fix: { consent: [], actor: 'host_admin', why: d.remediation, requires_exclusive: false },
-      ...(verb ? { detail: d.reason, protocol_version: 1 as const } : {}),
-    };
-  }
   return {
     error: verb ? 'unavailable' : 'database_error', code: verb ? 'unavailable' : 'database_error', reason: d.reason,
     message: d.message, suggestion: `${formatDbAccessMarker(d)}. ${d.remediation} Run: gbrain db-repair`,
@@ -886,7 +869,6 @@ export function projectionConflictLine(e: unknown, command: string): string | nu
 export function renderCliError(e: unknown, opts: { json: boolean; command: string; tty: boolean }): CliErrorRender {
   const env = toAgentError(e, { transport: 'cli', command: opts.command, render: cliRenderContext() });
   const exitCode = exitCodeForCode(env.code, env.reason);
-  noteCliErrorCode(env.code);
   if (opts.json) return { stdout: `${JSON.stringify(env, null, 2)}\n`, exitCode };
   const lines = [`Error [${env.code}]: ${env.message}`];
   const relay = env.fix && !env.fix.command && env.fix.mcp ? `call ${env.fix.mcp.tool} over MCP with ${JSON.stringify(env.fix.mcp.arguments)}` : undefined;

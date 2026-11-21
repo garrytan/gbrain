@@ -36,13 +36,10 @@ interface Pin {
 
 const PINS: Pin[] = [
   {
-    // Main join (da99c637a7): the cli-members line's callers (agent-session-facts.ts:334 and captured-facts.ts:238 at
-    // de72811022) sorted `ORDER BY id COLLATE "C"`; the join re-applied that byte order to main's member, so the pin
-    // carries it too.
     from: 'src/core/repair/agent-session-facts.ts:334 activeSources; src/core/repair/captured-facts.ts:238 activeSources',
     member: 'listActiveSourceIds',
     runs: [{ run: e => e.listActiveSourceIds(), params: undefined }],
-    text: `SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id COLLATE "C"`,
+    text: `SELECT id FROM sources WHERE archived IS NOT TRUE ORDER BY id`,
   },
   {
     from: 'src/core/repair/agent-session-facts.ts:338 brainId; src/core/repair/captured-facts.ts:254 plan; src/core/repair/captured-facts.ts:283 plan (emptyHash)',
@@ -131,9 +128,6 @@ const PINS: Pin[] = [
     text: `SELECT id FROM facts WHERE source_id=$1 AND id=ANY($2::bigint[]) AND expired_at IS NOT NULL`,
   },
   {
-    // Main join (da99c637a7): the cli-members line's caller (facts-rehome.ts:65 at de72811022) sorted `f.source_id
-    // COLLATE "C", f.entity_slug COLLATE "C"`; the join re-applied that byte order to main's member, so the pin
-    // carries it too.
     from: 'src/core/repair/facts-rehome.ts:57 classifyPagelessEntities',
     member: 'listPagelessEntityFacts',
     runs: [{ run: e => e.listPagelessEntityFacts(['s1', 's2']), params: [['s1', 's2']] }],
@@ -145,15 +139,13 @@ const PINS: Pin[] = [
      WHERE f.source_id = ANY($1::text[]) AND f.entity_slug IS NOT NULL
        AND NOT EXISTS (SELECT 1 FROM pages p WHERE p.source_id = f.source_id AND p.slug = f.entity_slug AND p.deleted_at IS NULL)
      GROUP BY f.source_id, f.entity_slug
-     ORDER BY f.source_id COLLATE "C", f.entity_slug COLLATE "C"`,
+     ORDER BY f.source_id, f.entity_slug`,
   },
   {
-    // Main join (da99c637a7): the cli-members line's caller (facts-rehome.ts:86 at de72811022) sorted `ORDER BY id
-    // COLLATE "C"`; the join re-applied that byte order to main's member, so the pin carries it too.
     from: 'src/core/repair/facts-rehome.ts:85 sourcesOf',
     member: 'listSourceIncarnations',
     runs: [{ run: e => e.listSourceIncarnations(['s1']), params: [['s1']] }],
-    text: `SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id COLLATE "C"`,
+    text: `SELECT id, incarnation::text AS incarnation FROM sources WHERE id=ANY($1::text[]) ORDER BY id`,
   },
   {
     from: 'src/core/repair/facts-rehome.ts:134 apply',
@@ -240,13 +232,11 @@ const PINS: Pin[] = [
     text: `SELECT gbrain_fact_fingerprint(c) AS fp FROM unnest($1::text[]) WITH ORDINALITY AS t(c, n) ORDER BY n`,
   },
   {
-    // Master e821edba7f (#10495) dates an undated fact by created_at: ACTIVE_CLAIMS selects COALESCE(valid_from, created_at) AS at,
-    // claimBucketSql buckets on it, and PAIR_JOIN orders pairs by at. Text rendered from master's claim-conflicts.ts.
     from: 'src/core/facts/claim-conflicts.ts:103 findClaimConflicts',
     member: 'listClaimConflictPairs',
     runs: [{ run: e => e.listClaimConflictPairs('s1', ['audit:a', 'audit:b'], 3), params: ['s1', ['audit:a', 'audit:b'], 3] }],
     text: `WITH f AS (
-  SELECT id, entity_slug, visibility, claim_metric, claim_value, claim_unit, claim_period, COALESCE(valid_from, created_at) AS at, source_markdown_slug, (CASE WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('annual', 'annually', 'yearly') THEN to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'YYYY') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('quarterly') THEN to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'YYYY-"Q"Q') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('monthly') THEN to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'YYYY-MM') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('weekly') THEN to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'IYYY-"W"IW') ELSE to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'YYYY-MM-DD') END) AS bucket
+  SELECT id, entity_slug, visibility, claim_metric, claim_value, claim_unit, claim_period, valid_from, source_markdown_slug, (CASE WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('annual', 'annually', 'yearly') THEN to_char((facts.valid_from AT TIME ZONE 'UTC'), 'YYYY') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('quarterly') THEN to_char((facts.valid_from AT TIME ZONE 'UTC'), 'YYYY-"Q"Q') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('monthly') THEN to_char((facts.valid_from AT TIME ZONE 'UTC'), 'YYYY-MM') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('weekly') THEN to_char((facts.valid_from AT TIME ZONE 'UTC'), 'IYYY-"W"IW') ELSE to_char((facts.valid_from AT TIME ZONE 'UTC'), 'YYYY-MM-DD') END) AS bucket
     FROM facts
    WHERE source_id = $1 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
      AND entity_slug IS NOT NULL AND claim_metric IS NOT NULL AND claim_value IS NOT NULL AND source <> ALL($2::text[]))
@@ -256,7 +246,7 @@ FROM f n JOIN f o
    AND o.claim_unit IS NOT DISTINCT FROM n.claim_unit AND o.claim_period IS NOT DISTINCT FROM n.claim_period
    AND o.bucket = n.bucket AND o.claim_value <> n.claim_value
    AND (NOT ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') OR (starts_with(COALESCE(o.source_markdown_slug, ''), 'memory/members/') OR COALESCE(o.source_markdown_slug, '') = 'memory/scope')) OR o.source_markdown_slug = n.source_markdown_slug)
-   AND (o.at < n.at OR (o.at = n.at AND o.id < n.id))
+   AND (o.valid_from < n.valid_from OR (o.valid_from = n.valid_from AND o.id < n.id))
  WHERE NOT EXISTS (SELECT 1 FROM decide_proposals p WHERE p.source_id = $1
          AND LEAST(p.new_fact_id, p.old_fact_id) = LEAST(n.id, o.id) AND GREATEST(p.new_fact_id, p.old_fact_id) = GREATEST(n.id, o.id))
    AND NOT EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'supersede_fact'
@@ -266,13 +256,11 @@ FROM f n JOIN f o
  LIMIT $3`,
   },
   {
-    // Master e821edba7f (#10495) dates an undated fact by created_at: ACTIVE_CLAIMS selects COALESCE(valid_from, created_at) AS at,
-    // claimBucketSql buckets on it, and PAIR_JOIN orders pairs by at. Text rendered from master's claim-conflicts.ts.
     from: 'src/core/facts/claim-conflicts.ts:112 findClaimConflicts',
     member: 'countClaimConflictPairs',
     runs: [{ run: e => e.countClaimConflictPairs('s1', ['audit:a', 'audit:b']), params: ['s1', ['audit:a', 'audit:b']] }],
     text: `WITH f AS (
-  SELECT id, entity_slug, visibility, claim_metric, claim_value, claim_unit, claim_period, COALESCE(valid_from, created_at) AS at, source_markdown_slug, (CASE WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('annual', 'annually', 'yearly') THEN to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'YYYY') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('quarterly') THEN to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'YYYY-"Q"Q') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('monthly') THEN to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'YYYY-MM') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('weekly') THEN to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'IYYY-"W"IW') ELSE to_char((COALESCE(facts.valid_from, facts.created_at) AT TIME ZONE 'UTC'), 'YYYY-MM-DD') END) AS bucket
+  SELECT id, entity_slug, visibility, claim_metric, claim_value, claim_unit, claim_period, valid_from, source_markdown_slug, (CASE WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('annual', 'annually', 'yearly') THEN to_char((facts.valid_from AT TIME ZONE 'UTC'), 'YYYY') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('quarterly') THEN to_char((facts.valid_from AT TIME ZONE 'UTC'), 'YYYY-"Q"Q') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('monthly') THEN to_char((facts.valid_from AT TIME ZONE 'UTC'), 'YYYY-MM') WHEN lower(btrim(COALESCE(facts.claim_period, ''))) IN ('weekly') THEN to_char((facts.valid_from AT TIME ZONE 'UTC'), 'IYYY-"W"IW') ELSE to_char((facts.valid_from AT TIME ZONE 'UTC'), 'YYYY-MM-DD') END) AS bucket
     FROM facts
    WHERE source_id = $1 AND expired_at IS NULL AND (valid_until IS NULL OR valid_until > now())
      AND entity_slug IS NOT NULL AND claim_metric IS NOT NULL AND claim_value IS NOT NULL AND source <> ALL($2::text[]))
@@ -282,7 +270,7 @@ FROM f n JOIN f o
    AND o.claim_unit IS NOT DISTINCT FROM n.claim_unit AND o.claim_period IS NOT DISTINCT FROM n.claim_period
    AND o.bucket = n.bucket AND o.claim_value <> n.claim_value
    AND (NOT ((starts_with(COALESCE(n.source_markdown_slug, ''), 'memory/members/') OR COALESCE(n.source_markdown_slug, '') = 'memory/scope') OR (starts_with(COALESCE(o.source_markdown_slug, ''), 'memory/members/') OR COALESCE(o.source_markdown_slug, '') = 'memory/scope')) OR o.source_markdown_slug = n.source_markdown_slug)
-   AND (o.at < n.at OR (o.at = n.at AND o.id < n.id))
+   AND (o.valid_from < n.valid_from OR (o.valid_from = n.valid_from AND o.id < n.id))
  WHERE NOT EXISTS (SELECT 1 FROM decide_proposals p WHERE p.source_id = $1
          AND LEAST(p.new_fact_id, p.old_fact_id) = LEAST(n.id, o.id) AND GREATEST(p.new_fact_id, p.old_fact_id) = GREATEST(n.id, o.id))
    AND NOT EXISTS (SELECT 1 FROM trust_proposals tp WHERE tp.status = 'pending' AND tp.action = 'supersede_fact'
@@ -290,19 +278,10 @@ FROM f n JOIN f o
          AND ((tp.target_id = o.id AND tp.related_id = n.id) OR (tp.target_id = n.id AND tp.related_id = o.id)))`,
   },
   {
-    // Main join (da99c637a7): the cli-members line's caller (claim-conflicts.ts:125 at de72811022) sorted `ORDER BY id
-    // COLLATE "C"`; the join re-applied that byte order to main's member, so the pin carries it too.
     from: 'src/core/facts/claim-conflicts.ts:125 runClaimConflicts',
-    member: 'listUnarchivedSourceRows',
-    runs: [{ run: e => e.listUnarchivedSourceRows(), params: undefined }],
-    // The byte-order pass (source-id-order-collation guard, commit 5065136f1f) added COLLATE "C" to the member's one read.
-    text: `SELECT id FROM sources WHERE NOT archived ORDER BY id COLLATE "C"`,
-  },
-  {
-    from: 'src/core/engine-sql/facts-trust.ts listAllUnarchivedSourceIds (the same read as listUnarchivedSourceRows, byte order)',
-    member: 'listAllUnarchivedSourceIds',
-    runs: [{ run: e => e.listAllUnarchivedSourceIds(), params: undefined }],
-    text: `SELECT id FROM sources WHERE NOT archived ORDER BY id COLLATE "C"`,
+    member: 'listUnarchivedSourceIds',
+    runs: [{ run: e => e.listUnarchivedSourceIds(), params: undefined }],
+    text: `SELECT id FROM sources WHERE NOT archived ORDER BY id`,
   },
 ];
 

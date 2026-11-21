@@ -105,13 +105,10 @@ export function renderAmbientInstructionBlock(opts: AmbientInstructionBlockOpts)
 }
 
 /** Read-splice-write helper (absent file → created with just the block).
- * Atomic via atomicWriteTextFile — symlinked dotfile-managed targets survive.
- * Byte-identical content skips the write (#10096): a current file behind a
- * symlink into a read-only directory converges; a stale one still fails. */
+ * Atomic via atomicWriteTextFile — symlinked dotfile-managed targets survive. */
 export function installAmbientWritebackBlockAt(path: string, body: string): void {
   const existing = existsSync(path) ? readFileSync(path, 'utf8') : '';
-  const next = spliceAmbientWritebackBlock(existing, body);
-  if (next !== existing) atomicWriteTextFile(path, next);
+  atomicWriteTextFile(path, spliceAmbientWritebackBlock(existing, body));
 }
 
 /** Read-strip-write helper. Absent file / no markers → `removed: false`;

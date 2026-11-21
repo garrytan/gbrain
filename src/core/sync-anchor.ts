@@ -15,7 +15,6 @@ import { isWithinRoot } from './sync-git.ts';
 import { serr } from './console-prefix.ts';
 import { SOURCE_CONFIG_OBJECT_SQL } from './source-config-sql.ts';
 import { sourceConfigText } from './source-rows.ts';
-import { syncRows } from './engine-sql/managed-sync-store.ts';
 
 // v0.18.0 Step 5: source-scoped sync state helpers. When opts.sourceId
 // is set, read/write the per-source row instead of the global config
@@ -239,6 +238,7 @@ export async function writeSyncAnchor(
 ): Promise<void> {
   return withCompanyBrainSource(engine, sourceId, async engine => {
   if (sourceId) {
+    const col = which === 'repo_path' ? 'local_path' : 'last_commit';
     // last_sync_at bookmarked on every last_commit advance.
     if (which === 'last_commit') {
       // Wave-D review (#4369 follow-up): guard the commit-anchor trio
@@ -264,9 +264,20 @@ export async function writeSyncAnchor(
           return;
         }
       }
-      const newestContentAt = newestContentEpochMs === undefined ? undefined
-        : newestContentEpochMs === null ? null : new Date(newestContentEpochMs).toISOString();
-      await engine.advanceSourceCommit(sourceId, value, newestContentAt);
+      if (newestContentEpochMs !== undefined) {
+        const iso = newestContentEpochMs === null
+          ? null
+          : new Date(newestContentEpochMs).toISOString();
+        await engine.executeRaw(
+          `UPDATE sources SET last_commit = $1, last_sync_at = now(), newest_content_at = $3 WHERE id = $2`,
+          [value, sourceId, iso],
+        );
+      } else {
+        await engine.executeRaw(
+          `UPDATE sources SET last_commit = $1, last_sync_at = now() WHERE id = $2`,
+          [value, sourceId],
+        );
+      }
       // GBRA-133 PR 2a: the host that advanced a classic source is the one whose resident notifier watches it.
       await (await import('./notifier/store.ts')).recordLocalSyncer(engine, sourceId);
     } else {
@@ -284,8 +295,10 @@ export async function writeSyncAnchor(
         );
         return;
       }
-      // The plain local_path write: no name and no federated change.
-      await engine.attachSourcePath(sourceId, value);
+      await engine.executeRaw(
+        `UPDATE sources SET ${col} = $1 WHERE id = $2`,
+        [value, sourceId],
+      );
     }
     return;
   }
@@ -453,7 +466,11 @@ export async function resolveSlugRootMode(
   if (opts.explicitGitRoot) {
     mode = 'git-root';
   } else {
-    const rows = await syncRows<{ one: number }>(engine, 'slug_prefix_probe', [opts.sourceId ?? 'default', `${escapeLike(opts.slugPrefix)}/%`]);
+    const rows = await engine.executeRaw<{ one: number }>(
+      `SELECT 1 AS one FROM pages
+        WHERE source_id = $1 AND deleted_at IS NULL AND slug LIKE $2 LIMIT 1`,
+      [opts.sourceId ?? 'default', `${escapeLike(opts.slugPrefix)}/%`],
+    );
     mode = rows.length > 0 ? 'git-root' : 'source-root';
   }
   if (opts.dryRun !== true) {

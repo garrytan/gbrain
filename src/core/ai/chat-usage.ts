@@ -16,9 +16,7 @@
  *   - prices the call from CANONICAL_PRICING (`estimateChatCostUsd`),
  *     including cache_read/cache_write tokens at the provider's cache rates
  *     when the table carries them (Anthropic), falling back to the input
- *     rate otherwise; the engine sink applies the operator's
- *     `pricing.overrides` on top, as the budget meter does. Unknown models
- *     record cost_usd = NULL (never a fake 0).
+ *     rate otherwise. Unknown models record cost_usd = NULL (never a fake 0).
  *   - forwards the record to the registered sink FIRE-AND-FORGET. Accounting
  *     is strictly fail-open: a sink error (missing table pre-migration,
  *     closed engine, disk pressure) must never break a chat call.
@@ -36,7 +34,7 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { canonicalLookup, priceAtPromptSize } from '../model-pricing.ts';
-import { overrideFor, priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
+import { priceFor, type PricingOverrides } from '../budget/reservation-cost.ts';
 import { embeddedEngineInScope } from '../engine-scope.ts';
 import { engineKey } from '../engine-key.ts';
 import type { BrainEngine } from '../engine.ts';
@@ -193,8 +191,6 @@ export function recordChatUsage(input: {
   provider?: string | null;
   /** An operation's own phase (`expansion`), over the ambient one. */
   phase?: string;
-  /** The call's known cost (a batch answer, billed at the batch rate), over the table price. */
-  cost_usd?: number;
   usage: {
     input_tokens: number;
     output_tokens: number;
@@ -210,10 +206,10 @@ export function recordChatUsage(input: {
   try {
     const { input_tokens, output_tokens, cache_read_tokens = 0, cache_write_tokens = 0 } = input.usage;
     const uncached = Math.max(0, input_tokens - cache_read_tokens - cache_write_tokens);
-    const cost_usd = input.cost_usd ?? estimateChatCostUsd(input.model, { ...input.usage, input_tokens: uncached });
+    const cost_usd = estimateChatCostUsd(input.model, { ...input.usage, input_tokens: uncached });
     if (pricedMeter) {
       const price = priceFor(input.model, 'chat', pricedMeter.pricing_overrides);
-      const meterCost = input.cost_usd !== undefined ? input.cost_usd : price === null ? null
+      const meterCost = price === null ? null
         : price.source === 'table' && cost_usd !== null ? cost_usd
         : (input_tokens * price.pricing.input + output_tokens * price.pricing.output) / 1_000_000;
       if (meterCost === null) pricedMeter.unpriced_calls = (pricedMeter.unpriced_calls ?? 0) + 1;
@@ -238,67 +234,14 @@ export function recordChatUsage(input: {
   }
 }
 
-/** How long a sink reuses the `pricing.overrides` it read before reading config again. */
-export const CHAT_USAGE_OVERRIDES_TTL_MS = 60_000;
-/** How long an engine's close waits for ledger rows still being written; a stalled write never holds the close past it. */
-export const CHAT_USAGE_DRAIN_TIMEOUT_MS = 5_000;
-
 /**
  * Standard sink: appends the record to chat_usage_log through the engine's
  * typed `logChatUsage` member (SQL in engine-sql/chat-usage.ts). Registered by
  * the engine factory (last engine created wins; multi-brain processes log
  * against the most recently created engine — documented best-effort).
- *
- * #10424: a model the operator priced with `pricing.overrides` is priced
- * here the way the budget meter prices it (`priceFor`: the override wins,
- * input and output tokens at its rates), so `get_usage` reports the spend
- * the meter caps. The sink reads the overrides at most once per
- * CHAT_USAGE_OVERRIDES_TTL_MS, never once per row; a failed read keeps the
- * table price (or NULL) the record arrived with, and the next row reads again.
- * Because a row waits for that read before its INSERT, the engine's close
- * awaits `drain()` so a row recorded just before it still lands, for at most
- * CHAT_USAGE_DRAIN_TIMEOUT_MS: a stalled write never holds the close.
  */
-export function makeEngineChatUsageSink(engine: Pick<BrainEngine, 'logChatUsage'> & {
-  getConfig?: (key: string) => Promise<string | null>;
-}): ChatUsageSink & { drain(timeoutMs?: number): Promise<void> } {
-  let cached: { overrides: Promise<PricingOverrides | undefined>; readAt: number } | null = null;
-  const pricingOverrides = (): Promise<PricingOverrides | undefined> => {
-    const getConfig = engine.getConfig;
-    if (!getConfig) return Promise.resolve(undefined);
-    const now = Date.now();
-    if (!cached || now - cached.readAt >= CHAT_USAGE_OVERRIDES_TTL_MS) {
-      const entry = {
-        readAt: now,
-        overrides: Promise.all([getConfig.call(engine, 'pricing.overrides'), import('../budget/budget-tracker.ts')])
-          .then(([raw, { parsePricingOverrides }]) => parsePricingOverrides(raw))
-          // silent-read-ok: a failed read prices nothing from overrides and is not cached, so the next row reads again
-          .catch(() => { if (cached === entry) cached = null; return undefined; }),
-      };
-      cached = entry;
-    }
-    return cached.overrides;
-  };
-  const pending = new Set<Promise<void>>();
-  const write = async (record: ChatUsageRecord): Promise<void> => {
-    const override = overrideFor(record.model, await pricingOverrides());
-    const r = override
-      ? { ...record, cost_usd: (record.input_tokens * override.input + record.output_tokens * override.output) / 1_000_000 }
-      : record;
+export function makeEngineChatUsageSink(engine: Pick<BrainEngine, 'logChatUsage'>): ChatUsageSink {
+  return async (r: ChatUsageRecord): Promise<void> => {
     await engine.logChatUsage(r);
   };
-  const sink = (record: ChatUsageRecord): Promise<void> => {
-    const write$ = write(record);
-    pending.add(write$);
-    const settle = () => { pending.delete(write$); };
-    write$.then(settle, settle);
-    return write$;
-  };
-  const drain = async (timeoutMs = CHAT_USAGE_DRAIN_TIMEOUT_MS): Promise<void> => {
-    if (!pending.size) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const deadline = new Promise<void>((done) => { timer = setTimeout(done, timeoutMs); timer.unref?.(); });
-    try { await Promise.race([Promise.allSettled([...pending]), deadline]); } finally { clearTimeout(timer); }
-  };
-  return Object.assign(sink, { drain });
 }

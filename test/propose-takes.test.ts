@@ -37,7 +37,6 @@ import { BudgetMeter } from '../src/core/cycle/budget-meter.ts';
 import { CYCLE_DEADLINE_RESERVE_MS } from '../src/core/cycle/base-phase.ts';
 import type { OperationContext } from '../src/core/operations.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
-import { withTakeProposalMembers } from './helpers/take-proposal-members.ts';
 import type { Page } from '../src/core/types.ts';
 
 // ─── Mock engine ────────────────────────────────────────────────────
@@ -54,7 +53,7 @@ function buildMockEngine(opts: {
   const captured: CapturedSql[] = [];
   const existing = opts.existingProposals ?? new Set<string>();
 
-  const engine = withTakeProposalMembers({
+  const engine = {
     kind: 'pglite',
     async listPages() {
       return opts.pages;
@@ -90,7 +89,7 @@ function buildMockEngine(opts: {
       // Other writes — return nothing.
       return [];
     },
-  } as unknown as BrainEngine);
+  } as unknown as BrainEngine;
 
   return { engine, captured };
 }
@@ -557,16 +556,15 @@ New prose appended here.`;
       buildPage({ slug: 'wiki/slow-b', body: 'page b' }),
     ];
     const { engine, captured } = buildMockEngine({ pages });
-    let clock = 1_000_000;
     let extractorCalls = 0;
     const extractor: ProposeTakesExtractor = async () => {
       extractorCalls++;
-      clock += 10;
+      await new Promise((r) => setTimeout(r, 10));
       return [{ claim_text: 'x', kind: 'take', holder: 'brain', weight: 0.5 }];
     };
     // 5ms deadline: page 1 processes (elapsed 0 at check), the 10ms extractor
-    // call advances the injected clock past the cap, page 2 is never scanned.
-    const result = await runPhaseProposeTakes(buildCtx(engine), { extractor, deadlineMs: 5, now: () => clock });
+    // call pushes elapsed past the cap, page 2 is never scanned.
+    const result = await runPhaseProposeTakes(buildCtx(engine), { extractor, deadlineMs: 5 });
 
     expect(result.status).toBe('warn');
     const details = result.details as Record<string, unknown>;
@@ -903,23 +901,14 @@ describe('deadlineAtMs threading through the phase (#4168)', () => {
       buildPage({ slug: 'wiki/prec-b', body: 'page b' }),
     ];
     const { engine } = buildMockEngine({ pages });
-    // Even if pre-loop async work stalls in wall time (the CI scheduling jitter
-    // that used to flake this 5ms test), the injected clock makes deadline
-    // accounting 100% deterministic.
-    (engine as { getConfig?: (k: string) => Promise<string | null> }).getConfig = async () => {
-      await new Promise((r) => setTimeout(r, 15));
-      return null;
-    };
-    let clock = 1_000_000;
     const extractor: ProposeTakesExtractor = async () => {
-      clock += 10;
+      await new Promise((r) => setTimeout(r, 10));
       return [];
     };
     const result = await runPhaseProposeTakes(buildCtx(engine), {
       extractor,
       deadlineMs: 5, // explicit override
-      deadlineAtMs: clock + 60 * 60 * 1000, // generous job budget must NOT mask it
-      now: () => clock,
+      deadlineAtMs: Date.now() + 60 * 60 * 1000, // generous job budget must NOT mask it
     });
     const details = result.details as Record<string, unknown>;
     expect(details.deadline_hit).toBe(true);
@@ -1194,11 +1183,11 @@ describe('cycle.propose_takes.enabled gate (#4102)', () => {
 describe('runPhaseProposeTakes — dry-run (#4823)', () => {
   function armedEngine(): { engine: BrainEngine; calls: () => number } {
     let calls = 0;
-    const engine = withTakeProposalMembers({
+    const engine = {
       kind: 'pglite',
       async executeRaw() { calls++; throw new Error('executeRaw must not run under dry-run'); },
       async listPages() { calls++; throw new Error('listPages must not run under dry-run'); },
-    } as unknown as BrainEngine);
+    } as unknown as BrainEngine;
     return { engine, calls: () => calls };
   }
   const meter = () => new BudgetMeter({ budgetUsd: 1, phase: 'propose_takes' });

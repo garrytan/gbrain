@@ -8,12 +8,14 @@ import { assertFactNotPurged } from './withdrawal.ts';
 import { cosineVerdict } from './capture-dedup.ts';
 import { interleaveFusion } from '../search/fusion-lists.ts';
 import { readSupersessionThreshold } from './supersession-threshold.ts';
+import { remoteProvenanceFloorSql } from '../search/private-visibility.ts';
 import { folderAccessForAll } from '../access/caller.ts';
 import { memberIdentity } from '../access/members.ts';
 import { ownerMemberId } from '../access/owner.ts';
 import { MEMBER_PAGE_PREFIX } from '../access/principals.ts';
+import { pageNotVisibleError } from '../persistence/page-visibility.ts';
 import { slugUnderBoundPrefixes } from '../ops/context.ts';
-import { ownedPageWithdrawalSubject } from '../access/member-facts.ts';
+import { ownedPageWithdrawalSubject, withdrawalReachedFactSql } from '../access/member-facts.ts';
 import { isHoldingSlug } from '../facts-fence.ts';
 import { sameClaimSlot } from './typed-claim.ts';
 
@@ -30,7 +32,7 @@ export interface SingleFactIntent {
    */
   page_slug?: string;
   /** A typed new fact's claim slot (remember): it never supersedes a typed fact in another slot (typed-claim.ts sameClaimSlot). Unset (untyped): not checked. */
-  slot?: { claim_metric: string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string | null };
+  slot?: { claim_metric: string | null; claim_unit: string | null; claim_period: string | null; valid_from: Date | string };
 }
 /** Preparation time kept back after the embed (a quarter of what is left, at most this): the dedup reads still run. */
 const EMBED_RESERVE_MS = 5_000;
@@ -54,9 +56,8 @@ export async function prepareFactEmbedding(fact: string, signal?: AbortSignal, d
   return { embedding: null, embedding_model: null, degraded: true };
 }
 /**
- * `excludePrivate`: the caller cannot read private pages. It gets the plain fact_withdrawn refusal with no `withdrawn`
- * detail, whether the withdrawn rows sit on pages it can read, on pages it cannot read, or on no page at all, so the
- * refusal never tells those cases apart and never carries anything read from a page the caller may not see.
+ * `excludePrivate`: the caller cannot read private pages. A withdrawal whose withdrawn rows all sit on pages it
+ * cannot read is refused exactly as a page it may not see is, so the refusal never confirms a claim it cannot see.
  * `remote`: GST-2346, a remote save onto a member page meets only memberPageWithdrawal's withdrawals.
  */
 export async function assertFactNotWithdrawn(engine: BrainEngine, sourceId: string, input: SingleFactIntent, opts: { excludePrivate?: boolean; remote?: boolean } = {}): Promise<void> {
@@ -94,21 +95,18 @@ async function memberPageWithdrawal(engine: BrainEngine, sourceId: string, input
 }
 
 /**
- * The refusal for a claim `isFactWithdrawn` matched. A caller that is neither remote (`remote: true`) nor barred from
- * private pages (`excludePrivate`) gets the `withdrawn` detail from the withdrawal ledger alone (never a purge): the most specific subject first, then the newest
- * withdrawal. It covers the exact normalized claim only. Any other caller gets the plain refusal with no detail, whether
- * the withdrawn rows sit on pages it can read, on pages it cannot read, or on no page at all, so the refusal never tells
- * those cases apart and never carries anything read from a page the caller may not see.
+ * The refusal for a claim `isFactWithdrawn` matched. `withdrawn` comes from the withdrawal ledger alone (never a purge):
+ * the most specific subject first, then the newest withdrawal, among withdrawals the caller can see the withdrawn rows of
+ * (or that no row backs). It covers the exact normalized claim only.
  */
-export async function factWithdrawnRefusal(engine: BrainEngine, sourceId: string, input: SingleFactIntent, opts: { excludePrivate?: boolean; remote?: boolean } = {}): Promise<OperationError> {
-  // A caller that cannot read private pages gets the same plain refusal for every withdrawal (see assertFactNotWithdrawn).
-  // A remote caller gets no detail, even where an operator relaxed remote page privacy (excludePrivate off).
-  if (opts.excludePrivate === true || opts.remote === true) return withdrawnRefusal(undefined);
-  const met = await engine.readClaimWithdrawal({
-    sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug,
-    ownPage: ownedPageWithdrawalSubject(input.page_slug), excludePrivate: false,
-  });
-  return withdrawnRefusal(met.row ?? undefined);
+export async function factWithdrawnRefusal(engine: BrainEngine, sourceId: string, input: SingleFactIntent, opts: { excludePrivate?: boolean } = {}): Promise<OperationError> {
+  const spec = { sourceId, visibility: input.visibility, fact: input.fact, entitySlug: input.entity_slug, ownedPage: ownedPageWithdrawalSubject(input.page_slug), excludePrivate: opts.excludePrivate === true };
+  if (opts.excludePrivate) {
+    const backing = await engine.readFactWithdrawnBacking(spec);
+    if (backing.hidden && !backing.visible) return pageNotVisibleError();
+  }
+  const row = await engine.readFactWithdrawnRow(spec);
+  return withdrawnRefusal(row ?? undefined);
 }
 export const CANDIDATE_FUSION_KEY = 'facts.candidate_fusion';
 export type CandidateFusion = 'rrf_free' | 'interleave';

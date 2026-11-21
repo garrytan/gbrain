@@ -43,8 +43,6 @@ export interface CliSpawnOpts {
   home?: string;
   /** SIGTERM the child after this long (SIGKILL +2s later). Default 60000. */
   timeoutMs?: number;
-  /** Text piped to the child's stdin; null keeps an open pipe nothing writes to; without it stdin is /dev/null. */
-  stdin?: string | null;
 }
 
 /**
@@ -79,22 +77,6 @@ export function _setSpawnTarget(cmd: readonly string[] | null): void {
 }
 
 /**
- * The test process env without DATABASE_URL and GBRAIN_DATABASE_URL. A test
- * that spawns the CLI directly (spawnSync) spreads this instead of
- * process.env, so a Postgres test run cannot send the child's writes to the
- * Postgres test database instead of the test's own PGLite brain.
- */
-export function envWithoutDatabaseUrl(): Record<string, string> {
-  const env: Record<string, string> = {};
-  for (const [k, v] of Object.entries(process.env)) {
-    if (v !== undefined) env[k] = v;
-  }
-  delete env.DATABASE_URL;
-  delete env.GBRAIN_DATABASE_URL;
-  return env;
-}
-
-/**
  * Drop every PATH entry that holds a `gbrain` binary outside this repo. A
  * globally installed gbrain (e.g. ~/.bun/bin/gbrain) otherwise reaches the
  * child: `setup` finds it, succeeds and writes a brain, and later cases see
@@ -108,7 +90,12 @@ function withoutForeignGbrain(path: string): string {
 }
 
 function buildEnv(opts?: CliSpawnOpts): Record<string, string> {
-  const env = envWithoutDatabaseUrl();
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(process.env)) {
+    if (v !== undefined) env[k] = v;
+  }
+  delete env.DATABASE_URL;
+  delete env.GBRAIN_DATABASE_URL;
   delete env.GBRAIN_REMOTE_CLIENT_SECRET;
   env.GBRAIN_SKIP_STARTUP_HOOKS = '1';
   if (env.PATH !== undefined) env.PATH = withoutForeignGbrain(env.PATH);
@@ -127,8 +114,8 @@ function buildEnv(opts?: CliSpawnOpts): Record<string, string> {
 
 // Wrapper exists so `Child` is the exact inferred Subprocess specialization
 // (stdout/stderr typed as ReadableStream) without naming Bun generics.
-function spawnChild(cmd: string[], env: Record<string, string>, cwd: string, stdin?: string | null) {
-  return Bun.spawn({ cmd, env, cwd, stdin: stdin === undefined ? 'ignore' : stdin === null ? 'pipe' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+function spawnChild(cmd: string[], env: Record<string, string>, cwd: string) {
+  return Bun.spawn({ cmd, env, cwd, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
 }
 type Child = ReturnType<typeof spawnChild>;
 
@@ -143,7 +130,7 @@ async function spawnOnce(
   // GBRAIN_DATABASE_URL un-hermeticizes every consumer). The wrapper this
   // helper replaced passed the flag for the same reason.
   const prefix = spawnTargetOverride ?? [process.execPath, '--no-env-file', CLI_PATH];
-  const proc = spawnChild([...prefix, ...args], buildEnv(opts), opts?.cwd ?? REPO_ROOT, opts?.stdin);
+  const proc = spawnChild([...prefix, ...args], buildEnv(opts), opts?.cwd ?? REPO_ROOT);
   onSpawn?.(proc);
   const timeoutMs = opts?.timeoutMs ?? 60_000;
   const term = setTimeout(() => {

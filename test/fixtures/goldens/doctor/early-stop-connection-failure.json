@@ -154,22 +154,6 @@
       "status": "ok"
     },
     {
-      "elapsed_ms": "<volatile>",
-      "message": "No skill-saved hooks (GBRAIN_HOME/.gbrain/hooks/skill-saved.d/ does not exist)",
-      "name": "skill_save_hooks",
-      "readiness_state": "not_applicable",
-      "severity": "info",
-      "status": "ok"
-    },
-    {
-      "elapsed_ms": "<volatile>",
-      "message": "Personal skill follow is not enrolled on this machine",
-      "name": "skill_follow_health",
-      "readiness_state": "not_applicable",
-      "severity": "info",
-      "status": "ok"
-    },
-    {
       "details": {
         "enabled": false,
         "out_of_band_settable": true,
@@ -377,14 +361,6 @@
       "elapsed_ms": "<volatile>",
       "message": "No agent dead ends in the last 7 days (0 non-success event(s) logged).",
       "name": "agent_contract",
-      "status": "ok"
-    },
-    {
-      "elapsed_ms": "<volatile>",
-      "message": "Not applicable: Rust engine shadow mode is off for this brain.",
-      "name": "rust_engine_addon",
-      "readiness_state": "not_applicable",
-      "severity": "info",
       "status": "ok"
     },
     {

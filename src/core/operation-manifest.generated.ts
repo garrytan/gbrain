@@ -124,11 +124,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Typed claim period, e.g. monthly.",
         "fullSurfaceOnly": true
-      },
-      "facet": {
-        "type": "string",
-        "description": "Profile facet (diet, allergy, size.shoe, brand, style, constraint, schedule, household, instruction, other); no entity: your own profile.",
-        "fullSurfaceOnly": true
       }
     },
     "mutating": true,
@@ -144,8 +139,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "fact"
       ]
     },
-    "area": "memory-verbs",
-    "effect": "brain"
+    "area": "memory-verbs"
   },
   {
     "name": "entity",
@@ -193,8 +187,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "name"
       ]
     },
-    "area": "memory-verbs",
-    "effect": "read"
+    "area": "memory-verbs"
   },
   {
     "name": "synthesize",
@@ -229,8 +222,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "question"
       ]
     },
-    "area": "memory-verbs",
-    "effect": "read"
+    "area": "memory-verbs"
   },
   {
     "name": "forget",
@@ -265,8 +257,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "destructiveHint": true,
       "idempotentHint": true
     },
-    "area": "memory-verbs",
-    "effect": "brain"
+    "area": "memory-verbs"
   },
   {
     "name": "get_page",
@@ -388,7 +379,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "grep": {
         "type": "string",
-        "description": "Only the paragraphs containing this text (case-insensitive substring, not a regex; an inner \"a|b\" also matches either side), with line numbers and total_matches.",
+        "description": "Only the paragraphs containing this text (case-insensitive substring, not a regex), with line numbers and total_matches.",
         "fullSurfaceOnly": true
       },
       "context": {
@@ -452,8 +443,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "put_page",
@@ -552,8 +542,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ],
       "stdin": "content"
     },
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "delete_page",
@@ -585,10 +574,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "purge": {
         "type": "boolean",
         "description": "Hard-delete after coordinated artifact removal (no 72h recovery; status purged). Honored only for the trusted local CLI; remote/MCP callers get permission_denied (a non-boolean value is invalid_params) and keep the soft-delete path."
-      },
-      "approval_id": {
-        "type": "string",
-        "description": "After policy_approval_required and the owner's approval: the approval id, on the same call."
       }
     },
     "mutating": true,
@@ -599,9 +584,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "pages",
-    "effect": "brain",
-    "policyVerb": "delete"
+    "area": "pages"
   },
   {
     "name": "list_pages",
@@ -678,8 +661,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "list"
     },
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "restore_page",
@@ -721,8 +703,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "purge_deleted_pages",
@@ -737,10 +718,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "yes": {
         "type": "boolean",
         "description": "Consent to the irreversible brain-wide purge. Ask the user first."
-      },
-      "approval_id": {
-        "type": "string",
-        "description": "After policy_approval_required and the owner's approval: the approval id, on the same call."
       }
     },
     "mutating": true,
@@ -759,9 +736,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "purge-deleted",
       "hidden": true
     },
-    "area": "pages",
-    "effect": "brain",
-    "policyVerb": "delete"
+    "area": "pages"
   },
   {
     "name": "capture",
@@ -868,8 +843,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "capture",
       "hidden": true
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "fetch",
@@ -910,8 +884,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "id"
       ]
     },
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "find_pages",
@@ -952,8 +925,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "pattern"
       ]
     },
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "edit_page",
@@ -1026,8 +998,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "append_page",
@@ -1086,8 +1057,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "put_pages",
@@ -1154,8 +1124,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "area": "pages",
     "cliHints": {
       "name": "put-pages"
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "begin_page_upload",
@@ -1204,8 +1173,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "upload_page_part",
@@ -1236,8 +1204,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "get_page_upload",
@@ -1253,8 +1220,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": false,
     "scope": "write",
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "commit_page_upload",
@@ -1297,8 +1263,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "abort_page_upload",
@@ -1314,8 +1279,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "get_write_request",
@@ -1342,8 +1306,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "positional": [
         "request_id"
       ]
-    },
-    "effect": "read"
+    }
   },
   {
     "name": "list_write_requests",
@@ -1371,8 +1334,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "area": "pages",
     "cliHints": {
       "name": "write-requests"
-    },
-    "effect": "read"
+    }
   },
   {
     "name": "list_write_conflicts",
@@ -1400,8 +1362,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "area": "pages",
     "cliHints": {
       "name": "write-conflicts"
-    },
-    "effect": "read"
+    }
   },
   {
     "name": "cancel_write_request",
@@ -1423,8 +1384,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "positional": [
         "request_id"
       ]
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "search",
@@ -1564,8 +1524,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "query"
       ]
     },
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "query",
@@ -1740,7 +1699,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "autocut": {
         "type": "boolean",
-        "description": "Off by default in every mode. true (or config search.autocut true) trims at the steepest score drop; can drop relevant hits on multi-part questions.",
+        "description": "Default on (never empty); false: full top-K for breadth.",
         "fullSurfaceOnly": true
       },
       "relational": {
@@ -1780,8 +1739,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "query"
       ]
     },
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "assemble_evidence",
@@ -1847,8 +1805,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "assemble evidence",
       "readOnlyHint": true
     },
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "search_stats",
@@ -1864,8 +1821,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "admin",
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "search_modes",
@@ -1875,8 +1831,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "read",
     "mutating": false,
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "search_tune",
@@ -1886,8 +1841,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Read-only tuning recommendations derived from the last 7 days of search telemetry: what should change, why, and the paste-ready config command per recommendation — relay them to the user. Applying is CLI-only by design [CDX-21]: this op NEVER mutates config.",
     "params": {},
     "scope": "admin",
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "cache_stats",
@@ -1897,8 +1851,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Semantic query-cache introspection: resolved knobs (enabled, similarity threshold, TTL) plus row counts and total hits. Read-only; clearing/pruning the cache stays on the CLI.",
     "params": {},
     "scope": "admin",
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "search_exact",
@@ -1967,8 +1920,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "phrase"
       ]
     },
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "rate_answer",
@@ -2003,8 +1955,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "answer_id",
         "rating"
       ]
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "search_by_image",
@@ -2050,8 +2001,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "search-by-image"
     },
-    "area": "search",
-    "effect": "read"
+    "area": "search"
   },
   {
     "name": "add_tag",
@@ -2093,8 +2043,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "tag"
       ]
     },
-    "area": "tags",
-    "effect": "brain"
+    "area": "tags"
   },
   {
     "name": "remove_tag",
@@ -2136,8 +2085,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "tag"
       ]
     },
-    "area": "tags",
-    "effect": "brain"
+    "area": "tags"
   },
   {
     "name": "get_tags",
@@ -2159,8 +2107,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "tags",
-    "effect": "read"
+    "area": "tags"
   },
   {
     "name": "add_link",
@@ -2215,8 +2162,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "to"
       ]
     },
-    "area": "links",
-    "effect": "brain"
+    "area": "links"
   },
   {
     "name": "remove_link",
@@ -2259,8 +2205,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "to"
       ]
     },
-    "area": "links",
-    "effect": "brain"
+    "area": "links"
   },
   {
     "name": "get_links",
@@ -2329,8 +2274,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "links",
-    "effect": "read"
+    "area": "links"
   },
   {
     "name": "get_backlinks",
@@ -2398,8 +2342,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "links",
-    "effect": "read"
+    "area": "links"
   },
   {
     "name": "list_link_sources",
@@ -2412,8 +2355,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "link-sources"
     },
-    "area": "links",
-    "effect": "read"
+    "area": "links"
   },
   {
     "name": "traverse_graph",
@@ -2478,8 +2420,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "links",
-    "effect": "read"
+    "area": "links"
   },
   {
     "name": "wanted_pages",
@@ -2511,8 +2452,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "wanted"
     },
-    "area": "links",
-    "effect": "read"
+    "area": "links"
   },
   {
     "name": "add_timeline_entry",
@@ -2568,8 +2508,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "summary"
       ]
     },
-    "area": "timeline",
-    "effect": "brain"
+    "area": "timeline"
   },
   {
     "name": "get_timeline",
@@ -2635,90 +2574,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "timeline",
-    "effect": "read"
-  },
-  {
-    "name": "find_conflicts",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "retrieval",
-    "description": "Zero-LLM conflict view of one entity: attributes where notes or facts give 2+ values, newest first with page#paragraph or fact citations. Call before stating a disputed fact. Paid judge: find_contradictions.",
-    "params": {
-      "slug": {
-        "type": "string",
-        "required": true,
-        "description": "Entity page slug, e.g. companies/acme-example."
-      },
-      "source_id": {
-        "type": "string",
-        "description": "Read only this source.",
-        "fullSurfaceOnly": true
-      },
-      "limit": {
-        "type": "number",
-        "description": "Max conflicts (default 20, max 100).",
-        "fullSurfaceOnly": true
-      }
-    },
-    "scope": "read",
-    "annotations": {
-      "title": "find_conflicts (zero LLM)",
-      "readOnlyHint": true
-    },
-    "cliHints": {
-      "name": "conflicts",
-      "positional": [
-        "slug"
-      ]
-    },
-    "area": "timeline",
-    "effect": "read"
-  },
-  {
-    "name": "entity_timeline",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "retrieval",
-    "description": "Zero-LLM dated history of one entity: timeline entries, mentions on other pages, and dated facts (superseded/ended marked), oldest first with citations. One page only: get_timeline.",
-    "params": {
-      "slug": {
-        "type": "string",
-        "required": true,
-        "description": "Entity page slug, e.g. people/alice-example."
-      },
-      "after": {
-        "type": "string",
-        "description": "Events on or after YYYY-MM-DD."
-      },
-      "before": {
-        "type": "string",
-        "description": "Events on or before YYYY-MM-DD."
-      },
-      "source_id": {
-        "type": "string",
-        "description": "Read only this source.",
-        "fullSurfaceOnly": true
-      },
-      "limit": {
-        "type": "number",
-        "description": "Max events, newest kept (default 50, max 200).",
-        "fullSurfaceOnly": true
-      }
-    },
-    "scope": "read",
-    "annotations": {
-      "title": "entity_timeline (zero LLM)",
-      "readOnlyHint": true
-    },
-    "cliHints": {
-      "name": "entity-timeline",
-      "positional": [
-        "slug"
-      ]
-    },
-    "area": "timeline",
-    "effect": "read"
+    "area": "timeline"
   },
   {
     "name": "get_stats",
@@ -2744,8 +2600,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "stats"
     },
-    "area": "admin",
-    "effect": "read"
+    "area": "admin"
   },
   {
     "name": "get_health",
@@ -2758,8 +2613,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "health"
     },
-    "area": "admin",
-    "effect": "read"
+    "area": "admin"
   },
   {
     "name": "run_doctor",
@@ -2786,8 +2640,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "localOnly": false,
-    "area": "admin",
-    "effect": "read"
+    "area": "admin"
   },
   {
     "name": "get_brain_health",
@@ -2797,8 +2650,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Brain health as bands for agents without admin scope: write capacity (ok, low or critical, with a days band) and counts of write failures, ghost pages and unsearchable chunks as bands, for the sources you can read. No slugs. Cached 60 s.",
     "params": {},
     "scope": "read",
-    "area": "admin",
-    "effect": "read"
+    "area": "admin"
   },
   {
     "name": "get_versions",
@@ -2847,8 +2699,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "revert_version",
@@ -2897,19 +2748,17 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "version_id"
       ]
     },
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "get_brain_identity",
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page; known_names_v1: the known_names op). Read-scope.",
+    "description": "Brain identity + counters for thin-client banner — remote callers see counters confined to their source grant. Returns version, engine kind, page/chunk counts and capabilities (large_pages_v1: windowed get_page). Read-scope.",
     "params": {},
     "scope": "read",
-    "area": "identity",
-    "effect": "read"
+    "area": "identity"
   },
   {
     "name": "quarantine_list",
@@ -2935,8 +2784,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "admin",
-    "area": "admin",
-    "effect": "read"
+    "area": "admin"
   },
   {
     "name": "get_write_attribution",
@@ -2978,8 +2826,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "admin",
-    "effect": "read"
+    "area": "admin"
   },
   {
     "name": "confirm_memory",
@@ -2996,8 +2843,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "write",
-    "area": "memory",
-    "effect": "brain"
+    "area": "memory"
   },
   {
     "name": "promote_guest_note",
@@ -3034,8 +2880,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "promote_guest_note",
       "hidden": true
     },
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "list_skills",
@@ -3081,8 +2926,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "skills",
       "positional": []
     },
-    "area": "skills",
-    "effect": "read"
+    "area": "skills"
   },
   {
     "name": "get_skill",
@@ -3141,8 +2985,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "name"
       ]
     },
-    "area": "skills",
-    "effect": "read"
+    "area": "skills"
   },
   {
     "name": "list_brain_skillpack",
@@ -3159,8 +3002,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "brain-skillpack",
       "positional": []
     },
-    "area": "skills",
-    "effect": "read"
+    "area": "skills"
   },
   {
     "name": "advisor",
@@ -3175,8 +3017,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "advisor",
       "hidden": true
     },
-    "area": "advisor",
-    "effect": "read"
+    "area": "advisor"
   },
   {
     "name": "get_status_snapshot",
@@ -3187,8 +3028,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "params": {},
     "scope": "admin",
     "localOnly": false,
-    "area": "admin",
-    "effect": "read"
+    "area": "admin"
   },
   {
     "name": "get_skill_asset",
@@ -3244,8 +3084,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Path in that revision manifest."
       }
     },
-    "area": "skills",
-    "effect": "read"
+    "area": "skills"
   },
   {
     "name": "put_skill",
@@ -3320,8 +3159,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Complete closure: path, content, encoding (utf8/base64), file_class, audience, media_type, depends_on."
       }
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "delete_skill",
@@ -3366,8 +3204,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "delete-skill",
       "positional": []
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "set_skill_policy",
@@ -3399,8 +3236,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "version:1, enabled, classes, audiences, requirements, allow_follow."
       }
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "get_skill_policy",
@@ -3423,8 +3259,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Source whose publication policy is reviewed."
       }
     },
-    "area": "skills",
-    "effect": "read"
+    "area": "skills"
   },
   {
     "name": "get_skill_retention",
@@ -3450,8 +3285,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Canonical source to inspect."
       }
     },
-    "area": "skills",
-    "effect": "read"
+    "area": "skills"
   },
   {
     "name": "prune_skill_revisions",
@@ -3477,8 +3311,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Canonical source to prune."
       }
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "retain_skill_revision",
@@ -3528,8 +3361,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Pin lifetime greater than zero and at most 24 hours."
       }
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "import_skill_proposal",
@@ -3611,8 +3443,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Reviewed current SHA-256 hashes for every affected file and skillpack.json; null denotes an absent file."
       }
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "join_brain",
@@ -3640,8 +3471,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Explicit approved:true and optional source_ids narrowing."
       }
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "sync_brain_skills",
@@ -3675,8 +3505,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Optional issued batch token and exact delivery evidence for this installation, never proof of native use."
       }
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "leave_brain",
@@ -3704,8 +3533,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Current enrollment epoch; a previous installation cannot leave its replacement."
       }
     },
-    "area": "skills",
-    "effect": "brain"
+    "area": "skills"
   },
   {
     "name": "sync_brain",
@@ -3745,8 +3573,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "sync",
       "hidden": true
     },
-    "area": "sync",
-    "effect": "brain"
+    "area": "sync"
   },
   {
     "name": "put_raw_data",
@@ -3772,8 +3599,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "pages",
-    "effect": "brain"
+    "area": "pages"
   },
   {
     "name": "get_raw_data",
@@ -3795,8 +3621,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "resolve_slugs",
@@ -3816,8 +3641,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "get_chunks",
@@ -3857,8 +3681,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "whois",
@@ -3892,47 +3715,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "query"
       ]
     },
-    "area": "pages",
-    "effect": "read"
-  },
-  {
-    "name": "known_names",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "retrieval",
-    "scope": "read",
-    "description": "Every name the brain knows a person by (title, aliases, X handles) on the pages this caller may read, with a digest for caching, so a skill or document can be checked for private names on the caller's own machine before it is shared. Pass if_digest and brain_scope from the last complete read to get unchanged instead of the list. An error means the names could not be checked.",
-    "params": {
-      "source_id": {
-        "type": "string",
-        "description": "One source; default every source this caller may read ('__all__')."
-      },
-      "types": {
-        "type": "array",
-        "minItems": 1,
-        "items": {
-          "type": "string"
-        },
-        "description": "Page types; default the schema pack's person-like types, e.g. ['person','company']."
-      },
-      "if_digest": {
-        "type": "string",
-        "description": "digest of the last complete read; with a matching brain_scope the reply is unchanged."
-      },
-      "brain_scope": {
-        "type": "string",
-        "description": "brain_scope of the last complete read."
-      },
-      "cursor": {
-        "type": "string",
-        "description": "next_cursor of the previous page."
-      }
-    },
-    "cliHints": {
-      "name": "known-names"
-    },
-    "area": "pages",
-    "effect": "read"
+    "area": "pages"
   },
   {
     "name": "log_ingest",
@@ -3966,8 +3749,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "ingest",
-    "effect": "brain"
+    "area": "ingest"
   },
   {
     "name": "get_ingest_log",
@@ -3982,8 +3764,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
-    "area": "ingest",
-    "effect": "read"
+    "area": "ingest"
   },
   {
     "name": "get_usage",
@@ -3998,8 +3779,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "admin",
-    "area": "admin",
-    "effect": "read"
+    "area": "admin"
   },
   {
     "name": "file_list",
@@ -4015,8 +3795,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "localOnly": true,
-    "area": "files",
-    "effect": "read"
+    "area": "files"
   },
   {
     "name": "file_upload",
@@ -4037,8 +3816,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "admin",
     "localOnly": true,
-    "area": "files",
-    "effect": "brain"
+    "area": "files"
   },
   {
     "name": "file_url",
@@ -4054,8 +3832,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "localOnly": true,
-    "area": "files",
-    "effect": "read"
+    "area": "files"
   },
   {
     "name": "file_register",
@@ -4099,8 +3876,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "verify"
       ]
     },
-    "area": "files",
-    "effect": "brain"
+    "area": "files"
   },
   {
     "name": "file_verify",
@@ -4127,8 +3903,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "verify"
       ]
     },
-    "area": "files",
-    "effect": "read"
+    "area": "files"
   },
   {
     "name": "storage_find",
@@ -4176,8 +3951,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "query"
       ]
     },
-    "area": "storage",
-    "effect": "read"
+    "area": "storage"
   },
   {
     "name": "storage_get",
@@ -4199,8 +3973,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "id"
       ]
     },
-    "area": "storage",
-    "effect": "read"
+    "area": "storage"
   },
   {
     "name": "storage_list",
@@ -4248,8 +4021,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "storage-list"
     },
-    "area": "storage",
-    "effect": "read"
+    "area": "storage"
   },
   {
     "name": "storage_register",
@@ -4278,8 +4050,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "storage-register",
       "stdin": "card"
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "storage_update",
@@ -4328,8 +4099,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "positional": [
         "id"
       ]
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "reveal_secret",
@@ -4351,698 +4121,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "reveal-secret",
       "hidden": true
-    },
-    "effect": "read"
-  },
-  {
-    "name": "check_claims",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "retrieval",
-    "description": "Check the numbers in a draft against allowed-claims pages (type: facts, claims: allowed) before stating them. Per claim: supported (with the cited dated line), conflicts (lines that say another number) or not_found, which means no allowed claim covers it, not that it is false.",
-    "params": {
-      "text": {
-        "type": "string",
-        "required": true,
-        "description": "The draft to check (max 20000 characters)."
-      },
-      "source_id": {
-        "type": "string",
-        "description": "One source, or '__all__'."
-      }
-    },
-    "scope": "read",
-    "cliHints": {
-      "hidden": true
-    },
-    "area": "search",
-    "effect": "read"
-  },
-  {
-    "name": "correct",
-    "mutating": true,
-    "idempotent": true,
-    "writeInference": "none",
-    "outputRedaction": "no_stored_text",
-    "description": "Only when the user states a standing rule (rule, required): saves it and replaces fact_id with corrected_fact (or withdraws it); over MCP it often waits for owner approval first. Fact fix with no rule: remember with replaces. Branch on state and next.",
-    "params": {
-      "rule": {
-        "type": "string",
-        "description": "Required; the user's words."
-      },
-      "fact_id": {
-        "type": "string",
-        "description": "The wrong fact."
-      },
-      "corrected_fact": {
-        "type": "string",
-        "description": "The right fact."
-      },
-      "entity": {
-        "type": "string",
-        "description": "Subject slug."
-      },
-      "receipt_id": {
-        "type": "string",
-        "description": "Alone: that receipt's status."
-      },
-      "scope": {
-        "type": "string",
-        "enum": [
-          "me",
-          "team"
-        ],
-        "description": "me (default) or team.",
-        "fullSurfaceOnly": true
-      },
-      "checks": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "question": {
-              "type": "string"
-            },
-            "expect": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "reject": {
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            }
-          }
-        },
-        "description": "Regression checks for gbrain rules check: [{question, expect[], reject[]}].",
-        "fullSurfaceOnly": true
-      },
-      "provenance": {
-        "type": "string",
-        "description": "Where the user said it.",
-        "fullSurfaceOnly": true
-      },
-      "content_origin": {
-        "type": "string",
-        "enum": [
-          "user_said",
-          "tool_output",
-          "inferred"
-        ],
-        "description": "user_said only; tool_output and inferred are refused.",
-        "fullSurfaceOnly": true
-      },
-      "resume": {
-        "type": "boolean",
-        "description": "With receipt_id: run the steps not yet committed.",
-        "fullSurfaceOnly": true
-      },
-      "source_id": {
-        "type": "string",
-        "description": "Write source.",
-        "fullSurfaceOnly": true
-      },
-      "request_id": {
-        "type": "string",
-        "description": "Reuse only to retry.",
-        "fullSurfaceOnly": true
-      }
-    },
-    "callShape": "{\"rule\":\"Never call alice-example the CTO.\",\"fact_id\":\"42\",\"corrected_fact\":\"Alice-example is VP Engineering.\",\"entity\":\"people/alice-example\"}",
-    "scope": "write",
-    "cliHints": {
-      "hidden": true
-    },
-    "annotations": {
-      "title": "correct",
-      "idempotentHint": true
-    },
-    "area": "correct",
-    "effect": "brain"
-  },
-  {
-    "name": "policy_check",
-    "description": "Before an outside action for the user (send, spend, delete, sign up, call, publish), ask if their agent policy allows it: allow, ask, deny or none. Ask the user first when requires_approval is true. To hold a spend, call policy_reserve.",
-    "params": {
-      "verb": {
-        "type": "string",
-        "required": true,
-        "enum": [
-          "send",
-          "publish",
-          "spend",
-          "delete",
-          "sign_up",
-          "call",
-          "book",
-          "cancel",
-          "dispute",
-          "submit",
-          "return",
-          "use",
-          "renew",
-          "remind",
-          "other"
-        ],
-        "description": "The outside action."
-      },
-      "amount": {
-        "type": "number",
-        "description": "Money involved, with currency."
-      },
-      "currency": {
-        "type": "string",
-        "description": "Three-letter currency code for amount, like USD."
-      },
-      "merchant": {
-        "type": "string",
-        "description": "Merchant or service, when a rule may name it."
-      },
-      "to": {
-        "type": "string",
-        "enum": [
-          "self",
-          "household",
-          "known",
-          "new"
-        ],
-        "description": "Who it reaches: self, household, known or new."
-      }
-    },
-    "callShape": "{\"verb\":\"spend\",\"amount\":60,\"currency\":\"USD\",\"merchant\":\"acme-example\"}",
-    "scope": "read",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": {
-      "exempt": "derived decision fields (rule id, revision, state) from the owner-approved policy; no page text"
-    },
-    "cliHints": {
-      "name": "policy-check",
-      "hidden": true
-    },
-    "annotations": {
-      "title": "policy_check",
-      "readOnlyHint": true
-    },
-    "area": "agent-policy",
-    "effect": "read"
-  },
-  {
-    "name": "agent_policy",
-    "description": "The user's agent policy rules that apply to you, as rows, with its state, revision and enforcement mode; call policy_check for one action.",
-    "params": {},
-    "scope": "read",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": {
-      "exempt": "the owner-approved rules written for agents to read, as rows; never the page"
-    },
-    "cliHints": {
-      "name": "agent-policy",
-      "hidden": true
-    },
-    "annotations": {
-      "title": "agent_policy",
-      "readOnlyHint": true
-    },
-    "area": "agent-policy",
-    "effect": "read"
-  },
-  {
-    "name": "policy_snapshot",
-    "description": "The served-policy snapshot a harness policy hook reads (served.json): the rules, enforcement mode and tool map that apply to you, for a client with no local brain.",
-    "params": {},
-    "scope": "read",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": {
-      "exempt": "the owner-approved rules, mode and tool map, projected to the scopes this caller may read; never the policy page"
-    },
-    "cliHints": {
-      "name": "policy-snapshot",
-      "hidden": true
-    },
-    "annotations": {
-      "title": "policy_snapshot",
-      "readOnlyHint": true
-    },
-    "area": "agent-policy",
-    "effect": "read"
-  },
-  {
-    "name": "capabilities",
-    "description": "Which gbrain ops this installation serves and this connection can call now, listed or not, with the fix for each one that is not callable.",
-    "params": {
-      "ops": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        },
-        "description": "Op names to check (default: policy_check, agent_policy, capabilities)."
-      }
-    },
-    "scope": "read",
-    "mutating": false,
-    "idempotent": true,
-    "agentCallable": true,
-    "outputRedaction": "no_stored_text",
-    "annotations": {
-      "title": "capabilities (what this connection can call)",
-      "readOnlyHint": true
-    },
-    "area": "discovery",
-    "effect": "read"
-  },
-  {
-    "name": "log_action",
-    "description": "After you act for the user outside this brain (send, spend, cancel...), record it. An amount needs evidence (a page slug showing it) or estimated: true. action_id settles a policy_reserve hold. Retry with the same request_id.",
-    "params": {
-      "verb": {
-        "type": "string",
-        "required": true,
-        "enum": [
-          "send",
-          "publish",
-          "spend",
-          "delete",
-          "sign_up",
-          "call",
-          "book",
-          "cancel",
-          "dispute",
-          "submit",
-          "return",
-          "use",
-          "renew",
-          "remind",
-          "other"
-        ],
-        "description": "The outside action."
-      },
-      "summary": {
-        "type": "string",
-        "description": "What was done (≤200 chars; required when new)."
-      },
-      "status": {
-        "type": "string",
-        "enum": [
-          "proposed",
-          "approved",
-          "done",
-          "failed",
-          "cancelled",
-          "reversed"
-        ],
-        "description": "Default done."
-      },
-      "purpose": {
-        "type": "string",
-        "enum": [
-          "buy",
-          "pay"
-        ],
-        "description": "For spend: buy or pay."
-      },
-      "counterparty": {
-        "type": "string",
-        "description": "Merchant, service or person."
-      },
-      "harness": {
-        "type": "string",
-        "description": "The agent or harness that acted.",
-        "fullSurfaceOnly": true
-      },
-      "at": {
-        "type": "string",
-        "description": "When it happened (ISO time; default now).",
-        "fullSurfaceOnly": true
-      },
-      "currency": {
-        "type": "string",
-        "description": "Three-letter code for spent or saved."
-      },
-      "spent": {
-        "type": "number",
-        "description": "Money spent."
-      },
-      "saved": {
-        "type": "number",
-        "description": "Money saved, with saved_period."
-      },
-      "saved_period": {
-        "type": "string",
-        "enum": [
-          "one_time",
-          "monthly",
-          "yearly"
-        ],
-        "description": "Never annualized."
-      },
-      "estimated": {
-        "type": "boolean",
-        "description": "The amount is an estimate."
-      },
-      "minutes_saved": {
-        "type": "number",
-        "description": "Minutes saved; an estimate until the user confirms it."
-      },
-      "evidence": {
-        "type": "array",
-        "items": {
-          "type": "object",
-          "properties": {
-            "ref": {
-              "type": "string"
-            },
-            "note": {
-              "type": "string"
-            }
-          }
-        },
-        "description": "Page slugs (evidence when readable) or URLs."
-      },
-      "approval_by": {
-        "type": "string",
-        "enum": [
-          "owner",
-          "policy",
-          "none"
-        ],
-        "description": "Who approved it: owner, policy or none.",
-        "fullSurfaceOnly": true
-      },
-      "approval_rule": {
-        "type": "string",
-        "description": "The policy rule id that allowed it.",
-        "fullSurfaceOnly": true
-      },
-      "policy_revision": {
-        "type": "string",
-        "description": "The policy revision policy_check returned.",
-        "fullSurfaceOnly": true
-      },
-      "cost_usd": {
-        "type": "number",
-        "description": "What the agent run cost, as reported by the harness.",
-        "fullSurfaceOnly": true
-      },
-      "supersedes": {
-        "type": "string",
-        "description": "The action_id this entry corrects.",
-        "fullSurfaceOnly": true
-      },
-      "tool_use_id": {
-        "type": "string",
-        "description": "The harness tool call this records; a done record replaces what gbrain's policy hook recorded for that call and counts at least the amount the hook held.",
-        "fullSurfaceOnly": true
-      },
-      "action_id": {
-        "type": "string",
-        "description": "An action you logged or reserved, to move on."
-      },
-      "request_id": {
-        "type": "string",
-        "description": "A UUID; reuse it only to replay the same call."
-      },
-      "owner_only": {
-        "type": "boolean",
-        "description": "Readable by the owner member only.",
-        "fullSurfaceOnly": true
-      }
-    },
-    "callShape": "{\"verb\":\"cancel\",\"summary\":\"Cancelled the acme-example trial\",\"counterparty\":\"acme-example\",\"saved\":12,\"currency\":\"USD\",\"saved_period\":\"monthly\",\"evidence\":[{\"ref\":\"inbox/acme-example-cancel\"}],\"request_id\":\"<uuid>\"}",
-    "scope": "write",
-    "mutating": true,
-    "idempotent": true,
-    "outputRedaction": {
-      "exempt": "derived ledger fields (action id, status, claim basis, which evidence refs resolved); no page text"
-    },
-    "cliHints": {
-      "name": "log-action",
-      "hidden": true
-    },
-    "annotations": {
-      "title": "log_action (action ledger)"
-    },
-    "area": "action-ledger",
-    "effect": "brain"
-  },
-  {
-    "name": "ledger",
-    "description": "Totals of the outside actions you can read for a window: minutes saved (confirmed by the user vs estimated), spent and saved per currency split by evidenced, user_confirmed and estimated, by verb and by counterparty, plus live budget holds. Computed by gbrain; a window too large to read returns state partial and the narrower call.",
-    "params": {
-      "since": {
-        "type": "string",
-        "description": "Start: <n>d (default 30d) or an ISO date, at most 3660 days back."
-      },
-      "verb": {
-        "type": "string",
-        "enum": [
-          "send",
-          "publish",
-          "spend",
-          "delete",
-          "sign_up",
-          "call",
-          "book",
-          "cancel",
-          "dispute",
-          "submit",
-          "return",
-          "use",
-          "renew",
-          "remind",
-          "other"
-        ],
-        "description": "Only this verb."
-      },
-      "counterparty": {
-        "type": "string",
-        "description": "Only this counterparty."
-      }
-    },
-    "scope": "read",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": {
-      "exempt": "derived totals over actions the caller can read; no page text"
-    },
-    "cliHints": {
-      "name": "ledger-totals",
-      "hidden": true
-    },
-    "annotations": {
-      "title": "ledger (action totals)",
-      "readOnlyHint": true
-    },
-    "area": "action-ledger",
-    "effect": "read"
-  },
-  {
-    "name": "get_action",
-    "description": "Read one logged action by action_id or by the request_id you sent. After a lost response, call this instead of acting again.",
-    "params": {
-      "action_id": {
-        "type": "string",
-        "description": "actions/YYYY/MM/<id>."
-      },
-      "request_id": {
-        "type": "string",
-        "description": "The request_id you sent."
-      }
-    },
-    "callShape": "{\"request_id\":\"<the uuid you sent with log_action>\"}",
-    "scope": "read",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": {
-      "exempt": "the fields of one action page the caller can already read with get_page (verb, status, amounts, minutes, claim basis, approval, readers, and the agent-written summary and evidence refs, which are the page body in practice); no fingerprints"
-    },
-    "cliHints": {
-      "name": "get-action",
-      "hidden": true
-    },
-    "annotations": {
-      "title": "get_action",
-      "readOnlyHint": true
-    },
-    "area": "action-ledger",
-    "effect": "read"
-  },
-  {
-    "name": "ledger_entries",
-    "description": "List the outside actions you can read in a window, newest first: verb, status, amounts, minutes saved, claim basis and approval per action. Filter by verb, status, counterparty or harness; pass next_cursor back for the next page. A window too large to read returns state partial and the narrower call.",
-    "params": {
-      "since": {
-        "type": "string",
-        "description": "Start: <n>d (default 30d) or an ISO date, at most 3660 days back."
-      },
-      "verb": {
-        "type": "string",
-        "enum": [
-          "send",
-          "publish",
-          "spend",
-          "delete",
-          "sign_up",
-          "call",
-          "book",
-          "cancel",
-          "dispute",
-          "submit",
-          "return",
-          "use",
-          "renew",
-          "remind",
-          "other"
-        ],
-        "description": "Only this verb."
-      },
-      "status": {
-        "type": "string",
-        "enum": [
-          "proposed",
-          "approved",
-          "done",
-          "failed",
-          "cancelled",
-          "reversed"
-        ],
-        "description": "Only this status."
-      },
-      "counterparty": {
-        "type": "string",
-        "description": "Only this counterparty."
-      },
-      "harness": {
-        "type": "string",
-        "description": "Only actions this agent or harness logged."
-      },
-      "limit": {
-        "type": "number",
-        "description": "Entries per page, 1 to 200 (default 50)."
-      },
-      "cursor": {
-        "type": "string",
-        "description": "next_cursor from the previous page, sent with the same filters."
-      }
-    },
-    "scope": "read",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": {
-      "exempt": "the fields of action pages the caller can already read with get_page (verb, status, amounts, minutes, claim basis, approval, readers, and the agent-written summary and evidence refs, which are the page body in practice); no fingerprints"
-    },
-    "cliHints": {
-      "name": "ledger-entries",
-      "hidden": true
-    },
-    "annotations": {
-      "title": "ledger_entries (list ledger actions)",
-      "readOnlyHint": true
-    },
-    "area": "action-ledger",
-    "effect": "read"
-  },
-  {
-    "name": "policy_reserve",
-    "description": "Before a spend, check the agent policy with its day, week and month budgets and hold the amount for 24 hours, in one step, so two agents cannot both use the last of a budget. Returns the policy_check answer and the reservation; settle it with log_action {action_id, status: \"done\", spent} after you act (with no amount the held amount is recorded as an estimate). A deny holds nothing.",
-    "params": {
-      "verb": {
-        "type": "string",
-        "required": true,
-        "enum": [
-          "send",
-          "publish",
-          "spend",
-          "delete",
-          "sign_up",
-          "call",
-          "book",
-          "cancel",
-          "dispute",
-          "submit",
-          "return",
-          "use",
-          "renew",
-          "remind",
-          "other"
-        ],
-        "description": "The outside action."
-      },
-      "amount": {
-        "type": "number",
-        "required": true,
-        "description": "The amount to hold."
-      },
-      "currency": {
-        "type": "string",
-        "required": true,
-        "description": "Three-letter currency code, like USD."
-      },
-      "summary": {
-        "type": "string",
-        "required": true,
-        "description": "What the agent is about to do, at most 200 characters."
-      },
-      "merchant": {
-        "type": "string",
-        "description": "Merchant or service, when a rule may name it."
-      },
-      "to": {
-        "type": "string",
-        "enum": [
-          "self",
-          "household",
-          "known",
-          "new"
-        ],
-        "description": "Who it reaches: self, household, known or new."
-      },
-      "purpose": {
-        "type": "string",
-        "enum": [
-          "buy",
-          "pay"
-        ],
-        "description": "For spend: buy or pay."
-      },
-      "harness": {
-        "type": "string",
-        "description": "The agent or harness that will act."
-      },
-      "request_id": {
-        "type": "string",
-        "description": "A UUID; reuse it only to replay the same call."
-      },
-      "owner_only": {
-        "type": "boolean",
-        "description": "Label the hold readable by the owner member only."
-      },
-      "dispatch": {
-        "type": "boolean",
-        "description": "You act right after this answer: the hold counts until log_action settles it, never expiring, so a lost result never leaves the budget."
-      }
-    },
-    "callShape": "{\"verb\":\"spend\",\"amount\":40,\"currency\":\"USD\",\"merchant\":\"acme-example\",\"summary\":\"Reorder printer ink\",\"request_id\":\"<uuid>\"}",
-    "scope": "write",
-    "mutating": true,
-    "idempotent": true,
-    "outputRedaction": {
-      "exempt": "derived decision and budget fields from the owner-approved policy and the caller's readable actions; no page text"
-    },
-    "cliHints": {
-      "name": "policy-reserve",
-      "hidden": true
-    },
-    "annotations": {
-      "title": "policy_reserve (budget hold)"
-    },
-    "area": "agent-policy",
-    "effect": "brain"
+    }
   },
   {
     "name": "submit_job",
@@ -5088,8 +4167,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "admin",
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "get_job",
@@ -5098,7 +4176,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Get job status and details by ID. Remote callers see only the jobs they submitted, unless bound to the brain owner.",
+    "description": "Get job status and details by ID. Agent-scoped tokens (no admin) see only jobs they own.",
     "params": {
       "id": {
         "type": "number",
@@ -5108,8 +4186,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "agentCallable": true,
-    "area": "jobs",
-    "effect": "read"
+    "area": "jobs"
   },
   {
     "name": "wait_job",
@@ -5118,7 +4195,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Wait until a job is completed, failed, dead or cancelled (at most 55 s per call), then return it like get_job plus terminal. terminal: false means it is still running: call again. Remote callers wait only on the jobs they submitted, unless bound to the brain owner.",
+    "description": "Wait until a job is completed, failed, dead or cancelled (at most 55 s per call), then return it like get_job plus terminal. terminal: false means it is still running: call again. Agent-scoped tokens (no admin) wait only on jobs they own.",
     "params": {
       "id": {
         "type": "number",
@@ -5132,8 +4209,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "agentCallable": true,
-    "area": "jobs",
-    "effect": "read"
+    "area": "jobs"
   },
   {
     "name": "list_jobs",
@@ -5142,7 +4218,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "List background jobs with optional status/queue/name filters; pass fields to project each job to the columns you need. Use when checking queued or failed work. Needs admin scope; remote callers (agent-scoped tokens too) see only the jobs they submitted, unless bound to the brain owner.",
+    "description": "List background jobs with optional status/queue/name filters; pass fields to project each job to the columns you need. Use when checking queued or failed work. Needs admin scope (agent-scoped tokens see only jobs they own).",
     "params": {
       "status": {
         "type": "string",
@@ -5178,8 +4254,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "agentCallable": true,
-    "area": "jobs",
-    "effect": "read"
+    "area": "jobs"
   },
   {
     "name": "cancel_job",
@@ -5198,8 +4273,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "admin",
     "agentCallable": true,
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "retry_job",
@@ -5217,8 +4291,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "admin",
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "get_job_progress",
@@ -5227,7 +4300,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "admin-scoped job introspection: job params and results are operator data, not retrieved brain text"
     },
-    "description": "Get structured progress for a running job. Remote callers see only the jobs they submitted, unless bound to the brain owner.",
+    "description": "Get structured progress for a running job. Agent-scoped tokens (no admin) see only jobs they own.",
     "params": {
       "id": {
         "type": "number",
@@ -5237,8 +4310,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "agentCallable": true,
-    "area": "jobs",
-    "effect": "read"
+    "area": "jobs"
   },
   {
     "name": "pause_job",
@@ -5256,8 +4328,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "admin",
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "resume_job",
@@ -5275,8 +4346,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "admin",
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "replay_job",
@@ -5299,8 +4369,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "mutating": true,
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "send_job_message",
@@ -5328,8 +4397,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "mutating": true,
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "submit_agent",
@@ -5377,8 +4445,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "agent",
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "get_agent_job",
@@ -5394,8 +4461,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "agent",
-    "area": "jobs",
-    "effect": "read"
+    "area": "jobs"
   },
   {
     "name": "get_job_stats",
@@ -5416,8 +4482,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "admin",
-    "area": "jobs",
-    "effect": "read"
+    "area": "jobs"
   },
   {
     "name": "watch_job",
@@ -5427,7 +4492,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "watch bookkeeping: job, request and cron ids, states and times, never retrieved brain text"
     },
-    "description": "This tool notifies you: it has gbrain wake this conversation through Wakeshift when job id finishes (completed, failed, dead or cancelled), so you can stop polling. Call it right after submitting a long job, then end your turn or keep working. The wake names the job and says to call get_job for the result; it carries no page text. Remote callers watch only the jobs they submitted, unless bound to the brain owner. If no wake arrives, call wait_job.",
+    "description": "This tool notifies you: it has gbrain wake this conversation through Wakeshift when job id finishes (completed, failed, dead or cancelled), so you can stop polling. Call it right after submitting a long job, then end your turn or keep working. The wake names the job and says to call get_job for the result; it carries no page text. Agent-scoped tokens watch only jobs they own. If no wake arrives, call wait_job.",
     "params": {
       "id": {
         "type": "number",
@@ -5453,8 +4518,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "hidden": true
     },
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "watch_write_request",
@@ -5490,8 +4554,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "hidden": true
     },
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "watch_cron",
@@ -5526,8 +4589,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "hidden": true
     },
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "accept_wakeshift_terms",
@@ -5551,8 +4613,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "hidden": true
     },
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "list_watches",
@@ -5569,8 +4630,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "hidden": true
     },
-    "area": "jobs",
-    "effect": "read"
+    "area": "jobs"
   },
   {
     "name": "unwatch",
@@ -5605,8 +4665,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "hidden": true
     },
-    "area": "jobs",
-    "effect": "brain"
+    "area": "jobs"
   },
   {
     "name": "find_orphans",
@@ -5650,8 +4709,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "orphans",
       "hidden": true
     },
-    "area": "links",
-    "effect": "read"
+    "area": "links"
   },
   {
     "name": "rank_entities",
@@ -5699,8 +4757,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "rank-entities"
     },
-    "area": "links",
-    "effect": "read"
+    "area": "links"
   },
   {
     "name": "get_calibration_profile",
@@ -5715,8 +4772,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "description": "Holder slug, e.g. 'self' or 'people/charlie-example'. Defaults to config emotional_weight.user_holder, else 'self', when omitted."
       }
     },
-    "area": "insights",
-    "effect": "read"
+    "area": "insights"
   },
   {
     "name": "takes_list",
@@ -5775,8 +4831,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "takes-list"
     },
-    "area": "takes",
-    "effect": "read"
+    "area": "takes"
   },
   {
     "name": "takes_search",
@@ -5815,8 +4870,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "query"
       ]
     },
-    "area": "takes",
-    "effect": "read"
+    "area": "takes"
   },
   {
     "name": "think",
@@ -5871,8 +4925,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ],
       "hidden": true
     },
-    "area": "takes",
-    "effect": "brain"
+    "area": "takes"
   },
   {
     "name": "takes_scorecard",
@@ -5915,8 +4968,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "takes-scorecard"
     },
-    "area": "takes",
-    "effect": "read"
+    "area": "takes"
   },
   {
     "name": "takes_calibration",
@@ -5938,8 +4990,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "takes-calibration"
     },
-    "area": "takes",
-    "effect": "read"
+    "area": "takes"
   },
   {
     "name": "takes_add",
@@ -6009,8 +5060,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "mutating": true,
-    "area": "takes",
-    "effect": "brain"
+    "area": "takes"
   },
   {
     "name": "takes_update",
@@ -6064,8 +5114,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "mutating": true,
-    "area": "takes",
-    "effect": "brain"
+    "area": "takes"
   },
   {
     "name": "takes_resolve",
@@ -6135,8 +5184,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "mutating": true,
-    "area": "takes",
-    "effect": "brain"
+    "area": "takes"
   },
   {
     "name": "takes_supersede",
@@ -6211,8 +5259,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "write",
     "mutating": true,
-    "area": "takes",
-    "effect": "brain"
+    "area": "takes"
   },
   {
     "name": "takes_remove",
@@ -6252,8 +5299,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "mutating": true,
     "localOnly": true,
-    "area": "takes",
-    "effect": "brain"
+    "area": "takes"
   },
   {
     "name": "takes_rebuild",
@@ -6276,8 +5322,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "scope": "write",
     "mutating": true,
     "localOnly": true,
-    "area": "takes",
-    "effect": "brain"
+    "area": "takes"
   },
   {
     "name": "whoami",
@@ -6290,8 +5335,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "whoami"
     },
-    "area": "identity",
-    "effect": "read"
+    "area": "identity"
   },
   {
     "name": "sources_add",
@@ -6331,8 +5375,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "sources_add",
       "hidden": true
     },
-    "area": "sources",
-    "effect": "brain"
+    "area": "sources"
   },
   {
     "name": "sources_list",
@@ -6351,8 +5394,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "sources_list",
       "hidden": true
     },
-    "area": "sources",
-    "effect": "read"
+    "area": "sources"
   },
   {
     "name": "sources_remove",
@@ -6384,8 +5426,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "sources_remove",
       "hidden": true
     },
-    "area": "sources",
-    "effect": "brain"
+    "area": "sources"
   },
   {
     "name": "sources_status",
@@ -6405,8 +5446,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "sources_status",
       "hidden": true
     },
-    "area": "sources",
-    "effect": "read"
+    "area": "sources"
   },
   {
     "name": "sources_inspect",
@@ -6452,8 +5492,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "sources_inspect",
       "hidden": true
-    },
-    "effect": "read"
+    }
   },
   {
     "name": "sources_resolve_path",
@@ -6481,8 +5520,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "sources_resolve_path",
       "hidden": true
     },
-    "area": "sources",
-    "effect": "read"
+    "area": "sources"
   },
   {
     "name": "request_tools",
@@ -6510,8 +5548,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
-    "mutating": true,
-    "effect": "brain"
+    "mutating": true
   },
   {
     "name": "get_recent_salience",
@@ -6548,8 +5585,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "salience",
       "hidden": true
     },
-    "area": "insights",
-    "effect": "read"
+    "area": "insights"
   },
   {
     "name": "find_anomalies",
@@ -6578,8 +5614,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "anomalies",
       "hidden": true
     },
-    "area": "insights",
-    "effect": "read"
+    "area": "insights"
   },
   {
     "name": "get_recent_transcripts",
@@ -6614,8 +5649,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "transcripts",
       "hidden": true
     },
-    "area": "insights",
-    "effect": "read"
+    "area": "insights"
   },
   {
     "name": "connectors_status",
@@ -6641,8 +5675,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "connectors_status",
       "hidden": true
-    },
-    "effect": "read"
+    }
   },
   {
     "name": "connector_sync",
@@ -6682,8 +5715,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "connector_sync",
       "hidden": true
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "chronicle_day",
@@ -6717,8 +5749,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "date"
       ]
     },
-    "area": "chronicle",
-    "effect": "read"
+    "area": "chronicle"
   },
   {
     "name": "chronicle_on_this_day",
@@ -6740,8 +5771,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "on-this-day"
     },
-    "area": "chronicle",
-    "effect": "read"
+    "area": "chronicle"
   },
   {
     "name": "chronicle_since",
@@ -6771,8 +5801,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "date"
       ]
     },
-    "area": "chronicle",
-    "effect": "read"
+    "area": "chronicle"
   },
   {
     "name": "chronicle_last_seen",
@@ -6798,8 +5827,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "entity"
       ]
     },
-    "area": "chronicle",
-    "effect": "read"
+    "area": "chronicle"
   },
   {
     "name": "ontology_get",
@@ -6833,8 +5861,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "entity"
       ]
     },
-    "area": "ontology",
-    "effect": "read"
+    "area": "ontology"
   },
   {
     "name": "ontology_propose",
@@ -6892,8 +5919,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "value"
       ]
     },
-    "area": "ontology",
-    "effect": "brain"
+    "area": "ontology"
   },
   {
     "name": "ontology_dimensions",
@@ -6906,8 +5932,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "ontology-dimensions"
     },
-    "area": "ontology",
-    "effect": "read"
+    "area": "ontology"
   },
   {
     "name": "ontology_conflicts",
@@ -6925,8 +5950,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "ontology-contradictions"
     },
-    "area": "ontology",
-    "effect": "read"
+    "area": "ontology"
   },
   {
     "name": "volunteer_chronicle",
@@ -6952,8 +5976,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "orient"
     },
-    "area": "chronicle",
-    "effect": "read"
+    "area": "chronicle"
   },
   {
     "name": "chronicle_backfill",
@@ -6996,8 +6019,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "chronicle-backfill"
     },
-    "area": "chronicle",
-    "effect": "brain"
+    "area": "chronicle"
   },
   {
     "name": "volunteer_context",
@@ -7064,8 +6086,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "volunteer-context",
       "stdin": "window"
     },
-    "area": "insights",
-    "effect": "read"
+    "area": "insights"
   },
   {
     "name": "extract_entities",
@@ -7094,8 +6115,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "extract-entities"
     },
-    "area": "entities",
-    "effect": "brain"
+    "area": "entities"
   },
   {
     "name": "extraction_pending",
@@ -7142,8 +6162,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "extraction-pending"
     },
-    "area": "entities",
-    "effect": "read"
+    "area": "entities"
   },
   {
     "name": "extraction_review",
@@ -7188,8 +6207,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "action"
       ]
     },
-    "area": "entities",
-    "effect": "brain"
+    "area": "entities"
   },
   {
     "name": "entity_identity_link",
@@ -7230,8 +6248,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "entities",
-    "effect": "brain"
+    "area": "entities"
   },
   {
     "name": "entity_identity_unlink",
@@ -7264,8 +6281,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "slug"
       ]
     },
-    "area": "entities",
-    "effect": "brain"
+    "area": "entities"
   },
   {
     "name": "entity_identity_list",
@@ -7287,8 +6303,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "entity-identity-list"
     },
-    "area": "entities",
-    "effect": "read"
+    "area": "entities"
   },
   {
     "name": "extract_facts",
@@ -7322,7 +6337,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "valid_from": {
         "type": "string",
-        "description": "#4206: ISO 8601 event time for the extracted facts — use when the turn is historical (importing an old transcript) so facts do not get stamped with import time. Fallback only: a date the extractor derives from the turn itself wins. Omitted: the event date stays unknown."
+        "description": "#4206: ISO 8601 event time for the extracted facts — use when the turn is historical (importing an old transcript) so facts do not get stamped with import time. Fallback only: a date the extractor derives from the turn itself wins. Default: now()."
       },
       "source_slug": {
         "type": "string",
@@ -7335,8 +6350,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "memory",
-    "effect": "brain"
+    "area": "memory"
   },
   {
     "name": "recall",
@@ -7361,7 +6375,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       },
       "query": {
         "type": "string",
-        "description": "Search pages and rank facts."
+        "description": "Also search pages (results[])."
       },
       "budget_tokens": {
         "type": "number",
@@ -7391,11 +6405,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "since": {
         "type": "string",
         "description": "ISO 8601 or \"8 hours ago\"."
-      },
-      "include_undated": {
-        "type": "boolean",
-        "description": "With since: also facts with no event date saved inside the window.",
-        "fullSurfaceOnly": true
       },
       "session_id": {
         "type": "string",
@@ -7469,8 +6478,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "recall (memory read)",
       "readOnlyHint": true
     },
-    "area": "memory-verbs",
-    "effect": "read"
+    "area": "memory-verbs"
   },
   {
     "name": "context_pack",
@@ -7565,23 +6573,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
         "type": "string",
         "description": "Source to try first (thin clients send .gbrain-source here); never narrows.",
         "fullSurfaceOnly": true
-      },
-      "profile": {
-        "type": "boolean",
-        "description": "true: add your own profile (facets, constraints, relationships, preferences).",
-        "fullSurfaceOnly": true
-      },
-      "include_rules": {
-        "type": "boolean",
-        "description": "true: add your confirmed standing rules (rules field).",
-        "fullSurfaceOnly": true,
-        "actsWhenTrue": true
-      },
-      "at_risk": {
-        "type": "boolean",
-        "description": "true: add what needs you this week at home and on your teams (at_risk field).",
-        "fullSurfaceOnly": true,
-        "actsWhenTrue": true
       }
     },
     "scope": "read",
@@ -7593,8 +6584,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "context_pack (boundary bundle)",
       "readOnlyHint": true
     },
-    "area": "memory-verbs",
-    "effect": "read"
+    "area": "memory-verbs"
   },
   {
     "name": "delta",
@@ -7668,8 +6658,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "delta (what changed since)",
       "readOnlyHint": true
     },
-    "area": "memory-verbs",
-    "effect": "read"
+    "area": "memory-verbs"
   },
   {
     "name": "forget_fact",
@@ -7694,8 +6683,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "memory",
-    "effect": "brain"
+    "area": "memory"
   },
   {
     "name": "purge_fact",
@@ -7770,8 +6758,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "purge-fact",
       "hidden": true
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "list_page_purges",
@@ -7802,8 +6789,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "list-page-purges",
       "hidden": true
-    },
-    "effect": "read"
+    }
   },
   {
     "name": "unpurge_page",
@@ -7835,8 +6821,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "unpurge-page",
       "hidden": true
-    },
-    "effect": "brain"
+    }
   },
   {
     "name": "memory_recall",
@@ -7889,8 +6874,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "memory_recall (QM memory read)",
       "readOnlyHint": true
     },
-    "area": "memory",
-    "effect": "read"
+    "area": "memory"
   },
   {
     "name": "memory_write",
@@ -7955,8 +6939,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "memory_write (QM memory write)",
       "idempotentHint": true
     },
-    "area": "memory",
-    "effect": "brain"
+    "area": "memory"
   },
   {
     "name": "memory_propose",
@@ -8035,8 +7018,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "memory_propose (QM proposed write)",
       "idempotentHint": true
     },
-    "area": "memory",
-    "effect": "brain"
+    "area": "memory"
   },
   {
     "name": "get_memory_settings",
@@ -8049,8 +7031,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "area": "memory-settings",
     "cliHints": {
       "name": "memory-settings"
-    },
-    "effect": "read"
+    }
   },
   {
     "name": "set_memory_writeback",
@@ -8077,8 +7058,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "area": "memory-settings",
-    "publishGateKey": "mcp.publish_memory_settings",
-    "effect": "brain"
+    "publishGateKey": "mcp.publish_memory_settings"
   },
   {
     "name": "memory_conversation_mode",
@@ -8100,8 +7080,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "write",
-    "area": "memory-settings",
-    "effect": "brain"
+    "area": "memory-settings"
   },
   {
     "name": "find_contradictions",
@@ -8145,8 +7124,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "find-contradictions"
     },
-    "area": "insights",
-    "effect": "read"
+    "area": "insights"
   },
   {
     "name": "find_experts",
@@ -8183,15 +7161,14 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       ],
       "hidden": true
     },
-    "area": "insights",
-    "effect": "read"
+    "area": "insights"
   },
   {
     "name": "find_trajectory",
     "mutating": false,
     "idempotent": true,
     "outputRedaction": "retrieval",
-    "description": "Return the chronological claim trajectory for an entity (typed metric values over time, plus auto-detected regressions and narrative drift). Use this when the user asks 'how has Acme's MRR trended', 'show me what alice-example said about runway over time', 'is this founder consistent', 'find regressions for fund-a's portfolio', or wants a time-series view of an entity's structured claims. Returns `{points: [{fact_id, valid_from, metric, value, unit, period, text, source_session, source_markdown_slug}], regressions: [{metric, from_value, from_date, to_value, to_date, delta_pct, direction: 'down'|'up'}], drift_score: number|null, schema_version: 1}`. A regression is a 10% drop, or a 10% rise for a lower-is-better metric (burn, churn, cac, cost, expense, loss, latency, payback, debt; not a name that also says savings, recovered, reduction or avoided). Drift score 0 = stable narrative, 1 = every consecutive claim is unrelated; null when fewer than 3 typed points exist. Visibility-filtered for remote callers (world-only); source-scoped by the caller's OAuth source binding. Pair with `gbrain founder scorecard <slug>` for an aggregated rollup of the same data.",
+    "description": "Return the chronological claim trajectory for an entity (typed metric values over time, plus auto-detected regressions and narrative drift). Use this when the user asks 'how has Acme's MRR trended', 'show me what alice-example said about runway over time', 'is this founder consistent', 'find regressions for fund-a's portfolio', or wants a time-series view of an entity's structured claims. Returns `{points: [{fact_id, valid_from, metric, value, unit, period, text, source_session, source_markdown_slug}], regressions: [{metric, from_value, from_date, to_value, to_date, delta_pct}], drift_score: number|null, schema_version: 1}`. Drift score 0 = stable narrative, 1 = every consecutive claim is unrelated; null when fewer than 3 typed points exist. Visibility-filtered for remote callers (world-only); source-scoped by the caller's OAuth source binding. Pair with `gbrain founder scorecard <slug>` for an aggregated rollup of the same data.",
     "scope": "read",
     "params": {
       "entity_slug": {
@@ -8227,8 +7204,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "cliHints": {
       "name": "find-trajectory"
     },
-    "area": "insights",
-    "effect": "read"
+    "area": "insights"
   },
   {
     "name": "code_callers",
@@ -8260,8 +7236,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_callers",
       "hidden": true
     },
-    "area": "code",
-    "effect": "read"
+    "area": "code"
   },
   {
     "name": "code_callees",
@@ -8293,8 +7268,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_callees",
       "hidden": true
     },
-    "area": "code",
-    "effect": "read"
+    "area": "code"
   },
   {
     "name": "code_def",
@@ -8322,8 +7296,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_def",
       "hidden": true
     },
-    "area": "code",
-    "effect": "read"
+    "area": "code"
   },
   {
     "name": "code_refs",
@@ -8351,8 +7324,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_refs",
       "hidden": true
     },
-    "area": "code",
-    "effect": "read"
+    "area": "code"
   },
   {
     "name": "code_blast",
@@ -8388,8 +7360,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_blast",
       "hidden": true
     },
-    "area": "code",
-    "effect": "read"
+    "area": "code"
   },
   {
     "name": "code_flow",
@@ -8425,8 +7396,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_flow",
       "hidden": true
     },
-    "area": "code",
-    "effect": "read"
+    "area": "code"
   },
   {
     "name": "code_traversal_cache_clear",
@@ -8450,8 +7420,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "code_traversal_cache_clear",
       "hidden": true
     },
-    "area": "admin",
-    "effect": "brain"
+    "area": "admin"
   },
   {
     "name": "migrate_embeddings",
@@ -8505,8 +7474,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "name": "migrate-embeddings",
       "hidden": true
     },
-    "area": "admin",
-    "effect": "brain"
+    "area": "admin"
   },
   {
     "name": "get_active_schema_pack",
@@ -8516,8 +7484,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Cheap identity packet for the active schema pack. Returns {pack_name, version, sha8, page_types_count, link_types_count, primitive_summary, source_tier}. Useful for agents to know which pack they are operating against without paying full manifest load cost.",
     "params": {},
     "scope": "read",
-    "area": "schema",
-    "effect": "read"
+    "area": "schema"
   },
   {
     "name": "list_schema_packs",
@@ -8527,8 +7494,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "List installed schema packs (bundled + user-installed). Returns {bundled: string[], installed: string[]}. Read-only directory listing.",
     "params": {},
     "scope": "read",
-    "area": "schema",
-    "effect": "read"
+    "area": "schema"
   },
   {
     "name": "schema_stats",
@@ -8538,8 +7504,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Per-type page counts + typed-coverage from the DB. Returns {schema_version:1, pack_identity, aggregate, per_source, dead_prefixes}. Multi-source aware via ctx.sourceId/allowedSources.",
     "params": {},
     "scope": "read",
-    "area": "schema",
-    "effect": "read"
+    "area": "schema"
   },
   {
     "name": "schema_lint",
@@ -8554,8 +7519,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
-    "area": "schema",
-    "effect": "read"
+    "area": "schema"
   },
   {
     "name": "schema_graph",
@@ -8565,8 +7529,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "description": "Schema pack graph as JSON edges. Returns {nodes: [{name, primitive}], edges: [{from, verb, to}]} derived from link_types inference + frontmatter_links.",
     "params": {},
     "scope": "read",
-    "area": "schema",
-    "effect": "read"
+    "area": "schema"
   },
   {
     "name": "schema_explain_type",
@@ -8582,8 +7545,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
-    "area": "schema",
-    "effect": "read"
+    "area": "schema"
   },
   {
     "name": "schema_review_orphans",
@@ -8598,8 +7560,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "read",
-    "area": "schema",
-    "effect": "read"
+    "area": "schema"
   },
   {
     "name": "schema_apply_mutations",
@@ -8627,8 +7588,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "mutating": true,
-    "area": "schema",
-    "effect": "brain"
+    "area": "schema"
   },
   {
     "name": "reload_schema_pack",
@@ -8643,8 +7603,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "scope": "admin",
     "mutating": false,
-    "area": "schema",
-    "effect": "read"
+    "area": "schema"
   },
   {
     "name": "run_onboard",
@@ -8667,8 +7626,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "admin",
-    "area": "admin",
-    "effect": "brain"
+    "area": "admin"
   },
   {
     "name": "run_skillopt",
@@ -8759,8 +7717,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "mutating": true,
     "scope": "admin",
     "localOnly": false,
-    "area": "admin",
-    "effect": "brain"
+    "area": "admin"
   },
   {
     "name": "open_loops",
@@ -8832,8 +7789,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "annotations": {
       "readOnlyHint": true
     },
-    "area": "loops",
-    "effect": "read"
+    "area": "loops"
   },
   {
     "name": "loops_close",
@@ -8866,8 +7822,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "loops",
-    "effect": "brain"
+    "area": "loops"
   },
   {
     "name": "loops_mute",
@@ -8896,8 +7851,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "loops",
-    "effect": "brain"
+    "area": "loops"
   },
   {
     "name": "loops_unmute",
@@ -8926,417 +7880,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     },
     "mutating": true,
     "scope": "write",
-    "area": "loops",
-    "effect": "brain"
-  },
-  {
-    "name": "household_due",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "retrieval",
-    "description": "Household items overdue, at risk or coming up (bills, supplies, birthdays, school dates, returns, credits), ranked, each with a reason, its slug and a proposed action. Every action needs the user's yes: never buy, pay, book, call or send without it.",
-    "params": {
-      "window_days": {
-        "type": "number",
-        "description": "Days ahead (default 7)."
-      },
-      "kinds": {
-        "type": "array",
-        "items": {
-          "type": "string",
-          "enum": [
-            "supply",
-            "birthday",
-            "bill",
-            "deadline",
-            "appointment",
-            "return",
-            "credit",
-            "renewal"
-          ]
-        },
-        "description": "Only these kinds."
-      },
-      "include": {
-        "type": "string",
-        "enum": [
-          "at_risk",
-          "due",
-          "all"
-        ],
-        "description": "Default due."
-      },
-      "about": {
-        "type": "string",
-        "description": "Only records about this page slug.",
-        "fullSurfaceOnly": true
-      },
-      "handled_by": {
-        "type": "string",
-        "description": "Only records handled by this person.",
-        "fullSurfaceOnly": true
-      },
-      "as_of": {
-        "type": "string",
-        "description": "YYYY-MM-DD (default today)."
-      },
-      "limit": {
-        "type": "number",
-        "description": "Max items (default 20, max 100).",
-        "fullSurfaceOnly": true
-      },
-      "source_id": {
-        "type": "string",
-        "description": "One source.",
-        "fullSurfaceOnly": true
-      }
-    },
-    "scope": "read",
-    "annotations": {
-      "readOnlyHint": true
-    },
-    "area": "household",
-    "effect": "read"
-  },
-  {
-    "name": "household_add",
-    "mutating": true,
-    "idempotent": false,
-    "writeInference": "none",
-    "outputRedaction": "no_stored_text",
-    "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
-    "params": {
-      "kind": {
-        "type": "string",
-        "required": true,
-        "enum": [
-          "supply",
-          "birthday",
-          "bill",
-          "deadline",
-          "appointment",
-          "return",
-          "credit",
-          "renewal"
-        ],
-        "description": "Record kind."
-      },
-      "title": {
-        "type": "string",
-        "required": true,
-        "description": "Short title, e.g. \"Water bill\"."
-      },
-      "slug": {
-        "type": "string",
-        "description": "Name within its folder (default: from the title)."
-      },
-      "about": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        },
-        "description": "Subject page slugs, e.g. people/alice-example."
-      },
-      "about_role": {
-        "type": "string",
-        "enum": [
-          "adult",
-          "child",
-          "helper",
-          "pet",
-          "home",
-          "other"
-        ],
-        "description": "Marks every about subject's household_role (child keeps the record adults only)."
-      },
-      "child": {
-        "type": "boolean",
-        "description": "Same as about_role child."
-      },
-      "handled_by": {
-        "type": "string",
-        "description": "Who usually handles it."
-      },
-      "due": {
-        "type": "string",
-        "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment; a renewal's cancel-by date)."
-      },
-      "cancel_by": {
-        "type": "string",
-        "description": "Renewal: the last day to cancel (YYYY-MM-DD); same as due."
-      },
-      "renews_on": {
-        "type": "string",
-        "description": "Renewal: the day it renews (YYYY-MM-DD)."
-      },
-      "recurs": {
-        "type": "string",
-        "enum": [
-          "none",
-          "weekly",
-          "monthly",
-          "quarterly",
-          "yearly"
-        ],
-        "description": "How the due date repeats."
-      },
-      "cadence": {
-        "type": "string",
-        "description": "Supply or appointment cadence, e.g. 30d, 6m."
-      },
-      "last_done": {
-        "type": "string",
-        "description": "When it was last bought or done (YYYY-MM-DD)."
-      },
-      "on": {
-        "type": "string",
-        "description": "Birthday MM-DD."
-      },
-      "lead_days": {
-        "type": "number",
-        "description": "Days before the date it turns at risk."
-      },
-      "amount": {
-        "type": "number",
-        "description": "Amount (with currency)."
-      },
-      "currency": {
-        "type": "string",
-        "description": "Three-letter currency, e.g. USD."
-      },
-      "gift": {
-        "type": "string",
-        "enum": [
-          "none",
-          "ideas",
-          "bought",
-          "given"
-        ],
-        "description": "Birthday gift state."
-      },
-      "proposed_verb": {
-        "type": "string",
-        "description": "The action to propose when due (send, spend, book, ...)."
-      },
-      "proposed_note": {
-        "type": "string",
-        "description": "One line describing that action."
-      },
-      "audience": {
-        "type": "string",
-        "enum": [
-          "adults",
-          "team"
-        ],
-        "description": "adults: keep it to adults even when its kind is shared; team: a team record (needs team)."
-      },
-      "team": {
-        "type": "string",
-        "description": "Team record: the team's access group id (implies audience team)."
-      },
-      "school": {
-        "type": "boolean",
-        "description": "A school deadline (goes under household/school/)."
-      },
-      "note": {
-        "type": "string",
-        "description": "Body text."
-      },
-      "source_id": {
-        "type": "string",
-        "description": "Write source."
-      },
-      "request_id": {
-        "type": "string",
-        "description": "Idempotency key for a retry."
-      }
-    },
-    "scope": "write",
-    "area": "household",
-    "effect": "brain"
-  },
-  {
-    "name": "household_mark",
-    "mutating": true,
-    "idempotent": false,
-    "writeInference": "none",
-    "outputRedaction": "no_stored_text",
-    "description": "Record what happened to a household record: done, bought, paid, booked, submitted, returned, used, gift_ideas, gift_bought, given, skip, pause, resume or archive. Adds a timeline line and updates the state in one write; never deletes. Use it for what the user says was done, never for what you plan to do.",
-    "params": {
-      "slug": {
-        "type": "string",
-        "required": true,
-        "description": "The record (from household_due)."
-      },
-      "event": {
-        "type": "string",
-        "required": true,
-        "enum": [
-          "done",
-          "bought",
-          "paid",
-          "booked",
-          "submitted",
-          "returned",
-          "used",
-          "gift_ideas",
-          "gift_bought",
-          "given",
-          "renewed",
-          "cancelled",
-          "skip",
-          "pause",
-          "resume",
-          "archive"
-        ],
-        "description": "What happened."
-      },
-      "on": {
-        "type": "string",
-        "description": "Day it happened (YYYY-MM-DD); default today."
-      },
-      "due": {
-        "type": "string",
-        "description": "For booked: the booked date."
-      },
-      "note": {
-        "type": "string",
-        "description": "One line for the timeline."
-      },
-      "source_id": {
-        "type": "string",
-        "description": "Write source."
-      },
-      "request_id": {
-        "type": "string",
-        "description": "Idempotency key for a retry."
-      }
-    },
-    "scope": "write",
-    "area": "household",
-    "effect": "brain"
-  },
-  {
-    "name": "household_replace",
-    "mutating": true,
-    "idempotent": true,
-    "writeInference": "none",
-    "outputRedaction": "no_stored_text",
-    "description": "Recompute every household record's audience and readers from the placement table (when the brain starts serving several people). With about: narrow the records about those subjects to adults, set their household_role when role is given, then re-place them. Trusted local CLI only.",
-    "params": {
-      "source_id": {
-        "type": "string",
-        "description": "Source (default: the current one)."
-      },
-      "about": {
-        "type": "array",
-        "items": {
-          "type": "string"
-        },
-        "description": "Subject page slugs to reclassify; only the records about them are re-placed."
-      },
-      "role": {
-        "type": "string",
-        "enum": [
-          "adult",
-          "child",
-          "helper",
-          "pet",
-          "home",
-          "other"
-        ],
-        "description": "The household_role to give each about subject (needs about)."
-      }
-    },
-    "scope": "write",
-    "localOnly": true,
-    "cliOnly": {
-      "argv": [
-        "gbrain",
-        "household",
-        "replace"
-      ]
-    },
-    "area": "household",
-    "effect": "brain"
-  },
-  {
-    "name": "at_risk",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "retrieval",
-    "description": "What needs the user this week at home and on their teams (bills, renewals, deadlines, invoices), overdue or at risk first, each with a reason and a proposed action. Never pay, renew, cancel or send without the user's yes.",
-    "params": {
-      "window_days": {
-        "type": "number",
-        "description": "Days ahead (default 7)."
-      },
-      "audience": {
-        "type": "string",
-        "enum": [
-          "home",
-          "team",
-          "all"
-        ],
-        "description": "home, team or all (default all)."
-      },
-      "team": {
-        "type": "string",
-        "description": "Only this team (an access group id).",
-        "fullSurfaceOnly": true
-      },
-      "kinds": {
-        "type": "array",
-        "items": {
-          "type": "string",
-          "enum": [
-            "supply",
-            "birthday",
-            "bill",
-            "deadline",
-            "appointment",
-            "return",
-            "credit",
-            "renewal"
-          ]
-        },
-        "description": "Only these kinds.",
-        "fullSurfaceOnly": true
-      },
-      "include": {
-        "type": "string",
-        "enum": [
-          "at_risk",
-          "due",
-          "all"
-        ],
-        "description": "at_risk, due or all (default due).",
-        "fullSurfaceOnly": true
-      },
-      "as_of": {
-        "type": "string",
-        "description": "YYYY-MM-DD (default today)."
-      },
-      "limit": {
-        "type": "number",
-        "description": "Max items (default 20, max 100).",
-        "fullSurfaceOnly": true
-      },
-      "source_id": {
-        "type": "string",
-        "description": "One source.",
-        "fullSurfaceOnly": true
-      }
-    },
-    "scope": "read",
-    "annotations": {
-      "readOnlyHint": true
-    },
-    "cliHints": {
-      "name": "at-risk"
-    },
-    "area": "household",
-    "effect": "read"
+    "area": "loops"
   },
   {
     "name": "questions_pin",
@@ -9392,8 +7936,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "questions_pin",
       "idempotentHint": true
     },
-    "area": "questions",
-    "effect": "brain"
+    "area": "questions"
   },
   {
     "name": "questions_list",
@@ -9418,8 +7961,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "questions_list",
       "readOnlyHint": true
     },
-    "area": "questions",
-    "effect": "read"
+    "area": "questions"
   },
   {
     "name": "questions_status",
@@ -9445,8 +7987,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "questions_status",
       "readOnlyHint": true
     },
-    "area": "questions",
-    "effect": "read"
+    "area": "questions"
   },
   {
     "name": "questions_refresh",
@@ -9476,8 +8017,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "annotations": {
       "title": "questions_refresh"
     },
-    "area": "questions",
-    "effect": "brain"
+    "area": "questions"
   },
   {
     "name": "questions_unpin",
@@ -9500,8 +8040,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       "title": "questions_unpin",
       "idempotentHint": true
     },
-    "area": "questions",
-    "effect": "brain"
+    "area": "questions"
   },
   {
     "name": "mute_notice",
@@ -9521,203 +8060,6 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
       }
     },
     "scope": "write",
-    "area": "admin",
-    "effect": "brain"
-  },
-  {
-    "name": "learned",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "retrieval",
-    "description": "What the brain learned since you last looked: new facts its extractors saved, facts that disagree (which one is right?), promises people made to you, people who may be the same person (with the gbrain dedupe confirm and reject commands, run on the brain host), thin pages it filled in, and rows you typed into Facts fences (shown, never counted). Default: the items you have not been shown yet from the last 7 days; with since, every item since that date. Grouped by kind, questions first, 15 by default; each item carries a stable id and evidence links (the page or loop it came from). Reading stamps the items as shown. With stats: per-night counts (a night ends at 06:00 in brain.timezone) of items shown, kept, undone and expired, and the share of nights with at least 5 counted items.",
-    "params": {
-      "since": {
-        "type": "string",
-        "description": "ISO date or timestamp (e.g. 2026-11-20). Lists every item recorded since then, shown or not. Default: unseen items of the last 7 days (stats: the last 30 days)."
-      },
-      "limit": {
-        "type": "number",
-        "description": "Most items to return (default 15, at most 100). Every item returned is shown and stamped."
-      },
-      "stats": {
-        "type": "boolean",
-        "description": "Return the per-night stats instead of the items. Shows nothing, so it stamps nothing."
-      }
-    },
-    "scope": "read",
-    "annotations": {
-      "readOnlyHint": true
-    },
-    "cliHints": {
-      "name": "learned"
-    },
-    "area": "insights",
-    "effect": "read"
-  },
-  {
-    "name": "learned_keep",
-    "mutating": true,
-    "idempotent": true,
-    "outputRedaction": "no_stored_text",
-    "description": "Keep items from the learned note: mark what the brain learned as right. Writes only the note's own record (no page or fact changes). Takes item ids from learned (comma separated), or all for every pending change you can read from the last 7 days (up to 100). Questions (facts that disagree, possible duplicate people) are answered, not kept.",
-    "params": {
-      "ids": {
-        "type": "string",
-        "required": true,
-        "description": "Item ids from learned, comma separated (e.g. 12,15), or all."
-      }
-    },
-    "scope": "write",
-    "annotations": {
-      "idempotentHint": true
-    },
-    "cliHints": {
-      "name": "learned-keep",
-      "positional": [
-        "ids"
-      ]
-    },
-    "area": "insights",
-    "effect": "brain"
-  },
-  {
-    "name": "learned_undo",
-    "mutating": true,
-    "idempotent": true,
-    "outputRedaction": "no_stored_text",
-    "description": "Undo items from the learned note through the operation that owns each change: a new fact is forgotten (withdrawn; history kept), a promise is dropped, a filled-in page is reverted to the version before it was filled (refused when the page was edited since, with the commands to choose a version). For facts that disagree it rejects the newer fact on the brain host; for possible duplicate people it returns the gbrain dedupe reject command for the brain host. Each result says what happened.",
-    "params": {
-      "ids": {
-        "type": "string",
-        "required": true,
-        "description": "Item ids from learned, comma separated (e.g. 12,15)."
-      },
-      "reason": {
-        "type": "string",
-        "description": "Why it was wrong; recorded on the reversal (forget reason, loop note or revert reason)."
-      }
-    },
-    "scope": "write",
-    "annotations": {
-      "destructiveHint": true,
-      "idempotentHint": true
-    },
-    "cliHints": {
-      "name": "learned-undo",
-      "positional": [
-        "ids"
-      ]
-    },
-    "area": "insights",
-    "effect": "brain"
-  },
-  {
-    "name": "onboarding_status",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "no_stored_text",
-    "description": "Whether the first-session suggestion is armed on this brain, and why not when it is off: not_new_install, not_personal, window_expired, sessions_exhausted or stopped. On this machine it also names the newest startup session's outcome (delivered, not_due, serve_not_ready, no_ipc, deadline, trimmed and the rest). Reads only; onboarding_off turns it off.",
-    "params": {},
-    "scope": "read",
-    "annotations": {
-      "readOnlyHint": true
-    },
-    "cliHints": {
-      "name": "onboarding-status",
-      "hidden": true
-    },
-    "area": "onboarding",
-    "effect": "read"
-  },
-  {
-    "name": "onboarding_off",
-    "mutating": true,
-    "idempotent": true,
-    "outputRedaction": "no_stored_text",
-    "description": "Turn the first-session suggestion off for this install (the owner only). Writes only the suggestion's own record, then reads it back: say it stopped only when verified is true. First-run settings and safety notices are not affected.",
-    "params": {},
-    "scope": "write",
-    "annotations": {
-      "idempotentHint": true
-    },
-    "cliHints": {
-      "name": "onboarding-off",
-      "hidden": true
-    },
-    "area": "onboarding",
-    "effect": "brain"
-  },
-  {
-    "name": "propose_jobs",
-    "mutating": false,
-    "idempotent": true,
-    "outputRedaction": "no_stored_text",
-    "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, the same question asked in two agents, a task started the same way in three conversations, and context pasted into two. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it; a skill that declares the job (gbrain_jobs) carries its own job line and minutes, which are its estimate and never rank the job. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
-    "params": {
-      "days": {
-        "type": "number",
-        "description": "How many days back to look (1-90, default 7)."
-      }
-    },
-    "scope": "read",
-    "annotations": {
-      "readOnlyHint": true
-    },
-    "cliHints": {
-      "name": "propose-jobs",
-      "hidden": true
-    },
-    "area": "onboarding",
-    "effect": "read"
-  },
-  {
-    "name": "propose_decide",
-    "mutating": true,
-    "idempotent": true,
-    "outputRedaction": "no_stored_text",
-    "description": "Record the user's answer to one proposed job (the owner only): accepted or declined, by signal. The first accept keeps the job's estimate and pages; a declined job is not offered again. Reads the answer back: say it was recorded only when verified is true. On accept the result carries brief, a read-only first unit of work (an instruction, page refs, a command, and the installed skill named for the job when there is one) to act on now; it sends and changes nothing.",
-    "params": {
-      "signal": {
-        "type": "string",
-        "required": true,
-        "enum": [
-          "waiting_on_you",
-          "owe_reply",
-          "meeting_prep",
-          "repeat_question",
-          "bulk_senders",
-          "repeat_task",
-          "repasted_context"
-        ],
-        "description": "The job's signal, as propose_jobs returns it."
-      },
-      "decision": {
-        "type": "string",
-        "required": true,
-        "enum": [
-          "accepted",
-          "declined"
-        ],
-        "description": "The user's answer."
-      },
-      "days": {
-        "type": "number",
-        "description": "The window propose_jobs listed with (1-90, default 7), so the kept estimate and pages match what the user saw."
-      },
-      "offer": {
-        "type": "string",
-        "description": "The job's offer id from propose_jobs. On accept, a job that changed since (new mail, a closed loop, a passed meeting) is refused with propose_list_changed and nothing is recorded."
-      }
-    },
-    "scope": "write",
-    "annotations": {
-      "idempotentHint": true
-    },
-    "cliHints": {
-      "name": "propose-decide",
-      "hidden": true
-    },
-    "area": "onboarding",
-    "effect": "brain"
+    "area": "admin"
   }
 ];

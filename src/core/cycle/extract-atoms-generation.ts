@@ -7,16 +7,11 @@ import { existsSync } from 'node:fs';
 import { relative, resolve, sep } from 'node:path';
 import type { BrainEngine, LinkBatchInput } from '../engine.ts';
 import { isAvailable } from '../ai/gateway.ts';
-import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey, atomPagePin, readAtomInput, TRANSCRIPT_KEY_PREFIX, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
-import { ATOM_RETIRED_BY_REEXTRACT, publishManagedAtomGeneration, type AtomOrigin, type ManagedAtomSession } from '../persistence/atom-maintenance.ts';
-import { ATOM_RETIRED_BY_EXTRACT, type DerivedRetiredBy } from '../persistence/derived-retirement-hold.ts';
+import { ATOM_KIND, atomGenerationAdapter, atomOwnerKey, atomPagePin, TRANSCRIPT_KEY_PREFIX, type AtomGenerationContext } from '../generations/adapters/atoms.ts';
 import { markdownItem } from '../generations/adapters/page.ts';
 import type { GenerationKey } from '../generations/contract.ts';
 import { publishGeneration } from '../generations/publish.ts';
-import { originGone } from '../generations/proofs.ts';
-import { throwIfAborted } from '../abort-check.ts';
 import type { ExtractAtomsItem } from './extract-atoms-input.ts';
-import { renamedOriginSlugs, withdrawnQuoteAtoms } from './extract-atoms-page-state.ts';
 import { relativeEscapesRoot } from '../path-confine.ts';
 
 /**
@@ -26,10 +21,10 @@ import { relativeEscapesRoot } from '../path-confine.ts';
  * additively, stays provisional (`pending:<hash>`) and retires nothing. A held result changes nothing and is logged.
  */
 export async function publishUnmanagedAtoms(engine: BrainEngine, sourceId: string, item: ExtractAtomsItem, atoms: ReadonlyArray<{ slug: string; content: string }>,
-  links: LinkBatchInput[], opts: { partial: boolean; runId: string; originLabel: string; embed?: boolean }) {
+  links: LinkBatchInput[], opts: { partial: boolean; runId: string; originLabel: string }) {
   const { key, context, locator } = atomGenerationOrigin(sourceId, item);
   context.links = links;
-  context.embed = opts.embed !== false && isAvailable('embedding'); // #9820: a batch pickup spends nothing new; the embedding backfill embeds its atoms
+  context.embed = isAvailable('embedding');
   const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: atoms.map(atom => markdownItem(atom.slug, atom.content)),
     input: { pin: atomInputPin(item), size: Buffer.byteLength(item.content) }, partial: opts.partial, context, runId: opts.runId, locator });
   for (const complete of context.postCommit ?? []) {
@@ -37,75 +32,6 @@ export async function publishUnmanagedAtoms(engine: BrainEngine, sourceId: strin
   }
   if (outcome.state === 'held') console.error(heldLine(opts.originLabel, key, outcome.reason));
   return outcome;
-}
-
-/**
- * GST-4020: retire, through each old key's generation, the atoms a page's earlier extraction left under a slug a rename
- * moved it from (renamedOriginSlugs: only a generation this same page produced, by the page id its pin carries). The page
- * is gone from that slug, so the old key's input is gone (`originGone`); a page since created there is held and left
- * live. It runs before the page's own publication, so a stop between the two leaves nothing old live. Returns the
- * retired slugs. GST-4061: each retirement expects the generation it was read at, so a generation another writer
- * published since refuses (generation_fenced) and the page stays offered; on a managed source (`managed`) the old
- * generation's managed atoms retire through the managed writer, as an approved retirement bound to their identities.
- */
-export async function retireRenamedOriginAtoms(engine: BrainEngine, sourceId: string, item: { slug: string; identity?: { pageId: number } },
-  opts: { runId: string; originLabel: string; signal?: AbortSignal; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
-  const retired: string[] = [];
-  if (!item.identity) return retired;
-  for (const from of await renamedOriginSlugs(engine, sourceId, item.slug, item.identity.pageId, opts.managed !== undefined)) {
-    throwIfAborted(opts.signal, 'extract_atoms');
-    const key: GenerationKey = { kind: ATOM_KIND, sourceId, ownerKey: atomOwnerKey({ kind: 'page', slug: from.slug }) };
-    if (opts.managed) {
-      const slugs = (await engine.executeRaw<{ slug: string }>(`SELECT slug FROM pages WHERE source_id=$1 AND type='atom' AND deleted_at IS NULL
-        AND frontmatter->>'source_slug'=$2 AND frontmatter->>'managed_extraction'='true' ORDER BY slug`, [sourceId, from.slug])).map(row => row.slug);
-      retired.push(...await retireApprovedAtoms(engine, key, slugs, { retiredBy: ATOM_RETIRED_BY_REEXTRACT, runId: opts.runId, expectedGeneration: from.generation,
-        managed: { session: opts.managed.session, origin: { ...opts.managed.origin, locator: from.slug } } }));
-      continue;
-    }
-    const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], proof: originGone(), runId: opts.runId,
-      expectedGeneration: from.generation, context: { postCommit: [] } });
-    if (outcome.state === 'held') console.error(heldLine(opts.originLabel, key, outcome.reason));
-    else retired.push(...outcome.retired);
-  }
-  return retired;
-}
-
-/**
- * GST-4061: what an empty complete rescan of a page retires before its completion (GBRA-161 D4: an empty answer retires
- * nothing on its own): atoms still named after a slug the page was renamed from, once the page is private (they carry
- * the visibility it had then), and the page's own atoms whose verified quote a world withdrawal since its last scan took
- * out of the input (withdrawnQuoteAtoms). Returns the retired slugs.
- */
-export async function retireOnEmptyRescan(engine: BrainEngine, sourceId: string, item: Extract<ExtractAtomsItem, { kind: 'page' }>, promptContent: string,
-  visibility: string, opts: { runId: string; originLabel: string; signal?: AbortSignal; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
-  const retired = visibility === 'private' ? await retireRenamedOriginAtoms(engine, sourceId, item, opts) : [];
-  const quoted = await withdrawnQuoteAtoms(engine, sourceId, item, promptContent, opts.managed !== undefined);
-  retired.push(...await retireApprovedAtoms(engine, atomGenerationOrigin(sourceId, item).key, quoted,
-    { retiredBy: opts.managed ? ATOM_RETIRED_BY_REEXTRACT : ATOM_RETIRED_BY_EXTRACT, runId: opts.runId, managed: opts.managed }));
-  return retired;
-}
-
-/**
- * GST-4061: retire exactly `slugs` from `key`'s live generation as an approved retirement (no floor or valve), each bound
- * to the identity it has now; atoms that are not live items of the key are left alone. A managed source admits it
- * through the managed writer (`managed`). `expectedGeneration` refuses a generation published since the caller read it
- * (generation_fenced). Returns the retired slugs.
- */
-export async function retireApprovedAtoms(engine: BrainEngine, key: GenerationKey, slugs: readonly string[],
-  opts: { retiredBy: DerivedRetiredBy; runId: string; expectedGeneration?: number; managed?: { session: ManagedAtomSession; origin: AtomOrigin } }): Promise<string[]> {
-  if (!slugs.length) return [];
-  const rows = await atomGenerationAdapter.readItems(engine, key, slugs);
-  const live = slugs.filter(slug => rows.get(slug)?.live);
-  if (!live.length) return [];
-  const approved = { retire: live, retiredBy: opts.retiredBy, expect: Object.fromEntries(live.map(slug => [slug, rows.get(slug)!.identityHash])) };
-  if (opts.managed) {
-    const outcome = await publishManagedAtomGeneration(engine, opts.managed.session, opts.managed.origin, [],
-      { key, content: null, approved, runId: opts.runId, expectedGeneration: opts.expectedGeneration });
-    return outcome.state === 'admitted' && outcome.receipts.every(receipt => receipt.state === 'committed') ? live : [];
-  }
-  const outcome = await publishGeneration(engine, atomGenerationAdapter, { key, items: [], input: await readAtomInput(engine, key), approved,
-    runId: opts.runId, expectedGeneration: opts.expectedGeneration, context: { postCommit: [] } });
-  return outcome.state === 'published' ? outcome.retired : [];
 }
 
 /** GBRA-161: the input pin an unmanaged item was read at (a page's is bound to its row and revision, see atomPagePin). */
@@ -180,16 +106,4 @@ export async function resolveTranscriptAtomSlug(engine: BrainEngine, sourceId: s
     `SELECT locator FROM derived_generations WHERE source_id=$1 AND kind=$2 AND owner_key=$3 AND state='live'`,
     [sourceId, ATOM_KIND, atomOwnerKey({ kind: 'transcript', transcriptKey: item.transcriptKey ?? item.filePath })]);
   return mine?.locator === held.source_path ? legacy : atomSlug(title, item.filePath, item.transcriptKey ?? item.filePath, undatedDate);
-}
-
-/**
- * #10270: a page whose complete read already has a held result for its current input pin and the current policy (the
- * hold ids `currentHoldIds` returns, bound at `placeholder`) is skipped by the phase (`heldForInput`), so discovery and
- * the backlog leave it out too; doctor's `generation_held` lists it with its release.
- */
-export function heldAtomInputExclusionSql(placeholder: string): string {
-  return `AND NOT EXISTS (SELECT 1 FROM derived_generations dg
-        WHERE dg.source_id = p.source_id AND dg.kind = 'atom' AND dg.state = 'held' AND dg.owner_key = 'source_slug:' || p.slug
-          AND dg.hold_id = ANY(${placeholder}::text[]) AND COALESCE(dg.held_context->>'partial', 'false') <> 'true'
-          AND dg.input_pin IN (p.content_hash, p.content_hash || ':' || p.id::text || ':' || p.knowledge_revision::text))`;
 }

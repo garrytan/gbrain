@@ -62,36 +62,21 @@ so it does not certify paid-model recall or provenance.
 ## Option 2: `openclaw mcp add`
 
 OpenClaw keeps MCP servers under `mcp.servers` in `~/.openclaw/openclaw.json`
-(`openclaw config schema` shows the key path). Register gbrain with the CLI,
-then run `gbrain setup openclaw` so a new session knows to use it:
+(`openclaw config schema` shows the key path). Register gbrain with the CLI:
 
 ```bash
-openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full --env GBRAIN_HOME=$HOME
-gbrain setup openclaw
+openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg starter --arg --advertise --arg verbs --env GBRAIN_HOME=$HOME
 ```
-
-The second line is not optional. Without it the tools are registered but
-nothing tells the agent to use them, and a new session answers from OpenClaw's
-own memory and chat history instead (in the [install eval](https://github.com/garrytan/harness-evals/blob/master/docs/benchmarks/2026-11-17-gbrain-install/results/README.md),
-11 of the 30 OpenClaw runs without gbrain's install block missed this way).
-See [Brain-first instructions](#brain-first-instructions).
 
 Use an absolute `--command` path: the launchd-started gateway's `PATH` does
 not include `~/.bun/bin`, so a bare `gbrain` fails to spawn. `--env` is
 optional: a PGLite brain needs no `DATABASE_URL`
 (`--env DATABASE_URL=postgresql://...` for Postgres), and `GBRAIN_HOME` only
-matters when the brain home isn't `~/.gbrain`. `--surface full` lists every tool:
-OpenClaw, like Codex, calls `request_tools` and then never calls the tool it
-unlocks, so a narrower listing leaves those tools out of reach
-([harness-evals#609](https://github.com/garrytan/harness-evals/pull/609)). To keep
-the smaller list anyway, use `--arg --surface --arg starter --arg --advertise --arg verbs`
-(check `openclaw mcp add --help` for your version's `--arg` spelling). When the
-entry already exists on starter, `gbrain setup openclaw` reads `openclaw.json`
-(it never runs OpenClaw's CLI) and prints the exact `openclaw mcp set gbrain '<entry>'`
-line that replaces it with `--surface full`, keeping its command and env.
-When the entry holds anything else (env besides `GBRAIN_HOME` and `GBRAIN_SOURCE`,
-or extra arguments), it prints only the flags to change in the file instead, so no
-other value is printed or overwritten.
+matters when the brain home isn't `~/.gbrain`. `--surface starter --advertise verbs`
+lists the seven-verb memory protocol ([MEMORY_VERBS v1](../protocol/MEMORY_VERBS_v1.md))
+plus `request_tools`, which reaches every other tool; drop the
+`--advertise verbs` values to list the starter set (`full` for the whole catalog) (check
+`openclaw mcp add --help` for your version's `--arg` spelling).
 
 Leave `GBRAIN_SOURCE` unset in the MCP env unless you deliberately want
 single-source retrieval: a pin scopes every tool (search, `get_brain_identity`
@@ -133,7 +118,7 @@ on the OpenClaw machine:
 ```bash
 gbrain init --mcp-only --issuer-url https://<brain-host> --mcp-url https://<brain-host>/mcp \
   --oauth-client-id <client_id> --oauth-client-secret <client_secret>
-openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg full
+openclaw mcp add gbrain --command "$(command -v gbrain)" --arg serve --arg --surface --arg starter --arg --advertise --arg verbs
 ```
 
 If gbrain's bundle plugin is installed there, it already registers gbrain:
@@ -349,8 +334,7 @@ gbrain setup openclaw   # --dry-run previews; --workspace <dir> picks the agent
 It writes one short marked block into the workspace `AGENTS.md` (from
 `OPENCLAW_CONFIG_PATH` or `~/.openclaw/openclaw.json`: a sole agent's
 workspace, else `agents.defaults.workspace`, else `~/.openclaw/workspace`; with
-several agents, pass `--workspace`; with `OPENCLAW_HOME` set, `~/.openclaw`
-means `$OPENCLAW_HOME/.openclaw`, as it does for OpenClaw). Text outside the markers is never touched,
+several agents, pass `--workspace`). Text outside the markers is never touched,
 a re-run upgrades the block in place, `--no-instructions` opts out and is
 remembered, and `--remove` takes it out. A thin-client install puts the same
 block at the top of `GBRAIN-INSTRUCTIONS.md`.
@@ -374,11 +358,6 @@ OpenClaw requires `allowConversationAccess` before a non-bundled plugin's
 and prints those commands to run on the OpenClaw host; restart a running gateway
 afterwards. `--no-instructions` and `--remove` uninstall the plugin and delete
 its directory. A re-run after an upgrade rewrites the plugin with the new text.
-When the state directory or the plugin folder is reached through a symlink,
-setup gives OpenClaw the resolved real path and folds duplicate
-`plugins.load.paths` entries for gbrain's own plugins into one instead of
-adding another alias on each run; an uninstall then removes only the symlink,
-never the folder it points to.
 Every agent on the gateway gets the plugin's rule, so a `--workspace` run leaves
 it when it would name another server and `--no-instructions` there keeps it.
 
@@ -404,41 +383,6 @@ Every SKILL.md gbrain installs for OpenClaw is at most 32,000 bytes
 (`test/openclaw-route.test.ts`), so it loads on any model with 100k+ context
 and when the window is unknown; on smaller models the 16,000-character cap
 applies and the larger skills do not load.
-
-### Install Retrieval Reflex when the workspace is inside a Git repo
-
-`gbrain integrations install` expects `--target` to be the host checkout root
-that contains `.git`. If your OpenClaw workspace and its `AGENTS.md` live in a
-subdirectory (for example, AlphaClaw keeps the checkout at `~/.openclaw` and
-the workspace at `~/.openclaw/workspace`), passing the workspace directory
-fails with `target has no .git`.
-
-Find the checkout root and preview the install first:
-
-```bash
-workspace="$HOME/.openclaw/workspace"  # Adjust to your OpenClaw workspace.
-host_repo="$(git -C "$workspace" rev-parse --show-toplevel)"
-gbrain integrations install retrieval-reflex --target "$host_repo" --dry-run
-```
-
-Confirm the displayed target is the intended checkout, then re-run without
-`--dry-run`. The installer copies `skills/retrieval-reflex/SKILL.md` under
-`$host_repo`. OpenClaw loads `$host_repo/skills` automatically when
-`$host_repo` is `~/.openclaw` (its managed skills directory); if your checkout
-root is elsewhere, add `$host_repo/skills` to `skills.load.extraDirs` in
-`openclaw.json` so OpenClaw can load the skill.
-
-The installer only looks for resolver files at the checkout root and under its
-`skills/` directory, not inside a nested workspace. If the workspace
-`AGENTS.md` still has no Retrieval Reflex row afterwards, copy the marked block
-from the file the installer updated, or paste the row printed after
-`add these rows manually` into the workspace `AGENTS.md` between these markers:
-
-```markdown
-<!-- gbrain:retrieval-reflex:resolver-rows -->
-- <paste the printed retrieval-reflex row here>
-<!-- /gbrain:retrieval-reflex:resolver-rows -->
-```
 
 ## Scheduled jobs and workspace scripts
 

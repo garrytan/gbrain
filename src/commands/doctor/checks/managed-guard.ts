@@ -12,7 +12,7 @@ const RUNBOOK = 'docs/guides/write-refusals.md#managed-guard-page-children';
  * tables regenerates the goldens and then updates this list.
  */
 export const GUARDED_TABLE_COLUMNS: Readonly<Record<string, readonly string[]>> = {
-  pages: ['body_bytes', 'body_flags', 'body_generation', 'body_lines', 'body_storage', 'chunker_version', 'compiled_truth', 'content_author', 'content_author_hash', 'content_hash', 'contextual_retrieval_mode', 'corpus_generation', 'created_at', 'database_only_reason',
+  pages: ['body_bytes', 'body_flags', 'body_generation', 'body_lines', 'body_storage', 'chunker_version', 'compiled_truth', 'content_hash', 'contextual_retrieval_mode', 'corpus_generation', 'created_at', 'database_only_reason',
     'deleted_at', 'effective_date', 'effective_date_source', 'embedding_signature', 'emotional_weight', 'emotional_weight_recomputed_at', 'folder_rule_ids', 'frontmatter',
     'generation', 'id', 'import_filename', 'ingested_at', 'ingested_via', 'knowledge_revision', 'last_retrieved_at', 'links_attendance_blocked_at',
     'links_attendance_blocked_revision', 'links_extract_failure', 'links_extracted_at', 'page_kind', 'page_readers', 'revision_principal_id', 'revision_principal_kind', 'revision_write_request_id',
@@ -100,7 +100,11 @@ export async function checkManagedGuardSchemaDrift(engine: BrainEngine): Promise
 export async function checkPublicationRefusals(engine: BrainEngine): Promise<Check> {
   const name = 'publication_refusals';
   try {
-    const row = await engine.readPublicationRefusals() as { guard: number; trigger: number; opaque: number };
+    const [row] = await engine.executeRaw<{ guard: number; trigger: number; opaque: number }>(
+      `SELECT COUNT(*) FILTER (WHERE error_code='writer_coordinator_required' AND error_detail->>'origin'='database_guard')::int AS guard,
+              COUNT(*) FILTER (WHERE error_detail->>'origin'='database_trigger')::int AS trigger,
+              COUNT(*) FILTER (WHERE error_detail IS NULL AND error_message LIKE 'Publication failed (P0001)%')::int AS opaque
+       FROM persistence_requests WHERE state IN ('failed','conflict','recovering') AND COALESCE(completed_at,updated_at) > now()-interval '7 days'`);
     const details = { guard_refusals: row.guard, trigger_refusals: row.trigger, unclassified_p0001: row.opaque, window_days: 7, runbook: RUNBOOK };
     const total = row.guard + row.trigger + row.opaque;
     if (!total) return { name, status: 'ok', message: 'No write was refused by a database guard in the last 7 days.', details };

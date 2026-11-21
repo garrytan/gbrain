@@ -8,10 +8,9 @@
 //! listAllPageRefs, listPrefixSampledPages, listCorpusSample, getContentFlagsByPageIds,
 //! getUnverifiedExtractionPageIds, getPageTimestamps, getEffectiveDates, revertToVersion.
 //!
-//! Keys: this file keeps none. The only records under `keys::PAGE_OPS` (`p`) are the retrieval
-//! records of `page_ops/retrievals.rs`. Every read scans the page records (`pages::all_pages`), as
-//! `list_pages` does; an index of page fields under `p` needs the core `write_page` hook to stay in
-//! step.
+//! Keys: none. Every read scans the page records (`pages::all_pages`), as `list_pages` does; the
+//! family tag `keys::PAGE_OPS` (`p`) stays unused until an index is needed, and such an index needs
+//! the core `write_page` hook to stay in step.
 //!
 //! Text compares and sorts in byte order (Postgres `COLLATE "C"`). Dates cross the binding as ISO
 //! strings with microseconds.
@@ -25,8 +24,8 @@
 //! page or the version is segmented, before it writes anything.
 //!
 //! `purgeDeletedPages` keeps the tombstones PGLite's derived and atom retirement holds keep
-//! (`PurgeHolds`) and the two `op_checkpoints` holds (an open identity downgrade, an origin park);
-//! rust/docs/store/page_ops.md cites each rule.
+//! (`PurgeHolds`); rust/docs/store/page_ops.md cites each rule and names the two holds that never
+//! match a store row.
 
 use crate::env::{Env, iso, parse_iso};
 use crate::error::{Result, StoreError};
@@ -37,14 +36,11 @@ use crate::sources::{SourceRecord, all_sources, read_source};
 use crate::trust::{TrustPolicy, TrustTier};
 use crate::{Store, get_json, keys};
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-mod atom_restore;
-mod relational;
-pub(crate) mod retrievals;
-mod stale_atoms;
+mod retrievals;
 pub(crate) use retrievals::remove_page_rows;
 
 /// The code `revertToVersion` refuses with when the page or the version is segmented. The
@@ -137,9 +133,8 @@ pub struct FindPagesQuery {
     pub untrusted: Option<PageReadScope>,
 }
 
-/// `PageCountQuery`. `since` is an ISO string; `typeGroups` maps each type the caller's grouper saw
-/// to its group (the second call of `countPagesBy` with a grouper). `untrusted` is a remote caller's
-/// read policy as a `PageReadScope`, applied as in `FindPagesQuery`: a counted page must also pass it.
+/// `PageCountQuery` without `untrusted`. `since` is an ISO string; `typeGroups` maps each type the
+/// caller's grouper saw to its group (the second call of `countPagesBy` with a grouper).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct PageCountQuery {
@@ -147,7 +142,6 @@ pub struct PageCountQuery {
     pub source_ids: Option<Vec<String>>,
     pub since: Option<String>,
     pub type_groups: Option<BTreeMap<String, String>>,
-    pub untrusted: Option<PageReadScope>,
 }
 
 /// `DomainBankSampleOpts`.
@@ -203,6 +197,11 @@ fn jsonb_text(value: &Value) -> String {
     }
 }
 
+/// `frontmatter ->> key`.
+fn fm_text(frontmatter: &Map<String, Value>, key: &str) -> Option<String> {
+    frontmatter.get(key).and_then(json_text)
+}
+
 /// `COALESCE(effective_date, updated_at, created_at)`.
 fn effective_us(page: &PageRecord) -> i64 {
     page.effective_date_us.unwrap_or(page.updated_at_us)
@@ -213,25 +212,6 @@ fn sources_by_id(read: &dyn KvRead) -> Result<HashMap<String, SourceRecord>> {
         .into_iter()
         .map(|s| (s.id.clone(), s))
         .collect())
-}
-
-/// The pages of `pages` that `pageReadFilter(alias, scope, params, live)` admits, in their order
-/// (the reads of `list_reads.rs` that take a caller's read policy).
-pub(crate) fn pages_in_read_scope(
-    read: &dyn KvRead,
-    pages: Vec<PageRecord>,
-    scope: &PageReadScope,
-) -> Result<Vec<PageRecord>> {
-    let sources = sources_by_id(read)?;
-    let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
-    let mut owner_only = OwnerOnlyCache::default();
-    let mut kept = Vec::with_capacity(pages.len());
-    for page in pages {
-        if passes_read_scope(read, &page, scope, &trust, &sources, &mut owner_only)? {
-            kept.push(page);
-        }
-    }
-    Ok(kept)
 }
 
 /// `pageReadFilter(alias, scope, params, live)`: the source clause, the page policy, the trust
@@ -424,40 +404,25 @@ fn shuffle_seed(seed: Option<f64>, env: &dyn Env) -> u64 {
     }
 }
 
-/// `{ page, tags, revision, sourceIncarnation, withdrawals }` (and the global purge fields, and
-/// `bodyGeneration` of a segmented page), as
-/// `Store::read_page_snapshot`.
+/// `{ page, tags, revision, sourceIncarnation, withdrawals }`, as `Store::read_page_snapshot`.
 fn snapshot_json(read: &dyn KvRead, page: &PageRecord) -> Result<Value> {
     let incarnation = read_source(read, &page.source_id)?
         .map(|s| s.incarnation)
         .unwrap_or_default();
     let mut tags = page.tags.clone();
     tags.sort();
-    let mut snapshot = json!({
+    Ok(json!({
         "page": page.to_page_with_columns(read)?,
         "tags": tags,
         "revision": page.knowledge_revision,
         "sourceIncarnation": incarnation,
-    });
-    if let Value::Object(fields) = &mut snapshot {
-        fields.extend(crate::page_withdrawals::snapshot_withdrawals(
-            read,
-            &page.source_id,
-            &page.slug,
-            false,
-        )?);
-        crate::pages::add_body_generation(read, page, fields)?;
-    }
-    Ok(snapshot)
+        "withdrawals": [],
+    }))
 }
 
 /// A canonical field changed: a new knowledge revision, and the chunks no longer match the text
 /// (as `pages::tag_change`).
-pub(crate) fn write_changed(
-    tx: &mut dyn KvWrite,
-    env: &dyn Env,
-    page: &mut PageRecord,
-) -> Result<()> {
+fn write_changed(tx: &mut dyn KvWrite, env: &dyn Env, page: &mut PageRecord) -> Result<()> {
     page.knowledge_revision = env.new_uuid();
     page.text_projection_revision = None;
     write_page(tx, page)
@@ -465,36 +430,15 @@ pub(crate) fn write_changed(
 
 /// The rows PGLite scrubs after a hard delete that name a page outside any foreign key
 /// (`scrubPurgedSlugs` and friends), run in the delete's transaction after the pages are gone.
-/// The store keeps the eval candidates' `retrieved_slugs` (`scrubPurgedSlugs`), of `scrubPurgedNameStores` the mention
-/// gazetteer (`mention_state::scrub_purged_entries`), the volunteer log (`volunteer_events::scrub_purged_slugs`) and the
-/// retrieval logs, ratings and weights (`retrieval_feedback::scrub_purged_slugs`) and, of `scrubPurgedSlugStores`, the
-/// take proposals (with their idempotency entries and nudges), the open loops (with their dedupe keys), the page aliases,
-/// slug aliases and rename history, scrubbed in PGLite's order (src/core/engine-sql/pages.ts deletePages). Between the
-/// name stores and the slug stores, as `scrubPurgedSlugHolds` runs there, go the slugs' write-gate holds with their receipts
-/// (`trust::write_gate::delete_slug_holds`): each slug's holds last seen up to its cut-off in `hold_cutoffs` (a purged
-/// tombstone's `deleted_at`), or every hold of the slug when the cut-off is None (`deletePages`). The store keeps holds by
-/// slug alone, so the SQL rules for a hold bound to a page id or marked with candidate pages have no rows here. Core-edit
-/// notices are not scrubbed here.
-fn scrub_purged_slugs(
-    tx: &mut dyn KvWrite,
-    source_id: &str,
-    slugs: &[String],
-    hold_cutoffs: &BTreeMap<&str, Option<i64>>,
-    secret_occurrences: &BTreeSet<u64>,
-) -> Result<()> {
+/// The store keeps the eval candidates' `retrieved_slugs` (`scrubPurgedSlugs`) and, of
+/// `scrubPurgedSlugStores`, the page aliases, slug aliases and rename history
+/// (`aliases::scrub_purged_slug_stores`), scrubbed in PGLite's order
+/// (src/core/engine-sql/pages.ts:235-237). Retrieval logs, ratings, the volunteer log, the
+/// gazetteer, take proposals, open loops, core-edit notices and write-gate holds do not exist here
+/// yet.
+fn scrub_purged_slugs(tx: &mut dyn KvWrite, source_id: &str, slugs: &[String]) -> Result<()> {
     crate::eval_capture::remove_retrieved_slugs(tx, source_id, slugs)?;
-    crate::mention_state::scrub_purged_entries(tx, source_id, slugs)?;
-    crate::volunteer_events::scrub_purged_slugs(tx, source_id, slugs)?;
-    crate::retrieval_feedback::scrub_purged_slugs(tx, source_id, slugs)?;
-    // `scrubPurgedSlugHolds`, before the slug stores as in the SQL engines.
-    crate::trust::write_gate::delete_slug_holds(tx, source_id, hold_cutoffs)?;
-    // `deletePurgedSlugStoreRows` (engine-sql/purge-slug-stores.ts SLUG_STORE_DELETES), in its order: the take proposals
-    // and open loops filed under the slug, then the aliases and rename history.
-    let wanted: BTreeSet<&str> = slugs.iter().map(String::as_str).collect();
-    crate::takes::proposals::remove_for_slugs(tx, source_id, &wanted)?;
-    crate::facts::loops::remove_for_slugs(tx, source_id, &wanted)?;
     crate::aliases::scrub_purged_slug_stores(tx, source_id, slugs)?;
-    crate::secret_store::purge_for_deleted_pages(tx, source_id, slugs, secret_occurrences)?;
     Ok(())
 }
 
@@ -537,7 +481,7 @@ fn restore_days(read: &dyn KvRead) -> Result<i64> {
 
 /// `NULLIF(frontmatter->>key, '')`.
 fn fm_nonempty(page: &PageRecord, key: &str) -> Option<String> {
-    page.frontmatter.field_text(key).filter(|v| !v.is_empty())
+    fm_text(&page.frontmatter, key).filter(|v| !v.is_empty())
 }
 
 /// The origin key of `atomRetirementsSql` (`atom-retirement-hold.ts:31`): `slug:<source_slug>`, else
@@ -553,10 +497,7 @@ fn atom_origin_key(page: &PageRecord) -> Option<String> {
 /// The stripped source hash of `atomRetirementsSql` (`atom-retirement-hold.ts:30`): `source_hash`
 /// (empty when absent) with one leading `pending:` removed.
 fn atom_hash(page: &PageRecord) -> String {
-    let hash = page
-        .frontmatter
-        .field_text("source_hash")
-        .unwrap_or_default();
+    let hash = fm_text(&page.frontmatter, "source_hash").unwrap_or_default();
     match hash.strip_prefix("pending:") {
         Some(rest) => rest.to_string(),
         None => hash,
@@ -574,7 +515,7 @@ fn atom_not_imported(page: &PageRecord) -> bool {
 /// is a live page of the same source, that no live non-imported atom of the same source and origin
 /// replaced with a different hash, and whose hash is the hash of the origin's latest retirement
 /// (`retired_at` text descending, NULL last, then id descending).
-pub(crate) fn restorable_atoms(pages: &[PageRecord]) -> HashSet<u64> {
+fn restorable_atoms(pages: &[PageRecord]) -> HashSet<u64> {
     let live_slugs: HashSet<(&str, &str)> = pages
         .iter()
         .filter(|p| p.deleted_at_us.is_none())
@@ -597,7 +538,7 @@ pub(crate) fn restorable_atoms(pages: &[PageRecord]) -> HashSet<u64> {
         .filter(|p| {
             p.deleted_at_us.is_some()
                 && atom_not_imported(p)
-                && p.frontmatter.field_text("retired_by").as_deref()
+                && fm_text(&p.frontmatter, "retired_by").as_deref()
                     == Some(ATOM_REEXTRACT_RETIRED_BY)
         })
         .filter_map(|p| atom_origin_key(p).map(|key| (p, key, atom_hash(p))))
@@ -605,7 +546,7 @@ pub(crate) fn restorable_atoms(pages: &[PageRecord]) -> HashSet<u64> {
     let mut latest: HashMap<(&str, &str), (Option<String>, u64, &str)> = HashMap::new();
     for (page, key, hash) in &retired {
         let rank = (
-            page.frontmatter.field_text("retired_at"),
+            fm_text(&page.frontmatter, "retired_at"),
             page.id,
             hash.as_str(),
         );
@@ -639,19 +580,19 @@ pub(crate) fn restorable_atoms(pages: &[PageRecord]) -> HashSet<u64> {
         .collect()
 }
 
-/// The purge holds that read only the page rows and `config`, at `now` (PGLite's statement clock): the
-/// derived retirement hold (`derivedRetirementPurgeHold`, `derived-retirement-hold.ts:38-41`) and the
-/// atom retirement hold (`atomRetirementPurgeHold`, `atom-retirement-hold.ts:80-84`). Each window is
-/// open while `deleted_at > now - days`. `purge_deleted_pages` applies the two `op_checkpoints` holds
-/// beside these (`persistence::identity_downgrade_open`, `persistence::origin_parked`).
-pub(crate) struct PurgeHolds {
+/// The purge holds a Rust store row can meet, at `now` (PGLite's statement clock): the derived
+/// retirement hold (`derivedRetirementPurgeHold`, `derived-retirement-hold.ts:38-41`) and the atom
+/// retirement hold (`atomRetirementPurgeHold`, `atom-retirement-hold.ts:80-84`). Each window is open
+/// while `deleted_at > now - days`. The two `op_checkpoints` holds never match here: see
+/// `rust/docs/store/page_ops.md`.
+struct PurgeHolds {
     now: i64,
     restore_days: i64,
     restorable_atoms: HashSet<u64>,
 }
 
 impl PurgeHolds {
-    pub(crate) fn read(read: &dyn KvRead, pages: &[PageRecord], now: i64) -> Result<Self> {
+    fn read(read: &dyn KvRead, pages: &[PageRecord], now: i64) -> Result<Self> {
         Ok(Self {
             now,
             restore_days: restore_days(read)?,
@@ -659,15 +600,12 @@ impl PurgeHolds {
         })
     }
 
-    pub(crate) fn holds(&self, page: &PageRecord) -> bool {
+    fn holds(&self, page: &PageRecord) -> bool {
         let Some(deleted) = page.deleted_at_us else {
             return false;
         };
         let within = |days: i64| deleted > self.now.saturating_sub(days.saturating_mul(DAY_US));
-        let stamp = page
-            .frontmatter
-            .field_text("retired_by")
-            .unwrap_or_default();
+        let stamp = fm_text(&page.frontmatter, "retired_by").unwrap_or_default();
         let derived = DERIVED_RETIRED_BY.contains(&stamp.as_str()) && within(self.restore_days);
         let atom = page.page_type == "atom"
             && stamp == ATOM_REEXTRACT_RETIRED_BY
@@ -693,21 +631,6 @@ fn pages_by_slugs(read: &dyn KvRead, source: &str, slugs: &[String]) -> Result<V
     Ok(pages)
 }
 
-/// The pages `find_duplicate_in` can pick for `query`: those keyed by its content hash or
-/// frontmatter `id` in the source (`keyed_index.rs`).
-fn duplicate_candidates(
-    read: &dyn KvRead,
-    source_id: &str,
-    query: &DuplicateQuery,
-) -> Result<Vec<PageRecord>> {
-    crate::keyed_index::duplicate_candidates(
-        read,
-        source_id,
-        &query.hash,
-        query.frontmatter_id.as_deref(),
-    )
-}
-
 fn find_duplicate_in(
     pages: &[PageRecord],
     source_id: &str,
@@ -718,13 +641,13 @@ fn find_duplicate_in(
         .iter()
         .filter(|p| p.source_id == source_id && p.deleted_at_us.is_none())
         .filter(|p| {
-            let id = p.frontmatter.field_text("id");
+            let id = fm_text(&p.frontmatter, "id");
             p.content_hash.as_deref() == Some(query.hash.as_str())
                 || (fm_id.is_some() && id.as_deref() == fm_id)
         })
         .filter(|p| query.exclude_slug.as_deref() != Some(p.slug.as_str()))
         .min_by(|a, b| {
-            let same = |p: &PageRecord| p.frontmatter.field_text("id").as_deref() == fm_id;
+            let same = |p: &PageRecord| fm_text(&p.frontmatter, "id").as_deref() == fm_id;
             same(b).cmp(&same(a)).then_with(|| a.id.cmp(&b.id))
         })
         .map(|p| json!({ "slug": p.slug, "id": p.id }))
@@ -778,19 +701,6 @@ impl Store {
             .map(|p| p.slug)
             .collect();
         Ok(slugs.into_iter().collect())
-    }
-
-    /// `listMarkdownPageSlugs(sourceId)`: the slugs of the source's markdown pages, soft-deleted pages included, by
-    /// byte order (`ORDER BY slug COLLATE "C"`).
-    pub fn list_markdown_page_slugs(&self, source_id: &str) -> Result<Vec<String>> {
-        let read = self.read()?;
-        let mut slugs: Vec<String> = all_pages(&*read)?
-            .into_iter()
-            .filter(|p| p.source_id == source_id && p.page_kind == "markdown")
-            .map(|p| p.slug)
-            .collect();
-        slugs.sort();
-        Ok(slugs)
     }
 
     /// `listAllPageRefs()`: `{ slug, source_id, updated_at }` for every live page, ordered by
@@ -926,10 +836,10 @@ impl Store {
         }
         let mut out = Vec::new();
         for page in self.pages_by_ids(ids, scope)? {
-            let Some(status) = page.frontmatter.field_text("status") else {
+            let Some(status) = fm_text(&page.frontmatter, "status") else {
                 continue;
             };
-            let unverified = page.frontmatter.field_text("provenance").as_deref()
+            let unverified = fm_text(&page.frontmatter, "provenance").as_deref()
                 == Some("auto-extracted")
                 && status == "unverified";
             out.push(json!({ "id": page.id, "status": status, "unverified": unverified }));
@@ -976,11 +886,7 @@ impl Store {
         query: &DuplicateQuery,
     ) -> Result<Option<Value>> {
         let read = self.read()?;
-        Ok(find_duplicate_in(
-            &duplicate_candidates(&*read, source_id, query)?,
-            source_id,
-            query,
-        ))
+        Ok(find_duplicate_in(&all_pages(&*read)?, source_id, query))
     }
 
     /// `findDuplicatePages(sourceId, inputs)`: one `findDuplicatePage` answer per input.
@@ -993,16 +899,11 @@ impl Store {
             return Ok(Vec::new());
         }
         let read = self.read()?;
-        queries
+        let pages = all_pages(&*read)?;
+        Ok(queries
             .iter()
-            .map(|q| {
-                Ok(find_duplicate_in(
-                    &duplicate_candidates(&*read, source_id, q)?,
-                    source_id,
-                    q,
-                ))
-            })
-            .collect()
+            .map(|q| find_duplicate_in(&pages, source_id, q))
+            .collect())
     }
 
     /// `softDeletePages(slugs, { sourceId })`: hides each live page of the source whose slug is
@@ -1025,12 +926,6 @@ impl Store {
                 if page.deleted_at_us.is_none() {
                     page.deleted_at_us = Some(now);
                     write_changed(tx, &*self.env, &mut page)?;
-                    // The page enters a fact purge's derivation sweep's scope: the sweep checks it again before it ends.
-                    crate::page_body::derivation_sweep::note_scope_entry(
-                        tx,
-                        &page.source_id,
-                        page.id,
-                    )?;
                     hidden.push(page.slug);
                 }
             }
@@ -1050,23 +945,18 @@ impl Store {
         }
         self.write(|tx| {
             let mut deleted = Vec::new();
-            let mut secrets = BTreeSet::new();
             for page in pages_by_slugs(&*tx, &source, slugs)? {
-                secrets.extend(crate::secret_store::page_occurrence_ids(&*tx, page.id)?);
                 remove_page(tx, &page)?;
                 deleted.push(page.slug);
             }
-            let cutoffs: BTreeMap<&str, Option<i64>> =
-                deleted.iter().map(|slug| (slug.as_str(), None)).collect();
-            scrub_purged_slugs(tx, &source, &deleted, &cutoffs, &secrets)?;
+            scrub_purged_slugs(tx, &source, &deleted)?;
             Ok(deleted)
         })
     }
 
     /// `purgeDeletedPages(olderThanHours, { dryRun?, excludeIds? })`: the pages soft-deleted more
-    /// than `floor(hours)` hours ago (an age that is NaN, negative or not finite is refused with
-    /// `invalid_argument` before anything is read or written), minus `excludeIds` and the pages a retirement hold
-    /// (`PurgeHolds`), an open identity downgrade or an origin park keeps, ordered by `deleted_at`, then slug. Each purged page goes through
+    /// than `floor(max(0, hours))` hours ago, minus `excludeIds` and the pages a retirement hold
+    /// keeps (`PurgeHolds`), ordered by `deleted_at`, then slug. Each purged page goes through
     /// `remove_page` and `scrub_purged_slugs`, as `deletePages` does. A dry run returns
     /// `{ slugs, count, pages: [{ slug, source_id, deleted_at }] }`; a real run removes them in one
     /// transaction and returns the same three fields.
@@ -1075,33 +965,22 @@ impl Store {
         older_than_hours: f64,
         options: &PurgeOptions,
     ) -> Result<Value> {
-        // Refuse an age that is not a finite number of hours, 0 or more (NaN, a negative number,
-        // ±Infinity) before anything is read or written: NaN used to read as 0 hours and purge every
-        // tombstone. The SQL engines refuse the same inputs (src/core/engine-errors.ts PurgeAgeError).
-        if !older_than_hours.is_finite() || older_than_hours < 0.0 {
-            return Err(StoreError::invalid(format!(
-                "purgeDeletedPages: the age must be a finite number of hours, 0 or more; got {older_than_hours}. Nothing was purged."
-            )));
-        }
-        let hours = older_than_hours.floor() as i64;
+        let hours = if older_than_hours.is_nan() {
+            0
+        } else {
+            older_than_hours.floor().max(0.0) as i64
+        };
         let excluded: HashSet<i64> = options.exclude_ids.iter().flatten().copied().collect();
         let select = |read: &dyn KvRead, now: i64| -> Result<Vec<PageRecord>> {
             let cutoff = now.saturating_sub(hours.saturating_mul(3_600_000_000));
             let all = all_pages(read)?;
             let holds = PurgeHolds::read(read, &all, now)?;
-            let mut pages: Vec<PageRecord> = Vec::new();
-            for p in all {
-                if !p.deleted_at_us.is_some_and(|d| d < cutoff)
-                    || excluded.contains(&(p.id as i64))
-                    || holds.holds(&p)
-                    // The two `op_checkpoints` holds: an open rename-identity downgrade (#6729) and an origin park (GST-2689).
-                    || crate::persistence::identity_downgrade_open(read, &p)?
-                    || crate::persistence::origin_parked(read, &p)?
-                {
-                    continue;
-                }
-                pages.push(p);
-            }
+            let mut pages: Vec<PageRecord> = all
+                .into_iter()
+                .filter(|p| p.deleted_at_us.is_some_and(|d| d < cutoff))
+                .filter(|p| !excluded.contains(&(p.id as i64)))
+                .filter(|p| !holds.holds(p))
+                .collect();
             pages.sort_by(|a, b| {
                 a.deleted_at_us
                     .cmp(&b.deleted_at_us)
@@ -1127,13 +1006,8 @@ impl Store {
             let pages = select(&*tx, self.env.now_micros())?;
             let mut by_source: BTreeMap<String, Vec<String>> = BTreeMap::new();
             let mut texts = BTreeSet::new();
-            let mut secrets: BTreeMap<String, BTreeSet<u64>> = BTreeMap::new();
             for page in &pages {
                 texts.extend(crate::page_body::page_text_refs(&*tx, page.id)?);
-                secrets
-                    .entry(page.source_id.clone())
-                    .or_default()
-                    .extend(crate::secret_store::page_occurrence_ids(&*tx, page.id)?);
                 remove_page(tx, page)?;
                 by_source
                     .entry(page.source_id.clone())
@@ -1146,19 +1020,7 @@ impl Store {
             crate::page_body::delete_purged_texts(tx, &texts)?;
             let now = self.env.now_micros();
             for (source, slugs) in &by_source {
-                // Each purged page's holds go up to its soft delete: a hold seen after it stays (`deletedAt` in the SQL engines).
-                let cutoffs: BTreeMap<&str, Option<i64>> = pages
-                    .iter()
-                    .filter(|p| &p.source_id == source)
-                    .map(|p| (p.slug.as_str(), p.deleted_at_us))
-                    .collect();
-                scrub_purged_slugs(
-                    tx,
-                    source,
-                    slugs,
-                    &cutoffs,
-                    &secrets.remove(source).unwrap_or_default(),
-                )?;
+                scrub_purged_slugs(tx, source, slugs)?;
                 crate::facts::expire_gone_page_facts(tx, trust, source, slugs, now)?;
             }
             Ok(answer(&pages))
@@ -1234,11 +1096,7 @@ impl Store {
                 }
             })
             .filter(|p| types.is_none_or(|t| t.contains(&p.page_type)))
-            .filter(|p| {
-                !hidden
-                    .iter()
-                    .any(|h| crate::search::slug_matches_hard_exclude(&p.slug, h.as_str()))
-            })
+            .filter(|p| !hidden.iter().any(|h| p.slug.starts_with(h.as_str())))
             .collect();
         if let Some(scope) = &query.untrusted {
             let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
@@ -1290,22 +1148,11 @@ impl Store {
         };
         let read = self.read()?;
         let sources = sources_by_id(&*read)?;
-        let mut pages: Vec<PageRecord> = all_pages(&*read)?
+        let pages: Vec<PageRecord> = all_pages(&*read)?
             .into_iter()
             .filter(|p| visible(p, &query.source_id, &query.source_ids, &sources))
             .filter(|p| since.is_none_or(|s| effective_us(p) >= s))
             .collect();
-        if let Some(scope) = &query.untrusted {
-            let trust = TrustPolicy::parse(scope.min_trust.as_deref(), scope.suppress_flagged)?;
-            let mut kept = Vec::with_capacity(pages.len());
-            let mut owner_only = OwnerOnlyCache::default();
-            for page in pages {
-                if passes_read_scope(&*read, &page, scope, &trust, &sources, &mut owner_only)? {
-                    kept.push(page);
-                }
-            }
-            pages = kept;
-        }
         let mut by_source_type: BTreeMap<(&str, &str), u64> = BTreeMap::new();
         for p in &pages {
             *by_source_type
@@ -1924,11 +1771,7 @@ mod tests {
         record.deleted_at_us = Some(now - 5 * DAY_US + 1);
         assert!(holds.holds(&record));
         record.id = 7;
-        record.frontmatter = atom("notes/o", "h", "t")
-            .as_object()
-            .unwrap()
-            .clone()
-            .into();
+        record.frontmatter = atom("notes/o", "h", "t").as_object().unwrap().clone();
         record.deleted_at_us = Some(now - 30 * DAY_US);
         assert!(!holds.holds(&record), "an atom deleted exactly 30 days ago");
         record.deleted_at_us = Some(now - 30 * DAY_US + 1);

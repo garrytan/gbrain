@@ -1,12 +1,10 @@
 import type { BrainEngine, ReservedConnection } from '../engine.ts';
-import { settleCapabilityRefusal } from './capability-retry.ts';
 import { withoutCallerAccess } from '../search/private-visibility.ts';
 import { withEngineScope } from '../engine-scope.ts';
 import type { GBrainConfig } from '../config.ts';
 import { foregroundPriorityOverride, claimGroupFollowers, claimNextLaneHead, claimNextWrite, publicationGroupKey, syncGroup, floorPreparationAttempts, hasClaimableWrite, getWriteRequestById, releaseUnpublishedClaim, renewWriteClaim, vacuumPersistenceQueues, independentGroup, sweepSegmentStorage, yieldToEventLoop } from './journal.ts';
 import { expireDeferredWrites } from './refresh-barrier.ts';
 import { connectionCapFailure, finishPreparationStalled, finishUnpublishedFailure, preparationAbortReason, recoverPublication, transientDatabaseFailure, type PreparedMutation } from './coordinator.ts';
-import { inStoredSlugScope } from './legacy-slug-put.ts';
 import { hostIdFor } from './identity.ts';
 import { executeClaimedGroup, PAGE_BATCH_GROUP_MAX, publishSingleWrite, singleWrite } from './group-publish.ts';
 import { preparationConfigView } from './config-snapshot.ts';
@@ -14,7 +12,6 @@ import { CLAIM_LOST, DEFAULT_CLAIM_LEASE_TIMING, endLostLease, holdClaimForPubli
 import { claimOwnerProvablyDead, claimPhaseStamp, claimStateOf, claimTripleText, enterClaimPhase, startClaimPhase, type ClaimPhaseClock, type WaitingOn } from './claim-phase.ts';
 import { DEFAULT_PREPARATION_POLICY, preparationBudgetMs, preparationKind, startPreparation, type PreparationPolicy } from './preparation-budget.ts';
 import { isTerminal, type WriteRequest } from './model.ts';
-import { acquireWorktree, getWorktreeBinding } from './ownership.ts';
 import { ownerExceptionLogText } from './publication-failure.ts';
 import { refreshManagedFilesystemRoots } from './filesystem-guard.ts';
 import { rebuildPendingPageProjections } from '../page-state/projections.ts';
@@ -35,7 +32,6 @@ import { isWriteErrorCode } from './types.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ReservedTransactions } from '../postgres-engine/reserved-transactions.ts';
-import { INIT_SCHEMA_LOCK_KEY, SCHEMA_MIGRATION_LOCK_APPLICATION_NAME } from '../postgres-engine/init-schema-lock.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { maybeRefreshPlannerStats } from '../planner-stats.ts';
@@ -47,7 +43,7 @@ import { isConnectionLoss } from '../retry-matcher.ts';
 import { INSPECT_OWNER_RETRY_MS } from './health.ts';
 import { lockOpenOsError } from './native-lock.ts';
 import { boundPublication, publicationLeaseMs, readPublicationCeilingMs, type PublicationBound } from './publication-deadline.ts';
-import { isCapabilityMissing, servesRawSql } from '../rust-engine/errors.ts';
+import { servesRawSql } from '../rust-engine/errors.ts';
 
 type PhaseObservation = { name: string; started_at: string; deadline_exceeded: boolean; attempt: number; first_conn_ms?: number };
 /** #5373: set by a task that abandons a still-running preparation after losing its claim; its root is freed only once `until` settles. */
@@ -69,8 +65,6 @@ const DRAIN_NOTICE_EVERY_MS = 10_000;
 const CONNECTION_LOSS_RELEASE_MS = 30_000;
 /** #6650: how often a consumer looks for claims held by an owner it can prove dead. */
 export const DEAD_OWNER_SCAN_MS = 5_000;
-/** How long a named capability stop (topology-stop.ts) parks the owner's topology recovery scan before it asks again. */
-export const TOPOLOGY_STOP_BACKOFF_MS = 600_000;
 /** #5801: the phase a connection checkout belongs to, carried through its async chain. */
 const phaseScope = new AsyncLocalStorage<{ observation: PhaseObservation; startedAt: number }>();
 
@@ -156,30 +150,6 @@ const PHASE_DEADLINE_CODES = new Set(['CONNECTION_DESTROYED', 'CONNECTION_CLOSED
 function isPhaseDeadlineOutcome(error: { name?: unknown; code?: unknown } | null): boolean {
   return !!error && typeof error.code === 'string' && PHASE_DEADLINE_CODES.has(error.code);
 }
-/** GST-4230: how a statement that waited on another session's table lock ends: a deadlock, a lock timeout, a cancel, or the phase deadline. */
-const LOCK_WAIT_CODES = new Set(['40P01', '55P03', '57014']);
-function isLockWaitOutcome(error: unknown): boolean {
-  const failure = error as { name?: unknown; code?: unknown } | null;
-  return error instanceof PhaseDeadlineError || failure?.name === 'AbortError' || typeof failure?.code === 'string' && LOCK_WAIT_CODES.has(failure.code);
-}
-/**
- * `running`: another session of this database holds the schema migration lock and works under it (initSchema's replay
- * and migrations, apply-migrations). The lock transaction names itself; the session-lock form (every pool of one
- * connection) counts only while a statement runs, so a leaked session lock on a pooled backend is no migration.
- * `ddl_pids`: the other backends holding a table lock only DDL takes (the migration runs its DDL on its own backend,
- * not on the lock's), the sessions a consumer statement can have waited on because of the migration.
- */
-const SCHEMA_MIGRATION_RUNNING_SQL = `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
-  WHERE l.locktype='advisory' AND l.classid=0 AND l.objid=$1::oid AND l.objsubid=1 AND l.granted AND l.pid<>pg_backend_pid()
-  AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND (a.application_name=$2 OR a.state='active')) AS running,
-  COALESCE((SELECT array_agg(DISTINCT d.pid) FROM pg_locks d WHERE d.locktype='relation' AND d.granted AND d.pid<>pg_backend_pid()
-    AND d.mode IN ('ShareLock','ShareRowExclusiveLock','ExclusiveLock','AccessExclusiveLock')
-    AND d.database=(SELECT oid FROM pg_database WHERE datname=current_database())), '{}') AS ddl_pids`;
-/** The backends a deadlock report names (`Process 123 waits for ...; blocked by process 456.`). */
-function deadlockPids(error: unknown): number[] {
-  const detail = (error as { detail?: unknown } | null)?.detail;
-  return typeof detail === 'string' ? [...detail.matchAll(/process (\d+)/gi)].map(match => Number(match[1])) : [];
-}
 
 /** What `status()` always carries; the full consumer adds its sampled phases and preparations. */
 export interface ConsumerStatus extends Record<string, unknown> { accepting: boolean; active_preparations: number; active_worktrees: number; restart_required: boolean }
@@ -259,8 +229,6 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   private draining: { since: number; settled: number; ran: number; noticedAt: number } | undefined;
   private settleCursor: NoopSettleCursor | undefined;
   private topologyWorker: Promise<unknown> | undefined;
-  /** Until when a named capability stop parks the topology scan (scanTopologies). */
-  private topologyStoppedUntil = 0;
   private maintenanceWorker: Promise<unknown> | undefined;
   private nextMaintenance = 0;
   private publishedSinceMaintenance = 0;
@@ -270,12 +238,6 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   /** Phase 4.3: this process admitted a write since the last tick; that tick claims before any scan. */
   private ownAdmission = false;
   private lastError: { code: string; at: string; phase?: string } | undefined;
-  /** GST-4230: when the schema_migration line was last written (once a minute while a migration holds this consumer). */
-  private schemaMigrationLoggedAt = -Infinity;
-  /** GST-4230: the delay after ticks that waited on a schema migration; doubles per such tick, zero after a tick that did not. */
-  private schemaMigrationDelayMs = 0;
-  /** GST-4230: this tick's idle probe waited on a schema migration (the tick still settles normally). */
-  private schemaMigrationWaited = false;
   private abort = new AbortController();
   private phaseObservation: PhaseObservation | undefined;
   private phaseStartedAt = 0;
@@ -455,6 +417,11 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     const excluded = [...this.activeRoots, ...this.barredRoots.keys(), ...[...this.rootRetryAfter].filter(([, at]) => at > now).map(([root]) => root)];
     for (const [id, at] of this.topologyRetryAfter) if (at <= now) this.topologyRetryAfter.delete(id);
     const retryingTopologies = [...this.topologyRetryAfter.keys()];
+    // An engine without raw SQL (the Rust engine) holds no worktree, recovery or projection window for the probe below to
+    // read. A claimable write is work; otherwise a full tick runs once the idle backoff reaches its cap, so lapsed claims
+    // and retried effects still drain on that cadence.
+    if (!servesRawSql(this.engine)) return await this.phase('idle_probe',
+      signal => hasClaimableWrite(this.engine, this.hostId, excluded, signal)) || this.idleDelayMs >= this.idleMaxMs;
     // On the direct route the probe needs no reserved pool lane: the direct pool is small and keeps its connections.
     const direct = consumerConnectionRoute(this.engine).lane === 'direct';
     // #6803: inline projection rows are probed through the resident's bounded window (projection-window.ts), which this
@@ -611,15 +578,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
    */
   async tick(afterProgress = false): Promise<void> {
     if (this.tickPromise) return this.tickPromise;
-    this.tickPromise = this.doTick(afterProgress).then(() => {
-      if (!this.schemaMigrationWaited) this.schemaMigrationDelayMs = 0;
-      this.schemaMigrationWaited = false;
-      this.settleTurn();
-    }, async error => {
-      this.turnClaimed = false;
-      if (await this.waitingOnSchemaMigration(error)) this.nextDelayMs = this.schemaMigrationBackoff();
-      else this.report(error);
-    }).finally(() => {
+    this.tickPromise = this.doTick(afterProgress).then(() => this.settleTurn(), error => { this.turnClaimed = false; this.report(error); }).finally(() => {
       this.tickPromise = undefined;
       if (this.wakeRequested) { this.wakeRequested = false; this.schedule(0); }
     });
@@ -635,8 +594,6 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       try { work = await this.hasWork(); }
       catch (error) {
         if (this.stopping) throw error;
-        // GST-4230: the probe waited on a running schema migration's DDL locks: a full fan-out would only queue behind them too.
-        if (await this.waitingOnSchemaMigration(error)) { this.schemaMigrationWaited = true; this.nextDelayMs = this.schemaMigrationBackoff(); return; }
         // One failure per tick: an unknown answer runs the full fan-out on the next tick.
         this.report(error);
         this.fullTickRequested = true;
@@ -681,7 +638,10 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
         this.engine.kind === 'pglite' ? this.config.database_path : undefined, signal));
     }
     if (this.stopping) return;
-    if (scan) this.scanTopologies();
+    if (scan && !this.topologyWorker) this.topologyWorker = import('./topology-recovery.ts')
+      .then(({ recoverSourceTopologies }) => recoverSourceTopologies(this.engine, { hostId: this.hostId, limit: 2,
+        onAttempt: (id, recovered) => { if (recovered) this.topologyRetryAfter.delete(id); else this.topologyRetryAfter.set(id, Date.now() + 30_000); } }))
+      .catch(error => this.report(error)).finally(() => { this.topologyWorker = undefined; });
     if (!this.effectsWorker && !this.housekeepingOnly) this.effectsWorker = this.drainEffects().catch(error => this.report(error))
       .finally(() => { this.effectsWorker = undefined; });
     // Queue upkeep also follows publication volume, like autovacuum's scale
@@ -718,19 +678,10 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
         const delay = Math.max(1000, (this.opts.pollMs ?? 250) * 2);
         this.rootRetryAfter.set(root, Date.now() + delay);
         try {
-          // #10083: the full row (intent, before-image) is read only once this process holds the root's lock.
-          const recovered = await this.phase('recovery', async () => {
-            const binding = await getWorktreeBinding(this.engine, row.source_id, this.hostId);
-            if (binding?.owner_host_id !== this.hostId) return recoverPublication(this.engine, row.id, this.hostId);
-            const lock = await acquireWorktree(binding, 0, undefined, this.engine, { yieldLanes: true });
-            if (!lock) return isTerminal(row) ? getWriteRequestById(this.engine, row.id) : null;
-            try { return await recoverPublication(this.engine, row.id, this.hostId, true); } finally { await lock.release(); }
-          });
-          if (recovered && isTerminal(recovered)) this.settled(recovered);
-          if (recovered && !recovered.recovery) this.rootRetryAfter.delete(root);
-          else if (['unexpected_file_bytes', 'unexpected_staging_bytes'].includes(String((recovered ?? row).blocked_reason))) {
-            this.rootRetryAfter.set(root, Date.now() + Math.max(delay, 30_000));
-          }
+          const recovered = await this.phase('recovery', () => recoverPublication(this.engine, row.id, this.hostId));
+          if (isTerminal(recovered)) this.settled(recovered);
+          if (!recovered.recovery) this.rootRetryAfter.delete(root);
+          else if (recovered.blocked_reason === 'unexpected_file_bytes') this.rootRetryAfter.set(root, Date.now() + Math.max(delay, 30_000));
         } catch (error) {
           this.rootRetryAfter.set(root, Date.now() + Math.max(delay, 30_000));
           this.report(error);
@@ -904,7 +855,6 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     // #5984 Phase 4.5: after a foreground write that went ahead of queued sync rows commits, this consumer's next
     // claim on its root is plain FIFO, so a stream of writes cannot starve the sync side.
     if (isTerminal(row) && this.passedSync.delete(row.id) && row.state === 'committed') this.owesSyncTurn.add(row.worktree_id ?? `db:${row.source_incarnation}`);
-    if (isTerminal(row)) settleCapabilityRefusal(row.id);
     try { this.opts.onSettled?.(row); } catch (error) { this.report(error); }
     return isTerminal(row);
   }
@@ -999,57 +949,6 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     }
     finally { clearTimeout(timer); this.abort.signal.removeEventListener('abort', stop); this.phaseObservation = undefined; }
   }
-  /**
-   * Starts the topology recovery scan unless one runs. A named capability stop (topology-stop.ts: the Rust engine while a
-   * change is recovering) is reported once and parks the scan for TOPOLOGY_STOP_BACKOFF_MS, so the owner neither spins
-   * on the refusal nor logs it every tick; the change stays recorded and doctor names the stop.
-   */
-  private scanTopologies(): void {
-    if (this.topologyWorker || Date.now() < this.topologyStoppedUntil) return;
-    this.topologyWorker = import('./topology-recovery.ts')
-      .then(({ recoverSourceTopologies }) => recoverSourceTopologies(this.engine, { hostId: this.hostId, limit: 2,
-        onAttempt: (id, recovered) => { if (recovered) this.topologyRetryAfter.delete(id); else this.topologyRetryAfter.set(id, Date.now() + 30_000); } }))
-      .catch(error => {
-        if (isCapabilityMissing(error)) this.topologyStoppedUntil = Date.now() + TOPOLOGY_STOP_BACKOFF_MS;
-        this.report(error);
-      }).finally(() => { this.topologyWorker = undefined; });
-  }
-  /**
-   * GST-4230: a tick statement that deadlocked or ran out its deadline while another session holds the schema migration
-   * lock waited on that migration's DDL (an upgraded process replaying the schema takes strong table locks in schema
-   * order; a probe that reads those tables in its own order is the deadlock victim). That is not a consumer fault: one
-   * line names it, no error is recorded and no full fan-out is forced, and the ticks back off until the migration ends.
-   */
-  private async waitingOnSchemaMigration(error: unknown): Promise<boolean> {
-    // Only an engine with a cross-process schema migration lock can wait on another session's migration.
-    if (this.stopping || typeof this.engine.holdSchemaMigrationLock !== 'function' || !isLockWaitOutcome(error)) return false;
-    let row: { running: boolean; ddl_pids: number[] } | undefined;
-    try {
-      [row] = await this.statements.executeRaw<{ running: boolean; ddl_pids: number[] }>(SCHEMA_MIGRATION_RUNNING_SQL, [INIT_SCHEMA_LOCK_KEY, SCHEMA_MIGRATION_LOCK_APPLICATION_NAME],
-        { signal: AbortSignal.any([this.abort.signal, AbortSignal.timeout(this.opts.phaseMs ?? 5000)]) });
-      // silent-read-ok: an unanswered check keeps the original failure, which the caller reports as before
-    } catch { // capability-refusal-ok: the caller reports the original failure whatever this check met
-      return false;
-    }
-    if (row?.running !== true || this.stopping) return false;
-    // Attribution: a deadlock counts only when its report names a backend holding DDL locks; a lock wait or deadline only
-    // while such a backend exists. Two ordinary writers that deadlock during a migration are still reported.
-    const ddl = new Set((row.ddl_pids ?? []).map(Number));
-    const code = (error as { code?: unknown } | null)?.code;
-    if (code === '40P01' ? !deadlockPids(error).some(pid => ddl.has(pid)) : ddl.size === 0) return false;
-    const phase = this.lastPhaseError ?? 'execution';
-    this.lastPhaseError = undefined; this.lastPhaseTiming = undefined;
-    const now = Date.now();
-    if (now - this.schemaMigrationLoggedAt >= 60_000
-      && this.log(phase, 'schema_migration', 'another gbrain process is migrating the schema; this consumer waits on its table locks and backs off until it ends')) {
-      this.schemaMigrationLoggedAt = now;
-    }
-    return true;
-  }
-  private schemaMigrationBackoff(): number {
-    this.schemaMigrationDelayMs = Math.min(Math.max(this.schemaMigrationDelayMs * 2, this.pollMs * 2), this.idleMaxMs);
-    return this.schemaMigrationDelayMs;
-  }
   private report(error: unknown, row?: WriteRequest): void {
     if (this.stopping && error === this.abort.signal.reason) return;
     if (error instanceof PhaseDeadlineError) {
@@ -1070,24 +969,22 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     this.lastPhaseTiming = undefined;
   }
   /** #6543 F1: a line about one request is throttled per request (30 s per phase and code); other lines keep the shared throttle. */
-  /** Writes one consumer line unless the throttle drops it; false when it was dropped. */
-  private log(phase: string, code: string, detail?: string, timing = '', row?: WriteRequest, poolCap = false): boolean {
+  private log(phase: string, code: string, detail?: string, timing = '', row?: WriteRequest, poolCap = false): void {
     const key = `${phase}:${code}`, at = Date.now();
     if (row) {
       const requestKey = `${key}:${row.id}`;
-      if (at - (this.requestLogs.get(requestKey) ?? -Infinity) < 30_000) return false;
+      if (at - (this.requestLogs.get(requestKey) ?? -Infinity) < 30_000) return;
       if (this.requestLogs.size >= 256) for (const [stale, loggedAt] of this.requestLogs) if (at - loggedAt >= 30_000) this.requestLogs.delete(stale);
-      if (this.requestLogs.size >= 256) return false;
+      if (this.requestLogs.size >= 256) return;
       this.requestLogs.set(requestKey, at);
     } else {
-      if (this.lastLog && (at - this.lastLog.at < 1000 || this.lastLog.key === key && at - this.lastLog.at < 30_000)) return false;
+      if (this.lastLog && (at - this.lastLog.at < 1000 || this.lastLog.key === key && at - this.lastLog.at < 30_000)) return;
       this.lastLog = { key, at };
     }
     if (!this.opts.onError) process.stderr.write(`[persistence] phase=${phase} reason=${code}${poolCap ? ' cause=pool_exhausted' : ''}${detail ? ` message="${detail}"` : ''}${timing}${row ? requestLogFields(row) : ''}`
       + '; unfinished work remains tracked; fix: gbrain sources writer status --json'
       + `${poolCap ? '; pool: every gbrain process on this database shares the pooler\'s client limit, so run fewer long-running ones (share one gbrain serve --http) or raise the limit (docs/ENGINES.md#pool-sizing)' : ''}`
       + '; docs: docs/ENGINES.md#persistence-consumer-log\n');
-    return true;
   }
   /** #5373: tracks work that outlived its claim until it settles; the returned promise never rejects. */
   /**
@@ -1161,10 +1058,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       await floorPreparationAttempts(this.statements, row.id, this.policy.maxAttempts).catch(error => this.report(error));
     });
   }
-  private execute(row: WriteRequest, root: RootHold): Promise<boolean> {
-    return inStoredSlugScope(row, () => this.executeRow(row, root));
-  }
-  private async executeRow(row: WriteRequest, root: RootHold): Promise<boolean> {
+  private async execute(row: WriteRequest, root: RootHold): Promise<boolean> {
     let preparationActive = true;
     const observation = { request_id: row.request_id, started_at: new Date().toISOString(), deadline_exceeded: false, attempt: ++this.preparationAttempts };
     this.preparing.set(row.id, observation);
@@ -1190,7 +1084,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     const ceiling = readPublicationCeilingMs(this.engine);
     const prep = startPreparation(async signal => {
       signal.addEventListener('abort', () => cancel.abort(signal.reason), { once: true });
-      await faultPoint('consumer:preparing', { requestId: row.request_id, writeId: row.id, sourceId: row.source_id, operation: row.operation, signal, clock });
+      await faultPoint('consumer:preparing', { requestId: row.request_id, writeId: row.id, sourceId: row.source_id, operation: row.operation, signal });
       // Phase 4.3: a single page write prepares against one config read instead of one per key.
       return this.prepare(this.engine.kind === 'postgres' && singleWrite(row)
         && await writeSwitchOn(this.engine, 'single_write_group').catch(() => true) ? await preparationConfigView(this.engine) : this.engine,
