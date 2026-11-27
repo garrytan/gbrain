@@ -114,7 +114,8 @@ export interface NotCompared { in_transaction: number; uncomparable: number; cap
 /**
  * Why `compared` is short of the bar, for the plan: the qualifying writes of the epoch (from the call history, in the
  * days it covers), the share of them that were compared, the counts of those that cannot be, and, at that share, after
- * how many days of shadow the bar is reached. `write_bar_unreachable` when no write was compared; the bar is never lowered.
+ * how many days of shadow the bar is reached. `write_bar_unreachable` when no write was compared; when the call history counts
+ * fewer qualifying writes than were compared, it says the history is missing writes and gives no estimate. The bar is never lowered.
  */
 export function describeShortfall(history: QualifyingWrites, bar: WriteBar, compared: number, epochStartedAt: string | undefined,
   counts: Omit<NotCompared, 'in_transaction'>, now: Date): string {
@@ -127,6 +128,12 @@ export function describeShortfall(history: QualifyingWrites, bar: WriteBar, comp
     inTx += history.in_transaction_by_day?.[d] ?? 0;
   }
   const notCompared = `not compared: in a transaction ${inTx}, uncomparable ${counts.uncomparable}, capability_missing ${counts.capability_missing}`;
+  // More writes compared than the call history counts: the history is missing calls (no write-usage file, or one that
+  // began late), so neither "none was compared" nor a share or a day estimate read from it would be true.
+  if (compared > 0 && writes < compared) {
+    return `write_bar_not_reached: ${compared} ${compared === 1 ? 'write was' : 'writes were'} compared, but the call history counts only ${writes} qualifying writes of the epoch, `
+      + `so the call history is missing writes (${notCompared}); the days until the bar is reached cannot be estimated from it`;
+  }
   const share = writes > 0 ? Math.min(1, compared / writes) : 0;
   const perDayCompared = share * bar.per_day;
   if (compared <= 0 || perDayCompared <= 0) {

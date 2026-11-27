@@ -208,8 +208,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
       expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { tags: 1 } });
       const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
-      expect(row.state).toBe('fail'); // 1 of 1,000 comparable: the pass rule is unchanged
-      expect(row.detail).toContain('1 of 1000 comparable');
+      expect(row.state).toBe('fail'); // 1 compared write against the per-brain bar, whose floor is 100 with no call history: the pass rule is unchanged
+      expect(row.detail).toContain('1 of 100 compared writes');
+      expect(row.detail).toContain('write_bar_not_reached: 1 write was compared, but the call history counts only 0 qualifying writes of the epoch');
+      expect(row.detail).not.toContain('write_bar_unreachable');
       expect(row.detail).toContain(WRITE_COVERAGE_LIMIT);
       expect(row.detail).toContain(WRITE_COVERAGE_NAMED); // the owner's wording, verbatim, names every write type left uncompared
       expect(row.detail).toContain('sampled so far: tags 1');
