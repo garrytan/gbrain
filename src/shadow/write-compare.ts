@@ -156,7 +156,7 @@ const OUTCOMES = ['comparable', 'unexplained_difference', 'uncomparable', 'capab
 const FAMILY_FIELDS = ['family_comparable', 'family_unexplained_difference'] as const;
 const blank = (epoch: string): WriteTallyFile => ({ version: 1, epoch_id: epoch, updated_at: '', comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {}, uncomparable_by_reason: {}, in_flight: [] });
 const count = (n: unknown): boolean => Number.isInteger(n) && (n as number) >= 0;
-const counts = (m: unknown): boolean => typeof m === 'object' && m !== null && Object.values(m).every(count);
+const counts = (m: unknown): boolean => typeof m === 'object' && m !== null && !Array.isArray(m) && Object.values(m).every(count); // an array is no counter map: a key it took would be lost on save
 
 /** The tally file as written: null when there is none, and a throw when there is one that is not a tally (it is never read as empty and written over). */
 function loadTally(dir: string): WriteTallyFile | null {

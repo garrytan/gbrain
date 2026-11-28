@@ -8,6 +8,10 @@
  * verdicts are kept apart from the pilot's (WriteTallyFile `family_comparable` / `family_unexplained_difference`): they never count toward the
  * write bar, and any family difference fails criterion 5 (engine-swap/readiness.ts).
  *
+ * Chunk writes are deferred: until the chunk-guard follow-up lands, every sampled write of the chunk family (CHUNK_FAMILY_DEFERRED, nine members)
+ * is uncomparable `chunk_family_deferred` (write-capture.ts), never compared and never counted capability_missing. The chunk code below stays, gated
+ * off; only a sampler built with the `chunkFamily` test seam reaches it. Tag and alias writes are compared.
+ *
  * Fail closed: every other member of these families is named here and counted with its reason (`FAMILY_SKIPS`), never compared.
  * Named gaps (docs/guides/engine-swap.md): the chunker_version seal stamp on the page is not read back; alias `case_sensitive` and `alias_text`
  * are not read back (a frontmatter row that sets them is not loaded: uncomparable); derived alias rows (declared, subject) are neither copied nor
@@ -52,15 +56,23 @@ export const FAMILY_SKIPS: ReadonlyMap<string, { outcome: 'capability_missing' |
   ['invalidateContentDriftEmbeddings', { outcome: 'uncomparable', key: 'relation_wide_write' }],
   ['stageSegmentChunks', { outcome: 'uncomparable', key: 'segment_chunks_not_seeded' }],
 ] as const);
+/**
+ * The nine members of the chunk family. Each sampled one is uncomparable `chunk_family_deferred` before any other rule (write-capture.ts), so no
+ * chunk write is compared or counted under `content_chunks` until the chunk-guard follow-up lands.
+ */
+export const CHUNK_FAMILY_DEFERRED: ReadonlySet<string> = new Set([
+  'upsertChunks', 'sealChunks', 'deleteChunks', 'deleteChunksExcept', 'moveChunkIndexes', 'sweepSegments',
+  'invalidateStaleSignatureEmbeddings', 'invalidateContentDriftEmbeddings', 'stageSegmentChunks',
+]);
 /** Reasons a family sample is uncomparable before it is sent (the family's own; the pilot's preimage reasons apply too). */
 export const FAMILY_REASONS: ReadonlySet<string> = new Set([
   'target_absent', 'chunk_embedding_column', 'family_target_unreadable', 'family_alias_columns', 'chunk_seal_partial', 'family_source_archived',
   'chunk_same_transaction_embedding', 'chunk_model_changed', 'family_unfenced', 'family_concurrent_write', 'family_fence_failed', 'family_args_unreadable',
-  'family_alias_page_quarantined',
+  'family_alias_page_quarantined', 'family_alias_later_norm', 'chunk_family_deferred',
 ]);
 /** Most rows of one family a sample copies; a bigger write is uncomparable (`preimage_too_large`). */
 export const MAX_FAMILY_ROWS = 1_000;
-/** Most bytes (as row text) one read of the family preimage may bring into memory; it is measured in the database first, and a bigger read is never made (`preimage_too_large`). One sample line is at most this size too (write-capture.ts). */
+/** Most bytes (as row text) one read of the family preimage may bring into memory; it is measured in the database by the statement that returns the rows, and a bigger read returns none (`preimage_too_large`). One sample line is at most this size too (write-capture.ts). */
 export const MAX_FAMILY_READ_BYTES = 512 * 1024;
 /** Most bytes of family preimages one transaction holds until its commit; a sample past it is uncomparable (`preimage_too_large`) and keeps nothing. */
 export const MAX_FAMILY_SCOPE_BYTES = 4 * 1024 * 1024;
@@ -186,8 +198,8 @@ export async function inSavepoint<T>(within: BrainEngine, read: (tx: BrainEngine
  *
  * Bounded three ways: every statement uses the page's index (`t.id`, `t.page_id` compared as integers); the whole read ends by `timeoutMs` (each
  * statement checks the time left first, and on Postgres runs under a statement timeout of what is left); and each read of rows is measured in the
- * database first (count and bytes as row text), so a read over MAX_FAMILY_ROWS rows, MAX_FAMILY_READ_BYTES bytes or what is left of `out.budget` is
- * never made. `out.bytes` is the total read; `out.fence` takes the snapshot before anything else (`out.lo`, Postgres only).
+ * database in the same statement that returns them (count and bytes as row text), so rows over MAX_FAMILY_ROWS rows, MAX_FAMILY_READ_BYTES bytes or
+ * what is left of `out.budget` are never returned. `out.bytes` is the total read; `out.fence` takes the snapshot before anything else (`out.lo`, Postgres only).
  */
 export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, timeoutMs: number, signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine, out: FamilyReadOut = { bytes: 0 }): Promise<FamilyPre> {
   const deadline = Date.now() + timeoutMs;
@@ -216,16 +228,20 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
       out.lo = { xmax: String(snap.xmax), xip: snap.xip ? String(snap.xip).split(',') : [] };
     }
     live(); await query(DIGEST_SESSION_SETTINGS);
+    // One statement measures the rows (count, and bytes as row text) and returns them only when they fit, so the size and the rows come from one
+    // snapshot: a row another writer enlarges between two statements can never be fetched past the caps. Over a cap, the one row returned has no data.
     const rowsOf = async (relation: string, where: string, params: unknown[], limit: number): Promise<Row[]> => {
       const plan = await bounded(() => relationRead(tx, relation, ['id']));
-      const select = `${plan.select} WHERE ${where} LIMIT ${limit + 1}`;
-      const [size] = await bounded(() => tx.executeRaw<{ n: unknown; bytes: unknown }>(`/* shadow write preimage */ SELECT count(*)::int AS n, COALESCE(sum(octet_length(s::text)), 0)::text AS bytes FROM (${select}) s`, params));
-      const bytes = Number(size?.bytes ?? 0);
-      if (Number(size?.n ?? 0) > limit || bytes > MAX_FAMILY_READ_BYTES || (out.budget !== undefined && out.bytes + bytes > out.budget)) throw new Error('preimage_too_large');
+      const cap = Math.min(MAX_FAMILY_READ_BYTES, out.budget === undefined ? MAX_FAMILY_READ_BYTES : out.budget - out.bytes);
+      const sized = `/* shadow write preimage */ WITH s AS (${plan.select} WHERE ${where} LIMIT ${limit + 1}),
+        m AS (SELECT count(*)::int AS n, COALESCE(sum(octet_length(s::text)), 0)::bigint AS bytes FROM s)
+        SELECT m.n AS shadow_rows, m.bytes::text AS shadow_bytes, s.* FROM m LEFT JOIN s ON m.n <= ${limit} AND m.bytes <= $${params.length + 1}::bigint`;
+      const got = await bounded(() => tx.executeRaw<Row & { shadow_rows: unknown; shadow_bytes: unknown }>(sized, [...params, Math.max(-1, Math.floor(cap))]));
+      const n = Number(got[0]?.shadow_rows ?? 0); const bytes = Number(got[0]?.shadow_bytes ?? 0);
+      if (n > limit || bytes > cap || got.length !== Math.max(1, n)) throw new Error('preimage_too_large');
       out.bytes += bytes;
-      const rows = await bounded(() => tx.executeRaw<Row>(`/* shadow write preimage */ ${select}`, params));
-      if (rows.length > limit) throw new Error('preimage_too_large');
-      return rows.map((r) => ({ ...Object.fromEntries(plan.columns.map((c, i) => [c.name, r[`c${i}`] ?? null])), k0: r.k0 ?? null }));
+      if (n === 0) return [];
+      return got.map((r) => ({ ...Object.fromEntries(plan.columns.map((c, i) => [c.name, r[`c${i}`] ?? null])), k0: r.k0 ?? null }));
     };
     const [page] = t.pageId !== undefined
       ? await rowsOf('pages', 't.id = $1::int', [t.pageId], 1)
@@ -288,7 +304,8 @@ const PAGE_SAFE: ReadonlySet<string> = new Set(['putPage', 'updatePageContextual
  * tables do not include it (a page write only when it is one of PAGE_SAFE or another family's; for aliases, never putPage, which can change the
  * frontmatter quarantine the alias read filters on), or (chunks, tags) a write of the family to another page; a later compared write of the same
  * family and page is replayed (`then`), except a sealed upsertChunks (`chunk_seal_partial`) and one whose arguments could not be kept as they were
- * when it ran (`family_args_unreadable`); a later replaceDerivedAliases leaves the frontmatter rows alone. Any other is `in_transaction_later_write`.
+ * when it ran (`family_args_unreadable`) and a setPageAliases that names a norm outside the preimage's (`family_alias_later_norm`: the read-back
+ * would not show its result); a later replaceDerivedAliases leaves the frontmatter rows alone. Any other is `in_transaction_later_write`.
  *
  * Chunks have two more rules. The primary reads the embedding model once per process (engine-sql/chunks.ts), so any write of the transaction, before
  * or after the sample, that may change it (`cfg` names an embedding key or is unknown, or a raw statement writes `config` or cannot be read) is
@@ -311,6 +328,8 @@ export function familyJudge(log: ReadonlyArray<FamilyLogEntry>, at: number, op: 
     if (FAMILY_WRITES.get(w.name) === table) {
       if (own.has(w.key)) {
         if (w.lost) return { bad: 'family_args_unreadable', then };
+        // The alias read-back answers only the norms fixed at the preimage (pre.norms): a later replacement that names another norm has a result no answer shows.
+        if (w.name === 'setPageAliases' && laterNorms(w.args).some((n) => !pre.norms.includes(n))) return { bad: 'family_alias_later_norm', then };
         if (sealedUpsert(w.name, w.args ?? [])) return { bad: 'chunk_seal_partial', then };
         try { then.push([w.name, familyArgs(w.name, w.args ?? [])]); continue; } catch (error) { return { bad: (error as Error).message, then }; }
       }
@@ -331,6 +350,11 @@ export function familyJudge(log: ReadonlyArray<FamilyLogEntry>, at: number, op: 
   return { bad: null, then };
 }
 
+/** The norms a later setPageAliases names, as familyTarget reads them; one that cannot be read names a norm no answer covers. */
+const laterNorms = (args: unknown[] | undefined): string[] => {
+  const norms = args?.[2];
+  return Array.isArray(norms) ? norms.map((n) => (typeof n === 'string' ? n : '\0unreadable')).filter((n) => n.length > 0) : ['\0unreadable'];
+};
 /** One write of a transaction as the sampler notes it (write-capture.ts): `cfg` the config keys a mapped write may change (null: unknown), `lost` when its arguments could not be kept. */
 export interface FamilyLogEntry { name: string; key: string; args?: unknown[]; kind?: string; sql?: unknown; cfg?: string[] | null; lost?: boolean }
 /** The config keys that pick the model or the column of a chunk's vector (chunkModel). */

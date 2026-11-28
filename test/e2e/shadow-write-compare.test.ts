@@ -311,4 +311,72 @@ const BURST_IN_FLIGHT = 4;
     await settle();
     expect(evidence(inbox)).toEqual([['addTag', 'uncomparable', 'family_concurrent_write']]);
   }, 120_000);
+  /**
+   * Pass-5 review fixes on a real Postgres primary (Ember ruling EMBER-lane14:1413-PST); the first test of each pair is red on 3cd23eba13.
+   * B15: the commit fence ran before the pin, so a commit by another process between the two was pinned with a clear fence and read back as a
+   * match the Rust replay could not make (a false family difference). B26: the preimage measured its rows in one statement and read them in a
+   * second, so in a READ COMMITTED transaction rows another process added between the two were read past the caps.
+   * Seams: a spy on executeRaw runs the foreign write on its own connection at the named statement.
+   */
+  (HAVE_ADDON ? test : test.skip)('B15: another process commits a same-norm alias on another page just after the fence: moved, never a family difference', async () => {
+    await engine.putPage('b2/page', page('B2 Page'));
+    await engine.putPage('b2/other', page('B2 Other'));
+    const { inbox, wrapped, settle } = await rig();
+    const realRaw = Object.getPrototypeOf(engine).executeRaw as (...a: unknown[]) => Promise<unknown>; let raced = 0;
+    const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: unknown, sql: string, params?: unknown[]) {
+      const out = await realRaw.call(this, sql, params);
+      if (typeof sql === 'string' && sql.includes('shadow write fence') && raced++ === 0) await other!.unsafe(`INSERT INTO page_aliases (source_id, alias_norm, slug, origin) VALUES ('default', 'shared', 'b2/other', 'frontmatter')`);
+      return out;
+    }) as never);
+    try {
+      await wrapped.transaction(async (tx) => { await tx.setPageAliases('b2/page', 'default', ['shared']); });
+      await settle();
+    } finally { spy.mockRestore(); }
+    expect(raced).toBe(1);
+    const counts = await replay(JSON.parse(JSON.stringify(inbox.filter((e) => e.outcome === undefined))));
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    expect(counts.family_comparable ?? {}).toEqual({});
+  }, 240_000);
+  test('B15 control: a commit by another process just before the fence (after the pin) is family_concurrent_write', async () => {
+    await engine.putPage('b2/page', page('B2 Page'));
+    await engine.putPage('b2/other', page('B2 Other'));
+    const { inbox, wrapped, settle } = await rig();
+    const realRaw = Object.getPrototypeOf(engine).executeRaw as (...a: unknown[]) => Promise<unknown>; let raced = 0;
+    const spy = spyOn(engine, 'executeRaw').mockImplementation((async function (this: unknown, sql: string, params?: unknown[]) {
+      if (typeof sql === 'string' && sql.includes('shadow write fence') && raced++ === 0) await other!.unsafe(`INSERT INTO page_aliases (source_id, alias_norm, slug, origin) VALUES ('default', 'shared', 'b2/other', 'frontmatter')`);
+      return realRaw.call(this, sql, params);
+    }) as never);
+    try {
+      await wrapped.transaction(async (tx) => { await tx.setPageAliases('b2/page', 'default', ['shared']); });
+      await settle();
+    } finally { spy.mockRestore(); }
+    expect(raced).toBe(1);
+    expect(evidence(inbox)).toEqual([['setPageAliases', 'uncomparable', 'family_concurrent_write']]);
+  }, 120_000);
+  test('B26: rows another process adds between the measure and the read never pass the caps: the preimage holds what it measured', async () => {
+    const { familyTarget, readFamilyPreimage, MAX_FAMILY_READ_BYTES, MAX_FAMILY_SCOPE_BYTES } = await import('../../src/shadow/write-families.ts');
+    await engine.putPage('b2/page', page('B2 Page'));
+    const [{ id }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'b2/page'`);
+    await engine.executeRaw(`INSERT INTO tags (page_id, tag) SELECT $1, 'b26-' || g || '-' || repeat('x', 2000) FROM generate_series(1, 240) g`, [id]); // about 500 KB as row text: under the 512 KiB read cap
+    let raced = 0;
+    const spyTx = (tx: object): object => new Proxy(tx, { get(t, k) {
+      const v = Reflect.get(t, k);
+      if (k === 'transaction') return (fn: (inner: object) => unknown, o?: unknown) => (v as Function).call(t, (inner: object) => fn(spyTx(inner)), o); // the preimage reads in a savepoint of `within`
+      if (k === 'executeRaw') return async (sql: string, params?: unknown[]) => {
+        const out = await (v as Function).call(t, sql, params);
+        if (typeof sql === 'string' && sql.includes('octet_length') && /\btags\b/.test(sql) && raced++ === 0) await other!.unsafe(`INSERT INTO tags (page_id, tag) SELECT ${Number(id)}, 'b26-late-' || g || '-' || repeat('y', 2000) FROM generate_series(1, 40) g`); // about 80 KB more: past the cap
+        return out;
+      };
+      return typeof v === 'function' ? v.bind(t) : v;
+    } });
+    let got: { tags: unknown[] } | undefined; let failed: string | undefined;
+    await engine.transaction(async (tx) => {
+      try { got = await readFamilyPreimage(engine, familyTarget('addTag', ['b2/page', 'x']), 30_000, { aborted: false }, spyTx(tx) as typeof engine, { bytes: 0, budget: MAX_FAMILY_SCOPE_BYTES }); } catch (error) { failed = (error as Error).message; }
+    });
+    expect(raced).toBe(1);
+    if (failed !== undefined) { expect(failed).toBe('preimage_too_large'); return; }
+    expect(got!.tags.length).toBe(240);
+    expect(JSON.stringify(got!.tags).length).toBeLessThan(MAX_FAMILY_READ_BYTES + 64 * 1024);
+    expect(JSON.stringify(got!.tags)).not.toContain('b26-late-');
+  }, 120_000);
 });

@@ -51,10 +51,14 @@ beforeAll(async () => {
 afterAll(async () => { await primary.disconnect(); });
 beforeEach(async () => { await resetPgliteState(primary); await fillSeedFixture(primary); await primary.setConfig('search.contextual_retrieval', 'none'); });
 
-/** The primary behind the write sampler at rate 1; `inbox` holds what a serving process would send the child. `gen` is the family write counter. */
-function rig(opts: { familyGeneration?: () => number } = {}) {
+/**
+ * The primary behind the write sampler at rate 1; `inbox` holds what a serving process would send the child. `gen` is the family write counter.
+ * Chunk writes are deferred in production (`chunk_family_deferred`); the rig turns the `chunkFamily` seam on so the kept chunk comparison stays tested,
+ * and `chunkFamily: false` is the production sampler.
+ */
+function rig(opts: { familyGeneration?: () => number; chunkFamily?: boolean } = {}) {
   const inbox: WriteEvent[] = [];
-  const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, ...(opts.familyGeneration ? { familyGeneration: opts.familyGeneration, generation: opts.familyGeneration } : {}) } as never);
+  const sampler = createWriteSampler({ rate: 1, chunkFamily: opts.chunkFamily ?? true, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, ...(opts.familyGeneration ? { familyGeneration: opts.familyGeneration, generation: opts.familyGeneration } : {}) } as never);
   const sink = { counters: newMirrorCounters(), offer: () => {}, active: () => true };
   const wrapped = wrapShadowEngine(primary, sink, { sampleRate: 0, writes: sampler }) as BrainEngine;
   return { inbox, wrapped, settle: () => sampler.settle(10_000) };
@@ -500,7 +504,7 @@ const person = (title: string, extra: Record<string, unknown> = {}) => ({ type: 
   test('only the second write sampled: the unsampled first embedding is in the preimage, and the sample is never a family difference', async () => {
     const seq = [1, 0]; let n = 0; // the first upsertChunks is not sampled, the second is
     const inbox: WriteEvent[] = [];
-    const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, random: () => (n < seq.length ? seq[n++]! : 1) } as never);
+    const sampler = createWriteSampler({ rate: 1, chunkFamily: true, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, random: () => (n < seq.length ? seq[n++]! : 1) } as never);
     const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
     await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1))]); await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(2))]); });
     await sampler.settle(10_000);
@@ -666,5 +670,188 @@ describe('family samples hold at most half the serving budget (p4 review, blocke
       expect(accepted).toBeLessThan(20);
       expect(sup.send(`${JSON.stringify({ t: 'write', op: 'putPage', args: [ALICE], pre: { pages: [] }, post: { pages: [] } })}\n`)).toBe(true);
     } finally { sup.stop(); }
+  }, 60_000);
+});
+
+/**
+ * Pass-5 review fixes (Ember ruling EMBER-lane14:1413-PST). Each test is red on 3cd23eba13 and green after the fix, except the controls.
+ * 1. Protects: chunk writes are deferred, never compared; a sampled write runs the arguments as they were at the call (B19); a later alias
+ *    replacement the read-back cannot show is never compared (B23); the arguments a transaction keeps stay inside its family budget (B24); a tally
+ *    with an array for a counter map is unreadable (B27); family lines are charged by their bytes, not their characters (B28).
+ * 2. Regression it catches: a chunk write compared again before the chunk-guard follow-up; a primary write that commits what the caller changed
+ *    after the call; a page_aliases match for a replacement no answer covers; a bulk import's batches kept until the commit; a tally that loses
+ *    keys on save; a CJK family line that fills more than half the serving budget.
+ * 3. Existing tests cover the compared members with the `chunkFamily` seam on; none drives the production sampler on a chunk write.
+ * 4. Seams: `chunkFamily: false` is the production sampler; `random` picks which writes are sampled; the supervisor runs over a held pipe.
+ */
+describe('chunk writes are deferred: each of the nine members is uncomparable chunk_family_deferred, never compared', () => {
+  for (const [op, args] of [
+    ['upsertChunks', [ALICE, [chunk(0, 'Alice runs the widget team.')]]],
+    ['sealChunks', [ALICE, [chunk(0, 'Alice runs the widget team.')]]],
+    ['deleteChunks', [ALICE]],
+    ['deleteChunksExcept', [ALICE, [1]]],
+    ['moveChunkIndexes', [ALICE, [], {}]],
+    ['sweepSegments', [ALICE, {}]],
+    ['invalidateStaleSignatureEmbeddings', [{}]],
+    ['invalidateContentDriftEmbeddings', [{}]],
+    ['stageSegmentChunks', [ALICE, [], {}]],
+  ] as const) {
+    test(`${op}: one uncomparable chunk_family_deferred, no sample`, async () => {
+      const { inbox, wrapped, settle } = rig({ chunkFamily: false });
+      try { await (wrapped as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[op]!(...args); } catch { /* the arguments need not be a real call; only the sample matters */ }
+      await settle();
+      expect(inbox.map((e) => [e.op, e.outcome, (e as { reason?: string }).reason ?? (e as { family?: string }).family])).toEqual([[op, 'uncomparable', 'chunk_family_deferred']]);
+      expect(sampledOf(inbox)).toEqual([]);
+    });
+  }
+  test('the primary chunk write still runs, and inside a transaction the deferral holds while a tag write beside it is sampled', async () => {
+    const { inbox, wrapped, settle } = rig({ chunkFamily: false });
+    await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.')]); await tx.addTag(ALICE, 'deferral-tag'); });
+    await settle();
+    expect(evidence(inbox)).toEqual([['upsertChunks', 'uncomparable', 'chunk_family_deferred'], ['addTag', 'sampled', null]]);
+    expect((await primary.executeRaw<{ t: string }>('SELECT c.chunk_text AS t FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = $1', [ALICE])).map((r) => r.t)).toEqual(['Alice runs the widget team.']);
+  });
+  test('the swap report\'s chunks line leads with the deferred count', () => {
+    const row = evaluateReadiness({ write_comparisons: { state: 'measured', sample_rate: 1, comparable: 1_000, unexplained_difference: 0, uncomparable: 7, capability_missing: 0, capability_missing_by_family: {}, uncomparable_by_reason: { chunk_family_deferred: 7 }, family_compare: 1, families: {} } } as unknown as ShadowStatus, NOW).criteria.find((c) => c.n === 5)!;
+    expect(row.lines).toContain('chunks: deferred 7 (chunk_family_deferred, not compared); not sampled');
+  });
+});
+
+describe('a sampled write runs the arguments as they were at the call (B19)', () => {
+  test('a caller array changed after the call does not change the committed tags, nor the sample', async () => {
+    const id = await pageId(ALICE);
+    const { inbox, wrapped, settle } = rig();
+    const tags = ['ov1-original'];
+    const p = wrapped.addPageTagsById(id, tags);
+    tags[0] = 'ov1-mutated';
+    await p; await settle();
+    expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('ov1'))).toEqual(['ov1-original']);
+    expect(JSON.stringify(sampledOf(inbox).map((e) => e.args))).toContain('ov1-original');
+    expect(JSON.stringify(inbox)).not.toContain('ov1-mutated');
+  });
+  test('control: the unwrapped engine with the same caller commits the original tag', async () => {
+    const id = await pageId(ALICE);
+    const tags = ['ov1-original'];
+    const p = primary.addPageTagsById(id, tags);
+    tags[0] = 'ov1-mutated';
+    await p;
+    expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('ov1'))).toEqual(['ov1-original']);
+  });
+  test('an argument that cannot be copied is passed as given at once, and the sample is uncomparable uncopyable_args', async () => {
+    const { inbox, wrapped, settle } = rig();
+    class Names extends Array<string> {}
+    const tags = Names.from(['ov1-instance']) as string[];
+    await wrapped.addTag(ALICE, 'ov1-plain');
+    await wrapped.addPageTagsById(await pageId(ALICE), tags);
+    await settle();
+    expect(evidence(inbox).sort()).toEqual([['addPageTagsById', 'uncomparable', 'uncopyable_args'], ['addTag', 'sampled', null]]); // the uncomparable one is sent at once, the sample after its read-back
+    expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('ov1'))).toEqual(['ov1-instance', 'ov1-plain']);
+  });
+});
+
+describe('a later alias replacement the read-back cannot show is never compared (B23)', () => {
+  test('setPageAliases then another setPageAliases of the same page naming a new norm: the first sample is family_alias_later_norm', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.setPageAliases(ALICE, 'default', ['one']); await tx.setPageAliases(ALICE, 'default', ['two']); });
+    await settle();
+    expect(evidence(inbox)).toEqual([['setPageAliases', 'uncomparable', 'family_alias_later_norm'], ['setPageAliases', 'sampled', null]]);
+    if (!HAVE_ADDON) return;
+    const { counts } = await replay(sampledOf(inbox), (e) => { if (e.then?.length) (e.then[0] as unknown[])[2] = []; }); // a replay that drops the later replacement
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    expect(counts.family_comparable?.page_aliases ?? 0).toBeLessThanOrEqual(1);
+  }, 120_000);
+  test('control: a later replacement inside the norms the first one named stays comparable', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.setPageAliases(ALICE, 'default', ['one', 'two']); await tx.setPageAliases(ALICE, 'default', ['one']); });
+    await settle();
+    expect(evidence(inbox)).toEqual([['setPageAliases', 'sampled', null], ['setPageAliases', 'sampled', null]]);
+    if (!HAVE_ADDON) return;
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_comparable).toEqual({ page_aliases: 2 });
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+  }, 120_000);
+});
+
+describe('the arguments a transaction keeps for a family replay stay inside its family budget (B24)', () => {
+  /** Only the first write of the transaction is sampled; every later one is noted, and its arguments kept while the sample is live. */
+  const firstOnly = () => {
+    const inbox: WriteEvent[] = []; let n = 0;
+    const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, random: () => (n++ === 0 ? 0 : 1) } as never);
+    const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
+    return { inbox, wrapped, settle: () => sampler.settle(10_000) };
+  };
+  const bulk = (): string[] => new Array(60_000).fill('b24-bulk'); // about 3.5 MB held as a copy: two batches pass the 4 MiB budget
+  test('past the budget a later write of the sample\'s own page is not kept: the sample is family_args_unreadable, never replayed without it', async () => {
+    const alice = await pageId(ALICE); const acme = await pageId(ACME);
+    const { inbox, wrapped, settle } = firstOnly();
+    await wrapped.transaction(async (tx) => {
+      await tx.addPageTagsById(alice, ['b24-own']);
+      await tx.addPageTagsById(acme, bulk()); // kept: inside the budget
+      await tx.addPageTagsById(alice, bulk()); // past the budget: not kept, so the sample cannot replay it
+    });
+    await settle();
+    expect(evidence(inbox)).toEqual([['addPageTagsById', 'uncomparable', 'family_args_unreadable']]);
+    expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('b24'))).toEqual(['b24-bulk', 'b24-own']);
+  }, 60_000);
+  test('a write past the budget on another page drops only its own copy: a small later write of the sample\'s page is still kept and replayed', async () => {
+    const alice = await pageId(ALICE); const acme = await pageId(ACME);
+    const { inbox, wrapped, settle } = firstOnly();
+    await wrapped.transaction(async (tx) => {
+      await tx.addPageTagsById(alice, ['b24-own']);
+      await tx.addPageTagsById(acme, bulk());
+      await tx.addPageTagsById(acme, bulk()); // past the budget: not kept, and another page's write needs no replay
+      await tx.addPageTagsById(alice, ['b24-late']);
+    });
+    await settle();
+    expect(evidence(inbox)).toEqual([['addPageTagsById', 'sampled', null]]);
+    expect(JSON.stringify(sampledOf(inbox)[0]!.then)).toContain('b24-late');
+    expect(JSON.stringify(sampledOf(inbox)[0]!.then)).not.toContain('b24-bulk');
+  }, 60_000);
+  test('control: inside the budget the later write of the same page is kept and replayed with the sample', async () => {
+    const alice = await pageId(ALICE); const acme = await pageId(ACME);
+    const { inbox, wrapped, settle } = firstOnly();
+    await wrapped.transaction(async (tx) => {
+      await tx.addPageTagsById(alice, ['b24-own']);
+      await tx.addPageTagsById(acme, ['b24-small']);
+      await tx.addPageTagsById(alice, ['b24-late']);
+    });
+    await settle();
+    expect(evidence(inbox)).toEqual([['addPageTagsById', 'sampled', null]]);
+    expect(JSON.stringify(sampledOf(inbox)[0]!.then)).toContain('b24-late');
+  }, 60_000);
+});
+
+describe('a tally whose counter map is an array is unreadable, never read as counts (B27)', () => {
+  test('family_unexplained_difference: [] makes the tally unreadable', async () => {
+    const { readWriteTally, writeTallyPath } = await import('../src/shadow/write-compare.ts');
+    const dir = tmp(); const on = tallyOn(dir);
+    const file = { version: 1, epoch_id: on.epoch, updated_at: '', comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {}, uncomparable_by_reason: {}, in_flight: [] };
+    writeFileSync(writeTallyPath(dir), JSON.stringify(file));
+    expect(readWriteTally(dir, on.epoch)).not.toBeNull(); // control: the same file with no family maps reads
+    for (const bad of [{ family_unexplained_difference: [] }, { family_comparable: [] }, { capability_missing_by_family: [] }]) {
+      writeFileSync(writeTallyPath(dir), JSON.stringify({ ...file, ...bad }));
+      expect(readWriteTally(dir, on.epoch)).toBeNull();
+    }
+  });
+});
+
+describe('family sample lines are charged by their bytes, not their characters (B28)', () => {
+  test('a CJK family line under half the budget in characters but over it in bytes is refused; the same length in ASCII is accepted', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { PassThrough } = await import('node:stream');
+    const { ShadowSupervisor } = await import('../src/shadow/supervisor.ts');
+    class HeldPipeChild extends EventEmitter {
+      stdin = Object.assign(new EventEmitter(), { writable: true, destroyed: false, writableLength: 0, unref() {}, write: (_line: string, _cb: (error?: Error | null) => void): boolean => false, end: () => {} });
+      stdout = Object.assign(new PassThrough(), { unref() {} });
+      pid = 4344;
+      unref() {}
+      kill() { return true; }
+    }
+    const famLine = (pad: string) => `${JSON.stringify({ t: 'write', op: 'addTag', fam: 'tags', pad })}\n`;
+    const CHARS = 1_500_000; // 1.5 M characters: under the 4 MiB family half of the default 8 MiB in characters, about 4.5 MB in UTF-8 when each is CJK
+    for (const [pad, accepted] of [['\u6f22'.repeat(CHARS), false], ['x'.repeat(CHARS), true]] as const) {
+      const sup = new ShadowSupervisor({ dir: tmp(), argv: ['g'], spawn: (() => new HeldPipeChild()) as never, recordFault: () => {}, stillEnabled: () => true, owedWindowMs: 0, retryMs: 10 } as never);
+      try { expect(sup.send(famLine(pad))).toBe(accepted); } finally { sup.stop(); }
+    }
   }, 60_000);
 });

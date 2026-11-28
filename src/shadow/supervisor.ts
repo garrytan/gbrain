@@ -190,10 +190,11 @@ export class ShadowSupervisor implements MirrorTransport {
     if (weight > 0 && this.closing) return false; // a close is in doubt: the accepted count is fixed until one is durable; the refused sample is counted `send_shed` by the caller, like one the pipe refused
     if (weight > 0 && this.sampleBytes > this.o.maxBufferedBytes) return false;
     const family = weight > 0 && FAMILY_LINE.test(line);
-    if (family && this.familyBytes + line.length > this.o.maxBufferedBytes / 2) return false; // family samples (up to 512 KiB each) never crowd out the page samples' share
+    const bytes = Buffer.byteLength(line); // the bytes the pipe carries (a CJK character is one code unit and three bytes), never the character count
+    if (family && this.familyBytes + bytes > this.o.maxBufferedBytes / 2) return false; // family samples (up to 512 KiB each) never crowd out the page samples' share
     // Lines wait behind a staged one, whatever they are, so order holds; behind a failing owed write that wait is bounded for lines of every kind, not for samples alone.
     if (this.staged.length > 0 && this.stagedBytes > this.o.maxStagedBytes) return false;
-    const entry = { bytes: line.length, weight, family };
+    const entry = { bytes, weight, family };
     if (weight === 0 && this.staged.length === 0) {
       this.flight.add(entry);
       try { stdin.write(line, () => this.forget(entry)); } catch { this.forget(entry); return false; }
@@ -207,7 +208,7 @@ export class ShadowSupervisor implements MirrorTransport {
       else if (this.staged.length === 0 && !this.retryTimer && !this.closedRecord && !this.childExited) { if (!this.openWindow()) return false; windowed = true; }
     }
     this.flight.add(entry); if (weight > 0) this.sampleBytes += entry.bytes; if (family) this.familyBytes += entry.bytes;
-    this.staged.push({ line, entry }); this.stagedBytes += line.length;
+    this.staged.push({ line, entry }); this.stagedBytes += bytes;
     this.acceptedWeight += weight; this.acceptedQualifying += sampleQualifyingWeight(line);
     if (!windowed) { if (weight === 0 && this.windowOpen) return true; this.scheduleFlush(); return true; } // a line that is no sample waits behind the window's samples for its close (order holds)
     this.stagedWeight += weight;

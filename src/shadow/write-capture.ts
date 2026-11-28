@@ -15,7 +15,7 @@ import { relationRead } from './seed.ts';
 import { MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, writeFamily, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind, WRITE_MAP } from './write-map.ts';
-import { FAMILY_REASONS, FAMILY_SKIPS, FAMILY_WRITES, MAX_FAMILY_SCOPE_BYTES, MAX_FENCE_XIDS, familyArgs, familyJudge, familyKey, familySourceMoved, familyTarget, inSavepoint, primaryFamilyBack, readFamilyPreimage, sealedUpsert, type FamilyLogEntry, type FamilyPre, type FamilyReadOut, type FamilyTable, type FamilyTarget } from './write-families.ts';
+import { CHUNK_FAMILY_DEFERRED, FAMILY_REASONS, FAMILY_SKIPS, FAMILY_WRITES, MAX_FAMILY_SCOPE_BYTES, MAX_FENCE_XIDS, familyArgs, familyJudge, familyKey, familySourceMoved, familyTarget, inSavepoint, primaryFamilyBack, readFamilyPreimage, sealedUpsert, type FamilyLogEntry, type FamilyPre, type FamilyReadOut, type FamilyTable, type FamilyTarget } from './write-families.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
@@ -46,6 +46,8 @@ export interface WriteSamplerOptions {
   refuse?: (n: number) => boolean;
   /** How long the preimage read may hold a write; default PREIMAGE_TIMEOUT_MS (a seam for tests). */
   preimageTimeoutMs?: number;
+  /** A seam for tests of the deferred chunk comparison: true lets chunk-family writes reach the chunk code. Production never sets it, so each sampled chunk write is uncomparable `chunk_family_deferred`. */
+  chunkFamily?: boolean;
 }
 /** What the sampler keeps of one outermost transaction (wrapper.ts hands it to every engine proxy of it): the writes it makes, in order, and the putPage samples it took. */
 export interface TxScope {
@@ -222,8 +224,9 @@ interface Pin { revision: string; text: string }
  */
 interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void; fam?: FamilyTable; famPre?: FamilyPre; lo?: FamilyReadOut['lo']; famPin?: string }
 /**
- * `sql`: an executeRaw statement's text, read only when a family sample is judged. `args` is a copy made when the write ran (cloneArgs), so a caller
- * that changes its arguments later changes nothing here. `famBytes`: the family preimage bytes the scope holds (at most MAX_FAMILY_SCOPE_BYTES).
+ * `sql`: an executeRaw statement's text, read only when a family sample is judged. `args` is a copy made when the write ran (copyArgs), so a caller
+ * that changes its arguments later changes nothing here. `famBytes`: the family preimage bytes and the kept family write arguments the scope holds
+ * (at most MAX_FAMILY_SCOPE_BYTES together).
  */
 interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<FamilyLogEntry & { path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number; famBytes: number }
 
@@ -256,15 +259,62 @@ const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Pro
 });
 
 /**
- * A copy of a write's arguments as they are when it runs: a family replay and a page's later stamp read them after the commit, and the caller may
- * change an argument it still holds before then. A function or an AbortSignal in a plain options object cannot be copied and is not data: it is
- * left out. Anything else that cannot be copied leaves the arguments `lost` (the sample is then uncomparable).
+ * The argument list as the caller passed it, copied when the call is made, and whether the copy is whole. A call the hold point queues, and a sampled write whose
+ * primary waits for its preimage read, run later than the caller made them, so a caller that changes its argument objects meanwhile must not change what they write.
+ * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), Dates, Maps, Sets, buffers and typed arrays.
+ * Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else (a class instance,
+ * an object with getters, a value a read throws on) cannot be copied: it is passed as the caller gave it and the copy is not whole (`complete` false).
  */
-export function cloneArgs(args: unknown[]): { args?: unknown[]; lost?: true } {
-  try { return { args: structuredClone(args) }; } catch { /* functions or signals: left out below */ }
-  const plain = (v: unknown): boolean => !!v && typeof v === 'object' && [Object.prototype, null].includes(Object.getPrototypeOf(v));
-  const data = (v: unknown): boolean => typeof v !== 'function' && !(typeof AbortSignal !== 'undefined' && v instanceof AbortSignal);
-  try { return { args: structuredClone(args.map((a) => (plain(a) ? Object.fromEntries(Object.entries(a as object).filter(([, v]) => data(v))) : a))) }; } catch { return { lost: true }; }
+export function copyArgs(args: unknown[]): { args: unknown[]; complete: boolean } {
+  const seen = new Map<object, unknown>();
+  let complete = true;
+  const copy = (v: unknown): unknown => {
+    if (v === null || typeof v !== 'object') return v; // a function is shared by intent
+    if (seen.has(v)) return seen.get(v);
+    if (v instanceof Date) { const out = new Date(v.getTime()); seen.set(v, out); return out; }
+    if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : (v as unknown as { slice(): unknown }).slice(); seen.set(v, out); return out; }
+    if (v instanceof ArrayBuffer) { const out = v.slice(0); seen.set(v, out); return out; }
+    if (typeof AbortSignal !== 'undefined' && v instanceof AbortSignal) return v;
+    if (v instanceof Map) { const out = new Map(); seen.set(v, out); for (const [k, x] of v) out.set(copy(k), copy(x)); return out; }
+    if (v instanceof Set) { const out = new Set(); seen.set(v, out); for (const x of v) out.add(copy(x)); return out; }
+    const proto = Object.getPrototypeOf(v);
+    const plain = Array.isArray(v) ? proto === Array.prototype : proto === Object.prototype || proto === null;
+    if (!plain) { complete = false; return v; }
+    const descriptors = Object.getOwnPropertyDescriptors(v) as Record<string | symbol, PropertyDescriptor>;
+    const keys = Reflect.ownKeys(descriptors);
+    if (keys.some((k) => !('value' in descriptors[k as string]!))) { complete = false; return v; }
+    const out: object = Array.isArray(v) ? new Array((v as unknown[]).length) : Object.create(proto);
+    seen.set(v, out);
+    for (const k of keys) {
+      if (Array.isArray(v) && k === 'length') continue;
+      const d = descriptors[k as string]!;
+      Object.defineProperty(out, k, { ...d, value: copy(d.value) });
+    }
+    if (Object.isFrozen(v)) Object.freeze(out); else if (Object.isSealed(v)) Object.seal(out); else if (!Object.isExtensible(v)) Object.preventExtensions(out);
+    return out;
+  };
+  try { return { args: args.map(copy), complete }; } catch { return { args, complete: false }; } // never fails a call: an argument the copy cannot read is passed as given
+}
+/**
+ * An upper bound of the memory a copied argument list holds (strings at two bytes a code unit, buffers at their size), counted only up to `limit`:
+ * past it the answer is `limit + 1`. scope.note charges it to the transaction's family budget (MAX_FAMILY_SCOPE_BYTES).
+ */
+function heldBytes(args: unknown[], limit: number): number {
+  let total = 0; const seen = new Set<object>();
+  const walk = (v: unknown): void => {
+    if (total > limit) return;
+    if (typeof v === 'string') { total += 16 + v.length * 2; return; }
+    if (v === null || typeof v !== 'object') { total += 8; return; }
+    if (seen.has(v)) return;
+    seen.add(v);
+    if (ArrayBuffer.isView(v) || v instanceof ArrayBuffer) { total += 16 + v.byteLength; return; }
+    total += 16;
+    if (v instanceof Map) { for (const [k, x] of v) { walk(k); walk(x); } return; }
+    if (v instanceof Set) { for (const x of v) walk(x); return; }
+    for (const k of Object.keys(v)) { total += 16 + k.length * 2; walk((v as Record<string, unknown>)[k]); }
+  };
+  try { walk(args); } catch { return limit + 1; } // silent-read-ok: a value the walk cannot read is counted as over the budget, so its arguments are not kept
+  return total > limit ? limit + 1 : total;
 }
 /**
  * The config keys a mapped member may write, read from its write plan (write-map.ts): undefined when it writes no config, null when a key cannot be
@@ -297,18 +347,21 @@ SELECT current_setting('transaction_isolation') AS iso, CASE WHEN (SELECT hi FRO
 const answerDigest = (answer: unknown): string => createHash('sha256').update(JSON.stringify(encodeValue(answer))).digest('hex');
 /**
  * The data fence of a family sample just before its transaction commits (Postgres, on the transaction's connection, in a savepoint that is rolled
- * back): another transaction that committed since the snapshot before the preimage is `family_concurrent_write`; else the family's answer as the
- * transaction is about to commit it is pinned (`famPin`) for the read-back. Anything it cannot read is `family_fence_failed`.
+ * back): the family's answer as the transaction is about to commit it is read first, then another transaction that committed since the snapshot
+ * before the preimage is `family_concurrent_write`; else that answer is pinned (`famPin`) for the read-back. Anything it cannot read is `family_fence_failed`.
  */
 async function fenceFamily(tx: BrainEngine, s: TxSample): Promise<void> {
   if (!s.lo || !s.famPre) { s.bad ??= 'family_fence_failed'; return; }
   try {
     const out = await inSavepoint(tx, async (inner): Promise<{ bad?: string; pin?: string }> => {
       await digestQuery(inner)(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); // bounds the reads; the savepoint's rollback takes it away
+      // The pin first, then the fence: every statement takes a fresh snapshot, so a commit by another process that the pin could see is one the
+      // fence sees too (family_concurrent_write), and one after the fence changes the answer read after the commit (moved). Never a pin with a foreign row and a clear fence.
+      const pin = answerDigest(await primaryFamilyBack(inner, s.famPre!));
       const [row] = await inner.executeRaw<{ iso: unknown; n: unknown }>(FAMILY_FENCE_SQL, [s.lo!.xip, s.lo!.xmax]);
       if (!row || row.iso !== 'read committed') return { bad: 'family_fence_failed' };
       if (Number(row.n) !== 0) return { bad: 'family_concurrent_write' };
-      return { pin: answerDigest(await primaryFamilyBack(inner, s.famPre!)) };
+      return { pin };
     });
     if (out.bad) s.bad ??= out.bad; else s.famPin = out.pin;
   } catch { s.bad ??= 'family_fence_failed'; } // silent-read-ok: a fence that cannot be read leaves the sample uncomparable (s.bad), never a pass // capability-refusal-ok: the sampler never fails or changes a primary write
@@ -470,16 +523,23 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const kind = memberKind(name);
       if (kind !== 'mapped' && kind !== 'unmapped' && kind !== 'raw') return fn;
       return function sampledWrite(this: unknown, ...args: unknown[]) {
-        const run = (): unknown => fn.apply(this, args);
+        let callArgs = args;
+        const run = (): unknown => fn.apply(this, callArgs);
         let sampled = false;
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
+        // Chunk writes are not compared until the chunk-guard follow-up lands (write-families.ts): every member of the family, before any other rule.
+        if (!o.chunkFamily && CHUNK_FAMILY_DEFERRED.has(name)) { uncomparable(name, 'chunk_family_deferred'); return run(); }
         const skip = FAMILY_SKIPS.get(name);
         if (skip) { send({ t: 'write', op: name, outcome: skip.outcome, ...(skip.outcome === 'capability_missing' ? { family: skip.key } : { reason: skip.key }) }); return run(); }
         // The seal stamp (every markdown import): the Rust store refuses the option, so the write is a missing capability, never replayed without it.
         if (sealedUpsert(name, args)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: 'content_chunks:rust_option_missing' }); return run(); }
         const table = FAMILY_WRITES.get(name);
         if (!table && !PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name) }); return run(); }
+        const copied = copyArgs(args); // before the first await: the primary call and the sample both take the arguments as they were when the call was made
+        if (!copied.complete) { uncomparable(name, 'uncopyable_args'); return run(); } // a caller-owned object it cannot copy: sent at once, as given, never delayed
+        callArgs = copied.args;
+        args = callArgs;
         let fam: FamilyTarget | undefined;
         if (table) try { fam = familyTarget(name, args); familyArgs(name, args); } catch (error) { uncomparable(name, whyNot(error) === 'preimage_unreadable' ? 'family_target_unreadable' : whyNot(error)); return run(); }
         const scope = ctx.inTransaction && !ctx.nested ? ctx.scope as Scope | undefined : undefined; // every pilot write of an outermost transaction is compared after its commit
@@ -514,9 +574,19 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const sc: Scope = {
         root, log: [], samples: [], gate: null, waiters: [], inflight: 0, running: new Set(), nested: 0, followed, famBytes: 0,
         note: (name, args, path = []) => {
-          const fam = FAMILY_WRITES.has(name);
-          // A family write's arguments are kept only once the scope has a family sample (the sampled write itself is noted after its sample is taken): a write before it is in the preimage.
-          const kept = name === STAMP || (fam && sc.samples.some((x) => x.fam)) ? cloneArgs(args) : undefined;
+          const table = FAMILY_WRITES.get(name); const fam = table !== undefined;
+          // A family write's arguments are kept only once the scope has a live sample of the same table (the sampled write itself is noted after its sample is taken): a write before it is
+          // in the preimage, and familyJudge reads the arguments of same-table writes only. Kept arguments are charged to the scope's family budget; past it the write is `lost`
+          // (a later write of the sample's own page is then family_args_unreadable), so a bulk import never keeps its batches in memory until the commit.
+          let kept: { args?: unknown[]; lost?: true } | undefined;
+          if (name === STAMP || (fam && sc.samples.some((x) => x.fam === table && !x.bad))) {
+            const c = copyArgs(args);
+            kept = c.complete ? { args: c.args } : { lost: true };
+            if (fam && kept.args) {
+              const bytes = heldBytes(kept.args, MAX_FAMILY_SCOPE_BYTES - sc.famBytes);
+              if (sc.famBytes + bytes > MAX_FAMILY_SCOPE_BYTES) kept = { lost: true }; else sc.famBytes += bytes;
+            }
+          }
           const cfg = configKeys(name, args);
           sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : fam ? familyKey(name, args) : '', path, ...(kept ? kept : {}), ...(cfg !== undefined ? { cfg } : {}), ...(name === 'executeRaw' ? { sql: args[0] } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) });
         },
