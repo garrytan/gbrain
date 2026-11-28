@@ -26,6 +26,7 @@ import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { writeSeedRecord } from '../../src/shadow/seed.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
 import { wrapShadowSibling } from '../../src/shadow/state.ts';
+import { WRITE_BAR_CAP, WRITE_BAR_FLOOR } from '../../src/shadow/write-bar.ts';
 import { completeWriteRow, insertPublicationEffects, lockPersistenceCounters, lockWriteRequest } from '../../src/core/engine-sql/persistence-journal.ts';
 import { declarePersistence } from '../../src/core/engine-sql/persistence-declaration.ts';
 import { publicationJournalStatements, sqlPublicationJournalStore } from '../../src/core/engine-sql/publication-journal.ts';
@@ -301,8 +302,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
       expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { tags: 1 } });
       const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
-      expect(row.state).toBe('fail'); // 1 compared write against the per-brain bar, whose floor is 100 with no call history: the pass rule is unchanged
-      expect(row.detail).toContain('1 of 100 compared writes');
+      // 1 compared write is short of the brain's own bar. This brain has no qualifying-write history, so the bar is the
+      // floor: min(cap, max(floor, window x 0)). The pass rule is unchanged.
+      expect(row.state).toBe('fail');
+      expect(row.detail).toContain(`1 of ${WRITE_BAR_FLOOR} compared writes`);
+      expect(row.detail).toContain(`bar ${WRITE_BAR_FLOOR} = min(${WRITE_BAR_CAP}, max(${WRITE_BAR_FLOOR}, `);
       expect(row.detail).toContain('write_bar_not_reached: 1 write was compared, but the call history counts only 0 qualifying writes of the epoch');
       expect(row.detail).not.toContain('write_bar_unreachable');
       expect(row.detail).toContain(WRITE_COVERAGE_LIMIT);
