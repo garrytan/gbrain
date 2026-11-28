@@ -62,6 +62,8 @@ export interface FamilyPre extends PreImage {
   table: FamilyTable; tags: Row[]; content_chunks: Row[]; page_aliases: Row[]; norms: string[]; target: { id: string; source: string; slug: string };
   /** Chunks only: the model the primary stamps on a chunk that names none (chunkModel); the replay stamps the same one (withChunkModel). */
   model?: string;
+  /** Aliases only: whether the target source was archived at the preimage; the primary alias read hides an archived source's rows (familySourceMoved). */
+  archived?: boolean;
 }
 
 const opts = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
@@ -178,7 +180,7 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
     const target = { id: page.k0!, source: page.source_id ?? 'default', slug: page.slug ?? '' };
     const pages = [page];
     const empty: Row[] = [];
-    let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = []; let model: string | undefined;
+    let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = []; let model: string | undefined; let archived: boolean | undefined;
     if (t.table === 'content_chunks') {
       chunks = await rowsOf('content_chunks', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
       if (t.sealed && chunks.length) throw new Error('chunk_seal_partial');
@@ -187,6 +189,7 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
     if (t.table === 'tags') tags = await rowsOf('tags', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
     if (t.table === 'page_aliases') {
       live();
+      archived = await sourceArchived(tx, target.source);
       const own = await tx.executeRaw<{ alias_norm: string }>(`/* shadow write preimage */ SELECT alias_norm FROM page_aliases WHERE source_id = $1 AND slug = $2 AND origin = 'frontmatter' LIMIT ${MAX_FAMILY_ROWS + 1}`, [target.source, target.slug]);
       if (own.length > MAX_FAMILY_ROWS) throw new Error('preimage_too_large');
       norms = [...new Set([...own.map((r) => r.alias_norm), ...(t.norms ?? [])])].sort();
@@ -201,7 +204,7 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
     const named = [...new Set(pages.map((p) => p.source_id ?? 'default'))].filter((id) => id !== 'default');
     const sources = named.length ? await rowsOf('sources', 't.id::text = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
     const bare = (rows: Row[]): Row[] => rows.map(({ k0: _key, ...rest }) => rest);
-    return { table: t.table, sources: bare(sources), pages: bare(pages), links: [], tags: bare(tags), content_chunks: bare(chunks), page_aliases: bare(aliases), norms, target, ...(model === undefined ? {} : { model }) };
+    return { table: t.table, sources: bare(sources), pages: bare(pages), links: [], tags: bare(tags), content_chunks: bare(chunks), page_aliases: bare(aliases), norms, target, ...(model === undefined ? {} : { model }), ...(archived === undefined ? {} : { archived }) };
   };
   return within ? inSavepoint(within, read) : root.transaction(read, { readOnly: true });
 }
@@ -255,6 +258,8 @@ export function familyJudge(log: ReadonlyArray<{ name: string; key: string; args
 
 /** The chunk fields both engines' getChunks return, in a fixed order; ids are generated, the date is a flag and the vector a digest. */
 const CHUNK_FIELDS = ['chunk_index', 'chunk_text', 'chunk_source', 'model', 'token_count', 'language', 'symbol_name', 'symbol_type', 'start_line', 'end_line', 'parent_symbol_path', 'doc_comment', 'symbol_name_qualified'];
+/** A prose chunk's byte span in the page text (it picks the citation window), read as a number: one engine may answer a bigint as text. */
+const SPAN_FIELDS = ['projected_byte_start', 'projected_byte_end'];
 const vectorDigest = (v: unknown): string | null => {
   if (v === null || v === undefined) return null;
   const f = v instanceof Float32Array ? v : Float32Array.from(v as number[]);
@@ -262,6 +267,7 @@ const vectorDigest = (v: unknown): string | null => {
 };
 const chunkText = (c: Record<string, unknown>): Record<string, unknown> => ({
   ...Object.fromEntries(CHUNK_FIELDS.map((k) => [k, c[k] ?? null])),
+  ...Object.fromEntries(SPAN_FIELDS.map((k) => [k, c[k] === null || c[k] === undefined ? null : Number(c[k])])),
   modality: c.modality ?? 'text', embedded: c.embedded_at !== null && c.embedded_at !== undefined, embedding: vectorDigest(c.embedding),
 });
 async function chunksOf(engine: Record<string, any>, pre: FamilyPre): Promise<unknown> {
@@ -272,6 +278,16 @@ const aliasAnswer = (answer: Map<string, Array<{ slug: string; source_id: string
   norms.map((n) => [n, (answer.get(n) ?? []).map((r) => `${r.source_id}\0${r.slug}`).sort()]);
 /** A tag's claim as both answers name it: `frontmatter` (import-owned), `added`, or `null` (a legacy row with no claim). */
 const tagClass = (source: string | null): string | null => (source === null ? null : source === 'frontmatter' ? 'frontmatter' : 'added');
+
+const sourceArchived = async (engine: BrainEngine, source: string): Promise<boolean> =>
+  (await engine.executeRaw<{ archived: unknown }>('/* shadow write read-back */ SELECT archived FROM sources WHERE id = $1', [source]))[0]?.archived === true;
+/**
+ * True when an alias sample's source was archived or restored since its preimage. The primary alias read hides an archived source's rows and the scratch copy keeps the
+ * preimage's source, so the answers would differ for a reason outside the write: the sample is `moved`. Read after the read-back, so any change before it is seen. Other families: false.
+ */
+export async function familySourceMoved(engine: BrainEngine, pre: FamilyPre): Promise<boolean> {
+  return pre.table === 'page_aliases' && (await sourceArchived(engine, pre.target.source)) !== (pre.archived === true);
+}
 
 /** The read-back of a family write on the primary: the typed read, and for tags the claim of each tag read from the table. Never writes. */
 export async function primaryFamilyBack(engine: BrainEngine, pre: FamilyPre): Promise<unknown> {

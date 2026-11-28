@@ -57,7 +57,7 @@ export const scratchRootDefault = (): string => join(configDir(), 'scratch');
 type Verdict = [WriteOutcome, string?];
 /** The columns of each family table a family read-back compares (write-families.ts): the import may leave any other column out (ids, clocks, hashes), never one of these. */
 const FAMILY_COMPARED: Readonly<Record<string, ReadonlySet<string>>> = {
-  content_chunks: new Set(['chunk_index', 'chunk_text', 'chunk_source', 'model', 'token_count', 'language', 'symbol_name', 'symbol_type', 'start_line', 'end_line', 'parent_symbol_path', 'doc_comment', 'symbol_name_qualified', 'modality', 'embedded_at', 'embedding', 'page_id']),
+  content_chunks: new Set(['chunk_index', 'chunk_text', 'chunk_source', 'model', 'token_count', 'language', 'symbol_name', 'symbol_type', 'start_line', 'end_line', 'parent_symbol_path', 'doc_comment', 'symbol_name_qualified', 'modality', 'embedded_at', 'embedding', 'page_id', 'projected_byte_start', 'projected_byte_end']),
   tags: new Set(['page_id', 'tag', 'tag_source']),
   page_aliases: new Set(['source_id', 'alias_norm', 'slug', 'origin', 'case_sensitive', 'alias_text']),
 };

@@ -117,6 +117,15 @@ async function comparedOnce(table: string, act: (e: BrainEngine) => Promise<unkn
       expect(counts.family_unexplained_difference ?? {}).toEqual({});
     } finally { resetGateway(); }
   }, 60_000);
+  test('upsertChunks with byte spans: the spans are compared, so a replay that lost one would differ', async () => {
+    const spanned = (i: number, text: string, start: number) => ({ ...chunk(i, text), projected_byte_start: start, projected_byte_end: start + text.length });
+    const sampled = await comparedOnce('content_chunks', (w) => w.upsertChunks(ALICE, [spanned(0, 'Alice runs the widget team.', 0), spanned(1, 'She joined Acme.', 28)]));
+    const post = JSON.stringify(sampled[0]!.post);
+    const moved = post.replace('"projected_byte_end":44', '"projected_byte_end":45');
+    expect(moved).not.toBe(post);
+    const { counts } = await replay(sampled, (e) => { e.post = JSON.parse(moved); });
+    expect(counts.family_unexplained_difference).toEqual({ content_chunks: 1 });
+  }, 60_000);
   test('sealChunks', async () => {
     await comparedOnce('content_chunks', (w) => w.sealChunks(ALICE, [chunk(0, 'Alice runs the widget team.')]), () => primary.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.')], { deferSeal: true }));
   }, 60_000);
@@ -352,6 +361,18 @@ describe('a compared member that cannot be copied is uncomparable with its reaso
     });
     await settle();
     expect(inbox.filter((e) => e.op === 'setPageAliases').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction_later_write']]);
+  }, 60_000);
+  test('a source archived after an alias write marks the sample moved: the primary alias read hides an archived source, the scratch copy does not', async () => {
+    const { inbox, wrapped, settle } = rig();
+    try {
+      await wrapped.transaction(async (tx) => { await tx.setPageAliases(ALICE, 'default', ['ally']); await tx.executeRaw(`UPDATE sources SET archived = true WHERE id = 'default'`); });
+      await settle();
+    } finally { await primary.executeRaw(`UPDATE sources SET archived = false WHERE id = 'default'`); }
+    const sampled = sampledOf(inbox);
+    expect(sampled.map((e) => [e.op, e.moved])).toEqual([['setPageAliases', true]]);
+    const { counts } = await replay(sampled);
+    expect(counts.uncomparable_by_reason).toEqual({ moved: 1 });
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
   }, 60_000);
   test('a later alias write of another page makes an alias sample uncomparable', async () => {
     const { inbox, wrapped, settle } = rig();

@@ -14,7 +14,7 @@ import { relationRead } from './seed.ts';
 import { MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, writeFamily, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
-import { FAMILY_REASONS, FAMILY_SKIPS, FAMILY_WRITES, familyArgs, familyJudge, familyKey, familyTarget, inSavepoint, primaryFamilyBack, readFamilyPreimage, type FamilyPre, type FamilyTable, type FamilyTarget } from './write-families.ts';
+import { FAMILY_REASONS, FAMILY_SKIPS, FAMILY_WRITES, familyArgs, familyJudge, familyKey, familySourceMoved, familyTarget, inSavepoint, primaryFamilyBack, readFamilyPreimage, type FamilyPre, type FamilyTable, type FamilyTarget } from './write-families.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
@@ -310,14 +310,14 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
   };
-  /** A family sample's read-back (write-families.ts): the typed answer of its family on the primary, `moved` by the family write counter alone (the data fence is a named gap). */
+  /** A family sample's read-back (write-families.ts): the typed answer of its family on the primary, `moved` by the family write counter or, for aliases, a change of the source's archive flag (familySourceMoved; the data fence is a named gap). */
   const familyBackAndSend = (engine: BrainEngine, name: string, encoded: unknown[], pre: FamilyPre, before: number | undefined, then: Array<[string, unknown[]]> = [], own = 1): void => {
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
         const post = await primaryFamilyBack(engine, pre);
         const after = (o.familyGeneration ?? o.generation)?.();
-        const moved = before !== undefined && after !== undefined && after - before > own;
+        const moved = (before !== undefined && after !== undefined && after - before > own) || await familySourceMoved(engine, pre);
         if (!sample.abandoned) send({ t: 'write', op: name, fam: pre.table, args: encoded, pre, post: encodeValue(post), moved, ...(then.length ? { then: then.map(([op, a]) => [op, encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })]) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
