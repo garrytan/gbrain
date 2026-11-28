@@ -1950,6 +1950,39 @@ mod older_build_tests {
     }
 
     #[test]
+    fn an_open_on_a_given_clock_without_create_missing_refuses_a_missing_brain_and_creates_nothing()
+    {
+        // `open_dir_with_env` is the open a promotion runs (`follower.rs`); it shares `open_dir_on` with `open_dir`,
+        // so `create_missing` false refuses there too and leaves no folder behind.
+        let root = fresh_dir("create-missing-env");
+        let missing = root.join("gone");
+        let options = || OpenOptions {
+            create_missing: false,
+            keyword_index_builder: false,
+            ..OpenOptions::default()
+        };
+        let err = Store::open_dir_with_env(&missing, options(), Arc::new(SystemEnv))
+            .err()
+            .unwrap();
+        assert_eq!(err.code, error::STORE_MISSING);
+        assert!(!missing.exists(), "the refused open created the directory");
+        // The default still creates it on this path, and then an open that must find it does.
+        drop(
+            Store::open_dir_with_env(
+                &missing,
+                OpenOptions {
+                    keyword_index_builder: false,
+                    ..OpenOptions::default()
+                },
+                Arc::new(SystemEnv),
+            )
+            .unwrap(),
+        );
+        drop(Store::open_dir_with_env(&missing, options(), Arc::new(SystemEnv)).unwrap());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn every_build_refuses_the_next_format_and_changes_no_byte() {
         for n in 1..=FORMAT_VERSION {
             let known: Vec<u32> = (1..=n).collect();
