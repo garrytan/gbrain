@@ -37,9 +37,11 @@ import type { PageInput } from '../../src/core/types.ts';
 import type { LeaseToken, FenceOpts } from '../../src/core/engine-sql/lease-token.ts';
 import { rustLeases, type RustLeases, type WriteOrigin } from '../../src/core/rust-engine/store-members/leases.ts';
 import { withEnv } from '../helpers/with-env.ts';
+import { C16_PG_OPENERS, runC16Postgres } from './c16-postgres.ts';
+import { LATEST_VERSION } from '../../src/core/migrate.ts';
 import { parityArms, type ParityBackend, type ParityContext, rustArmModeProblem, rustArmMultiuser, rustMultiuserSwitch, rustMultiuserView } from './harness.ts';
 import { clearHostRegistration, fenceOpts, hostLeaseName, setHostRegistration } from '../../src/core/persistence/host-fence.ts';
-import { assertRustCommitLogResolved, assertRustMultiuserResolved, installMuConnect, loadRustArmAddon, openRustBrainAt, removeBrainDir, resolvedMultiuser, RUST_MULTIUSER_CONFIG_KEY, rustServedRequested, type MuConnectable } from './rust-arm.ts';
+import { assertRustCommitLogResolved, assertRustMultiuserResolved, installMuConnect, loadRustArmAddon, openRustBrainAt, removeBrainDir, resolvedMultiuser, RUST_MULTIUSER_CONFIG_KEY, rustServedRequested, servedOwnerOf, servedPeerCredentials, type MuConnectable } from './rust-arm.ts';
 import { openRustEngine, type RustEngine } from '../../src/core/rust-engine.ts';
 import { listenServed } from '../../src/core/rust-engine/served/listener.ts';
 import { mintOwnerServerToken } from '../../src/core/rust-engine/served/owner-token.ts';
@@ -855,20 +857,21 @@ describe('engine parity: multi-writer conformance', () => {
 
   // C16: a format upgrade runs once under concurrent openers; each sees the whole brain, old or new, never a partial one.
   // The upgrade this case drives is the one an older brain gets when it is first opened in multi-user mode with the commit log
-  // on (the store enables the log, upgrades the format to 16, the commit log's own, and logs its own upkeep): so it runs on the `rust-mu` view only.
+  // on (the store enables the log, upgrades the format to the commit log's own, LOG_FORMAT_VERSION, and logs its own upkeep): so it runs on the `rust-mu` view only.
   // A brain is made in plain mode (log off, older format), closed, and then five engines open it at once with the mode on:
   // the one that wins the owner lock upgrades it, and the others become clients of that owner (never an error, never a
   // second upgrade). The proof of "exactly once" is a control: the upgrade writes records to the commit log, and a brain that
-  // one engine upgrades alone gets the very same records as the brain five engines opened together. PostgreSQL's equivalent
-  // (concurrent `initSchema` on a database behind the code) is not written: its cell stays pending.
+  // one engine upgrades alone gets the very same records as the brain five engines opened together. Postgres: C16.schema below.
   parityTest('C16 format upgrade runs once under concurrent openers', { methods: ['putPage', 'getPage', 'getConfig', 'readCommitLog'], mwCase: 'C16' }, async (engine, backend, ctx) => {
-    if (backend !== 'rust') throw new Error(`C16 drives the Rust commit-log format upgrade; there is no ${backend} scenario yet`);
+    if (backend !== 'rust') throw new Error(`C16 drives the Rust commit-log format upgrade; there is no ${backend} scenario (Postgres runs C16.schema)`);
     const mode = rustArmMultiuser();
     expect(mode, 'C16 upgrades a brain by opening it in multi-user mode: the arm must be multi-user').not.toBe('off');
     const route = rustMultiuserSwitch();
-    // The commit log format (rust/crates/gbrain-store/src/format.rs LOG_FORMAT_VERSION, 16 since lane L2's renumber
-    // e435301421; the addon does not export it). gbrain-store tests/commit_log.rs pins the same number.
-    const LOG_FORMAT_VERSION = 16;
+    // The commit log format, as the addon exports it (format::LOG_FORMAT_VERSION); its number is pinned only in
+    // gbrain-store tests/format_registry.rs.
+    const exported = (await loadRustArmAddon()).logFormatVersion;
+    expect(typeof exported, 'the addon does not export logFormatVersion').toBe('number');
+    const LOG_FORMAT_VERSION = exported as number;
     const SWITCHES = ['GBRAIN_RUST_MULTIUSER', 'GBRAIN_RUST_COMMIT_LOG'] as const;
     const formatOf = (dir: string) => JSON.parse(readFileSync(join(dir, 'FORMAT'), 'utf8')) as { format_version: number; log?: unknown };
     const roleOf = (e: unknown) => (e as { ownerRole?: string }).ownerRole;
@@ -927,6 +930,24 @@ describe('engine parity: multi-writer conformance', () => {
     } finally {
       for (const e of openers) await e.disconnect().catch(() => undefined);
     }
+  });
+
+  // C16.schema (c16-postgres.ts): the database behind the code is the newest Postgres schema-history fixture with three pages,
+  // and five engines call `initSchema` on it at once. The schema migration lock lets one run the pending migrations. The proof
+  // of "once" is a control: the migrations reported done (`[N] ✓` on stderr) equal those of a lone opener of a second copy,
+  // each version once, and no opener is refused. Every opener then reads the old pages and a page written after the upgrade.
+  parityTest('C16 format upgrade runs once under concurrent openers: a database behind the code takes its schema upgrade once under concurrent initSchema openers', { methods: ['putPage', 'getPage', 'getConfig'], mwCase: 'C16.schema' }, async (_engine, backend, ctx) => {
+    if (backend !== 'postgres') throw new Error(`C16.schema drives a Postgres schema upgrade; there is no ${backend} scenario`);
+    const run = await runC16Postgres(process.env.DATABASE_URL!, () => ctx.unconnectedEngine());
+    expect(run.solo.length, `a lone opener ran no migration from v${run.from}: the control proves nothing`).toBeGreaterThan(0);
+    expect(run.solo.at(-1), 'a lone opener did not reach the code\'s schema').toBe(LATEST_VERSION);
+    expect(run.outcomes, 'an opener of the database being upgraded got an error').toEqual(Array.from({ length: C16_PG_OPENERS }, () => 'ok'));
+    expect(run.together, 'concurrent openers ran the migrations other than once each (not the lone opener\'s list)').toEqual(run.solo);
+    expect(run.versions, 'an opener reports another schema version').toEqual(Array.from({ length: C16_PG_OPENERS }, () => String(LATEST_VERSION)));
+    const expected = [0, 1, 2].map(i => `kept across the upgrade ${i}`);
+    expect(run.pagesBefore, 'an opener saw a partial database').toEqual(Array.from({ length: C16_PG_OPENERS }, () => expected));
+    expect(run.pageAfter, 'a write after the upgrade is not seen by every opener').toEqual(Array.from({ length: C16_PG_OPENERS }, () => 'written after the upgrade'));
+    return { openers: C16_PG_OPENERS, from: run.from, migrations: run.solo.length, ranOnce: true, wholeDatabase: true };
   });
 
   // C17: a second opener becomes a client, never an error; calls in flight retry and succeed.
@@ -1074,27 +1095,36 @@ describe('engine parity: multi-writer conformance', () => {
   // barrier: it sends `GO` only after all seven children reported READY, and the case proves the loads overlapped (every
   // process started before any finished). It then checks every expected page slug and body, every request key once, and that the
   // claimed ids are exactly the stored jobs' ids. No lost update, no double claim, no busy error. Postgres: seven pools.
-  // Rust: this process owns the brain and the seven are owner-socket clients (a second Rust process is a client; its `admitJob`
-  // carries a policy object with functions, which do not cross the owner socket, so the cell is pending). PGLite is in-memory (n/a).
+  // Rust: this process owns the brain and the seven are owner-socket clients (a client's `admitJob` keeps its policy's `decide`
+  // hook, owner-ipc/held-row.ts). The served arm (GBRAIN_TEST_RUST_SERVED=1): this process runs the brain server and its owner,
+  // the case's engine is a served client of it, and the seven are served v3 clients of the same server, each with its own token
+  // (servedPeerCredentials). PGLite is in-memory (n/a).
   parityTest('C18 64 writers in 8 processes, no busy error', { methods: ['putPage', 'readPageSnapshot', 'admitJob', 'claimNextJob', 'listJobs'], mwCase: 'C18' }, async (engine, backend, ctx) => {
     if (backend !== 'postgres' && backend !== 'rust') throw new Error(`C18 runs its writer processes on Postgres and Rust only, not on ${backend}`);
     // Postgres: each child has its own pool on the arm's database. Rust: the brain has one owner (this process, asserted below) and
     // each child is an owner-socket client of it, opened in the mode the arm runs (the child asserts what its brain resolved).
     const mode = rustArmMultiuser();
     const route = rustMultiuserView();
+    const served = backend === 'rust' && rustServedRequested();
     if (backend === 'rust') {
-      expect((engine as unknown as { ownerRole?: string }).ownerRole, 'this process does not own the brain the writer processes share').toBe('owner');
-      expect(rustArmModeProblem(resolvedMultiuser(engine), mode), 'the owner of the brain').toBeNull();
+      const ownerEngine = (servedOwnerOf(engine) ?? engine) as unknown as { ownerRole?: string };
+      expect(ownerEngine.ownerRole, 'this process does not own the brain the writer processes share').toBe('owner');
+      expect(rustArmModeProblem(resolvedMultiuser(ownerEngine as never), mode), 'the owner of the brain').toBeNull();
     }
     const writerConfig = (index: number): WriterConfig => backend === 'postgres'
       ? { role: 'stress', backend: 'postgres', databaseUrl: (ctx.unconnectedEngine().config as { database_url?: string }).database_url!, index, startOnGo: true, deadlineMs: 90_000 }
       : { role: 'stress', backend: 'rust', databasePath: (engine as unknown as { databasePath: string }).databasePath, index, startOnGo: true, deadlineMs: 90_000,
-        ...(route !== 'off' && { muRoute: route }), ...(mode === 'ambient' && { ambient: true }) };
+        ...(route !== 'off' && { muRoute: route }), ...(mode === 'ambient' && { ambient: true }),
+        ...(served && { served: servedPeerCredentials(engine) }) };
+    // The served arm: the writer processes reach this process's brain server as served clients, so it must hand out credentials.
+    if (served) expect(servedPeerCredentials(engine), 'the served arm gave no credentials for a writer process').toBeDefined();
     const children: ReturnType<typeof startWriter>[] = [];
     let reports: StressReport[];
     try {
       for (let i = 0; i < 7; i++) children.push(startWriter(writerConfig(i + 1)));
       await Promise.all(children.map(c => c.until(lines => lines.includes('READY'), 30_000, 'connect')));
+      // The served arm: every writer process is a served v3 client of this process's brain server, not an owner-socket client.
+      if (served) expect(children.map(c => c.lines().includes('RESOLVED served')), 'a writer process is not a served client').toEqual(children.map(() => true));
       // The barrier: everyone is connected; the children start on GO and this process starts at once.
       for (const c of children) c.go();
       const startedAt = Date.now();
@@ -1140,6 +1170,9 @@ describe('engine parity: multi-writer conformance', () => {
     expect(violations, `the stress run lost or duplicated work, or did not contend${states.length ? `; unclaimed stored jobs: ${states.join('; ')}` : ''}`).toEqual([]);
     const jobs = [...jobIdsByKey.values()].flat();
     const claimedIds = [...reports.flatMap(r => r.results).map(o => o.job).filter((id): id is number => id !== null), ...drained];
+    // What the checks above counted, so a pass shows the children's RESULT lines were read, not skipped.
+    console.log(`[C18 ${backend}${mode === 'off' ? '' : ` ${mode}`}] RESULT lines ${reports.length - 1} of ${children.length}; writers ${reports.flatMap(r => r.results).length}; `
+      + `pages ${pageBodies.size} of 128; request keys ${jobIdsByKey.size} of 64; jobs ${jobs.length}; claimed ${claimedIds.length - drained.length} by writers + ${drained.length} drained`);
     return { processes: 8, writers: 64, pages: 128, jobs: jobs.length, claimed: claimedIds.length, twice: 0, busy: 0, overlapped: true };
   });
 

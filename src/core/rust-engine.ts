@@ -26,11 +26,12 @@ import { RUST_ENGINE_MEMBERS } from './rust-engine/members.ts';
 import { openRustStore, readView, seedEmbeddingIdentity, type RustStore, type StoreBrain } from './rust-engine/store.ts';
 import { opError } from './ops/contract.ts';
 import { transactionAborted } from './postgres-engine/transaction-abort.ts';
+import { withManagedPersistencePaused as withManagedPersistencePausedOver, type ManagedPauseOutcome } from './engine-sql/eval-harness-reads.ts';
 import { mapStoreError } from './rust-engine/store-errors.ts';
 import { STORE_MEMBERS } from './rust-engine/store-members/index.ts';
 import { brainWithCallDeadline, endOptimisticTransactions, runOptimisticTransaction, type OptimisticTransactions } from './rust-engine/optimistic-transaction.ts';
 import { servedCapabilities, storeCapabilities } from './rust-engine/store-capabilities.ts';
-import { rustMultiuserFromEnv, rustMultiuserSubSwitch } from './rust-engine/multiuser-switch.ts';
+import { rustMultiuserFromEnv, rustMultiuserOfOwner, rustMultiuserSubSwitch } from './rust-engine/multiuser-switch.ts';
 import { refuseUnfencedLeaseCall } from './rust-engine/fence-dispatch.ts';
 import { existingHostIdFor, hostIdFor } from './persistence/identity.ts';
 import { noteRustEngine } from './persistence/managed-operations.ts';
@@ -102,6 +103,12 @@ export interface OpenRustEngineOptions {
   served?: ServedTarget;
   /** Multi-user Rust, as an owner: protocol v3 options merged over the defaults (tests inject the bearer check). */
   servedOptions?: Partial<ServedServerOptions>;
+  /**
+   * False: the store must already be there (the CLI's connect to an existing brain). Owner election makes no folder,
+   * the store is checked again under the owner lock, and the store's own open creates nothing; a missing store is refused
+   * with `brain_missing`. Unset or true creates a missing store, as an embedded open or a seed does.
+   */
+  createStore?: boolean;
 }
 
 /**
@@ -143,6 +150,14 @@ function isReadMember(member: string): boolean {
 }
 
 /** Builds the Rust engine around an addon the loader has already verified. Nothing is opened or written yet. */
+/** Throws the `brain_missing` refusal when the Rust store at `databasePath` is not there (src/commands/doctor/missing-brain.ts). */
+async function refuseMissingStore(databasePath: string): Promise<void> {
+  const { rustStoreGuard } = await import('../commands/doctor/missing-brain.ts');
+  const { configPath } = await import('./config.ts');
+  const verdict = rustStoreGuard(databasePath, configPath(), 'serve', false);
+  if (typeof verdict !== 'string') throw verdict;
+}
+
 export function openRustEngine(opts: OpenRustEngineOptions): RustEngine {
   return new RustEngine(opts);
 }
@@ -198,6 +213,7 @@ export class RustEngine implements BrainEngine {
     this._ownerWaitMs = opts.ownerWaitMs;
     this._served = opts.served;
     this._servedOptions = opts.servedOptions;
+    this._createStore = opts.createStore !== false;
   }
 
   /**
@@ -207,11 +223,27 @@ export class RustEngine implements BrainEngine {
    */
   get multiuser(): boolean { return this._store?.multiuser === true; }
 
+  /**
+   * The multi-user answer of the brain this engine reaches, in any role (I-0): the store's own answer when this process
+   * owns the brain (`multiuser`); the owner's answer when it is the owner's client (its hello lists the remote check
+   * exactly when its store is multi-user: rustMultiuserOfOwner); on for a client of a brain server, which exists only in
+   * multi-user mode (served/engine.ts). Callers that act for the brain read this, never the environment switch alone.
+   */
+  get brainMultiuser(): boolean {
+    if (this._served) return true;
+    const owner = this._owner;
+    if (!this._claiming && owner?.role === 'client') return rustMultiuserOfOwner(owner.connection.hello.capabilities);
+    return this.multiuser;
+  }
+
   /** What this engine's own store serves: the served set, plus `multi_writer` in multi-user mode. */
   private _ownCapabilities(): Capability[] {
     // A multi-user store reports the served set less what it withholds (store-capabilities.ts MULTIUSER_WITHHELD).
     return this.multiuser ? [...storeCapabilities({ multiuser: true }), 'multi_writer'] : [...servedCapabilities()];
   }
+
+  /** `OpenRustEngineOptions.createStore`. */
+  private readonly _createStore: boolean;
 
   /** True between `connect()` and `disconnect()`. */
   get connected(): boolean { return this._connected; }
@@ -296,6 +328,7 @@ export class RustEngine implements BrainEngine {
         get served() { return servedOpts; },
         wholeOperations: ownerWholeOperations({ config: (this._savedConfig ?? undefined) as GBrainConfig | undefined }),
         ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),
+        ...(this._createStore ? {} : { createStore: false }),
         // Holding the owner lock: open the store before the socket serves, so no client call reaches this engine
         // without it. A call this process makes meanwhile waits for the open (`storeFor`), and ends at once when its
         // caller cancels or its deadline passes.
@@ -306,9 +339,12 @@ export class RustEngine implements BrainEngine {
           this._claiming = true;
           let store: RustStore;
           try {
+            // Holding the owner lock: a store that must be there is checked again, so one moved during the election is
+            // refused, not recreated (the store's open refuses too, `createMissing`).
+            if (!this._createStore) await refuseMissingStore(this.databasePath);
             store = await openRustStore(
               this.addon, this.databasePath, await seedEmbeddingIdentity(this),
-              this._multiuserOrigin(),
+              this._multiuserOrigin(), { createMissing: this._createStore },
             );
             if (generation !== this._generation) {
               await store.close().catch(() => undefined);
@@ -627,6 +663,11 @@ export class RustEngine implements BrainEngine {
   lastCommitPosition(): Promise<CommitPosition | null> { return commitLog.lastCommitPosition(this as never); }
   listEntityFactsInCommitOrder(sourceId: string, entitySlug: string, opts: { afterSequence?: number; limit: number }): Promise<EntityFactCommitPosition[]> {
     return commitLog.listEntityFactsInCommitOrder(this as never, sourceId, entitySlug, opts);
+  }
+
+  /** The evals' harness pause around fn, over the two typed store members (engine-sql/eval-harness-reads.ts). */
+  withManagedPersistencePaused<T>(fn: () => Promise<T>): Promise<ManagedPauseOutcome<T>> {
+    return withManagedPersistencePausedOver(this, fn);
   }
 
   registerBeforeDisconnect(stop: () => Promise<void>): () => void {

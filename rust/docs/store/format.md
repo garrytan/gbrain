@@ -35,7 +35,9 @@ last shipped row, when a number repeats or skips, or when a reserved row is not 
 | 13 | reserved | Held by the trunk for lean keyword writes (its base format); this build does not open it. | rust-engine/lean-keyword-writes | Defined on that branch. |
 | 14 | reserved | Held by the trunk for PR 10354; this build does not open it. | the trunk (PR 10354) | Defined on that branch. |
 | 15 | reserved | Held by the trunk for the W6 core-edit notices; this build does not open it. | the trunk (W6 core-edit notices) | Defined on that branch. |
-| 16 | opt-in | Held for the multi-user commit log. The commit log format: a brain opened with the commit log on (`GBRAIN_RUST_MULTIUSER=1`, [commit-log.md](commit-log.md)) keeps one commit record per transaction under tag `2`, written in the same redb commit as the data. Its records are the base format's shapes (the base format is kept in the format record as `log.base_format`); `FORMAT` and the format record also carry `log.since`, the position the log starts after. A build without the log refuses it as newer, so it never writes a commit the log would miss. Brains opened with the switch off never take this format. | rust-engine/mu-commit-log | On open with the log on, after the base format's own upgrade: `FORMAT` is stamped first, then one exclusive write stamps the format record and the log's meta record, then `FORMAT` is written again; nothing else changes. A later base-format upgrade of a log brain runs inside the log (logged) and keeps format 13. A writable open with the log off refuses; a read-only open reads it. |
+| 16 | reserved | Void: once held for the multi-user commit log, which now takes 18; no build writes 16, and this build does not open it. | rust-engine/mu-commit-log-format16 (void) | None: never written. |
+| 17 | reserved | Held for the extract_atoms page and transcript ledgers (two-byte family `~a`), shipped on that branch; this build does not open it. | rust-engine/extract-atoms-owner-preflight | Defined on that branch. |
+| 18 | opt-in | Held for the multi-user commit log. The commit log format: a brain opened with the commit log on (`GBRAIN_RUST_MULTIUSER=1`, [commit-log.md](commit-log.md)) keeps one commit record per transaction under tag `2`, written in the same redb commit as the data. Its records are the base format's shapes (the base format is kept in the format record as `log.base_format`); `FORMAT` and the format record also carry `log.since`, the position the log starts after. A build without the log refuses it as newer, so it never writes a commit the log would miss. Brains opened with the switch off never take this format. | rust-engine/mu-commit-log | On open with the log on, after the base format's own upgrade: `FORMAT` is stamped first, then one exclusive write stamps the format record and the log's meta record, then `FORMAT` is written again; nothing else changes. A later base-format upgrade of a log brain runs inside the log (logged) and keeps the commit log format. A writable open with the log off refuses; a read-only open reads it. |
 
 ## Older builds
 
@@ -71,6 +73,14 @@ them. Known case: the re-derive queue (`needs_rederive`, keys `h 0x0C`, `generat
 came in without a format bump. An older build at the same format ignores its marks: it shows the rows a
 purge marked, and it corrupts nothing. The next store-format bump must make an older build refuse a
 store that holds `h 0x0C` marks. Owner: lane 4, until another lane takes the next format bump.
+
+Second known case: the owner's allow rules (`trust_allow_rules`, keys `t 0x0f` and `t 0x10`, `trust/allow_rules.rs`)
+came in at format 8 without a bump. A format-8 build without the family ignores those keys: it applies no allow rule,
+so its write gate screens stricter, never looser, and `trust allow list` shows nothing. No scan in this build raises
+`store_corrupt` on them (`tests/allow_rules_older_build.rs`: the copy check with and without its manifest, the keyword
+index check, the snapshot copy, the read-only open, the keyspace catalog, the shadow follow's digest reads and the
+neighbouring trust reads). The next store-format bump must make an older build refuse a store that holds `t 0x0f`
+records. Owner: lane 4, until another lane takes the next format bump.
 
 Pinned by `older_build_tests` in `crates/gbrain-store/src/lib.rs`: a format-3 brain opened by a build
 that knows `[1, 2]`, and the next format against every build from format 1 on, with and without

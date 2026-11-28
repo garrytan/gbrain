@@ -16,6 +16,7 @@
  */
 import { mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
 import { listenServed } from '../../src/core/rust-engine/served/listener.ts';
+import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { existsSync } from 'node:fs';
@@ -206,10 +207,7 @@ export async function openRustBrain(route?: RustMuRoute): Promise<RustBrainDir> 
   await loadRustArmAddon();
   // The operator-env preload drops GBRAIN_ switches; the served arm sets the ones it needs from its GBRAIN_TEST_ flags,
   // before the owner opens (its election reads them).
-  if (rustServedRequested()) {
-    process.env.GBRAIN_RUST_MULTIUSER = '1';
-    if (process.env.GBRAIN_TEST_RUST_SERVED_SERIAL_TXN === '1') process.env.GBRAIN_RUST_SERVED_SERIAL_TXN = '1';
-  }
+  if (rustServedRequested()) process.env.GBRAIN_RUST_MULTIUSER = '1';
   const brain = rustServedRequested() ? newServedOwnerBrain() : newRustBrain();
   if (route !== undefined) installMuConnect(brain.engine as unknown as MuConnectable, route, () => removeBrainDir(brain.dir));
   await brain.engine.connect({ engine: 'pglite', database_path: brain.dir } as never);
@@ -218,8 +216,8 @@ export async function openRustBrain(route?: RustMuRoute): Promise<RustBrainDir> 
 }
 
 /**
- * The served variant of the Rust arm (`GBRAIN_TEST_RUST_SERVED=1`, which turns multi-user Rust on for the run; add
- * `GBRAIN_TEST_RUST_SERVED_SERIAL_TXN=1` for transactions over the wire before lane L1): the brain's owner
+ * The served variant of the Rust arm (`GBRAIN_TEST_RUST_SERVED=1`, which turns multi-user Rust on for the run, so the
+ * owner reports `multi_writer` and answers transactions over the wire; serveRustBrain asserts both): the brain's owner
  * runs in this process with a loopback TLS listener (rust-engine/served/listener.ts) and an owner server token, and
  * the engine each case receives is a served client of it (rust-engine/served/engine.ts) that reaches it over protocol
  * v3. The same tally pins and divergence rows apply, so a case that answers differently served fails. Fixtures that
@@ -285,6 +283,13 @@ async function serveRustBrain(owned: RustBrainDir): Promise<RustBrainDir> {
   const listener = await listenServed(server, { host: '127.0.0.1', port: 0, tls });
   const client = openRustEngine({ addon: addon!, databasePath: owned.dir, served: { url: `gbrain+tls://localhost:${listener.port}`, token, ca: tls.cert } });
   await client.connect({ engine: 'rust', database_path: owned.dir } as never);
+  // Transactions over the wire need no switch: the multi-user owner reports multi_writer and so offers txn. A served arm
+  // whose client could not open one would refuse every client transaction, so the arm fails here instead.
+  const servedTxn = (servedConnectionOf(client) as { caps?: ReadonlySet<string> } | undefined)?.caps?.has('txn') === true;
+  if (!owner.capabilities.has('multi_writer') || !client.capabilities.has('multi_writer') || !servedTxn) {
+    await client.disconnect().catch(() => undefined); await listener.close(); await owner.disconnect();
+    throw new Error(`served arm: transactions over the wire are off (owner multi_writer ${owner.capabilities.has('multi_writer')}, client multi_writer ${client.capabilities.has('multi_writer')}, txn ${servedTxn})`);
+  }
   Object.defineProperty(client, 'openStore', { value: (member: string) => owner.openStore(member), configurable: true, writable: true });
   // The arm closes the server with the client (closeRustBrain); the client's own disconnect and reconnect stay its own.
   const peers: RustEngine[] = [];
@@ -303,6 +308,11 @@ async function serveRustBrain(owned: RustBrainDir): Promise<RustBrainDir> {
     peers.push(peer);
     return peer;
   } });
+  Object.defineProperty(client, SERVED_PEER_CREDENTIALS, { configurable: true, enumerable: false, value: (): ServedPeerCredentials => {
+    const peerToken = `${SERVED_ARM_TOKEN}_peer_${++servedPeerCount}`;
+    servedArmTokens.set(peerToken, `served-arm-peer-${servedPeerCount}`);
+    return { url: `gbrain+tls://localhost:${listener.port}`, token: peerToken, ca: tls.cert.toString('utf8') };
+  } });
   return { engine: client, dir: owned.dir };
 }
 
@@ -317,6 +327,27 @@ const SERVED_OWNER: unique symbol = Symbol('gbrain.test.served-owner') as never;
 export function servedOwnerOf(engine: object): object | undefined { return (engine as Record<symbol, object | undefined>)[SERVED_OWNER]; }
 
 const SERVED_PEER: unique symbol = Symbol('gbrain.test.served-peer') as never;
+const SERVED_PEER_CREDENTIALS: unique symbol = Symbol('gbrain.test.served-peer-credentials') as never;
+
+/** What another process needs to reach the served arm's brain server as its own served client: the URL, a fresh token, the CA. */
+export interface ServedPeerCredentials { url: string; token: string; ca: string }
+
+/**
+ * Credentials for one more served client of the served arm's brain server, for a client in another process (C18's writer
+ * processes): a fresh token the server admits like the arm's own. Undefined for any other engine.
+ */
+export function servedPeerCredentials(engine: object): ServedPeerCredentials | undefined {
+  const mint = (engine as Record<symbol, (() => ServedPeerCredentials) | undefined>)[SERVED_PEER_CREDENTIALS];
+  return mint ? mint() : undefined;
+}
+
+/** A served v3 client of a brain server, opened from its credentials (servedPeerCredentials) in another process. The caller disconnects it. */
+export async function openServedClientAt(dir: string, served: ServedPeerCredentials): Promise<RustEngine> {
+  const loaded = await loadRustArmAddon();
+  const engine = openRustEngine({ addon: loaded, databasePath: dir, served: { url: served.url, token: served.token, ca: Buffer.from(served.ca, 'utf8') } });
+  await engine.connect({ engine: 'rust', database_path: dir } as never);
+  return engine;
+}
 
 /**
  * The members the served arm's owner engine runs for a case count as the case's calls: a remote whole operation (put_page

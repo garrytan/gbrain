@@ -8,8 +8,9 @@
  * its own run), the swap would fail after the write fence is up, so it refuses with managed_storage before any criterion. (2) Fails when, with the switch
  * on, `gbrain engine swap --to rust --plan` shows a plan, reads a readiness criterion or writes anything for a brain
  * whose `persistence_brain.enabled` is true, when the refusal loses its reason, exit code, next step or guide anchor,
- * or when a managed brain with the switch off is refused; and when a managed plan stops naming the Rust known loss
- * (RUST_ENGINE.md conflict row 55, with the switch on or off) or an unmanaged plan starts carrying it. (3) No existing test sets managed storage on a swap. (4) No
+ * or when a managed brain with the switch off is refused; and when a managed plan does not name exactly the two Rust
+ * known losses a managed brain can reach (RUST_ENGINE.md conflict rows 61a and 64, each with its raw read, with the switch
+ * on or off; row 55a is closed) or an unmanaged plan starts carrying the field. (3) No existing test sets managed storage on a swap. (4) No
  * seam: a real PGLite brain (Postgres too when DATABASE_URL is set) and the real command; only the shadow status
  * reader is injected, to prove it is never called.
  */
@@ -41,6 +42,28 @@ async function swapPlan(engine: BrainEngine, json = true, env: Record<string, st
     },
   });
   return { code, stdout, error, statusReads };
+}
+
+/** The two managed losses a Rust destination has today (RUST_ENGINE.md rows 61a and 64), each naming its raw read. */
+function expectNamedLosses(losses: unknown): void {
+  expect(Array.isArray(losses)).toBe(true);
+  const list = losses as string[];
+  expect(list).toHaveLength(2);
+  expect(list[0]).toContain('row 61a');
+  expect(list[0]).toContain('findLiveFileClaimants');
+  expect(list[0]).toContain('Owner: lane LM, due 2026-12-10');
+  expect(list[1]).toContain('row 64');
+  expect(list[1]).toContain('isMirrorOnlyPage');
+  expect(list[1]).toContain('stays claimed with no write');
+  expect(list[1]).toContain('Owner: lane LM, due 2026-12-10');
+}
+
+/** The text plan carries one "known loss" line per entry. */
+function expectKnownLossLines(stdout: string): void {
+  const lines = stdout.split('\n').filter(l => l.includes('known loss'));
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toContain('findLiveFileClaimants');
+  expect(lines[1]).toContain('isMirrorOnlyPage');
 }
 
 /** Every persistence row the swap could touch, as text, so "nothing was written" is checked, not assumed. */
@@ -78,15 +101,11 @@ describe(`engine swap refuses a managed brain only where Rust cannot hold it (${
     expect(run.code).toBe(0);
     expect(run.statusReads).toBe(1);
     expect(await persistenceSnapshot(engine)).toBe(before);
-    // RUST_ENGINE.md conflict row 55: the plan names what managed mode does not yet do on a Rust brain.
-    const losses: string[] = JSON.parse(run.stdout).managed_known_losses;
-    expect(losses).toHaveLength(1);
-    expect(losses[0]).toContain('recordFailure');
-    expect(losses[0]).toContain('refuses raw_sql');
-    expect(losses[0]).toContain('20da396ebd');
+    // RUST_ENGINE.md conflict rows 61a and 64: a multi-user Rust store serves managed mode, so both raw reads are reachable.
+    expectNamedLosses(JSON.parse(run.stdout).managed_known_losses);
     const text = await swapPlan(engine, false);
     expect(text.code).toBe(0);
-    expect(text.stdout).toContain('Managed mode on a Rust brain, known loss: A Git effect that fails');
+    expectKnownLossLines(text.stdout);
   });
 
   test('a multi-user store that withholds managed mode again refuses with managed_storage, before any criterion is read, and nothing is written', async () => {
@@ -126,8 +145,9 @@ describe(`engine swap refuses a managed brain only where Rust cannot hold it (${
     expect(run.code).toBe(0);
     expect(run.statusReads).toBe(1);
     expect(JSON.parse(run.stdout).from).toBe(kind);
-    // The loss is the same on a single-host Rust brain (the failure record's raw read refuses there too).
-    expect(JSON.parse(run.stdout).managed_known_losses).toHaveLength(1);
+    // The same two losses on a single-host Rust brain (rows 61a and 64).
+    expectNamedLosses(JSON.parse(run.stdout).managed_known_losses);
+    expectKnownLossLines((await swapPlan(engine, false, {})).stdout);
     expect(await persistenceSnapshot(engine)).toBe(before);
   });
 

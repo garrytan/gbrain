@@ -95,6 +95,9 @@ pub struct BrainOpenOptions {
     pub write_origin: Option<bool>,
     /// This machine's host id (`host.json`), the write origin's `host_id`.
     pub host_id: Option<String>,
+    /// False: the directory must already hold a brain; nothing is created and the open rejects `store_missing`.
+    /// Absent or true creates a missing brain, as before.
+    pub create_missing: Option<bool>,
     /// `GBRAIN_RUST_REPLICA_ACK_TIMEOUT_MS` and `GBRAIN_RUST_REPLICA_ACK_MAX_WAITERS` as the caller's environment holds
     /// them (the store validates them, and reads them only with the commit log on).
     pub replica_ack_timeout_ms: Option<String>,
@@ -311,6 +314,9 @@ impl Brain {
                     host_id: options.host_id,
                     log_retention_bytes: None,
                 };
+                if let Some(create) = options.create_missing {
+                    opts.create_missing = create;
+                }
                 for (name, text) in [
                     (
                         gbrain_store::replica::TIMEOUT_ENV,
