@@ -573,10 +573,16 @@ test/engine-parity/served-remote-g1-facts-recall.test.ts
 test/engine-parity/served-remote-g1-household-members.test.ts
 test/engine-parity/served-remote-g1-link-notes.test.ts
 test/engine-parity/served-remote-g1-search-probes.test.ts
+test/engine-parity/served-remote-jobs.test.ts
+test/engine-parity/served-remote-oauth-principal.test.ts
 test/engine-parity/served-remote-resolve.test.ts
 test/engine-parity/served-remote-search-reads.test.ts
 test/engine-parity/served-remote-segmented.test.ts
+test/engine-parity/served-remote-skills-catalog.test.ts
+test/engine-parity/served-remote-skills-membership.test.ts
 test/engine-parity/served-remote-think.test.ts
+test/engine-parity/served-remote-watches.test.ts
+test/engine-parity/served-remote-write-requests.test.ts
 test/engine-parity/served-remote-writes.test.ts
 test/engine-parity/session-state-cap.test.ts
 test/engine-parity/session-state.test.ts
