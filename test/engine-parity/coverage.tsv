@@ -1276,12 +1276,12 @@ takePageEmbeddingLease	cycle_locks	yes	1	no	yes	yes	serves
 renewPageEmbeddingLease	cycle_locks	yes	1	no	yes	yes	serves
 releasePageEmbeddingLease	cycle_locks	yes	1	no	yes	yes	serves
 assertCycleLease	cycle_locks	yes	3	no	yes	yes	serves
-admitJob	minion_jobs	yes	147	no	yes	yes	serves
+admitJob	minion_jobs	yes	148	no	yes	yes	serves
 getJob	minion_jobs	yes	50	no	yes	yes	serves
 readJobDataByIdempotencyKey	minion_jobs	yes	2	no	yes	yes	serves
 coalesceOnIdempotencyKey	minion_jobs	yes	2	no	yes	yes	serves
 listJobs	minion_jobs	yes	4	no	yes	yes	serves
-claimNextJob	minion_jobs	yes	104	no	yes	yes	serves
+claimNextJob	minion_jobs	yes	105	no	yes	yes	serves
 renewJobLease	minion_jobs	yes	2	no	yes	yes	serves
 completeJob	minion_jobs	yes	59	no	yes	yes	serves
 failJob	minion_jobs	yes	46	no	yes	yes	serves
@@ -1342,7 +1342,7 @@ failParentJob	minion_queue	yes	3	no	yes	yes	serves
 resolveParentJob	minion_queue	yes	1	no	yes	yes	serves
 resolveStrandedParents	minion_queue	yes	1	no	yes	yes	serves
 detachChildJob	minion_queue	yes	1	no	yes	yes	serves
-updateJobProgress	minion_queue	yes	5	no	yes	yes	serves
+updateJobProgress	minion_queue	yes	6	no	yes	yes	serves
 addJobTokens	minion_queue	yes	3	no	yes	yes	serves
 delayActiveJob	minion_queue	yes	1	no	yes	yes	serves
 releaseWatchdogClaim	minion_queue	yes	1	no	yes	yes	serves

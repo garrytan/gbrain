@@ -515,7 +515,8 @@ describe("a member's claimed grant on a job read", () => {
       expect(encoded.some(e => e.includes(LOCK))).toBe(false);
       const list = { 'locked-job': '[redacted]', 'unlocked-job': null };
       const refusedFor = (reason: string) => ({ code: 'permission_denied', reason });
-      expect({ ...seen, bearer }).toEqual(served
+      const answers: Record<string, unknown> = { ...seen, bearer };
+      expect(answers).toEqual(served
         ? { 'honest get_job': { answered: '[redacted]' }, 'honest list_jobs': { answered: list },
           'widened get_job': refusedFor('scope_widened'), 'widened list_jobs': refusedFor('scope_widened'),
           'revoked get_job': refusedFor('credential_revoked'), 'revoked list_jobs': refusedFor('credential_revoked'), bearer: 'refused' }
