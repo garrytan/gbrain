@@ -81,7 +81,7 @@ describe('buildToolDefs', () => {
   test('output equals pre-extraction inline mapping byte-for-byte', () => {
     // MCP App metadata is layered on the shared mapper after the original
     // operation-to-tool projection; this pin still covers that projection.
-    const extracted = buildToolDefs(operations).map(({ outputSchema: _outputSchema, _meta: _meta, ...def }) => def);
+    const extracted = buildToolDefs(operations).map(({ _meta: _meta, ...def }) => def);
     const inline = legacyInlineMap(operations);
     expect(JSON.stringify(extracted)).toBe(JSON.stringify(inline));
   });

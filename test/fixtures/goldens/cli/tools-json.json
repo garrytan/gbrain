@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 336173,
-    "stdoutSha256": "16b97302f64d2b48eaba0eb5b2909720a5549e3acd315dd7ae560f39be62939d",
+    "stdoutBytes": 336051,
+    "stdoutSha256": "e83779b293089de67cbdd22e806550c4b76610241a3f449a531a11c9a13e03d3",
     "toolNames": [
       "remember",
       "entity",
@@ -491,7 +491,7 @@
         "scope": "write"
       },
       {
-        "description": "Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.",
+        "description": "Read a page or a `section`/`grep`. Window by cursor, around_chunk_id, lines/bytes; `context` needs `grep`. For writes use `include_content:true` + `put_page`; partial edits use `edit_page`.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -675,7 +675,7 @@
         "scope": "read"
       },
       {
-        "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3 pages: put_pages.",
+        "description": "Complete content REPLACES the whole page. Read with get_page include_content:true; pass its revision as expected_revision. Keep a request_id UUID; retry with identical arguments. For pending, check get_write_request before replay. Use edit_page for partial changes, append_page to add text, put_pages for 4+ pages.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,

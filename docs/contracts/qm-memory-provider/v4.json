@@ -611,7 +611,7 @@
       },
       {
         "name": "get_page",
-        "description": "Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.",
+        "description": "Read a page or a `section`/`grep`. Window by cursor, around_chunk_id, lines/bytes; `context` needs `grep`. For writes use `include_content:true` + `put_page`; partial edits use `edit_page`.",
         "scope": "read",
         "mutating": false,
         "input_schema": {
