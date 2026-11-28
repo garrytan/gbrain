@@ -42,6 +42,8 @@ import {
   servedAdminPath, servedAuthRefused, servedPositionNotReached, servedPositionRefused, servedProtocol, servedReqConflict,
   servedOutcomeUnknown,
 } from './errors.ts';
+import { ReplicaGate, type ReplicaGateStore } from './replica-gate.ts';
+import { sessionReplica } from './session-replica.ts';
 import {
   SERVED_MAX_FRAME_BYTES, SERVED_PREAUTH_FRAME_BYTES, byteBudget, encodeLengthFrame, extractTail, readLengthFrames, restoreTail,
   type ByteBudget,
@@ -66,7 +68,7 @@ export interface ServedServerOptions {
   verify?: VerifyDeps;
   /** The published commit position (default: the Rust store's). */
   positions?: PositionReader;
-  /** Whether interactive transactions over the wire are answered (L1's `multi_writer`, or the test sub-switch). */
+  /** Whether interactive transactions over the wire are answered (the server engine reports `multi_writer`). */
   transactions?: () => boolean;
   helloTimeoutMs?: number;
   preauthMaxConnections?: number;
@@ -98,6 +100,11 @@ export interface ServedCall {
   member: string;
   write: boolean;
   done: boolean;
+  /**
+   * Aborted when the caller cancels, its connection ends or the owner closes. `done` is also set once the engine call
+   * has settled, so a reply sent after the replica's ack checks this instead.
+   */
+  controller?: { readonly signal: AbortSignal };
   reply(frame: object): void;
 }
 
@@ -134,6 +141,8 @@ interface ServerState {
   preauth: number;
   serverId: string;
   positions: PositionReader | null;
+  /** Replica acks (replica-gate.ts): one per server, shared by its sessions and its follower sessions. */
+  gate: ReplicaGate;
 }
 
 const states = new WeakMap<ServedServerOptions, ServerState>();
@@ -144,10 +153,23 @@ function stateOf(opts: ServedServerOptions, engine: BrainEngine): ServerState {
     state = {
       requests: new RequestTable(), budget: byteBudget(opts.parserBudgetBytes ?? 512 * 1024 * 1024), preauth: 0,
       serverId: randomUUID(), positions: opts.positions ?? storePositionReader(engine),
+      gate: new ReplicaGate(() =>
+        (engine as { openStoreIfOpen?: (member: string) => ReplicaGateStore | null }).openStoreIfOpen?.('replicaAck') ?? null),
     };
     states.set(opts, state);
   }
   return state;
+}
+
+/**
+ * The owner is closing: every answer waiting for a replica's ack ends `replication_timeout`, and later ones refuse at
+ * once (owner-ipc/server.ts close). When answers were waiting, resolves after their replies had a turn to go out.
+ */
+export async function endServedReplicaWaits(opts: ServedServerOptions): Promise<void> {
+  const gate = states.get(opts)?.gate;
+  const waiting = (gate?.pending ?? 0) > 0;
+  gate?.close();
+  if (waiting) await new Promise<void>(resolve => setImmediate(resolve));
 }
 
 /** Scope objects for one session, one per schema version, each keyed to itself (ENGINE_ROOT). */
@@ -257,7 +279,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       principal = who;
       leavePreauth();
       if (helloTimer) clearTimeout(helloTimer);
-      follower = primaryFollowerSession({ engine: side.engine, principal: who, network, offered: offered.has(FOLLOWER_CAP), opts: opts.follower, socket, refuse: refuseConnection, log: opts.log });
+      follower = primaryFollowerSession({ engine: side.engine, principal: who, network, offered: offered.has(FOLLOWER_CAP), opts: opts.follower, socket, refuse: refuseConnection, log: opts.log, gate: state.gate });
       if (follower) caps.add(FOLLOWER_CAP);
       const answer = { ...ctx.hello, t: 'hello', v: OWNER_IPC_VERSION_V3, version: OWNER_IPC_VERSION_V3, caps: [...caps], server_id: state.serverId };
       writeFrame(answer);
@@ -298,6 +320,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 
   // ---- one call ----
   const replyDirect = (id: number, member: string, error: unknown) => writeFrame({ t: 'result', id, ok: false, error: encodeErr(error) }, member);
+
+  const replica = sessionReplica({ gate: state.gate, positions: state.positions, writeFrame, encodeErr }); // replica acks
 
   const prepareCall = async (frame: Record<string, unknown>, tail: Buffer | null, bytes: number): Promise<void> => {
     const id = Number(frame.id);
@@ -348,11 +372,11 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       if (entry.kind === 'conflict') { replyDirect(id, member, servedReqConflict(member, req)); return; }
       if (entry.kind === 'busy') { replyDirect(id, member, ownerBusy('queue_full', member, MAX_REQUEST_WAITERS)); return; }
       if (entry.kind === 'unknown') { replyDirect(id, member, servedOutcomeUnknown(member, req)); return; }
-      if (entry.kind === 'stored') { writeFrame({ t: 'result', id, ...entry.outcome }, member); return; }
+      if (entry.kind === 'stored') { void replica.answerStored(id, member, req, entry.outcome); return; }
       if (entry.kind === 'attach') {
         // Answered when the running call ends; later frames of this connection do not wait for it.
-        void entry.outcome.then(outcome => writeFrame(outcome ? { t: 'result', id, ...outcome }
-          : { t: 'result', id, ok: false, error: encodeErr(servedOutcomeUnknown(member, req)) }, member));
+        void entry.outcome.then(outcome => outcome ? replica.answerStored(id, member, req, outcome)
+          : writeFrame({ t: 'result', id, ok: false, error: encodeErr(servedOutcomeUnknown(member, req)) }, member));
         return;
       }
     }
@@ -386,16 +410,15 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
           if (ok) {
             try { outcome = { ok: true, value: encodeValue(value) }; } catch (error) { outcome = { ok: false, error: encodeErr(error) }; }
           } else outcome = { ok: false, error: encodeErr(value) };
-          if (outcome.ok && call.write && caps.has('positions') && state.positions) {
-            try { const p = await state.positions(); if (p?.exact) outcome.position = { sequence: p.sequence, index: p.index }; } catch { /* no position */ }
-          }
+          const position = outcome.ok && call.write ? await replica.notePosition(outcome, caps.has('positions')) : null;
           if (!outcome.ok && !(value instanceof Error && 'code' in value)) {
             const cid = randomUUID();
             (opts.log ?? ((line: string) => console.error(line)))(`[gbrain serve] served call failed cid=${cid} member=${call.member}: ${value instanceof Error ? value.stack ?? value.message : String(value)}`);
             (outcome as StoredOutcome & { cid?: string }).cid = cid;
           }
           if (tracked) state.requests.finish(tracked, outcome);
-          if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
+          if (outcome.ok && call.write) replica.answerCommitted(call, req, outcome, position);
+          else if (!call.done) call.reply({ t: 'result', id: call.id, ...outcome });
         },
         wrapRun: fn => {
           const inScope = frame.scope && typeof frame.scope === 'object' ? () => withEngineScope(scopeFor((frame.scope as { sv?: unknown }).sv), fn) : fn;
@@ -404,6 +427,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
         staleCredential,
         rebuildFunction: (wire, call) => rebuildFunction(wire, call),
       };
+      // A write that would wait for a replica past the budget is refused before it runs.
+      const busy = await replica.busy(member, req, !ownerMemberOnlyReads(member) || kind === 'fn'); if (busy) { replyDirect(id, member, busy); return; }
       if (closed || abort.signal.aborted) return;
       handed = true;
       side.admit({ ...frame, args, access }, bytes, calls, writeFrame, hooks); // resolved record, even undefined: never the frame's own
@@ -416,6 +441,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
   // Returning callbacks and transactions over the wire (session-calls.ts).
   const { rebuildFunction, onCallbackResult, runInTransaction, onTxnFrame, closeCalls } = sessionCalls({
     side, opts, caps: () => caps, closed: () => closed, writeFrame, encodeErr, replyDirect, staleCredential,
+    afterCommit: position => replica.afterCommit(position),
   });
 
   // ---- frames ----
@@ -445,7 +471,7 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
       }
       case 'cbresult': onCallbackResult(frame, tail); return;
       case 'txn': onTxnFrame(frame); return;
-      case 'repl_follow': case 'repl_ack': case 'repl_snap_window': follower?.onFrame(frame, tail); return;
+      case 'repl_follow': case 'repl_ack': case 'repl_snap_window': case 'repl_detach': follower?.onFrame(frame, tail); return;
       case 'hello': refuseConnection(servedProtocol('frame_malformed', 'reason=second_hello')); return;
       default: return; // unknown frame types are ignored (I-7)
     }

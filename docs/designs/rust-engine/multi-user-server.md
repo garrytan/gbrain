@@ -40,7 +40,14 @@ The bars that still gate the default:
 
 - Switch off is byte-identical: goldens, the Rust tally pins and the full parity suite on PGLite, Postgres and Rust.
 - The 22 multi-writer conformance cases pass (section "Tests to write now").
-- At least 10,000 seeded crash-replay runs, with the commit log on, lose no data.
+- At least 10,000 seeded crash-replay runs, with the commit log on, lose no data. The commands are
+  `GBRAIN_SIM_SEEDS=10000 cargo test -p gbrain-store --release --test multi_writer_sim -- --include-ignored p_h` and
+  `GBRAIN_SIM_SEEDS=10000 cargo test -p gbrain-store --release --test sim -- --include-ignored logged multi_writer`
+  (in `rust/`). The first filter selects `p_h_with_the_log_…`: the whole store with multi-user mode and the log on
+  (asserted), on both record stores that keep the log (`OccKv`, and `RedbKv` through `Store::open_kv`; `FjallKv` and the
+  read-only store refuse the log). After the crash, `check_recovery` and the batch checker judge the reopened records, the
+  log replays to them, and every acknowledged page reads back; a committed control plants log bugs and requires those
+  checks to fail.
 - CLI, JSON and MCP output is byte-identical embedded, served and with the switch on.
 
 ## What "multi-user" means here
@@ -211,11 +218,13 @@ share permits, queues, bounds and the confirming-read holds.
   client; an open transaction handle passed to it crosses as a reference, and calls on it run in that transaction on
   the server. A callback that does not answer within 10 s fails the call and rolls its transaction back.
 - `txn` frames (`begin`, `commit`, `rollback`): interactive transactions over the wire, answered only when the server
-  engine reports `multi_writer` (lane L1) or under the test-only sub-switch `GBRAIN_RUST_SERVED_SERIAL_TXN=1`.
+  engine reports `multi_writer` (optimistic explicit transactions; every multi-user Rust owner does). No switch is needed.
   A transaction rolls back on disconnect and after 30 s. When the server engine loses the commit to another writer (optimistic
   transactions), it does not run the waiting callback again: it ends the transaction `revision_conflict` reason
   `transaction_conflict`, nothing of it kept, and the client runs its own callback again from a fresh transaction, at
-  most 8 more times, then `revision_conflict` reason `transaction_contention`, as the in-process engine does. Until then `transaction(fn)` on a served client refuses
+  most 8 more times, then `revision_conflict` reason `transaction_contention`, as the in-process engine does.
+  The rerun's `begin` names the lost transaction's id in `rerun_of`, and the server starts the rerun with that run's
+  lost keys and age, so it keeps its place in line (an unknown id is ignored). Until then `transaction(fn)` on a served client refuses
   exactly as on a local second process (decision N: whole operations first).
 
 ### Who gets in (until M2)
@@ -314,6 +323,11 @@ How one crosses:
 - The client sends `runOperation(name, params, context, { auth })` with the remote mark: `context` holds only the plain keys
   of `REMOTE_CONTEXT_KEYS` (source, admission origin, federated sources, agent label, transport, takes holders), and `auth`
   is the caller's grant without its bearer token.
+- A guest note's attribution crosses beside them as `guestChannels`, reduced to the `X-Gbrain-Guest` header and
+  `_meta.guest` (no other `_meta` key). The server refuses any other shape and runs the same guest admission as in process:
+  the writer must be on the source's writer list in the server's own store, at submission and at publication; the label
+  is syntax-checked; the frontmatter's sender and group must equal the attribution; the readers must be the owner and
+  the one audience principal of the caller's access record.
 - K (owner-ipc/remote-check.ts) lets a remote whole operation through only on the served wire and only when it is on the
   list; on the owner socket (v2) every remote whole operation is still refused. The served session refuses it for any
   principal other than the brain owner's floor (until ruling A1 lifts, that is every other principal).
@@ -367,9 +381,9 @@ the form. Its listing and descriptor forms read the operation registry in the cl
 client and sends its inner persist whole. The caller's `surfaceCeiling` crosses as a narrowing claim: the brain server has
 no ceiling of its own, so the claim can only lower the default `full`, and a value that is not a surface name is refused
 before anything runs. The persist rate limit is the server's, per client id. After the server's answer, the client runs
-the caller's tools/list_changed hook, as the in-process persist does. Until A1 lifts only the owner's floor sends it, and
-that floor may already set any client's surface (`gbrain auth rescope-client`); a non-owner principal's persist for a client
-id that is not its own needs its own check then.
+the caller's tools/list_changed hook, as the in-process persist does. The persist lands on the caller's own OAuth client
+only: a grant whose principal is another client, or a legacy token, never sets a client's surface (the handler refuses
+`client_mismatch`, or answers `persisted: false` for a legacy token), in process and over the wire alike.
 
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
@@ -451,9 +465,27 @@ weights of the pages they may read and store their retrieval event for the claim
 every non-owner principal `token_not_owner` and admit the owner token only as the owner's floor, and the session's
 owner-only text and the store's owner gate must stay. A row leaves the file only with a server guard for its member.
 
-**Follow-up (A1).** Once per-user access lifts, a non-owner principal's remote `put_page` needs its own privacy and
-visibility parity case (its readers, a private page it may not see, an owner-only source): today only the owner's floor sends
-remote whole operations, so `owner-write-privacy` covers the owner's own key only.
+**Claims for a member credential (A1 follow-up).** The owner's floor may serve callers that are not the owner: an HTTP MCP
+server of the owner sends, with each remote whole operation, the grant (`auth`, with its `principal`) and the access record
+of the member credential that called it. A grant with no principal is the owner's floor itself and stays a narrowing claim.
+A grant that names a principal (`oauth_client`, `legacy_token`) runs only as the store has it: before anything runs, the
+server (served/remote-claim.ts `verifyRemoteClaim`, from owner-ipc/owner-ops.ts `runOperation`) refuses, with
+`permission_denied` and one of these reasons:
+
+- `credential_revoked`: the OAuth client is deleted or the token revoked (or neither exists);
+- `client_mismatch`: an OAuth client grant whose `clientId` is not its own principal, or a principal of another kind;
+- `scope_widened`: a claimed scope the stored grant does not hold;
+- `member_mismatch`: a claimed member binding other than the one the store binds the credential to;
+- `access_mismatch`: an access record wider than the one the server builds from the store for that principal (its
+  identity, owner view, private sources, audience, actor, folder coverage and policy flags).
+
+A frame with no access record runs under the narrowest view. The write path re-reads the stored grant and the page's
+readers again (persistence/authority.ts, persistence/page-visibility.ts), so a claim that passes writes only inside its
+grant. `test/engine-parity/nonowner-remote-writes.test.ts` pins a member's remote `put_page` (its readers, a private page
+it may not see, a source its grant does not name) and its `request_tools` persist on every arm and both routes;
+`test/rust-served-nonowner-claims.serial.test.ts` drives each refusal with raw frames. No operation joined
+`REMOTE_WHOLE_OPERATIONS`. A connection whose own principal is not the owner (A1 at the connection, L4's gate) stays
+refused; once it lifts, the same check bounds its claims, next to the record the session proved for it (frame-access.ts).
 
 ### Client file limits
 
@@ -497,7 +529,9 @@ cap list. The follower (`followPrimary`) sends `repl_follow { id, cursor }` with
 loop reads the log after the cursor, sends `repl_records` and waits for each `repl_ack`. When the cursor is null (an
 empty follower), the log cannot continue the cursor, or the follower answers `snapshot_required`, it streams a snapshot with at most 64 MiB of chunk bytes past
 the follower's last `repl_snap_window`. A refusal it cannot get past ends the connection with `refused`. After a drop
-the follower reconnects and sends its cursor again, so nothing is applied twice.
+the follower reconnects and sends its cursor again, so nothing is applied twice. Replica acks (`repl_follow` with
+`replica`/`lineage`, `repl_mark`, `repl_detach`/`repl_detached`, sent only with a follower that names a `replica`) and
+diverged-tail recovery: rust/docs/store/commit-log.md, "Replica acks" and "Diverged tail recovery".
 
 Positions are JSON integers: a sequence must be a safe integer (below 2^53), an index at most `u32::MAX` (the
 `end_of` position included). A refusal is `owner_ipc_protocol` reason `frame_malformed`; nothing of the frame is
@@ -518,15 +552,28 @@ included), and nothing more until the hello is answered; at most 32 connections 
 | `owner_unavailable` | `server_unreachable`, `tls_untrusted` | the client could not reach or trust the server | check `rust_server.url` and `ca_file`; no token was sent |
 | `owner_unavailable` | `outcome_unknown` | a retried write the server has no record of | run the confirming read the error names |
 | `timeout` | `position_not_reached`, `callback_timeout`, `transaction_deadline` | a bounded wait passed | retry once within a new deadline |
+| `replication_timeout` | `outcome_unknown` | a write committed on the primary; its replica's ack did not arrive | resend the same request id; never a new write |
+| `replication_busy` | | the replica wait budget is full; nothing ran | retry |
+| `diverged_tail` | `export_no_space` | a follower holds records past another timeline's fork | export the tail, then install |
 | `idempotency_conflict` | | a `req` reused with other arguments | send a new request id |
 | `engine_capability_missing` | `served` | an operation that names a server path | run it on the server host |
 
 ### Still pending
 
 - M2: the server derives each caller's scope in the store (lane L4); until its self-check passes, owner tokens only.
-- Positions on the optimistic store and C22 (lane L2); interactive transactions without the sub-switch (lane L1).
-- The brain config key `engine.rust.multiuser` is read by `rustMultiuserOnFor` but the owner's election uses the
-  environment switch only, so a server needs `GBRAIN_RUST_MULTIUSER=1` in its environment.
+- Positions on the optimistic store and C22 (lane L2).
+
+### One switch answer
+
+A brain is multi-user when `GBRAIN_RUST_MULTIUSER=1` is set or its config row `engine.rust.multiuser` is `true`; the
+store resolves both at open (`RustStore.multiuser`). Every site that runs after a store opens reads that answer, so a
+brain on through its config row alone behaves as one on through the environment: the owner and the next owner it
+elects run multi-user, a brain server listens (`GBRAIN_RUST_SERVER_LISTEN`), and a client on the owner socket takes the
+owner's answer from its hello (`remote_check` is listed exactly when the owner's store is multi-user;
+`rustMultiuserOfOwner`, `RustEngine.brainMultiuser`). Its own environment switch still counts. The sites that run before
+any store exists read the environment only, each named with its reason in `test/rust-multiuser-switch-callers.test.ts`:
+a client host of a brain server (`rust_server.url`) still needs `GBRAIN_RUST_MULTIUSER=1`, because the config row lives
+in the server's store, and an engine swap reads the switch because the destination store is not open before the cutover.
 
 ## M2: per-user access
 

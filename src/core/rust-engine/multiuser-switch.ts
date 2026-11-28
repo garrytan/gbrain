@@ -26,6 +26,21 @@ export function rustMultiuserFromEnv(env: Env = processEnv()): boolean {
   return env[RUST_MULTIUSER_ENV] === '1';
 }
 
+/**
+ * The hello capability an owner lists exactly when its store runs in multi-user mode (it then applies the remote check
+ * to marked frames: owner-ipc/remote-check.ts re-exports it as OWNER_REMOTE_CHECK_CAP).
+ */
+export const OWNER_MULTIUSER_HELLO_CAP = 'remote_check';
+
+/**
+ * The brain's mode as a client of its owner sees it (a client holds no store, so it cannot read the config row): on
+ * when the owner's hello lists OWNER_MULTIUSER_HELLO_CAP, which follows the owner's store (the environment switch or
+ * the brain's config row). The client's own environment switch also counts, as it always did.
+ */
+export function rustMultiuserOfOwner(ownerCapabilities: readonly string[], env: Env = processEnv()): boolean {
+  return ownerCapabilities.includes(OWNER_MULTIUSER_HELLO_CAP) || rustMultiuserFromEnv(env);
+}
+
 /** True for a config value that turns multi-user mode on (`true` or `1`), as the store reads it. */
 export function rustMultiuserConfigOn(value: string | null | undefined): boolean {
   return value === 'true' || value === '1';
@@ -38,4 +53,12 @@ export function rustMultiuserConfigOn(value: string | null | undefined): boolean
  */
 export function rustMultiuserSubSwitch(name: string, store: { readonly multiuser: boolean }, env: Env = processEnv()): boolean {
   return store.multiuser === true && env[name] === '1';
+}
+
+/**
+ * A lane setting's text (`GBRAIN_RUST_REPLICA_ACK_TIMEOUT_MS`, ...), read only while the brain runs in multi-user mode,
+ * else undefined. The text goes to the store unchanged; the store checks it.
+ */
+export function rustMultiuserSetting(name: string, store: { readonly multiuser: boolean }, env: Env = processEnv()): string | undefined {
+  return store.multiuser === true ? env[name] : undefined;
 }

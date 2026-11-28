@@ -5,24 +5,21 @@
  */
 import type { BrainEngine } from '../../engine.ts';
 import { opError } from '../../ops/contract.ts';
-import { rustMultiuserFromEnv, rustMultiuserSubSwitch } from '../multiuser-switch.ts';
+import { rustMultiuserFromEnv } from '../multiuser-switch.ts';
 import { storeMultiuser } from '../access-self-check.ts';
+import { brainMultiuserOf } from '../brain-multiuser.ts';
 import type { OwnerEngineServer } from '../owner-ipc/server.ts';
 import { RUST_SERVER_LISTEN_ENV, listenServed, parseListenAddress, tlsFromEnv, type ServedListener } from './listener.ts';
 import type { ServedServerOptions } from './session.ts';
 
-/** True when this serve was asked to listen for brain clients. */
-export function rustListenRequested(args: readonly string[], env: Record<string, string | undefined> = process.env): boolean {
-  // The flag always asks (and refuses with the switch off); the environment variable acts only while the environment
-  // half of the switch is on, so with it off a serve starts exactly as before (review G13).
-  return args.includes('--rust-listen') || (!!env[RUST_SERVER_LISTEN_ENV] && rustMultiuserFromEnv(env));
+/** True when this serve, on `engine`, was asked to listen for brain clients. */
+export function rustListenRequested(args: readonly string[], env: Record<string, string | undefined> = process.env, engine: object | null = null): boolean {
+  // The flag always asks (and refuses with the switch off); the environment variable acts only while the brain runs in
+  // multi-user mode (the engine's answer: the environment switch or the brain's config row), so with the mode off a
+  // serve starts exactly as before (review G13). The environment half also counts for an engine with no answer of its
+  // own (not Rust), as before: startRustListen then refuses it.
+  return args.includes('--rust-listen') || (!!env[RUST_SERVER_LISTEN_ENV] && (brainMultiuserOf(engine) || rustMultiuserFromEnv(env)));
 }
-
-/**
- * Test-only: run interactive transactions over the wire on today's serialized transaction before optimistic explicit
- * transactions (lane L1) exist. Protocol evidence only; the final gate runs with it off.
- */
-export const RUST_SERVED_SERIAL_TXN_ENV = 'GBRAIN_RUST_SERVED_SERIAL_TXN';
 
 /** The brain's resolved multi-user mode: the store's answer, else the environment half (access-self-check.ts). */
 export function storeMode(store: object | null | undefined): { readonly multiuser: boolean } {
@@ -34,14 +31,13 @@ export function storeMode(store: object | null | undefined): { readonly multiuse
  * is not in multi-user mode.
  */
 export function servedServerOptionsFor(engine: { capabilities?: ReadonlySet<string> }, store: object | null | undefined): ServedServerOptions | undefined {
-  const mode = storeMode(store);
-  if (!mode.multiuser) return undefined;
+  if (!storeMode(store).multiuser) return undefined;
   return {
-    // Interactive transactions over the wire: only with optimistic explicit transactions (lane L1, `multi_writer`),
-    // or the test-only sub-switch that runs them on today's serialized transaction.
+    // Interactive transactions over the wire: only with optimistic explicit transactions (`multi_writer`), which a
+    // multi-user Rust engine reports once its store is open.
     // Following: offered by the session only to an owner server token on a brain with a commit log.
     follower: {},
-    transactions: () => engine.capabilities?.has('multi_writer' as never) === true || rustMultiuserSubSwitch(RUST_SERVED_SERIAL_TXN_ENV, mode),
+    transactions: () => engine.capabilities?.has('multi_writer' as never) === true,
   };
 }
 
