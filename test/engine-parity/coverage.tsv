@@ -671,7 +671,7 @@ insertFacts	facts	yes	321	no	yes	yes	serves
 deleteFactsForPage	facts	yes	8	no	yes	yes	serves
 expireFact	facts	yes	101	no	yes	yes	serves
 listFactsByEntity	facts	yes	71	yes	yes	yes	serves
-listFactsSince	facts	yes	56	yes	yes	yes	serves
+listFactsSince	facts	yes	58	yes	yes	yes	serves
 listFactsKeyset	facts	yes	11	no	yes	yes	serves
 listFactsBySession	facts	yes	13	yes	yes	yes	serves
 listSupersessions	facts	yes	7	yes	yes	yes	serves
@@ -1826,8 +1826,8 @@ listPoolUnbackedKeys	facts_recall	yes	6	no	yes	yes	serves
 listCallOffCueFacts	facts_recall	yes	5	no	yes	yes	serves
 listPoolEntityPairs	facts_recall	yes	6	no	yes	yes	serves
 listFactRowsByIds	facts_recall	yes	2	no	yes	yes	serves
-readFactWrittenDates	facts_recall	yes	2	no	yes	yes	serves
-readOwnMemberFactIds	facts_recall	yes	1	no	yes	yes	serves
+readFactWrittenDates	facts_recall	yes	5	no	yes	yes	serves
+readOwnMemberFactIds	facts_recall	yes	4	no	yes	yes	serves
 listPooledFactRows	facts_recall	yes	1	no	yes	yes	serves
 listReadablePageSlugs	facts_recall	yes	1	no	yes	yes	serves
 readNewestConversationFactId	facts_conversation	yes	1	no	yes	yes	serves
