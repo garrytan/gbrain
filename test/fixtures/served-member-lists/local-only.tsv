@@ -913,8 +913,6 @@ readAccessPolicyRevisions	reached remotely only through run_doctor, which crosse
 readAccessStateUnreadable	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readAccessStoreConfig	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readAccessTokenAttest	ruling A default
-readAccessTokenMemberGrant	ruling A default
-readAccessTokenReceiptGrant	ruling A default
 readActiveAccessTokenGrant	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 readAdmissionRate	ruling A default
 readAdmissionSample	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
@@ -1182,8 +1180,6 @@ readNoopEmbeddingCandidates	ruling A default
 readNotifierFirstDue	no caller in src outside the engine and its tests: no operation reaches it
 readNotifierLease	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
 readNotifierSources	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
-readOAuthClientMemberGrant	ruling A default
-readOAuthClientReceiptGrant	ruling A default
 readOauthAccessTokenRows	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readOauthClientAttest	ruling A default
 readOauthClientColumns	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
@@ -1308,7 +1304,6 @@ readSegmentedRechunkPage	jobs and maintenance only: a worker, cycle phase or emb
 readSegmentedRewritePage	ruling A default
 readServerEncoding	ruling A default
 readSessionCursor	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
-readSharedSkillPolicyRow	ruling A default
 readSharedSkillRevision	not reached: only get_skill and get_skill_asset read it, whole operations on the server
 readSharedSkillServingEpoch	not reached: only join_brain, leave_brain and sync_brain_skills read it, and a remote caller cannot send them
 readShelfPageRows	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it

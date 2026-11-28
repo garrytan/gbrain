@@ -212,6 +212,11 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   // (test/fixtures/served-member-lists/a1-arg-guards.tsv), except the index states, which carry no row data.
   'listDriftConflictGroups', 'listWakeWatches', 'readDriftConflictBounds', 'readDriftConflictDetails', 'readRequestEffects',
   'readRequestIndexStates', 'readRowAttribution', 'readWriteWatermarkRow',
+  // served-remote-oauth-principal (both routes): the principal-keyed grant reads of a remote get_skill_policy (authorizeSkillRead and
+  // assertStoredSkillCapability) and of the membership operations' member authority. Each takes the principal id the caller's own claim
+  // names and answers at in-process parity (test/fixtures/served-member-lists/a1-arg-guards.tsv).
+  'readAccessTokenMemberGrant', 'readAccessTokenReceiptGrant', 'readOAuthClientMemberGrant', 'readOAuthClientReceiptGrant',
+  'readSharedSkillPolicyRow',
 ];
 
 /**

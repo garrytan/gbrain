@@ -30,6 +30,8 @@ listWakeWatches	the principal comes from the client and the server does not chec
 probePageTypes	privacy applies only when the client sends excludePrivate true; the slug and source are the client's, so a private page's type is confirmed without the flag
 probeTargetRows	privacy applies only when the client sends excludePrivate true; the slug and source are the client's, so a private page's rows are confirmed without the flag
 readAccessMembers	by-id form answers for any id the client names (display_name, email, kind, groups): household placement looks up stored reader ids, so it cannot be limited to the caller; the list and email forms are refused
+readAccessTokenMemberGrant	the access token id is the principal claim the client sends; the token's scopes, source grant and allowed operations come back for any live token id named
+readAccessTokenReceiptGrant	the access token id is the principal claim the client sends; the token's grant columns come back for any live token id named
 readAdmittedPageDateFields	the page ids come from the client and privacy applies only when the client sends excludePrivate true
 readBeliefCoverageEvents	the source id comes from the client and the coverage event list is source-wide with no caller scope
 readBeliefHistoryRows	source-wide history by the client's source id and cursor; the caller filters it in JS after the raw rows return (scanned and lastScannedId cursors), so the server returns private rows too
@@ -49,6 +51,8 @@ readHeldHitRows	page ids and source ids are client arguments; limit them to page
 readLiveSlugs	existence oracle: answers for any slug the client names, private pages included; drop slugs the caller cannot read
 readLongPageSizes	size oracle for private pages by id, set by the client's excludePrivate argument; force excludePrivate on remote frames
 readNotifierStatusRows	returns host fields (trace_path, owner_pid, owner_host_id) for any source the client names; limit source ids to readable sources
+readOAuthClientMemberGrant	the OAuth client id is the principal claim the client sends; the client's scope, sources, allowed operations and grant revision come back for any live client id named
+readOAuthClientReceiptGrant	the OAuth client id is the principal claim the client sends; the client's grant columns come back for any live client id named
 readPageAliasRows	slugs are client arguments and identity siblings can be private pages; limit slugs to pages the caller may read
 readPageHiddenFromCaller	the visibility policy is a client argument and the answer tells a hidden page from a missing one; pin the policy to the remote policy
 readPageReferenceDate	existence and date oracle: answers for any source and slug the client names, private pages included; the slug must be readable by the caller
@@ -69,6 +73,7 @@ readRowAttribution	privacy applies only when the client sends worldOnly or exclu
 readScopeSourceConfigs	source ids come from the client and the lock variants (FOR SHARE, FOR UPDATE) cross; it answers the config of any source and takes row locks on the brain
 readSeedTitleSlugs	sourceId, types and title come from the client; no privacy or member predicate, so it lists the slugs of private pages by exact title
 readSegmentRegions	page and chunk ids come from the client; no privacy or member check, so it answers the stored byte position of any chunk
+readSharedSkillPolicyRow	the source id comes from the client; the stored shared-skill policy of any source comes back, with no check of the caller's own grant
 readSiblingGroupRows	sourceId, slugs and the excludePrivate flag come from the client; a call with excludePrivate false lists private same-name pages
 readSourcesNotReadable	the readable list and the excludePrivate flag come from the client; the answer is one boolean about other sources, and a call with excludePrivate false counts private pages
 readTextMentionPages	sourceIds and slugs come from the client; no privacy or member predicate, so it lists private pages that name an entity in text
