@@ -79,6 +79,13 @@ async function seed(engine: BrainEngine, backend: ParityBackend): Promise<{ own:
   return { own: ids[0]!, open: ids[1]!, atom: ids[2]! };
 }
 
+/** dana's record: an ordinary member, never labelled-only. */
+const danaRecord = async (engine: BrainEngine): Promise<Record<string, unknown>> => {
+  const record = await remoteCallerAccess(engine, undefined, [], 'stdio', null, DANA, true);
+  expect(record.labelledOnly).not.toBe(true);
+  return { ...record };
+};
+
 /** The caller record of a stdio read by carol, labelled-only, with whatever lineage setting the case has set. */
 const carolRecord = async (engine: BrainEngine): Promise<Record<string, unknown>> => {
   const record = await remoteCallerAccess(engine, undefined, [], 'stdio', null, CAROL, true);
@@ -133,6 +140,23 @@ describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a
     };
     // The audience reads what every identity may read: neither of the two together reads a fact on a member page or an open page.
     const answers = await eachMode(engine, async () => ({ facts: await attempt(backend, refusals, [], audienceRead) }));
+    return finish(refusals, answers);
+  });
+
+  // The plain (not labelled-only) audience shares the readPageSnapshot audience model that sync 21 (master hidden-exact-identity port)
+  // owns: a fact read for two identities is one readers test per identity. Fail closed: the Rust store refuses it by name.
+  parityTest('a plain audience of two identities reads the facts both may read on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
+    methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000,
+  }, async (engine, backend) => {
+    await seed(engine, backend);
+    const refusals: unknown[] = [];
+    const audienceRead = async () => {
+      const record = await danaRecord(engine);
+      const audience = { ...record, identity: [], audience: [`member:${CAROL}`, `member:${DANA}`], audienceIdentities: [[`member:${CAROL}`], [`member:${DANA}`]] };
+      const rows = await withCallerAccess(audience as never, () => engine.listFactsSince('default', new Date(0), { excludePrivate: true, visibility: ['world'], limit: 50 } as never));
+      return rows.map(r => String(r.fact)).sort();
+    };
+    const answers = await eachMode(engine, async () => ({ facts: await attempt(backend, refusals, ['zzfloor on an atom of a raw-only origin', 'zzfloor on an open page'], audienceRead) }));
     return finish(refusals, answers);
   });
 });

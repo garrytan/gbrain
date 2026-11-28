@@ -188,7 +188,7 @@ previews made before the swap must be run again: a preview's list order, and so 
 A brain with remote callers (access tokens, OAuth clients or remote MCP) does not swap yet (`remote_access_unserved`).
 Once it can, a remote caller on a Rust brain, the brain owner included, reads through the store's own privacy policy
 and sees what it sees on the old engine; the brain owner's lineage read is served (RUST_ENGINE.md row RA-1, closed). One
-named loss stays: a labelled-only member with an audience of several identities refuses by name (`engine_capability_missing`, RUST_ENGINE.md row 32e-b-5). The local CLI reads what it reads on
+named loss stays: a labelled-only member with an audience of several identities, and an audience of several identities of ordinary members, refuse by name (`engine_capability_missing`, fail closed, RUST_ENGINE.md row 32e-b-5). The local CLI reads what it reads on
 the old engine. The swap plan lists it under "Named loss for remote callers".
 
 <a id="policy"></a>

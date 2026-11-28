@@ -16,7 +16,8 @@
  *  - Seam: none. The translator runs in process under withCallerAccess; no engine is opened.
  */
 import { describe, expect, test } from 'bun:test';
-import { storePageTextPolicy, storePrivacyPolicy } from '../src/core/rust-engine/store-members/private-provenance.ts';
+import { storeFloorPolicy, storePageTextPolicy, storePrivacyPolicy } from '../src/core/rust-engine/store-members/private-provenance.ts';
+import { storeRemoteFloor } from '../src/core/rust-engine/store-members/remote-floor.ts';
 import { privateFactFilterForReader, privatePagesFilterForCaller, privateProvenanceFilterUnderPolicy, remoteReadFloorSql, withCallerAccess } from '../src/core/search/private-visibility.ts';
 
 const REMOTE = { hidePrivate: true, restricted: true, applyRemoteReadPolicy: true };
@@ -106,5 +107,20 @@ describe('the Rust page and fact policy translator under excludePrivate', () => 
       const plain = read({ ...MEMBER, ...folders });
       expect({ provenanceLineage: plain?.provenanceLineage, ownerRead: plain?.ownerRead, callerRecord: plain?.callerRecord }).toEqual({ provenanceLineage: undefined, ownerRead: undefined, callerRecord: undefined });
     }
+  });
+
+  test('a plain audience of two identities refuses every reader-based fact and page policy, and serves the floors that read no identity (row 32e-b-5, fail closed)', () => {
+    const audience = { ...REMOTE, identity: [], audience: ['member:alice-example', 'member:bob-example'], audienceIdentities: [['member:alice-example'], ['member:bob-example']], audienceKindMembers: [] };
+    const reads: Record<string, () => unknown> = {
+      'fact policy (provenance form)': () => storePrivacyPolicy('listFactsSince', true, () => privateProvenanceFilterUnderPolicy('facts'), { callerReaders: true }),
+      'fact policy (reader form)': () => storePrivacyPolicy('getOntology', true, () => privateFactFilterForReader('facts'), { callerReaders: true }),
+      'page policy': () => storePageTextPolicy('getPage', () => privatePagesFilterForCaller('p'), { callerReaders: true }),
+      'provenance floor': () => storeFloorPolicy('listSingleFactMetadata'),
+      'remote floor': () => storeRemoteFloor('readForgetTarget'),
+    };
+    expect(Object.fromEntries(Object.entries(reads).map(([name, run]) => [name, outcome(run, audience)]))).toEqual({
+      'fact policy (provenance form)': 'refused', 'fact policy (reader form)': 'refused', 'page policy': 'refused',
+      'provenance floor': 'served', 'remote floor': 'served',
+    });
   });
 });

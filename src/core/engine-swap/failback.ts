@@ -46,7 +46,7 @@ export const FAILBACK_KNOWN_LIMITS = [
  * (RUST_ENGINE.md row 32e-b-5). The owner's remote read is served (row RA-1, closed).
  */
 export const RUST_REMOTE_LIMITS = [
-  'On a Rust brain a labelled-only member with an audience of several identities refuses by name (engine_capability_missing, RUST_ENGINE.md row 32e-b-5); the brain owner, other remote callers and the local CLI read as on the old engine.',
+  'On a Rust brain a labelled-only member with an audience of several identities, and an audience of several identities of ordinary members, refuse by name (engine_capability_missing, fail closed, RUST_ENGINE.md row 32e-b-5); the brain owner, other remote callers and the local CLI read as on the old engine.',
 ] as const;
 
 /** The fingerprint guard's rule, in plain words, for the swap and failback plans and the guide. */
