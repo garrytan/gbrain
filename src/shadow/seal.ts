@@ -243,8 +243,8 @@ interface ServerId { sysid: string | null; postmaster: string; db: string | null
  * this process's connection name. That holds for the direct pool only when it reaches the primary's server itself, so
  * its pids count only when the pool's open probe (`ConnectionManager.peekDirectProbe`) read the pid the driver held
  * and the system identifier, postmaster start and database `server` names; another server, a pooler or proxy that
- * sends its own pid, or an identity the role may not read adds none. Connections the pool opens after the probe use
- * the same URL and count too. Null when a pool reports none (a driver without the accessor): refused as
+ * sends its own pid, or an identity the role may not read adds none, and only the probed connection's pid counts, while
+ * it stays open (the lane owner's ruling readiness-10635:1356-PST). Null when a pool reports none (a driver without the accessor): refused as
  * `own_backends_unproven` when a connection carries this process's name. No primary, or one without a pool (PGLite):
  * nothing proven, nothing left out.
  */
@@ -258,7 +258,7 @@ function poolPids(primary: BrainEngine | undefined, server: ServerId): number[] 
     // The direct pool's pids count only when its open probe proved its URL: the driver held exactly the pid the backend
     // reported (no proxy sent another) and the probe reached the primary's own server and database. Else none count.
     if (probe && probe.driverPids?.length === 1 && probe.driverPids[0] === probe.pid && server.sysid !== null && probe.systemIdentifier === server.sysid
-      && probe.postmasterStart === server.postmaster && probe.database === server.db) pools.push(p.connectionManager?.peekDirectPool?.());
+      && probe.postmasterStart === server.postmaster && probe.database === server.db) pools.push({ backend_pids: [probe.pid] });
   } catch { return null; } // silent-read-ok: a torn-down pool proves nothing, refused as own_backends_unproven
   const out: number[] = [];
   for (const pool of pools) {

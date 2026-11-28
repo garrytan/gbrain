@@ -51,6 +51,7 @@ export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 export type Sql = ReturnType<typeof postgres>;
 /** What the direct pool's open probe read: its backend pid, the pids the driver held then, and the server it reached. */
 export interface DirectProbe { pid: number; driverPids: number[] | null; database: string | null; systemIdentifier: string | null; postmasterStart: string | null }
+const driverPids = (pool: Sql): unknown[] => [(pool as unknown as { backend_pids?: unknown }).backend_pids ?? []].flat();
 
 export interface ConnectionManagerOpts {
   /** Primary URL — usually the pooler (port 6543) on Supabase. */
@@ -180,7 +181,7 @@ export class ConnectionManager {
   private _readPoolOwnedExternally: boolean;
   private _directInit: Promise<Sql | null> | null = null;
   private _directPool: Sql | null = null;
-  private _directProbe: { pool: Sql; probe: DirectProbe } | null = null;
+  private readonly _probes = new WeakMap<Sql, DirectProbe>();
   private _killSwitch: boolean;
   private _directUrl: string | null;
   private _isSupabase: boolean;
@@ -248,7 +249,7 @@ export class ConnectionManager {
   peekDirectPool(): Sql | null { return this._directPool; }
 
   /** What the open direct pool's probe read (`initDirectPool`), else null; never opens it (the shadow seal proves its pid with it). */
-  peekDirectProbe(): DirectProbe | null { return this._directProbe && this._directProbe.pool === this._directPool ? this._directProbe.probe : null; }
+  peekDirectProbe(): DirectProbe | null { return (this._directPool && this._probes.get(this._directPool)) ?? null; }
 
   /**
    * Set the read pool. Used by db.ts:connect or PostgresEngine.connect when
@@ -441,6 +442,7 @@ export class ConnectionManager {
       // here, so the prepare-cache invalidation issue doesn't apply.
       prepare: true,
       onnotice: process.env.GBRAIN_PG_NOTICES === '1' ? undefined : () => {},
+      onclose: () => { const p = pool && this._probes.get(pool); if (p && !driverPids(pool!).includes(p.pid)) this._probes.delete(pool!); }, // the probed connection closed: never proven again
       ...poolHealthOptions({ ...this.opts.health?.('direct'), onpoisoned: (status: string) => this.opts.onpoisoned?.('direct', status) }, String(DDL_STMT_TIMEOUT_MS)),
       shared_types: resolveSharedTypes(this._directUrl),
       array_types: resolveArrayTypes(this._directUrl),
@@ -461,13 +463,13 @@ export class ConnectionManager {
       directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : opts;
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
       // Probe to validate connectivity early. It also reads which backend and server it reached (the shadow seal trusts
-      // this pool's pid only when they match the primary's server and the pid the driver holds); a server identity the
+      // the probed connection only when it is the primary's server and the driver held just its pid); a server identity the
       // role may not read leaves those fields null and opens the pool all the same.
-      const [probe] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db`;
-      const driverPids = (pool as unknown as { backend_pids?: unknown }).backend_pids;
-      let id: { sysid?: string; started?: string } | undefined;
-      try { [id] = await pool`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`; } catch { id = undefined; } // silent-read-ok: an unreadable identity leaves the direct pool unproven
-      this._directProbe = { pool, probe: { pid: Number(probe?.pid), driverPids: Array.isArray(driverPids) ? [...driverPids] : null, database: probe?.db ?? null, systemIdentifier: id?.sysid ?? null, postmasterStart: id?.started ?? null } };
+      const [can] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS can`;
+      const before = driverPids(pool);
+      const [row] = can?.can ? await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`.catch(() => [can]) : [can]; // silent-read-ok: an unreadable identity leaves the direct pool unproven
+      const held = [before, driverPids(pool)].every((p) => p.length === 1 && p[0] === Number(row?.pid)); // one connection, the one that read it all
+      this._probes.set(pool, { pid: Number(row?.pid), driverPids: held ? [Number(row?.pid)] : null, database: row?.db ?? null, systemIdentifier: row?.sysid ?? null, postmasterStart: row?.started ?? null });
       logConnectionEvent({
         pool: 'ddl',
         op: 'init',
