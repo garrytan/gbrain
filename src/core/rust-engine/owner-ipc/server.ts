@@ -309,6 +309,21 @@ function runnableCall(
   return undefined;
 }
 
+/** The server's limits and peer check from its options, each falling back to its default. */
+function ownerServerLimits(opts: OwnerServerOptions) {
+  const uid = process.platform === 'win32' ? undefined : (opts.uid ?? (() => process.getuid?.()))();
+  return {
+    permits: Math.max(1, opts.permits ?? OWNER_IPC_DEFAULT_PERMITS),
+    maxFrameBytes: opts.maxFrameBytes ?? OWNER_IPC_MAX_FRAME_BYTES,
+    maxQueued: Math.max(0, opts.maxQueued ?? OWNER_IPC_MAX_QUEUED),
+    maxInflightBytes: opts.maxInflightBytes ?? OWNER_IPC_MAX_INFLIGHT_BYTES,
+    maxConnections: Math.max(1, opts.maxConnections ?? OWNER_IPC_MAX_CONNECTIONS),
+    uid,
+    peerCred: uid === undefined ? undefined : (opts.peerCred ?? peerCredSupport()),
+    wholeOperations: opts.wholeOperations ?? {},
+  };
+}
+
 export async function serveOwnerEngine(
   engine: BrainEngine,
   legacySocketPath: string,
@@ -318,14 +333,7 @@ export async function serveOwnerEngine(
   if (!binding) return null;
   const socketPath = binding.socketPath;
 
-  const permits = Math.max(1, opts.permits ?? OWNER_IPC_DEFAULT_PERMITS);
-  const maxFrameBytes = opts.maxFrameBytes ?? OWNER_IPC_MAX_FRAME_BYTES;
-  const maxQueued = Math.max(0, opts.maxQueued ?? OWNER_IPC_MAX_QUEUED);
-  const maxInflightBytes = opts.maxInflightBytes ?? OWNER_IPC_MAX_INFLIGHT_BYTES;
-  const maxConnections = Math.max(1, opts.maxConnections ?? OWNER_IPC_MAX_CONNECTIONS);
-  const uid = process.platform === 'win32' ? undefined : (opts.uid ?? (() => process.getuid?.()))();
-  const peerCred = uid === undefined ? undefined : (opts.peerCred ?? peerCredSupport());
-  const wholeOperations = opts.wholeOperations ?? {};
+  const { permits, maxFrameBytes, maxQueued, maxInflightBytes, maxConnections, uid, peerCred, wholeOperations } = ownerServerLimits(opts);
   // Calls waiting for a permit, one FIFO lane per connection in turn order: the next permit goes to the first lane that
   // has a call able to run, which then moves to the end. A call leaves its lane when it starts or as soon as it ends
   // without running (leaveQueue).
