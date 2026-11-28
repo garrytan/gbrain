@@ -228,7 +228,13 @@ fn refused(why: String) -> StoreError {
 impl Store {
     /// Replica acks run only on the brain's own store in multi-user mode with the commit log.
     fn replicas_on(&self) -> bool {
-        self.multiuser && self.info.lock().unwrap_or_else(|e| e.into_inner()).commit_log && self.bound.is_none()
+        self.multiuser
+            && self
+                .info
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .commit_log
+            && self.bound.is_none()
     }
 
     fn require_replicas(&self) -> Result<()> {

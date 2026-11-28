@@ -543,7 +543,10 @@ mod tests {
         rows.extend((20..35).map(recovering));
         rows.reverse();
         let all = records(rows);
-        assert_eq!(read_incomplete_sync_receipt_in(&all, &spec(&[], &[])).unwrap(), Some(id(20)));
+        assert_eq!(
+            read_incomplete_sync_receipt_in(&all, &spec(&[], &[])).unwrap(),
+            Some(id(20))
+        );
         assert_eq!(listed(&all), [ids(10..15), ids(20..35)].concat());
         // B: 15 low-sequence recovery rows that are also open; the open probe repeats them, so the list holds 15.
         let mut rows: Vec<Value> = (0..15).map(recovering).collect();
@@ -551,7 +554,10 @@ mod tests {
         rows.extend((20..30).map(|n| page(n, "failed", n)));
         rows.reverse();
         let all = records(rows);
-        assert_eq!(read_incomplete_sync_receipt_in(&all, &spec(&[], &[])).unwrap(), Some(id(0)));
+        assert_eq!(
+            read_incomplete_sync_receipt_in(&all, &spec(&[], &[])).unwrap(),
+            Some(id(0))
+        );
         assert_eq!(listed(&all), ids(0..15));
     }
 
