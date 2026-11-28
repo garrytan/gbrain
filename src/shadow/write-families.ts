@@ -111,6 +111,7 @@ async function chunkModel(tx: BrainEngine): Promise<string> {
   const value = (key: string): string | null => rows.find((r) => r.key === key)?.value || null;
   if (value('search_embedding_column') || value('embedding_columns')) throw new Error('chunk_embedding_column');
   let gateway: string | null = null;
+  // silent-read-ok: the gateway is optional here, as in engine-sql/chunks.ts; without it the config row decides, never an empty answer
   try { gateway = (await import('../core/ai/gateway.ts')).getEmbeddingModelProvenance(); } catch { /* the config row decides, as in the engines */ }
   return gateway || value('embedding_model') || 'unconfigured';
 }
