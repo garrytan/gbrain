@@ -442,7 +442,7 @@ export class ConnectionManager {
       // here, so the prepare-cache invalidation issue doesn't apply.
       prepare: true,
       onnotice: process.env.GBRAIN_PG_NOTICES === '1' ? undefined : () => {},
-      onclose: () => { const p = pool && this._probes.get(pool); if (p && !driverPids(pool!).includes(p.pid)) this._probes.delete(pool!); }, // the probed connection closed: never proven again
+      onclose: () => { if (pool) this._probes.delete(pool); }, // any direct connection closed: nothing in this pool is proven again
       ...poolHealthOptions({ ...this.opts.health?.('direct'), onpoisoned: (status: string) => this.opts.onpoisoned?.('direct', status) }, String(DDL_STMT_TIMEOUT_MS)),
       shared_types: resolveSharedTypes(this._directUrl),
       array_types: resolveArrayTypes(this._directUrl),
@@ -465,7 +465,7 @@ export class ConnectionManager {
       // Probe to validate connectivity early. It also reads which backend and server it reached (the shadow seal trusts
       // the probed connection only when it is the primary's server and the driver held just its pid); a server identity the
       // role may not read leaves those fields null and opens the pool all the same.
-      const [can] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS can`;
+      const [can] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS can`.catch(() => pool!`SELECT pg_backend_pid() AS pid, current_database()::text AS db`); // silent-read-ok: a failed privilege check leaves the direct pool unproven
       const before = driverPids(pool);
       const [row] = can?.can ? await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`.catch(() => [can]) : [can]; // silent-read-ok: an unreadable identity leaves the direct pool unproven
       const held = [before, driverPids(pool)].every((p) => p.length === 1 && p[0] === Number(row?.pid)); // one connection, the one that read it all

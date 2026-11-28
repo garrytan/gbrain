@@ -255,10 +255,12 @@ function poolPids(primary: BrainEngine | undefined, server: ServerId): number[] 
     const p = primary as unknown as { sql?: PidPool; connectionManager?: { peekDirectPool?: () => PidPool | null; peekDirectProbe?: () => DirectProbe | null } | null };
     pools.push(p.sql);
     const probe = p.connectionManager?.peekDirectProbe?.();
+    const live = p.connectionManager?.peekDirectPool?.()?.backend_pids; // two connections that report one pid prove neither
     // Only the probed direct connection's pid counts, and only when the probe proved it: the driver held exactly the pid
     // the backend reported (no proxy sent another) on the primary's own server and database. Other direct pids never do.
     if (probe && probe.driverPids?.length === 1 && probe.driverPids[0] === probe.pid && server.sysid !== null && probe.systemIdentifier === server.sysid
-      && probe.postmasterStart === server.postmaster && probe.database === server.db) pools.push({ backend_pids: [probe.pid] });
+      && probe.postmasterStart === server.postmaster && probe.database === server.db
+      && Array.isArray(live) && new Set(live).size === live.length) pools.push({ backend_pids: [probe.pid] });
   } catch { return null; } // silent-read-ok: a torn-down pool proves nothing, refused as own_backends_unproven
   const out: number[] = [];
   for (const pool of pools) {
