@@ -395,6 +395,39 @@ describe('the swap report names each write type criterion 5 does not compare', (
       expect(otherLine).toContain('other 2');
     } finally { rmSync(dir, { recursive: true, force: true }); }
   });
+
+  test.each([1, 2])('after 129 unnamed families, every key a report line names keeps its own count (saved in %i batches)', async (batches) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-swap-families-'));
+    try {
+      const { tally, counts } = tallyOn(dir);
+      for (let i = 0; i < 129; i++) tally.note('capability_missing', `unnamed_${i}`, 1);
+      if (batches === 2) expect(tally.save()).toBe(true);
+      const kept: Array<[string, number]> = [
+        ['raw_sql', 1], ['no_row:declarePersistence', 2], ['unmapped:renewEffectClaim', 3], ['pages:sealImportedPage', 4], ['links:replaceDerivedLinks', 5],
+        ['wanted_links', 6], ['persistence_effects', 7], ['pipe_unflushed_nonqualifying', 8],
+      ];
+      for (const [key, n] of kept) tally.note('capability_missing', key, n);
+      tally.note('capability_missing', 'unmapped:notAMember', 1); // a member no engine has: still bounded by the cap
+      tally.note('capability_missing', 'unnamed_late', 1);
+      expect(tally.save()).toBe(true);
+      const saved = counts();
+      // Nothing moves toward the write bar: every one of these is capability_missing.
+      expect([saved.comparable, saved.unexplained_difference, saved.uncomparable, saved.capability_missing]).toEqual([0, 0, 0, 167]);
+      const byFamily = saved.capability_missing_by_family;
+      for (const [key, n] of kept) expect([key, byFamily[key]]).toEqual([key, n]); // no_row:declarePersistence was undefined: it folded into other
+      expect(byFamily['unmapped:notAMember']).toBeUndefined();
+      expect(byFamily.other).toBe(3); // unnamed_128, unmapped:notAMember and unnamed_late
+      expect(Object.keys(byFamily)).toHaveLength(137);
+      const row = ((await plan(sampled(byFamily), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!;
+      const lines = row.lines as string[];
+      expect(lines).toContain('no row written: sampled 2 (no_row:declarePersistence 2)'); // was "no row written: not sampled"
+      expect(lines).toContain('side tables: sampled 6 (wanted_links 6)');
+      expect(lines).toContain('process bookkeeping: sampled 7 (persistence_effects 7)');
+      const otherLine = lines.find(l => l.startsWith('other write families sampled: '))!;
+      for (const key of ['raw_sql 1', 'unmapped:renewEffectClaim 3', 'pages:sealImportedPage 4', 'links:replaceDerivedLinks 5', 'pipe_unflushed_nonqualifying 8', 'other 3']) expect(otherLine).toContain(key);
+      expect(otherLine).not.toContain('notAMember');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  });
 });
 
 describe('A1: the swap check waits a bounded 60 s for a moment when every sample is settled', () => {
