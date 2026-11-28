@@ -34,8 +34,8 @@
  *    only at close), not the counters: what it commits is published to the follower, and a write published after the
  *    follower closed is recorded as lost (follower.ts `close`), which voids the seal; its own writes after the token
  *    move the counters and refuse the seal. A connection is left out only when proven ours: its backend pid is one the
- *    server sent a live connection of the primary's pool, or of its direct pool when that one is already open and its
- *    open probe proved it (the probe's `pg_backend_pid()` is the one pid the driver held, on the primary's own server
+ *    server sent a live connection of the primary's pool, or the one direct-pool connection its open probe proved, while
+ *    it stays open (the probe's `pg_backend_pid()` is the one pid the driver held, on the primary's own server
  *    and database: `poolPids`), over
  *    that connection's own socket (the vendored driver's `backend_pids`), read before and after the activity read (`ownBackends`), so a pool connection held reserved or
  *    busy elsewhere in the process is proven too; a connection name proves nothing, since any client can set it, and a
@@ -255,8 +255,8 @@ function poolPids(primary: BrainEngine | undefined, server: ServerId): number[] 
     const p = primary as unknown as { sql?: PidPool; connectionManager?: { peekDirectPool?: () => PidPool | null; peekDirectProbe?: () => DirectProbe | null } | null };
     pools.push(p.sql);
     const probe = p.connectionManager?.peekDirectProbe?.();
-    // The direct pool's pids count only when its open probe proved its URL: the driver held exactly the pid the backend
-    // reported (no proxy sent another) and the probe reached the primary's own server and database. Else none count.
+    // Only the probed direct connection's pid counts, and only when the probe proved it: the driver held exactly the pid
+    // the backend reported (no proxy sent another) on the primary's own server and database. Other direct pids never do.
     if (probe && probe.driverPids?.length === 1 && probe.driverPids[0] === probe.pid && server.sysid !== null && probe.systemIdentifier === server.sysid
       && probe.postmasterStart === server.postmaster && probe.database === server.db) pools.push({ backend_pids: [probe.pid] });
   } catch { return null; } // silent-read-ok: a torn-down pool proves nothing, refused as own_backends_unproven
