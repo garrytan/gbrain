@@ -388,7 +388,9 @@ only: a grant whose principal is another client, or a legacy token, never sets a
 **The job reads (S5).** `get_job`, `get_job_progress`, `list_jobs` and `get_job_stats` are admin-scope reads that write
 nothing. Their rows hold the job queue token and the submission authority (`getJob`, `listJobPage`, which stay on
 `OWNER_IPC_REMOTE_DENY`), so they cross whole like `run_doctor`: the brain server runs the handler, and `publicJob` removes the
-authority and redacts the queue token on the server, before the wire. Each may run again on a retry with no request record;
+authority and redacts the queue token and a running job's lock token on the server, before the wire. The lock token is
+a worker's fence; no worker reads it from an op answer, so every op caller (local, MCP stdio, MCP HTTP, a member's
+credential on a served route) sees a held lock as `[redacted]`. Each may run again on a retry with no request record;
 the replay row of each lists every parameter of its definition (`list_jobs` lists `finished_since` only for that reason).
 `served-remote-jobs` proves the answers on every arm and that no queue token or authority is in an answer, notice or log
 line. These forms stay refused on a served client, each a typed refusal pinned on both served routes: `wait_job` (a whole
@@ -504,9 +506,8 @@ served row with an A1 row or a deny with its reason. S6 (pages, entities, status
 every non-owner principal `token_not_owner` and admit the owner token only as the owner's floor, and the session's
 owner-only text and the store's owner gate must stay. A row leaves the file only with a server guard for its member.
 The lock test has its own list of open paths that are not served typed reads and hold the lock too: the bearer check's
-archived-source read (`filterUnarchivedSourceIds`, grants/read-shared.ts), which is not marked as a remote call yet, and a
-running job's lock token, which `publicJob` and the `list_jobs` projection keep. A row leaves that list only in the commit
-that closes its path. S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
+archived-source read (`filterUnarchivedSourceIds`, grants/read-shared.ts), which is not marked as a remote call yet. A row
+leaves that list only in the commit that closes its path (the lock-token row left with the `publicJob` redaction). S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
 
 **Claims for a member credential (A1 follow-up).** The owner's floor may serve callers that are not the owner: an HTTP MCP
 server of the owner sends, with each remote whole operation, the grant (`auth`, with its `principal`) and the access record

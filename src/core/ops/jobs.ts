@@ -3,9 +3,18 @@ import type { MinionJob } from '../minions/types.ts';
 import { jobActorSql, jobAudienceKey, type JobActor } from '../minions/types.ts';
 import { currentCallerAccess } from '../search/private-visibility.ts';
 
+/**
+ * A job as op output. The submission authority is dropped; the two capability tokens keep their keys and show
+ * '[redacted]' when set: private_queue_owner_token (lease renewal and attach) and lock_token (a running worker's
+ * fence). No worker reads either from an op answer; workers read MinionQueue rows.
+ */
 function publicJob(job: MinionJob) {
   const { submission_authority: _authority, ...visible } = job;
-  return { ...visible, private_queue_owner_token: job.private_queue_owner_token == null ? null : '[redacted]' };
+  return {
+    ...visible,
+    private_queue_owner_token: job.private_queue_owner_token == null ? null : '[redacted]',
+    lock_token: job.lock_token == null ? null : '[redacted]',
+  };
 }
 
 /** #7241: public jobs with submitted_by, blocked_by, liveness and spend (job-insight.ts), fenced like the row read. */

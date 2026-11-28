@@ -442,8 +442,8 @@ describe("a running job's lock token", () => {
    * A member's read-only credential reads no job on any route, and the routes refuse at different points. In process
    * (PGLite, Postgres) get_job and list_jobs are agent-callable, so a caller without admin runs under the owner fence
    * (agentOwnerFence): get_job answers not_found and list_jobs answers [] (the member owns no job). On a served route the
-   * brain server checks the stored grant against the op's admin scope before the op runs (served/remote-claim.ts
-   * verifyRemoteClaim), so both answer permission_denied. On a Rust arm that is not served the fenced get_job stops at
+   * brain server checks the claimed grant's scopes against the op's admin scope before the op runs (served/remote-whole-ops.ts
+   * remoteOperationContext, reason scope_missing, before verifyRemoteClaim), so both answer permission_denied. On a Rust arm that is not served the fenced get_job stops at
    * assertJobOwned's raw SQL (engine_capability_missing, as the agent-scope form above) and list_jobs answers []. No
    * route returns a job or its lock token.
    */
@@ -458,7 +458,10 @@ describe("a running job's lock token", () => {
       const list = await call(engine, 'list_jobs', {}, reader, { transport: 'http' });
       expect({ get: get.encoded.includes(LOCK), list: list.encoded.includes(LOCK) }).toEqual({ get: false, list: false });
       const seen = { get: get.ok ? 'answered' : get.code, list: list.ok ? list.body : list.code };
-      if (served) expect(seen).toEqual({ get: 'permission_denied', list: 'permission_denied' });
+      if (served) {
+        expect(seen).toEqual({ get: 'permission_denied', list: 'permission_denied' });
+        expect([refusedAt(get).reason, refusedAt(list).reason]).toEqual(['scope_missing', 'scope_missing']);
+      }
       else if (arm.backend !== 'rust') expect(seen).toEqual({ get: 'not_found', list: [] });
       else expect(seen).toEqual({ get: 'engine_capability_missing', list: [] });
     }

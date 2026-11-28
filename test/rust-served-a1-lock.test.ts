@@ -42,10 +42,6 @@ const rows = body.map(line => { const [member = '', hazard = '', ...rest] = line
 const OPEN_PATHS: readonly { file: string; marker: string; hazard: string }[] = [
   { file: 'src/core/grants/read-shared.ts', marker: 'engine.filterUnarchivedSourceIds(wanted)',
     hazard: 'bearer-check filterUnarchivedSourceIds crosses outside withRemoteCaller (grants/read-shared.ts:92)' },
-  { file: 'src/core/ops/jobs.ts', marker: "'lock_token'",
-    hazard: "the list_jobs projection (LIST_JOB_FIELDS) can return a running job's lock_token to a remote caller" },
-  { file: 'src/core/ops/jobs.ts', marker: 'const { submission_authority: _authority, ...visible } = job;',
-    hazard: "publicJob keeps a running job's lock_token in get_job, get_job_progress and list_jobs answers to a remote caller" },
 ];
 const locked = rows.length > 0 || OPEN_PATHS.length > 0;
 
