@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
 import { randomUUID } from 'node:crypto';
+import { createServer, connect as netConnect, type AddressInfo, type Socket } from 'node:net';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { startConsumerHeartbeat } from '../../src/core/persistence/consumer-heartbeat.ts';
 import { hasDatabase } from './helpers.ts';
@@ -623,4 +624,180 @@ p('the seal change token with prepared transactions (GBRAIN_TEST_PREPARED_DATABA
       expect(await markNow(deps())).toEqual({ refused: 'prepared_transaction' });
     } finally { await engine.executeRaw(`ROLLBACK PREPARED 'seal_token_probe'`).catch(() => undefined); }
   }, 60_000);
+});
+
+/**
+ * A dual-pool brain whose direct connections are not proven the primary's own (seal.ts `poolPids`): its direct URL
+ * reaches another PostgreSQL server, or a proxy that sends the driver a backend pid that is not the server's. A
+ * backend pid is a number only its own server can vouch for, so a foreign connection on the primary that carries the
+ * sealing process's name and happens to share a pid with a direct connection must still be refused.
+ *
+ * The two-server cases need GBRAIN_TEST_SECOND_SERVER_URL: a superuser URL to a throwaway `test` database on a second
+ * server (it advances that server's pids with COPY FROM PROGRAM until its next backend gets the foreign pid on the
+ * primary); they are listed as skipped without it. The proxy case needs only DATABASE_URL: an in-process TCP proxy
+ * rewrites the pid in BackendKeyData to the foreign connection's pid, as a pooler that hands out its own pids could.
+ */
+const secondUrl = process.env.GBRAIN_TEST_SECOND_SERVER_URL ?? '';
+const x = hasDatabase() ? describe : describe.skip;
+x('the seal on a dual-pool brain whose direct connections are not proven its own', () => {
+  beforeAll(async () => { assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!); template = await persistencePostgresTemplate(process.env.DATABASE_URL!); }, 120_000);
+  afterAll(async () => { await template.dispose(); });
+  beforeEach(async () => { ({ engine, close } = await template.clone()); await prepare(); }, 60_000);
+  afterEach(teardown, 60_000);
+
+  /** The clone reopened as a dual-pool engine whose one direct connection goes to `directUrl(cloneUrl)`; the direct pool is not opened yet. */
+  async function dualTo(was: string, db: string, directUrl: (cloneUrl: string) => string): Promise<PostgresEngine> {
+    for (const r of sources.splice(0)) await r.close();
+    await engine.disconnect(); // the clone's engine (or the previous attempt's) goes away; teardown still drops the database
+    const admin = postgres(was, { max: 1, onnotice: () => undefined });
+    try {
+      for (let i = 0; i < 100 && (await admin`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = ${db} AND pid <> pg_backend_pid()`)[0]!.n > 0; i++) await new Promise((r) => setTimeout(r, 100));
+    } finally { await admin.end({ timeout: 5 }); }
+    const saved = { url: process.env.GBRAIN_DIRECT_DATABASE_URL, size: process.env.GBRAIN_DIRECT_POOL_SIZE };
+    process.env.GBRAIN_DIRECT_DATABASE_URL = directUrl(was);
+    process.env.GBRAIN_DIRECT_POOL_SIZE = '1';
+    const dual = new PostgresEngine();
+    try { await dual.connect({ database_url: was, poolSize: 2 }); } finally {
+      if (saved.url === undefined) delete process.env.GBRAIN_DIRECT_DATABASE_URL; else process.env.GBRAIN_DIRECT_DATABASE_URL = saved.url;
+      if (saved.size === undefined) delete process.env.GBRAIN_DIRECT_POOL_SIZE; else process.env.GBRAIN_DIRECT_POOL_SIZE = saved.size;
+    }
+    expect(dual.connectionManager?.isDualPoolActive()).toBe(true);
+    engine = dual;
+    reads = openReadSource(dual);
+    sources.push(reads);
+    return dual;
+  }
+  const directPids = (e: PostgresEngine): unknown => (e.connectionManager?.peekDirectPool() as unknown as { backend_pids?: unknown } | null)?.backend_pids;
+
+  /** The sealing process's own name, read the way the seal reads it (a quiet seal now, before anything else connects). */
+  async function sealingName(): Promise<{ app: string; basis: string }> {
+    const basis = await readBasisNow(deps());
+    expect(typeof basis).toBe('string');
+    return { app: (JSON.parse(basis!) as { app: string }).app, basis: basis! };
+  }
+
+  /** A foreign client on the primary under `app`, connected and idle: its pid, and a way to open a write it holds. */
+  async function foreign(app: string): Promise<{ pid: number; hold: () => Promise<() => Promise<void>> }> {
+    const sql = connection(app);
+    const [{ pid }] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    return {
+      pid,
+      hold: async () => {
+        let release!: () => void;
+        const held = new Promise<void>((r) => { release = r; });
+        let started!: () => void;
+        const open = new Promise<void>((r) => { started = r; });
+        const tx = sql.begin(async (t) => { await t`INSERT INTO config (key, value) VALUES ('seal-foreign-open', '1') ON CONFLICT (key) DO NOTHING`; started(); await held; }).catch(() => undefined);
+        await open;
+        return async () => { release(); await tx; };
+      },
+    };
+  }
+
+  /** On the second server, forks until its last pid is `pid - 1`, so its next backend gets `pid`. Returns the last pid reached. */
+  async function advanceSecondTo(admin: ReturnType<typeof postgres>, pid: number): Promise<number> {
+    await admin.unsafe('CREATE TEMP TABLE IF NOT EXISTS seal_pid_advance (x text)');
+    await admin.unsafe('TRUNCATE seal_pid_advance');
+    await admin.unsafe(`COPY seal_pid_advance FROM PROGRAM 'T=${pid - 1}; L=0; while [ "$L" -lt "$T" ]; do : & L=$!; wait; done; echo $L'`);
+    const [row] = await admin.unsafe<{ x: string }[]>('SELECT x FROM seal_pid_advance');
+    return Number(row?.x);
+  }
+
+  const two = secondUrl ? test : test.skip;
+  for (const collide of [true, false]) {
+    two(`a direct pool on another server ${collide ? 'whose connection has the pid' : 'whose connection does not have the pid'} of a foreign writer on the primary under the sealing process's name: the seal is refused (other_writer_open)`, async () => {
+      assertSafeE2eDatabaseUrl(secondUrl);
+      const admin = postgres(secondUrl, { max: 1, onnotice: () => undefined });
+      const was = url();
+      const db = await databaseName();
+      try {
+        for (let attempt = 0; ; attempt++) {
+          const dual = await dualTo(was, db, () => secondUrl);
+          try {
+            const { app, basis } = await sealingName();
+            const f = await foreign(app);
+            if (collide) {
+              const [{ last }] = await admin<{ last: number }[]>`SELECT pg_backend_pid() AS last`;
+              if (last >= f.pid - 1) throw new Error(`the second server's pids (${last}) are already past the foreign pid ${f.pid}: use a fresh second server`);
+              await advanceSecondTo(admin, f.pid);
+            }
+            await dual.executeRawDirect('SELECT 1'); // the direct pool opens on the second server
+            const pids = directPids(dual);
+            expect(Array.isArray(pids)).toBe(true);
+            if (collide && !(pids as number[]).includes(f.pid)) {
+              if (attempt < 3) continue; // another process on the second server took the pid first
+              throw new Error(`no pid collision after ${attempt + 1} attempts (direct ${JSON.stringify(pids)}, foreign ${f.pid})`);
+            }
+            if (!collide) expect(pids).not.toContain(f.pid);
+            const release = await f.hold();
+            try {
+              expect(await sealMark(deps(), basis)).toEqual({ refused: 'other_writer_open' });
+            } finally { await release(); }
+            return;
+          } finally {
+            for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
+            await dual.disconnect();
+          }
+        }
+      } finally { await admin.end({ timeout: 5 }); }
+    }, 180_000);
+  }
+
+  test('a direct URL through a proxy that sends the driver another backend pid gets no exemption: a foreign writer with that pid under the sealing process\'s name is refused (other_writer_open)', async () => {
+    const r = await throwawayRole([]); // a direct login that cannot write a copied relation, so its own backend is never waited on
+    let pid = 0;
+    const accepted: Socket[] = [];
+    const proxy = createServer((client) => {
+      const target = new URL(url());
+      const up = netConnect({ host: target.hostname, port: Number(target.port || 5432) });
+      accepted.push(client, up);
+      let buf = Buffer.alloc(0);
+      let through = false;
+      client.on('data', (c) => up.write(c));
+      up.on('data', (c: Buffer) => {
+        if (through) { client.write(c); return; }
+        buf = Buffer.concat([buf, c]);
+        let at = 0;
+        while (buf.length - at >= 5) {
+          const len = buf.readInt32BE(at + 1);
+          if (buf.length - at < 1 + len) break;
+          if (buf[at] === 0x4b) { buf.writeInt32BE(pid, at + 5); through = true; } // BackendKeyData: the pid the driver records
+          at += 1 + len;
+          if (through) break;
+        }
+        if (through) { client.write(buf); buf = Buffer.alloc(0); } else if (at > 0) { client.write(buf.subarray(0, at)); buf = buf.subarray(at); }
+      });
+      client.on('close', () => up.destroy());
+      up.on('close', () => client.destroy());
+      client.on('error', () => undefined);
+      up.on('error', () => undefined);
+    });
+    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', () => resolve()));
+    const port = (proxy.address() as AddressInfo).port;
+    const dual = await dualTo(url(), await databaseName(), (was) => {
+      const u = new URL(was);
+      u.hostname = '127.0.0.1';
+      u.port = String(port);
+      u.username = r.role;
+      Object.assign(u, { password: ['gbtest', r.role].join('_') });
+      return u.toString();
+    });
+    try {
+      const { app, basis } = await sealingName();
+      const f = await foreign(app);
+      pid = f.pid;
+      await dual.executeRawDirect('SELECT 1'); // the direct pool opens through the proxy
+      expect(directPids(dual)).toEqual([f.pid]); // the driver holds the pid the proxy sent, not its server's
+      const release = await f.hold();
+      try {
+        expect(await sealMark(deps(), basis)).toEqual({ refused: 'other_writer_open' });
+      } finally { await release(); }
+    } finally {
+      for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
+      await r.drop(); // through the dual engine's primary pool, before it closes
+      await dual.disconnect();
+      for (const s of accepted) s.destroy();
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+    }
+  }, 120_000);
 });
