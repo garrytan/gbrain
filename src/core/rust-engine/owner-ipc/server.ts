@@ -64,7 +64,7 @@ import { ownerHelloCapabilities, ownerRemoteRefusal } from './remote-check.ts';
 import { heldRowHook } from './held-row.ts';
 import { membersWaitingFor } from './confirming-reads.ts';
 import { setDeadlineTimer, type DeadlineTimer } from './timer.ts';
-import { servedSession, type ServedHooks, type ServedServerOptions, type ServedServerSide, type ServedSession, type ServedCall } from '../served/session.ts';
+import { endServedReplicaWaits, servedSession, type ServedHooks, type ServedServerOptions, type ServedServerSide, type ServedSession, type ServedCall } from '../served/session.ts';
 import { encodeLengthFrame } from '../served/framing.ts';
 import { IMPORT_CLIENT_FILE } from '../served/client-files.ts';
 import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, SERVED_STORE_KEYS } from '../served/store-returning.ts';
@@ -385,7 +385,10 @@ async function closeOwnerServer(o: {
   server: Server; lanes: Map<unknown, PendingCall[]>; running: Set<Promise<unknown>>;
   handOff: ((call: PendingCall) => void) | null; leaveQueue: (call: PendingCall) => void; live: () => Socket[];
   farewell: (() => void) | null;
+  /** Answers waiting for a replica's ack end `replication_timeout` first, while their sockets are still open. */
+  endReplicaWaits: (() => Promise<void>) | null;
 }): Promise<void> {
+  await o.endReplicaWaits?.();
   const serverClosed = new Promise<void>(resolve => o.server.close(() => resolve()));
   if (o.handOff) await drainForHandoff(o.lanes, o.running, o.handOff, o.leaveQueue);
   for (const calls of [...o.lanes.values()]) {
@@ -750,7 +753,7 @@ export async function serveOwnerEngine(
     close: () => (closed ??= (async () => {
       closing = true;
       sealed = handOff !== null;
-      await closeOwnerServer({ server, lanes, running, handOff, leaveQueue, live: () => [...sockets, ...refused], farewell: handOff ? () => sayBye(v2Sockets) : null });
+      await closeOwnerServer({ server, lanes, running, handOff, leaveQueue, live: () => [...sockets, ...refused], farewell: handOff ? () => sayBye(v2Sockets) : null, endReplicaWaits: opts.served ? endServedReplicaWaits.bind(null, opts.served) : null });
     })()),
   };
 }

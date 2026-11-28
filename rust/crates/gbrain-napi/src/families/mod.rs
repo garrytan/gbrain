@@ -61,6 +61,7 @@ mod links;
 mod notifier;
 mod op_checkpoint;
 mod page_purges;
+mod replica_acks;
 
 mod git_durability;
 mod git_effects;
