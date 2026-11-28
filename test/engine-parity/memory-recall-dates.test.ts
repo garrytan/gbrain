@@ -105,17 +105,8 @@ async function memoryRecall(engine: BrainEngine, member: string): Promise<unknow
     return { text: String(parsed), ownPage };
   }
   const code = (parsed as { code?: string } | null)?.code;
-  // The typed refusal rides along unseen by toEqual, so a case pinned as a Rust stop can rethrow it (rebuilt from its envelope).
-  if (code === 'engine_capability_missing') return Object.defineProperty({ refused: code }, 'error', { value: Object.assign(new Error(String((parsed as { message?: unknown }).message)), parsed), enumerable: false });
+  if (code === 'engine_capability_missing') return { refused: code };
   return { error: code ?? body.slice(0, 200) };
-}
-
-/** A Rust case pinned as a named stop (test/rust-stop-pins/memory-recall-dates.tsv): the refusal must name `member`, then the case stops on it. */
-function stopOnRefusal(backend: ParityBackend, answer: unknown, member: string): void {
-  if (backend !== 'rust' || !(answer && typeof answer === 'object' && 'refused' in answer)) return;
-  const refusal = (answer as unknown as { error: Error & { detail?: unknown } }).error;
-  expect({ refused: (answer as { refused: string }).refused, names: String(refusal.detail ?? '').includes(`member=${member}`) }).toEqual({ refused: 'engine_capability_missing', names: true });
-  throw refusal;
 }
 
 /** The lines of a memory_recall answer, newest-first order as the verb wrote them. */
@@ -147,12 +138,11 @@ const DATES: Record<string, string> = {
 
 /**
  * One memory_recall case: the caller's lines carry the facts it reads and each fact's written date, and own_page is true on exactly
- * the private facts of its own member page. `stop` names the Rust refusal a pinned case ends on (test/rust-stop-pins/memory-recall-dates.tsv).
+ * the private facts of its own member page.
  */
-async function recallCase(engine: BrainEngine, backend: ParityBackend, member: string, lineage: boolean, stop?: string): Promise<unknown> {
+async function recallCase(engine: BrainEngine, backend: ParityBackend, member: string, lineage: boolean): Promise<unknown> {
   await seed(engine, backend, lineage);
   const answer = await memoryRecall(engine, member);
-  if (stop !== undefined) stopOnRefusal(backend, answer, stop);
   const seen = datesIn(answer);
   const want = reads(member, lineage);
   expect(Object.keys(seen).sort()).toEqual([...want].sort());
@@ -168,21 +158,17 @@ describe('engine parity: memory_recall answers the same lines, with the written 
     methods: ['putPage', 'insertFacts', 'listFactsSince', 'readFactWrittenDates', 'readOwnMemberFactIds'], timeout: 360_000,
   }, (engine, backend) => inFreshHome(() => recallCase(engine, backend, MEMBER, false)));
 
-  // Named stop on Rust, owner row 32e-b-4 (the lineage fact reads): listFactsSince refuses with lineage on. Flip this case to a plain one
-  // (declare readFactWrittenDates and readOwnMemberFactIds, drop the stop and its row) when that row lands.
   parityTest('an ordinary member reads its facts and their written dates, access.members_read_lineage on', {
-    methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 360_000,
-  }, (engine, backend) => inFreshHome(() => recallCase(engine, backend, MEMBER, true, 'listFactsSince')));
+    methods: ['putPage', 'insertFacts', 'listFactsSince', 'readFactWrittenDates', 'readOwnMemberFactIds'], timeout: 360_000,
+  }, (engine, backend) => inFreshHome(() => recallCase(engine, backend, MEMBER, true)));
 
-  // Named stop on Rust, owner row RA-1 (the owner's remote read, ownerLineageRefusal): refused before the store, lineage off or on. Flip
-  // both owner cases to plain ones (declare the members they then call, drop the stop and its row) when that row lands.
   parityTest('the owner reads its facts and their written dates, access.members_read_lineage off', {
-    methods: ['putPage', 'insertFacts', 'readFolderAccess'], timeout: 360_000,
-  }, (engine, backend) => inFreshHome(() => recallCase(engine, backend, OWNER, false, 'memory_recall')));
+    methods: ['putPage', 'insertFacts', 'readFolderAccess', 'listFactsSince', 'readFactWrittenDates', 'readOwnMemberFactIds'], timeout: 360_000,
+  }, (engine, backend) => inFreshHome(() => recallCase(engine, backend, OWNER, false)));
 
   parityTest('the owner reads its facts and their written dates, access.members_read_lineage on', {
-    methods: ['putPage', 'insertFacts', 'readFolderAccess'], timeout: 360_000,
-  }, (engine, backend) => inFreshHome(() => recallCase(engine, backend, OWNER, true, 'memory_recall')));
+    methods: ['putPage', 'insertFacts', 'readFolderAccess', 'listFactsSince', 'readFactWrittenDates', 'readOwnMemberFactIds'], timeout: 360_000,
+  }, (engine, backend) => inFreshHome(() => recallCase(engine, backend, OWNER, true)));
 });
 
 describe('engine parity: readFactWrittenDates, the date column of memory_recall', () => {
@@ -262,8 +248,6 @@ describe('engine parity: ownMemberFactIds, the own_page flag of memory_recall', 
     const label = new Map([...ids].map(([name, id]) => [id, name]));
     const every = [...ids.values()];
     const asked = [...every, every[0]!, 999_999];
-    // The owner is left out: its remote record renders other admission text (the owner lineage read), which a Rust brain refuses by name
-    // (row RA-1, test/rust-stop-pins/memory-recall-dates.tsv covers the owner's memory_recall); the SQL arms answer it ['owner-private'].
     const answer = async (member: string | null, sourceId = 'default', list: readonly number[] = asked): Promise<unknown> => {
       const record = member ? { ...await remoteCallerAccess(engine, undefined, [], 'stdio', null, member, false) } : { identity: [] as string[], hidePrivate: true };
       try {
@@ -276,6 +260,7 @@ describe('engine parity: ownMemberFactIds, the own_page flag of memory_recall', 
     };
     const out = {
       member: await answer(MEMBER),
+      owner: await answer(OWNER),
       carol: await answer(CAROL),
       noMember: await answer(null),
       otherSource: await answer(MEMBER, 'other'),
@@ -283,6 +268,7 @@ describe('engine parity: ownMemberFactIds, the own_page flag of memory_recall', 
       noIds: await answer(MEMBER, 'default', []),
     };
     expect(out.member).toEqual(['member-private', 'member-private-two']);
+    expect(out.owner).toEqual(['owner-private']);
     expect(out.carol).toEqual([]);
     expect(out.noMember).toEqual([]);
     expect(out.otherSource).toEqual(['member-private-elsewhere']);
