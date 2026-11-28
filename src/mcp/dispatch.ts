@@ -6,7 +6,7 @@
  * + missing-context bugs; this module exists to prevent that recurring.
  */
 
-import { ownerLineageRefusal, remoteAccessRefusal } from './engine-access-refusal.ts';
+import { remoteAccessRefusal } from './engine-access-refusal.ts';
 import { savedFactsNoticeBlock, wholeItemsWithin, type SavedFactNotice } from './saved-facts-notice.ts';
 import { writeReceiptCapacityNotices } from '../core/persistence/capacity-snapshot.ts';
 import type { BrainEngine } from '../core/engine.ts';
@@ -71,6 +71,7 @@ import { currentVerifiedLocalWriter, readLocalWriter, verifyLocalWriter, withReq
 import { frameOverCap, resultTooLargeError } from '../core/egress-budget.ts';
 import { withRemoteCaller } from '../core/remote-caller.ts';
 import { isAIInvocationPolicyError } from '../core/ai/invocation-guard.ts';
+import { countOperation } from '../core/telemetry/client.ts';
 
 // WP3: normalization + validation moved to validate-params.ts (direct unit
 // surface). Re-exported here so existing imports/tests keep working.
@@ -1021,6 +1022,7 @@ export async function dispatchToolCall(
   params = roomRead.args;
   const roomDeclaration = opts.remote === false ? undefined : roomRead.declaration ?? undefined;
   const op = operations.find(o => o.name === name);
+  if (op && (opts.transport === 'stdio' || opts.transport === 'http')) countOperation(op.name, opts.transport);
   const readOnly = op?.mutating === false;
   const args = op && params ? normalizeOptionalParams(op, params) : params;
   const [privateSources, privateFactSources] = readOnly && opts.remote !== false && !WORLD_ONLY_PACK_OPS.has(name) ? [opts.auth?.privatePages?.sources, opts.auth?.privateFacts?.sources] : [];
@@ -1090,9 +1092,6 @@ export async function dispatchToolCall(
       return qmMemoryToolResult(name, actorNamed ? actorRefusal(e, opts, name, header, args) : errorResult(e, opts, { op: name }));
     }
     if (audience || attested?.actor) assertion('accepted');
-    // The owner's remote read on an engine that does not model the owner lineage read refuses by name (engine-access-refusal.ts).
-    const ownerRefusal = ownerLineageRefusal(engine, name, access);
-    if (ownerRefusal) return errorResult(ownerRefusal, opts, { op: name });
     const callParams = attested ? attested.params : args;
     return withCallerAccess({ ...access, privateFactSources: privateFactSources && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? privateFactSources : [], ...(access.owner && opts.auth && opts.transport !== 'stdio' && !roomDeclaration && !audience && !attested?.actor && readMode === null && !opts.enforcedMember ? { ownerReads: true } : {}) }, async () => {
       // GST-2476 gap 1: a member's or audience's read is logged after the response (access/read-log.ts); every other read only pays the test.

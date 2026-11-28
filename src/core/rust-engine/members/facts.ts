@@ -409,6 +409,7 @@ export const FACTS_MEMBERS = {
   countConversationWindowFacts: 'facts',
   countConversationFactsOutsideWindows: 'facts',
   clearConversationPageFacts: 'facts',
+  narrowConversationExpiredCopies: 'facts',
   findSameClaimFenceRow: 'facts',
   findOntologyTwin: 'facts',
   readRelinkSource: 'facts',
@@ -462,6 +463,7 @@ export const FACTS_MEMBERS = {
   listFactRowsByIds: 'facts',
   readFactWrittenDates: 'facts',
   readOwnMemberFactIds: 'facts',
+  listPooledFactRows: 'facts',
   listReadablePageSlugs: 'facts',
 
   // ontology
