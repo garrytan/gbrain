@@ -545,9 +545,17 @@ describe('engine parity: access_tokens members', () => {
   const failure = async (run: () => Promise<unknown>) => { try { await run(); return null; } catch (e) { return `${(e as Error).constructor.name}: ${(e as Error).message}`; } };
 
   parityTest('an authorization code is issued, exchanged for tokens once, and a second exchange is refused (OAuthGrants over the engine transaction)',
-    { methods: ['insertOauthClient', 'readOauthClient', 'readOauthClientForUpdate', 'insertOauthCode', 'readOauthCodeChallenge', 'readOauthCodeForUpdate', 'deleteOauthCode', 'issueOauthTokens', 'readOauthAccessTokenRows'] }, async (engine, backend) => {
+    { methods: ['insertOauthClient', 'readOauthClient', 'readOauthClientForUpdate', 'insertOauthCode', 'readOauthCodeChallenge', 'readOauthCodeForUpdate', 'deleteOauthCode', 'issueOauthTokens', 'readOauthAccessTokenRows', 'transaction'] }, async (engine, backend) => {
       await engine.insertOauthClient({ client_id: 'oc-code', client_name: 'Client oc-code', scope: 'read', grant_types: ['authorization_code', 'refresh_token'],
         redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none', client_id_issued_at: 1_700_000_000 });
+      // keepsRefreshFamilies() treats a handle with no capability set as a SQL store, so every transaction handle (the `tx`
+      // OAuthGrants keys on), nested ones too, must carry the set (checked before the exchange, which would otherwise stop on raw SQL), and on Rust it must lack oauth_refresh_families.
+      const txCaps = await engine.transaction(async tx => {
+        const outer = (tx as { capabilities?: unknown }).capabilities;
+        const inner = await tx.transaction(async nested => (nested as { capabilities?: unknown }).capabilities);
+        return [outer, inner].map(c => c instanceof Set ? c.has('oauth_refresh_families') : 'no capability set');
+      });
+      if (JSON.stringify(txCaps) !== JSON.stringify(backend === 'rust' ? [false, false] : [true, true])) throw new Error(`tx capabilities on ${backend}: ${JSON.stringify(txCaps)}`);
       const grants = grantsFor(engine);
       const out: Record<string, unknown> = {};
       const consent = await authorize(grants, 'oc-code');
