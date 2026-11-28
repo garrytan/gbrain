@@ -12,6 +12,13 @@
  *    `refused: []` and the member list rather than trusting a plausible answer.
  *  - Why existing coverage misses it: the members run inside remote ops, so no engine case names them with a remote caller.
  *  - Seam: dispatchToolCall with the stdio caller; recordingEngine reports the members called and the typed refusals.
+ *
+ * A member's claimed grant: an owner-floor client (an HTTP MCP server of the owner) serves a plain member's legacy token,
+ * so its grant names that principal. A search is not a whole operation, so the brain server's claim check
+ * (served/remote-claim.ts verifyRemoteClaim, which bounds whole operations only) is not on its path: its typed reads run
+ * under the record the client built for the member, which the owner's floor sends as a narrowing claim
+ * (owner-ipc/frame-access.ts). The case proves that record reaches the server as the member's own: the member's
+ * readers page crosses, and no page of the owner or of another member does.
  */
 import { expect } from 'bun:test';
 import { parityArms, recordingEngine } from './harness.ts';
@@ -21,6 +28,12 @@ import { GIT_HOLD_OP, GIT_HOLD_SUMMARY_OP } from '../../src/core/engine-sql/pers
 import { OPEN_MARK, PRIVATE_MARK, leaked, remoteCall, seedNova } from './served-remote-read-fixtures.ts';
 import { chunk } from './chunk-fixtures.ts';
 import { configureGateway, resetGateway, __setEmbedTransportForTests } from '../../src/core/ai/gateway.ts';
+import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
+import type { AuthInfo } from '../../src/core/ops/contract.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -95,6 +108,38 @@ for (const op of ['search', 'query'] as const) {
     return view;
   });
 }
+
+/** A marker only the member's own readers page carries: it must cross for the member's claim, and only there. */
+const MEMBER_MARK = 'novamarkmemberpage2d58';
+
+parityTest('a remote search under a member\'s claimed grant answers with the member\'s own readers page and no page of the owner or another member', {
+  methods: ['putPage', 'sealChunks', 'addLink', 'readPageSynopses', 'readAdmittedPageRefs'],
+  timeout: 240_000,
+}, async (engine: BrainEngine) => {
+  await seedInvestors(engine);
+  await engine.putPage('people/dana-member', { type: 'person' as never, title: 'Dana Member', compiled_truth: `Dana Member backs widgets. ${MEMBER_MARK}`, timeline: '', frontmatter: { readable_by: ['bob-example'] } });
+  await engine.sealChunks('people/dana-member', [chunk(0, `Dana Member backs widgets. ${MEMBER_MARK}`)]);
+  await engine.addLink('people/dana-member', 'companies/widget-co', '', 'invested_in', 'manual');
+  await addMember(engine, 'alice-example');
+  await setOwner(engine, 'alice-example');
+  await addMember(engine, 'bob-example');
+  const minted = await mintLegacyToken(engine, { name: 'bob-key', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default'] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+  const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+  const w = watched(engine);
+  const reply = await remoteCall(w.engine, 'search', { query: 'who invested in widget-co' },
+    { remote: true, transport: 'http', auth, sourceId: 'default', takesHoldersAllowList: ['world'] });
+  const view = {
+    principal: (auth as { principal?: { kind?: string } }).principal?.kind ?? null,
+    error: reply.error,
+    slugs: reply.rows.filter(r => typeof r.slug === 'string').map(r => String(r.slug)).sort(),
+    member: reply.text.includes(MEMBER_MARK),
+    leaked: leaked(reply.text),
+    refused: w.refused(),
+  };
+  expect(view).toEqual({ principal: 'legacy_token', error: false, slugs: ['companies/widget-co', 'people/alice-investor', 'people/dana-member'], member: true, leaked: [], refused: [] });
+  return view;
+});
 
 parityTest('a remote search that names an organization under another directory resolves the one live page there', {
   methods: ['putPage', 'sealChunks', 'addLink', 'readLiveSlugs'], timeout: 240_000,
