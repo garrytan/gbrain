@@ -371,6 +371,29 @@ the caller's tools/list_changed hook, as the in-process persist does. Until A1 l
 that floor may already set any client's surface (`gbrain auth rescope-client`); a non-owner principal's persist for a client
 id that is not its own needs its own check then.
 
+**The job reads (S5).** `get_job`, `get_job_progress`, `list_jobs` and `get_job_stats` are admin-scope reads that write
+nothing. Their rows hold the job queue token and the submission authority (`getJob`, `listJobPage`, which stay on
+`OWNER_IPC_REMOTE_DENY`), so they cross whole like `run_doctor`: the brain server runs the handler, and `publicJob` removes the
+authority and redacts the queue token on the server, before the wire. Each may run again on a retry with no request record;
+the replay row of each lists every parameter of its definition (`list_jobs` lists `finished_since` only for that reason).
+`served-remote-jobs` proves the answers on every arm and that no queue token or authority is in an answer, notice or log
+line. These forms stay refused on a served client, each a typed refusal pinned on both served routes: `wait_job` (a whole
+wait would hold one of the owner's request permits for up to 55 s), `get_agent_job` and an agent-scope `get_job` or
+`get_job_progress` (`assertJobOwned` reads raw SQL), a `list_jobs` with `finished_since` (terminal-events.ts reads raw SQL),
+a remote `submit_job` (mutating, not a whole operation), `sources_status` (raw SQL), and `get_status_snapshot`: its sync report
+(`buildSyncStatusReport`, sync-status-report.ts) reads raw SQL whenever a source exists, so it answers on no Rust arm. A named
+limit: remote `get_status_snapshot` is refused on multi-user Rust (buildSyncStatusReport is executeRaw).
+
+**The write-receipt, conflict, attribution and watch reads (S5).** A remote `get_write_request`, `list_write_requests`,
+`list_write_conflicts`, `get_write_attribution` and `list_watches` run on the client and cross as eight typed reads:
+`readRequestIndexStates`, `readRequestEffects`, `readWriteWatermarkRow`, `listDriftConflictGroups`, `readDriftConflictBounds`,
+`readDriftConflictDetails`, `readRowAttribution` and `listWakeWatches`. Each but `readRequestIndexStates` (which carries no row
+data) takes a scope argument the client chose and is an A1 row. `served-remote-write-requests` and `served-remote-watches`
+prove them; the `applied: true` paths of a pending or committed receipt read raw SQL and are not proved there. A stdio
+`list_watches` caller still refuses at `readLiveMember` (not served). Five more members are denied, each with its reason:
+`listUnreviewedJobs`, `lockLegacyAccessTokens`, `readLiveOauthClients`, `readSharedSkillDeliveryBatch` and
+`readSharedSkillMember`. 31 local-only rows now carry a `not reached:` reason.
+
 **The skill catalog reads (S5).** `list_skills` and `get_skill` with `schema_version: 2`, and `get_skill_asset`, are read-scope
 reads that write nothing. Their handlers read the catalog's cursor key (the brain's token secret, `readSharedSkillCatalogIdentity`),
 which never crosses to a remote caller, so they cross whole like `run_doctor`: the brain server runs the handler, the key stays on
@@ -417,9 +440,11 @@ feedback on, a remote search, query, recall and think answer on both served rout
 weights of the pages they may read and store their retrieval event for the claimed client
 (`test/engine-parity/served-remote-feedback-record.test.ts`, and think's case 4 asserts the stored event).
 
-**Reads that stay on the default ruling, by owning slice.** S5 (jobs, write requests, skills, membership): `countWaitingJobs`, `filterUnarchivedSourceIds`,
-`listAudienceAccessMembers`, `lockLegacyAccessTokens`, `readCredentialBindingForUpdate`, `readLiveAccessTokenRows`,
-`readLiveOauthClients`. S6 (pages, entities, status, code, storage, other): `countRepoBoundSources`,
+**Reads that stay on the default ruling, by owning slice.** S5 (jobs, write requests, skills, membership): `countWaitingJobs`
+(MCP initialize's readiness tail reads it; a refusal there reads as `probe_failed`), `filterUnarchivedSourceIds` (the bearer
+check, grants/read-shared.ts, reads it outside `withRemoteCaller`) and `listAudienceAccessMembers` (a remote owner read with
+lineage reads it through access/caller.ts). Each needs proof of whether its path crosses as a remote-marked frame, then a
+served row with an A1 row or a deny with its reason. S6 (pages, entities, status, code, storage, other): `countRepoBoundSources`,
 `listConnectorSources`, `listOriginTwinCounts`, `listOrphanConnectorCheckpoints`, `readDoctorSources`,
 `readOriginIndexState`, `readServerEncoding`, `sumEmbedBackfillChars`.
 
@@ -464,6 +489,10 @@ weights of the pages they may read and store their retrieval event for the claim
 `test/rust-served-a1-lock.test.ts` enforces it: while the file has rows, the served admission (served/auth.ts) must refuse
 every non-owner principal `token_not_owner` and admit the owner token only as the owner's floor, and the session's
 owner-only text and the store's owner gate must stay. A row leaves the file only with a server guard for its member.
+The lock test has its own list of open paths that are not served typed reads and hold the lock too: the bearer check's
+archived-source read (`filterUnarchivedSourceIds`, grants/read-shared.ts), which is not marked as a remote call yet, and a
+running job's lock token, which `publicJob` and the `list_jobs` projection keep. A row leaves that list only in the commit
+that closes its path. S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
 
 **Follow-up (A1).** Once per-user access lifts, a non-owner principal's remote `put_page` needs its own privacy and
 visibility parity case (its readers, a private page it may not see, an owner-only source): today only the owner's floor sends
