@@ -59,6 +59,7 @@ export interface ForwardedOperationContext {
   admissionOrigin?: OperationContext['admissionOrigin'];
   writeWaitMs?: number;
   localSourceImplicit?: boolean;
+  localSourceFromCheckout?: boolean;
   localFederatedSourceIds?: string[];
   agentLabel?: string;
   deferEmbeds?: boolean;
@@ -71,8 +72,8 @@ export interface ForwardedOperationResult {
   logs: Array<['info' | 'warn' | 'error', string]>;
 }
 
-const FORWARDED_CONTEXT_KEYS = ['sourceId', 'admissionOrigin', 'writeWaitMs', 'localSourceImplicit', 'localFederatedSourceIds',
-  'agentLabel', 'deferEmbeds'] as const satisfies ReadonlyArray<keyof ForwardedOperationContext>;
+const FORWARDED_CONTEXT_KEYS = ['sourceId', 'admissionOrigin', 'writeWaitMs', 'localSourceImplicit', 'localSourceFromCheckout',
+  'localFederatedSourceIds', 'agentLabel', 'deferEmbeds'] as const satisfies ReadonlyArray<keyof ForwardedOperationContext>;
 
 /** Context fields that carry an authority or a scope the owner would not see; a context with any of them is refused. */
 const UNFORWARDED_AUTHORITY_KEYS = ['auth', 'replayAuthority', 'viaSubagent', 'subagentId', 'jobId', 'allowedSlugPrefixes',

@@ -8,7 +8,7 @@
  *    gives the same output as under a PGLite `gbrain serve`, so that path is pinned against its own topology.
  * 2. Fails on: a second process that refuses a save with `engine_capability_missing` (reason `transactions`) because
  *    the owner is not a serve; output (JSON, exit code or stderr) that differs from PGLite for any save; a dry run sent
- *    to the owner.
+ *    to the owner; a purge that leaves the page's stored attachment behind.
  * 3. Existing coverage: test/resident-owner-rust-delegates.test.ts routes administration to a stand-in Rust serve;
  *    test/rust-owner-ipc.test.ts covers the owner socket in process; no test ran a real CLI save against a real
  *    `gbrain jobs work` owner.
@@ -16,13 +16,15 @@
  *    addon `bun run rust:build` writes; it skips without it (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a missing addon an
  *    error). PGLite has no long-running jobs owner (its `jobs work` drains the queue and exits), so its arm runs each
  *    save in process; that is the output the Rust client must match. Revision ids, request ids and timestamps are
- *    replaced by placeholders before the compare, and so is the engine's name in a notice (`PGLite brain at` vs `Rust
- *    brain at`; Rust CLI parity owns that text). The writer's own `[persistence] phase=...` log line is printed by the
- *    process that runs the write: the in-process PGLite run prints it, while under any owner (a PGLite serve too) it
- *    goes to the owner's log. It is compared apart; everything else is compared byte for byte.
+ *    replaced by placeholders before the compare, and so is the engine's own text: its name in a notice (`PGLite brain
+ *    at` vs `Rust brain at`) and the vacuum sentence of a purge receipt (Rust CLI parity owns that text). The writer's
+ *    own `[persistence] phase=...` log line is printed by the process that runs the write: the in-process PGLite run
+ *    prints it, while under any owner (a PGLite serve too) it goes to the owner's log. It is compared apart; everything
+ *    else is compared byte for byte. A hard delete with an attachment must also delete the stored file (the owner runs
+ *    it with its full config, storage included).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { type Dirent, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -80,7 +82,11 @@ async function makeArm(name: string, engine: Arm['engine'], owner: Owner): Promi
   const root = join(base, name);
   const home = join(root, 'home');
   mkdirSync(join(home, '.gbrain'), { recursive: true });
-  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine, database_path: join(root, 'db') }));
+  // Attachments go to a local storage directory, so a purge's blob delete is observable.
+  writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine, database_path: join(root, 'db'),
+    storage: { backend: 'local', bucket: 'test', localPath: join(root, 'blobs') } }));
+  mkdirSync(join(root, 'blobs'));
+  writeFileSync(join(root, 'attachment.txt'), 'attached bytes\n');
   const arm: Arm = { root, home, engine, owner, proc: null };
   for (const args of [
     ['init', '--migrate-only'],
@@ -108,12 +114,14 @@ async function makeArm(name: string, engine: Arm['engine'], owner: Owner): Promi
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const TIMESTAMP = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)?/g;
 const ENGINE_NAME = /\b(?:PGLite|Rust) brain at\b/g;
+/** A purge receipt's sentence about the engine's vacuum (facts/purge-verify.ts keys it on the engine kind). */
+const VACUUM_NOTE = / (?:PGLite has no autovacuum\.|On Postgres the operator runs VACUUM; WAL archives, replicas and PITR windows are outside gbrain\.)/g;
 /** The writer's log line about one request (persistence/consumer.ts), printed by the process that runs the write. */
 const WRITER_LOG = /^\[persistence\] phase=.*\n/gm;
 /** The run with its run-specific values (ids, times, the arm's directory) replaced by placeholders. */
 function normalized(arm: Arm, run: Run) {
   const clean = (text: string) => text.split(arm.root).join('<root>').replace(UUID, '<uuid>').replace(TIMESTAMP, '<time>')
-    .replace(ENGINE_NAME, '<engine> brain at');
+    .replace(ENGINE_NAME, '<engine> brain at').replace(VACUUM_NOTE, ' <engine vacuum note>');
   return { exitCode: run.exitCode, stdout: clean(run.stdout), stderr: clean(run.stderr) };
 }
 
@@ -174,6 +182,16 @@ async function transcript(arm: Arm): Promise<Array<{ label: string } & ReturnTyp
     const result = await cli(arm, ['get', slug]);
     rows.push({ label: `final ${slug}`, ...normalized(arm, result) });
   }
+
+  // A hard delete also deletes the page's stored attachment. Not under a serve: a PGLite serve refuses a second
+  // process's file_upload (that process would open the PGLite store the serve holds), so the serve arms have no blob.
+  if (arm.owner === 'serve') return rows;
+  const blobs = (label: string) => rows.push({ label, exitCode: 0, stderr: '',
+    stdout: (readdirSync(join(arm.root, 'blobs'), { recursive: true, withFileTypes: true }) as Dirent[]).filter(e => e.isFile()).length + ' stored files' });
+  await call('file_upload', 'file_upload', { path: join(arm.root, 'attachment.txt'), page_slug: 'inbox/captured' });
+  blobs('stored attachments after upload');
+  await call('delete_page (purge)', 'delete_page', { slug: 'inbox/captured', expected_revision: await revision('inbox/captured'), purge: true });
+  blobs('stored attachments after purge');
   return rows;
 }
 
@@ -209,6 +227,8 @@ describeRust('a second process saves while another gbrain process owns a Rust br
     expect(pglite.filter(row => refused.has(row.label)).map(row => row.exitCode)).toEqual([1, 1]);
     // The in-process run prints the writer's log line for the one save it refused in preparation.
     expect(splitWriterLog(pglite).logged).toEqual(['takes_remove (resolved, refused)']);
+    // The purge deletes the attachment the upload stored.
+    expect(pglite.filter(row => row.label.startsWith('stored attachments')).map(row => row.stdout)).toEqual(['1 stored files', '0 stored files']);
   }, 900_000);
 
   test('PGLite serve baseline: every save exits as in process and leaves the same pages', async () => {
@@ -217,7 +237,10 @@ describeRust('a second process saves while another gbrain process owns a Rust br
     pgliteServe = await transcript(arm);
     expect(arm.proc?.exitCode ?? null).toBeNull();
     const exits = (all: Transcript) => all.map(row => [row.label, row.exitCode]);
-    expect(exits(pgliteServe)).toEqual(exits(pglite));
+    // The serve arms stop before the attachment steps (see transcript).
+    expect(exits(pgliteServe)).toEqual(exits(pglite.slice(0, pgliteServe.length)));
+    expect(pglite.slice(pgliteServe.length).map(row => row.label)).toEqual(['file_upload', 'stored attachments after upload',
+      'delete_page (purge)', 'stored attachments after purge']);
     const pages = (all: Transcript) => all.filter(row => row.label.startsWith('final '));
     expect(pages(pgliteServe)).toEqual(pages(pglite));
   }, 900_000);

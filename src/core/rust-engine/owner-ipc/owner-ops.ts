@@ -3,9 +3,11 @@
  * point the client called, on the owner's engine, so its transaction opens inside the owner.
  *
  * `runOperation` runs a registry operation (whole-op.ts OWNER_FORWARDED_OPERATIONS) with the operation's own handler
- * as a trusted local caller: the owner's engine and config, the client's plain context fields. Notices and log lines go
- * back with the result, so the client shows them as the in-process call would.
+ * as a trusted local caller: the owner's engine, its full config as the CLI loads it (effectiveConfig; the config is
+ * never sent over the socket), the client's plain context fields. Notices and log lines go back with the result, so the
+ * client shows them as the in-process call would.
  */
+import { resolve } from 'node:path';
 import type { BrainEngine } from '../../engine.ts';
 import type { GBrainConfig } from '../../config.ts';
 import type { Notice } from '../../agent-output.ts';
@@ -23,7 +25,27 @@ import {
 type Args<F> = F extends (engine: BrainEngine, ...rest: infer A) => unknown ? A : never;
 
 const CONTEXT_KEYS: ReadonlySet<string> = new Set(['sourceId', 'admissionOrigin', 'writeWaitMs', 'localSourceImplicit',
-  'localFederatedSourceIds', 'agentLabel', 'deferEmbeds'] satisfies Array<keyof ForwardedOperationContext>);
+  'localSourceFromCheckout', 'localFederatedSourceIds', 'agentLabel', 'deferEmbeds'] satisfies Array<keyof ForwardedOperationContext>);
+
+/**
+ * The config a registry operation sees, built as the CLI builds it (cli/main.ts makeContext): the owner's config file
+ * (storage, provider keys and the rest; the engine's connect config holds none of them) merged with the brain's DB plane.
+ * A config file that names another store than the one this owner opened is not used; the connect config stands.
+ */
+async function effectiveConfig(engine: BrainEngine, connectConfig: GBrainConfig | undefined,
+  logs: ForwardedOperationResult['logs']): Promise<GBrainConfig> {
+  const { loadConfig, loadConfigWithEngine } = await import('../../config.ts');
+  const file = loadConfig();
+  const sameStore = !!file?.database_path && !!connectConfig?.database_path
+    && resolve(file.database_path) === resolve(connectConfig.database_path);
+  const fileConfig = (sameStore ? file : connectConfig) ?? ({ engine: engine.kind } as GBrainConfig);
+  try {
+    return (await loadConfigWithEngine(engine, fileConfig)) ?? fileConfig;
+  } catch (err) {
+    logs.push(['warn', `[config] DB-plane merge failed; using file/env config only. Values set via \`gbrain config set\` will not apply to this command: ${(err as Error).message}`]);
+    return fileConfig;
+  }
+}
 
 async function runOperation(engine: BrainEngine, config: GBrainConfig | undefined, name: unknown, params: unknown,
   context: unknown): Promise<ForwardedOperationResult> {
@@ -41,7 +63,7 @@ async function runOperation(engine: BrainEngine, config: GBrainConfig | undefine
   const ctx = {
     ...carried,
     engine,
-    config: config ?? ({ engine: engine.kind } as GBrainConfig),
+    config: await effectiveConfig(engine, config, logs),
     remote: false,
     dryRun: false,
     logger: { info: (m: string) => { logs.push(['info', m]); }, warn: (m: string) => { logs.push(['warn', m]); }, error: (m: string) => { logs.push(['error', m]); } },
@@ -51,7 +73,7 @@ async function runOperation(engine: BrainEngine, config: GBrainConfig | undefine
   return { result, notices, logs };
 }
 
-/** `config` is the owner's own (the engine's connect config); a registry operation runs with it. */
+/** `config` is the owner's own (the engine's connect config); a registry operation runs with effectiveConfig's result. */
 export function ownerWholeOperations(opts: { config?: GBrainConfig } = {}): Readonly<Record<WholeOperationName | typeof OWNER_RUN_OPERATION, OwnerWholeOperation>> {
   return {
     importFromContent: (engine, ...args) => importFromContent(engine, ...(args as Args<typeof importFromContent>)),
