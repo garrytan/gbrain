@@ -18,7 +18,8 @@
  *   under `sync.admission=classify_only` it is `admission_paused`, never up to date. Status reads it as `pass_unfinished` (a failed
  *   writeback or withheld deletes still read blocked) and the backlog as owing a pass.
  * - A selection-scoped pass (an exclude flag) never reads a confirm level or stamps behind HEAD, and a selection-scoped stamp
- *   keeps the marker: only a configured stamp clears it.
+ *   keeps the marker: only a configured stamp clears it. Neither does a conversion-bound pass (`sources canonical --to git`),
+ *   whose binding must classify the HEAD it flips at.
  * - A pass that stops resumable (a slice's writer_yield) keeps its `I⋈P` for the next pass, whose first round patches it.
  * Real PGLite (and Postgres when DATABASE_URL is set), real managed syncs and real Git.
  */
@@ -31,6 +32,7 @@ import { installFaultHook, type FaultDetail, type FaultPoint } from '../src/core
 import { getWorktreeBinding } from '../src/core/persistence/ownership.ts';
 import { SYNC_ADMISSION_KEY } from '../src/core/persistence/sync-admission.ts';
 import type { DeletesWithheld } from '../src/core/persistence/sync-markers.ts';
+import type { ConversionBinding } from '../src/core/persistence/sync-pass.ts';
 import { passHealth, readPassRow } from '../src/core/persistence/sync-pass-row.ts';
 import { passStatusState } from '../src/core/persistence/sync-pass-status.ts';
 import { performManagedSync } from '../src/core/persistence/sync-run.ts';
@@ -77,7 +79,7 @@ for (const backend of testBackends()) describe(`[${backend}] GST-3534: a pass wh
    * pass, the rounds' level reads, the confirm reads and the HEAD after the writes.
    */
   const movingPass = async (engine: BrainEngine, root: string, writer: (r: number) => void, also: Record<number, () => unknown> = {},
-    hook?: (point: FaultPoint, detail: FaultDetail, round: number) => void | Promise<void>, opts: typeof OPTS & { exclude?: string[] } = OPTS) => {
+    hook?: (point: FaultPoint, detail: FaultDetail, round: number) => void | Promise<void>, opts: typeof OPTS & { exclude?: string[]; conversionBinding?: ConversionBinding } = OPTS) => {
     const seen: Round[] = [], confirms: boolean[] = [];
     let round = 0;
     installFaultHook(async (point, detail) => {
@@ -129,6 +131,15 @@ for (const backend of testBackends()) describe(`[${backend}] GST-3534: a pass wh
     const { confirms } = await movingPass(engine, root, writes(root), {}, undefined, { ...OPTS, exclude: ['notes/n1.md'] });
     expect(confirms).toEqual([]);
     expect({ lastCommit: await lastCommit(engine), stamped_behind: (await convergence(engine)).stamped_behind }).toEqual({ lastCommit: before, stamped_behind: null });
+  }), 300_000);
+
+  test('a conversion-bound pass (sources canonical --to git) with HEAD moving never stamps behind HEAD: it ends not_converged', () => brain(async ({ engine, root }) => {
+    expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+    write(root, 'w0');
+    const conversionBinding: ConversionBinding = { expect: new Map(), reclassified: new Set() };
+    const { pass, confirms } = await movingPass(engine, root, writes(root), {}, undefined, { ...OPTS, conversionBinding });
+    expect(confirms).toEqual([]);
+    expect({ reason: pass.reason ?? null, stamped_behind: (await convergence(engine)).stamped_behind }).toEqual({ reason: 'not_converged', stamped_behind: null });
   }), 300_000);
 
   test('a writer editing the same note and deleting another every round: the pass still stamps the newest drained commit', () => brain(async ({ engine, root }) => {

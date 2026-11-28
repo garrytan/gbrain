@@ -1019,8 +1019,8 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
       const levelInput = { sourceId, context, workingTree: mode === 'working',
         pass: { noSchemaPack: processingOptions.noSchemaPack, episodeFullId: episode?.full_id ?? null, retryConsumed: round > 1 ? retryConsumed : undefined, exclude: opts.exclude, includeHidden: opts.includeHidden, strategy: opts.strategy, bootstrap: markersOwed(),
           slugMode: value.obligations.slug_mode, cache: levelCache, levelReuse, passId, recorded: applied.recorded, onProgress: () => { value.telemetry.step = { name: 'level_read', at: new Date().toISOString() }; beat.report(); }, assertActive, ...(opts.conversionBinding ? { conversion: opts.conversionBinding } : {}) } };
-      // GST-3534: HEAD moved under the pass; its last round stamps the newest drained round's commit when a read of it now settles.
-      const confirmed = round === PASS_MAX_ROUNDS && drained && !remote && configured && admission !== 'classify_only'
+      // GST-3534: HEAD moved under the pass; its last round stamps the newest drained round's commit when a read of it now settles (never in a conversion, whose binding must classify the HEAD it flips at).
+      const confirmed = round === PASS_MAX_ROUNDS && drained && !remote && configured && admission !== 'classify_only' && !opts.conversionBinding
         ? await confirmBehind(engine, levelInput, drained, { S, legacyWaived, readmitted, admission, remote }, round) : null;
       if (confirmed) { head = value.telemetry.target = confirmed.level.head; levelSlugMode = confirmed.level.slugMode; lastLevel = confirmed.level; return await stampAt(confirmed.level, confirmed.seen); }
       if (round === PASS_MAX_ROUNDS) drained = null; // read once: a wait on in-flight work repeats the round, not the confirm
