@@ -221,18 +221,21 @@ describeIf('short MCP serve sessions on Postgres', () => {
 describeIf('short MCP serve sessions on a Postgres brain with a separate direct pool', () => {
   // An explicit direct URL to the same server, as a Supabase brain derives one: the serving process opens a second pool,
   // and its persistence heartbeat renews on that lane every 10 s, so a direct connection always wrote moments before the
-  // close. It is the process's own: the close must still seal.
+  // close. Until the driver proves every direct connection, only the one the pool's probe proved is the process's own
+  // (the lane owner's ruling readiness-10635:1356-PST): the pool holds more, so the close refuses the seal and the next
+  // session reaches valid only through its own full pass.
   beforeAll(() => setUp({ GBRAIN_DIRECT_DATABASE_URL: '$BRAIN_URL' }), 120_000);
   afterAll(tearDown, 60_000);
 
-  test('a quiet session with a full pass seals at close, and the next quiet session carries it without a pass', async () => {
+  test('a quiet session with a full pass does not seal at close while its direct pool holds connections the probe did not prove, so the next quiet session runs its own pass', async () => {
     const s1 = await serve('dual-one');
     const a = snapshot();
     expect(fullPassesIn(a, s1.from, s1.to).filter((p) => !p.error).length).toBeGreaterThanOrEqual(1);
-    expect(a.seal).toEqual({ outcome: 'sealed', reason: null });
+    expect(a.seal?.outcome).toBe('not_sealed');
+    expect(['other_writer_live', 'other_backend_recent']).toContain(a.seal?.reason ?? '');
     const s2 = await serve('dual-two');
     const b = snapshot();
     expect({ valid: b.valid, reason: b.reason }).toEqual({ valid: true, reason: null });
-    expect(fullPassesIn(b, s2.from, s2.to)).toEqual([]);
+    expect(fullPassesIn(b, s2.from, s2.to).filter((p) => !p.error).length).toBeGreaterThanOrEqual(1);
   }, 90_000);
 });
