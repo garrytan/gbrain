@@ -34,9 +34,7 @@
  *    only at close), not the counters: what it commits is published to the follower, and a write published after the
  *    follower closed is recorded as lost (follower.ts `close`), which voids the seal; its own writes after the token
  *    move the counters and refuse the seal. A connection is left out only when proven ours: its backend pid is one the
- *    server sent a live connection of the primary's pool, or the one direct-pool connection its open probe proved, while
- *    it stays open (the probe's `pg_backend_pid()` is the one pid the driver held, on the primary's own server
- *    and database: `poolPids`), over
+ *    server sent a live connection of the primary's ordinary pool (`poolPids`; the direct pool adds none), over
  *    that connection's own socket (the vendored driver's `backend_pids`), read before and after the activity read (`ownBackends`), so a pool connection held reserved or
  *    busy elsewhere in the process is proven too; a connection name proves nothing, since any client can set it, and a
  *    proof that cannot be made refuses (`own_backends_unproven`);
@@ -58,7 +56,6 @@
  * opened and wrote it between two sessions, so each session keeps its own full obligation and its 5 s check runs a pass.
  * Every refusal names its reason (a short code), which the child records in follower.json `seal_outcome` for status.
  */
-import type { DirectProbe } from '../core/connection-manager.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ReadQuery, ReadSource } from './read-pool.ts';
 import { readSeedRecord } from './seed.ts';
@@ -236,31 +233,21 @@ interface ServerId { sysid: string | null; postmaster: string; db: string | null
 
 /**
  * The backend pids of the primary's live connections, whatever they are doing (idle, running a statement, or held
- * reserved by another part of the process, such as the persistence consumer's idle lane): its ordinary pool, plus its
- * direct pool on a dual-pool brain (Supabase, or an explicit direct URL) when that pool is already open, where the
- * persistence heartbeat renews every 10 s. The direct pool is never opened here. Each pid is the one the server
- * sent that connection over its own socket at startup (BackendKeyData), so another client cannot claim it by copying
- * this process's connection name. That holds for the direct pool only when it reaches the primary's server itself, so
- * its pids count only when the pool's open probe (`ConnectionManager.peekDirectProbe`) read the pid the driver held
- * and the system identifier, postmaster start and database `server` names; another server, a pooler or proxy that
- * sends its own pid, or an identity the role may not read adds none, and only the probed connection's pid counts, while
- * it stays open (the lane owner's ruling readiness-10635:1356-PST). Null when a pool reports none (a driver without the accessor): refused as
+ * reserved by another part of the process, such as the persistence consumer's idle lane), in its ordinary pool. Each
+ * pid is the one the server sent that connection over its own socket at startup (BackendKeyData), so another client
+ * cannot claim it by copying this process's connection name. The direct pool of a dual-pool brain (Supabase, or an
+ * explicit direct URL) adds no pid: nothing yet proves which server each of its sockets reached, so its connections
+ * are checked as any other, and a dual-pool brain whose direct pool was used recently does not seal. Null when a pool reports none (a driver without the accessor): refused as
  * `own_backends_unproven` when a connection carries this process's name. No primary, or one without a pool (PGLite):
  * nothing proven, nothing left out.
  */
-function poolPids(primary: BrainEngine | undefined, server: ServerId): number[] | null {
+function poolPids(primary: BrainEngine | undefined, _server: ServerId): number[] | null {
   if (!primary) return [];
   const pools: Array<PidPool | null | undefined> = [];
   try {
-    const p = primary as unknown as { sql?: PidPool; connectionManager?: { peekDirectPool?: () => PidPool | null; peekDirectProbe?: () => DirectProbe | null } | null };
-    pools.push(p.sql);
-    const probe = p.connectionManager?.peekDirectProbe?.();
-    const live = p.connectionManager?.peekDirectPool?.()?.backend_pids; // two connections that report one pid prove neither
-    // Only the probed direct connection's pid counts, and only when the probe proved it: the driver held exactly the pid
-    // the backend reported (no proxy sent another) on the primary's own server and database. Other direct pids never do.
-    if (probe && probe.driverPids?.length === 1 && probe.driverPids[0] === probe.pid && server.sysid !== null && probe.systemIdentifier === server.sysid
-      && probe.postmasterStart === server.postmaster && probe.database === server.db
-      && Array.isArray(live) && new Set(live).size === live.length) pools.push({ backend_pids: [probe.pid] });
+    pools.push((primary as unknown as { sql?: PidPool }).sql);
+    // The direct pool adds no pid (the lane owner's ruling readiness-10635:1503-PST): until the driver proves each
+    // socket, its connections are checked as any other connection, so a recently active one refuses the seal.
   } catch { return null; } // silent-read-ok: a torn-down pool proves nothing, refused as own_backends_unproven
   const out: number[] = [];
   for (const pool of pools) {

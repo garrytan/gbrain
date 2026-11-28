@@ -462,9 +462,9 @@ export class ConnectionManager {
     try {
       directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : opts;
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
-      // Probe to validate connectivity early. It also reads which backend and server it reached (the shadow seal trusts
-      // the probed connection only when it is the primary's server and the driver held just its pid); a server identity the
-      // role may not read leaves those fields null and opens the pool all the same.
+      // Probe to validate connectivity early. It also records which backend and server it reached (peekDirectProbe); the
+      // shadow seal trusts none of it until the driver proves each socket. A server identity the role may not read leaves
+      // those fields null and opens the pool all the same.
       const [can] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS can`.catch(() => pool!`SELECT pg_backend_pid() AS pid, current_database()::text AS db`); // silent-read-ok: a failed privilege check leaves the direct pool unproven
       const before = driverPids(pool);
       const [row] = can?.can ? await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`.catch(() => [can]) : [can]; // silent-read-ok: an unreadable identity leaves the direct pool unproven
