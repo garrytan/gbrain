@@ -14,7 +14,11 @@
  * Fixture: test/fixtures/shadow-raw-write-samples.json, the whitespace-squashed SQL of each distinct raw statement
  * from a 2,559-sample PG17 run, with its caller and the table it writes.
  */
-import { describe, expect, test } from 'bun:test';
+import { afterAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 import samples from './fixtures/shadow-raw-write-samples.json';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { sqlWrites } from '../src/shadow/sql-writes.ts';
@@ -98,5 +102,26 @@ describe('a sampled typed member outside the write map is counted under the tabl
   test('onCheckout is ignored: the sampler sends nothing for it', async () => {
     expect(memberKind('onCheckout')).toBe('ignored');
     expect(await sampleOne('onCheckout', [() => undefined])).toEqual([]);
+  });
+});
+
+describe('a family named for a table is counted as its own number, whatever the table is called', () => {
+  const dirs: string[] = [];
+  afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
+  const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-write-family-')); dirs.push(d); return d; };
+
+  // A raw statement can name any table, including one called like an Object property; its count must start at 0 and the
+  // saved tally must stay readable, or every later replay stops and criterion 5 never reads a count.
+  // An unquoted name folds to lower case, so the mixed-case ones are quoted.
+  test.each([['constructor', 'constructor'], ['"toString"', 'toString'], ['"valueOf"', 'valueOf'], ['"hasOwnProperty"', 'hasOwnProperty']])('a raw write to %s is counted 2 and the tally stays readable', async (ident, table) => {
+    const dir = tmp();
+    const { tally, counts } = tallyOn(dir);
+    const lines = [...await sampleOne('executeRaw', [`INSERT INTO ${ident} (a) VALUES ($1)`, [1]]), ...await sampleOne('executeRaw', [`UPDATE ${ident} SET a = 2`, []])];
+    expect(lines.map((l) => l.family)).toEqual([table, table]);
+    for (const l of lines) tally.note('capability_missing', l.family, 1);
+    expect(tally.save()).toBe(true);
+    const saved = counts();
+    expect(saved.capability_missing).toBe(2);
+    expect(Object.entries(saved.capability_missing_by_family)).toEqual([[table, 2]]);
   });
 });

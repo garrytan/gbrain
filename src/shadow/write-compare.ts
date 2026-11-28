@@ -583,7 +583,8 @@ export const WINDOW_LOST_REASON = 'write_window_lost';
 const QUALIFYING_LINE_REASONS: ReadonlySet<string> = new Set(['pipe_unflushed', 'receipt_orphaned', WINDOW_LOST_REASON]);
 /** Whether a lost line settles a page or link write: its reason is one of `QUALIFYING_LINE_REASONS`, or it says so (`q: 1`, a client or retired worker's verdict on one). A line of an older writer has no `q`: it settles only `settled`. */
 const settlesQualifying = (x: LostLine): boolean => x.q || QUALIFYING_LINE_REASONS.has(x.reason);
-const bump = (map: Record<string, number>, key: string, n: number): void => { const k = key in map || Object.keys(map).length < MAX_KEYS || key === WINDOW_LOST_REASON ? key : 'other'; map[k] = (map[k] ?? 0) + n; };
+/** Own keys only: a family named for a table such as `constructor` must count from 0, never from an inherited Object property. */
+const bump = (map: Record<string, number>, key: string, n: number): void => { const k = Object.hasOwn(map, key) || Object.keys(map).length < MAX_KEYS || key === WINDOW_LOST_REASON ? key : 'other'; map[k] = (Object.hasOwn(map, k) ? map[k]! : 0) + n; };
 function applyVerdict(file: WriteTallyFile, outcome: WriteOutcome, key: string | undefined, n: number): void {
   file[outcome] += n;
   const name = typeof key === 'string' && /^[A-Za-z][A-Za-z0-9_:]{0,59}$/.test(key) ? key : 'other'; // a name, never text that could hold content
