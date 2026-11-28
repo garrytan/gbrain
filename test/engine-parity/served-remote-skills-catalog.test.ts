@@ -19,13 +19,13 @@
  *  - Seam: GBRAIN_HOME through withEnv (the local writer registration lives under it). The skills are stored with
  *    the same fixture as shared-skill-members.test.ts. Generated values (ids, tokens, cursors) are reduced to their shape.
  */
-import { expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parityArms, type ParityBackend } from './harness.ts';
-import { servedOwnerOf } from './rust-arm.ts';
+import { parityArms, resetArm, type ParityBackend } from './harness.ts';
+import { rustServedRequested, servedOwnerOf } from './rust-arm.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -34,11 +34,15 @@ import type { SharedSkillRevisionWrite } from '../../src/core/engine-sql/shared-
 import type { RustEngine } from '../../src/core/rust-engine.ts';
 import { OWNER_IPC_REMOTE_READS } from '../../src/core/rust-engine/owner-ipc/routes.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
-import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
+import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { setSharedSkillPolicy } from '../../src/core/shared-skills/policy.ts';
 import { registerServeLocalWriters } from '../../src/core/persistence/provider.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 
 const UUID_G = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const REVISIONS: Record<string, string> = { notes: 'e0000000-0000-4000-8000-0000000000c1', plans: 'e0000000-0000-4000-8000-0000000000c5' };
@@ -127,9 +131,8 @@ function generic(value: unknown): unknown {
   return value;
 }
 
-parityTest('a remote schema 2 catalog read lists, pages, reads a skill and one of its assets, and exposes no cursor key', {
-  methods: ['readSharedSkillCatalogIdentity', 'listSharedSkillCatalogHeads', 'readSharedSkillRevision', 'readSharedSkillPolicyRow', 'readAccessTokenMemberGrant'],
-}, (engine, backend) => inFreshHome(async () => {
+/** Fixture: the brain publishes two skills (notes, with a reference guide, and plans) under one policy. */
+async function publishTwoSkills(engine: BrainEngine, backend: ParityBackend): Promise<void> {
   await installSingletons(engine, backend);
   await registerServeLocalWriters(engine);
   const policy = { version: 1 as const, enabled: true, classes: ['prose' as const, 'reference' as const], audiences: ['readers'], requirements: [], allow_follow: true };
@@ -137,6 +140,12 @@ parityTest('a remote schema 2 catalog read lists, pages, reads a skill and one o
   const incarnation = (await engine.readSourceMembership('default'))!.incarnation;
   for (const name of ['notes', 'plans']) await seedRevision(engine, backend, skillRevision(name, incarnation, set.policy_epoch));
   await engine.setConfig('mcp.publish_skills', 'true');
+}
+
+parityTest('a remote schema 2 catalog read lists, pages, reads a skill and one of its assets, and exposes no cursor key', {
+  methods: ['readSharedSkillCatalogIdentity', 'listSharedSkillCatalogHeads', 'readSharedSkillRevision', 'readSharedSkillPolicyRow', 'readAccessTokenMemberGrant'],
+}, (engine, backend) => inFreshHome(async () => {
+  await publishTwoSkills(engine, backend);
   // The cursor key, read where the brain's store is (the owner on a served arm): no remote answer may carry it.
   const secret = (await ((servedOwnerOf(engine) ?? engine) as BrainEngine).readSharedSkillCatalogIdentity())!.token_secret;
   expect(secret).toMatch(/^[0-9a-f]{64}$/);
@@ -169,3 +178,54 @@ parityTest('a remote schema 2 catalog read lists, pages, reads a skill and one o
   return generic({ first: first.body, second: second.body, badCursor: badCursor.code, all: all.body, detail: detail.body, asset: asset.body, unknown: unknown.code, noAsset: noAsset.code,
     leaked: false });
 }));
+
+/** The skill names a remote list_skills answered, or the refusal code and its reason. */
+function listed(c: { ok: boolean; body: any; code?: string }): unknown {
+  return c.ok ? { answered: (c.body.skills as Array<{ name: string }>).map(x => x.name) } : { code: c.code, reason: c.body.reason ?? null };
+}
+
+describe("a member's claimed grant on a catalog read", () => {
+  /**
+   * A member's catalog read on a served route crosses with its claimed grant, and the brain server checks the claim against
+   * the store before the op runs (served/remote-claim.ts verifyRemoteClaim, from owner-ipc/owner-ops.ts runOperation):
+   * the honest claim of bob-example's read token lists the catalog; a claim that widens it to write is refused, reason
+   * scope_widened; the same claim after the token is revoked is refused, reason credential_revoked. In process (PGLite,
+   * Postgres, a Rust arm that is not served) dispatch takes the grant it is given, so the widened grant lists the catalog;
+   * the revoked one is refused by the catalog read itself (its reader-token check: permission_denied with no reason,
+   * "The shared skill reader token was revoked."). The MCP HTTP layer verifies the bearer before dispatch and refuses the
+   * revoked one on every arm.
+   */
+  test('a served route refuses a widened or revoked member claim before list_skills runs; in process the HTTP layer refuses the revoked bearer', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const engine = arm.engine;
+      await inFreshHome(async () => {
+        await publishTwoSkills(engine, arm.backend);
+        await addMember(engine, 'alice-example');
+        await setOwner(engine, 'alice-example');
+        await addMember(engine, 'bob-example');
+        const minted = await mintLegacyToken(engine, { name: 'bob-skill-reader', scopes: ['read'], sourceGrant: ['default'], takesHolders: ['world'] });
+        await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+        const provider = new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine });
+        const honest = await provider.verifyAccessToken(minted.token) as unknown as Auth;
+        const widened = { ...honest, scopes: ['read', 'write'] };
+        const served = arm.backend === 'rust' && rustServedRequested();
+        const seen: string[] = [];
+        const answers: Record<string, unknown> = {
+          honest: listed(await http(engine, 'list_skills', { schema_version: 2 }, honest, seen)),
+          widened: listed(await http(engine, 'list_skills', { schema_version: 2 }, widened, seen)),
+        };
+        expect(await revokeLegacyTokenById(engine, minted.id)).toBe(true);
+        const revoked = await http(engine, 'list_skills', { schema_version: 2 }, honest, seen);
+        answers.revoked = listed(revoked);
+        if (!served) expect(String(revoked.body.message)).toBe('The shared skill reader token was revoked.');
+        answers.bearer = await provider.verifyAccessToken(minted.token).then(() => 'accepted', () => 'refused');
+        expect(seen.join('\n')).not.toContain('token_secret');
+        const both = { answered: ['notes', 'plans'] };
+        expect(answers).toEqual(served
+          ? { honest: both, widened: { code: 'permission_denied', reason: 'scope_widened' }, revoked: { code: 'permission_denied', reason: 'credential_revoked' }, bearer: 'refused' }
+          : { honest: both, widened: both, revoked: { code: 'permission_denied', reason: null }, bearer: 'refused' });
+      });
+    }
+  }, 240_000);
+});

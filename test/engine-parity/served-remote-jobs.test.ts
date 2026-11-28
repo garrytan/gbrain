@@ -42,9 +42,9 @@ import { rustServedRequested } from './rust-arm.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { STDIO } from './served-remote-read-fixtures.ts';
-import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { addMember, bindCredential, getMember } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
-import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { mintLegacyToken, revokeLegacyTokenById } from '../../src/core/token-mint.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 
@@ -361,7 +361,7 @@ async function seedLocked(engine: BrainEngine): Promise<{ active: number; waitin
  * with `scopes` is bound to bob-example. The answer is the verified grant (principal legacy_token, member bob-example).
  */
 async function memberAuth(engine: BrainEngine, scopes: string[], tokenName: string): Promise<Record<string, unknown>> {
-  if (!(await engine.getConfig('access.owner'))) {
+  if ((await getMember(engine, 'alice-example')) === null) {
     await addMember(engine, 'alice-example');
     await setOwner(engine, 'alice-example');
     await addMember(engine, 'bob-example');
@@ -464,6 +464,64 @@ describe("a running job's lock token", () => {
       }
       else if (arm.backend !== 'rust') expect(seen).toEqual({ get: 'not_found', list: [] });
       else expect(seen).toEqual({ get: 'engine_capability_missing', list: [] });
+    }
+  }, 240_000);
+});
+
+/** 'answered' with the lock field, or the refusal code and its reason (read from the answer body). */
+function outcome(c: Call): unknown {
+  return c.ok ? { answered: lockFields(c.body) } : { code: c.code, reason: (c.body as { reason?: unknown }).reason ?? null };
+}
+
+describe("a member's claimed grant on a job read", () => {
+  /**
+   * A member's job read on a served route crosses with its claimed grant, and the brain server checks the claim against
+   * the store before the op runs (served/remote-claim.ts verifyRemoteClaim, from owner-ipc/owner-ops.ts runOperation):
+   *  - the honest claim of bob-example's admin token answers (the lock as '[redacted]');
+   *  - a claim that widens bob-example's read token to admin is refused, reason scope_widened;
+   *  - the admin token's claim after the token is revoked is refused, reason credential_revoked.
+   * In process (PGLite, Postgres, a Rust arm that is not served) dispatch takes the grant it is given: the MCP HTTP layer
+   * verifies the bearer before dispatch (GBrainOAuthProvider.verifyAccessToken), so the in-process answer to the same
+   * grant objects is the job, and the revoked bearer itself is refused by that verification on every arm.
+   */
+  test('a served route refuses a widened or revoked member claim before the job read runs; in process the HTTP layer refuses the revoked bearer', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const engine = arm.engine;
+      const s = await seedLocked(engine);
+      const admin = await memberAuth(engine, ['read', 'write', 'admin'], 'bob-admin');
+      const reader = await memberAuth(engine, ['read'], 'bob-read');
+      const widened = { ...reader, scopes: ['read', 'write', 'admin'] };
+      const served = arm.backend === 'rust' && rustServedRequested();
+      const http = { transport: 'http' };
+      const seen: Record<string, unknown> = {};
+      const encoded: string[] = [];
+      for (const [label, auth] of [['honest', admin], ['widened', widened]] as const) {
+        for (const op of ['get_job', 'list_jobs'] as const) {
+          const c = await call(engine, op, op === 'get_job' ? { id: s.active } : {}, auth, http);
+          seen[`${label} ${op}`] = outcome(c);
+          encoded.push(c.encoded);
+        }
+      }
+      const adminId = (admin.principal as { id: string }).id;
+      expect(await revokeLegacyTokenById(engine, adminId)).toBe(true);
+      for (const op of ['get_job', 'list_jobs'] as const) {
+        const c = await call(engine, op, op === 'get_job' ? { id: s.active } : {}, admin, http);
+        seen[`revoked ${op}`] = outcome(c);
+        encoded.push(c.encoded);
+      }
+      const bearer = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(String(admin.token))
+        .then(() => 'accepted', () => 'refused');
+      expect(encoded.some(e => e.includes(LOCK))).toBe(false);
+      const list = { 'locked-job': '[redacted]', 'unlocked-job': null };
+      const refusedFor = (reason: string) => ({ code: 'permission_denied', reason });
+      expect({ ...seen, bearer }).toEqual(served
+        ? { 'honest get_job': { answered: '[redacted]' }, 'honest list_jobs': { answered: list },
+          'widened get_job': refusedFor('scope_widened'), 'widened list_jobs': refusedFor('scope_widened'),
+          'revoked get_job': refusedFor('credential_revoked'), 'revoked list_jobs': refusedFor('credential_revoked'), bearer: 'refused' }
+        : { 'honest get_job': { answered: '[redacted]' }, 'honest list_jobs': { answered: list },
+          'widened get_job': { answered: '[redacted]' }, 'widened list_jobs': { answered: list },
+          'revoked get_job': { answered: '[redacted]' }, 'revoked list_jobs': { answered: list }, bearer: 'refused' });
     }
   }, 240_000);
 });
