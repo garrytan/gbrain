@@ -99,6 +99,8 @@ export function closeAllOwedAtExit(): void { for (const supervisor of [...liveSu
 
 /** How long this process waits for the tally lock when it publishes a kept record or clears a marker (a timeout defers to the next try; it runs in a flush turn, the exit callback, a timer or the exit hook, never inside a caller's request). */
 const KEPT_LOCK_WAIT_MS = 200;
+/** A family write sample (write-capture.ts familyBackAndSend): its line begins with these keys, in this order. */
+const FAMILY_LINE = /^\{"t":"write","op":"[A-Za-z]+","fam":/;
 /** A record that could not be made durable, kept until it is: the exact record (null once it is durable and only its marker is left to clear), and whether its marker is published (linked and the directory flushed). */
 interface Kept { rec: OwedRecord | null; marked: boolean }
 
@@ -119,8 +121,9 @@ export class ShadowSupervisor implements MirrorTransport {
   /** Lines handed to the pipe whose write callback has not fired (flow control and the drain wait only: Bun fires a callback before and after the bytes are really in the kernel pipe, so it never says what the child received). */
   private readonly flight = new Set<{ bytes: number; weight: number }>();
   private sampleBytes = 0;
+  private familyBytes = 0; // the part of sampleBytes that is family samples (FAMILY_LINE): they may take at most half the budget, so a page sample still fits
   /** Lines accepted but not yet handed to the pipe, in order: a sample waits here for its owed record (and every line behind it, so order holds). */
-  private staged: Array<{ line: string; entry: { bytes: number; weight: number } }> = [];
+  private staged: Array<{ line: string; entry: { bytes: number; weight: number; family?: boolean } }> = [];
   private stagedBytes = 0;
   private flushScheduled = false;
   private retryTimer: ReturnType<typeof setTimeout> | null = null;
@@ -186,9 +189,11 @@ export class ShadowSupervisor implements MirrorTransport {
     const weight = sampleWeight(line);
     if (weight > 0 && this.closing) return false; // a close is in doubt: the accepted count is fixed until one is durable; the refused sample is counted `send_shed` by the caller, like one the pipe refused
     if (weight > 0 && this.sampleBytes > this.o.maxBufferedBytes) return false;
+    const family = weight > 0 && FAMILY_LINE.test(line);
+    if (family && this.familyBytes + line.length > this.o.maxBufferedBytes / 2) return false; // family samples (up to 512 KiB each) never crowd out the page samples' share
     // Lines wait behind a staged one, whatever they are, so order holds; behind a failing owed write that wait is bounded for lines of every kind, not for samples alone.
     if (this.staged.length > 0 && this.stagedBytes > this.o.maxStagedBytes) return false;
-    const entry = { bytes: line.length, weight };
+    const entry = { bytes: line.length, weight, family };
     if (weight === 0 && this.staged.length === 0) {
       this.flight.add(entry);
       try { stdin.write(line, () => this.forget(entry)); } catch { this.forget(entry); return false; }
@@ -201,7 +206,7 @@ export class ShadowSupervisor implements MirrorTransport {
       if (this.windowOpen) windowed = true;
       else if (this.staged.length === 0 && !this.retryTimer && !this.closedRecord && !this.childExited) { if (!this.openWindow()) return false; windowed = true; }
     }
-    this.flight.add(entry); if (weight > 0) this.sampleBytes += entry.bytes;
+    this.flight.add(entry); if (weight > 0) this.sampleBytes += entry.bytes; if (family) this.familyBytes += entry.bytes;
     this.staged.push({ line, entry }); this.stagedBytes += line.length;
     this.acceptedWeight += weight; this.acceptedQualifying += sampleQualifyingWeight(line);
     if (!windowed) { if (weight === 0 && this.windowOpen) return true; this.scheduleFlush(); return true; } // a line that is no sample waits behind the window's samples for its close (order holds)
@@ -397,9 +402,10 @@ export class ShadowSupervisor implements MirrorTransport {
     (this.keptTimer as { unref?: () => void }).unref?.();
   }
 
-  private forget(entry: { bytes: number; weight: number }): void {
+  private forget(entry: { bytes: number; weight: number; family?: boolean }): void {
     if (!this.flight.delete(entry)) return;
     if (entry.weight > 0) this.sampleBytes -= entry.bytes;
+    if (entry.family) this.familyBytes -= entry.bytes;
     if (this.flight.size === 0) for (const wake of [...this.drainWaiters]) wake();
   }
 

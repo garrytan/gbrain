@@ -280,7 +280,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
         const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true });
         try {
-          await attached.engine.addTag('people/alice-example', 'team'); // another family, sampled too
+          await attached.engine.addTimelineEntry('people/alice-example', { date: '2026-01-02', summary: 'Joined.' } as never); // a family no comparison covers, sampled too (tags are compared now: shadow-write-compare-families.test.ts)
           await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000); // its write is published before the next sample starts: another write landing meanwhile would move it
           await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); // a direct pilot write, sampled at 1
           pid = attached.supervisor.childPid ?? 0;
@@ -295,13 +295,13 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         expect(readdirSync(home).filter((f) => f.startsWith('write-comparisons'))).toEqual([]);
         return;
       }
-      expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { tags: 1 } });
+      expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { timeline_entries: 1 } });
       const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
       expect(row.state).toBe('fail'); // 1 of 1,000 comparable: the pass rule is unchanged
       expect(row.detail).toContain('1 of 1000 comparable');
       expect(row.detail).toContain(WRITE_COVERAGE_LIMIT);
       expect(row.detail).toContain(WRITE_COVERAGE_NAMED); // the owner's wording, verbatim, names every write type left uncompared
-      expect(row.detail).toContain('sampled so far: tags 1');
+      expect(row.detail).toContain('sampled so far: timeline_entries 1');
       expect(row.detail).toContain(WRITE_PGLITE_LIMIT);
       expect(renderFollowStatus(status).join('\n')).toContain(`comparable 1, unexplained 0`);
     }, 180_000);
@@ -481,7 +481,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           writeFileSync(lock, ''); // a lock a crashed process left: taking it would wait 10 seconds
           enabled = false; // the next sampled write's send is refused (it turns mirroring off)
           const started = Date.now();
-          await attached.engine.addTag('people/alice-example', 'stall-probe'); // a write outside the pilot: its sample is sent before the write runs
+          // A write no comparison covers: its sample is sent before the write runs. (A tag write is compared now, so its sample is sent after the
+          // write, off the request path, and the refused send would not be on disk yet.)
+          await attached.engine.addTimelineEntry('people/alice-example', { date: '2026-01-03', summary: 'Stall probe.' } as never);
           expect(Date.now() - started).toBeLessThan(2_000);
           const lostFiles = readdirSync(home).filter((n) => /^write-lost\.\d+\.jsonl$/.test(n));
           expect(lostFiles).toHaveLength(1);

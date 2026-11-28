@@ -11,15 +11,21 @@
  * Fail closed: every other member of these families is named here and counted with its reason (`FAMILY_SKIPS`), never compared.
  * Named gaps (docs/guides/engine-swap.md): the chunker_version seal stamp on the page is not read back; alias `case_sensitive` and `alias_text`
  * are not read back (a frontmatter row that sets them is not loaded: uncomparable); derived alias rows (declared, subject) are neither copied nor
- * compared; a chunk write with an embedding column other than `embedding` is uncomparable; the Postgres data fence is skipped (the family write
- * counter decides `moved`), so another process writing the same page's family rows between the commit and the read-back is not seen: it shows as
- * a difference, never a match.
+ * compared; a chunk write with an embedding column other than `embedding` is uncomparable; an upsertChunks that carries the seal stamp (`sealChunkerVersion`,
+ * every markdown import) is counted capability_missing (`content_chunks:rust_option_missing`): the Rust store does not take the option yet.
+ *
+ * The data fence (Postgres, where other processes write): a family sample outside a transaction is uncomparable (`family_unfenced`). Inside one,
+ * the sample notes the snapshot before its preimage and, just before the commit, any other transaction that committed since then
+ * (`family_concurrent_write`), and pins the family's answer as the transaction is about to commit it; the read-back after the commit runs in one
+ * snapshot, and an answer other than the pin is `moved`. So a write by another process is uncomparable, never a match and never a difference.
  */
 import { createHash } from 'node:crypto';
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/graduation-digest.ts';
 import { readAliases } from '../core/search/read-enrichment.ts';
+import { quarantineFilterFragment } from '../core/quarantine.ts';
+import { validateSlug } from '../core/utils.ts';
 import { relationRead } from './seed.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { MAX_PRE_PAGES, type PreImage } from './write-compare.ts';
@@ -47,16 +53,23 @@ export const FAMILY_SKIPS: ReadonlyMap<string, { outcome: 'capability_missing' |
   ['stageSegmentChunks', { outcome: 'uncomparable', key: 'segment_chunks_not_seeded' }],
 ] as const);
 /** Reasons a family sample is uncomparable before it is sent (the family's own; the pilot's preimage reasons apply too). */
-export const FAMILY_REASONS: ReadonlySet<string> = new Set(['target_absent', 'chunk_embedding_column', 'family_target_unreadable', 'family_alias_columns', 'chunk_seal_partial', 'family_source_archived']);
+export const FAMILY_REASONS: ReadonlySet<string> = new Set([
+  'target_absent', 'chunk_embedding_column', 'family_target_unreadable', 'family_alias_columns', 'chunk_seal_partial', 'family_source_archived',
+  'chunk_same_transaction_embedding', 'chunk_model_changed', 'family_unfenced', 'family_concurrent_write', 'family_fence_failed', 'family_args_unreadable',
+  'family_alias_page_quarantined',
+]);
 /** Most rows of one family a sample copies; a bigger write is uncomparable (`preimage_too_large`). */
 export const MAX_FAMILY_ROWS = 1_000;
+/** Most bytes (as row text) one read of the family preimage may bring into memory; it is measured in the database first, and a bigger read is never made (`preimage_too_large`). One sample line is at most this size too (write-capture.ts). */
+export const MAX_FAMILY_READ_BYTES = 512 * 1024;
+/** Most bytes of family preimages one transaction holds until its commit; a sample past it is uncomparable (`preimage_too_large`) and keeps nothing. */
+export const MAX_FAMILY_SCOPE_BYTES = 4 * 1024 * 1024;
+/** Most transaction ids the fence asks about (write-capture.ts); a wider window is `family_concurrent_write`. */
+export const MAX_FENCE_XIDS = 100_000;
 
 type Row = Record<string, string | null>;
-/**
- * The page and the rows a family sample is about: `pageId` for addPageTagsById, else the slug and source; `norms` for setPageAliases; `sealed` for
- * an upsertChunks that carries `sealChunkerVersion` (the primary then keeps the chunks it does not list, which the store's upsert would remove).
- */
-export interface FamilyTarget { table: FamilyTable; source?: string; slug?: string; pageId?: number; norms?: string[]; sealed?: boolean }
+/** The page and the rows a family sample is about: `pageId` for addPageTagsById, else the slug and source; `norms` for setPageAliases. */
+export interface FamilyTarget { table: FamilyTable; source?: string; slug?: string; pageId?: number; norms?: string[] }
 /** The family preimage: the pilot's shape (no links) plus the family's rows, the target page and, for aliases, the norms the read-back answers. */
 export interface FamilyPre extends PreImage {
   table: FamilyTable; tags: Row[]; content_chunks: Row[]; page_aliases: Row[]; norms: string[]; target: { id: string; source: string; slug: string };
@@ -64,10 +77,22 @@ export interface FamilyPre extends PreImage {
   model?: string;
   /** The row version (`xmin`) of the target page's source at the preimage. Any change to that row before the read-back makes the sample `moved` (familySourceMoved): a source delete cascades to the page's chunks, tags and aliases, and the primary alias read hides an archived source's rows. */
   sourceVersion?: string;
+  /** Chunks, in a transaction only: the chunk indexes this transaction embedded before the sample (embedded_at is the transaction's start). familyJudge reads them. */
+  txEmbedded?: number[];
 }
+/** What a family preimage read reports beside the preimage: the bytes it read, and (`fence`) the snapshot taken before it, for the data fence. */
+export interface FamilyReadOut { budget?: number; bytes: number; fence?: boolean; lo?: { xmax: string; xip: string[] } }
 
 const opts = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
-const slugOf = (v: unknown): string => { if (typeof v !== 'string' || !v) throw new Error('family_target_unreadable'); return v.toLowerCase(); };
+/**
+ * The slug a member writes, as the primary resolves it: upsertChunks and sealChunks run validateSlug (Unicode NFC and lower case, unless the caller
+ * keeps a stored spelling), every other compared member looks the page up by the exact text it is given.
+ */
+const slugOf = (op: string, v: unknown): string => {
+  if (typeof v !== 'string' || !v) throw new Error('family_target_unreadable');
+  if (op !== 'upsertChunks' && op !== 'sealChunks') return v;
+  try { return validateSlug(v); } catch { throw new Error('family_target_unreadable'); }
+};
 const sourceOf = (v: unknown): string => (typeof v === 'string' && v ? v : 'default');
 
 /** Where a compared member names its page. Throws `family_target_unreadable` for arguments it cannot read. */
@@ -78,17 +103,17 @@ export function familyTarget(op: string, args: unknown[]): FamilyTarget {
   if (op === 'setPageAliases') {
     const norms = args[2];
     if (!Array.isArray(norms) || norms.some((n) => typeof n !== 'string')) throw new Error('family_target_unreadable');
-    return { table, slug: slugOf(args[0]), source: sourceOf(args[1]), norms: [...new Set(norms as string[])].filter((n) => n.length > 0) };
+    return { table, slug: slugOf(op, args[0]), source: sourceOf(args[1]), norms: [...new Set(norms as string[])].filter((n) => n.length > 0) };
   }
   const o = opts(args[op === 'deleteChunks' ? 1 : 2]);
-  return { table, slug: slugOf(args[0]), source: sourceOf(o.sourceId), ...(op === 'upsertChunks' && o.sealChunkerVersion !== undefined ? { sealed: true } : {}) };
+  return { table, slug: slugOf(op, args[0]), source: sourceOf(o.sourceId) };
 }
 
 /**
- * True for an upsertChunks with `sealChunkerVersion`. The primary writes only the listed chunks and keeps the rest (an empty list writes nothing);
- * the store's upsert keeps only the listed ones. Such a write is compared only when the page has no chunks before it (`chunk_seal_partial`).
+ * True for an upsertChunks with `sealChunkerVersion`. The primary writes only the listed chunks and keeps the rest, and the Rust store refuses the
+ * option: a sampled one is capability_missing (write-capture.ts), and one later in a sample's transaction is `chunk_seal_partial`.
  */
-const sealedUpsert = (op: string, args: unknown[]): boolean => op === 'upsertChunks' && opts(args[2]).sealChunkerVersion !== undefined;
+export const sealedUpsert = (op: string, args: unknown[]): boolean => op === 'upsertChunks' && opts(args[2]).sealChunkerVersion !== undefined;
 
 /** The sample key of a family write in a transaction's log: its table and page, by slug or by id. */
 export function familyKey(op: string, args: unknown[]): string {
@@ -96,10 +121,10 @@ export function familyKey(op: string, args: unknown[]): string {
 }
 
 /**
- * The options of upsertChunks the replay drops: the seal stamp and the page id are primary-side hints the Rust store does not take (the stamp is a
- * named gap, and a sealed write is compared only over a page with no chunks, `chunk_seal_partial`), and the signal and audit site are not data.
+ * The options of upsertChunks the replay drops: the page id is a primary-side hint the Rust store does not take, and the signal and audit site are
+ * not data. The seal stamp is never dropped: a write that carries it is not replayed (sealedUpsert).
  */
-const UPSERT_DROPPED = ['sealChunkerVersion', 'pageId', 'signal', 'auditSite'];
+const UPSERT_DROPPED = ['pageId', 'signal', 'auditSite'];
 /**
  * The arguments the replay runs: upsertChunks without the options above, and without `embeddingColumn` when it names the `embedding` column the
  * store keeps. The primary stamps that descriptor's `embeddingModel` (when set) on each chunk that names no model, ahead of the gateway and the
@@ -156,45 +181,74 @@ export async function inSavepoint<T>(within: BrainEngine, read: (tx: BrainEngine
 /**
  * The family preimage, read in one snapshot (or on the transaction's connection, `within`): the target page, the family's rows of it and, for
  * aliases, every frontmatter row of the source whose norm the page has or the write names, with the pages those rows name. Throws
- * `target_absent`, `soft_deleted_page`, `preimage_too_large`, `family_alias_columns`, `chunk_embedding_column` or `chunk_seal_partial`.
+ * `target_absent`, `soft_deleted_page`, `preimage_too_large`, `preimage_timeout`, `family_alias_columns`, `family_alias_page_quarantined` or
+ * `chunk_embedding_column`.
+ *
+ * Bounded three ways: every statement uses the page's index (`t.id`, `t.page_id` compared as integers); the whole read ends by `timeoutMs` (each
+ * statement checks the time left first, and on Postgres runs under a statement timeout of what is left); and each read of rows is measured in the
+ * database first (count and bytes as row text), so a read over MAX_FAMILY_ROWS rows, MAX_FAMILY_READ_BYTES bytes or what is left of `out.budget` is
+ * never made. `out.bytes` is the total read; `out.fence` takes the snapshot before anything else (`out.lo`, Postgres only).
  */
-export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, timeoutMs: number, signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine): Promise<FamilyPre> {
-  const live = (): void => { if (signal.aborted) throw new Error('preimage_aborted'); };
+export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, timeoutMs: number, signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine, out: FamilyReadOut = { bytes: 0 }): Promise<FamilyPre> {
+  const deadline = Date.now() + timeoutMs;
+  const postgres = hasCapability(root, 'postgres_admin');
+  const live = (): void => { if (signal.aborted) throw new Error('preimage_aborted'); if (Date.now() >= deadline) throw new Error('preimage_timeout'); };
   live();
   const read = async (tx: BrainEngine): Promise<FamilyPre> => {
     const query = digestQuery(tx);
-    if (!within) await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
-    live(); await query(DIGEST_SESSION_SETTINGS);
-    live(); if (hasCapability(root, 'postgres_admin')) await query(`SET LOCAL statement_timeout = ${timeoutMs}`);
-    const rowsOf = async (relation: string, where: string, params: unknown[], limit: number): Promise<Row[]> => {
+    /**
+     * One statement inside the deadline: on Postgres the statement timeout is what is left (set again once 25 ms have passed since it was last set,
+     * so no statement runs more than 25 ms past the deadline), and a cancel by it is `preimage_timeout`.
+     */
+    let setAt = -Infinity;
+    const bounded = async <T>(run: () => Promise<T>): Promise<T> => {
       live();
-      const plan = await relationRead(tx, relation, ['id']); live();
-      const rows = await tx.executeRaw<Row>(`/* shadow write preimage */ ${plan.select} WHERE ${where} LIMIT ${limit + 1}`, params);
+      if (postgres && Date.now() - setAt > 25) { setAt = Date.now(); await query(`SET LOCAL statement_timeout = ${Math.max(1, deadline - setAt)}`); }
+      try { return await run(); } catch (error) {
+        if ((error as { code?: unknown })?.code === '57014' || Date.now() >= deadline) throw new Error('preimage_timeout');
+        throw error;
+      }
+    };
+    if (!within) await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    if (out.fence && postgres) {
+      const [snap] = await bounded(() => tx.executeRaw<{ xmax: string; xip: string | null }>(`/* shadow write preimage */ SELECT pg_snapshot_xmax(s)::text AS xmax, (SELECT string_agg(x::text, ',') FROM pg_snapshot_xip(s) x) AS xip FROM pg_current_snapshot() s`));
+      if (!snap || !/^[0-9]+$/.test(String(snap.xmax))) throw new Error('family_fence_failed');
+      out.lo = { xmax: String(snap.xmax), xip: snap.xip ? String(snap.xip).split(',') : [] };
+    }
+    live(); await query(DIGEST_SESSION_SETTINGS);
+    const rowsOf = async (relation: string, where: string, params: unknown[], limit: number): Promise<Row[]> => {
+      const plan = await bounded(() => relationRead(tx, relation, ['id']));
+      const select = `${plan.select} WHERE ${where} LIMIT ${limit + 1}`;
+      const [size] = await bounded(() => tx.executeRaw<{ n: unknown; bytes: unknown }>(`/* shadow write preimage */ SELECT count(*)::int AS n, COALESCE(sum(octet_length(s::text)), 0)::text AS bytes FROM (${select}) s`, params));
+      const bytes = Number(size?.bytes ?? 0);
+      if (Number(size?.n ?? 0) > limit || bytes > MAX_FAMILY_READ_BYTES || (out.budget !== undefined && out.bytes + bytes > out.budget)) throw new Error('preimage_too_large');
+      out.bytes += bytes;
+      const rows = await bounded(() => tx.executeRaw<Row>(`/* shadow write preimage */ ${select}`, params));
       if (rows.length > limit) throw new Error('preimage_too_large');
       return rows.map((r) => ({ ...Object.fromEntries(plan.columns.map((c, i) => [c.name, r[`c${i}`] ?? null])), k0: r.k0 ?? null }));
     };
     const [page] = t.pageId !== undefined
-      ? await rowsOf('pages', 't.id::text = $1', [String(t.pageId)], 1)
+      ? await rowsOf('pages', 't.id = $1::int', [t.pageId], 1)
       : await rowsOf('pages', 't.source_id = $1 AND t.slug = $2', [t.source, t.slug], 1);
     if (!page) throw new Error('target_absent');
     const target = { id: page.k0!, source: page.source_id ?? 'default', slug: page.slug ?? '' };
     const pages = [page];
     const empty: Row[] = [];
-    let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = []; let model: string | undefined; let sourceVersion: string | undefined;
+    let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = []; let model: string | undefined; let sourceVersion: string | undefined; let txEmbedded: number[] | undefined;
     if (t.table === 'content_chunks') {
-      chunks = await rowsOf('content_chunks', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
-      if (t.sealed && chunks.length) throw new Error('chunk_seal_partial');
-      live(); model = await chunkModel(tx);
+      chunks = await rowsOf('content_chunks', 't.page_id = $1::int', [Number(target.id)], MAX_FAMILY_ROWS);
+      model = await bounded(() => chunkModel(tx));
+      // Chunks this transaction embedded already carry its start time: the primary keeps their vector against a later one of the same text (engine-sql/chunks.ts), which familyJudge checks.
+      if (within) txEmbedded = (await bounded(() => tx.executeRaw<{ chunk_index: unknown }>(`/* shadow write preimage */ SELECT chunk_index FROM content_chunks WHERE page_id = $1::int AND embedded_at IS NOT NULL AND embedded_at >= now()`, [Number(target.id)]))).map((r) => Number(r.chunk_index));
     }
-    const state = await sourceState(tx, target.source);
+    const state = await bounded(() => sourceState(tx, target.source));
     if (!state) throw new Error('target_absent');
     // The scratch store's source is active: an archived one, whose aliases the primary read hides, cannot be reproduced there.
     if (t.table === 'page_aliases' && state.archived) throw new Error('family_source_archived');
     sourceVersion = state.version;
-    if (t.table === 'tags') tags = await rowsOf('tags', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
+    if (t.table === 'tags') tags = await rowsOf('tags', 't.page_id = $1::int', [Number(target.id)], MAX_FAMILY_ROWS);
     if (t.table === 'page_aliases') {
-      live();
-      const own = await tx.executeRaw<{ alias_norm: string }>(`/* shadow write preimage */ SELECT alias_norm FROM page_aliases WHERE source_id = $1 AND slug = $2 AND origin = 'frontmatter' LIMIT ${MAX_FAMILY_ROWS + 1}`, [target.source, target.slug]);
+      const own = await bounded(() => tx.executeRaw<{ alias_norm: string }>(`/* shadow write preimage */ SELECT alias_norm FROM page_aliases WHERE source_id = $1 AND slug = $2 AND origin = 'frontmatter' LIMIT ${MAX_FAMILY_ROWS + 1}`, [target.source, target.slug]));
       if (own.length > MAX_FAMILY_ROWS) throw new Error('preimage_too_large');
       norms = [...new Set([...own.map((r) => r.alias_norm), ...(t.norms ?? [])])].sort();
       aliases = norms.length ? await rowsOf('page_aliases', `t.source_id = $1 AND t.alias_norm = ANY($2::text[]) AND t.origin = 'frontmatter'`, [target.source, norms], MAX_FAMILY_ROWS) : [];
@@ -203,12 +257,16 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
       const named = [...new Set(aliases.map((a) => a.slug).filter((s): s is string => !!s && s !== target.slug))];
       if (named.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
       if (named.length) pages.push(...await rowsOf('pages', 't.source_id = $1 AND t.slug = ANY($2::text[])', [target.source, named], MAX_PRE_PAGES));
+      // The primary alias read hides the rows of a quarantined page (pageReadFilter): its answer cannot show what the write did.
+      const ids = pages.map((p) => Number(p.k0));
+      const [hidden] = await bounded(() => tx.executeRaw<{ n: unknown }>(`/* shadow write preimage */ SELECT count(*)::int AS n FROM pages t WHERE t.id = ANY($1::int[]) AND NOT (${quarantineFilterFragment('t')})`, [ids]));
+      if (Number(hidden?.n ?? 0) > 0) throw new Error('family_alias_page_quarantined');
     }
     if (pages.some((p) => p.deleted_at)) throw new Error('soft_deleted_page');
     const named = [...new Set(pages.map((p) => p.source_id ?? 'default'))].filter((id) => id !== 'default');
-    const sources = named.length ? await rowsOf('sources', 't.id::text = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
+    const sources = named.length ? await rowsOf('sources', 't.id = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
     const bare = (rows: Row[]): Row[] => rows.map(({ k0: _key, ...rest }) => rest);
-    return { table: t.table, sources: bare(sources), pages: bare(pages), links: [], tags: bare(tags), content_chunks: bare(chunks), page_aliases: bare(aliases), norms, target, ...(model === undefined ? {} : { model }), ...(sourceVersion === undefined ? {} : { sourceVersion }) };
+    return { table: t.table, sources: bare(sources), pages: bare(pages), links: [], tags: bare(tags), content_chunks: bare(chunks), page_aliases: bare(aliases), norms, target, ...(model === undefined ? {} : { model }), ...(sourceVersion === undefined ? {} : { sourceVersion }), ...(txEmbedded?.length ? { txEmbedded } : {}) };
   };
   return within ? inSavepoint(within, read) : root.transaction(read, { readOnly: true });
 }
@@ -228,13 +286,19 @@ const PAGE_SAFE: ReadonlySet<string> = new Set(['putPage', 'updatePageContextual
  * is read the same way, since `content_chunks` is a bookkeeping table there; one with no readable table is a lone table lock), a mapped write whose
  * tables do not include it (a page write only when it is one of PAGE_SAFE or another family's; for aliases, never putPage, which can change the
  * frontmatter quarantine the alias read filters on), or (chunks, tags) a write of the family to another page; a later compared write of the same
- * family and page is replayed (`then`), except a sealed upsertChunks (`chunk_seal_partial`); a later replaceDerivedAliases leaves the frontmatter
- * rows alone. Any other is `in_transaction_later_write`.
+ * family and page is replayed (`then`), except a sealed upsertChunks (`chunk_seal_partial`) and one whose arguments could not be kept as they were
+ * when it ran (`family_args_unreadable`); a later replaceDerivedAliases leaves the frontmatter rows alone. Any other is `in_transaction_later_write`.
+ *
+ * Chunks have two more rules. The primary reads the embedding model once per process (engine-sql/chunks.ts), so any write of the transaction, before
+ * or after the sample, that may change it (`cfg` names an embedding key or is unknown, or a raw statement writes `config` or cannot be read) is
+ * `chunk_model_changed`. And within one transaction the first vector of a chunk wins over a later one of the same text (chunkEmbeddingWinner).
  */
-export function familyJudge(log: ReadonlyArray<{ name: string; key: string; args?: unknown[]; kind?: string; sql?: unknown }>, at: number, op: string, pre: FamilyPre): { bad: string | null; then: Array<[string, unknown[]]> } {
+export function familyJudge(log: ReadonlyArray<FamilyLogEntry>, at: number, op: string, pre: FamilyPre): { bad: string | null; then: Array<[string, unknown[]]> } {
   const table = FAMILY_WRITES.get(op)!;
   const own = new Set([`${table}\0${pre.target.source}\0${pre.target.slug}`, `${table}\0#${pre.target.id}`]);
   const then: Array<[string, unknown[]]> = [];
+  if (table === 'content_chunks' && log.some((w, i) => i !== at && mayChangeModel(w))) return { bad: 'chunk_model_changed', then };
+  if (log[at]?.lost) return { bad: 'family_args_unreadable', then };
   for (const [i, w] of log.entries()) {
     if (i <= at || w.kind === 'seal' || w.name === 'createVersion') continue;
     if (w.name === 'executeRaw') {
@@ -245,6 +309,7 @@ export function familyJudge(log: ReadonlyArray<{ name: string; key: string; args
     if (w.kind === 'bookkeeping') continue;
     if (FAMILY_WRITES.get(w.name) === table) {
       if (own.has(w.key)) {
+        if (w.lost) return { bad: 'family_args_unreadable', then };
         if (sealedUpsert(w.name, w.args ?? [])) return { bad: 'chunk_seal_partial', then };
         try { then.push([w.name, familyArgs(w.name, w.args ?? [])]); continue; } catch (error) { return { bad: (error as Error).message, then }; }
       }
@@ -257,7 +322,60 @@ export function familyJudge(log: ReadonlyArray<{ name: string; key: string; args
     if (tables && !tables.includes(table) && (!tables.includes('pages') || pageSafe || FAMILY_WRITES.has(w.name))) continue;
     return { bad: 'in_transaction_later_write', then };
   }
+  if (table === 'content_chunks') {
+    let first: [string, unknown[]];
+    try { first = [op, familyArgs(op, log[at]?.args ?? [])]; } catch (error) { return { bad: (error as Error).message, then }; }
+    if (chunkEmbeddingWinner(pre, [first, ...then])) return { bad: 'chunk_same_transaction_embedding', then };
+  }
   return { bad: null, then };
+}
+
+/** One write of a transaction as the sampler notes it (write-capture.ts): `cfg` the config keys a mapped write may change (null: unknown), `lost` when its arguments could not be kept. */
+export interface FamilyLogEntry { name: string; key: string; args?: unknown[]; kind?: string; sql?: unknown; cfg?: string[] | null; lost?: boolean }
+/** The config keys that pick the model or the column of a chunk's vector (chunkModel). */
+const MODEL_KEYS: ReadonlySet<string> = new Set(['embedding_model', 'search_embedding_column', 'embedding_columns']);
+/**
+ * True when a write may change what chunkModel reads. A mapped write that writes `config` names its keys (`cfg`); a raw statement is read before its
+ * kind, since the capture calls a config-only raw write bookkeeping. Unmapped members are taken not to write config (the write map lists every member
+ * that does).
+ */
+function mayChangeModel(w: FamilyLogEntry): boolean {
+  if (w.name === 'executeRaw') { const touched = rawTables(w.sql); return touched ? touched.includes('config') : w.kind !== 'bookkeeping'; }
+  if (w.cfg === undefined) return false;
+  return w.cfg === null || w.cfg.some((k) => MODEL_KEYS.has(k));
+}
+/** A pgvector value as a row read gives it (`[1,2,3]` text) or as a write passes it, as the digest the answers use; null when it cannot be read. */
+const storedDigest = (v: unknown): string | null => { try { return vectorDigest(typeof v === 'string' ? JSON.parse(v) : v); } catch { return null; } };
+/**
+ * True when a chunk write of the transaction (the sample, then the replayed later writes) gives a chunk a vector or a model other than the one it
+ * already has from this transaction, for the same text. The primary keeps the first (its `embedded_at` is the transaction's start, and a later one is
+ * not newer: engine-sql/chunks.ts); the store takes the last. A chunk this transaction embedded before the sample is in `pre.txEmbedded`.
+ */
+function chunkEmbeddingWinner(pre: FamilyPre, writes: Array<[string, unknown[]]>): boolean {
+  const held = new Map<number, { text: unknown; digest: string | null; model: unknown }>();
+  const embedded = new Set(pre.txEmbedded ?? []);
+  for (const row of pre.content_chunks) {
+    const index = Number(row.chunk_index);
+    if (embedded.has(index) && row.embedding !== null && row.embedding !== undefined) held.set(index, { text: row.chunk_text, digest: storedDigest(row.embedding), model: row.model });
+  }
+  for (const [name, raw] of writes) {
+    if (name === 'deleteChunks') { held.clear(); continue; }
+    if (name !== 'upsertChunks') continue;
+    const args = withChunkModel(name, raw, pre.model);
+    const chunks = Array.isArray(args[1]) ? args[1] as Array<Record<string, unknown>> : [];
+    const listed = new Set<number>();
+    for (const c of chunks) {
+      const index = Number(c?.chunk_index); listed.add(index);
+      const was = held.get(index);
+      if (c?.embedding !== null && c?.embedding !== undefined) {
+        const now = { text: c.chunk_text, digest: storedDigest(c.embedding), model: c.model ?? pre.model };
+        if (was && was.text === now.text) { if (was.digest === null || now.digest === null || was.digest !== now.digest || was.model !== now.model) return true; continue; }
+        held.set(index, now);
+      } else if (was && was.text !== c?.chunk_text) held.delete(index);
+    }
+    if (!sealedUpsert(name, raw)) for (const index of [...held.keys()]) if (!listed.has(index)) held.delete(index);
+  }
+  return false;
 }
 
 /** The chunk fields both engines' getChunks return, in a fixed order; ids are generated, the date is a flag and the vector a digest. */

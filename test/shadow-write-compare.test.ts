@@ -30,7 +30,7 @@ import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
-import { createWriteComparer, FAMILY_QUEUE_BOUND, FAMILY_QUEUE_BYTES, scratchRootDefault, WRITE_QUEUE_BOUND, WRITE_QUEUE_BYTES } from '../src/shadow/write-compare-child.ts';
+import { createWriteComparer, FAMILY_DRAIN_BUDGET_MS, FAMILY_QUEUE_BOUND, FAMILY_QUEUE_BYTES, REPLAY_MS_PRIOR, scratchRootDefault, WRITE_QUEUE_BOUND, WRITE_QUEUE_BYTES } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
 import { droppedWeight, MAX_DROPPED, lostPath, movedOutsideFootprint, owedPath, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
@@ -974,7 +974,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
     let release = (): void => {}; const gate = new Promise<void>((resolve) => { release = resolve; });
     let opened = 0;
     const comparer = createWriteComparer({
-      dir, tally: on.tally, alive: () => true, load: { ok: true, addon: {} } as never, scratchRoot: tmp(),
+      dir, tally: on.tally, alive: () => true, load: { ok: true, addon: {} } as never, scratchRoot: tmp(), replayMsPrior: { pilot: 0, family: 0 }, // replays here take no time, so the count bound is the one that holds (the time budget has its own test)
       openEngine: () => ({
         connect: async () => { if (opened++ === 0) await gate; }, disconnect: async () => {},
         storeFor: async () => ({ importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }),
@@ -998,6 +998,37 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
     expect(order.slice(1, 1 + WRITE_QUEUE_BOUND).every((slug) => slug.startsWith('people/pilot-'))).toBe(true); // every waiting page sample before any waiting family sample
     expect(order.slice(1 + WRITE_QUEUE_BOUND).every((slug) => slug.startsWith('people/family-'))).toBe(true);
     expect(order.slice(1 + WRITE_QUEUE_BOUND)).toEqual(Array.from({ length: FAMILY_QUEUE_BOUND - 1 }, (_, i) => `people/family-${i + 1}-example`)); // in arrival order
+  }, 30_000);
+
+  test('a family sample is admitted only while the queue ahead of it drains within FAMILY_DRAIN_BUDGET_MS at the measured replay times; past it, family_queue_full, never child_exit_deadline (p4 review, blocker 14)', async () => {
+    const dir = tmp(); const on = tallyOn(dir); let replayed = 0;
+    let release = (): void => {}; const gate = new Promise<void>((resolve) => { release = resolve; });
+    let opened = 0;
+    const comparer = createWriteComparer({
+      dir, tally: on.tally, alive: () => true, load: { ok: true, addon: {} } as never, scratchRoot: tmp(),
+      openEngine: () => ({
+        connect: async () => { if (opened++ === 0) await gate; }, disconnect: async () => {},
+        storeFor: async () => ({ importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }),
+        putPage: async () => { replayed++; }, getPage: async () => null, getLinks: async () => [],
+        addTag: async () => { replayed++; }, getTags: async () => [], pruneFrontmatterTags: async () => {},
+      }) as never,
+    });
+    const pilot = (n: number): WriteEvent => ({ t: 'write', op: 'putPage', args: encodeArgs([`people/pilot-${n}-example`, { type: 'person', title: 'P', compiled_truth: 'P.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } });
+    const family = (n: number): WriteEvent => ({ t: 'write', op: 'addTag', fam: 'tags', args: encodeArgs([`people/family-${n}-example`, 'x']) as unknown[], pre: { table: 'tags', sources: [], pages: [], links: [], tags: [], content_chunks: [], page_aliases: [], norms: [], target: { id: '1', source: 'default', slug: `people/family-${n}-example` } } as never, post: { tags: ['x'], claims: [['x', 'added']] } } as WriteEvent);
+    comparer.handle(pilot(0)); // starts, and waits at the gate
+    while (opened === 0) await new Promise((r) => setTimeout(r, 5));
+    const PILOTS = 100; const FAMILIES = 400;
+    for (let n = 1; n <= PILOTS; n++) comparer.handle(pilot(n));
+    for (let n = 0; n < FAMILIES; n++) comparer.handle(family(n));
+    release();
+    await comparer.idle();
+    const t = on.counts();
+    const admitted = Math.floor((FAMILY_DRAIN_BUDGET_MS - (1 + PILOTS) * REPLAY_MS_PRIOR.pilot) / REPLAY_MS_PRIOR.family); // the running page sample and 100 waiting ones are ahead (42 ms each), then 50 ms per family sample
+    expect(admitted).toBeLessThan(FAMILY_QUEUE_BOUND); // the time budget, not the count bound, is what refuses here
+    expect(t.uncomparable_by_reason.family_queue_full).toBe(FAMILIES - admitted);
+    expect(t.uncomparable_by_reason.queue_full).toBeUndefined();
+    expect(t.uncomparable_by_reason.child_exit_deadline).toBeUndefined();
+    expect(replayed).toBe(1 + PILOTS + admitted);
   }, 30_000);
 
   test('family samples never hold more than half the queue bytes: a large family line past FAMILY_QUEUE_BYTES is family_queue_full and a page sample still finds room', async () => {

@@ -27,10 +27,19 @@ export const WRITE_QUEUE_BOUND = 256;
  * Chunk, tag and alias samples (write-families.ts) waiting, held apart from the page and link samples above: a sync sends about four family samples per page, which filled the
  * shared queue and shed page and link samples. A page or link sample always replays before a waiting family sample and has the whole WRITE_QUEUE_BOUND to itself; a family
  * sample past this bound, or past FAMILY_QUEUE_BYTES of waiting family lines, is counted `uncomparable` / `family_queue_full`. Family lines count toward WRITE_QUEUE_BYTES too, but never
- * hold more than half of it, so page and link samples always keep 8 MiB. A full sync of a few hundred pages queues several hundred family samples at once; a family replay is
- * a few ms, so 1024 drain well inside the exit deadline (a sample still waiting at the deadline is `child_exit_deadline`).
+ * hold more than half of it, so page and link samples always keep 8 MiB. A full sync of a few hundred pages queues several hundred family samples at once, and a family replay is
+ * not cheap: each opens a scratch store, imports the preimage, writes and reads back (about 40-55 ms, like a page replay), so 1024 would take most of a minute. The bound that
+ * holds is time (FAMILY_DRAIN_BUDGET_MS): a family sample is admitted only while the queue ahead of it is expected to drain within it.
  */
 export const FAMILY_QUEUE_BOUND = 1024;
+/**
+ * The longest a queued family sample may expect to wait, counted from its arrival: half the child's 30 s exit deadline (child.ts SHADOW_CHILD_EXIT_DEADLINE_MS), so the page
+ * and link samples (at most WRITE_QUEUE_BOUND, about 11 s) still fit behind it. The wait is the samples ahead (page and link ones first) times each kind's mean replay time,
+ * measured as replays run (REPLAY_MS_PRIOR until then). A family sample past it is `family_queue_full`, never left to reach the deadline as `child_exit_deadline`.
+ */
+export const FAMILY_DRAIN_BUDGET_MS = 15_000;
+/** The mean replay time each kind starts from, measured on the scratch store (a page replay about 42 ms, a chunk, tag or alias replay 42-53 ms). */
+export const REPLAY_MS_PRIOR = { pilot: 42, family: 50 } as const;
 export const WRITE_QUEUE_BYTES = 16 * 1024 * 1024;
 export const FAMILY_QUEUE_BYTES = WRITE_QUEUE_BYTES / 2;
 export const WRITE_COMPARE_TIMEOUT_MS = 30_000;
@@ -46,6 +55,8 @@ export interface WriteComparerDeps {
   timeoutMs?: number;
   /** Where scratch stores are made; default `scratchRootDefault()` (a seam for tests). */
   scratchRoot?: string;
+  /** The mean replay time each kind starts from; default REPLAY_MS_PRIOR (a seam for tests of the count bound). */
+  replayMsPrior?: { pilot: number; family: number };
 }
 
 /**
@@ -88,6 +99,7 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
   let runs = 0;
   let wedged = false;
   const waiting = new Set<WriteEvent>(); // queued replays that have not started
+  const replayMs: { pilot: number; family: number } = { ...(d.replayMsPrior ?? REPLAY_MS_PRIOR) }; // each kind's mean replay time, moved a fifth of the way toward each replay that runs to its end
 
   async function replay(event: WriteEvent): Promise<Verdict> {
     if (!d.load.ok) return ['uncomparable', 'addon_unavailable'];
@@ -139,11 +151,14 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       if (wedged) verdict = ['uncomparable', 'scratch_wedged'];
       else if (!d.tally.begin()) verdict = ['uncomparable', 'mark_unwritten']; // the in-flight mark is not on disk, so no replay runs: its verdict could be lost
       else {
+        const started = Date.now(); const opened = runs;
         const work = replay(event);
         verdict = await new Promise<Verdict>((resolve, reject) => {
           const timer = setTimeout(() => { wedged = true; resolve(['uncomparable', 'timeout']); }, d.timeoutMs ?? WRITE_COMPARE_TIMEOUT_MS);
           work.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
         });
+        const kind = event.fam ? 'family' : 'pilot';
+        if (runs > opened && verdict[1] !== 'timeout') replayMs[kind] += (Date.now() - started - replayMs[kind]) / 5;
       }
     } catch (error) {
       d.onError?.('write', error);
@@ -167,6 +182,7 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       const fam = !!event.fam;
       if (fam ? familyQueued >= FAMILY_QUEUE_BOUND : queued >= WRITE_QUEUE_BOUND) { d.tally.note('uncomparable', fam ? 'family_queue_full' : 'queue_full', 1, false, 1, ownQ); return; }
       if (fam && familyBytes + bytes > FAMILY_QUEUE_BYTES) { d.tally.note('uncomparable', 'family_queue_full', 1, false, 1, ownQ); return; }
+      if (fam && queued * replayMs.pilot + (familyQueued + 1) * replayMs.family > FAMILY_DRAIN_BUDGET_MS) { d.tally.note('uncomparable', 'family_queue_full', 1, false, 1, ownQ); return; }
       if (queuedBytes + bytes > WRITE_QUEUE_BYTES) { d.tally.note('uncomparable', 'queue_full', 1, false, 1, ownQ); return; }
       ownQualifying.set(event, ownQ); queuedSize.set(event, bytes);
       if (fam) { familyQueued++; familyBytes += bytes; familyQueue.push(event); } else { queued++; pilotQueue.push(event); }

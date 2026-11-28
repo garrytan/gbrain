@@ -15,7 +15,7 @@
  *    races a backlog in a real pipe.
  * 4. No production seam: it uses only the CLI, the MCP SDK client and the status JSON.
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
 import { closeSync, existsSync, mkdtempSync, openSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -181,4 +181,134 @@ const BURST_IN_FLIGHT = 4;
     expect(owedLeft()).toEqual([]);
     expect(w.comparable).toBeGreaterThan(before.comparable);
   }, 300_000);
+});
+
+/**
+ * Chunk, tag and alias samples on a real Postgres primary (the pass-4 review of 62060d9aec). Each test is red on 62060d9aec and green after the fix.
+ * 1. Protects: every family preimage read uses the page's index (blocker 7); and a family answer another process changed is never a match or a false
+ *    difference: outside a transaction there is no fence (family_unfenced), and inside one the generation fence makes it moved or uncomparable (blocker 6).
+ * 2. Regression it catches: a text cast on an integer key (a sequential scan of content_chunks per sample), or a read-back that trusts what it reads.
+ * 3. The PGLite twin (test/shadow-write-compare-families.test.ts) cannot show either: one process, no planner choice on a small table.
+ * 4. Seams: a proxy over the engine records the preimage statements; a spy runs the foreign write on its own connection.
+ */
+(hasDatabase() ? describe : describe.skip)('family samples on Postgres (p4 review)', () => {
+  let other: ReturnType<typeof postgres> | undefined;
+  beforeAll(async () => {
+    template = await persistencePostgresTemplate(process.env.DATABASE_URL!);
+    if (HAVE_ADDON) addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+  }, 120_000);
+  afterAll(async () => { await template.dispose(); });
+  beforeEach(async () => {
+    ({ engine, close } = await template.clone());
+    const [{ db }] = await engine.executeRaw<{ db: string }>('SELECT current_database() AS db');
+    const url = new URL(process.env.DATABASE_URL!); url.pathname = `/${db}`;
+    other = postgres(url.toString(), { max: 1, prepare: false });
+  }, 60_000);
+  afterEach(async () => {
+    await other?.end(); other = undefined;
+    await close();
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+  const tmp = (): string => { const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-families-pg-')); dirs.push(dir); return dir; };
+  const page = (title: string) => ({ type: 'person', title, compiled_truth: `${title} works here.`, timeline: '' }) as never;
+  async function rig() {
+    const { createWriteSampler } = await import('../../src/shadow/write-capture.ts');
+    const { wrapShadowEngine } = await import('../../src/shadow/wrapper.ts');
+    const { newMirrorCounters } = await import('../../src/shadow/mirror.ts');
+    const inbox: Array<Record<string, unknown>> = [];
+    const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true } as never);
+    const wrapped = wrapShadowEngine(engine, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as typeof engine;
+    return { inbox, wrapped, settle: () => sampler.settle(10_000) };
+  }
+  const evidence = (inbox: Array<Record<string, unknown>>) => inbox.map((e) => [e.op, e.outcome ?? 'sampled', e.reason ?? e.family ?? null]);
+  async function replay(events: Array<Record<string, unknown>>, tamper?: (e: Record<string, unknown>) => void) {
+    const { createWriteComparer } = await import('../../src/shadow/write-compare-child.ts');
+    const { tallyOn } = await import('../helpers/shadow-write-compare-scenarios.ts');
+    for (const e of events) tamper?.(e);
+    const dir = tmp(); const on = tallyOn(dir);
+    const comparer = createWriteComparer({ dir, tally: on.tally, alive: () => true, load: { ok: true, addon: addon! } as never, scratchRoot: tmp() });
+    for (const e of events) comparer.handle(e as never);
+    await comparer.idle();
+    return on.counts() as { family_comparable?: Record<string, number>; family_unexplained_difference?: Record<string, number>; uncomparable_by_reason: Record<string, number> };
+  }
+
+  test('every family preimage statement on content_chunks, tags and pages uses an index, never a sequential scan (blocker 7)', async () => {
+    const { familyTarget, readFamilyPreimage } = await import('../../src/shadow/write-families.ts');
+    const PAGES = 400; const PER = 50;
+    for (let i = 0; i < PAGES; i++) await engine.putPage(`b1/page-${i}`, page(`B1 Page ${i}`));
+    await engine.executeRaw(`INSERT INTO content_chunks (page_id, chunk_index, chunk_text, chunk_source) SELECT p.id, g, 'chunk ' || g || ' of ' || p.slug || repeat(' filler', 40), 'compiled_truth' FROM pages p, generate_series(0, ${PER - 1}) g WHERE p.slug LIKE 'b1/%' ON CONFLICT DO NOTHING`);
+    await engine.executeRaw(`INSERT INTO tags (page_id, tag) SELECT p.id, 'b1-tag-' || g FROM pages p, generate_series(0, ${PER - 1}) g WHERE p.slug LIKE 'b1/%' ON CONFLICT DO NOTHING`);
+    for (const rel of ['content_chunks', 'tags', 'pages']) await engine.executeRaw(`ANALYZE ${rel}`);
+    const seen: Array<[string, unknown[]]> = [];
+    const spyTx = (tx: object): object => new Proxy(tx, { get(t, k) { const v = Reflect.get(t, k); if (k === 'executeRaw') return (sql: string, params?: unknown[]) => { seen.push([sql, params ?? []]); return (v as Function).call(t, sql, params); }; return typeof v === 'function' ? v.bind(t) : v; } });
+    const root = new Proxy(engine, { get(t, k) { const v = Reflect.get(t, k); if (k === 'transaction') return (fn: (tx: object) => unknown, o?: unknown) => (v as Function).call(t, (tx: object) => fn(spyTx(tx)), o); return typeof v === 'function' ? v.bind(t) : v; } }) as typeof engine;
+    const slug = `b1/page-${PAGES - 1}`;
+    await readFamilyPreimage(root, familyTarget('deleteChunks', [slug]), 2_000);
+    await readFamilyPreimage(root, familyTarget('addTag', [slug, 'x']), 2_000);
+    const reads = seen.filter(([sql]) => sql.includes('shadow write preimage') && /\b(content_chunks|tags|pages)\b/.test(sql) && !/pg_current_snapshot/.test(sql));
+    expect(reads.length).toBeGreaterThan(0);
+    const scans: Array<{ sql: string; plan: string }> = [];
+    for (const [sql, params] of reads) {
+      const plan = (await engine.executeRaw<Record<string, string>>(`EXPLAIN (COSTS OFF) ${sql.replace('/* shadow write preimage */', '')}`, params)).map((r) => Object.values(r)[0]).join('\n');
+      if (/Seq Scan on (content_chunks|tags|pages)\b/.test(plan)) scans.push({ sql, plan });
+    }
+    expect(scans).toEqual([]);
+  }, 240_000);
+
+  test('a tag write outside a transaction is family_unfenced: another process could change the answer between the preimage and the read-back unseen (blocker 6)', async () => {
+    await engine.putPage('b2/page', page('B2 Page'));
+    const { inbox, wrapped, settle } = await rig();
+    await wrapped.addTag('b2/page', 'b2-new'); await settle();
+    expect(evidence(inbox)).toEqual([['addTag', 'uncomparable', 'family_unfenced']]);
+  }, 120_000);
+
+  (HAVE_ADDON ? test : test.skip)('another connection removes the added tag between the commit and the read-back: moved or uncomparable, never a family difference, and a Rust add that did nothing is never a match (blocker 6)', async () => {
+    await engine.putPage('b2/page', page('B2 Page'));
+    await engine.addTag('b2/page', 'keep');
+    const [{ id }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'b2/page'`);
+    const { inbox, wrapped, settle } = await rig();
+    // The spy sits on the root engine, and a transaction engine inherits it (Object.create): a call from inside a transaction (a savepoint) goes on to the real member.
+    const real = Object.getPrototypeOf(engine).transaction as (...a: unknown[]) => Promise<unknown>; let committed = false; let raced = 0;
+    const spy = spyOn(engine, 'transaction').mockImplementation((async function (this: unknown, fn: never, o?: { readOnly?: boolean }) {
+      if (this !== engine) return real.call(this, fn, o);
+      if (!o?.readOnly) { const out = await real.call(engine, fn, o); committed = true; return out; } // the write transaction
+      if (committed && raced++ === 0) await other!.unsafe(`DELETE FROM tags WHERE page_id = $1 AND tag = 'b2-new'`, [id]); // a second process, after the commit, before the read-back
+      return real.call(engine, fn, o);
+    }) as never);
+    try {
+      await wrapped.transaction(async (tx) => { await tx.addTag('b2/page', 'b2-new'); });
+      await settle();
+    } finally { spy.mockRestore(); }
+    expect(raced).toBeGreaterThan(0);
+    const sampled = inbox.filter((e) => e.outcome === undefined);
+    const honest = await replay(JSON.parse(JSON.stringify(sampled)));
+    const noop = await replay(JSON.parse(JSON.stringify(sampled)), (e) => { const a = e.args as unknown[]; e.args = [a[0], 'keep', ...a.slice(2)]; });
+    expect(honest.family_unexplained_difference ?? {}).toEqual({});
+    expect(honest.family_comparable ?? {}).toEqual({});
+    expect(noop.family_comparable ?? {}).toEqual({});
+  }, 240_000);
+
+  (HAVE_ADDON ? test : test.skip)('control: with no other writer, a tag write inside a transaction passes the fence and compares (its own savepoints are not a foreign write) (blocker 6)', async () => {
+    await engine.putPage('b2/page', page('B2 Page'));
+    const { inbox, wrapped, settle } = await rig();
+    await wrapped.transaction(async (tx) => { await tx.addTag('b2/page', 'b2-new'); });
+    await settle();
+    expect(evidence(inbox).map(([op, outcome]) => [op, outcome])).toEqual([['addTag', 'sampled']]);
+    const counts = await replay(JSON.parse(JSON.stringify(inbox)));
+    expect(counts.family_comparable ?? {}).toEqual({ tags: 1 });
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+  }, 120_000);
+
+  test('another connection commits a write while the transaction is open: family_concurrent_write, never compared (blocker 6)', async () => {
+    await engine.putPage('b2/page', page('B2 Page'));
+    await engine.putPage('b2/other', page('B2 Other'));
+    const [{ id }] = await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'b2/other'`);
+    const { inbox, wrapped, settle } = await rig();
+    await wrapped.transaction(async (tx) => {
+      await tx.addTag('b2/page', 'b2-new');
+      await other!.unsafe(`INSERT INTO tags (page_id, tag) VALUES ($1, 'foreign')`, [id]); // commits on its own connection before this transaction does (another page: no lock wait on this one)
+    });
+    await settle();
+    expect(evidence(inbox)).toEqual([['addTag', 'uncomparable', 'family_concurrent_write']]);
+  }, 120_000);
 });

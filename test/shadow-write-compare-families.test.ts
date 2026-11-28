@@ -14,7 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, te
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { configureGateway, requireConfig, resetGateway } from '../src/core/ai/gateway.ts';
+import { _clearGatewayForTests, configureGateway, requireConfig, resetGateway } from '../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -92,9 +92,8 @@ async function comparedOnce(table: string, act: (e: BrainEngine) => Promise<unkn
 }
 
 (HAVE_ADDON ? describe : describe.skip)('each compared member is replayed on a scratch Rust store and counted under its table', () => {
-  test('upsertChunks (with a vector, and the seal stamp the store does not take left out)', async () => {
-    const [e] = await comparedOnce('content_chunks', (w) => w.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1)), chunk(1, 'She joined Acme.')], { sealChunkerVersion: 3 } as never));
-    expect(JSON.stringify(e!.args)).not.toContain('sealChunkerVersion');
+  test('upsertChunks (with a vector)', async () => {
+    await comparedOnce('content_chunks', (w) => w.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1)), chunk(1, 'She joined Acme.')]));
   }, 60_000);
   test('upsertChunks over chunks the page already has', async () => {
     await comparedOnce('content_chunks', (w) => w.upsertChunks(ALICE, [chunk(0, 'Alice now runs two teams.')]), () => primary.upsertChunks(ALICE, [chunk(0, 'old'), chunk(1, 'older')]));
@@ -274,15 +273,26 @@ describe('a compared member that cannot be copied is uncomparable with its reaso
     await primary.setConfig('search_embedding_column', 'embedding_voyage');
     expect(await reasonOf((w) => w.upsertChunks(ALICE, [chunk(0, 'a')]))).toEqual([['upsertChunks', 'uncomparable', 'chunk_embedding_column']]);
   });
-  test('chunk_seal_partial: a sealed upsert over a page that has chunks (the primary keeps the chunks it does not list)', async () => {
+  // The seal stamp (every markdown import): the Rust store refuses the option, so the write is counted capability_missing with that reason and
+  // never replayed, on a page with chunks or without, and the primary write runs as it would.
+  const familyOf = async (act: (w: BrainEngine) => Promise<unknown>): Promise<unknown[]> => {
+    const { inbox, wrapped, settle } = rig();
+    await act(wrapped); await settle();
+    return inbox.map((e) => [e.op, e.outcome, (e as { family?: string }).family]);
+  };
+  test('content_chunks:rust_option_missing: a sealed upsert over a page that has chunks (the primary keeps the chunks it does not list)', async () => {
     await primary.upsertChunks(ALICE, [chunk(0, 'kept'), chunk(1, 'old')]);
-    expect(await reasonOf((w) => w.upsertChunks(ALICE, [chunk(1, 'new')], { sealChunkerVersion: 3 } as never))).toEqual([['upsertChunks', 'uncomparable', 'chunk_seal_partial']]);
+    expect(await familyOf((w) => w.upsertChunks(ALICE, [chunk(1, 'new')], { sealChunkerVersion: 3 } as never))).toEqual([['upsertChunks', 'capability_missing', 'content_chunks:rust_option_missing']]);
     expect((await primary.getChunks(ALICE, { includeUnsealed: true })).map((c) => c.chunk_text)).toEqual(['kept', 'new']);
   });
-  test('chunk_seal_partial: a sealed upsert of no chunks over a page that has chunks (the primary writes nothing)', async () => {
+  test('content_chunks:rust_option_missing: a sealed upsert of no chunks over a page that has chunks (the primary writes nothing)', async () => {
     await primary.upsertChunks(ALICE, [chunk(0, 'kept')]);
-    expect(await reasonOf((w) => w.upsertChunks(ALICE, [], { sealChunkerVersion: 3 } as never))).toEqual([['upsertChunks', 'uncomparable', 'chunk_seal_partial']]);
+    expect(await familyOf((w) => w.upsertChunks(ALICE, [], { sealChunkerVersion: 3 } as never))).toEqual([['upsertChunks', 'capability_missing', 'content_chunks:rust_option_missing']]);
     expect((await primary.getChunks(ALICE, { includeUnsealed: true })).map((c) => c.chunk_text)).toEqual(['kept']);
+  });
+  test('content_chunks:rust_option_missing: a sealed upsert over a page with no chunks is never comparable either', async () => {
+    await primary.deleteChunks(ALICE);
+    expect(await familyOf((w) => w.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1))], { sealChunkerVersion: 3 } as never))).toEqual([['upsertChunks', 'capability_missing', 'content_chunks:rust_option_missing']]);
   });
   test('family_target_unreadable: a page id that is not a whole number', async () => {
     expect(await reasonOf((w) => w.addPageTagsById(1.5, ['x']))).toEqual([['addPageTagsById', 'uncomparable', 'family_target_unreadable']]);
@@ -353,11 +363,12 @@ describe('a compared member that cannot be copied is uncomparable with its reaso
     const { counts } = await replay(sampledOf(inbox));
     expect(counts.family_comparable).toEqual({ content_chunks: 1 });
   }, 60_000);
-  test('a later sealed upsert of the same page\'s chunks is not replayed: both samples are chunk_seal_partial', async () => {
+  test('a later sealed upsert of the same page\'s chunks is not replayed: the first sample is chunk_seal_partial, the sealed one capability_missing', async () => {
     const { inbox, wrapped, settle } = rig();
     await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'a'), chunk(1, 'b')]); await tx.upsertChunks(ALICE, [chunk(1, 'c')], { sealChunkerVersion: 3 } as never); });
     await settle();
-    expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['upsertChunks', 'uncomparable', 'chunk_seal_partial'], ['upsertChunks', 'uncomparable', 'chunk_seal_partial']]);
+    // The sealed write is counted when it runs; the first sample when the transaction commits.
+    expect(inbox.map((e) => [e.op, e.outcome, e.reason ?? (e as { family?: string }).family])).toEqual([['upsertChunks', 'capability_missing', 'content_chunks:rust_option_missing'], ['upsertChunks', 'uncomparable', 'chunk_seal_partial']]);
   }, 60_000);
   test('a later page write makes an alias sample uncomparable: it can change the quarantine the alias read filters on', async () => {
     const { inbox, wrapped, settle } = rig();
@@ -451,4 +462,209 @@ describe('the pilot is unchanged', () => {
     expect(sampled.map((e) => [e.op, (e as { fam?: string }).fam])).toEqual([['putPage', undefined]]);
     expect(inbox.filter((e) => e.op === 'addTag')).toEqual([]);
   });
+});
+
+/**
+ * The pass-4 review of 62060d9aec: one test per finding, each red on 62060d9aec and green after the fix (A1c and A4a are controls, green on both).
+ * Each asserts the outcome the review asked for: a sample that cannot prove its answer is uncomparable with a named reason, never a match or a false difference.
+ */
+const evidence = (inbox: WriteEvent[]) => inbox.map((e) => [e.op, e.outcome ?? 'sampled', (e as { reason?: string; family?: string }).reason ?? (e as { family?: string }).family ?? null]);
+async function replayWithErrors(events: WriteEvent[], tamper: (e: WriteEvent) => void): Promise<{ counts: Counts; errors: string[] }> {
+  for (const e of events) tamper(e);
+  const dir = tmp(); const on = tallyOn(dir); const errors: string[] = [];
+  const comparer = createWriteComparer({ dir, tally: on.tally, alive: () => true, load: { ok: true, addon: addon! } as never, scratchRoot: tmp(), onError: (_w, e) => { errors.push(String((e as Error)?.message ?? e)); } });
+  for (const e of events) comparer.handle(e);
+  await comparer.idle();
+  return { counts: on.counts() as Counts, errors };
+}
+const person = (title: string, extra: Record<string, unknown> = {}) => ({ type: 'person', title, compiled_truth: `${title} works here.`, timeline: '', ...extra }) as never;
+
+(HAVE_ADDON ? describe : describe.skip)('two embeddings of the same chunk text in one transaction (p4 review, blocker 2)', () => {
+  test('both writes sampled: the primary keeps the first embedding, which a replay cannot reproduce, so it is never a family difference', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1))]); await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(2))]); });
+    await settle();
+    expect(evidence(inbox)).toEqual([['upsertChunks', 'uncomparable', 'chunk_same_transaction_embedding'], ['upsertChunks', 'uncomparable', 'chunk_same_transaction_embedding']]); // judged at the commit: nothing is sent to replay
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    expect(counts.family_comparable ?? {}).toEqual({});
+  }, 120_000);
+  test('control: the same embedding written twice in one transaction still compares clean', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1))]); await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1))]); });
+    await settle();
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    expect(counts.family_comparable).toEqual({ content_chunks: 2 });
+  }, 120_000);
+  test('only the second write sampled: the unsampled first embedding is in the preimage, and the sample is never a family difference', async () => {
+    const seq = [1, 0]; let n = 0; // the first upsertChunks is not sampled, the second is
+    const inbox: WriteEvent[] = [];
+    const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, random: () => (n < seq.length ? seq[n++]! : 1) } as never);
+    const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, writes: sampler }) as BrainEngine;
+    await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1))]); await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(2))]); });
+    await sampler.settle(10_000);
+    expect(evidence(inbox)).toEqual([['upsertChunks', 'uncomparable', 'chunk_same_transaction_embedding']]);
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+  }, 120_000);
+});
+
+(HAVE_ADDON ? describe : describe.skip)('the embedding model changes inside the transaction (p4 review, blockers 3 and 4)', () => {
+  beforeEach(() => { _clearGatewayForTests(); }); // no gateway: the chunk model comes from config
+  afterEach(() => { resetGateway(); });
+  test('a config change between two model-less upserts: chunk_model_changed, never a family difference', async () => {
+    await primary.setConfig('embedding_model', 'old-model');
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => {
+      await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.'), chunk(1, 'She joined Acme.')]);
+      await tx.setConfig('embedding_model', 'new-model');
+      await tx.upsertChunks(ALICE, [chunk(0, 'Alice now runs two teams.'), chunk(1, 'She joined Acme.')]);
+    });
+    await settle();
+    expect(evidence(inbox).filter((e) => e[0] === 'upsertChunks')).toEqual([['upsertChunks', 'uncomparable', 'chunk_model_changed'], ['upsertChunks', 'uncomparable', 'chunk_model_changed']]);
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    expect(counts.family_comparable ?? {}).toEqual({});
+  }, 120_000);
+  test('a delete, a config change, then a model-less upsert: chunk_model_changed, never a family difference', async () => {
+    await primary.setConfig('embedding_model', 'old-model');
+    await primary.upsertChunks(ALICE, [chunk(0, 'old text')]);
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => {
+      await tx.deleteChunks(ALICE);
+      await tx.setConfig('embedding_model', 'new-model');
+      await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.')]);
+    });
+    await settle();
+    expect(evidence(inbox).filter((e) => e[0] !== 'setConfig')).toEqual([['deleteChunks', 'uncomparable', 'chunk_model_changed'], ['upsertChunks', 'uncomparable', 'chunk_model_changed']]);
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    expect(counts.family_comparable ?? {}).toEqual({});
+  }, 120_000);
+});
+
+(HAVE_ADDON ? describe : describe.skip)('a write Rust rejects, or the shadow cannot replay, is never comparable (p4 review, blocker 5)', () => {
+  test('control: the Rust store rejects upsertChunks with sealChunkerVersion before it writes (rust_write_failed, named)', async () => {
+    const { decodeValue, encodeArgs } = await import('../src/shadow/codec.ts');
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.')]);
+    await settle();
+    const { counts, errors } = await replayWithErrors(sampledOf(inbox), (e) => { const [slug, chunks, o] = decodeValue(e.args) as unknown[]; e.args = encodeArgs([slug, chunks, { ...(o as object ?? {}), sealChunkerVersion: 3 }]) as unknown[]; });
+    expect(counts.uncomparable_by_reason).toEqual({ rust_write_failed: 1 });
+    expect(counts.family_comparable ?? {}).toEqual({});
+    expect(errors.join(' ')).toContain('sealChunkerVersion');
+  }, 120_000);
+  test('an importer-shaped sealed upsert is a missing capability with its reason, never family_comparable', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.'), chunk(1, 'She joined Acme.')], { sealChunkerVersion: 3 } as never);
+    await settle();
+    expect(evidence(inbox)).toEqual([['upsertChunks', 'capability_missing', 'content_chunks:rust_option_missing']]);
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_comparable ?? {}).toEqual({});
+  }, 120_000);
+});
+
+(HAVE_ADDON ? describe : describe.skip)('a later call argument mutated after the call returned (p4 review, blocker 9)', () => {
+  test('a tag array changed after addPageTagsById inside the transaction: the logged write is a copy, so no family difference', async () => {
+    const id = await pageId(ALICE);
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => {
+      await tx.addTag(ALICE, 'one');
+      const tags = ['x'];
+      await tx.addPageTagsById(id, tags);
+      tags[0] = 'mutated-after-call';
+    });
+    await settle();
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    expect(counts.family_comparable).toEqual({ tags: 2 }); // the addTag and the addPageTagsById of the copied ['x']
+  }, 120_000);
+});
+
+(HAVE_ADDON ? describe : describe.skip)('the family target is the page the primary writes (p4 review, blocker 10)', () => {
+  test('addTag to a legacy mixed-case page with a lowercase twin: the preimage is the mixed-case page, and no family difference', async () => {
+    await primary.putPage('people/legacy-twin', person('Legacy Twin Upper'));
+    await primary.executeRaw(`UPDATE pages SET slug = 'people/Legacy-Twin' WHERE slug = 'people/legacy-twin'`);
+    await primary.putPage('people/legacy-twin', person('Legacy Twin Lower'));
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.addTag('people/Legacy-Twin', 'b3-tag');
+    await settle();
+    const tagged = await primary.executeRaw<{ slug: string }>(`SELECT p.slug FROM tags t JOIN pages p ON p.id = t.page_id WHERE t.tag = 'b3-tag'`);
+    expect(tagged.map((r) => r.slug)).toEqual(['people/Legacy-Twin']);
+    const sampled = sampledOf(inbox);
+    expect((sampled[0]?.pre as { target?: { slug: string } } | undefined)?.target?.slug).toBe('people/Legacy-Twin');
+    const { counts } = await replay(sampled);
+    expect(counts.family_unexplained_difference ?? {}).toEqual({});
+  }, 120_000);
+  test('upsertChunks with a decomposed (NFD) slug of an existing NFC page is sampled, not target_absent', async () => {
+    await primary.putPage('people/jos\u00e9-example', person('Jose Example'));
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.upsertChunks('people/jose\u0301-example', [{ chunk_index: 0, chunk_text: 'Jose writes code.', chunk_source: 'compiled_truth' }]);
+    await settle();
+    expect(evidence(inbox)).toEqual([['upsertChunks', 'sampled', null]]);
+  }, 120_000);
+});
+
+(HAVE_ADDON ? describe : describe.skip)('an alias write to a quarantined page (p4 review, blocker 11)', () => {
+  test('the read-back hides the page either way, so the sample is uncomparable, and a replay that dropped the alias is never a match', async () => {
+    await primary.putPage(ALICE, person('Alice Example', { frontmatter: { quarantine: true } }));
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.setPageAliases(ALICE, 'default', ['b4 alias']);
+    await settle();
+    const stored = await primary.executeRaw<{ alias_norm: string }>(`SELECT alias_norm FROM page_aliases WHERE slug = $1`, [ALICE]);
+    expect(stored.map((r) => r.alias_norm)).toContain('b4 alias');
+    const sampled = sampledOf(inbox);
+    const honest = await replay(JSON.parse(JSON.stringify(sampled)));
+    const broken = await replay(JSON.parse(JSON.stringify(sampled)), (e) => { e.args = [e.args![0], e.args![1], []] as never; });
+    expect(broken.counts.family_comparable ?? {}).toEqual({});
+    expect(honest.counts.family_comparable ?? {}).toEqual({});
+    expect(evidence(inbox)).toEqual([['setPageAliases', 'uncomparable', 'family_alias_page_quarantined']]);
+  }, 120_000);
+});
+
+(HAVE_ADDON ? describe : describe.skip)('the preimage size cap applies before the rows are read (p4 review, blocker 8)', () => {
+  test('a page with 1,000 embedded chunks: the preimage read refuses as preimage_too_large instead of holding the rows, alone and in a transaction', async () => {
+    const { familyTarget, readFamilyPreimage } = await import('../src/shadow/write-families.ts');
+    const wide = (seed: number): Float32Array => { const v = new Float32Array(1536); for (let i = 0; i < v.length; i++) v[i] = Math.sin(i * 0.37 + seed) * 0.123456789; return v; };
+    const chunks = Array.from({ length: 1000 }, (_, i) => ({ chunk_index: i, chunk_text: `Chunk ${i} of Alice. `.repeat(20), chunk_source: 'compiled_truth' as const, embedding: wide(i), model: 'text-embedding-3-large', token_count: 80 }));
+    await primary.upsertChunks(ALICE, chunks);
+    let read: unknown; let refused = '';
+    try { read = await readFamilyPreimage(primary, familyTarget('deleteChunks', [ALICE]), 2_000); } catch (error) { refused = (error as Error).message; }
+    expect(read === undefined ? 0 : Buffer.byteLength(JSON.stringify(read))).toBeLessThanOrEqual(512 * 1024);
+    expect(refused).toBe('preimage_too_large');
+    const one = rig();
+    await one.wrapped.deleteChunks(ALICE); await one.settle();
+    expect(evidence(one.inbox)).toEqual([['deleteChunks', 'uncomparable', 'preimage_too_large']]);
+    const others = ['people/b5-one-example', 'people/b5-two-example'];
+    for (const s of others) { await primary.putPage(s, person(s)); await primary.upsertChunks(s, chunks); }
+    await primary.upsertChunks(ALICE, chunks);
+    const tx = rig();
+    await tx.wrapped.transaction(async (t) => { for (const s of [ALICE, ...others]) await t.deleteChunks(s); });
+    await tx.settle();
+    expect(evidence(tx.inbox)).toEqual([ALICE, ...others].map(() => ['deleteChunks', 'uncomparable', 'preimage_too_large']));
+  }, 240_000);
+});
+
+describe('family samples hold at most half the serving budget (p4 review, blocker 12)', () => {
+  test('a burst of family sample lines cannot fill the outstanding-sample budget: the next page sample is still accepted', async () => {
+    const { EventEmitter } = await import('node:events');
+    const { PassThrough } = await import('node:stream');
+    const { ShadowSupervisor } = await import('../src/shadow/supervisor.ts');
+    class HeldPipeChild extends EventEmitter { // the child is busy replaying: its pipe holds every line and reports no drain
+      stdin = Object.assign(new EventEmitter(), { writable: true, destroyed: false, writableLength: 0, unref() {}, write: (_line: string, _cb: (error?: Error | null) => void): boolean => false, end: () => {} });
+      stdout = Object.assign(new PassThrough(), { unref() {} });
+      pid = 4343;
+      unref() {}
+      kill() { return true; }
+    }
+    const sup = new ShadowSupervisor({ dir: tmp(), argv: ['g'], spawn: (() => new HeldPipeChild()) as never, recordFault: () => {}, stillEnabled: () => true, owedWindowMs: 0, retryMs: 10 } as never); // default maxBufferedBytes (8 MiB)
+    try {
+      const famLine = (i: number) => `${JSON.stringify({ t: 'write', op: 'upsertChunks', fam: 'content_chunks', i, pad: 'x'.repeat(500 * 1024) })}\n`;
+      let accepted = 0;
+      for (let i = 0; i < 20; i++) { if (sup.send(famLine(i))) accepted++; await new Promise((r) => setImmediate(r)); }
+      expect(accepted).toBeLessThan(20);
+      expect(sup.send(`${JSON.stringify({ t: 'write', op: 'putPage', args: [ALICE], pre: { pages: [] }, post: { pages: [] } })}\n`)).toBe(true);
+    } finally { sup.stop(); }
+  }, 60_000);
 });
