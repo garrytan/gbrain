@@ -122,8 +122,10 @@ async function keylessRowStages(
   const heldPages = new Set(held.flatMap(pagesOf));
   const own = (rows: SearchResult[]) => held.length ? rows.filter(r => !pagesOf(r).some(k => heldPages.has(k))) : rows;
   const pooled = held.length ? [...held, ...noEmbedResults] : noEmbedResults;
-  // Dedup, collapse and the priors re-sort by score; a stable sort puts each row back in its block.
-  const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => (pageBlock!.get(pagesOf(a)[0]!) ?? 0) - (pageBlock!.get(pagesOf(b)[0]!) ?? 0)) : rows;
+  // Dedup, collapse and the priors re-sort by score; a stable sort puts each row back in its block. An identity row (the
+  // exact-lookup tier or the alias hop, which find it at any depth) stays ahead of every block.
+  const blockAt = (r: SearchResult) => r.exact_lookup || r.alias_hit || r.qualified_alias_hit ? -1 : pageBlock!.get(pagesOf(r)[0]!) ?? 0;
+  const inBlocks = (rows: SearchResult[]) => pageBlock ? rows.sort((a, b) => blockAt(a) - blockAt(b)) : rows;
   const noEmbedDeduped = inBlocks(prioritize(req, own(await collapsePool(req, dedupResults(pooled, { regions: await segmentRegions(engine, pooled) })))));
   trace?.observe('deduped', noEmbedDeduped);
   const noEmbedPreExact = await applyAliasHop(engine, noEmbedDeduped, query, aliasHopOpts);

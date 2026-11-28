@@ -917,7 +917,7 @@ export const MANAGED_ATOM_DISCOVERY_SQL = managedAtomDiscoverySql();
 
 /**
  * GST-4135: a managed page offered again because a world withdrawal (subject '*' or the page) is newer than its completion
- * needs no model call when the complete model input is the one that completion read (its `inputSha256`): the withdrawal
+ * needs no model call when the complete model input is the one its newest completion read (its `inputSha256`): the withdrawal
  * changed nothing the model sees. The run records that completion again under its own key, at the newest withdrawal it
  * read, so discovery settles the page and the drain treats the key as done. True when it did; a retry, a cut input, an
  * input whose completion stored no digest, a page renamed since (its old-slug atoms retire through a model run), a page
@@ -929,10 +929,10 @@ export async function reuseManagedAtomCompletion(engine: BrainEngine, session: M
   if (session.retry || origin.kind !== 'page' || origin.pageId === null || !origin.inputSha256 || origin.partialInputChars) return false;
   if ((await withdrawnQuoteAtoms(engine, session.sourceId, item, promptContent, true)).length) return false;
   const rows = await engine.executeRaw<{ fingerprint: string }>(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
-    SELECT 'managed-atoms',$1,jsonb_build_array((ac.completed_keys->0) || jsonb_build_object('withdrawnAt',$6::text))
-      FROM op_checkpoints ac WHERE ${managedAtomCompletedSql({ sourceId: '$2', pageId: '$3', contentHash: '$4' })}
-        AND ac.completed_keys->0->>'locator'=$5 AND ac.completed_keys->0->>'partial' IS NULL AND ac.completed_keys->0->>'held' IS NULL AND ac.completed_keys->0->>'inputSha256'=$7
-      ORDER BY ac.updated_at DESC LIMIT 1
+    SELECT 'managed-atoms',$1,jsonb_build_array(last.k || jsonb_build_object('withdrawnAt',$6::text))
+      FROM (SELECT ac.completed_keys->0 AS k FROM op_checkpoints ac WHERE ${managedAtomCompletedSql({ sourceId: '$2', pageId: '$3', contentHash: '$4' })}
+        ORDER BY ac.updated_at DESC LIMIT 1) last
+     WHERE last.k->>'locator'=$5 AND last.k->>'partial' IS NULL AND last.k->>'held' IS NULL AND last.k->>'inputSha256'=$7
     ON CONFLICT(op,fingerprint) DO NOTHING RETURNING fingerprint`,
   [drainKey(session, origin), session.sourceId, String(origin.pageId), origin.contentHash, origin.locator, origin.withdrawnAt ?? null, origin.inputSha256]);
   return rows.length > 0;

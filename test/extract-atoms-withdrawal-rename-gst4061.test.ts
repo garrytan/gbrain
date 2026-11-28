@@ -381,6 +381,22 @@ describe('GST-4061 managed extract_atoms after withdrawals and renames', () => {
     expect(own.prompts[0]).not.toContain('canaryretained4061');
     expect(await atomText(engine, sourceId)).not.toContain('canaryretained4061');
     expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
+    // A newer completion of the same content read another input (a held row hidden, then shown again): the older match is stale.
+    await engine.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys,updated_at)
+      SELECT op, fingerprint || ':newer', jsonb_build_array((completed_keys->0) || '{"inputSha256":"another-input"}'::jsonb), now() + interval '1 minute'
+        FROM op_checkpoints WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'=$1 ORDER BY updated_at DESC LIMIT 1`, [sourceId]);
+    await withdraw(engine, sourceId, 'Acme-example second unrelated claim canarynewer4135', '*');
+    const newer = copyingChat();
+    await run(engine, sourceId, newer.chat);
+    expect(newer.prompts.length).toBe(1);
+    // A completion written before the digest existed (every brain right after the upgrade) is never reused.
+    await engine.executeRaw(`UPDATE op_checkpoints SET completed_keys = jsonb_build_array((completed_keys->0) - 'inputSha256')
+      WHERE op='managed-atoms' AND completed_keys->0->>'sourceId'=$1`, [sourceId]);
+    await withdraw(engine, sourceId, 'Acme-example third unrelated claim canarylegacy4135', '*');
+    const legacy = copyingChat();
+    await run(engine, sourceId, legacy.chat);
+    expect(legacy.prompts.length).toBe(1);
+    expect(await countExtractAtomsBacklog(engine, sourceId)).toBe(0);
   }), 120_000);
 
   test('case 5: a managed page renamed into a restricted folder retires its old-slug atoms through the managed writer', () => managed(3, async sourceId => {
