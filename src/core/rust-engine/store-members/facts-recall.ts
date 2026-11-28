@@ -17,7 +17,7 @@ import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { poolArgs } from './fact-pool.ts';
 import { callerMember, memberFactAdmitSql } from '../../access/member-facts.ts';
 import { currentCallerAccess } from '../../search/private-visibility.ts';
-import { callerFolders, callerFoldersPagePolicy, callerReadersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
+import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -75,7 +75,9 @@ export const readOwnMemberFactIds: Member<'readOwnMemberFactIds'> = async (brain
     for (const record of withFolders ? [{}, folders] : [{}]) {
       const canonical = renderForStoreCaller({ ...readers, ...record, ...reference.record, hidePrivate: true }, () => ({ sql: memberFactAdmitSql('facts'), member: callerMember() }));
       if (text !== canonical.sql || !canonical.member) continue;
-      const pagePolicy = 'satisfiedRuleIds' in record ? callerFoldersPagePolicy(readers, folders) : callerReadersPagePolicy(readers);
+      // Always the caller record's form: the store judges the member page by the record's own coverage (empty when it holds none),
+      // never by pending prefixes that became live after the request captured the record, as the rendered SQL does.
+      const pagePolicy = callerFoldersPagePolicy(readers, 'satisfiedRuleIds' in record ? folders : { satisfiedRuleIds: [], folderCoverage: [] });
       return { member: canonical.member, memberPagePolicy: { ...pagePolicy, ...reference.flags, ...openFlag } };
     }
     // The remote owner's record: the member page is judged by the owner read rule (storePageTextPolicy serves the owner the same way).
