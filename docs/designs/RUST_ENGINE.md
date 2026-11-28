@@ -627,6 +627,7 @@ The shadow is an eventual-state copy, not a commit-log replica. Three mechanisms
 - The write map names what each member writes, including trigger and cleanup effects (owner marks, slug-keyed stores, the restriction flag); a member added later without an entry is reported as unmapped and invalidates the watermark.
 - Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL (every Supabase brain) trusts only the one direct connection its probe proved; while the direct pool holds more connections, its short sessions refuse the seal and the brain reaches valid only after a full reconcile pass.
 - If the database login may not run pg_control_system(), a brain with both a pooled and a direct URL never proves its direct pool, so its short sessions keep refusing the seal.
+- When any direct-pool connection closes, the seal stops trusting the direct pool until a new pool opens and proves itself.
 
 The shadow lives on one host, the **shadow host**: the machine that would own the brain after a swap. On Postgres brains with several hosts, the others keep writing to Postgres as today and reconcile picks their writes up.
 

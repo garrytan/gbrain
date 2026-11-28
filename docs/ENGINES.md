@@ -2163,7 +2163,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   (in its ordinary pool, and in its direct pool on a dual-pool brain when that pool is already open, where the
   persistence heartbeat renews every 10 s), read before and after the check (the vendored driver's read-only `backend_pids`); its application name alone
   exempts nothing, and a pool that cannot be proven refuses (`own_backends_unproven`). Of the direct pool, only the
-  connection its open probe proved counts, and only while it stays open: one probe statement read its `pg_backend_pid()`,
+  connection its open probe proved counts, and only until any direct-pool connection closes (the seal then trusts no direct
+  connection until a new pool opens and proves itself), and not while two direct connections report the same pid: one probe statement read its `pg_backend_pid()`,
   server identity (`pg_control_system()` system identifier, postmaster start) and database, the driver held exactly
   that pid before and after, and the identity and database are those the seal reads on the primary. A direct URL to another server, through a pooler or proxy that sends its own pid, or under a role that may
   not read the system identifier, leaves the direct pool unproven: its connections then count as any other connection's.
