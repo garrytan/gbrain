@@ -511,6 +511,7 @@ test/mcp-sources-not-readable.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
 test/migration-0-53-host-move-7900.test.ts
+test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts

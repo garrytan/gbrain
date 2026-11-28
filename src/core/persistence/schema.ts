@@ -76,10 +76,23 @@ export const PERSISTENCE_REQUEST_CREATED_INDEX = { name: 'persistence_requests_c
 export const PERSISTENCE_COMMITTED_SEEN_INDEX = { name: 'persistence_requests_committed_seen', table: 'persistence_requests',
   sql: `CREATE INDEX IF NOT EXISTS persistence_requests_committed_seen
   ON persistence_requests((COALESCE(published_at,completed_at))) WHERE state='committed'` } as const;
+/**
+ * #10605: the sync tail's imported-slugs read (sync-tail.ts) finds a pass's committed imports by source and `intent->>'passId'`,
+ * and an atom batch's rows (atom-maintenance.ts `atomBatchRows`) by source and `intent->>'runKey'`. Neither key had an index,
+ * so both read every receipt of the source and its TOASTed intent (6 to 11 s each at 200k receipts). Each index holds only the
+ * receipts that carry the key, and compaction (which drops the intent) removes them. Postgres builds both CONCURRENTLY in v345
+ * (`transaction: false`); PGLite inline. `gbrain repair request-indexes` rebuilds either.
+ */
+export const PERSISTENCE_REQUEST_PASS_INDEX = { name: 'persistence_requests_pass', table: 'persistence_requests',
+  sql: `CREATE INDEX IF NOT EXISTS persistence_requests_pass
+  ON persistence_requests(source_id,(intent->>'passId')) WHERE intent ? 'passId'` } as const;
+export const PERSISTENCE_REQUEST_ATOM_RUN_INDEX = { name: 'persistence_requests_atom_run', table: 'persistence_requests',
+  sql: `CREATE INDEX IF NOT EXISTS persistence_requests_atom_run
+  ON persistence_requests(source_id,(intent->>'runKey')) WHERE intent->>'kind' LIKE 'managed_atom_%'` } as const;
 /** Every request-table index built online (a migration, then `gbrain repair request-indexes` and doctor `persistence_request_indexes`). */
 export const PERSISTENCE_REQUEST_ONLINE_INDEXES = [...PERSISTENCE_SYNC_RUN_INDEXES, PERSISTENCE_REQUEST_SLUG_INTENT_INDEX, PERSISTENCE_REQUEST_ID_INDEX,
   PERSISTENCE_FOREGROUND_COMMITTED_INDEX, PERSISTENCE_REQUEST_REPLAY_ID_INDEX, PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX,
-  PERSISTENCE_REQUEST_CREATED_INDEX, PERSISTENCE_COMMITTED_SEEN_INDEX] as const;
+  PERSISTENCE_REQUEST_CREATED_INDEX, PERSISTENCE_COMMITTED_SEEN_INDEX, PERSISTENCE_REQUEST_PASS_INDEX, PERSISTENCE_REQUEST_ATOM_RUN_INDEX] as const;
 /**
  * #6317: the movement watermark (the newest committed receipt of a worktree)
  * that `writer movement`, `data_moving` and doctor `managed_sync_not_moving`
