@@ -793,8 +793,9 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
   test('a sample is qualifying only by the op the sampler wrote as its second key, never by text inside the page', () => {
     expect(sampleQualifyingWeight('{"t":"write","op":"putPage","args":[]}\n')).toBe(1);
     for (const op of ['deletePage', 'addLink', 'addLinksBatch', 'removeLink']) expect(sampleQualifyingWeight(`{"t":"write","op":"${op}"}\n`)).toBe(1);
-    // The nine compared since adapter version 13 qualify the same way (write-compare.ts PILOT_WRITES, the one set).
-    for (const op of ['softDeletePage', 'softDeletePages', 'refreshPageBody', 'stripStaleFrontmatterKeys', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource', 'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature']) {
+    // The six still compared of the nine added since adapter version 13 qualify the same way (write-compare.ts PILOT_WRITES, the one set).
+    for (const op of ['softDeletePage', 'softDeletePages', 'stripStaleFrontmatterKeys']) expect(sampleQualifyingWeight(`{"t":"write","op":"${op}","args":[]}\n`)).toBe(0); // capability_missing, not pilot writes
+    for (const op of ['refreshPageBody', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource', 'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature']) {
       expect(sampleQualifyingWeight(`{"t":"write","op":"${op}","args":[]}\n`)).toBe(1);
     }
     expect(sampleQualifyingWeight('{"t":"write","op":"restorePage","outcome":"capability_missing"}\n')).toBe(0);

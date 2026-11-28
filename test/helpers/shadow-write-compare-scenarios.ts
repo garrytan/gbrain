@@ -209,30 +209,14 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     }, 60_000);
 
     // Postgres only, and registered only there: a skipped test fails the rust-store lane's every-test-ran check.
-    if (ctx.kind === 'postgres') test('the page-id lookup of an id-named write is stopped by the database at the read deadline, not left waiting on a pool connection behind a lock', async () => {
+    if (ctx.kind === 'postgres') test('the id-named write (stripStaleFrontmatterKeys) is not a pilot write since ruling C2: no page-id lookup is made and it is booked capability_missing', async () => {
       await ctx.reset();
       await fillSeedFixture(primary());
       const [row] = await primary().executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', ['companies/acme-example']);
-      const [{ d }] = await primary().executeRaw<{ d: string }>('SELECT current_database() AS d');
-      if (!d.startsWith('gbrain_test_')) throw new Error('refusing to lock a database that is not a test clone');
-      const url = new URL(process.env.DATABASE_URL!); url.pathname = `/${d}`;
-      // Another process holds the pages table (as a migration would) for longer than the read deadline.
-      const holder = Bun.spawn([process.execPath, '-e', "import postgres from '#postgres'; const s = postgres(process.env.OTHER_URL, { max: 1, prepare: false }); await s.begin(async (t) => { await t.unsafe('LOCK TABLE pages IN ACCESS EXCLUSIVE MODE'); await t.unsafe('SELECT pg_sleep(8)'); }); await s.end();"], {
-        cwd: join(import.meta.dir, '..', '..'), env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', OTHER_URL: url.toString() }, stdout: 'ignore', stderr: 'pipe',
-      });
-      const count = async (sql: string): Promise<number> => Number((await primary().executeRaw<{ n: string }>(sql))[0]!.n);
-      const poll = async (sql: string, want: number, ms: number): Promise<void> => { const end = Date.now() + ms; while (await count(sql) !== want) { if (Date.now() > end) throw new Error(`timed out waiting for ${want}`); await new Promise((r) => setTimeout(r, 50)); } };
-      await poll("SELECT count(*)::text AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE c.relname = 'pages' AND l.mode = 'AccessExclusiveLock' AND l.granted", 1, 15_000);
       const { inbox, wrapped } = rig();
-      const write = wrapped.stripStaleFrontmatterKeys({ sourceId: 'default', ids: [Number(row!.id)] });
-      const lookups = "SELECT count(*)::text AS n FROM pg_stat_activity WHERE pid <> pg_backend_pid() AND state = 'active' AND query LIKE '/* shadow write targets */%'";
-      await poll(lookups, 1, 5_000); // the lookup waits behind the lock
-      await poll(lookups, 0, 4_000); // and the database ends it at the read deadline (2 s), while the lock is still held
-      expect(holder.exitCode).toBeNull();
-      expect(await holder.exited).toBe(0);
-      await write;
+      await wrapped.stripStaleFrontmatterKeys({ sourceId: 'default', ids: [Number(row!.id)] });
       await until(() => inbox.length >= 1);
-      expect(inbox.map((e) => [e.op, e.outcome])).toEqual([['stripStaleFrontmatterKeys', 'uncomparable']]);
+      expect(inbox.map((e) => [e.op, e.outcome, e.family, e.targets])).toEqual([['stripStaleFrontmatterKeys', 'capability_missing', 'pages:stripStaleFrontmatterKeys', undefined]]);
     }, 60_000);
   });
 
@@ -356,15 +340,15 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     }, 120_000);
 
     // The nine members added to the comparison (B1): each is replayed on a scratch Rust store and compared (a real primary, the real addon), and a deliberate
-    // difference in what the primary read back is detected, never counted comparable. The three stamps are tampered in their own new column only.
+    // difference in what the primary read back is detected, never counted comparable. The three stamps are tampered in their own new column only. Since ruling C2
+    // the two soft deletes and stripStaleFrontmatterKeys are not pilot writes: each is booked capability_missing under its family and the primary still changes.
     const ALICE = { slug: 'people/alice-example', source_id: 'default' };
     const ACME = { slug: 'companies/acme-example', source_id: 'default' };
     const post = (ev: WriteEvent, i = 0) => (ev.post as { pages: Array<Record<string, unknown>> }).pages[i]!;
     const NINE: Array<{ op: string; act: (e: BrainEngine, sampled: (n: number) => Promise<void>) => Promise<unknown>; changed: (p: BrainEngine) => Promise<boolean>; tamper: (ev: WriteEvent) => void }> = [
-      // The soft deletes run with the seed link removed first: a soft delete of a page with a link is never compared (links_not_compared).
-      { op: 'softDeletePage', act: async (e) => { await primary().executeRaw('DELETE FROM links'); return e.softDeletePage(ALICE.slug, { sourceId: 'default' }); },
+      { op: 'softDeletePage', act: (e) => e.softDeletePage(ALICE.slug, { sourceId: 'default' }),
         changed: async (p) => (await p.getPage(ALICE.slug, { includeDeleted: true }))?.deleted_at != null, tamper: (ev) => { post(ev).deleted_at = null; } },
-      { op: 'softDeletePages', act: async (e) => { await primary().executeRaw('DELETE FROM links'); return e.softDeletePages([ALICE.slug, ACME.slug], { sourceId: 'default' }); },
+      { op: 'softDeletePages', act: (e) => e.softDeletePages([ALICE.slug, ACME.slug], { sourceId: 'default' }),
         changed: async (p) => (await p.getPage(ACME.slug, { includeDeleted: true }))?.deleted_at != null, tamper: (ev) => { post(ev, 1).deleted_at = null; } },
       { op: 'refreshPageBody', act: (e) => e.refreshPageBody(ALICE.slug, 'default', 'Alice now runs the gadget team.', '', 'hash-after-refresh'),
         changed: async (p) => (await p.getPage(ALICE.slug))?.compiled_truth === 'Alice now runs the gadget team.', tamper: (ev) => { post(ev).compiled_truth = 'Not what Rust wrote'; } },
@@ -388,7 +372,16 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       { op: 'setPageEmbeddingSignature', act: (e) => e.setPageEmbeddingSignature(ALICE.slug, { sourceId: 'default', signature: 'model-a:1536' }),
         changed: async (p) => (await p.executeRaw<{ s: string }>(`SELECT embedding_signature AS s FROM pages WHERE slug = $1`, [ALICE.slug]))[0]!.s === 'model-a:1536', tamper: (ev) => { post(ev).embedding_signature = 'model-b:768'; } },
     ];
-    for (const m of NINE) {
+    const C2 = new Set(['softDeletePage', 'softDeletePages', 'stripStaleFrontmatterKeys']);
+    for (const m of NINE.filter((x) => C2.has(x.op))) {
+      test(`${m.op}: not a pilot write since ruling C2, so it is booked capability_missing under its family, never compared, and the primary really changed`, async () => {
+        const out = await replay(async (e, sampled) => { await m.act(e, sampled); }, 1);
+        expect(await m.changed(primary())).toBe(true);
+        expect(out.inbox.map((e) => [e.op, e.outcome, e.family])).toEqual([[m.op, 'capability_missing', `pages:${m.op}`]]);
+        expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 1, capability_missing_by_family: { [`pages:${m.op}`]: 1 } });
+      }, 120_000);
+    }
+    for (const m of NINE.filter((x) => !C2.has(x.op))) {
       test(`${m.op}: a sampled write whose changed rows match is counted comparable, and the primary really changed`, async () => {
         const out = await replay(async (e, sampled) => { await m.act(e, sampled); }, 1);
         expect(await m.changed(primary())).toBe(true);
@@ -425,11 +418,12 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         changed: async (p) => (await p.getLinks(ALICE.slug)).length === 0 },
     ];
     for (const m of TWO_SOURCE) {
-      test(`${m.op}: a batch over two sources that hold the same slug is compared on (source_id, slug), and only the named page changes`, async () => {
+      test(`${m.op}: a batch over two sources that hold the same slug ${C2.has(m.op) ? 'changes only the named page and is booked capability_missing (ruling C2)' : 'is compared on (source_id, slug), and only the named page changes'}`, async () => {
         const out = await replay(async (e) => { await twoSources(); await m.act(e); }, 1);
         expect(await m.changed(primary())).toBe(true);
         expect(out.inbox[0]!.op).toBe(m.op);
-        expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
+        if (C2.has(m.op)) expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 1 });
+        else expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
       }, 120_000);
     }
 
@@ -437,29 +431,29 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const team = (ev: WriteEvent): Record<string, unknown> => (ev.post as { pages: Array<Record<string, unknown>> }).pages.find((p) => p?.source_id === TEAM)!;
       const out = await replay(async (e) => { await twoSources(); await e.setEmotionalWeightBatch([{ ...ALICE, weight: 0.75 }, { ...ALICE_B, weight: 0.25 }]); }, 1, (ev) => { team(ev).emotional_weight = 0.75; });
       expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 1, uncomparable: 0 });
-      const deleted = await replay(async (e) => { await twoSources(); await e.softDeletePages([ALICE.slug], { sourceId: TEAM }); }, 1, (ev) => { team(ev).deleted_at = null; });
-      expect(deleted.tally).toMatchObject({ comparable: 0, unexplained_difference: 1, uncomparable: 0 });
+      const marked = await replay(async (e) => { await twoSources(); await e.markPagesExtractedBatch([{ ...ALICE, extractedAt: '2026-11-01T00:00:00.000Z' }, ALICE_B], '2026-11-02T00:00:00.000Z'); }, 1, (ev) => { team(ev).links_extracted_at = '1'; });
+      expect(marked.tally).toMatchObject({ comparable: 0, unexplained_difference: 1, uncomparable: 0 });
     }, 120_000);
 
     test('a write whose pages are not in the copy is uncomparable (target_absent), and a batch with one page that is there is compared', async () => {
       const out = await replay(async (e, sampled) => {
-        await e.softDeletePage('people/never-example', { sourceId: 'default' }); await sampled(1);
+        await e.softDeletePage('people/never-example', { sourceId: 'default' }); await sampled(1); // capability_missing since ruling C2
         await e.refreshPageBody('people/never-example', 'default', 'x', '', 'h'); await sampled(2);
         await e.setPageEmbeddingSignature('people/never-example', { signature: 'm:1' }); await sampled(3);
         await e.markPagesExtractedBatch([{ slug: 'people/never-example', source_id: 'default' }], '2026-11-02T00:00:00.000Z'); await sampled(4);
-        await primary().executeRaw('DELETE FROM links'); // a soft delete of a page with a link is never compared (links_not_compared)
-        await e.softDeletePages([ALICE.slug, 'people/never-example'], { sourceId: 'default' });
+        await e.setEmotionalWeightBatch([{ ...ALICE, weight: 0.5 }, { slug: 'people/never-example', source_id: 'default', weight: 0.5 }]);
       }, 5);
-      expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 4, uncomparable_by_reason: { target_absent: 4 } });
+      expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 3, capability_missing: 1, uncomparable_by_reason: { target_absent: 3 } });
     }, 120_000);
 
-    test('a write whose pages cannot be named is uncomparable (target_unresolved) and still goes through: no source for softDeletePage, a page id that is not there for stripStaleFrontmatterKeys', async () => {
+    test('a write whose pages cannot be named is uncomparable (target_unresolved) and still goes through: an empty link batch; softDeletePage with no source and stripStaleFrontmatterKeys are capability_missing since ruling C2', async () => {
       const out = await replay(async (e, sampled) => {
         await e.softDeletePage(ALICE.slug); await sampled(1); // no sourceId: it hides the slug in every source
-        await e.stripStaleFrontmatterKeys({ sourceId: 'default', ids: [987654] });
-      }, 2);
+        await e.stripStaleFrontmatterKeys({ sourceId: 'default', ids: [987654] }); await sampled(2);
+        await e.addLinksBatch([]);
+      }, 3);
       expect(await primary().getPage(ALICE.slug, { includeDeleted: true })).toMatchObject({ deleted_at: expect.anything() });
-      expect(out.tally).toMatchObject({ comparable: 0, uncomparable: 2, uncomparable_by_reason: { target_unresolved: 2 } });
+      expect(out.tally).toMatchObject({ comparable: 0, uncomparable: 1, capability_missing: 2, uncomparable_by_reason: { target_unresolved: 1 } });
     }, 120_000);
 
     test('removeLinksByPagesAndSource keeps the typed-NER pairs it is told to keep: they are not counted as removed, and the rest is compared', async () => {
@@ -531,13 +525,14 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0 });
     }, 60_000);
 
-    test('stripStaleFrontmatterKeys is uncomparable (preimage_not_loaded) when the scratch store would hold other ids than the write names', async () => {
+    test('stripStaleFrontmatterKeys is never replayed since ruling C2: it carries no preimage and is booked capability_missing, so no scratch store holds its ids', async () => {
       const out = await replay(async (e) => {
         await primary().executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"title": "stale"}'::jsonb WHERE slug = $1`, [ALICE.slug]);
         const [row] = await primary().executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [ALICE.slug]);
         await e.stripStaleFrontmatterKeys({ sourceId: 'default', ids: [Number(row!.id)] });
-      }, 1, (ev) => { ev.pre!.pages.forEach((p) => { p.id = '9999'; }); });
-      expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { preimage_not_loaded: 1 } });
+      }, 1);
+      expect(out.inbox[0]!.pre).toBeUndefined();
+      expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 1 });
     }, 60_000);
 
     test('an addon that lacks the three-column read cannot compare: uncomparable (addon_unavailable), never comparable', async () => {
@@ -694,34 +689,33 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(inbox.map((e) => [e.op, e.outcome, e.reason, e.pre])).toEqual([['addLinksBatch', 'uncomparable', 'target_unresolved', undefined]]);
     }, 60_000);
 
-    /** One B1 member in each transaction shape: the outermost (sampled after the commit), a nested one, and an id-named one. */
+    /** One B1 member in each transaction shape: the outermost (sampled after the commit), a nested one, and the id-named one (capability_missing since ruling C2). */
     const b1InTransactions = async (): Promise<WriteEvent[]> => {
       await ctx.reset();
       await fillSeedFixture(primary());
-      await primary().executeRaw('DELETE FROM links'); // a soft delete of a page with a link is never compared (links_not_compared)
       const { inbox, wrapped } = rig();
-      await wrapped.transaction(async (tx) => { await tx.softDeletePage('people/alice-example', { sourceId: 'default' }); });
+      await wrapped.transaction(async (tx) => { await tx.setEmotionalWeightBatch([{ slug: 'people/alice-example', source_id: 'default', weight: 0.75 }]); });
       await until(() => inbox.length >= 1);
       await wrapped.transaction(async (tx) => tx.transaction(async (nested) => { await nested.setPageEmbeddingSignature('companies/acme-example', { sourceId: 'default', signature: 'm:1' }); }));
       await until(() => inbox.length >= 2);
       const [row] = await primary().executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', ['companies/acme-example']);
-      await wrapped.transaction(async (tx) => { await tx.stripStaleFrontmatterKeys({ sourceId: 'default', ids: [Number(row!.id)] }); }); // its pages are looked up by id outside a transaction only
+      await wrapped.transaction(async (tx) => { await tx.stripStaleFrontmatterKeys({ sourceId: 'default', ids: [Number(row!.id)] }); });
       await until(() => inbox.length >= 3);
-      expect(inbox[0]).toMatchObject({ op: 'softDeletePage', moved: false });
+      expect(inbox[0]).toMatchObject({ op: 'setEmotionalWeightBatch', moved: false });
       expect(inbox[0]!.pre).toBeDefined();
-      expect(inbox.slice(1).map((e) => [e.op, e.outcome, e.reason, e.pre])).toEqual([['setPageEmbeddingSignature', 'uncomparable', 'in_transaction', undefined], ['stripStaleFrontmatterKeys', 'uncomparable', 'target_unresolved', undefined]]);
+      expect(inbox.slice(1).map((e) => [e.op, e.outcome, e.reason, e.pre])).toEqual([['setPageEmbeddingSignature', 'uncomparable', 'in_transaction', undefined], ['stripStaleFrontmatterKeys', 'capability_missing', undefined, undefined]]);
       return inbox;
     };
 
-    test('a B1 member in the outermost transaction is sampled after the commit; in a nested transaction it is uncomparable (in_transaction); an id-named one is uncomparable (target_unresolved)', async () => {
+    test('a B1 member in the outermost transaction is sampled after the commit; in a nested transaction it is uncomparable (in_transaction); the id-named one is capability_missing (ruling C2)', async () => {
       await b1InTransactions();
     }, 60_000);
 
-    (ctx.addon ? test : test.skip)('and the scratch replay counts the outermost one comparable and the other two uncomparable', async () => {
+    (ctx.addon ? test : test.skip)('and the scratch replay counts the outermost one comparable, the nested one uncomparable and the id-named one capability_missing', async () => {
       const inbox = await b1InTransactions();
       const dir = ctx.tempDir(); const on = tallyOn(dir);
       await settle(createWriteComparer({ dir, tally: on.tally, alive: () => true, load: { ok: true, addon: addonOf() } as never, scratchRoot: ctx.tempDir() }), inbox);
-      expect(on.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 2 });
+      expect(on.counts()).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 1, capability_missing: 1 });
     }, 60_000);
 
     test('only a comparable verdict counts toward criterion 5: every other outcome adds nothing to comparable, and the row stays closed', async () => {

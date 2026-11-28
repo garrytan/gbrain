@@ -136,14 +136,8 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     // `softDeleted` names the pages the write itself soft-deletes: the data fence reads them again afterwards, and they are hidden by then because the write hid them.
     if (pages.some((p) => p.deleted_at && !softDeleted.has(`${p.source_id}\0${p.slug}`))) throw new Error('soft_deleted_page');
     live();
-    // A soft-deleted page's links (to, from, or authored by it) are left out of the read-back on both sides (readLinksAmong reads links among live pages):
-    // a replay that destroyed them would read back the same, so a soft delete of a page with any link is not compared ($3 is empty for every other write).
-    const linkedIds = SOFT_DELETE_WRITES.has(op) && !fence ? ids : [];
-    const [overlay] = await tx.executeRaw<{ n: string; linked: boolean }>(`/* shadow write preimage */ SELECT (SELECT count(*) FROM fact_withdrawals WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[])))
-      + (SELECT count(*) FROM fact_purges WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[]))) AS n,
-      EXISTS (SELECT 1 FROM links t WHERE t.from_page_id::text = ANY($3::text[]) OR t.to_page_id::text = ANY($3::text[]) OR t.origin_page_id::text = ANY($3::text[])) AS linked`,
-    [[...strings(pages, 'source_id'), ...targets.map((t) => t.source)], [...strings(pages, 'slug'), ...targets.map((t) => t.slug)], linkedIds]); // a target not there yet counts too
-    if (overlay?.linked === true) throw new Error('links_not_compared');
+    const [overlay] = await tx.executeRaw<{ n: string }>(`/* shadow write preimage */ SELECT (SELECT count(*) FROM fact_withdrawals WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[])))
+      + (SELECT count(*) FROM fact_purges WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[]))) AS n`, [[...strings(pages, 'source_id'), ...targets.map((t) => t.source)], [...strings(pages, 'slug'), ...targets.map((t) => t.slug)]]); // a target not there yet counts too
     if (Number(overlay?.n ?? 0) > 0) throw new Error('fact_overlay');
     const named = [...new Set([...strings(pages, 'source_id'), ...targets.map((t) => t.source)])].filter((id) => id !== 'default'); // a page not there yet still needs its source in the scratch store
     const sources = named.length ? await rowsOf('sources', 't.id::text = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
@@ -279,7 +273,7 @@ const settledWithin = async (calls: Promise<void>[], ms: number): Promise<boolea
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { return await Promise.race([Promise.all(calls).then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); })]); } finally { clearTimeout(timer); }
 };
-const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state', 'links_not_compared']);
+const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state']);
 
 /**
  * The pages a sampled write touches, exactly, or a throw (`target_unresolved`): the pages its arguments name, or for a write that names them by id (ID_TARGET_WRITES) the live pages of that source
@@ -346,12 +340,13 @@ const EXACT_BUILT_INS: ReadonlySet<object> = new Set([Date.prototype, Map.protot
  * The argument list as the caller passed it, copied when the call is made, and whether the copy is whole. A call the hold point queues, and a sampled write whose
  * primary waits for its preimage read, run later than the caller made them, so a caller that changes its argument objects meanwhile must not change what they write.
  * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), Dates, Maps, Sets, buffers and typed arrays
- * of the built-in classes themselves (a subclass, or one with properties added, is not copied: it would lose what it adds).
+ * of the built-in classes themselves (a subclass, or a Date, Map or Set with properties added, is not copied: it would lose what it adds). A buffer or typed array
+ * is told by its prototype alone: its indexes are never walked, so a large one costs one byte copy, and a property added to one is not kept (the named residual).
  * Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else (a class instance,
  * an object with getters, a value a read throws on) cannot be copied: it is passed as the caller gave it and the copy is not whole (`complete` false).
- * `pin`: a call that must wait with such arguments (TxScope.abandon cannot open a gate whose read is already running) takes them as they read now instead: a class
- * instance or an object with getters becomes an object of the same prototype holding, as plain values, each of its own properties and each getter of its prototype
- * chain read once (shadowing the getter). Only a value whose read throws leaves the copy not whole. A method that reads a private field of its object fails on such a copy.
+ * `pin`: a call that must wait with such arguments (TxScope.abandon cannot open a gate whose read is already running) takes a plain object with getters as it reads
+ * now instead: a plain object holding each getter's value, read once. A class instance is never pinned (a copy would lose its private fields and internal slots):
+ * the call waits with the caller's own object, and the copy is not whole.
  */
 export function copyArgs(args: unknown[], pin = false): { args: unknown[]; complete: boolean } {
   const seen = new Map<object, unknown>();
@@ -365,7 +360,7 @@ export function copyArgs(args: unknown[], pin = false): { args: unknown[]; compl
     // internal slots cannot be pinned. A promise is never copied.
     if (v instanceof Date || v instanceof Map || v instanceof Set || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || v instanceof Promise) {
       const exact = Buffer.isBuffer(v) ? proto === Buffer.prototype : EXACT_BUILT_INS.has(proto);
-      if (!exact || Reflect.ownKeys(v).some((k) => typeof k !== 'string' || !/^\d+$/.test(k))) { complete = false; return v; }
+      if (!exact || (!ArrayBuffer.isView(v) && Reflect.ownKeys(v).length > 0)) { complete = false; return v; } // a view by its prototype only: its keys are its indexes
     }
     if (v instanceof Date) { const out = new Date(v.getTime()); seen.set(v, out); return out; }
     if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : (v as unknown as { slice(): unknown }).slice(); seen.set(v, out); return out; }
@@ -376,15 +371,10 @@ export function copyArgs(args: unknown[], pin = false): { args: unknown[]; compl
     const descriptors = Object.getOwnPropertyDescriptors(v) as Record<string | symbol, PropertyDescriptor>;
     const keys = Reflect.ownKeys(descriptors);
     if (!plain || keys.some((k) => !('value' in descriptors[k as string]!))) {
-      if (!pin || Array.isArray(v)) { complete = false; return v; }
+      if (!pin || !plain || Array.isArray(v)) { complete = false; return v; } // a class instance is never pinned
       const out: object = Object.create(proto);
       seen.set(v, out);
       for (const k of keys) { const d = descriptors[k as string]!; Object.defineProperty(out, k, { value: copy('value' in d ? d.value : Reflect.get(v, k)), writable: true, enumerable: d.enumerable, configurable: true }); }
-      for (let p = proto; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
-        for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(p))) {
-          if (d.get && !Object.prototype.hasOwnProperty.call(out, k)) Object.defineProperty(out, k, { value: copy(Reflect.get(v, k)), writable: true, enumerable: false, configurable: true });
-        }
-      }
       return out;
     }
     const out: object = Array.isArray(v) ? new Array((v as unknown[]).length) : Object.create(proto);

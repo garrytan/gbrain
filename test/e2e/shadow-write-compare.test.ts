@@ -397,27 +397,38 @@ const ACME = 'companies/acme-example';
     { op: 'markPagesAttendanceBlocked', make: async (e) => { const revision = (await e.getPage(ALICE))!.knowledge_revision!; return (tx, change) => { const ref = { slug: ALICE, source_id: 'default', revision }; const call = tx.markPagesAttendanceBlocked([ref]); if (change) ref.slug = ACME; return call; }; } },
     { op: 'setPageEmbeddingSignature', make: async () => (tx, change) => { const o = { sourceId: 'default', signature: 'model-a:1536' }; const call = tx.setPageEmbeddingSignature(ALICE, o as never); if (change) o.signature = 'model-b:768'; return call; } },
   ];
-  test('(b) the pipelined cases cover every pilot write', async () => {
+  // Since ruling C2 the two soft deletes and stripStaleFrontmatterKeys are not pilot writes (never sampled), but a call of one still queues behind a sampled write
+  // of its transaction and waits with its arguments copied as they were at the call. Two of them hand an array to the driver, which reads it one microtask after
+  // the call with sampling off: an array changed in that same tick reaches the primary with sampling off, never with sampling on (the named residual, pinned below).
+  const COPIED_AT_CALL = new Set(['softDeletePages', 'stripStaleFrontmatterKeys']);
+  test('(b) the pipelined cases cover every pilot write and the three writes ruling C2 took out of the pilot', async () => {
     const { PILOT_WRITES } = await import('../../src/shadow/write-compare.ts');
-    expect(PIPELINED.map((c) => c.op).sort()).toEqual([...PILOT_WRITES].sort());
+    expect(PIPELINED.map((c) => c.op).sort()).toEqual([...PILOT_WRITES, 'softDeletePage', 'softDeletePages', 'stripStaleFrontmatterKeys'].sort());
+    expect([...PILOT_WRITES].filter((op) => COPIED_AT_CALL.has(op) || op === 'softDeletePage')).toEqual([]);
   });
   for (const c of PIPELINED) {
-    test(`(b) ${c.op} queued behind a sampled write, its arguments changed after the call: the primary writes what sampling off writes`, async () => {
+    const residual = COPIED_AT_CALL.has(c.op);
+    test(residual
+      ? `(b) ${c.op} queued behind a sampled write, its array changed in the same tick after the call: the primary writes the array as it was at the call (named residual: sampling off, the driver reads the change)`
+      : `(b) ${c.op} queued behind a sampled write, its arguments changed after the call: the primary writes what sampling off writes`, async () => {
       const since = Date.now() - 1_000;
-      const run = async (rate: 0 | 1) => {
+      const run = async (rate: 0 | 1, change = true) => {
         const f = await fresh();
         try {
           const call = await c.make(f.e);
           const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
           let failed = '';
-          try { await wrapped.transaction(async (tx: BrainEngine) => { await Promise.all([closeGate(tx), call(tx, true)]); }); } catch (error) { failed = String((error as Error)?.message); }
+          try { await wrapped.transaction(async (tx: BrainEngine) => { await Promise.all([closeGate(tx), call(tx, change)]); }); } catch (error) { failed = String((error as Error)?.message); }
           if (rate) await until(() => ofOp(inbox, c.op).length >= 1 && ofOp(inbox, 'setPageEmbeddingSignature').length >= (c.op === 'setPageEmbeddingSignature' ? 2 : 1));
           return { failed, state: await stateOf(f.e, since) };
         } finally { await f.close(); }
       };
       const off = await run(0); const on = await run(1);
       expect(off.failed).toBe('');
-      expect(on).toEqual(off);
+      if (!residual) { expect(on).toEqual(off); return; }
+      const atCall = await run(0, false);
+      expect(on).toEqual(atCall); // the call-time array, as copied when the call queued
+      expect(off).not.toEqual(atCall); // sampling off, the driver read the array after the change
     }, 120_000);
   }
   test('(b) copy cost: the hold point copies a 50,000-row batch in well under a second', async () => {
@@ -431,6 +442,24 @@ const ACME = 'companies/acme-example';
     expect((out.args[0] as unknown[])[49_999]).toEqual(rows[49_999]);
     expect((out.args[0] as unknown[])[49_999]).not.toBe(rows[49_999]);
     expect(ms).toBeLessThan(1_000);
+  });
+  test('(b) copy cost: a 1 MiB Buffer and a 1 MiB Uint8Array are copied by their prototype, never key by key', async () => {
+    const { copyArgs } = await import('../../src/shadow/write-capture.ts');
+    for (const [kind, make] of [['Buffer', () => Buffer.alloc(1 << 20, 7)], ['Uint8Array', () => new Uint8Array(1 << 20).fill(7)]] as const) {
+      const v = make();
+      copyArgs([make().subarray(0, 16)]); // warm
+      Bun.gc(true);
+      const rss0 = process.memoryUsage().rss;
+      const t0 = performance.now(); const out = copyArgs([v]); const ms = performance.now() - t0;
+      const rssMiB = (process.memoryUsage().rss - rss0) / (1 << 20);
+      console.log(`COPY_COST ${kind} bytes=${1 << 20} ms=${ms.toFixed(1)} rss_delta_mib=${rssMiB.toFixed(1)}`);
+      expect(out.complete).toBe(true);
+      expect(out.args[0]).not.toBe(v);
+      expect(Buffer.compare(Buffer.from(out.args[0] as Uint8Array), Buffer.from(v))).toBe(0);
+      expect(Object.getPrototypeOf(out.args[0])).toBe(Object.getPrototypeOf(v));
+      expect(ms).toBeLessThan(50);
+      expect(rssMiB).toBeLessThan(32);
+    }
   });
 
   class WeightRow { constructor(public slug: string, public source_id: string, public weight: number) {} }
@@ -458,7 +487,10 @@ const ACME = 'companies/acme-example';
     }
   }, 120_000);
 
-  test('(c2) a write whose arguments hold a class instance, made while the sampled write ahead of it is already reading its preimage, writes what the caller passed', async () => {
+  // The named residual (ruling EMBER-lane12:1457-PST, census: no production call passes a class instance to an engine member in a transaction): a class instance is
+  // never copied, so a call made while the sampled write ahead of it reads its preimage waits with the caller's own object, and a change made before that read ends
+  // reaches the primary. The window is the running read, at most its 2-second limit (measured by p7s-3).
+  test('(c2) a write whose arguments hold a class instance, made while the sampled write ahead of it is already reading its preimage, waits with the caller\'s own object: a change made before the read ends reaches it (the named residual)', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -485,7 +517,7 @@ const ACME = 'companies/acme-example';
     };
     const off = await run(0); const on = await run(1);
     expect(off.weights).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
-    expect(on.weights).toEqual(off.weights);
+    expect(on.weights).toEqual({ [ACME]: '0.75', [ALICE]: '0' }); // the residual: the change made during the read reached the primary
     expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args']);
     expect(on.samples.find((s) => s[0] === 'setPageEmbeddingSignature')?.[1]).toBe('uncomparable'); // the read was abandoned: never compared
   }, 120_000);
@@ -573,6 +605,95 @@ const ACME = 'companies/acme-example';
     expect(on).toEqual(off);
   }, 120_000);
 
+  // (p7s) A member that reads one option at call time, and a class instance whose toJSON reads a private field.
+  for (const op of ['softDeletePages', 'stripStaleFrontmatterKeys'] as const) {
+    test(`(p7s-1) ${op}: an option the member reads at call time, changed right after the call, does not change what the primary writes`, async () => {
+      const run = async (rate: 0 | 1) => {
+        const f = await fresh();
+        try {
+          const alice = await idOf(f.e, ALICE);
+          const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+          const o = { sourceId: 'default', ids: [alice] };
+          const call = op === 'softDeletePages' ? wrapped.softDeletePages([ALICE], o) : wrapped.stripStaleFrontmatterKeys(o);
+          o.sourceId = 'no-such-source';
+          await call;
+          if (rate) await until(() => ofOp(inbox, op).length >= 1);
+          const row = (await f.e.executeRaw<{ d: boolean; fm: unknown }>('SELECT deleted_at IS NOT NULL AS d, frontmatter AS fm FROM pages WHERE slug = $1', [ALICE]))[0]!;
+          return { deleted: row.d, fm: typeof row.fm === 'string' ? JSON.parse(row.fm) : row.fm, samples: ofOp(inbox, op).map((e) => [e.outcome ?? 'sample', e.reason ?? '']) };
+        } finally { await f.close(); }
+      };
+      const off = await run(0); const on = await run(1);
+      console.log(`P7S1 ${op} off=${JSON.stringify({ deleted: off.deleted, fm: off.fm })} on=${JSON.stringify(on)}`);
+      expect({ deleted: on.deleted, fm: on.fm }).toEqual({ deleted: off.deleted, fm: off.fm });
+    }, 120_000);
+  }
+
+  test('(p7s-2) a queued executeRaw whose JSONB parameter is a class instance with a private field, queued while a preimage read runs, writes as with sampling off', async () => {
+    class Payload { #v: string; constructor(v: string) { this.#v = v; } toJSON() { return { note: this.#v }; } }
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
+        const lock = await lockLinks(f.e, rate === 1);
+        let failed = '';
+        try {
+          await wrapped.transaction(async (tx: BrainEngine) => {
+            const gate = closeGate(tx);
+            if (rate) await untilAsync(lock.reading);
+            const call = tx.executeRaw('UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', [ALICE, new Payload('kept')] as never);
+            await new Promise((r) => setTimeout(r, 0));
+            lock.release();
+            await Promise.all([gate, call]);
+          });
+        } catch (error) { failed = String((error as Error)?.message); lock.release(); }
+        await lock.locker;
+        const fm = (await f.e.executeRaw<{ fm: unknown }>('SELECT frontmatter AS fm FROM pages WHERE slug = $1', [ALICE]))[0]!.fm;
+        return { failed, note: (typeof fm === 'string' ? JSON.parse(fm) : fm as Record<string, unknown>).note ?? null };
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    console.log(`P7S2 off=${JSON.stringify(off)} on=${JSON.stringify(on)}`);
+    expect(off).toEqual({ failed: '', note: 'kept' });
+    expect(on).toEqual(off);
+  }, 120_000);
+
+  // The residual of (p7s-2), measured: a class instance is never copied, so a call queued behind a running preimage read waits with the caller's own object.
+  // The caller changes it during the wait; the lock holds the read for HOLD_MS, longer than the read's 2-second statement limit, so the wait is the limit's.
+  test('(p7s-3) a class instance queued while a preimage read runs and changed by its caller during the wait: the window is the running read, at most its 2-second limit', async () => {
+    class Payload { #v: string; constructor(v: string) { this.#v = v; } set(v: string) { this.#v = v; } toJSON() { return { note: this.#v }; } }
+    const HOLD_MS = 5_000;
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
+        const lock = await lockLinks(f.e, rate === 1);
+        let waited = -1;
+        const timer = setTimeout(() => lock.release(), HOLD_MS);
+        await wrapped.transaction(async (tx: BrainEngine) => {
+          const gate = closeGate(tx);
+          if (rate) await untilAsync(lock.reading);
+          const payload = new Payload('kept');
+          const t0 = performance.now();
+          const call = Promise.resolve(tx.executeRaw('UPDATE pages SET frontmatter = frontmatter || $2::jsonb WHERE slug = $1', [ALICE, payload] as never)).then(() => { waited = performance.now() - t0; });
+          await new Promise((r) => setTimeout(r, 0)); // the call is waiting (with sampling on) when its caller changes the object
+          payload.set('changed');
+          await Promise.all([gate, call]);
+        });
+        clearTimeout(timer); lock.release();
+        await lock.locker;
+        const fm = (await f.e.executeRaw<{ fm: unknown }>('SELECT frontmatter AS fm FROM pages WHERE slug = $1', [ALICE]))[0]!.fm;
+        return { note: (typeof fm === 'string' ? JSON.parse(fm) : fm as Record<string, unknown>).note ?? null, waited: Math.round(waited) };
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    console.log(`P7S3 off=${JSON.stringify(off)} on=${JSON.stringify(on)}`);
+    expect(off.note).toBe('kept');
+    expect(off.waited).toBeLessThan(500);
+    // With sampling on the change reaches the write (the named residual), and the wait ends with the read's statement limit, never with the lock.
+    expect(on.note).toBe('changed');
+    expect(on.waited).toBeLessThan(HOLD_MS - 1_000);
+  }, 120_000);
+
   test('(r4) a frontmatter date of a Date subclass is stored as the caller\'s own class writes it, and the sample is uncopyable_args', async () => {
     class DayDate extends Date { override toJSON(): string { return this.toISOString().slice(0, 10); } }
     const run = async (rate: 0 | 1) => {
@@ -599,15 +720,16 @@ const ACME = 'companies/acme-example';
     expect({ comparable: tally.comparable, nothing: tally.uncomparable_by_reason.nothing_to_compare }).toEqual({ comparable: 0, nothing: 1 });
   }, 120_000);
 
-  test('(r6) a caller that empties the slug list softDeletePages returned does not change what its sample says the write returned', async () => {
-    await primary().putPage('people/bob-example', page('Bob Example')); // no links: a soft delete of it is compared
+  test('(r6) softDeletePages is not sampled since ruling C2: the slug list it returned is the caller\'s own, and its event is capability_missing with no return in it', async () => {
+    await primary().putPage('people/bob-example', page('Bob Example'));
     const { inbox, wrapped } = prod();
     const hid = await wrapped.softDeletePages(['people/bob-example'], { sourceId: 'default' });
     expect(hid).toEqual(['people/bob-example']);
     hid.pop();
     await until(() => inbox.length >= 1);
-    expect(inbox[0]!.returned).toEqual(['people/bob-example']);
-    expect((await compare(inbox)).comparable).toBe(1);
+    expect(inbox.map((e) => [e.op, e.outcome, e.family, e.returned])).toEqual([['softDeletePages', 'capability_missing', 'pages:softDeletePages', undefined]]);
+    const tally = await compare(inbox);
+    expect({ comparable: tally.comparable, capability_missing: tally.capability_missing }).toEqual({ comparable: 0, capability_missing: 1 });
   }, 120_000);
 
   test('(r7) a replay that returns no row count where the primary returned one is an unexplained difference, never comparable', async () => {
@@ -648,12 +770,12 @@ const ACME = 'companies/acme-example';
     expect(seen.length).toBeGreaterThan(2);
   }, 120_000);
 
-  test('(r9) a soft delete of a page with a link is never comparable (links_not_compared): the read-back leaves out every link of a soft-deleted page', async () => {
+  test('(r9) a soft delete of a page with a link is never sampled since ruling C2, so no read looks for its links: each is booked capability_missing under its family', async () => {
     const { inbox, wrapped } = prod();
     expect(await wrapped.softDeletePage(ALICE, { sourceId: 'default' })).toEqual({ slug: ALICE }); // Alice has a member_of link to Acme
     expect(await wrapped.softDeletePages([ACME], { sourceId: 'default' })).toEqual([ACME]);
     await until(() => inbox.length >= 2);
-    expect(inbox.map((e) => [e.op, e.outcome ?? 'sample', e.reason ?? ''])).toEqual([['softDeletePage', 'uncomparable', 'links_not_compared'], ['softDeletePages', 'uncomparable', 'links_not_compared']]);
+    expect(inbox.map((e) => [e.op, e.outcome ?? 'sample', e.family ?? '', e.pre])).toEqual([['softDeletePage', 'capability_missing', 'pages:softDeletePage', undefined], ['softDeletePages', 'capability_missing', 'pages:softDeletePages', undefined]]);
   }, 120_000);
 
   test('#4 (p5) a sampled write that changed no row on the primary is uncomparable (nothing_to_compare), never comparable; one that changed a row still compares', async () => {
@@ -668,26 +790,21 @@ const ACME = 'companies/acme-example';
     expect((await compare(one.inbox)).comparable).toBe(1);
   }, 120_000);
 
-  test('#3 (p5) a soft delete is compared on what it returned: a replay that returns something else is an unexplained difference, and one that hid nothing is never comparable', async () => {
+  test('#3 (p5) a soft delete is not compared since ruling C2: whatever it returns, the first time or again on a page already soft-deleted, it is booked capability_missing', async () => {
     const [BOB, CAROL] = ['people/bob-example', 'people/carol-example'];
-    for (const slug of [BOB, CAROL]) await primary().putPage(slug, page(slug)); // pages with no link: a soft delete of a page with one is never compared (r9)
+    for (const slug of [BOB, CAROL]) await primary().putPage(slug, page(slug));
     const { inbox, wrapped } = prod();
     expect(await wrapped.softDeletePage(BOB, { sourceId: 'default' })).toEqual({ slug: BOB });
     expect(await wrapped.softDeletePages([CAROL], { sourceId: 'default' })).toEqual([CAROL]);
     await until(() => inbox.length >= 2);
-    expect((await compare(inbox)).comparable).toBe(2);
-    // The same samples, with only the primary's return changed: the rows still match, the return does not.
-    const lied = inbox.map((e) => ({ ...JSON.parse(JSON.stringify(e)), returned: e.op === 'softDeletePage' ? null : [] }) as WriteEvent);
-    const liedTally = await compare(lied);
-    expect({ comparable: liedTally.comparable, unexplained_difference: liedTally.unexplained_difference }).toEqual({ comparable: 0, unexplained_difference: 2 });
-    // Soft-deleting pages already soft-deleted returns null and [] and changes nothing on either side.
+    const tally = await compare(inbox);
+    expect({ comparable: tally.comparable, unexplained_difference: tally.unexplained_difference, uncomparable: tally.uncomparable, capability_missing: tally.capability_missing }).toEqual({ comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 2 });
     const again = prod();
     expect(await again.wrapped.softDeletePage(BOB, { sourceId: 'default' })).toBeNull();
     expect(await again.wrapped.softDeletePages([CAROL], { sourceId: 'default' })).toEqual([]);
     await until(() => again.inbox.length >= 2);
     const againTally = await compare(again.inbox);
-    // The guard that books a write on an already soft-deleted page uncomparable takes these first: never comparable either way.
-    expect({ comparable: againTally.comparable, uncomparable: againTally.uncomparable_by_reason }).toEqual({ comparable: 0, uncomparable: { soft_deleted_page: 2 } });
+    expect({ comparable: againTally.comparable, capability_missing: againTally.capability_missing }).toEqual({ comparable: 0, capability_missing: 2 });
   }, 120_000);
 
   test('#5 (p5) a sampled deletePage of a slug in another case compares the page that slug names exactly, as the delete matches it', async () => {

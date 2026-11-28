@@ -243,7 +243,7 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       try {
         const routed = query.onlyDescribe ? asRaw(DESCRIBED_SQL, [], send) : asRaw(text, params, send);
         // Held (not sent yet): postgres.js reads the values one microtask after the query is sent, so they are copied then; a caller that changes them while the
-        // statement waits changes nothing it sends. Values the copy cannot take (a fragment of another query) are sent as they are then.
+        // statement waits changes nothing it sends. Values the copy cannot take (a fragment of another query, a class instance) are sent as they are then.
         if (!sent) void Promise.resolve().then(() => { if (sent || !Array.isArray(query.args)) return; const copied = copyArgs(query.args, true); if (copied.complete) values = copied.args; });
         // The wrapping's own outcome is the query's, which its caller holds; a wrapping that failed before the statement went out still sends it.
         if (isThenable(routed)) routed.then(undefined, () => { send(); }); else send();
@@ -443,7 +443,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     // A call either gate holds runs later than it was made: it runs with its arguments as they were when it was made, copied now, so a caller that changes its objects
     // meanwhile changes nothing it writes. Arguments that cannot be copied (a class instance, a getter) do not wait behind a sampled write's gate: that write gives up
     // its sample and opens the gate (TxScope.abandon) before this call queues. When the gate cannot open yet (its read is running, until the statement ends) or a
-    // follow pre-read holds the call, the call waits with its arguments pinned as they read now (copyArgs `pin`). A late reader (LATE_READERS) reads its arguments
+    // follow pre-read holds the call, the call waits with a plain object's getters pinned as they read now (copyArgs `pin`); a class instance is never pinned, so
+    // that call waits with the caller's own object (the named residual: a change made during the wait reaches it). A late reader (LATE_READERS) reads its arguments
     // after its own first await even with no shadow: it waits with the caller's own, so it writes what it would write with sampling off, the wait aside.
     let uncopyable = false; let pinned = false;
     if (!LATE_READERS.has(name as string) && (scope?.gate || (lane && laneHeld(lane, caller)))) { const copied = copyArgs(args); if (copied.complete) args = copied.args; else uncopyable = true; }

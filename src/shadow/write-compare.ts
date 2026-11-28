@@ -1,9 +1,9 @@
 /**
  * Write comparisons, the part both processes share (swap criterion 5; docs/designs/RUST_ENGINE.md, "What is compared", Writes).
  *
- * A pilot covers ONLY the members in PILOT_WRITES: putPage, deletePage, addLink, addLinksBatch and removeLink, and softDeletePage, softDeletePages,
- * refreshPageBody, stripStaleFrontmatterKeys, setEmotionalWeightBatch, removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and
- * setPageEmbeddingSignature. For a sampled one the serving process copies the
+ * A pilot covers ONLY the members in PILOT_WRITES: putPage, deletePage, addLink, addLinksBatch and removeLink, and refreshPageBody, setEmotionalWeightBatch,
+ * removeLinksByPagesAndSource, markPagesExtractedBatch, markPagesAttendanceBlocked and setPageEmbeddingSignature. The soft deletes (softDeletePage,
+ * softDeletePages) and stripStaleFrontmatterKeys are not compared: they are `capability_missing` like any other non-pilot write. For a sampled one the serving process copies the
  * rows the write touches from the primary (the preimage) and sends them with the write; the shadow child seeds a SCRATCH Rust store
  * with them, applies the same write there (never to the live shadow store, never to the primary) and compares typed read-backs
  * of the changed rows. Every sampled write of another family is `capability_missing`, by family. Fail closed: a write
@@ -21,7 +21,7 @@ import { memberKind, WRITE_MAP } from './write-map.ts';
 
 export const PILOT_WRITES: ReadonlySet<string> = new Set([
   'putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink',
-  'softDeletePage', 'softDeletePages', 'refreshPageBody', 'stripStaleFrontmatterKeys', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource',
+  'refreshPageBody', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource',
   'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature',
 ]);
 
@@ -30,8 +30,8 @@ export const PILOT_WRITES: ReadonlySet<string> = new Set([
  * Their primary call gets the caller's own arguments (never a copy), and a sample whose arguments changed before the write returned is `args_changed`.
  * Every other pilot write reads its arguments as it is called, and its primary call gets the copy made then. Pinned by test (b) in shadow-write-compare.
  */
-export const LATE_READERS: ReadonlySet<string> = new Set(['putPage', 'softDeletePages', 'stripStaleFrontmatterKeys']);
-/** Pilot writes that name their pages by id, not slug: the serving process looks the ids up and sends the pages with the sample (`WriteEvent.targets`). */
+export const LATE_READERS: ReadonlySet<string> = new Set(['putPage']);
+/** Writes that name their pages by id, not slug: the serving process looks the ids up and sends the pages with the sample (`WriteEvent.targets`). None is a pilot write now (stripStaleFrontmatterKeys left the pilot). */
 export const ID_TARGET_WRITES: ReadonlySet<string> = new Set(['stripStaleFrontmatterKeys']);
 /** Most pages and links one sampled write copies; a bigger write is `uncomparable` (preimage_too_large). */
 export const MAX_PRE_PAGES = 40;
