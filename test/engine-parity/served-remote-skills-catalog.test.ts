@@ -163,6 +163,9 @@ parityTest('a remote schema 2 catalog read lists, pages, reads a skill and one o
   expect(encoded).not.toContain('token_secret');
   expect(all.body.skills.map((s: { name: string; revision: string }) => [s.name, s.revision])).toEqual([['notes', REVISIONS.notes], ['plans', REVISIONS.plans]]);
   expect(Buffer.from(asset.body.content, 'base64').toString('utf8')).toBe(GUIDE);
+  // The refusals by code, so a shared regression that changes a code fails on every arm.
+  expect({ badCursor: badCursor.code, unknown: unknown.code, noAsset: noAsset.code })
+    .toEqual({ badCursor: 'full_resync_required', unknown: 'skill_not_found', noAsset: 'skill_asset_not_found' });
   return generic({ first: first.body, second: second.body, badCursor: badCursor.code, all: all.body, detail: detail.body, asset: asset.body, unknown: unknown.code, noAsset: noAsset.code,
     leaked: false });
 }));

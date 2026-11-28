@@ -43,8 +43,17 @@ const { parityTest, arms } = parityArms(testBackends());
 const FAR = '2099-01-01T00:00:00.000Z';
 const BEACON = 'jobqtoken-6c1f0b3a-parity';
 const TERMINAL_TOKEN = 'jobqtoken-9d27e5c4-parity';
-const AUTHORITY_MARK = 'authoritymark-client-4b7e';
-const REMOTE_AUTHORITY = { version: 1, kind: 'remote_generic', principal: { kind: 'oauth_client', id: AUTHORITY_MARK } } as unknown as SubmissionAuthority;
+const AUTHORITY_MARK = 'authoritymark-grant-4b7e';
+/**
+ * A valid remote authority (parseSubmissionAuthority accepts it, so the job read keeps it): the marker sits in its grant,
+ * which only the authority holds. The principal id is not secret: submitted_by may name it.
+ */
+const REMOTE_AUTHORITY: SubmissionAuthority = {
+  version: 1, kind: 'remote_generic', principal: { kind: 'oauth_client', id: 'client-visible' },
+  grant: { scopes: ['read', 'write'], sourceId: 'default', sourceCreatedAt: '2026-01-01T00:00:00.000Z',
+    canonicalRoot: `/srv/${AUTHORITY_MARK}`, worktreeRoot: null, jobName: 'sync' },
+  payloadHash: 'a'.repeat(64),
+} as SubmissionAuthority;
 /** The values that must never cross: the job queue tokens and the submission authority's own marker. */
 const SECRETS = [BEACON, TERMINAL_TOKEN, AUTHORITY_MARK, 'remote_generic'];
 
@@ -182,6 +191,7 @@ describe('remote admin job reads', () => {
       expect(Object.values(leaks).flat()).toEqual([]);
       // The control: the stored row, read as the local owner, holds the secrets, so a silent check could not pass for clean.
       const stored = await engine.getJob(s.waiting);
+      expect(parseSubmissionAuthority(stored?.submission_authority)).toEqual(REMOTE_AUTHORITY);
       expect(leaked(JSON.stringify(stored)).sort()).toEqual([AUTHORITY_MARK, BEACON, 'remote_generic'].sort());
       const get = (key: string) => answers[key] as Record<string, unknown>;
       expect({ waiting: get('get_job:waiting').private_queue_owner_token, completed: get('get_job:completed').private_queue_owner_token })

@@ -211,10 +211,15 @@ parityTest('a remote get_skill_policy refuses a read-only client, a deleted clie
   await revokeLegacyTokenById(engine, minted.id);
   const result = { readOnly: await ask(readOnly), deleted: await ask(deleted), narrowed: await ask(narrowed), dropped: await ask(dropped),
     revoked: await ask(authOf('legacy_token', minted.id)) };
-  expect(result.deleted).toMatchObject({ ok: false, message: 'The shared skill reader grant was revoked or narrowed.' });
-  expect(result.narrowed).toMatchObject({ ok: false, message: 'The shared skill reader grant was revoked or narrowed.' });
-  expect(result.revoked).toMatchObject({ ok: false, message: 'The shared skill reader token was revoked.' });
-  expect(Object.values(result).every(r => r.ok === false)).toBe(true);
+  // Every refusal is pinned by code and message, so a shared regression that changes either fails on every arm.
+  const REVOKED = { ok: false, code: 'permission_denied', message: 'The shared skill reader grant was revoked or narrowed.' };
+  expect(result).toMatchObject({
+    readOnly: { ok: false, code: 'insufficient_scope', message: 'This operation requires an explicit shared-skills grant.' },
+    deleted: REVOKED,
+    narrowed: REVOKED,
+    dropped: { ok: false, code: 'permission_denied', message: 'The current grant lacks skill_publisher or its base scope.' },
+    revoked: { ok: false, code: 'permission_denied', message: 'The shared skill reader token was revoked.' },
+  });
   expect(seen.join('\n')).not.toContain(SECRET_MARKER);
   return generic(result);
 }));
