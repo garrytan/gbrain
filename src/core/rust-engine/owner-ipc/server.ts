@@ -65,8 +65,20 @@ import { setDeadlineTimer, type DeadlineTimer } from './timer.ts';
 /** A whole operation the owner runs for a client in one request (whole-op.ts); it may open its own transaction. */
 export type OwnerWholeOperation = (engine: BrainEngine, ...args: unknown[]) => Promise<unknown>;
 
+/**
+ * The served engine's writer gate (RustEngine `_writeWouldWait`): `waitFor` returns null when a call of `member`
+ * (null for a whole operation) would run at once, or a promise that settles when the open transaction it would wait
+ * for ends. The owner keeps such a write queued, with no permit, until then.
+ */
+export interface OwnerWriterGate { waitFor(member: string | null): Promise<void> | null }
+
 export interface OwnerServerOptions {
   permits?: number;
+  /**
+   * The engine's writer gate. A write that would only wait for the owner's open transaction then waits in the queue,
+   * not on a permit, so writes queued behind a long transaction never take every permit from the reads.
+   */
+  writerGate?: OwnerWriterGate;
   /** True when this process is a `gbrain serve`; clients then use its persistence socket for MCP operations. */
   serve?: boolean;
   /** Whole operations clients may forward, by name. */
@@ -87,6 +99,11 @@ export interface OwnerServerStats { active: number; queued: number; connections:
 export interface OwnerEngineServer {
   socketPath: string;
   stats(): OwnerServerStats;
+  /**
+   * Queued calls the writer gate holds back now (`writerGate`): writes waiting for the engine's open transaction. The
+   * engine's shutdown counts them as waiting on that transaction, as it counts its own queued writes.
+   */
+  writerHeld(): number;
   close(): Promise<void>;
 }
 
@@ -109,6 +126,8 @@ interface PendingCall {
   deadlineMs?: number;
   /** True for a call that can write: a whole operation, or a member that does not only read. */
   write: boolean;
+  /** The member the writer gate is asked about: null for a whole operation (it may open its own transaction). */
+  gateMember: string | null;
   /** True once the engine call has settled (its then-handlers ran), whether or not its reply was still wanted. */
   settled: boolean;
   reply(frame: object): void;
@@ -227,6 +246,16 @@ function queuedCount(lanes: Lanes, live = false): number {
   return n;
 }
 
+/** Queued live writes the writer gate holds back now (none without a gate). */
+function writerHeldCount(lanes: Lanes, writerGate: OwnerWriterGate | undefined): number {
+  if (!writerGate) return 0;
+  let held = 0;
+  for (const calls of lanes.values()) {
+    for (const call of calls) if (!call.done && call.write && writerGate.waitFor(call.gateMember)) held++;
+  }
+  return held;
+}
+
 /**
  * The next call to run, taking turns: the first lane (in turn order) whose `ready` finds a call able to run gives it up,
  * and moves to the end of the order.
@@ -249,6 +278,7 @@ function takeInTurn(lanes: Lanes, ready: (calls: PendingCall[]) => PendingCall |
  */
 function runnableCall(
   calls: PendingCall[], closing: boolean, started: ReadonlySet<PendingCall>, leaveQueue: (call: PendingCall) => void,
+  heldByWriter: (call: PendingCall) => boolean,
 ): PendingCall | undefined {
   for (let at = 0; at < calls.length;) {
     const call = calls[at]!;
@@ -262,6 +292,8 @@ function runnableCall(
       continue;
     }
     if (earlier) { at++; continue; }
+    // A write that would wait for the engine's open transaction stays queued, so it holds no permit while it waits.
+    if (heldByWriter(call)) { at++; continue; }
     return call;
   }
   return undefined;
@@ -315,9 +347,23 @@ export async function serveOwnerEngine(
 
   // Calls start in turn order, one connection after another, except that a call an orphan holds back is passed over until
   // the orphan settles.
+  const writerGate = opts.writerGate;
+  // Set while a pump is booked for the end of the open transaction that holds queued writes back.
+  let writerWake = false;
+  const heldByWriter = (call: PendingCall): boolean => {
+    if (!writerGate || !call.write) return false;
+    const free = writerGate.waitFor(call.gateMember);
+    if (!free) return false;
+    if (!writerWake) {
+      writerWake = true;
+      const wake = () => { writerWake = false; pump(); };
+      free.then(wake, wake);
+    }
+    return true;
+  };
   const pump = () => {
     while (active < permits) {
-      const next = takeInTurn(lanes, calls => runnableCall(calls, closing, started, leaveQueue));
+      const next = takeInTurn(lanes, calls => runnableCall(calls, closing, started, leaveQueue, heldByWriter));
       if (!next) return;
       start(next);
     }
@@ -450,7 +496,7 @@ export async function serveOwnerEngine(
     const controller = new AbortController();
     const call: PendingCall = {
       id, member, controller, done: false, queued: false, lane: calls, bytes, released: true, run: () => Promise.resolve(),
-      write: frame.t === 'fn' || !ownerMemberOnlyReads(member), settled: false,
+      write: frame.t === 'fn' || !ownerMemberOnlyReads(member), gateMember: frame.t === 'fn' ? null : member, settled: false,
       reply: out => { if (calls.get(id) === call) calls.delete(id); call.done = true; send(out, member); },
     };
     calls.set(id, call);
@@ -534,6 +580,7 @@ export async function serveOwnerEngine(
   return {
     socketPath,
     stats: () => ({ active, queued: queuedCount(lanes, true), connections: sockets.size, inflightBytes }),
+    writerHeld: () => writerHeldCount(lanes, writerGate),
     // Stops new work, aborts every queued and running call, and resolves only when the server is closed AND every
     // engine call that started has settled, so the caller cannot release the owner lock while old work still runs.
     // A second close() gets the same promise, so no caller can release the lock before the drain ends.
