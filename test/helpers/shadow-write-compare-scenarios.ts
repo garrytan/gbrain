@@ -1629,9 +1629,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await fresh();
       for (let i = 0; i < 3; i++) await primary().putPage(`people/p${i}`, { type: 'person', title: `P${i}`, compiled_truth: `P${i}.`, timeline: '' });
       const { follower, inbox, wrapped } = prod(); const c = opCtx(wrapped);
-      for (let i = 0; i < 3; i++) await operationsByName.add_link.handler(c, { from: 'people/alice-example', to: `people/p${i}`, link_type: 'related_to' });
-      for (let i = 0; i < 3; i++) await operationsByName.remove_link.handler(c, { from: 'people/alice-example', to: `people/p${i}`, link_type: 'related_to' });
-      await until(() => sampled(inbox, 'removeLink').length >= 3 && sampled(inbox, 'addLink').length >= 3); await follower.settle();
+      // A write's read-back runs after the call returns, and any later page or link write of this process before it rightly marks the sample moved (the counter cannot tell another edge from its own):
+      // each call waits for its sample, so only the call's own writes can land before its read-back.
+      for (let i = 0; i < 3; i++) { await operationsByName.add_link.handler(c, { from: 'people/alice-example', to: `people/p${i}`, link_type: 'related_to' }); await until(() => sampled(inbox, 'addLink').length > i); }
+      for (let i = 0; i < 3; i++) { await operationsByName.remove_link.handler(c, { from: 'people/alice-example', to: `people/p${i}`, link_type: 'related_to' }); await until(() => sampled(inbox, 'removeLink').length > i); }
+      await follower.settle();
       expect(sampled(inbox, 'removeLink').map((e) => Boolean(e.moved))).toEqual([false, false, false]);
       expect(sampled(inbox, 'addLink').map((e) => Boolean(e.moved))).toEqual([false, false, false]);
       if (ctx.addon) expect(await replay([...sampled(inbox, 'removeLink'), ...sampled(inbox, 'addLink')])).toMatchObject({ comparable: 6, unexplained_difference: 0, uncomparable: 0 });
