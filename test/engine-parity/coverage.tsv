@@ -144,11 +144,11 @@ scanTextColumns	lifecycle	yes	14	no	yes	yes	serves
 pauseManagedPersistence	lifecycle	yes	2	no	yes	yes	serves
 restoreManagedPersistence	lifecycle	no	0	no	-	-	-
 withManagedPersistencePaused	lifecycle	yes	10	no	yes	yes	serves
-getPage	pages	yes	302	yes	yes	yes	serves
-readPageSnapshot	pages	yes	131	no	yes	yes	serves
-readPageSnapshotsBatch	pages	yes	8	no	yes	yes	serves
+getPage	pages	yes	303	yes	yes	yes	serves
+readPageSnapshot	pages	yes	134	no	yes	yes	serves
+readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1465	yes	yes	yes	serves
+putPage	pages	yes	1466	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	47	yes	yes	yes	serves
@@ -708,7 +708,7 @@ allocateBodyOccurrenceIds	segmented_body	yes	41	no	yes	yes	serves
 stageSegmentTexts	segmented_body	yes	49	no	yes	yes	serves
 readSegmentTexts	segmented_body	yes	18	no	yes	yes	serves
 stageManifestRows	segmented_body	yes	48	no	yes	yes	serves
-readManifest	segmented_body	yes	25	no	yes	yes	serves
+readManifest	segmented_body	yes	26	no	yes	yes	serves
 readSegmentedEmbedPage	segmented_body	yes	3	no	yes	yes	serves
 stageSegmentChunks	segmented_body	yes	18	no	yes	yes	serves
 createSegmentedPageShell	segmented_body	yes	78	no	yes	yes	serves
@@ -736,7 +736,7 @@ listSegmentedRechunkCandidates	segmented_body	yes	1	no	yes	yes	serves
 readSegmentedRechunkPage	segmented_body	yes	1	no	yes	yes	serves
 listOccurrenceChunks	segmented_body	yes	1	no	yes	yes	serves
 readMaterializingRevision	segmented_body	yes	1	no	yes	yes	serves
-setMaterializingRevision	segmented_body	yes	1	no	yes	yes	serves
+setMaterializingRevision	segmented_body	yes	2	no	yes	yes	serves
 restorePageUpdatedAt	segmented_body	yes	1	no	yes	yes	serves
 readSegmentedRewritePage	segmented_body	yes	3	no	yes	yes	serves
 restorePageDeletedAt	segmented_body	yes	2	no	yes	yes	serves
@@ -792,7 +792,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
 getConfig	config	yes	61	no	yes	yes	serves
-setConfig	config	yes	103	no	yes	yes	serves
+setConfig	config	yes	104	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	5	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1438,7 +1438,7 @@ listExportWithdrawals	cli_reads_export	yes	4	no	yes	yes	serves
 listPurgeTombstones	cli_reads_export	yes	1	no	yes	yes	serves
 readExportPageRows	cli_reads_export	yes	4	no	yes	yes	serves
 normalizeFenceLines	cli_reads_export	yes	5	no	yes	yes	serves
-readSegmentedPageHead	cli_reads_export	yes	9	no	yes	yes	serves
+readSegmentedPageHead	cli_reads_export	yes	10	no	yes	yes	serves
 readBodyManifestRows	cli_reads_export	yes	4	no	yes	yes	serves
 readBodyManifestMeta	cli_reads_export	yes	1	no	yes	yes	serves
 readBodyManifestOutline	cli_reads_export	yes	1	no	yes	yes	serves
