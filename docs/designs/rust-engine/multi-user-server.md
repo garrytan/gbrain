@@ -210,7 +210,8 @@ share permits, queues, bounds and the confirming-read holds.
   intersection) and `server_id`. A v2 owner answers a v3 hello with its v2 hello, so the client names both versions.
 - Transports: TCP with TLS, or plain TCP on loopback, with `u32 BE` length frames and an optional binary tail for
   large byte and float arrays; the Unix owner socket keeps JSON lines and needs no token (the kernel proved the peer).
-- `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`; results carry `position`
+- `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`, and `claim` when the caller set one
+  (`src/core/member-claim.ts`: client id, source, allowed sources; no token); results carry `position`
   for writes and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
   without stacks or causes.
 - `cbcall` / `cbresult`: a function argument that returns a value (for example a job admission policy) runs on the
@@ -308,9 +309,11 @@ The list is `REMOTE_WHOLE_OPERATIONS` in `src/core/rust-engine/served/remote-who
 | `takes_add`, `takes_update`, `takes_supersede`, `takes_resolve`, `takes_remove` | `takes-prepare` |
 | `cancel_write_request` | `write-request-cancel`, `admin-counts` |
 | `request_tools` (persist form only) | `request-tools-persist` |
+| `run_doctor` (an admin-scope read) | `served-remote-doctor` |
 
 `test/rust-served-remote-whole-ops.test.ts` requires each listed operation to be a write operation with a parity file that is
-a `served` row of `test/engine-parity/rust-served-set.tsv`, with one named exception, `request_tools` (below). A remote
+a `served` row of `test/engine-parity/rust-served-set.tsv`, with two named exceptions, `request_tools` and `run_doctor`
+(below). A remote
 `delete_page` is a soft delete: the operation refuses a remote purge (`permission_denied`) and a remote retention purge
 (`invalid_params`) before it deletes, on the server as in process. Its guest-note check reads the engine member
 `readGuestDeleteRow`; a Rust brain keeps no guest marks or promotions, so no page there is a guest note it refuses.
@@ -336,12 +339,32 @@ How one crosses:
 - Remote single-member writes stay refused, with one exception below. Remote reads cross only as the typed reads of
   `OWNER_IPC_REMOTE_READS`.
 
-**The one side write.** `OWNER_IPC_REMOTE_SIDE_WRITES` (owner-ipc/routes.ts) holds exactly `bumpPageRetrievals`, the usage
-stamp a remote read (`get_page`, `query`, `search`) makes in process too. It feeds ranking and sampling, so a forged stamp
-could move what other callers see: the server resolves each id to its page and stamps only when the caller may read every
-one (served/remote-side-writes.ts); one id outside the caller's read scope refuses the whole call and stamps nothing. The
-stamp stays best-effort: a failed stamp never fails the read. `test/rust-owner-ipc-remote.test.ts` pins the list to that one
-member; any addition waits for a ruling.
+**The two side writes.** `OWNER_IPC_REMOTE_SIDE_WRITES` (owner-ipc/routes.ts) holds exactly `bumpPageRetrievals` and
+`insertRetrievalEvents`. `test/rust-owner-ipc-remote.test.ts` pins the list to those two members; any addition waits for a
+ruling.
+
+- `bumpPageRetrievals` is the usage stamp a remote read (`get_page`, `query`, `search`) makes in process too. It feeds
+  ranking and sampling, so a forged stamp could move what other callers see: the server resolves each id to its page and
+  stamps only when the caller may read every one (served/remote-member-policy.ts); one id outside the caller's read scope
+  refuses the whole call and stamps nothing, on an ordinary frame and inside a transaction the caller holds. The stamp
+  stays best-effort: a failed stamp never fails the read.
+- `insertRetrievalEvents` is the retrieval event a remote search, query, recall or think stores when retrieval feedback is
+  on (src/core/feedback/record.ts). The server stores a batch only when the frame carries a claim, every event's
+  `client_id` equals the claim's client, every page and link end is one the caller may read, the batch is well formed and
+  bounded, every event's source is in the claim's allowed sources when that list is not empty (the list replaces the
+  claim's scalar source, as `sourceScopeOpts` does; with no list, no source is checked, only page readability), and no answer id repeats in it (served/retrieval-event-policy.ts). An answer id already stored for another
+  client or operation refuses `answer_id_taken`; an exact retry stores nothing more. Any refusal stores nothing for the
+  whole batch. The check and the insert run under an in-process lock keyed by answer id; inside a transaction frame the
+  lock does not span the commit, and two server processes do not share it. The claim is the connected process's
+  assertion, not a credential: it narrows what a write may name and does not prove the end user.
+- The feedback queue writes each answer under the access record, remote mark and claim of the caller that made it, and
+  batches only answers with the same context.
+- A lost event is never silent. A record that throws gives the answer the warning `FEEDBACK_RECORD_FAILED`; a queue
+  overflow or a failed drain writes one stderr line (code, operation, count) and gives the same client's next answer
+  `FEEDBACK_EVENTS_LOST:<n>`; `rate_answer` on a lost id answers `answer_unavailable` reason `event_lost`. The warnings
+  are in `_meta.retrieval.feedback.warnings` (search, query, recall) and `result.warnings` (think, synthesize). No answer
+  carries the warning when a synthesize fails with no extractive result, when a degraded recall records nothing, when the
+  client never answers again (stderr only), or when the process exits with queued events.
 
 **The one transaction setting.** `OWNER_IPC_REMOTE_TXN_SETTINGS` (owner-ipc/routes.ts) holds exactly `beginSnapshotRead`.
 A remote caller may send it only on a transaction it holds (a frame with `txn`), where it makes that transaction one
@@ -361,6 +384,86 @@ before anything runs. The persist rate limit is the server's, per client id. Aft
 the caller's tools/list_changed hook, as the in-process persist does. The persist lands on the caller's own OAuth client
 only: a grant whose principal is another client, or a legacy token, never sets a client's surface (the handler refuses
 `client_mismatch`, or answers `persisted: false` for a legacy token), in process and over the wire alike.
+
+**The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
+`OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
+brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
+checks the admin scope again; a grant without admin is refused `permission_denied` (reason `scope_missing`, detail
+`ran=false`) and the handler does not run. The served report equals the in-process remote report, and host checks report
+the server's host. A brain server older than the client refuses a remote `run_doctor`; upgrade the server first.
+Replay: when the server has no record of a retried request id, `run_doctor` alone runs again
+(`replayableWholeRead`), and only while its definition is still `mutating: false` and `idempotent: true` and the call
+carries only `tier` or `only`; anything else fails closed with `outcome_unknown`. A replayed doctor has no write of its
+own; like every doctor run it refreshes the fence census cache (fence_integrity's scan record), as a second call does.
+That refresh (`writeFenceScanRecord`, `clearFenceCandidateParts`) is the same effect as any second doctor call, on every
+engine, so a replay means no second write of its own, not zero commits.
+A replayed run_doctor moves the fence census times (watermark, fresh_at, checked_at) forward, as any second doctor run
+does; the census content is the same.
+`test/rust-served-remote-doctor.serial.test.ts` proves the one frame, the equal report, the scope refusal and the replay.
+On the Rust arm a doctor run catches the raw-SQL refusal of four check files (timeline-dedup-repair, report-remote,
+schema-pack-checks, calibration), pinned in `test/rust-stop-pins/l3-served-doctor.tsv`. The sites are on the main trunk
+too, so the pins belong to lane 2b (main trunk) and stay until main removes the sites.
+
+**A remote think runs on the client.** `think` is not on `REMOTE_WHOLE_OPERATIONS`. 20 engine reads that no other remote
+read reaches are reached from think only through its save and take paths (`persistSynthesis`, `persistTakeFromSynthesis`),
+and a remote think forces save and take off (src/core/ops/takes.ts). Write operations reach them too, and `run_doctor`
+reaches two (`listHostConsumerRows`, `readPageFileOrigin`); a remote write crosses whole or is refused, and `run_doctor`
+crosses whole. Their rows in `test/fixtures/served-member-lists/local-only.tsv` carry the reason "think save and take paths
+and write path only" (with `run_doctor` first for the two). `test/engine-parity/served-remote-think.test.ts` proves the think
+half on every arm: a keyless think, for the owner's pipe and for a non-owner member's read-only grant, with 0 refusals on
+both served routes; and a think asked to save and take that calls no write member, warns of no save or take, keeps the page
+and take counts, and says `remote_persisted_blocked: true` (turning off either gate alone fails it). With retrieval
+feedback on, a remote search, query, recall and think answer on both served routes as in process: they read the feedback
+weights of the pages they may read and store their retrieval event for the claimed client
+(`test/engine-parity/served-remote-feedback-record.test.ts`, and think's case 4 asserts the stored event).
+
+**Reads that stay on the default ruling, by owning slice.** S5 (jobs, write requests, skills, membership): `countWaitingJobs`, `filterUnarchivedSourceIds`,
+`listAudienceAccessMembers`, `lockLegacyAccessTokens`, `readCredentialBindingForUpdate`, `readLiveAccessTokenRows`,
+`readLiveOauthClients`. S6 (pages, entities, status, code, storage, other): `countRepoBoundSources`,
+`listConnectorSources`, `listOriginTwinCounts`, `listOrphanConnectorCheckpoints`, `readDoctorSources`,
+`readOriginIndexState`, `readServerEncoding`, `sumEmbedBackfillChars`.
+
+**Remote member reads and their guards.** A remote caller's typed read crosses only when it is on
+`OWNER_IPC_REMOTE_READS`. Every member a remote retrieval operation reaches is classified in one of four ways:
+
+- Served with a server guard. The closed guard tables are in served/remote-member-policy.ts, and the server applies them
+  on an ordinary frame and inside a transaction the caller holds. On the owner socket (protocol v2) a frame marked
+  remote runs as a remote caller too, so the same guards apply there.
+  - `PAGE_ID_GUARDS`: the reads keyed by page ids the client chose (`readPageFeedbackWeights`, `readBriefPageVersions`,
+    `readPageDateFieldsByIds`, `readSegmentedPageHead`, `readSegmentedVersionBodyBytes`, `readBodyManifestMeta`,
+    `readBodyManifestRows`, `readGuestMarks`, `readOldestVersionAttribution`) and the stamp. One id the caller may not
+    read refuses the whole call `permission_denied` (reason `read_out_of_scope`, or `stamp_out_of_scope` for the stamp),
+    and the detail names no page. A snapshot keeps its own privacy: `readBriefPageVersions` answers only the newest
+    snapshots before the first one the caller's own versions read (`getVersions` with `excludePrivate`) does not list, so
+    a private draft of a page made public later does not cross.
+  - `ARG_NARROWINGS`: `readReflexPages` and `readReflexLiveKeys` serve a remote `privacy: none` as `caller`.
+  - Output guards: `nextLivePageAfter` steps past pages the caller may not read (at most 1,000 steps and the read
+    deadline, then `scan_gap_hidden`, served/remote-scan-guard.ts); `readAccessMembers` answers by member id only and
+    refuses the list and email forms (`member_directory_out_of_scope`).
+- Served at in-process parity with its arguments trusted. The client chooses scope arguments the server does not check
+  (for example `excludePrivate`, `sourceIds`, page or fact ids). Each such member is a row of
+  `test/fixtures/served-member-lists/a1-arg-guards.tsv` with its hazard in one line.
+- Denied: an entry of `OWNER_IPC_REMOTE_DENY` with a one-line reason (a member that reads across all callers with no
+  scope argument, for example `listSourceRecords`, `readSharedSourceRows`, `getJob`, `readOauthClient`). Two denies are
+  caught on the way of an answer:
+  - `readOwnerOnlySourcesPresent`: the caller counts the refusal as an owner-only source, so it fails closed. On a served
+    route a remote caller on a relaxed brain then takes the caller-scoped reads (no pinned-question list, caller-scoped
+    name variants).
+  - `findFuzzyEntityCandidates`: the refusal ends the remote entity resolution that reached the fuzzy step, so a
+    relational question skips its seed by title.
+  Their cases, whose answers stay the same, are pinned in `test/rust-stop-pins/l3-served-denies.tsv`; the harness checks
+  a remote-deny pin on served routes only, and a case lists in `servedSkips` the members its pinned refusal skips there.
+  A remote `open_loops` reads its Google source freshness through `listAllSources`, which is served. Its withheld senders
+  and held coverage still read `listSourceRecords`, `readSourceIncarnation` and the managed connector cursor, which stay
+  local-only: with a Google source in the caller's scope, a remote `open_loops` list (no loop id) on a served brain is
+  refused (a named limit).
+- Not reached: a `local-only.tsv` row whose reason starts `not reached:` and names the condition that keeps remote callers
+  off it.
+
+**The A1 lock.** S4 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
+`test/rust-served-a1-lock.test.ts` enforces it: while the file has rows, the served admission (served/auth.ts) must refuse
+every non-owner principal `token_not_owner` and admit the owner token only as the owner's floor, and the session's
+owner-only text and the store's owner gate must stay. A row leaves the file only with a server guard for its member.
 
 **Claims for a member credential (A1 follow-up).** The owner's floor may serve callers that are not the owner: an HTTP MCP
 server of the owner sends, with each remote whole operation, the grant (`auth`, with its `principal`) and the access record

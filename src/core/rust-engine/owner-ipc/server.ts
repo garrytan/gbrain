@@ -49,6 +49,7 @@ import type { BrainEngine } from '../../engine.ts';
 import { withRequestSignal } from '../../request-signal.ts';
 import { withReadDeadline } from '../../read-deadline.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
+import { parseMemberClaim, withMemberClaim } from '../../member-claim.ts';
 import { claimLocalIpcBinding, isWindowsIpcPipe } from '../../context/ipc-path.ts';
 import { peerCredSupport, peerUid, type PeerCredSupport } from '../../peer-cred.ts';
 import { decodeValue, encodeError, encodeValue, type Wire } from './codec.ts';
@@ -68,7 +69,8 @@ import { endServedReplicaWaits, servedSession, type ServedHooks, type ServedServ
 import { encodeLengthFrame } from '../served/framing.ts';
 import { IMPORT_CLIENT_FILE } from '../served/client-files.ts';
 import { SERVED_BRAIN_CALL, SERVED_STORE_CALL, SERVED_STORE_KEYS } from '../served/store-returning.ts';
-import { remoteSideWrite } from '../served/remote-side-writes.ts';
+import { withRemoteCaller } from '../../remote-caller.ts';
+import { remoteMemberPolicy } from '../served/remote-member-policy.ts';
 
 /** Whole operations only a protocol v3 session sends. */
 const V3_ONLY_OPERATIONS: ReadonlySet<string> = new Set([IMPORT_CLIENT_FILE, SERVED_STORE_CALL, SERVED_STORE_KEYS, SERVED_BRAIN_CALL]);
@@ -457,6 +459,16 @@ function attachServedSocket(socket: Socket, owner: {
   });
 }
 
+/**
+ * A v3 call runs in its served session's scope (served.wrapRun installs the remote mark). On protocol v2 a frame marked
+ * remote (only sent when the owner checks remote callers) runs as a remote caller, so the member guards of
+ * served/remote-member-policy.ts apply there too.
+ */
+function runInCallerScope<T>(served: ServedHooks | null | undefined, remote: unknown, scoped: () => Promise<T>): Promise<T> {
+  if (served) return served.wrapRun(scoped);
+  return remote === true ? withRemoteCaller(true, scoped) : scoped();
+}
+
 export async function serveOwnerEngine(
   engine: BrainEngine,
   legacySocketPath: string,
@@ -670,7 +682,7 @@ export async function serveOwnerEngine(
       const route = (OWNER_IPC_ROUTES as Record<string, string>)[member];
       const method = (engine as unknown as Record<string, unknown>)[member];
       if (route !== 'forward' || typeof method !== 'function') { refuse(ownerIpcRefusal(member, 'it is not sent across the owner socket')); return; }
-      target = remoteSideWrite(engine, member, method as (...a: unknown[]) => Promise<unknown>);
+      target = remoteMemberPolicy(engine, member, method as (...a: unknown[]) => Promise<unknown>);
     }
     let args: unknown[];
     try {
@@ -689,10 +701,10 @@ export async function serveOwnerEngine(
     let access: CallerAccess | null;
     try { access = frame.access === undefined ? null : callerAccessOf(member, decodeValue(frame.access as Wire)); } catch (error) { refuse(error); return; }
     const invoke = () => runAsOwnerClientCall(() => readDeadlineAt === undefined ? target(...args) : withReadDeadline(readDeadlineAt, () => target(...args)));
-    // The call runs under the caller's access record (re-checked by withCallerAccess) or none, exempt from the owner's host-fence
-    // refusal (fence-dispatch.ts), and a v3 call inside its session's scope (served/session.ts: remote mark, transaction binding).
-    const scoped = () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke);
-    call.run = () => withRequestSignal(controller.signal, () => served ? served.wrapRun(scoped) : scoped());
+    // The call runs under the caller's access record (re-checked by withCallerAccess) or none, its claim (member-claim.ts, never inherited),
+    // exempt from the owner's host-fence refusal (fence-dispatch.ts), and a v3 call inside its session's scope (served/session.ts).
+    const scoped = () => withMemberClaim(parseMemberClaim(frame.claim), () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
+    call.run = () => withRequestSignal(controller.signal, () => runInCallerScope(served, frame.remote, scoped));
     if (deadlineAt !== undefined) {
       call.deadlineAt = deadlineAt;
       // A request that arrives after its deadline never starts: a fast write would otherwise commit before the timer.

@@ -5,8 +5,8 @@
  *
  * 1. Protects: a served call never runs under an access record a client built for a principal that is not the brain
  *    owner. The owner's narrowing claim is unchanged (frameAccessWire returns it byte-identical).
- * 2. Fails when: session.ts stops resolving the frame's record before its transaction branch, its replay hash or its
- *    hand-off to the dispatcher, or AuthenticatedPrincipal loses the store-built record the decision reads.
+ * 2. Fails when: session.ts stops resolving the frame's record before its transaction branch, its replay hash (the
+ *    replayHash helper, which must hash the resolved record) or its hand-off to the dispatcher, or AuthenticatedPrincipal loses the store-built record the decision reads.
  * 3. Seams: a source check, because until ruling A1 lifts the server admits only the owner's floor, so no running
  *    connection reaches the other branch; the branch itself is unit-tested in test/rust-owner-ipc-frame-access.test.ts.
  */
@@ -25,13 +25,16 @@ describe('the served session resolves each frame\'s access record by its princip
     const resolve = prepare.indexOf('access = frameAccessWire(principal!, access, member)');
     expect(resolve).toBeGreaterThan(0);
     expect(prepare.indexOf('restoreTail(access, tail)')).toBeLessThan(resolve);
-    for (const later of ['if (frame.txn !== undefined)', "createHash('sha256')", 'side.admit(']) {
+    for (const later of ['if (frame.txn !== undefined)', 'replayHash(kind, member, args, access, remote, frame)', 'side.admit(']) {
       const at = prepare.indexOf(later);
       expect({ later, after: at > resolve }).toEqual({ later, after: true });
     }
     // One resolution only, and the refusal answers the call before anything runs.
     expect(prepare.split('frameAccessWire(').length - 1).toBe(1);
     expect(session).toContain("import { frameAccessWire } from '../owner-ipc/frame-access.ts';");
+    // The replay hash binds the resolved record: the helper hashes its access argument.
+    const hash = session.slice(session.indexOf('function replayHash('));
+    expect(hash.slice(0, hash.indexOf('\n}\n'))).toContain('JSON.stringify(access ?? null)');
   });
 
   test('the dispatcher gets the resolved record explicitly: a frame\'s own access field can never survive the spread', () => {

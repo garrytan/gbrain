@@ -12,6 +12,7 @@
 import { randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import { withRemoteCaller } from '../../remote-caller.ts';
+import { withMemberClaim, type MemberClaim } from '../../member-claim.ts';
 import { decodeError, decodeValue, encodeValue, type Wire } from '../owner-ipc/codec.ts';
 import { OWNER_IPC_ROUTES, ownerCallTimeout, ownerIpcRefusal, ownerMemberOnlyReads } from '../owner-ipc/routes.ts';
 import { withCallerAccess, withoutCallerAccess, type CallerAccess } from '../../search/private-visibility.ts';
@@ -21,6 +22,7 @@ import { newTransactionRerun, noteLostConflict, OPTIMISTIC_TRANSACTION_RETRIES, 
 import { restoreTail } from './framing.ts';
 import type { ServedCall, ServedServerOptions, ServedServerSide } from './session.ts';
 import { STORE_RETURNING_MEMBERS as STORE_MEMBERS_RETURNING, servedBrainMethod } from './store-returning.ts';
+import { remoteMemberPolicy } from './remote-member-policy.ts';
 
 /** True for a transaction-bound engine handle (or any BrainEngine-shaped object) the server holds. */
 function isEngineHandle(value: object): value is BrainEngine {
@@ -137,7 +139,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
 
   // ---- transactions over the wire (decision 2b) ----
   const runInTransaction = async (id: number, member: string, ref: string, args: Wire, remote: boolean, inScope?: <T>(fn: () => T) => T,
-    frameOpts: { access?: Wire; deadlineAt?: number } = {}) => {
+    frameOpts: { access?: Wire; deadlineAt?: number; claim?: MemberClaim | null } = {}) => {
     const open = txns.get(ref);
     if (!open) { replyDirect(id, member, ownerIpcRefusal(member, 'its transaction is not open on this connection')); return; }
     // The dispatcher's rules hold here too (review G8): the caller's deadline, and a caller access record that is an
@@ -168,7 +170,9 @@ export function sessionCalls(ctx: SessionCallsContext) {
         const name = member.slice(dot + 1);
         method = Object.hasOwn(self as object, name) ? (self as Record<string, unknown>)[name] : undefined;
       } else if (Object.hasOwn(OWNER_IPC_ROUTES, member) && (OWNER_IPC_ROUTES as Record<string, string>)[member] === 'forward') {
-        method = (open.engine as unknown as Record<string, unknown>)[member];
+        // The same per-member policy as an ordinary call frame (served/remote-member-policy.ts), on the transaction handle.
+        const raw = (open.engine as unknown as Record<string, unknown>)[member];
+        method = typeof raw === 'function' ? remoteMemberPolicy(open.engine, member, raw as (...a: unknown[]) => Promise<unknown>) : raw;
       } else throw ownerIpcRefusal(member, 'it is not sent across the owner socket');
     } catch (error) { replyDirect(id, member, error); return; }
     if (typeof method !== 'function') { replyDirect(id, member, ownerIpcRefusal(member, 'it is not a member of the transaction handle')); return; }
@@ -179,7 +183,7 @@ export function sessionCalls(ctx: SessionCallsContext) {
     } catch (error) { replyDirect(id, member, error); return; }
     if (!Array.isArray(decoded)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=args')); return; }
     const invoke = () => (method as (...a: unknown[]) => Promise<unknown>).apply(self, decoded as unknown[]);
-    const call = () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke);
+    const call = () => withMemberClaim(frameOpts.claim ?? null, () => access ? withCallerAccess(access, invoke) : withoutCallerAccess(invoke));
     const run = inScope ? () => inScope(call) : call;
     try {
       const value = await (remote ? withRemoteCaller(true, run) : run());
