@@ -111,12 +111,12 @@ const ACME = 'companies/acme-example';
   const primary = (): BrainEngine => pg as unknown as BrainEngine;
 
   /** The production wiring: the follower's write counter as `generation`, the sampler at rate 1; `inbox` is what the serving process sends the child. */
-  function prod() {
+  function prod(target: BrainEngine = primary()) {
     const follower = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => { throw new Error('no child'); } });
     const inbox: WriteEvent[] = [];
     const sampler = createWriteSampler({ rate: 1, generation: writeGeneration(follower), send: (line) => { inbox.push(JSON.parse(line)); return true; }, active: () => true });
     const sink = { counters: newMirrorCounters(), offer: () => {}, active: () => true };
-    return { inbox, sampler, wrapped: wrapShadowEngine(primary(), sink, { sampleRate: 0, follow: { sink: follower }, writes: sampler }) as BrainEngine };
+    return { inbox, sampler, wrapped: wrapShadowEngine(target, sink, { sampleRate: 0, follow: { sink: follower }, writes: sampler }) as BrainEngine };
   }
   const ofOp = (inbox: WriteEvent[], op: string) => inbox.filter((e) => e.op === op);
   /** The real compare child with the real addon and a fresh tally. */
@@ -328,6 +328,195 @@ const ACME = 'companies/acme-example';
     await wrapped.transaction(async (tx) => { await tx.addLink(ALICE, ACME, 'works at again', 'works_at'); });
     await until(() => inbox.length >= 2);
     expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['removeLink', 'uncomparable', 'temporal_state'], ['addLink', 'uncomparable', 'temporal_state']]);
+  }, 120_000);
+
+  /*
+   * Fix round of ruling 1257 (the p5 review): a call the hold point queues runs with the arguments its caller passed when it called (copied at the hold point),
+   * a write whose arguments cannot be copied is never sampled and never waits behind a sampler gate, a write that changed no row is never comparable, and the
+   * soft deletes' return values, a deletePage of a slug in another case and the links a deleted page authored are compared.
+   */
+  const weightsOf = async (e: BrainEngine) => Object.fromEntries((await e.executeRaw<{ slug: string; w: string | null }>(
+    'SELECT slug, emotional_weight::text AS w FROM pages WHERE slug = ANY($1::text[]) ORDER BY slug', [[ALICE, ACME]])).map((r) => [r.slug, r.w]));
+  /** A fresh clone holding the seed fixture, Alice with a stale frontmatter key: each run of a sampling-on/off pair starts from the same rows. */
+  const fresh = async () => {
+    const c = await tpl.clone();
+    const e = c.engine as unknown as BrainEngine;
+    await fillSeedFixture(e, 'member_of');
+    await e.setConfig('search.contextual_retrieval', 'none');
+    await e.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"title": "stale", "keep": "me"}'::jsonb WHERE slug = $1`, [ALICE]);
+    return { e, close: c.close };
+  };
+  /** Every page and link row as data: no row ids (a link names its pages by slug), a uuid as 'uuid', a time set since `since` as 'now'. */
+  const stateOf = async (e: BrainEngine, since: number) => {
+    const norm = (row: Record<string, unknown>) => Object.fromEntries(Object.entries(row).filter(([k]) => k !== 'id').map(([k, v]) =>
+      [k, typeof v === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-/.test(v) ? 'uuid' : typeof v === 'string' && /^\d{4}-\d\d-\d\dT/.test(v) && Date.parse(v) >= since ? 'now' : v]));
+    const pages = await e.executeRaw<{ r: Record<string, unknown> }>(`SELECT to_jsonb(p) - 'search_vector' AS r FROM pages p ORDER BY source_id, slug`);
+    const links = await e.executeRaw<{ r: Record<string, unknown> }>(`SELECT to_jsonb(l) - 'from_page_id' - 'to_page_id' - 'origin_page_id' || jsonb_build_object('f', f.slug, 't', t.slug, 'o', o.slug) AS r
+      FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id LEFT JOIN pages o ON o.id = l.origin_page_id ORDER BY f.slug, t.slug, l.link_type, l.context`);
+    return { pages: pages.map((x) => norm(typeof x.r === 'string' ? JSON.parse(x.r) : x.r)), links: links.map((x) => norm(typeof x.r === 'string' ? JSON.parse(x.r) : x.r)) };
+  };
+  const idOf = async (e: BrainEngine, slug: string) => Number((await e.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id);
+  /** A sampled write that closes the transaction's gate: the call made right after it is queued at the hold point. */
+  const closeGate = (tx: BrainEngine) => tx.setPageEmbeddingSignature(ACME, { sourceId: 'default', signature: 'gate:1' } as never);
+
+  test('(a) a write queued behind a sampled write of the same transaction writes what its caller passed when it called, as with sampling off', async () => {
+    const run = async (rate: 0 | 1) => {
+      await primary().executeRaw('UPDATE pages SET emotional_weight = 0 WHERE slug = ANY($1::text[])', [[ALICE, ACME]]);
+      const { wrapped } = rate ? prod() : { wrapped: primary() };
+      await wrapped.transaction(async (tx: BrainEngine) => {
+        const row = { slug: ALICE, source_id: 'default', weight: 0.75 };
+        const first = tx.setEmotionalWeightBatch([{ ...row, weight: 0.25 }]);
+        const second = tx.setEmotionalWeightBatch([row]);
+        row.slug = ACME; // the caller reuses its row before the queued call starts
+        await Promise.all([first, second]);
+      });
+      return weights();
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
+    expect(on).toEqual(off);
+  }, 120_000);
+
+  // (b) Each pilot write, called right after a sampled write of the same transaction (so the hold point queues it) and with its argument objects changed at once:
+  // the primary ends with the same rows with sampling on as with sampling off. refreshPageBody takes only strings, which a caller cannot change.
+  type Pipelined = (tx: BrainEngine, change: boolean) => Promise<unknown>;
+  const PIPELINED: Array<{ op: string; make: (e: BrainEngine) => Promise<Pipelined> }> = [
+    { op: 'putPage', make: async () => (tx, change) => { const p = { type: 'person', title: 'Alice Example', compiled_truth: 'Alice runs the gadget team.', timeline: '' }; const call = tx.putPage(ALICE, p as never); if (change) p.compiled_truth = 'changed after the call'; return call; } },
+    { op: 'deletePage', make: async () => (tx, change) => { const o = { sourceId: 'default' }; const call = tx.deletePage(ALICE, o); if (change) o.sourceId = 'no-such-source'; return call; } },
+    { op: 'addLink', make: async () => (tx, change) => { const o = { fromSourceId: 'default', toSourceId: 'default' }; const call = tx.addLink(ALICE, ACME, 'knows her', 'knows', 'manual', undefined, undefined, o); if (change) o.fromSourceId = 'no-such-source'; return call; } },
+    { op: 'addLinksBatch', make: async () => (tx, change) => { const l = { from_slug: ALICE, to_slug: ACME, link_type: 'knows', context: 'as called' }; const call = tx.addLinksBatch([l] as never); if (change) l.context = 'changed after the call'; return call; } },
+    { op: 'removeLink', make: async () => (tx, change) => { const o = { fromSourceId: 'default', toSourceId: 'default' }; const call = tx.removeLink(ALICE, ACME, 'member_of', undefined, o); if (change) o.fromSourceId = 'no-such-source'; return call; } },
+    { op: 'softDeletePage', make: async () => (tx, change) => { const o = { sourceId: 'default' }; const call = tx.softDeletePage(ALICE, o); if (change) o.sourceId = 'no-such-source'; return call; } },
+    { op: 'softDeletePages', make: async () => (tx, change) => { const slugs = [ALICE]; const call = tx.softDeletePages(slugs, { sourceId: 'default' }); if (change) slugs[0] = ACME; return call; } },
+    { op: 'refreshPageBody', make: async () => (tx) => tx.refreshPageBody(ALICE, 'default', 'Alice now runs the gadget team.', '', 'hash-after-refresh') },
+    { op: 'stripStaleFrontmatterKeys', make: async (e) => { const [alice, acme] = [await idOf(e, ALICE), await idOf(e, ACME)]; return (tx, change) => { const o = { sourceId: 'default', ids: [alice] }; const call = tx.stripStaleFrontmatterKeys(o); if (change) o.ids[0] = acme; return call; }; } },
+    { op: 'setEmotionalWeightBatch', make: async () => (tx, change) => { const row = { slug: ALICE, source_id: 'default', weight: 0.75 }; const call = tx.setEmotionalWeightBatch([row]); if (change) row.slug = ACME; return call; } },
+    { op: 'removeLinksByPagesAndSource', make: async (e) => { const linkSource = (await e.getLinks(ALICE))[0]!.link_source!; return (tx, change) => { const o = { linkSource }; const call = tx.removeLinksByPagesAndSource([{ slug: ALICE, source_id: 'default' }], o); if (change) o.linkSource = 'changed-after-the-call'; return call; }; } },
+    { op: 'markPagesExtractedBatch', make: async () => (tx, change) => { const ref = { slug: ALICE, source_id: 'default', extractedAt: '2020-01-01T00:00:00.000Z' }; const call = tx.markPagesExtractedBatch([ref], '2020-01-02T00:00:00.000Z'); if (change) ref.extractedAt = '2021-01-01T00:00:00.000Z'; return call; } },
+    { op: 'markPagesAttendanceBlocked', make: async (e) => { const revision = (await e.getPage(ALICE))!.knowledge_revision!; return (tx, change) => { const ref = { slug: ALICE, source_id: 'default', revision }; const call = tx.markPagesAttendanceBlocked([ref]); if (change) ref.slug = ACME; return call; }; } },
+    { op: 'setPageEmbeddingSignature', make: async () => (tx, change) => { const o = { sourceId: 'default', signature: 'model-a:1536' }; const call = tx.setPageEmbeddingSignature(ALICE, o as never); if (change) o.signature = 'model-b:768'; return call; } },
+  ];
+  test('(b) the pipelined cases cover every pilot write', async () => {
+    const { PILOT_WRITES } = await import('../../src/shadow/write-compare.ts');
+    expect(PIPELINED.map((c) => c.op).sort()).toEqual([...PILOT_WRITES].sort());
+  });
+  for (const c of PIPELINED) {
+    test(`(b) ${c.op} queued behind a sampled write, its arguments changed after the call: the primary writes what the call passed, as sampling off does`, async () => {
+      const since = Date.now() - 1_000;
+      const run = async (rate: 0 | 1) => {
+        const f = await fresh();
+        try {
+          const call = await c.make(f.e);
+          const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+          let failed = '';
+          try { await wrapped.transaction(async (tx: BrainEngine) => { await Promise.all([closeGate(tx), call(tx, rate === 1)]); }); } catch (error) { failed = String((error as Error)?.message); }
+          if (rate) await until(() => ofOp(inbox, c.op).length >= 1 && ofOp(inbox, 'setPageEmbeddingSignature').length >= (c.op === 'setPageEmbeddingSignature' ? 2 : 1));
+          return { failed, state: await stateOf(f.e, since) };
+        } finally { await f.close(); }
+      };
+      const off = await run(0); const on = await run(1);
+      expect(off.failed).toBe('');
+      expect(on).toEqual(off);
+    }, 120_000);
+  }
+  test('(b) copy cost: the hold point copies a 50,000-row batch in well under a second', async () => {
+    const { copyArgs } = await import('../../src/shadow/write-capture.ts') as { copyArgs?: (a: unknown[]) => { args: unknown[]; complete: boolean } };
+    expect(typeof copyArgs).toBe('function');
+    const rows = Array.from({ length: 50_000 }, (_, i) => ({ slug: `people/p${i}-example`, source_id: 'default', weight: i / 50_000 }));
+    copyArgs!([rows.slice(0, 100)]); // warm
+    const t0 = performance.now(); const out = copyArgs!([rows]); const ms = performance.now() - t0;
+    console.log(`COPY_COST rows=50000 ms=${ms.toFixed(1)}`);
+    expect(out.complete).toBe(true);
+    expect((out.args[0] as unknown[])[49_999]).toEqual(rows[49_999]);
+    expect((out.args[0] as unknown[])[49_999]).not.toBe(rows[49_999]);
+    expect(ms).toBeLessThan(1_000);
+  });
+
+  class WeightRow { constructor(public slug: string, public source_id: string, public weight: number) {} }
+  test('(c) a write whose arguments hold a class instance is never sampled (uncopyable_args) and never waits behind a sampler gate: the primary writes what the caller passed, called directly or queued', async () => {
+    const run = async (rate: 0 | 1, queued: boolean) => {
+      const f = await fresh();
+      try {
+        const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+        const row = new WeightRow(ALICE, 'default', 0.75);
+        const write = (e: BrainEngine) => { const call = e.setEmotionalWeightBatch([row as never]); row.slug = ACME; return call; };
+        if (queued) await wrapped.transaction(async (tx: BrainEngine) => { await Promise.all([closeGate(tx), write(tx)]); });
+        else await write(wrapped);
+        if (rate) await until(() => ofOp(inbox, 'setEmotionalWeightBatch').length >= 1 && (!queued || ofOp(inbox, 'setPageEmbeddingSignature').length >= 1));
+        return { weights: await weightsOf(f.e), samples: inbox.map((e) => [e.op, e.outcome ?? 'sample', e.reason ?? '']) };
+      } finally { await f.close(); }
+    };
+    for (const queued of [false, true]) {
+      const off = await run(0, queued); const on = await run(1, queued);
+      expect(off.weights).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
+      expect({ queued, weights: on.weights }).toEqual({ queued, weights: off.weights });
+      // Queued: the sampled write holding the gate gives up its sample so the call runs at once, as with sampling off.
+      expect(on.samples).toEqual(queued
+        ? [['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args'], ['setPageEmbeddingSignature', 'uncomparable', 'in_transaction_busy']]
+        : [['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args']]);
+    }
+  }, 120_000);
+
+  test('#4 (p5) a sampled write that changed no row on the primary is uncomparable (nothing_to_compare), never comparable; one that changed a row still compares', async () => {
+    const none = prod();
+    expect(await none.wrapped.markPagesAttendanceBlocked([{ slug: ALICE, source_id: 'default', revision: randomUUID() }])).toBe(0); // a revision the page is not at: skipped
+    await until(() => none.inbox.length >= 1);
+    const tally = await compare(none.inbox);
+    expect({ comparable: tally.comparable, nothing: tally.uncomparable_by_reason.nothing_to_compare }).toEqual({ comparable: 0, nothing: 1 });
+    const one = prod();
+    expect(await one.wrapped.markPagesAttendanceBlocked([{ slug: ALICE, source_id: 'default', revision: (await primary().getPage(ALICE))!.knowledge_revision! }])).toBe(1);
+    await until(() => one.inbox.length >= 1);
+    expect((await compare(one.inbox)).comparable).toBe(1);
+  }, 120_000);
+
+  test('#3 (p5) a soft delete is compared on what it returned: a replay that returns something else is an unexplained difference, and one that hid nothing is never comparable', async () => {
+    const { inbox, wrapped } = prod();
+    expect(await wrapped.softDeletePage(ALICE, { sourceId: 'default' })).toEqual({ slug: ALICE });
+    expect(await wrapped.softDeletePages([ACME], { sourceId: 'default' })).toEqual([ACME]);
+    await until(() => inbox.length >= 2);
+    expect((await compare(inbox)).comparable).toBe(2);
+    // The same samples, with only the primary's return changed: the rows still match, the return does not.
+    const lied = inbox.map((e) => ({ ...JSON.parse(JSON.stringify(e)), returned: e.op === 'softDeletePage' ? null : [] }) as WriteEvent);
+    const liedTally = await compare(lied);
+    expect({ comparable: liedTally.comparable, unexplained_difference: liedTally.unexplained_difference }).toEqual({ comparable: 0, unexplained_difference: 2 });
+    // Soft-deleting pages already soft-deleted returns null and [] and changes nothing on either side.
+    const again = prod();
+    expect(await again.wrapped.softDeletePage(ALICE, { sourceId: 'default' })).toBeNull();
+    expect(await again.wrapped.softDeletePages([ACME], { sourceId: 'default' })).toEqual([]);
+    await until(() => again.inbox.length >= 2);
+    const againTally = await compare(again.inbox);
+    // The guard that books a write on an already soft-deleted page uncomparable takes these first: never comparable either way.
+    expect({ comparable: againTally.comparable, uncomparable: againTally.uncomparable_by_reason }).toEqual({ comparable: 0, uncomparable: { soft_deleted_page: 2 } });
+  }, 120_000);
+
+  test('#5 (p5) a sampled deletePage of a slug in another case compares the page that slug names exactly, as the delete matches it', async () => {
+    const UPPER = 'People/Alice-Example';
+    await primary().executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline) VALUES ($1, 'default', 'person', 'Alice Upper', 'Upper case.', '')`, [UPPER]);
+    const { inbox, wrapped } = prod();
+    await wrapped.deletePage(UPPER);
+    await until(() => ofOp(inbox, 'deletePage').length >= 1);
+    expect(await primary().getPage(ALICE)).not.toBeNull(); // the delete matched the exact slug only
+    const sample = ofOp(inbox, 'deletePage')[0]!;
+    expect(sample.outcome).toBeUndefined();
+    const copied = sample.pre!.pages.map((p) => p.slug);
+    expect(copied).toContain(UPPER);
+    expect(copied).not.toContain(ALICE);
+    expect((await compare([sample])).comparable).toBe(1);
+  }, 120_000);
+
+  test('#6 (p5) a sampled deletePage copies a link the deleted page authored between two other pages, so the origin the delete clears is compared', async () => {
+    for (const slug of ['people/bob-example', 'people/carol-example', 'notes/origin-example']) await primary().putPage(slug, page(slug));
+    await primary().addLink('people/bob-example', 'people/carol-example', 'knows', 'knows', 'manual', 'notes/origin-example'); // the origin page has no link of its own
+    const { inbox, wrapped } = prod();
+    await wrapped.deletePage('notes/origin-example');
+    await until(() => ofOp(inbox, 'deletePage').length >= 1);
+    const sample = ofOp(inbox, 'deletePage')[0]!;
+    expect(sample.outcome).toBeUndefined();
+    expect(Boolean(sample.moved)).toBe(false);
+    expect(sample.pre!.links.length).toBe(1); // the authored link is in the copy
+    const post = (decodeValue(sample.post) as { links: Array<{ from_slug: string; to_slug: string; origin_slug?: string | null }> }).links;
+    expect(post.map((l) => [l.from_slug, l.to_slug])).toEqual([['people/bob-example', 'people/carol-example']]);
+    expect((await compare([sample])).comparable).toBe(1);
   }, 120_000);
 });
 

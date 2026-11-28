@@ -40,7 +40,7 @@ export interface PreImage { sources: Array<Record<string, string | null>>; pages
  * now reads back, so an identical write would read as a difference) is `uncomparable` / `sample_format`, never compared. Bump it with any change to what a sample carries or how its read-back is made.
  */
 export const WRITE_SAMPLE_FORMAT = 1;
-export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** The primary write's affected-row count, when it returned a number: the replay must return the same. */ affected?: number; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
+export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** How many rows the primary write changed (writeReturn): the replay must return the same, and 0 is never comparable. */ affected?: number; /** What a soft delete returned to its caller (writeReturn): the replay must return the same. */ returned?: unknown; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
 
 const ref = (slug: unknown, source: unknown): PageRef | null =>
   (typeof slug === 'string' && slug ? { source: typeof source === 'string' && source ? source : 'default', slug: slug.toLowerCase() } : null);
@@ -63,6 +63,16 @@ const withOrigins = (ends: Array<PageRef | null>, origins: Array<PageRef | null>
 const items = (v: unknown): any[] => (Array.isArray(v) ? v : []);
 
 /**
+ * What a pilot write returned that its caller sees, in the form both sides compare: `affected` is how many rows it changed (the count it returned, or 1 or 0 for a soft
+ * delete that hid its page or did not), and `returned` the slugs a soft delete hid (sorted for softDeletePages, whose order is not part of its contract).
+ */
+export function writeReturn(op: string, result: unknown): { affected?: number; returned?: unknown } {
+  if (op === 'softDeletePage') { const slug = (result as { slug?: unknown } | null | undefined)?.slug; return { affected: result == null ? 0 : 1, returned: slug ?? null }; }
+  if (op === 'softDeletePages') { const slugs = Array.isArray(result) ? result.map(String).sort() : []; return { affected: slugs.length, returned: slugs }; }
+  return typeof result === 'number' ? { affected: result } : {};
+}
+
+/**
  * The pages a pilot write names (both link ends and the origin page of a link), by source and slug. An omitted origin source is `default` on both engines, whatever the from-source.
  * Empty means the write's pages cannot be named from its arguments (no page, a part of them unnamed, or a page id: ID_TARGET_WRITES), and the sample is `target_unresolved`.
  */
@@ -82,7 +92,8 @@ export function pageRefs(op: string, args: any[]): PageRef[] {
     }
     case 'addLink': return withOrigins([ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId)], [ref(args[5], o.originSourceId)]);
     case 'removeLink': return wholly([ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId)]);
-    default: return wholly([ref(args[0], o.sourceId)]); // putPage, deletePage
+    case 'deletePage': return wholly([asWritten(args[0], o.sourceId)]); // the slug exactly as given (engine-sql/pages.ts deletePage): never lower-cased
+    default: return wholly([ref(args[0], o.sourceId)]); // putPage
   }
 }
 

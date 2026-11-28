@@ -12,7 +12,7 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
-import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
+import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
 const EXPECTED_UNMAPPED: ReadonlySet<string> = new Set(['generation', 'content_author', 'content_author_hash']);
@@ -108,11 +108,14 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       }
       let affected: unknown;
       try { affected = await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
-      // A write that returns how many rows it changed must return the same count here: equal rows with another count is a caller-visible difference.
-      if (typeof event.affected === 'number' && typeof affected === 'number' && affected !== event.affected) return ['unexplained_difference'];
+      // A write must return here what it returned there (how many rows it changed, the slugs a soft delete hid): equal rows with another return is a caller-visible difference.
+      const mine = writeReturn(event.op, affected);
+      if (typeof event.affected === 'number' && typeof mine.affected === 'number' && mine.affected !== event.affected) return ['unexplained_difference'];
+      if ('returned' in event && JSON.stringify(mine.returned ?? null) !== JSON.stringify(event.returned ?? null)) return ['unexplained_difference'];
       const theirs = readBackText(encodeValue(await readBack(engine, targets, pageSet(targets, pre), columns, { op: event.op })));
-      if (theirs === readBackText(event.post)) return ['comparable'];
-      return ['unexplained_difference'];
+      if (theirs !== readBackText(event.post)) return ['unexplained_difference'];
+      // A write that changed no row on the primary (and none here) agrees on nothing: two unchanged copies prove nothing about the write.
+      return event.affected === 0 ? ['uncomparable', 'nothing_to_compare'] : ['comparable'];
     } finally {
       await engine?.disconnect().catch(() => undefined);
       if (run) try { rmSync(run, { recursive: true, force: true }); } catch { /* swept at the next shadow start */ }

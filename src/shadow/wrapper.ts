@@ -28,7 +28,7 @@ import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
-import type { TxScope, WriteSampler } from './write-capture.ts';
+import { copyArgs, type TxScope, type WriteSampler } from './write-capture.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
 
 export interface ShadowSink {
@@ -432,8 +432,14 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const order = ++callOrder;
     const callback = hasFunctionArg(args);
     const caller = lane ? laneCall.getStore() : undefined; // the lane call this one is made from: a hold may let a nested transaction's own calls through
+    // A call either gate holds runs later than it was made: it runs with its arguments as they were when it was made, copied now, so a caller that changes its objects
+    // meanwhile changes nothing it writes. Arguments that cannot be copied (a class instance, a getter) never wait behind a sampled write's gate: that write gives up
+    // its sample and opens the gate (TxScope.abandon) before this call queues; they still wait, as given, behind a follow pre-read, which holds a call either way.
+    let uncopyable = false;
+    if (scope?.gate || (lane && laneHeld(lane, caller))) { const copied = copyArgs(args); if (copied.complete) args = copied.args; else uncopyable = true; }
     if (scope) scope.inflight++; // counted from the call to the settling of its promise, queued ones included (beforeCommit pins nothing while one is open)
     const start = (): unknown => {
+      for (let gate = scope?.gate; uncopyable && gate && scope!.abandon; gate = scope!.gate) { scope!.abandon(); if (scope!.gate === gate) break; } // a gate abandoned mid-read opens after its next statement
       // A held call starts later from whichever call opens its gate: bound to its own caller's async context, so request-scoped state (a stored slug spelling, a caller record) stays its own.
       const queue = scope?.gate ? scope.waiters : lane && laneHeld(lane, caller) ? lane.waiters : undefined;
       if (queue) return new Promise((resolve, reject) => { enqueue(queue, order, AsyncResource.bind(() => { try { resolve(start()); } catch (error) { reject(error); } }), caller); });
