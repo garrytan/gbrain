@@ -23,6 +23,7 @@ import { WRITE_BOOKKEEPING_TABLES, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_LOSS, WR
 import { PILOT_WRITES, writeFamily } from '../src/shadow/write-compare.ts';
 import { sampledStatements } from '../src/shadow/write-capture.ts';
 import { WRITE_MAP } from '../src/shadow/write-map.ts';
+import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 
 let engine: PGLiteEngine;
 let home: string;
@@ -362,6 +363,37 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect([...other].filter(f => named.has(f) || grouped.has(f))).toEqual([]);
     expect([...grouped].filter(f => named.has(f))).toEqual([]);
     expect(Object.keys(WRITE_MAP).map(op => writeFamily(op))).not.toContain('fact_withdrawals');
+  });
+
+  // Every sampled write outside the pilot can name its own family (each table it writes, no_row:, unmapped:, pages: and links: per
+  // member), so the tally caps the families no line names at 128. A family a line above names keeps its own key past that cap: folded
+  // into other, its line would read "not sampled" for writes that were sampled.
+  test.each([1, 2])('after 129 unnamed families, a fact_withdrawals sample prints on its own line (saved in %i batches)', async (batches) => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-swap-families-'));
+    try {
+      const { tally, counts } = tallyOn(dir);
+      for (let i = 0; i < 129; i++) tally.note('capability_missing', `unnamed_${i}`, 1);
+      if (batches === 2) expect(tally.save()).toBe(true);
+      tally.note('capability_missing', 'fact_withdrawals', 3);
+      tally.note('capability_missing', 'wanted_links', 2);
+      tally.note('capability_missing', 'unnamed_late', 1);
+      expect(tally.save()).toBe(true);
+      const saved = counts();
+      expect([saved.comparable, saved.unexplained_difference, saved.uncomparable, saved.capability_missing]).toEqual([0, 0, 0, 135]);
+      const byFamily = saved.capability_missing_by_family;
+      expect(byFamily.fact_withdrawals).toBe(3); // was undefined: it folded into other
+      expect(byFamily.wanted_links).toBe(2);
+      // The cap still bounds the unnamed families: unnamed_0 to unnamed_127 keep their keys, unnamed_128 and unnamed_late fold into other.
+      expect(byFamily.other).toBe(2);
+      expect(Object.keys(byFamily)).toHaveLength(131);
+      const row = ((await plan(sampled(byFamily), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!;
+      const lines = row.lines as string[];
+      expect(lines).toContain('fact withdrawals: sampled 3 (fact_withdrawals 3)'); // was "fact withdrawals: not sampled"
+      expect(lines).toContain('side tables: sampled 2 (wanted_links 2)');
+      const otherLine = lines.find(l => l.startsWith('other write families sampled: '))!;
+      expect(otherLine).not.toContain('fact_withdrawals');
+      expect(otherLine).toContain('other 2');
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
 

@@ -146,6 +146,8 @@ export const WRITE_COVERAGE_LOSS = 'Named loss: only putPage, deletePage, addLin
 export const WRITE_SIDE_TABLES: readonly string[] = ['wanted_links', 'link_transitions', 'page_retrievals', 'mention_index_status', 'page_mention_state', 'memory_proposals'];
 export const WRITE_BOOKKEEPING_TABLES: readonly string[] = ['persistence_effects', 'persistence_requests', 'persistence_counters', 'persistence_consumers', 'op_checkpoints', 'op_checkpoint_paths',
   'sync_notifier_leases', 'sync_notifier_sources', 'sync_wanted_markers', 'session_context_state', 'write_gate_receipts'];
+/** Every family key a line above names on its own: the write tally keeps each one past its cap on other families (`bumpFamily`, src/shadow/write-compare.ts), so a sampled one never reads "not sampled". */
+export const WRITE_NAMED_FAMILIES: ReadonlySet<string> = new Set([...WRITE_NAMED_TYPES.flatMap(([, keys]) => keys), ...WRITE_SIDE_TABLES, ...WRITE_BOOKKEEPING_TABLES]);
 const NO_ROW_PREFIX = 'no_row:';
 /** Said under the lines: a sampled count is a write that was named, not compared. */
 export const WRITE_NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';

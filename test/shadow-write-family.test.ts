@@ -23,7 +23,7 @@ import samples from './fixtures/shadow-raw-write-samples.json';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
-import { PURE_LOCK } from '../src/shadow/write-compare.ts';
+import { PURE_LOCK, sampleQualifyingWeight, sampleWeight } from '../src/shadow/write-compare.ts';
 import { sqlWrites } from '../src/shadow/sql-writes.ts';
 import { memberKind } from '../src/shadow/write-map.ts';
 import * as readiness from '../src/core/engine-swap/readiness.ts';
@@ -192,6 +192,23 @@ describe('a family named for a table is counted as its own number, whatever the 
     tally.note('capability_missing', lines[0]!.family, 1);
     expect(tally.save()).toBe(true);
     expect(counts().capability_missing_by_family).toEqual({ [family]: 1 });
+  });
+
+  // The scanner reads an UPDATE inside EXPLAIN or PREPARE as a write to its table, so the report names it under that family.
+  // That is a report-only overcount: the line is capability_missing with no page or link weight, so it can never add to the
+  // comparable count or the qualifying (page and link) share the write bar reads.
+  test.each(['EXPLAIN UPDATE takes SET weight = 1', 'PREPARE p AS UPDATE takes SET weight = 1'])('%s is named under takes and adds nothing to the comparable or qualifying count', async (sql) => {
+    const { lines } = await throughWrapper([sql]);
+    expect(lines).toEqual([{ t: 'write', op: 'executeRaw', outcome: 'capability_missing', family: 'takes' }]);
+    const line = `${JSON.stringify(lines[0])}\n`;
+    expect(sampleWeight(line)).toBe(1);
+    expect(sampleQualifyingWeight(line)).toBe(0);
+    const dir = tmp();
+    const { tally, counts } = tallyOn(dir);
+    tally.note('capability_missing', lines[0]!.family, 1);
+    expect(tally.save()).toBe(true);
+    const saved = counts();
+    expect([saved.comparable, saved.unexplained_difference, saved.uncomparable, saved.capability_missing]).toEqual([0, 0, 0, 1]);
   });
 
   // Every sampled write outside the pilot can name its own family (each table it writes, no_row:, unmapped:, pages: and

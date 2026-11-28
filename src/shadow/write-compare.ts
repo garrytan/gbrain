@@ -16,6 +16,7 @@ import { flushDirectory, flushFile } from '../core/fs-durable.ts';
 import { readEpoch, withLock } from './evidence-epoch.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind, WRITE_MAP } from './write-map.ts';
+import { WRITE_NAMED_FAMILIES } from '../core/engine-swap/readiness.ts';
 
 export const PILOT_WRITES: ReadonlySet<string> = new Set(['putPage', 'deletePage', 'addLink', 'addLinksBatch', 'removeLink']);
 /** Most pages and links one sampled write copies; a bigger write is `uncomparable` (preimage_too_large). */
@@ -582,7 +583,7 @@ export function readWriteSnapshot(dir: string, epoch: string | null, between?: (
 }
 
 const MAX_KEYS = 64;
-/** The family map's own cap: every sampled write outside the pilot can name a family (each table, and `no_row:`, `unmapped:`, `pages:` and `links:` per member), more than `MAX_KEYS` in all, and a family the report names must not fold into `other`. */
+/** The family map's cap on families the swap report does not name on their own line: every sampled write outside the pilot can name a family (each table, and `no_row:`, `unmapped:`, `pages:` and `links:` per member), more than `MAX_KEYS` in all. Past it, such a family folds into `other` (which counts toward the cap). A family the report names (`WRITE_NAMED_FAMILIES`) never counts toward the cap and never folds, so the map holds at most this many keys plus the named ones. */
 const MAX_FAMILY_KEYS = 128;
 /** The one reason a full map never folds into `other`: status reads it as a lost window of unknown size (never measured), so it must stay countable (the map may hold one key more than `MAX_KEYS` for it). */
 export const WINDOW_LOST_REASON = 'write_window_lost';
@@ -592,8 +593,13 @@ const QUALIFYING_LINE_REASONS: ReadonlySet<string> = new Set(['pipe_unflushed', 
 const settlesQualifying = (x: LostLine): boolean => x.q || QUALIFYING_LINE_REASONS.has(x.reason);
 /** Own keys only: a family named for a table such as `constructor` must count from 0, never from an inherited Object property. */
 const bump = (map: Record<string, number>, key: string, n: number, cap = MAX_KEYS, keep?: string): void => { const k = Object.hasOwn(map, key) || Object.keys(map).length < cap || key === keep ? key : 'other'; map[k] = (Object.hasOwn(map, k) ? map[k]! : 0) + n; };
-/** A family is bumped under its own cap, and a family named for a table called `write_window_lost` gets no room past it: only the reason map keeps that key. */
-const bumpFamily = (map: Record<string, number>, key: string, n: number): void => bump(map, key, n, MAX_FAMILY_KEYS);
+/** A family is bumped under its own cap, which counts only the keys the report does not name; a family named for a table called `write_window_lost` gets no room past it: only the reason map keeps that key. */
+const bumpFamily = (map: Record<string, number>, key: string, n: number): void => {
+  const named = WRITE_NAMED_FAMILIES.has(key);
+  const unnamed = named ? 0 : Object.keys(map).filter((k) => !WRITE_NAMED_FAMILIES.has(k)).length;
+  const k = named || Object.hasOwn(map, key) || unnamed < MAX_FAMILY_KEYS ? key : 'other';
+  map[k] = (Object.hasOwn(map, k) ? map[k]! : 0) + n;
+};
 const bumpReason = (map: Record<string, number>, key: string, n: number): void => bump(map, key, n, MAX_KEYS, WINDOW_LOST_REASON);
 function applyVerdict(file: WriteTallyFile, outcome: WriteOutcome, key: string | undefined, n: number): void {
   file[outcome] += n;
