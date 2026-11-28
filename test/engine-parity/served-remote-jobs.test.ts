@@ -35,6 +35,7 @@ import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
 import { rustServedRequested } from './rust-arm.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
+import { STDIO } from './served-remote-read-fixtures.ts';
 
 type Conn = { request(kind: 'call' | 'fn', member: string, args: unknown[], opts?: { txn: string }): Promise<unknown>; txn(op: 'begin' | 'commit' | 'rollback', opts: { txn?: string }): Promise<unknown> };
 const { parityTest, arms } = parityArms(testBackends());
@@ -48,7 +49,6 @@ const REMOTE_AUTHORITY = { version: 1, kind: 'remote_generic', principal: { kind
 const SECRETS = [BEACON, TERMINAL_TOKEN, AUTHORITY_MARK, 'remote_generic'];
 
 const ADMIN = { token: 'parity-admin', clientId: 'admin-example', scopes: ['read', 'write', 'admin'] };
-const STDIO = { remote: true, admissionOrigin: 'interactive', transport: 'stdio', takesHoldersAllowList: ['world'], sourceId: 'default' } as const;
 
 function values(name: string, extra: Partial<JobInsertValues> = {}): JobInsertValues {
   return {
@@ -83,7 +83,7 @@ function claimSpec(token: string, name: string, queue: string): ClaimJobSpec {
   };
 }
 
-type Seeded = { base: number; owner: number; waiting: number; active: number; completed: number; failed: number; extra: number[] };
+type Seeded = { base: number; waiting: number; active: number; completed: number; failed: number };
 
 /**
  * The jobs of a case: a finished owner job; a waiting member of its private queue that holds a queue token and a remote
@@ -110,18 +110,18 @@ async function seed(engine: BrainEngine): Promise<Seeded> {
   const failed = await add(engine, 'failed-job', { max_attempts: 1 });
   expect(Number((await engine.claimNextJob(claimSpec('failed:tok', 'failed-job', 'default')))?.id)).toBe(failed);
   await engine.failJob(failed, 'failed:tok', 'failed on purpose', 'failed');
-  const extra = [await add(engine, 'later-a'), await add(engine, 'later-b')];
-  return { base: owner, owner, waiting, active, completed, failed, extra };
+  await add(engine, 'later-a');
+  await add(engine, 'later-b');
+  return { base: owner, waiting, active, completed, failed };
 }
 
-interface Call { ok: boolean; code: string | null; body: unknown; encoded: string; logs: string[] }
+interface Call { ok: boolean; code: string | null; body: unknown; encoded: string }
 
 /** One MCP call by `auth`, with its whole encoded answer (content, notices, meta) and every log line it wrote. */
 async function call(engine: BrainEngine, name: string, params: Record<string, unknown>, auth: Record<string, unknown> = ADMIN): Promise<Call> {
   const logs: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
-  const tap = (chunk: unknown) => { logs.push(String(chunk)); };
-  process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => { tap(chunk); return (write as (...a: unknown[]) => boolean)(chunk, ...rest); }) as typeof process.stderr.write;
+  process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => { logs.push(String(chunk)); return (write as (...a: unknown[]) => boolean)(chunk, ...rest); }) as typeof process.stderr.write;
   let out: Awaited<ReturnType<typeof dispatchToolCall>>;
   try {
     out = await dispatchToolCall(engine, name, params, {
@@ -133,11 +133,11 @@ async function call(engine: BrainEngine, name: string, params: Record<string, un
   let body: unknown;
   try { body = JSON.parse(text); } catch { body = { text }; }
   const code = out.isError ? String((body as { code?: unknown; error?: unknown }).code ?? (body as { error?: unknown }).error ?? 'error') : null;
-  return { ok: out.isError !== true, code, body, encoded: JSON.stringify(out) + '\n' + logs.join('\n'), logs };
+  return { ok: out.isError !== true, code, body, encoded: JSON.stringify(out) + '\n' + logs.join('\n') };
 }
 
 /** The secrets found in an encoded answer (notices and logs included). */
-const leaked = (c: Call) => SECRETS.filter(s => c.encoded.includes(s));
+const leaked = (encoded: string) => SECRETS.filter(s => encoded.includes(s));
 
 /** A job as the case compares it: ids relative to the case's first job, times only as present. */
 function view(job: unknown, base: number): unknown {
@@ -175,14 +175,14 @@ describe('remote admin job reads', () => {
       for (const [label, id] of [['waiting', s.waiting], ['completed', s.completed], ['active', s.active], ['failed', s.failed], ['missing', s.base + 100_000]] as const) {
         for (const op of ['get_job', 'get_job_progress'] as const) {
           const c = await call(engine, op, { id });
-          answers[`${op}:${label}`] = c.ok ? view(c.body, s.base) : { ...refusedAt(c) };
-          leaks[`${op}:${label}`] = leaked(c);
+          answers[`${op}:${label}`] = c.ok ? view(c.body, s.base) : refusedAt(c);
+          leaks[`${op}:${label}`] = leaked(c.encoded);
         }
       }
       expect(Object.values(leaks).flat()).toEqual([]);
       // The control: the stored row, read as the local owner, holds the secrets, so a silent check could not pass for clean.
       const stored = await engine.getJob(s.waiting);
-      expect(leaked({ encoded: JSON.stringify(stored) } as Call).sort()).toEqual([AUTHORITY_MARK, BEACON, 'remote_generic'].sort());
+      expect(leaked(JSON.stringify(stored)).sort()).toEqual([AUTHORITY_MARK, BEACON, 'remote_generic'].sort());
       const get = (key: string) => answers[key] as Record<string, unknown>;
       expect({ waiting: get('get_job:waiting').private_queue_owner_token, completed: get('get_job:completed').private_queue_owner_token })
         .toEqual({ waiting: '[redacted]', completed: '[redacted]' });
@@ -197,9 +197,9 @@ describe('remote admin job reads', () => {
   parityTest('a remote list_jobs pages with a next cursor, filters and projects fields, and shows no queue token or authority',
     { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'updateJobProgress'], timeout: 240_000 }, async (engine) => {
       const s = await seed(engine);
-      const names = (c: Call) => (c.ok && Array.isArray(c.body) ? (c.body as Array<{ id: number; name: string }>).map(j => `${j.id - s.base}:${j.name}`) : { ...refusedAt(c) });
+      const names = (c: Call) => (c.ok && Array.isArray(c.body) ? (c.body as Array<{ id: number; name: string }>).map(j => `${j.id - s.base}:${j.name}`) : refusedAt(c));
       const leaks: string[] = [];
-      const run = async (params: Record<string, unknown>) => { const c = await call(engine, 'list_jobs', params); leaks.push(...leaked(c)); return c; };
+      const run = async (params: Record<string, unknown>) => { const c = await call(engine, 'list_jobs', params); leaks.push(...leaked(c.encoded)); return c; };
       const pages: unknown[] = [];
       let cursor: string | undefined;
       for (let n = 0; n < 5; n++) {
@@ -217,7 +217,7 @@ describe('remote admin job reads', () => {
       expect(leaks).toEqual([]);
       const out = {
         pages, waiting: names(waiting), queue: names(queue), byName: names(byName),
-        projected: projected.ok ? (projected.body as Array<Record<string, unknown>>).map(j => ({ ...j, id: Number(j.id) - s.base })) : { ...refusedAt(projected) },
+        projected: projected.ok ? (projected.body as Array<Record<string, unknown>>).map(j => ({ ...j, id: Number(j.id) - s.base })) : refusedAt(projected),
         bad: { code: bad.code },
       };
       expect(pages).toEqual([
@@ -236,10 +236,10 @@ describe('remote admin job reads', () => {
     { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'updateJobProgress'], timeout: 240_000 }, async (engine) => {
       await seed(engine);
       const stats = await call(engine, 'get_job_stats', { queue: 'dream-inline-1-aaaa', since_hours: 1 });
-      expect(leaked(stats)).toEqual([]);
+      expect(leaked(stats.encoded)).toEqual([]);
       const st = stats.ok ? stats.body as Record<string, unknown> : null;
       const out = {
-        stats: st === null ? { ...refusedAt(stats) } : {
+        stats: st === null ? refusedAt(stats) : {
           schema_version: st.schema_version, window_hours: st.window_hours, by_status: st.by_status, queue_health: st.queue_health,
           by_type: (st.by_type as Array<Record<string, unknown>>).map(t => ({ name: t.name, total: t.total, completed: t.completed, failed: t.failed, waiting_now: t.waiting_now })),
           by_queue: st.by_queue, wedged: st.wedged, no_worker: st.no_worker, private_queue: st.private_queue,
@@ -280,7 +280,7 @@ describe('remote job forms that stay refused on the served wire', () => {
         const s = await seed(engine);
         const served = arm.backend === 'rust' && rustServedRequested();
         const c = await call(engine, form.op, form.params(s.base, s.completed), form.auth);
-        expect(leaked(c)).toEqual([]);
+        expect(leaked(c.encoded)).toEqual([]);
         if (served) {
           expect({ ok: c.ok, code: c.code, member: refusedAt(c).member }).toEqual({ ok: false, code: 'engine_capability_missing', member: form.member });
           ran++;
@@ -302,7 +302,7 @@ describe('remote job forms that stay refused on the served wire', () => {
       const outcome = async (member: string, args: unknown[], txn?: string) => {
         try {
           const out = await withRemoteCaller(true, () => conn.request('call', member, args, txn === undefined ? undefined : { txn }));
-          return { code: 'ok', leak: leaked({ encoded: JSON.stringify(out) } as Call) };
+          return { code: 'ok', leak: leaked(JSON.stringify(out)) };
         } catch (error) {
           return { code: (error as { code?: string }).code ?? 'error', leak: [] as string[] };
         }

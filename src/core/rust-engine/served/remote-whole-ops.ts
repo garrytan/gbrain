@@ -135,7 +135,7 @@ export async function replayableWholeCall(kind: unknown, member: unknown, args: 
 export const REMOTE_WHOLE_PARAM_FORMS: Readonly<Record<string, (params: Record<string, unknown>, auth: Record<string, unknown> | null) => boolean>> = {
   request_tools: (params, auth) => params.surface !== undefined && params.tools === undefined
     && typeof auth?.clientId === 'string' && auth.clientId !== '',
-  // Only the schema 2 catalog: the other forms (schema 1 and the unversioned call) run on the client, as before.
+  // Only the schema 2 catalog: the other forms (schema 1 and the unversioned call) run on the client.
   list_skills: params => params.schema_version === 2,
   get_skill: params => params.schema_version === 2,
 };

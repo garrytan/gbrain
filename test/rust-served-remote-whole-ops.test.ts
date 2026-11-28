@@ -3,16 +3,16 @@
  * run_doctor ruled 2026-11-28): an agent-facing (remote) caller of a served client sends a write as one whole operation
  * (`runOperation`), never as single engine members, and only the operations of one closed list cross.
  *
- * 1. Protects: the closed list lives in one constant; every listed operation is a registered write operation that is
- *    not local-only, and names the served parity file that proves it, which must be a `served` row of the served set.
- *    Three named reads of the shared-skill catalog (list_skills, get_skill, get_skill_asset): read-scope reads that write nothing;
- *    list_skills and get_skill cross only with `schema_version: 2`, and all three may run again on a retry like run_doctor.
- *    One named exception: request_tools, a read-scope operation marked `mutating` that crosses only in its persist form
- *    (`{surface}` without `tools`, for a caller grant with an OAuth client id); its other forms run on the client. One
- *    named read: run_doctor, an admin-scope read that writes nothing; it alone may run again on a retry with no request
- *    record (replayableWholeRead), and only while its definition says it writes nothing and takes only `tier`/`only`.
- *    S5 adds the admin-scope job reads: get_job, get_job_progress, list_jobs, get_job_stats, each
- *    read-only and idempotent, with its own parameter set for a replay; wait_job and get_agent_job are not on the list.
+ * 1. Protects: the closed list lives in one constant; every listed operation is a registered operation that is not
+ *    CLI-only and names the served parity file that proves it, which must be a `served` row of the served set. The list
+ *    holds write operations, one read-scope exception and named reads:
+ *    - request_tools, a read-scope operation marked `mutating`, crosses only in its persist form (`{surface}` without
+ *      `tools`, for a caller grant with an OAuth client id); its other forms run on the client.
+ *    - the reads that write nothing: run_doctor and the job reads get_job, get_job_progress, list_jobs and get_job_stats
+ *      (admin scope), and the shared-skill catalog reads list_skills, get_skill and get_skill_asset (read scope;
+ *      list_skills and get_skill cross only with `schema_version: 2`). Each may run again on a retry with no request
+ *      record (replayableWholeRead), only while its definition says it writes nothing and only with the parameters
+ *      named for it. wait_job and get_agent_job are not on the list.
  * 2. Fails on: a page lifecycle write (put_page, delete_page, restore_page) left off the list, an operation added to
  *    the list with no served parity proof, a read or local-only operation on the list other than the named exception, a
  *    proof file missing from the served set, a parameter form on an operation that is not listed, or a request_tools
@@ -45,7 +45,7 @@ describe('the closed list of remote whole operations', () => {
   // get_skill cross only with schema_version 2; get_skill_asset crosses in every form.
   const READ_SCOPE_READS = ['list_skills', 'get_skill', 'get_skill_asset'];
 
-  test('every listed operation is a registered write operation that is not CLI-only; only takes_remove is local-only', () => {
+  test('every listed operation is a registered operation of its expected scope that is not CLI-only; only takes_remove is local-only', () => {
     const bad = Object.keys(REMOTE_WHOLE_OPERATIONS).filter(name => {
       const op = operationsByName[name];
       if (!op || op.cliOnly !== undefined) return true;
@@ -63,7 +63,7 @@ describe('the closed list of remote whole operations', () => {
     expect(missing).toEqual([]);
   });
 
-  test('the named exception is listed, and only it crosses in one parameter form', () => {
+  test('the named exception is listed, and only it and the schema 2 catalog reads cross in one parameter form', () => {
     expect(READ_SCOPE_WRITERS.filter(name => !Object.hasOwn(REMOTE_WHOLE_OPERATIONS, name))).toEqual([]);
     // The one-form operations: request_tools (a surface persist) and the two catalog reads that have a schema_version 2 form.
     expect(Object.keys(REMOTE_WHOLE_PARAM_FORMS)).toEqual([...READ_SCOPE_WRITERS, 'list_skills', 'get_skill']);
@@ -118,7 +118,7 @@ describe('the closed list of remote whole operations', () => {
     expect(['get_skill_policy', 'join_brain', 'get_page'].map(name => replayableWholeRead(name, {}, operationsByName[name]))).toEqual([false, false, false]);
   });
 
-  test('a replayable runOperation frame is the catalog reads and run_doctor, not the membership operations', async () => {
+  test('a replayable runOperation frame is a catalog read, not a membership operation', async () => {
     const frame = (name: string, params: unknown) => replayableWholeCall('fn', 'runOperation', [name, params, {}, { auth: null }]);
     expect({
       list: await frame('list_skills', { schema_version: 2 }),
@@ -177,7 +177,7 @@ describe('the closed list of remote whole operations', () => {
   });
 
   // Value: protects=only run_doctor, unchanged, may run again on a retry with no request record; fails_when=a write, a changed run_doctor definition or an extra parameter replays; why_new=the first whole operation the server replays with no record
-  test('only run_doctor replays with no request record, and only while it writes nothing and takes only tier/only', async () => {
+  test('run_doctor replays with no request record only while it writes nothing and takes only tier/only', async () => {
     const doctor = operationsByName.run_doctor!;
     expect({
       doctor: replayableWholeRead('run_doctor', {}, doctor),

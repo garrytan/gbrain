@@ -18,14 +18,14 @@ import { createHash } from 'node:crypto';
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parityArms, recordingEngine } from './harness.ts';
+import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { encodeWakeshiftKey } from '../../src/core/wakeshift/client.ts';
 import { resetWakeshiftEnvKeyForTests } from '../../src/core/wakeshift/config.ts';
 import { JOB_FINISHED, WRITE_SETTLED } from '../../src/core/wakeshift/events.ts';
-import { STDIO, remoteCall } from './served-remote-read-fixtures.ts';
+import { STDIO, remoteCall, watched } from './served-remote-read-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -52,13 +52,6 @@ const watch = (principalId: string, event: string, target: string, sub: string) 
   event, target, targetRef: null, principalKind: 'oauth_client' as const, principalId, memberId: null,
   wakeUser: createHash('sha256').update(principalId).digest('hex').slice(0, 32), wsSubscriptionId: sub, expiresAt: new Date(Date.now() + 86_400_000).toISOString(),
 });
-
-/** The recording proxy: the members called and the typed refusals. */
-function watched(engine: BrainEngine) {
-  const calls = new Set<string>();
-  const refusals: unknown[] = [];
-  return { engine: recordingEngine(engine, calls, refusals), calls, refused: () => refusals.map(e => String((e as { message?: unknown }).message ?? e).slice(0, 120)) };
-}
 
 const view = (reply: Awaited<ReturnType<typeof remoteCall>>) => ({
   error: reply.error,

@@ -15,9 +15,10 @@
  *    readSharedSkillServingEpoch for all three; on a process that owns the brain they succeed. The served wire's own bearer
  *    check admits only an owner token until lane L4, so this runs through the MCP dispatch in process on the served client's
  *    engine, not over the wire.
- *  - Regression: the refusal is the wire's by design until a membership operation gets its own ruling (plan l3-s5:
- *    join_brain, leave_brain and sync_brain_skills are mutating, not whole operations). Serving the principal-keyed grant
- *    reads (readAccessTokenMemberGrant and its kin) moves the first refused member from the grant read to the epoch read; this
+ *  - Regression: the refusal is the wire's by design until a membership operation gets its own ruling (join_brain,
+ *    leave_brain and sync_brain_skills are mutating, not whole operations). Each operation stops at
+ *    readSharedSkillServingEpoch, a read that is not served remotely, after the principal-keyed grant reads
+ *    (readAccessTokenMemberGrant, readOAuthClientMemberGrant) that are; this
  *    pin fails if either of the two later became a way past the refusal. The OAuth-client case also fails if the grant read stops
  *    being served (the refusal would move back to readOAuthClientMemberGrant) or if the client path got past the epoch read.
  *  - Why existing coverage misses it: test/shared-skills-membership.test.ts runs on PGLite as the owner; no served test calls

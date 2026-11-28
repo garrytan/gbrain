@@ -27,7 +27,7 @@ import { expect } from 'bun:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { parityArms, recordingEngine } from './harness.ts';
+import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import { seedTypedRequest, type TypedRequest } from '../helpers/persistence-typed-seed.ts';
@@ -38,7 +38,7 @@ import { FILE_DRIFT_MESSAGE } from '../../src/core/persistence/drift-conflicts.t
 import { submissionAuthority } from '../../src/core/persistence/authority.ts';
 import { requestPrincipalForContext } from '../../src/core/persistence/page-mutations.ts';
 import { registerServeLocalWriters } from '../../src/core/persistence/provider.ts';
-import { STDIO, remoteCall, seedNova } from './served-remote-read-fixtures.ts';
+import { STDIO, remoteCall, seedNova, watched } from './served-remote-read-fixtures.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -69,13 +69,6 @@ async function ownReceipt(engine: BrainEngine, writer: string, r: Pick<TypedRequ
   const source = await engine.readSourceMembership('default');
   const authority = await submissionAuthority(remote(engine), 'put_page', 'default', source!.incarnation, r.slug as string);
   await seedTypedRequest(engine, { ...r, source: 'default', principalKind: 'local_stdio', principalId: writer, authority, intent: { kind: 'put_page', slug: r.slug } });
-}
-
-/** The recording proxy: the members called and the typed refusals. */
-function watched(engine: BrainEngine) {
-  const calls = new Set<string>();
-  const refusals: unknown[] = [];
-  return { engine: recordingEngine(engine, calls, refusals), calls, refused: () => refusals.map(e => String((e as { message?: unknown }).message ?? e).slice(0, 120)) };
 }
 
 const codeOf = (reply: Awaited<ReturnType<typeof remoteCall>>) => (reply.error ? String(reply.body.code ?? reply.body.error ?? reply.text.slice(0, 80)) : null);
