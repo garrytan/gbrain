@@ -1,16 +1,16 @@
 /**
  * BrainEngine parity — the reads a Rust brain still refuses for a labelled-only member or audience, whatever access.members_read_lineage
- * says (row 32e-b-5): a labelled-only audience of several identities and `as_of` editions. PGLite and
- * Postgres answer each; the Rust store stops with engine_capability_missing (fail closed: it never answers a different set of facts).
+ * says (row 32e-b-5): a labelled-only audience of several identities. PGLite and
+ * Postgres answer it; the Rust store stops with engine_capability_missing (fail closed: it never answers a different set of facts).
  *
  * The remote fact floors of a labelled-only member and of a caller with a pending folder prefix, and the fact existence check
- * over a world-only list that a member's own page widens, are served now: see labelled-only-floors.test.ts.
+ * over a world-only list that a member's own page widens, and the `as_of` editions a labelled-only member may read, are served now: see labelled-only-floors.test.ts.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a labelled-only caller reads, through the remote provenance floor, only a fact on its own member page (the labelled-only
- *    fact conjunct), and an edition of a page only when the edition's own readers or the live page's rules name it; a labelled-only
+ *    fact conjunct); a labelled-only
  *    audience of several identities reads what every identity may read. A fact or edition the caller may not read is not returned.
- *  - Regression (named stop): the Rust store has no form for these policies, so each case stops on the typed refusal, which is
+ *  - Regression (named stop): the Rust store has no form for these policies, so the case stops on the typed refusal, which is
  *    pinned in test/rust-stop-pins/labelled-only-floors.tsv with an owner and a due date. The day Rust answers one, its case fails,
  *    and the pin, the RUST_ENGINE.md row 32e-b-5 and the swap-report loss entry go. A wrong answer would not stop: it would differ from
  *    PGLite and fail here, so a pinned case that reached a wrong Rust answer is a leak, never a stop.
@@ -116,7 +116,7 @@ async function eachMode<T>(engine: BrainEngine, all: (mode: Mode) => Promise<T>)
   return { off, on: await all('on') };
 }
 
-describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a caller with a pending prefix: fact floors, an audience of several identities, as_of editions)', () => {
+describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a caller with a pending prefix: fact floors, an audience of several identities)', () => {
   // Each case attempts every input in both lineage modes on its own (`attempt`): the SQL arms answer the expected value, and Rust either
   // answers the same value or refuses with the typed refusal; the first refusal is rethrown at the end, so the pin and the tally stay 0 equal.
   parityTest('a labelled-only audience of two identities reads the facts both may read on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
@@ -133,30 +133,6 @@ describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a
     };
     // The audience reads what every identity may read: neither of the two together reads a fact on a member page or an open page.
     const answers = await eachMode(engine, async () => ({ facts: await attempt(backend, refusals, [], audienceRead) }));
-    return finish(refusals, answers);
-  });
-
-  parityTest('as_of reads an edition a labelled-only member may read on PGLite and Postgres, and the Rust store stops on pickValidTimeEdition (row 32e-b-5)', {
-    methods: ['putPage', 'createVersion', 'getPage', 'pickValidTimeEdition'], timeout: 240_000,
-  }, async (engine, backend) => {
-    await seed(engine, backend);
-    const refusals: unknown[] = [];
-    const note = (frontmatter: Record<string, unknown>) =>
-      ({ type: 'note' as const, title: 'VT', compiled_truth: `body ${JSON.stringify(frontmatter)}`, timeline: '', frontmatter });
-    // Its January edition names carol, its June edition names nobody: an as_of of February picks the January one (read); one of July picks the
-    // June one, which names nobody, so a labelled-only member does not read it.
-    await engine.putPage('vt/ed', note({ valid_from: '2026-01-01', readable_by: [CAROL] }), { sourceId: 'default' });
-    await engine.createVersion('vt/ed', { sourceId: 'default' });
-    await engine.putPage('vt/ed', note({ valid_from: '2026-06-01' }), { sourceId: 'default' });
-    const pageId = (await engine.getPage('vt/ed', { sourceId: 'default' }))!.id;
-    const pick = (asOf: string) => async () => {
-      const picked = await withCallerAccess(await carolRecord(engine) as never, () => engine.pickValidTimeEdition({ pageId, asOf, excludePrivate: true, pinOrd: null, inlineMaxBytes: 1_000_000 }));
-      return picked ? `${picked.valid_from}:${picked.visible ? 'visible' : 'hidden'}` : null;
-    };
-    const answers = await eachMode(engine, async () => ({
-      february: await attempt(backend, refusals, '2026-01-01:visible', pick('2026-02-01')),
-      july: await attempt(backend, refusals, '2026-06-01:hidden', pick('2026-07-01')),
-    }));
     return finish(refusals, answers);
   });
 });

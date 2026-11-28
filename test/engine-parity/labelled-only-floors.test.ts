@@ -297,4 +297,49 @@ describe('engine parity: the remote fact floors of a labelled-only member and of
     expect(answers).toEqual({ off: both, on: both });
     return answers;
   });
+  parityTest('as_of reads an edition of a page a labelled-only member may read when the edition names it or its live page is labelled for it, and never one of a page it is not labelled on, lineage off and on, on every arm', {
+    methods: ['putPage', 'createVersion', 'getPage', 'pickValidTimeEdition'], timeout: 240_000,
+  }, async (engine, backend) => {
+    await members(engine, backend);
+    await rawRules(engine, backend);
+    // The January edition of each page is the version row; the live page carries the June one. The live page of `named` is open and the
+    // January edition names carol; `ruled` lives under raw/ (a rule carol meets), `unruled` under raw2/ (one she does not), and `other`
+    // under raw/ with a January edition that names dana alone.
+    const pages = {
+      named: { slug: 'vt/named', january: { readable_by: [CAROL] } },
+      ruled: { slug: 'raw/vt-ed', january: {} },
+      unruled: { slug: 'raw2/vt-ed', january: {} },
+      other: { slug: 'raw/vt-other', january: { readable_by: [DANA] } },
+    };
+    const ids = {} as Record<keyof typeof pages, number>;
+    for (const [label, p] of Object.entries(pages) as Array<[keyof typeof pages, typeof pages[keyof typeof pages]]>) {
+      const edition = (month: string, frontmatter: Record<string, unknown>) =>
+        ({ type: 'note' as const, title: 'VT', compiled_truth: `${label} ${month}`, timeline: '', frontmatter: { valid_from: month, ...frontmatter } });
+      await engine.putPage(p.slug, edition('2026-01-01', p.january), { sourceId: 'default' });
+      await engine.createVersion(p.slug, { sourceId: 'default' });
+      await engine.putPage(p.slug, edition('2026-06-01', {}), { sourceId: 'default' });
+      ids[label] = (await engine.getPage(p.slug, { sourceId: 'default' }))!.id;
+    }
+    await drainProjections(engine);
+    const pick = async (pageId: number, asOf: string) => {
+      const got = await withCallerAccess(await record(engine, CAROL, true) as never, () => engine.pickValidTimeEdition({ pageId, asOf, excludePrivate: true, pinOrd: null, inlineMaxBytes: 1_000_000 }));
+      return got ? `${got.valid_from}:${got.visible ? 'visible' : 'hidden'}` : null;
+    };
+    const answers = await eachMode(engine, async () => {
+      const out = {} as Record<string, { february: string | null; july: string | null }>;
+      for (const [label, id] of Object.entries(ids)) out[label] = { february: await pick(id, '2026-02-01'), july: await pick(id, '2026-07-01') };
+      return out;
+    });
+    // The January edition is read when it names carol or its live page is labelled for her (a rule she meets); never when it names
+    // another reader alone, and never of a page under a rule she does not meet. The June edition is the live page: read on a page under
+    // a rule she meets, never on an open page or under the rule she does not meet.
+    const both = {
+      named: { february: '2026-01-01:visible', july: '2026-06-01:hidden' },
+      ruled: { february: '2026-01-01:visible', july: '2026-06-01:visible' },
+      unruled: { february: '2026-01-01:hidden', july: '2026-06-01:hidden' },
+      other: { february: '2026-01-01:hidden', july: '2026-06-01:visible' },
+    };
+    expect(answers).toEqual({ off: both, on: both });
+    return answers;
+  });
 });
