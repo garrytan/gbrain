@@ -122,7 +122,7 @@ export const WRITE_COVERAGE_NAMED = 'Criterion 5 covers the pilot page and link 
 /**
  * The named write types and the `capability_missing_by_family` keys each one reads, in the order of WRITE_COVERAGE_NAMED. A key is the first table of the
  * sampled member (`writeFamily`, src/shadow/write-compare.ts), so a type's line reads only the writes whose first table it is.
- * Fact withdrawals has no key of its own (only `updateSlug` writes them, and it is counted as `pages:updateSlug`), so its line reads that key.
+ * Fact withdrawals reads `fact_withdrawals`, the key forget's raw insert lands under; the withdrawals `updateSlug` moves are counted under `pages:updateSlug`, a page write.
  */
 const WRITE_NAMED_TYPES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['chunks', ['content_chunks']],
@@ -131,12 +131,12 @@ const WRITE_NAMED_TYPES: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['timeline entries', ['timeline_entries']],
   ['takes', ['takes']],
   ['facts', ['facts']],
+  ['fact withdrawals', ['fact_withdrawals']],
   ['open loops', ['open_loops']],
   ['sources', ['sources']],
   ['owner-only marks', ['owner_only_marks']],
   ['decide store', ['decide_state', 'decide_spend', 'decision_receipts', 'decide_calibrations', 'decide_proposals', 'decide_review_proposals', 'decide_review_queue', 'decide_sweep_deferred']],
 ];
-const FACT_WITHDRAWALS_FAMILY = 'pages:updateSlug';
 /** A named loss, not a fix: what the sentence above does not say. It is the last line under criterion 5 and the last limit in the guide. */
 export const WRITE_COVERAGE_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch and removeLink are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageBody, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:markPagesExtractedBatch, pages:markPagesAttendanceBlocked, pages:setPageEmbeddingSignature, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:setEmotionalWeightBatch, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, links:removeLinksByPagesAndSource, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is.';
 /**
@@ -150,7 +150,7 @@ const NO_ROW_PREFIX = 'no_row:';
 /** Said under the lines: a sampled count is a write that was named, not compared. */
 export const WRITE_NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
 /** The second named loss: the writes `writeFamily` names by the first table they write and nothing compares. The last line under criterion 5. */
-export const WRITE_TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a member or raw statement that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence, or no_row:executeRaw for raw SQL). A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
+export const WRITE_TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
 /** And on which brains: a PGLite brain's single connection cannot bound the read a sampled write waits for, so it samples no writes and criterion 5 stays missing. */
 export const WRITE_PGLITE_LIMIT = 'PGLite brains record no write comparisons';
 /** And by whom: only the shadow child that owns the Rust store records; a client child adds no evidence and can never make criterion 5 pass. */
@@ -292,7 +292,6 @@ function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
     const seen = keys.filter(count).map((k) => `${k} ${count(k)}`);
     return seen.length ? `${type}: sampled ${keys.reduce((n, k) => n + count(k), 0)} (${seen.join(', ')})` : `${type}: not sampled`;
   });
-  lines.splice(6, 0, `fact withdrawals: not sampled separately (counted under ${FACT_WITHDRAWALS_FAMILY} ${count(FACT_WITHDRAWALS_FAMILY)})`);
   const group = (type: string, keys: readonly string[]): string => {
     const seen = keys.filter(count);
     for (const k of keys) named.add(k);

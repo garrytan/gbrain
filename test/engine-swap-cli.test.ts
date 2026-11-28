@@ -207,7 +207,7 @@ describe('engine_swap_refused recovery table', () => {
 describe('the swap report names each write type criterion 5 does not compare', () => {
   const NAMED_LOSS = 'Named loss: only putPage, deletePage, addLink, addLinksBatch and removeLink are compared, so these other page and link writes are counted capability_missing and are not compared: pages:deletePages, pages:softDeletePage, pages:softDeletePages, pages:restorePage, pages:purgeDeletedPages, pages:updateSlug, pages:refreshPageBody, pages:refreshPageOrigin, pages:updatePageContextualRetrievalState, pages:stripStaleFrontmatterKeys, pages:markPagesExtractedBatch, pages:markPagesAttendanceBlocked, pages:setPageEmbeddingSignature, pages:setChunkerVersion, pages:writeTextProjectionSeal, pages:sealImportedPage, pages:revertToVersion, pages:setEmotionalWeightBatch, pages:invalidateWithdrawnPages, pages:createSegmentedPageShell, pages:sealSegmentedPage, pages:flipBodyGeneration, links:removeLinksByPagesAndSource, links:replaceDerivedLinks, links:replaceDerivedLinksBatch. A write that touches several tables is counted under its first table only, so the side effects of deletePages, purgeDeletedPages and updateSlug (aliases, open loops, owner-only marks, fact withdrawals) land under pages:* keys, and a type\'s line above reads only the writes whose first table it is.';
   const NOT_VERIFIED = 'named, not verified: each count on these lines is a sampled write that was not compared; none counts toward the comparable count or the write bar';
-  const TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a member or raw statement that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence, or no_row:executeRaw for raw SQL). A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
+  const TABLE_LOSS = 'Named loss: raw SQL statements and typed members outside the write map are counted under the first table they write, named, not verified: timeline_entries, takes, fact_withdrawals and sources (their lines above); the side tables wanted_links, link_transitions, page_retrievals, mention_index_status, page_mention_state and memory_proposals; the process bookkeeping tables persistence_effects, persistence_requests, persistence_counters, persistence_consumers, op_checkpoints, op_checkpoint_paths, sync_notifier_leases, sync_notifier_sources, sync_wanted_markers, session_context_state and write_gate_receipts; and a typed member that only sets transaction settings or takes locks, under no_row: and its name (no_row:declarePersistence); a raw statement that writes no row is not sampled. A raw statement the parser cannot read stays raw_sql, and a typed member with no known statements is counted under unmapped: and its name.';
   const sampled = (byFamily: Record<string, unknown>) => ({
     write_comparisons: { state: 'measured', sample_rate: 1, comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: byFamily },
   }) as unknown as ShadowStatus;
@@ -224,7 +224,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
     'timeline entries: sampled 2 (timeline_entries 2)',
     'takes: not sampled',
     'facts: not sampled',
-    'fact withdrawals: not sampled separately (counted under pages:updateSlug 4)',
+    'fact withdrawals: not sampled',
     'open loops: not sampled',
     'sources: not sampled',
     'owner-only marks: not sampled',
@@ -245,11 +245,20 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect(text).toContain(`\n${MIXED_LINES.map(l => `       ${l}`).join('\n')}\n`);
   });
 
+  test('forget\'s raw fact withdrawal insert lands in fact_withdrawals, and the fact withdrawals line reads that family', async () => {
+    // The statement src/core/facts/withdrawal.ts runs for forget, as the shadow samples it.
+    expect(writeFamily('executeRaw', ['INSERT INTO fact_withdrawals(source_id,visibility,subject,fact_hash,withdrawn_at) VALUES ($1,$2,$4,gbrain_fact_fingerprint($3),now()) ON CONFLICT DO NOTHING RETURNING fact_hash'])).toBe('fact_withdrawals');
+    const row = ((await plan(sampled({ fact_withdrawals: 2, 'pages:updateSlug': 4 }), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!;
+    const lines = row.lines as string[];
+    expect(lines).toContain('fact withdrawals: sampled 2 (fact_withdrawals 2)'); // was "not sampled separately (counted under pages:updateSlug 4)"
+    expect(lines).toContain('other write families sampled: pages:updateSlug 4'); // a slug change is a page write, on its own key
+  });
+
   test('with nothing sampled every named type reads not sampled and the other line reads none', async () => {
     const row = ((await plan(sampled({}), true)) as { criteria: Array<Record<string, unknown>> }).criteria.find(c => c.n === 5)!;
     expect(row.lines).toEqual([
       'chunks: not sampled', 'tags: not sampled', 'aliases: not sampled', 'timeline entries: not sampled', 'takes: not sampled', 'facts: not sampled',
-      'fact withdrawals: not sampled separately (counted under pages:updateSlug 0)',
+      'fact withdrawals: not sampled',
       'open loops: not sampled', 'sources: not sampled', 'owner-only marks: not sampled', 'decide store: not sampled',
       'side tables: not sampled', 'process bookkeeping: not sampled', 'no row written: not sampled',
       'other write families sampled: none', NOT_VERIFIED, NAMED_LOSS, TABLE_LOSS,
@@ -280,8 +289,8 @@ describe('the swap report names each write type criterion 5 does not compare', (
 
   test('the table loss names exactly the tables the side and bookkeeping lines read, plus the named types raw writes reach', () => {
     const named = TABLE_LOSS.match(/\b[a-z]+(?:_[a-z]+)+\b/g)!.filter(t => !['raw_sql', 'no_row'].includes(t));
-    expect(new Set(named)).toEqual(new Set(['timeline_entries', 'takes', 'sources', ...WRITE_SIDE_TABLES, ...WRITE_BOOKKEEPING_TABLES].filter(t => t.includes('_'))));
-    expect(TABLE_LOSS).toContain('timeline_entries, takes and sources');
+    expect(new Set(named)).toEqual(new Set(['timeline_entries', 'takes', 'fact_withdrawals', 'sources', ...WRITE_SIDE_TABLES, ...WRITE_BOOKKEEPING_TABLES].filter(t => t.includes('_'))));
+    expect(TABLE_LOSS).toContain('timeline_entries, takes, fact_withdrawals and sources');
     expect(WRITE_SIDE_TABLES.filter(t => WRITE_BOOKKEEPING_TABLES.includes(t))).toEqual([]);
   });
 
@@ -313,7 +322,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect(fromCode.length).toBe(25);
     const guide = readFileSync(join(import.meta.dir, '..', 'docs', 'guides', 'engine-swap.md'), 'utf8');
     // WRITE_COVERAGE_LOSS is the evaluated string, so the guide holds the same text with no source escape.
-    // The guide mentions pages:updateSlug elsewhere (the fact withdrawals line), so read only its named-loss paragraph.
+    // The guide mentions pages:updateSlug elsewhere (the fact withdrawals key), so read only its named-loss paragraph.
     const guideLoss = guide.slice(guide.indexOf('Named loss:')).split('\n')[0]!;
     expect(guideLoss).toBe(WRITE_COVERAGE_LOSS);
     for (const text of [WRITE_COVERAGE_LOSS, guideLoss]) {
@@ -349,7 +358,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
     const stray = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op))
       .filter(f => !named.has(f) && !grouped.has(f) && !other.has(f) && !/^(pages|links):[A-Za-z]+$/.test(f));
     expect(stray).toEqual([]);
-    // No named type is also on the other line, and fact withdrawals never has a family of its own.
+    // No named type is also on the other line, and no write-map member lands in fact_withdrawals (only forget's raw insert does).
     expect([...other].filter(f => named.has(f) || grouped.has(f))).toEqual([]);
     expect([...grouped].filter(f => named.has(f))).toEqual([]);
     expect(Object.keys(WRITE_MAP).map(op => writeFamily(op))).not.toContain('fact_withdrawals');

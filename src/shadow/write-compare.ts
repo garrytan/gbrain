@@ -129,8 +129,11 @@ function firstWrittenTable(statements: readonly string[]): string | undefined {
 /**
  * The family a sampled write that the pilot does not cover is counted under (never a pilot member's own family): the first table it writes. A mapped member's
  * comes from the write map. A raw statement's, and a typed member's whose statements are known (`statements`: write-capture.ts `sampledStatements`), come from
- * parsing them. A member or raw statement that writes no row (transaction settings, row or table locks) is `no_row:<member>` (`no_row:executeRaw` for raw SQL). A page or link table is `pages:<member>` or
- * `links:<member>`. A raw statement the parser cannot read stays `raw_sql`, and a typed member outside the map with no known statements is `unmapped:<member>`.
+ * parsing them. A typed member whose statements write no row (transaction settings, row or table locks) is `no_row:<member>`; a raw statement that writes no row is never
+ * sampled (the wrapper samples raw SQL only when it parses a write, wrapper.ts `mayWrite`), so no serving process sends `no_row:executeRaw`. A page or link table is `pages:<member>`
+ * or `links:<member>`. A table is counted under its own name without its schema (`tenant.takes` is `takes`), and a quoted table spelled like a report key (with a `:`, or
+ * `raw_sql`) is `other`, so it is never read as a no-row member, an unreadable statement or a page write. A raw statement the parser cannot read stays `raw_sql`, and a typed
+ * member outside the map with no known statements is `unmapped:<member>`.
  * The family only names the sample: every one of them is `capability_missing`, never compared and never counted toward the write bar.
  */
 export function writeFamily(op: string, statements?: readonly string[]): string {
@@ -138,7 +141,9 @@ export function writeFamily(op: string, statements?: readonly string[]): string 
   const table = kind === 'mapped' ? WRITE_MAP[op]!.tables[0]! : statements?.length ? firstWrittenTable(statements) : undefined;
   if (table === undefined) return kind === 'raw' ? 'raw_sql' : `unmapped:${op}`;
   if (table === '') return `no_row:${op}`;
-  return table === 'pages' || table === 'links' ? `${table}:${op}` : table;
+  const name = table.slice(table.lastIndexOf('.') + 1);
+  if (name.includes(':') || name === 'raw_sql') return 'other';
+  return name === 'pages' || name === 'links' ? `${name}:${op}` : name;
 }
 
 export interface WriteTallyFile {

@@ -21,6 +21,8 @@ import { join } from 'node:path';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 import samples from './fixtures/shadow-raw-write-samples.json';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
+import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { PURE_LOCK } from '../src/shadow/write-compare.ts';
 import { sqlWrites } from '../src/shadow/sql-writes.ts';
 import { memberKind } from '../src/shadow/write-map.ts';
@@ -35,6 +37,16 @@ async function sampleOne(name: string, args: unknown[]): Promise<Line[]> {
   const wrapped = sampler.wrap(name, async () => 'done', { engine: {} as never, inTransaction: false, mayWrite: () => true });
   expect(await (wrapped as (...a: unknown[]) => Promise<unknown>)(...args)).toBe('done');
   return inbox;
+}
+
+/** Runs raw statements through the real shadow wrapper (its own write check, never forced) with a rate-1 sampler; returns what ran and every line sent. */
+async function throughWrapper(sqls: readonly string[]): Promise<{ ran: string[]; lines: Line[] }> {
+  const ran: string[] = []; const lines: Line[] = [];
+  const engine = { kind: 'postgres', connectedDatabaseUrl: 'postgresql://shadow@127.0.0.1:1/brain_a', registerBeforeDisconnect: () => () => {}, async executeRaw(sql: string) { ran.push(sql); return []; } };
+  const writes = createWriteSampler({ rate: 1, active: () => true, send: (line: string) => { lines.push(JSON.parse(line)); return true; } });
+  const wrapped = wrapShadowEngine(engine as never, { counters: newMirrorCounters(), offer: () => {}, active: () => true } as never, { sampleRate: 0, writes }) as unknown as typeof engine;
+  for (const sql of sqls) await wrapped.executeRaw(sql);
+  return { ran, lines };
 }
 
 describe('a sampled raw SQL statement is counted under the first table it writes', () => {
@@ -66,7 +78,8 @@ describe('a sampled raw SQL statement is counted under the first table it writes
   // The PG17 run sampled lockTableForAnalyze's lock (src/core/analyze-lock.ts) twice; the write parser reads its
   // SHARE UPDATE EXCLUSIVE as an UPDATE of a table named "exclusive". A lock or a setting writes no row.
   // A lock is left to the write parser when another statement rides behind it or a comment follows it: SHARE UPDATE
-  // EXCLUSIVE must still not read as an UPDATE of a table named "exclusive".
+  // EXCLUSIVE must still not read as an UPDATE of a table named "exclusive". These cases call the sampler with its write
+  // check forced on, so they test writeFamily alone: the real wrapper never samples the lone lock (it parses no write).
   test.each([
     ['LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE; UPDATE takes SET weight = 1 WHERE id = $1', 'takes'],
     ['LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE NOWAIT -- analyze', 'no_row:executeRaw'],
@@ -88,8 +101,23 @@ describe('a sampled raw SQL statement is counted under the first table it writes
     ['LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE NOWAIT'],
     ['LOCK TABLE minion_jobs IN SHARE ROW EXCLUSIVE MODE'],
     ['SET LOCAL statement_timeout = 1000'],
-  ])('a raw statement that writes no row is no_row:executeRaw: %s', async (sql) => {
+  ])('the sampler alone, its write check forced on, names a raw statement that writes no row no_row:executeRaw: %s', async (sql) => {
     expect(await sampleOne('executeRaw', [sql, []])).toEqual([{ t: 'write', op: 'executeRaw', outcome: 'capability_missing', family: 'no_row:executeRaw' }]);
+  });
+});
+
+describe('a raw statement that writes no row, through the real wrapper check', () => {
+  // The wrapper samples raw SQL only when the write parser reads a write (wrapper.ts mayWrite), so a raw lock or setting is
+  // never sampled. The report must say that, not name a no_row:executeRaw family no serving process can produce.
+  test('a raw lock or setting runs unsampled, a raw write beside it is sampled, and the report names only what was sampled', async () => {
+    const noRow = ['LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE NOWAIT', 'LOCK TABLE minion_jobs IN SHARE ROW EXCLUSIVE MODE',
+      'SET LOCAL statement_timeout = 1000', "SELECT set_config('statement_timeout', '1000', true)"];
+    const { ran, lines } = await throughWrapper([...noRow, 'INSERT INTO takes (page_id) VALUES (1)']);
+    expect(ran).toHaveLength(5); // every statement still runs
+    expect(lines).toEqual([{ t: 'write', op: 'executeRaw', outcome: 'capability_missing', family: 'takes' }]);
+    const families = new Set(lines.map((l) => l.family));
+    expect(readiness.WRITE_TABLE_LOSS.includes('no_row:executeRaw')).toBe(families.has('no_row:executeRaw')); // was true: the report named a family nothing sends
+    expect(readiness.WRITE_TABLE_LOSS).toContain('a raw statement that writes no row is not sampled');
   });
 });
 
@@ -143,6 +171,27 @@ describe('a family named for a table is counted as its own number, whatever the 
     const saved = counts();
     expect(saved.capability_missing).toBe(2);
     expect(Object.entries(saved.capability_missing_by_family)).toEqual([[table, 2]]);
+  });
+
+  // A raw statement names its table, and a quoted name can be spelled like a report key: counted under that key, a real
+  // write would read as a no-row member, an unreadable statement or a page write. A schema-qualified table is counted
+  // under its own name, the same line as the unqualified one.
+  test.each([
+    ['INSERT INTO "no_row:executeRaw" (a) VALUES (1)', 'other'],
+    ['INSERT INTO "unmapped:addTag" (a) VALUES (1)', 'other'],
+    ['UPDATE "pages:putPage" SET a = 1', 'other'],
+    ['INSERT INTO "raw_sql" (a) VALUES (1)', 'other'],
+    ['UPDATE tenant.takes SET weight = 1', 'takes'],
+    ['INSERT INTO "Archive".timeline_entries (page_id) VALUES (1)', 'timeline_entries'],
+    ['UPDATE public.takes SET weight = 1', 'takes'],
+  ])('through the real wrapper, %s is counted under %s', async (sql, family) => {
+    const { lines } = await throughWrapper([sql]);
+    expect(lines).toEqual([{ t: 'write', op: 'executeRaw', outcome: 'capability_missing', family }]);
+    const dir = tmp();
+    const { tally, counts } = tallyOn(dir);
+    tally.note('capability_missing', lines[0]!.family, 1);
+    expect(tally.save()).toBe(true);
+    expect(counts().capability_missing_by_family).toEqual({ [family]: 1 });
   });
 
   // Every sampled write outside the pilot can name its own family (each table it writes, no_row:, unmapped:, pages: and
