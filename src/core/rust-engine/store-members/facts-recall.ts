@@ -17,7 +17,7 @@ import { refuseMember, storeCall, type StoreMember } from './common.ts';
 import { poolArgs } from './fact-pool.ts';
 import { callerMember, memberFactAdmitSql } from '../../access/member-facts.ts';
 import { currentCallerAccess } from '../../search/private-visibility.ts';
-import { callerFolders, callerFoldersPagePolicy, callerReadersPagePolicy, judgeWidenedCaller, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
+import { callerFolders, callerFoldersPagePolicy, callerReadersPagePolicy, callerReference, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 import { FACT_DATES, withVector } from './fact-codec.ts';
 
 type Member<K extends keyof BrainEngine> = BrainEngine[K] extends (...args: infer A) => Promise<infer R> ? StoreMember<A, R> : never;
@@ -68,12 +68,20 @@ export const readOwnMemberFactIds: Member<'readOwnMemberFactIds'> = async (brain
   const admit = judgeWidenedCaller<{ member: string; memberPagePolicy: StorePrivacyPolicy }>((readers) => {
     const text = memberFactAdmitSql('facts');
     const folders = callerFolders();
+    // A lineage read (access.members_read_lineage) changes how the member page is judged, never which facts are named (callerReference).
+    const reference = callerReference();
+    if (!reference) return undefined;
     const withFolders = folders.satisfiedRuleIds.length > 0 || folders.folderCoverage.length > 0;
     for (const record of withFolders ? [{}, folders] : [{}]) {
-      const canonical = renderForStoreCaller({ ...readers, ...record, hidePrivate: true }, () => ({ sql: memberFactAdmitSql('facts'), member: callerMember() }));
+      const canonical = renderForStoreCaller({ ...readers, ...record, ...reference.record, hidePrivate: true }, () => ({ sql: memberFactAdmitSql('facts'), member: callerMember() }));
       if (text !== canonical.sql || !canonical.member) continue;
       const pagePolicy = 'satisfiedRuleIds' in record ? callerFoldersPagePolicy(readers, folders) : callerReadersPagePolicy(readers);
-      return { member: canonical.member, memberPagePolicy: { ...pagePolicy, ...openFlag } };
+      return { member: canonical.member, memberPagePolicy: { ...pagePolicy, ...reference.flags, ...openFlag } };
+    }
+    // The remote owner's record: the member page is judged by the owner read rule (storePageTextPolicy serves the owner the same way).
+    for (const { record, policy } of ownerMemberRecords(readers)) {
+      const canonical = renderForStoreCaller(record, () => ({ sql: memberFactAdmitSql('facts'), member: callerMember() }));
+      if (text === canonical.sql && canonical.member) return { member: canonical.member, memberPagePolicy: { ...policy, ...openFlag } };
     }
     return undefined;
   });

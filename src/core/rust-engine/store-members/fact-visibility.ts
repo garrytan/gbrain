@@ -7,7 +7,8 @@
  * 'private' also admits, per row, a private fact on the caller's own member page (memberFactAdmitSql) and a private fact
  * in a source of the caller's private-facts grant whose pages keep it private for no reason (grantedPrivateFactSql).
  * The member serves that widened list only when its text equals the one rendered for a fresh caller record of just the
- * caller's reader identity, private-readable sources and private-facts grant (judgeWidenedCaller), and sends the
+ * caller's reader identity, private-readable sources and private-facts grant (judgeWidenedCaller; or, for the remote owner, the
+ * owner record of ownerMemberRecords), and sends the
  * store what that record reads (`VisibilityWidening` in rust/crates/gbrain-store/src/facts/widen.rs): the member, the
  * page policy its member page is judged by, and the granted sources. Any other caller (an audience, an attested actor
  * whose text differs, a folder rule, a relaxed read) refuses with `engine_capability_missing`.
@@ -15,7 +16,7 @@
 import { callerMember, factVisibilitySql } from '../../access/member-facts.ts';
 import { currentCallerAccess, privateFactSources } from '../../search/private-visibility.ts';
 import { refuseMember } from './common.ts';
-import { callerFolders, callerFoldersPagePolicy, callerReference, callerReadersPagePolicy, judgeWidenedCaller, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
+import { callerFolders, callerFoldersPagePolicy, callerReference, callerReadersPagePolicy, judgeWidenedCaller, ownerMemberRecords, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 
 /** What the store reads to widen a visibility list without 'private' (`VisibilityWidening` in widen.rs). */
 export interface StoreVisibilityWidening {
@@ -60,6 +61,16 @@ export function storeVisibility(member: string, visibility: readonly string[] | 
       const pagePolicy = 'satisfiedRuleIds' in record ? callerFoldersPagePolicy(readers, folders) : callerReadersPagePolicy(readers);
       return {
         ...(canonical.member ? { member: canonical.member, memberPagePolicy: { ...pagePolicy, ...reference.flags, ...openFlag } } : {}),
+        privateFactSources: fresh.privateFactSources,
+      };
+    }
+    // The remote owner's record (its member page is judged by the owner read rule, as storePageTextPolicy serves an owner).
+    for (const { record, policy } of ownerMemberRecords(readers)) {
+      const fresh = { ...record, privateFactSources: [...privateFactSources()] };
+      const canonical = renderForStoreCaller(fresh, () => ({ sql: factVisibilitySql('facts', visibility), member: callerMember() }));
+      if (text !== canonical.sql) continue;
+      return {
+        ...(canonical.member ? { member: canonical.member, memberPagePolicy: { ...policy, ...openFlag } } : {}),
         privateFactSources: fresh.privateFactSources,
       };
     }
