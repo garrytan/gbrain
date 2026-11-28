@@ -119,6 +119,9 @@ export const OWNER_IPC_WHOLE_OP_CONFIRMING_READS: Readonly<Record<string, string
   importFromFile: 'getPage for the slug of that file',
   importImageFile: 'getPage for the slug of that file',
   importManagedFiles: 'getPage for each slug the call named',
+  // A forwarded registry write (whole-op.ts): its request id replays the stored receipt, so the safe check is a rerun
+  // of runOperation with that same id, which also waits here until the earlier call has ended.
+  runOperation: 'getPage, getTags, getLinks, getTimeline, listTakes or listFactsByEntity for the page the call named, or the write request the error names (gbrain write-request); a rerun of runOperation with that same request id replays its receipt and never writes twice',
   snapshotStore: 'nothing: a snapshot writes only a new directory, so the brain is as it was; ask snapshotStatus for the operation id',
   snapshotStatus: 'nothing: it only reads what the owner remembers',
 };

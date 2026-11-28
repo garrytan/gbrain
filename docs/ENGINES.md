@@ -1737,8 +1737,11 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   holder opens the store and serves it on `<database_path>/.gbrain-owner.sock` (`ownerRole` `'owner'`). Any other
   process is a `'client'` that forwards each call; transactions refuse there, so a client's journaled write from the
   CLI (`remember`, `forget`, `tag`, `link`, `timeline-add`, `takes`, `delete`, `put` and the rest of
-  `PERSISTENCE_IPC_MUTATIONS`) goes whole to the owner instead, whether the owner is `gbrain jobs work` or
-  `gbrain serve`; a dry run stays in the client. Limits and errors:
+  `PERSISTENCE_IPC_MUTATIONS` but `extract_facts`) goes whole to the owner instead, whether the owner is
+  `gbrain jobs work` or `gbrain serve`. The owner runs it under the caller's own CLI writer registration and grant,
+  so the journal names the caller; an owner from an older build is refused `engine_capability_missing` reason
+  `owner_operations`. A dry run is not sent to the owner socket: under a ready `gbrain serve` it goes over the serve's
+  persistence socket as any CLI operation does, and otherwise it runs in the client. Limits and errors:
   `docs/designs/RUST_ENGINE.md` ("Process model").
 - **SQL-only paths.** Code that only works through SQL (migrations, cycle locks, engine migration and graduation,
   embed backfill, page-body staging) takes the kind as `EngineKind`, narrows it with `sqlEngineKind` or

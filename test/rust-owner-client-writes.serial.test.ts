@@ -22,10 +22,16 @@
  *    own `[persistence] phase=...` log line is printed by the process that runs the write: the in-process PGLite run
  *    prints it, while under any owner (a PGLite serve too) it goes to the owner's log. It is compared apart; everything
  *    else is compared byte for byte. A hard delete with an attachment must also delete the stored file (the owner runs
- *    it with its full config, storage included).
+ *    it with its full config, storage included). The config names its storage directory relatively and the owner runs
+ *    in another working directory, so the owner must delete the file the client's directory names.
+ * 5. Also pinned (findings of the final review): a second writer whose grant covers only one source is refused a save
+ *    in another source and can still save in its own, and reads its own write receipt (the journal names it, not the
+ *    owner, as author); `gbrain call put_pages` of a slug that lives only in another source refuses
+ *    `slug_in_other_source` as `gbrain put` does; a `_meta.session_id` reaches the stored fact. Each test runs alone:
+ *    an arm's test builds the baseline it compares with when no earlier test did.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
-import { type Dirent, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { type Dirent, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
@@ -44,11 +50,14 @@ if (!HAVE_ADDON && (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' || proces
 
 interface Run { exitCode: number; stdout: string; stderr: string }
 type Owner = 'none' | 'jobs work' | 'serve';
-interface Arm { root: string; home: string; engine: 'pglite' | 'rust'; owner: Owner; proc: ReturnType<typeof Bun.spawn> | null }
+/** `restricted` is a second home whose CLI writer registration may write only the `side` source. */
+interface Arm { root: string; home: string; restricted: string; engine: 'pglite' | 'rust'; owner: Owner; proc: ReturnType<typeof Bun.spawn> | null }
 
 let base = '';
+/** Every owner process started, so afterAll stops it even when its arm's test failed. */
+const owners: Array<ReturnType<typeof Bun.spawn>> = [];
 
-function childEnv(arm: Arm): Record<string, string> {
+function childEnv(arm: Arm, home = arm.home): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(process.env)) if (value !== undefined) out[key] = value;
   for (const key of Object.keys(out)) {
@@ -58,11 +67,11 @@ function childEnv(arm: Arm): Record<string, string> {
   }
   return {
     ...out,
-    HOME: arm.home,
-    GBRAIN_HOME: arm.home,
-    CLAUDE_CONFIG_DIR: join(arm.home, '.claude'),
-    CODEX_HOME: join(arm.home, '.codex'),
-    XDG_CONFIG_HOME: join(arm.home, '.config'),
+    HOME: home,
+    GBRAIN_HOME: home,
+    CLAUDE_CONFIG_DIR: join(home, '.claude'),
+    CODEX_HOME: join(home, '.codex'),
+    XDG_CONFIG_HOME: join(home, '.config'),
     GBRAIN_SELF_UPGRADE_MODE: 'off',
     GBRAIN_SKIP_STARTUP_HOOKS: '1',
     GBRAIN_SWEEP: '0',
@@ -71,49 +80,80 @@ function childEnv(arm: Arm): Record<string, string> {
   };
 }
 
-async function cli(arm: Arm, args: string[]): Promise<Run> {
-  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: arm.root, env: childEnv(arm), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+async function cli(arm: Arm, args: string[], home = arm.home): Promise<Run> {
+  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: arm.root, env: childEnv(arm, home), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { exitCode, stdout, stderr };
 }
 
 const page = (title: string, body: string) => `---\ntype: note\ntitle: ${title}\n---\n${body}\n`;
 
+/** Registers the restricted home's CLI writer with a grant of the `side` source only (no CLI command does it on Rust). */
+const REGISTER_RESTRICTED = `
+import { loadConfig } from ${JSON.stringify(join(ROOT, 'src', 'core', 'config.ts'))};
+import { createEngine } from ${JSON.stringify(join(ROOT, 'src', 'core', 'engine-factory.ts'))};
+import { registerLocalWriter } from ${JSON.stringify(join(ROOT, 'src', 'core', 'persistence', 'identity.ts'))};
+const config = loadConfig();
+const engine = await createEngine(config);
+await engine.connect(config);
+await registerLocalWriter(engine, 'cli', { sourceIds: ['side'], scopes: ['read', 'write'], operations: null, slugPrefixes: null });
+await engine.disconnect();
+`;
+
 async function makeArm(name: string, engine: Arm['engine'], owner: Owner): Promise<Arm> {
   const root = join(base, name);
   const home = join(root, 'home');
-  mkdirSync(join(home, '.gbrain'), { recursive: true });
-  // Attachments go to a local storage directory, so a purge's blob delete is observable.
+  const restricted = join(root, 'restricted-home');
+  for (const dir of [join(home, '.gbrain'), join(restricted, '.gbrain'), join(root, 'blobs'), join(root, 'owner-cwd')]) mkdirSync(dir, { recursive: true });
+  // Attachments go to a local storage directory, so a purge's blob delete is observable. Its path is relative: every
+  // CLI command runs in `root`, the owner in `root/owner-cwd`.
   writeFileSync(join(home, '.gbrain', 'config.json'), JSON.stringify({ engine, database_path: join(root, 'db'),
-    storage: { backend: 'local', bucket: 'test', localPath: join(root, 'blobs') } }));
-  mkdirSync(join(root, 'blobs'));
+    storage: { backend: 'local', bucket: 'test', localPath: 'blobs' } }));
+  copyFileSync(join(home, '.gbrain', 'config.json'), join(restricted, '.gbrain', 'config.json'));
   writeFileSync(join(root, 'attachment.txt'), 'attached bytes\n');
-  const arm: Arm = { root, home, engine, owner, proc: null };
-  for (const args of [
-    ['init', '--migrate-only'],
-    ['put', 'notes/a', '--content', page('A', 'Page A.'), '--json'],
-    ['put', 'notes/b', '--content', page('B', 'Page B.'), '--json'],
-    ['put', 'notes/c', '--content', page('C', 'Page C.'), '--json'],
-  ]) {
-    const run = await cli(arm, args);
+  const script = join(root, 'register-restricted.ts');
+  writeFileSync(script, REGISTER_RESTRICTED);
+  const arm: Arm = { root, home, restricted, engine, owner, proc: null };
+  for (const [args, as] of [
+    [['init', '--migrate-only']],
+    [['put', 'notes/a', '--content', page('A', 'Page A.'), '--json']],
+    [['put', 'notes/b', '--content', page('B', 'Page B.'), '--json']],
+    [['put', 'notes/c', '--content', page('C', 'Page C.'), '--json']],
+    [['sources', 'add', 'side', '--no-federated']],
+    [['put', 'notes/s', '--source', 'side', '--content', page('S', 'Page S.'), '--json']],
+  ] as Array<[string[], string?]>) {
+    const run = await cli(arm, args, as);
     expect({ args, exitCode: run.exitCode, out: run.exitCode === 0 ? '' : run.stdout + run.stderr }).toEqual({ args, exitCode: 0, out: '' });
   }
+  const registered = Bun.spawn(['bun', 'run', script], { cwd: root, env: childEnv(arm, restricted), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+  const [regOut, regErr, regExit] = await Promise.all([new Response(registered.stdout).text(), new Response(registered.stderr).text(), registered.exited]);
+  expect({ regExit, out: regExit === 0 ? '' : regOut + regErr }).toEqual({ regExit: 0, out: '' });
   if (owner !== 'none') {
-    arm.proc = Bun.spawn(['bun', 'run', CLI, ...owner.split(' ')], { cwd: root, env: childEnv(arm), stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' });
-    // The owner socket the Rust engine binds once this process owns the brain, and the persistence socket a serve
-    // binds for its clients' saves (a PGLite serve binds only that one).
-    const sockets: string[] = [];
-    if (engine === 'rust') sockets.push(localIpcSocketPath(ownerSocketPath(join(root, 'db'))));
-    if (owner === 'serve') sockets.push(localIpcSocketPath(join(root, 'db', '.gbrain-persistence.sock')));
-    const deadline = Date.now() + 120_000;
-    while (!sockets.every(existsSync) && arm.proc.exitCode === null && Date.now() < deadline) await Bun.sleep(250);
-    expect({ owner, sockets: sockets.every(existsSync), running: arm.proc.exitCode === null }).toEqual({ owner, sockets: true, running: true });
+    const proc = Bun.spawn(['bun', 'run', CLI, ...owner.split(' ')], { cwd: join(root, 'owner-cwd'), env: childEnv(arm), stdin: 'pipe', stdout: 'ignore', stderr: 'ignore' });
+    owners.push(proc);
+    arm.proc = proc;
+    try {
+      // The owner socket the Rust engine binds once this process owns the brain, and the persistence socket a serve
+      // binds for its clients' saves (a PGLite serve binds only that one).
+      const sockets: string[] = [];
+      if (engine === 'rust') sockets.push(localIpcSocketPath(ownerSocketPath(join(root, 'db'))));
+      if (owner === 'serve') sockets.push(localIpcSocketPath(join(root, 'db', '.gbrain-persistence.sock')));
+      const deadline = Date.now() + 120_000;
+      while (!sockets.every(existsSync) && proc.exitCode === null && Date.now() < deadline) await Bun.sleep(250);
+      expect({ owner, sockets: sockets.every(existsSync), running: proc.exitCode === null }).toEqual({ owner, sockets: true, running: true });
+    } catch (error) {
+      proc.kill();
+      await proc.exited;
+      throw error;
+    }
   }
   return arm;
 }
 
 const UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/g;
 const TIMESTAMP = /\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)?/g;
+/** A date with no time (a page's `created`, a fact's `valid_from`): the arms can run on either side of midnight. */
+const DATE = /\b\d{4}-\d{2}-\d{2}\b/g;
 const ENGINE_NAME = /\b(?:PGLite|Rust) brain at\b/g;
 /** A purge receipt's sentence about the engine's vacuum (facts/purge-verify.ts keys it on the engine kind). */
 const VACUUM_NOTE = / (?:PGLite has no autovacuum\.|On Postgres the operator runs VACUUM; WAL archives, replicas and PITR windows are outside gbrain\.)/g;
@@ -121,7 +161,7 @@ const VACUUM_NOTE = / (?:PGLite has no autovacuum\.|On Postgres the operator run
 const WRITER_LOG = /^\[persistence\] phase=.*\n/gm;
 /** The run with its run-specific values (ids, times, the arm's directory) replaced by placeholders. */
 function normalized(arm: Arm, run: Run) {
-  const clean = (text: string) => text.split(arm.root).join('<root>').replace(UUID, '<uuid>').replace(TIMESTAMP, '<time>')
+  const clean = (text: string) => text.split(arm.root).join('<root>').replace(UUID, '<uuid>').replace(TIMESTAMP, '<time>').replace(DATE, '<date>')
     .replace(ENGINE_NAME, '<engine> brain at').replace(VACUUM_NOTE, ' <engine vacuum note>');
   return { exitCode: run.exitCode, stdout: clean(run.stdout), stderr: clean(run.stderr) };
 }
@@ -129,7 +169,7 @@ function normalized(arm: Arm, run: Run) {
 const json = (run: Run) => JSON.parse(run.stdout) as Record<string, unknown>;
 
 /** One step: a label, the argv, and whether it reads (reads only feed later steps and are not compared). */
-interface Step { label: string; args: string[]; read?: boolean }
+interface Step { label: string; args: string[]; read?: boolean; home?: string }
 
 /**
  * The saves, in order. Later steps read ids from earlier results (the fact id, a take's row, a page revision), so the
@@ -138,7 +178,7 @@ interface Step { label: string; args: string[]; read?: boolean }
 async function transcript(arm: Arm): Promise<Array<{ label: string } & ReturnType<typeof normalized>>> {
   const rows: Array<{ label: string } & ReturnType<typeof normalized>> = [];
   const run = async (step: Step) => {
-    const result = await cli(arm, step.args);
+    const result = await cli(arm, step.args, step.home);
     if (!step.read) rows.push({ label: step.label, ...normalized(arm, result) });
     return result;
   };
@@ -178,10 +218,27 @@ async function transcript(arm: Arm): Promise<Array<{ label: string } & ReturnTyp
   await call('revert_version', 'revert_version', { slug: 'notes/a', version_id: versions.at(-1)?.id ?? 0, force: true });
   await call('add_tag (dry run)', 'add_tag', { slug: 'notes/a', tag: 'gamma', dry_run: true });
 
+  // A writer whose grant names only the `side` source: refused in `default` (a put and a delete), allowed in `side`, and
+  // the journal names it as the author, so it reads its own receipt.
+  const restricted = (label: string, args: string[]) => run({ label, args, home: arm.restricted });
+  await restricted('restricted writer: put in a source its grant excludes', ['put', 'notes/x', '--content', page('X', 'Page X.'), '--json']);
+  await restricted('restricted writer: delete in a source its grant excludes', ['delete', 'notes/b', '--expected-revision', await revision('notes/b'), '--json']);
+  const own = json(await restricted('restricted writer: put in its own source', ['put', 'notes/t', '--source', 'side', '--content', page('T', 'Page T.'), '--json']));
+  await restricted('restricted writer: reads its own receipt', ['write-request', String(own.request_id ?? 'missing'), '--source', 'side', '--json']);
+
+  // `gbrain call` names the source as `gbrain put` does: a slug that lives only in another source is not forked into default.
+  await call('put_pages of a slug that lives in another source', 'put_pages', { pages: [{ slug: 'notes/s', content: page('S2', 'Page S, again.') }] });
+
+  // A session id given in _meta reaches the stored fact.
+  await call('remember (session id)', 'remember', { fact: 'a fact from one session', entity: 'notes/a', content_origin: 'user_said', provenance: 'test', _meta: { session_id: 'session-one' } });
+  await call('recall (session id)', 'recall', { entity: 'notes/a' });
+
   // The brain ends in the same state.
-  for (const slug of ['notes/a', 'notes/b', 'notes/c', 'notes/d', 'inbox/captured']) {
-    const result = await cli(arm, ['get', slug]);
-    rows.push({ label: `final ${slug}`, ...normalized(arm, result) });
+  // notes/s and notes/t live in `side`; notes/s must not have been forked into the default source.
+  for (const [slug, source] of [['notes/a'], ['notes/b'], ['notes/c'], ['notes/d'], ['inbox/captured'], ['notes/s', 'side'],
+    ['notes/s'], ['notes/t', 'side'], ['notes/x']] as Array<[string, string?]>) {
+    const result = await cli(arm, ['get', slug, ...(source ? ['--source', source] : [])]);
+    rows.push({ label: `final ${slug}${source ? ` in ${source}` : ''}`, ...normalized(arm, result) });
   }
 
   // A hard delete also deletes the page's stored attachment. Not under a serve: a PGLite serve refuses a second
@@ -208,60 +265,80 @@ function splitWriterLog(rows: Transcript): { rows: Transcript; logged: string[] 
 
 const describeRust = HAVE_ADDON ? describe : describe.skip;
 
+/** The labels of the saves PGLite refuses in process, with the code each refusal names. */
+const REFUSED: Readonly<Record<string, string>> = {
+  'delete (no revision)': '',
+  'takes_remove (resolved, refused)': '',
+  'restricted writer: put in a source its grant excludes': 'The local grant excludes this source.',
+  'restricted writer: delete in a source its grant excludes': 'The local grant excludes this source.',
+  'final notes/s': 'page_not_found',
+  'final notes/x': 'page_not_found',
+};
+
 describeRust('a second process saves while another gbrain process owns a Rust brain', () => {
-  const arms: Arm[] = [];
   beforeAll(() => { base = realpathSync(mkdtempSync(join(tmpdir(), 'gbrain-owner-client-writes-'))); });
   afterAll(async () => {
-    for (const arm of arms) if (arm.proc) { arm.proc.kill(); await arm.proc.exited; }
+    for (const proc of owners) { proc.kill(); await proc.exited; }
     if (base) rmSync(base, { recursive: true, force: true });
   });
 
-  let pglite: Transcript = [];
-  let pgliteServe: Transcript = [];
+  // Each baseline runs once, when the first test that needs it asks; a test run alone builds what it compares with.
+  let pgliteRun: Promise<{ arm: Arm; rows: Transcript }> | undefined;
+  let pgliteServeRun: Promise<{ arm: Arm; rows: Transcript }> | undefined;
+  const armRun = async (name: string, engine: Arm['engine'], owner: Owner) => {
+    const arm = await makeArm(name, engine, owner);
+    return { arm, rows: await transcript(arm) };
+  };
+  const pglite = () => (pgliteRun ??= armRun('pglite', 'pglite', 'none')).then(r => r.rows);
+  const pgliteServe = () => (pgliteServeRun ??= armRun('pglite-serve', 'pglite', 'serve'));
 
   test('PGLite baseline: every save in the sequence completes', async () => {
-    const arm = await makeArm('pglite', 'pglite', 'none');
-    arms.push(arm);
-    pglite = await transcript(arm);
-    const refused = new Set(['delete (no revision)', 'takes_remove (resolved, refused)']);
-    expect(pglite.filter(row => row.exitCode !== 0 && !refused.has(row.label)).map(row => row.label)).toEqual([]);
-    expect(pglite.filter(row => refused.has(row.label)).map(row => row.exitCode)).toEqual([1, 1]);
+    const rows = await pglite();
+    expect(rows.filter(row => row.exitCode !== 0 && !(row.label in REFUSED)).map(row => row.label)).toEqual([]);
+    for (const [label, text] of Object.entries(REFUSED)) {
+      const row = rows.find(r => r.label === label);
+      expect({ label, exitCode: row?.exitCode, named: (row?.stdout ?? '').concat(row?.stderr ?? '').includes(text) }).toEqual({ label, exitCode: 1, named: true });
+    }
+    // The restricted writer's own save commits, and its receipt is its own to read.
+    expect(rows.filter(row => row.label.startsWith('restricted writer: put in its own') || row.label.startsWith('restricted writer: reads')).map(row => row.exitCode)).toEqual([0, 0]);
+    // put_pages of an unqualified slug that lives in another source refuses that page, as `gbrain put` does.
+    expect(rows.find(row => row.label === 'put_pages of a slug that lives in another source')?.stdout).toContain('"detail": "slug_in_other_source"');
+    // The fact remembered with a session id names that session.
+    expect(rows.find(row => row.label === 'recall (session id)')?.stdout).toContain('"source_session": "session-one"');
     // The in-process run prints the writer's log line for the one save it refused in preparation.
-    expect(splitWriterLog(pglite).logged).toEqual(['takes_remove (resolved, refused)']);
+    expect(splitWriterLog(rows).logged).toEqual(['takes_remove (resolved, refused)']);
     // The purge deletes the attachment the upload stored.
-    expect(pglite.filter(row => row.label.startsWith('stored attachments')).map(row => row.stdout)).toEqual(['1 stored files', '0 stored files']);
-  }, 900_000);
+    expect(rows.filter(row => row.label.startsWith('stored attachments')).map(row => row.stdout)).toEqual(['1 stored files', '0 stored files']);
+  }, 1_800_000);
 
   test('PGLite serve baseline: every save exits as in process and leaves the same pages', async () => {
-    const arm = await makeArm('pglite-serve', 'pglite', 'serve');
-    arms.push(arm);
-    pgliteServe = await transcript(arm);
+    const [{ arm, rows }, inProcess] = await Promise.all([pgliteServe(), pglite()]);
     expect(arm.proc?.exitCode ?? null).toBeNull();
     const exits = (all: Transcript) => all.map(row => [row.label, row.exitCode]);
     // The serve arms stop before the attachment steps (see transcript).
-    expect(exits(pgliteServe)).toEqual(exits(pglite.slice(0, pgliteServe.length)));
-    expect(pglite.slice(pgliteServe.length).map(row => row.label)).toEqual(['file_upload', 'stored attachments after upload',
+    expect(exits(rows)).toEqual(exits(inProcess.slice(0, rows.length)));
+    expect(inProcess.slice(rows.length).map(row => row.label)).toEqual(['file_upload', 'stored attachments after upload',
       'delete_page (purge)', 'stored attachments after purge']);
-    const pages = (all: Transcript) => all.filter(row => row.label.startsWith('final '));
-    expect(pages(pgliteServe)).toEqual(pages(pglite));
-  }, 900_000);
+    // A page a PGLite serve does not find is reported with the serve's own fix line, so a missing page compares on its
+    // exit code and the code it names.
+    const pages = (all: Transcript) => all.filter(row => row.label.startsWith('final '))
+      .map(row => row.exitCode === 0 ? row : { label: row.label, exitCode: row.exitCode, named: /page_not_found/.test(row.stderr) });
+    expect(pages(rows)).toEqual(pages(inProcess));
+  }, 1_800_000);
 
-  // Value: protects=CLI saves (remember, forget, tag, link, timeline, takes, delete and the rest) while autopilot's jobs worker owns a Rust brain; fails_when=a save refuses engine_capability_missing (transactions) or prints anything PGLite does not; why_new=no test ran a real CLI save against a real jobs-work owner; seam=none; no_claim=put_skill, delete_skill, import_skill_proposal and extract_facts (not in the sequence)
+  // Value: protects=CLI saves (remember, forget, tag, link, timeline, takes, delete and the rest) while autopilot's jobs worker owns a Rust brain, under the caller's own writer grant, with the caller's storage directory, source and session; fails_when=a save refuses engine_capability_missing (transactions), runs under the owner's grant, deletes a blob relative to the owner's directory, or prints anything PGLite does not; why_new=no test ran a real CLI save against a real jobs-work owner; seam=none; no_claim=put_skill, delete_skill and import_skill_proposal (not in the sequence); extract_facts stays in process (test/rust-owner-forwarded-writes.test.ts)
   test('`gbrain jobs work` owns the Rust brain: output is identical to PGLite', async () => {
-    const arm = await makeArm('rust-jobs', 'rust', 'jobs work');
-    arms.push(arm);
-    const rows = splitWriterLog(await transcript(arm));
+    const [baseline, { arm, rows: all }] = await Promise.all([pglite(), armRun('rust-jobs', 'rust', 'jobs work')]);
+    const rows = splitWriterLog(all);
     expect(arm.proc?.exitCode ?? null).toBeNull();
     expect(rows.logged).toEqual([]);
-    expect(rows.rows).toEqual(splitWriterLog(pglite).rows);
-  }, 900_000);
+    expect(rows.rows).toEqual(splitWriterLog(baseline).rows);
+  }, 1_800_000);
 
   // Value: protects=the serve owner's path (persistence socket) is unchanged by sending writes to the owner; fails_when=any save under a Rust serve prints differently from the same save under a PGLite serve; why_new=the same sequence pins both owners; seam=none; no_claim=HTTP or MCP callers of the serve
   test('`gbrain serve` owns the Rust brain: output is identical to a PGLite serve', async () => {
-    const arm = await makeArm('rust-serve', 'rust', 'serve');
-    arms.push(arm);
-    const rows = await transcript(arm);
+    const [baseline, { arm, rows }] = await Promise.all([pgliteServe(), armRun('rust-serve', 'rust', 'serve')]);
     expect(arm.proc?.exitCode ?? null).toBeNull();
-    expect(rows).toEqual(pgliteServe);
-  }, 900_000);
+    expect(rows).toEqual(baseline.rows);
+  }, 1_800_000);
 });

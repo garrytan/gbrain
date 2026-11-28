@@ -34,6 +34,7 @@ import { RECEIPT_STOP_OWNERS } from './rust-engine/receipt-stops.ts';
 import { electOwner, type OwnerRole } from './rust-engine/owner-ipc/election.ts';
 import { callEndCheck, installOwnerClient, untilCallEnds } from './rust-engine/owner-ipc/client.ts';
 import { ownerWholeOperations } from './rust-engine/owner-ipc/owner-ops.ts';
+import { OWNER_FORWARDED_OPERATIONS } from './rust-engine/owner-ipc/whole-op.ts';
 import type { OwnerServerStats } from './rust-engine/owner-ipc/server.ts';
 
 /**
@@ -255,6 +256,7 @@ export class RustEngine implements BrainEngine {
     try {
       role = await electOwner(this as unknown as BrainEngine, this.databasePath, {
         wholeOperations: ownerWholeOperations({ config: (this._savedConfig ?? undefined) as GBrainConfig | undefined }),
+        forwardedOperations: [...OWNER_FORWARDED_OPERATIONS],
         ...(this._ownerWaitMs !== undefined ? { waitMs: this._ownerWaitMs } : {}),
         ...(this._createStore ? {} : { createStore: false }),
         // Holding the owner lock: open the store before the socket serves, so no client call reaches this engine

@@ -32,7 +32,7 @@ import { serveOwnerEngine } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { OWNER_IPC_ROUTES } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { waitFor } from './helpers/wait-for.ts';
 import { OWNER_IPC_VERSION, ownerLockPath, ownerSocketPath, readFrames } from '../src/core/rust-engine/owner-ipc/protocol.ts';
-import { forwardWholeOperation } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
+import { forwardWholeOperation, OWNER_FORWARDED_OPERATIONS } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { importFromContent, type ImportResult } from '../src/core/import-file.ts';
 import { callerAccessRecord, currentCallerAccess, withCallerAccess } from '../src/core/search/private-visibility.ts';
 import { storePagePolicy } from '../src/core/rust-engine/store-members/private-provenance.ts';
@@ -132,7 +132,7 @@ describe('two or more client processes on one owner', () => {
     owner = new PGLiteEngine();
     await owner.connect({});
     await owner.initSchema();
-    role = await electOwner(owner, db, { wholeOperations: ownerWholeOperations() });
+    role = await electOwner(owner, db, { wholeOperations: ownerWholeOperations(), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
   }, 120_000);
 
   afterAll(async () => {
@@ -620,7 +620,8 @@ describe('a page write sent whole to an owner that reports persistence_journal',
     await owner.connect({ database_path: join(dir, 'owner.pglite') });
     await owner.initSchema();
     const ops = ownerWholeOperations({ config: { engine: 'pglite' } as never });
-    const server = await serveOwnerEngine(owner, ownerSocketPath(join(dir, 'brain.rust')), { wholeOperations: countedWholeOperations(ops as never, () => { ran++; }) });
+    const server = await serveOwnerEngine(owner, ownerSocketPath(join(dir, 'brain.rust')), { wholeOperations: countedWholeOperations(ops as never, () => { ran++; }),
+      forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
     if (!server) throw new Error('no socket');
     served = server;
     putPage = (await import('../src/core/operations.ts')).operationsByName.put_page!.handler as never;
@@ -1345,7 +1346,7 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
       Object.defineProperty(rust, member, { configurable: true, writable: true, value: (...a: unknown[]) => { asked++; return refuse.apply(rust, a); } });
     }
     const served = await serveOwnerEngine(rust as unknown as BrainEngine, ownerSocketPath(db), { serve: true,
-      wholeOperations: countedWholeOperations(ownerWholeOperations() as never, () => { asked++; }) });
+      wholeOperations: countedWholeOperations(ownerWholeOperations() as never, () => { asked++; }), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
     if (!served) throw new Error('no socket');
     ownerServer = served;
   });
@@ -1486,7 +1487,7 @@ describe('gbrain CLI in a second process on a Rust brain', () => {
     const { home, db } = rustHome('gbrain-owner-ipc-cli-rust-');
     const rust = withoutJournal(openRustEngine({ addon: { target: 'linux-x64-glibc', engine_abi: 1 } as never, databasePath: db }));
     expect(rust.capabilities.has('persistence_journal')).toBe(false);
-    const ownerServer = await serveOwnerEngine(rust as unknown as BrainEngine, ownerSocketPath(db), { serve: true, wholeOperations: ownerWholeOperations() });
+    const ownerServer = await serveOwnerEngine(rust as unknown as BrainEngine, ownerSocketPath(db), { serve: true, wholeOperations: ownerWholeOperations(), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
     try {
       expect(ownerServer).not.toBeNull();
       const result = await cli(home, ['call', 'put_page', JSON.stringify({ slug: 'notes/rust', content: page('Rust') })]);
@@ -1571,7 +1572,7 @@ describe('gbrain CLI in a second process on a Rust brain', () => {
         await engine.initSchema();
         const provider = await createPersistenceIpcProvider(engine, served.config);
         await runPersistenceAdministration(engine, 'writer_activate', { confirm_quiesced: true, ...await reviewedWriterIntent(engine, 'writer_activate') });
-        ownerServer = await serveOwnerEngine(engine, ownerSocketPath(served.db), { serve: true, wholeOperations: ownerWholeOperations() });
+        ownerServer = await serveOwnerEngine(engine, ownerSocketPath(served.db), { serve: true, wholeOperations: ownerWholeOperations(), forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] });
         binding = await startPersistenceIpcServer(persistenceSocketPathForConfig(served.config)!, provider);
       });
     }, 120_000);

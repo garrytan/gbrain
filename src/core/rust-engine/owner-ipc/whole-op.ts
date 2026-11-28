@@ -21,6 +21,18 @@
  * engine, so the caller gets the receipt (or the error) the same handler gives in the owner's process, and through the
  * persistence socket of a `gbrain serve`. operation-load.ts sends every such write of the trusted local CLI before its
  * handler runs (`forwardLocalOwnerWrite`), whichever process owns the brain; a dry run stays in process.
+ * - The caller's own CLI writer registration goes with it, and the owner runs the handler as that writer: the caller's
+ *   grant decides what it may write, and the journal names the caller as author. A caller narrower than the owner is
+ *   refused as it would be in process.
+ * - Every forwarded write carries a request id (the caller's, else a new one). When its answer is lost (cancel,
+ *   deadline, owner gone) the `outcome_unknown` error names that id, and a retry with it replays the stored receipt;
+ *   the owner holds a later runOperation, and the reads that confirm one, until a started runOperation has ended.
+ * - The owner's hello lists the operations its runOperation runs; any other is refused at the client
+ *   (`engine_capability_missing`, reason `owner_operations`) and nothing is sent. An owner from a build before the list
+ *   lists none, so a newer client sends it nothing: restarting the owner on the new build lifts it.
+ * - A local storage directory goes as an absolute path, so a purge deletes the file the caller's config names.
+ * - extract_facts is not forwarded: the owner would run it with its own model provider and endpoint, so the caller's
+ *   conversation text would reach a provider the caller did not configure. It stays in process (and refuses there).
  *
  * When the owner has gone and the engine registered an election rerun (client.ts `rejoin`), the operation waits for
  * it and goes to the new owner; when this process became the owner it ends `owner_unavailable` (`not_sent`) and the
@@ -31,9 +43,12 @@
  *
  * The owner side table is owner-ops.ts; it is kept apart so the import modules can call this one without a cycle.
  */
+import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import type { Notice } from '../../agent-output.ts';
-import { OperationError, type OperationContext } from '../../ops/contract.ts';
+import { OperationError, opError, type OperationContext } from '../../ops/contract.ts';
+import { readFix } from '../../ops/op-fix.ts';
+import { currentVerifiedLocalWriter, registerLocalWriter, type LocalRegistration } from '../../persistence/identity.ts';
 import { capabilityMissing } from '../errors.ts';
 import {
   callEndCheck, callerIsRemote, ownerConnectionFor, ownerRejoinFor, rustOwnerServesPersistence, untilCallEnds, type OwnerConnection,
@@ -47,8 +62,11 @@ export type WholeOperationName =
 /** The owner's entry for a registry operation sent whole (owner-ops.ts runs it). */
 export const OWNER_RUN_OPERATION = 'runOperation';
 
-/** Registry operations a client sends whole to an owner that reports persistence_journal: every journaled write. */
-export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = PERSISTENCE_IPC_MUTATIONS;
+/**
+ * Registry operations a client sends whole to an owner that reports persistence_journal: every journaled write but
+ * extract_facts, whose text the owner would send to its own model provider.
+ */
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set([...PERSISTENCE_IPC_MUTATIONS].filter(name => name !== 'extract_facts'));
 
 /**
  * The context fields a forwarded operation carries to the owner: plain data of a trusted local caller. Engine, config,
@@ -63,6 +81,9 @@ export interface ForwardedOperationContext {
   localFederatedSourceIds?: string[];
   agentLabel?: string;
   deferEmbeds?: boolean;
+  sessionId?: string;
+  /** The caller's local storage directory, absolute; the owner uses it in place of its own config's (owner-ops.ts). */
+  storageLocalPath?: string;
 }
 
 /** What the owner sends back for a forwarded operation. */
@@ -73,7 +94,7 @@ export interface ForwardedOperationResult {
 }
 
 const FORWARDED_CONTEXT_KEYS = ['sourceId', 'admissionOrigin', 'writeWaitMs', 'localSourceImplicit', 'localSourceFromCheckout',
-  'localFederatedSourceIds', 'agentLabel', 'deferEmbeds'] as const satisfies ReadonlyArray<keyof ForwardedOperationContext>;
+  'localFederatedSourceIds', 'agentLabel', 'deferEmbeds', 'sessionId'] as const satisfies ReadonlyArray<keyof ForwardedOperationContext>;
 
 /** Context fields that carry an authority or a scope the owner would not see; a context with any of them is refused. */
 const UNFORWARDED_AUTHORITY_KEYS = ['auth', 'replayAuthority', 'viaSubagent', 'subagentId', 'jobId', 'allowedSlugPrefixes',
@@ -93,6 +114,45 @@ function refuseUntrustedCaller(name: string): void {
 /** The owner writes through its persistence journal; without it, a whole operation is refused before it is sent. */
 function requireOwnerJournal(connection: OwnerConnection, name: string): void {
   if (!rustOwnerServesPersistence(connection.hello.capabilities)) throw capabilityMissing('persistence_journal', name);
+}
+
+/** An owner whose hello does not list `name` among the operations it runs (an older build, or an operation it lacks). */
+function requireOwnerOperation(connection: OwnerConnection, name: string): void {
+  if (connection.hello.operations?.includes(name)) return;
+  throw opError('engine_capability_missing',
+    `${name} cannot be sent to the process that owns this brain (pid ${connection.hello.pid}): its build does not list ${name} among the saves it runs for another process, so nothing ran.`,
+    'Restart the process that owns this brain (gbrain jobs work, gbrain serve or autopilot) on this gbrain build, then run the command again; or stop it and run the command again here.',
+    { reason: 'owner_operations', detail: `member=${name} via=owner_ipc owner_pid=${connection.hello.pid} outcome=none written=nothing`,
+      why: 'A save sent to the owner runs there under this caller\'s writer grant. An owner that does not list the save may not check that grant or may not know the save, so it is not sent.' });
+}
+
+/**
+ * The trusted local CLI's writer registration, read (or minted, as an in-process write would) here and sent with the
+ * operation, so the owner runs it as this writer. A writer already verified in this process must be that registration.
+ */
+async function callerRegistration(ctx: OperationContext, name: string): Promise<LocalRegistration> {
+  const registration = await registerLocalWriter(ctx.engine, 'cli');
+  const verified = currentVerifiedLocalWriter();
+  if (verified && verified.principal.id !== registration.id) {
+    throw ownerIpcRefusal(name, 'it runs as a writer other than this installation\'s CLI writer, whose credential this process does not hold');
+  }
+  return registration;
+}
+
+/**
+ * The error of a forwarded write whose answer never came back (`outcome_unknown`), naming the request id a retry must
+ * reuse: with it the owner replays the stored receipt (or waits for the write still running) instead of writing again.
+ */
+function namingRequestId(error: unknown, name: string, requestId: string): unknown {
+  if (!(error instanceof OperationError) || error.code !== 'owner_unavailable' || error.reason !== 'outcome_unknown') return error;
+  const named = opError('owner_unavailable', `${error.message} Its request id is ${requestId}.`,
+    `Read request ${requestId} (the command in fix) to see whether it committed. To retry, send ${name} again with request_id ${requestId}: `
+      + 'the owner then returns the stored receipt, or waits for the earlier call, and never writes it twice. Do not retry under a new request id.',
+    { reason: 'outcome_unknown', retryable: false, detail: `${error.detail ?? `member=${name} via=owner_ipc`} request_id=${requestId}`,
+      ...(error.why ? { why: error.why } : {}),
+      fix: readFix(`Reads request ${requestId}'s durable row, read-only: its state says whether the ${name} call committed.`,
+        { argv: ['gbrain', 'write-request', '--', requestId], mcp: { tool: 'get_write_request', arguments: { request_id: requestId } } }) });
+  return named;
 }
 
 /** True when `engine` reaches its brain through another process (a client of the Rust brain's owner). */
@@ -167,9 +227,20 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   if (carriesUnforwardedAuthority(ctx)) throw ownerIpcRefusal(name, 'only the trusted local CLI\'s operations are sent to the brain owner');
   refuseUntrustedCaller(name);
   requireOwnerJournal(connection, name);
+  requireOwnerOperation(connection, name);
+  const registration = await callerRegistration(ctx, name);
   const context: ForwardedOperationContext = {};
   for (const key of FORWARDED_CONTEXT_KEYS) if (ctx[key] !== undefined) (context as Record<string, unknown>)[key] = ctx[key];
-  const answer = await connection.request('fn', OWNER_RUN_OPERATION, [name, params, context]) as ForwardedOperationResult;
+  const storage = (ctx.config as { storage?: { backend?: unknown; localPath?: unknown } } | undefined)?.storage;
+  if (storage?.backend === 'local' && typeof storage.localPath === 'string') context.storageLocalPath = resolve(storage.localPath);
+  // A retry of this call must reuse its request id, so the owner replays the receipt instead of writing again.
+  // A request id the caller gave goes as given (the owner's handler checks it, as in process).
+  const sent = params.request_id === undefined ? { ...params, request_id: randomUUID() } : params;
+  const requestId = String(sent.request_id);
+  let answer: ForwardedOperationResult;
+  try {
+    answer = await connection.request('fn', OWNER_RUN_OPERATION, [name, sent, context, registration]) as ForwardedOperationResult;
+  } catch (error) { throw namingRequestId(error, name, requestId); }
   for (const notice of answer.notices) ctx.emitNotice?.(notice);
   for (const [level, message] of answer.logs) ctx.logger?.[level]?.(message);
   return { result: answer.result };
