@@ -747,6 +747,101 @@ describe('a sampled write runs the arguments as they were at the call (B19)', ()
     expect(evidence(inbox).sort()).toEqual([['addPageTagsById', 'uncomparable', 'uncopyable_args'], ['addTag', 'sampled', null]]); // the uncomparable one is sent at once, the sample after its read-back
     expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('ov1'))).toEqual(['ov1-instance', 'ov1-plain']);
   });
+  test('a call queued behind a sampled tag write runs the arguments as they were at the call, not as the caller changed them while it waited', async () => {
+    const id = await pageId(ALICE);
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => {
+      const first = tx.addTag(ALICE, 'qd-gate'); // sampled: holds the transaction's gate while it reads its preimage
+      const tags = ['qd-original'];
+      const second = tx.addPageTagsById(id, tags); // queued behind that gate
+      tags[0] = 'qd-mutated';
+      await Promise.all([first, second]);
+    });
+    await settle();
+    expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('qd'))).toEqual(['qd-gate', 'qd-original']);
+    expect(JSON.stringify(inbox)).not.toContain('qd-mutated');
+  });
+  test('a call queued behind a sampled page write runs the arguments as they were at the call', async () => {
+    const id = await pageId(ALICE);
+    const { wrapped, settle } = rig();
+    const current = await primary.getPage(ALICE);
+    await wrapped.transaction(async (tx) => {
+      const first = tx.putPage(ALICE, { type: current!.type, title: current!.title, compiled_truth: `${current!.compiled_truth}\nQueued edit.`, timeline: current!.timeline ?? '' } as never);
+      const tags = ['qp-original'];
+      const second = tx.addPageTagsById(id, tags);
+      tags[0] = 'qp-mutated';
+      await Promise.all([first, second]);
+    });
+    await settle();
+    expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('qp'))).toEqual(['qp-original']);
+  });
+  test('control: the unwrapped engine, same queued calls, commits the original tag', async () => {
+    const id = await pageId(ALICE);
+    await primary.transaction(async (tx) => {
+      const first = tx.addTag(ALICE, 'qd-gate');
+      const tags = ['qd-original'];
+      const second = tx.addPageTagsById(id, tags);
+      tags[0] = 'qd-mutated';
+      await Promise.all([first, second]);
+    });
+    expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('qd'))).toEqual(['qd-gate', 'qd-original']);
+  });
+});
+
+describe('a store the transaction handed out never loses a write to a sample (p6 outside voice 1)', () => {
+  /** Holds the first preimage read of a sampled family write open (its savepoint still open) until `release` runs; `reached` resolves when it is there. */
+  function holdPreimage() {
+    let reached!: () => void; let release!: () => void; let hooked = false;
+    const at = new Promise<void>((r) => { reached = r; }); const go = new Promise<void>((r) => { release = r; });
+    const real = primary.executeRaw;
+    (primary as unknown as { executeRaw: unknown }).executeRaw = async function held(this: unknown, sql: string, ...rest: unknown[]) {
+      const out = await (real as Function).call(this, sql, ...rest);
+      if (!hooked && typeof sql === 'string' && sql.includes('shadow_rows')) { hooked = true; reached(); await go; }
+      return out;
+    };
+    return { at, release, restore: () => { delete (primary as unknown as { executeRaw?: unknown }).executeRaw; } };
+  }
+  test('a config swap through tx.writerAdminStore() while a sampled tag write runs commits, and the sample is uncomparable', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await primary.setConfig('ov1.setting', 'before');
+    const hold = holdPreimage();
+    try {
+      await wrapped.transaction(async (tx) => {
+        const store = await tx.writerAdminStore();
+        const tag = tx.addTag(ALICE, 'ov1-store-tag');
+        await Promise.race([hold.at, tag]); // the store write goes out while the sample reads its preimage, if it reads one
+        await store.swapConfigValue('ov1.setting', 'after', 'before');
+        hold.release();
+        await tag;
+      });
+    } finally { hold.restore(); }
+    await settle();
+    expect(await primary.getConfig('ov1.setting')).toBe('after');
+    expect((await tagRows(ALICE)).map((r) => r.tag)).toContain('ov1-store-tag');
+    expect(evidence(inbox).filter((e) => e[0] === 'addTag')).toEqual([['addTag', 'uncomparable', 'tx_store_escaped']]);
+  });
+  test('a store taken after a sampled tag write leaves that sample uncomparable at the commit', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await primary.setConfig('ov1.later', 'before');
+    await wrapped.transaction(async (tx) => {
+      await tx.addTag(ALICE, 'ov1-later-tag');
+      const store = await tx.writerAdminStore();
+      await store.swapConfigValue('ov1.later', 'after', 'before');
+    });
+    await settle();
+    expect(await primary.getConfig('ov1.later')).toBe('after');
+    expect(evidence(inbox).filter((e) => e[0] === 'addTag')).toEqual([['addTag', 'uncomparable', 'tx_store_escaped']]);
+  });
+  test('control: the unwrapped engine, same calls, commits the config swap', async () => {
+    await primary.setConfig('ov1.setting', 'before');
+    await primary.transaction(async (tx) => {
+      const store = await tx.writerAdminStore();
+      const tag = tx.addTag(ALICE, 'ov1-store-tag');
+      await store.swapConfigValue('ov1.setting', 'after', 'before');
+      await tag;
+    });
+    expect(await primary.getConfig('ov1.setting')).toBe('after');
+  });
 });
 
 describe('a later alias replacement the read-back cannot show is never compared (B23)', () => {

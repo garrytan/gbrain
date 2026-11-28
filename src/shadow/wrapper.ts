@@ -28,7 +28,7 @@ import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
-import type { TxScope, WriteSampler } from './write-capture.ts';
+import { copyArgs, type TxScope, type WriteSampler } from './write-capture.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
 
 export interface ShadowSink {
@@ -432,6 +432,9 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const order = ++callOrder;
     const callback = hasFunctionArg(args);
     const caller = lane ? laneCall.getStore() : undefined; // the lane call this one is made from: a hold may let a nested transaction's own calls through
+    // A call either gate holds runs later than it was made: it runs with its arguments as they were when it was made, copied now (copyArgs), so a caller that
+    // changes its objects meanwhile changes nothing it writes. Arguments that cannot be copied (a class instance, a getter) wait as given.
+    if (scope?.gate || (lane && laneHeld(lane, caller))) { const copied = copyArgs(args); if (copied.complete) args = copied.args; }
     if (scope) scope.inflight++; // counted from the call to the settling of its promise, queued ones included (beforeCommit pins nothing while one is open)
     const start = (): unknown => {
       // A held call starts later from whichever call opens its gate: bound to its own caller's async context, so request-scoped state (a stored slug spelling, a caller record) stays its own.

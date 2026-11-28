@@ -228,7 +228,12 @@ interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pi
  * that changes its arguments later changes nothing here. `famBytes`: the family preimage bytes and the kept family write arguments the scope holds
  * (at most MAX_FAMILY_SCOPE_BYTES together).
  */
-interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<FamilyLogEntry & { path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number; famBytes: number }
+/**
+ * Members that hand out a store bound to the transaction's connection. The store's own calls never pass the wrapper's hold point, so one could run inside a
+ * sample's savepoint and be rolled back with it. Once the transaction has taken one (`Scope.escaped`), no sample of it opens a savepoint and none is compared.
+ */
+const TX_STORE_MEMBERS: ReadonlySet<string> = new Set(['worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore']);
+interface Scope extends TxScope { root: BrainEngine; followed: boolean; escaped?: true; log: Array<FamilyLogEntry & { path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number; famBytes: number }
 
 const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay']);
 const whyNot = (error: unknown): string => { const why = (error as Error)?.message; return why && (PREIMAGE_REASONS.has(why) || FAMILY_REASONS.has(why)) ? why : 'preimage_unreadable'; };
@@ -462,6 +467,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     scope.samples.push(s);
     const ahead = [...scope.running];
     if (ahead.some((c) => c.callback)) { s.bad = 'in_transaction_busy'; return Promise.resolve(run()); }
+    if (scope.escaped) { s.bad = 'tx_store_escaped'; return Promise.resolve(run()); } // a store call could run inside the preimage savepoint: none is opened
     const before = (fam ? o.familyGeneration ?? o.generation : o.generation)?.();
     const open = holdGate(scope);
     // One deadline for the whole hold of a family write: the wait for earlier calls and the preimage read share it.
@@ -523,6 +529,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const kind = memberKind(name);
       if (kind !== 'mapped' && kind !== 'unmapped' && kind !== 'raw') return fn;
       return function sampledWrite(this: unknown, ...args: unknown[]) {
+        if (ctx.scope && TX_STORE_MEMBERS.has(name)) (ctx.scope as Scope).escaped = true; // set as the member runs, past the hold point: before any later sample's savepoint
         let callArgs = args;
         const run = (): unknown => fn.apply(this, callArgs);
         let sampled = false;
@@ -595,6 +602,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
             if (!othersCanWrite(sc.root)) return; // the fence (and so the pin) runs only where others can write
             const pending = sc.samples.filter((s) => s.read && !s.bad && (s.op === 'putPage' || s.fam));
             if (!pending.length) return;
+            if (sc.escaped) { for (const s of pending) s.bad ??= 'tx_store_escaped'; return; } // a store call could run inside the fence's savepoint: none is opened
             // A call still running (pipelined, not awaited) may send statements inside the savepoint below, which is rolled back: nothing is read, and the sample is not comparable.
             if (sc.inflight > 0) { for (const s of pending) s.bad ??= 'in_transaction_busy'; return; }
             const open = holdGate(sc);
@@ -622,7 +630,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
             const family = s.fam && !s.bad && s.famPre ? familyJudge(sc.log, s.at, s.op, s.famPre) : undefined; // a family sample: the later writes it allows, replayed after it in order
             // On Postgres a family sample is compared only with its fence and pin (beforeCommit): without them it fails closed.
             const unfenced = s.fam && s.read && s.famPin === undefined && othersCanWrite(sc.root) ? 'family_fence_failed' : null;
-            const bad = s.bad ?? (s.fam ? family?.bad ?? unfenced : judge(sc, s));
+            const bad = s.bad ?? (sc.escaped ? 'tx_store_escaped' : null) ?? (s.fam ? family?.bad ?? unfenced : judge(sc, s));
             const stamps = !s.fam && s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key) : [];
             const why = bad ?? (stamps.some((w) => w.lost) ? 'args_unreadable' : null);
             if (why || !s.read) uncomparable(s.op, why ?? 'in_transaction');
