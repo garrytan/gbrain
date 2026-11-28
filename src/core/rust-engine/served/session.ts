@@ -356,14 +356,8 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
     if (req !== undefined && caps.has('request_ids')) {
       if (typeof req !== 'string' || !REQUEST_ID.test(req)) { replyDirect(id, member, servedProtocol('frame_malformed', 'reason=req')); return; }
       const journaled = kind === 'fn' && member === OWNER_RUN_OPERATION && Array.isArray(args) && typeof args[0] === 'string' && JOURNALED_OPERATIONS.has(args[0]);
-      if (journaled && Array.isArray(args) && args[1] && typeof args[1] === 'object' && !Array.isArray(args[1]) && (args[1] as Record<string, Wire>).request_id === undefined) {
-        // The journal's request id is the wire's: a retry after a restart is answered by the journal's own receipt.
-        args = [args[0]!, { ...(args[1] as Record<string, Wire>), request_id: req }, ...(args as Wire[]).slice(2)];
-      }
-      // Replay is bound to everything that shapes the answer: the call, its arguments, the caller access record, the
-      // remote mark and the engine scope (review G4).
-      const ph = createHash('sha256').update(`${kind}\u0000${member}\u0000`).update(JSON.stringify(args))
-        .update(`\u0000${JSON.stringify(access ?? null)}\u0000${remote}\u0000${JSON.stringify(frame.scope ?? null)}\u0000${JSON.stringify(frame.claim ?? null)}`).digest('hex');
+      if (journaled) args = withJournalRequestId(args, req);
+      const ph = replayHash(kind, member, args, access, remote, frame);
       // A retry with no record runs again only when that cannot write twice: a member-only read, a journaled operation
       // (its receipt answers), or a whole read with no write of its own (remote-whole-ops.ts replayableWholeRead).
       const rerunnable = ownerMemberOnlyReads(member) || journaled
@@ -497,6 +491,22 @@ export function servedSession(side: ServedServerSide, opts: ServedServerOptions,
 function ownerFloor(principal: AuthenticatedPrincipal): boolean {
   return (principal.kind === 'local_owner' || principal.kind === 'owner_token') && !principal.floorRemote
     && (principal as { record?: unknown }).record === undefined;
+}
+
+/** The journal's request id is the wire's: a retry after a restart is answered by the journal's own receipt. */
+function withJournalRequestId(args: Wire, req: string): Wire {
+  if (!Array.isArray(args) || !args[1] || typeof args[1] !== 'object' || Array.isArray(args[1])
+    || (args[1] as Record<string, Wire>).request_id !== undefined) return args;
+  return [args[0]!, { ...(args[1] as Record<string, Wire>), request_id: req }, ...(args as Wire[]).slice(2)];
+}
+
+/**
+ * Replay is bound to everything that shapes the answer: the call, its arguments, the caller access record, the remote
+ * mark, the engine scope (review G4) and the member claim.
+ */
+function replayHash(kind: string, member: string, args: Wire, access: Wire | undefined, remote: boolean, frame: Record<string, unknown>): string {
+  return createHash('sha256').update(`${kind}\u0000${member}\u0000`).update(JSON.stringify(args))
+    .update(`\u0000${JSON.stringify(access ?? null)}\u0000${remote}\u0000${JSON.stringify(frame.scope ?? null)}\u0000${JSON.stringify(frame.claim ?? null)}`).digest('hex');
 }
 
 /**
