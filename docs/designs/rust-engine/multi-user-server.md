@@ -221,7 +221,9 @@ share permits, queues, bounds and the confirming-read holds.
   A transaction rolls back on disconnect and after 30 s. When the server engine loses the commit to another writer (optimistic
   transactions), it does not run the waiting callback again: it ends the transaction `revision_conflict` reason
   `transaction_conflict`, nothing of it kept, and the client runs its own callback again from a fresh transaction, at
-  most 8 more times, then `revision_conflict` reason `transaction_contention`, as the in-process engine does. Until then `transaction(fn)` on a served client refuses
+  most 8 more times, then `revision_conflict` reason `transaction_contention`, as the in-process engine does.
+  The rerun's `begin` names the lost transaction's id in `rerun_of`, and the server starts the rerun with that run's
+  lost keys and age, so it keeps its place in line (an unknown id is ignored). Until then `transaction(fn)` on a served client refuses
   exactly as on a local second process (decision N: whole operations first).
 
 ### Who gets in (until M2)
