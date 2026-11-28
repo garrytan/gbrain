@@ -35,7 +35,12 @@ export interface PageRef { source: string; slug: string }
 /** Text-valued rows of the primary as the seed reads them (seed.ts `relationRead`). */
 export interface PreImage { sources: Array<Record<string, string | null>>; pages: Array<Record<string, string | null>>; links: Array<Record<string, string | null>> }
 /** What the serving process sends for one sampled write: a full sample (`pre`, `post`), or just its outcome (`outcome`, `reason`/`family`). */
-export interface WriteEvent { t: 'write'; op: string; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
+/**
+ * The format of a full write sample (`WriteEvent.v`). A sample from a serving process that wrote another format (an older build's read-back lacks fields the child
+ * now reads back, so an identical write would read as a difference) is `uncomparable` / `sample_format`, never compared. Bump it with any change to what a sample carries or how its read-back is made.
+ */
+export const WRITE_SAMPLE_FORMAT = 1;
+export interface WriteEvent { t: 'write'; op: string; /** The sample format (WRITE_SAMPLE_FORMAT) of a full sample. */ v?: number; /** The primary write's affected-row count, when it returned a number: the replay must return the same. */ affected?: number; /** The pages an id-named write (ID_TARGET_WRITES) touches, as the serving process looked them up. */ targets?: PageRef[]; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
 
 const ref = (slug: unknown, source: unknown): PageRef | null =>
   (typeof slug === 'string' && slug ? { source: typeof source === 'string' && source ? source : 'default', slug: slug.toLowerCase() } : null);
@@ -45,6 +50,11 @@ const OPTS_AT: Record<string, number> = { putPage: 2, deletePage: 1, addLink: 7,
 
 /** A page named by exact source and slug, as the write matches it (no default source, no lower-casing); null when either is missing. */
 const exact = (slug: unknown, source: unknown): PageRef | null => (typeof slug === 'string' && slug && typeof source === 'string' && source ? { source, slug } : null);
+/** A link end as the SQL link writes look it up: the slug exactly as given, and the source given (`??` / `||` default, as each write defaults it) or `default`; null with no slug. */
+const asWritten = (slug: unknown, source: unknown, orEmpty = false): PageRef | null =>
+  (typeof slug === 'string' && slug ? { source: typeof source === 'string' && (source || !orEmpty) ? source : 'default', slug } : null);
+/** removeLink's two ends as its delete matches them (engine-sql/links.ts removeLink). */
+const removalEnds = (args: any[]): [PageRef | null, PageRef | null] => { const o = (args[OPTS_AT.removeLink!] ?? {}) as Record<string, unknown>; return [asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId)]; };
 const unique = (refs: PageRef[]): PageRef[] => [...new Map(refs.map((r) => [`${r.source}\0${r.slug}`, r])).values()];
 /** Every ref, or none at all when there is no ref or one cannot be named: a write whose pages are only partly known is unresolved, never compared on the part that is. */
 const wholly = (refs: Array<PageRef | null>): PageRef[] => (refs.length > 0 && refs.every((r) => r !== null) ? unique(refs as PageRef[]) : []);
@@ -77,12 +87,13 @@ export function pageRefs(op: string, args: any[]): PageRef[] {
 }
 
 /** What a pilot write itself changes: the pages it writes or deletes, and the links it adds or removes (from, to, and the type and source it names; one it leaves out matches any). An added link also names its origin page: `null` is no origin, which only a row with no origin matches; a removal leaves `origin` out and matches any. */
-export function footprint(op: string, args: any[], targets: PageRef[] = pageRefs(op, args)): { pages: PageRef[]; links: Array<{ from: PageRef; to: PageRef | null; type?: string; source?: string; origin?: PageRef | null; keep?: Array<{ from: PageRef; to: PageRef }> }> } {
+export function footprint(op: string, args: any[], targets: PageRef[] = pageRefs(op, args)): { pages: PageRef[]; links: Array<{ from: PageRef; to: PageRef | null; type?: string | null; source?: string | null; origin?: PageRef | null; keep?: Array<{ from: PageRef; to: PageRef }> }> } {
   const o = (args[OPTS_AT[op] ?? 1] ?? {}) as Record<string, unknown>;
   const link = (from: PageRef | null, to: PageRef | null, type?: unknown, source?: unknown, origin?: PageRef | null) => (from && to ? [{ from, to, type: typeof type === 'string' ? type : undefined, source: typeof source === 'string' ? source : undefined, origin }] : []);
   if (op === 'addLinksBatch') return { pages: [], links: (args[0] as any[]).flatMap((l) => link(ref(l.from_slug, l.from_source_id), ref(l.to_slug, l.to_source_id), l.link_type, l.link_source, ref(l.origin_slug, l.origin_source_id))) };
   if (op === 'addLink') return { pages: [], links: link(ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId), args[3], args[4], ref(args[5], o.originSourceId)) };
-  if (op === 'removeLink') return { pages: [], links: link(ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId), args[2], args[3]) };
+  // A removal matches exactly what the delete does: slugs as given (no lower-casing), an omitted source is `default`, and only an omitted type or source matches any (a null source matches only a row with none).
+  if (op === 'removeLink') { const [from, to] = removalEnds(args); return { pages: [], links: from && to ? [{ from, to, type: args[2] === undefined ? undefined : args[2], source: args[3] === undefined ? undefined : args[3] }] : [] }; }
   // Every link from these pages with this link source, to any page (`to: null`), except a typed-NER link between a pair it keeps (`keep`): the write does not change those, so they are not excused.
   if (op === 'removeLinksByPagesAndSource') {
     const opts = (args[1] ?? {}) as { linkSource?: unknown; keepTypedNerPairs?: unknown };
@@ -120,8 +131,10 @@ export function movedOutsideFootprint(op: string, args: any[], pre: PreImage, no
   const pagesNow = after(now.pages); const linksNow = after(now.links);
   const preLinks = new Set(pre.links.map((l) => l.id));
   const known = new Set([...pre.pages.map((p) => p.id), ...ownPages]); // only links between pages that were copied (or written) count: the re-read reaches further than the copy did
+  // A deleted page that authored a link between two other pages leaves that link with no origin (the foreign key sets it null): the write's own change, and the only one excused on such a link.
+  const originCleared = (l: Row, n: Row): boolean => op === 'deletePage' && l.origin_page_id != null && ownPages.has(l.origin_page_id) && n.origin_page_id === null && sameRow({ ...l, origin_page_id: null }, n);
   return pre.pages.some((p) => !ownPages.has(p.id ?? null) && !(pagesNow.has(p.id ?? null) && sameRow(p, pagesNow.get(p.id ?? null)!)))
-    || pre.links.some((l) => !ownLink(l) && !(linksNow.has(l.id ?? null) && sameRow(l, linksNow.get(l.id ?? null)!)))
+    || pre.links.some((l) => { const n = linksNow.get(l.id ?? null); return !ownLink(l) && !(n && (sameRow(l, n) || originCleared(l, n))); })
     || now.links.some((l) => !preLinks.has(l.id) && !ownLink(l) && known.has(l.from_page_id) && known.has(l.to_page_id));
 }
 
@@ -134,9 +147,20 @@ export const STATE_COLUMNS = ['links_extracted_at', 'links_attendance_blocked_re
 /** One engine's read of STATE_COLUMNS for the pages `refs` name: a row `{ source_id, slug, ...columns }` for each page that exists. */
 export type StateColumnsRead = (refs: PageRef[]) => Promise<Array<Record<string, string | null>>>;
 
-/** The typed read-back both engines answer: the written pages (with STATE_COLUMNS when `columns` reads them), and the links among the pages in `set`. */
-export async function readBack(engine: Record<string, any>, targets: PageRef[], set: PageRef[], columns?: StateColumnsRead): Promise<{ pages: unknown[]; links: unknown[] }> {
+/** One engine's read of the links among the pages `refs` name, in the shape `getLinks` returns them (every link whose two ends are both in `refs`), bounded: a throw past MAX_PRE_LINKS. */
+export type LinksAmongRead = (refs: PageRef[]) => Promise<unknown[]>;
+/** Writes whose compared page also carries `chunker_version` (getPageSealState): refreshPageBody sets the seal a protected read trusts, so an engine that keeps another one differs. */
+export const SEAL_STATE_WRITES: ReadonlySet<string> = new Set(['refreshPageBody']);
+
+/**
+ * The typed read-back both engines answer: the written pages (with STATE_COLUMNS when `columns` reads them, and `chunker_version` for SEAL_STATE_WRITES), and the links among the pages in `set`.
+ * `links`: a bounded read of those links in one statement (the primary's); without it each page's links are read with getLinks (the scratch store, which holds only the copied pages).
+ */
+export async function readBack(engine: Record<string, any>, targets: PageRef[], set: PageRef[], columns?: StateColumnsRead, opts: { op?: string; links?: LinksAmongRead } = {}): Promise<{ pages: unknown[]; links: unknown[] }> {
   let pages = await Promise.all(targets.map((r) => engine.getPage(r.slug, { sourceId: r.source, includeDeleted: true })));
+  if (opts.op !== undefined && SEAL_STATE_WRITES.has(opts.op)) {
+    pages = await Promise.all(pages.map(async (p: any) => (p ? { ...p, chunker_version: (await engine.getPageSealState(Number(p.id)))?.chunker_version ?? null } : p)));
+  }
   if (columns && targets.length) {
     const found = await columns(targets);
     pages = pages.map((p: any) => {
@@ -145,6 +169,7 @@ export async function readBack(engine: Record<string, any>, targets: PageRef[], 
     });
   }
   const keys = new Set(set.map((r) => `${r.source}\0${r.slug}`));
+  if (opts.links) return { pages, links: set.length ? await opts.links(set) : [] };
   const links: unknown[] = [];
   for (const r of set) {
     for (const l of await engine.getLinks(r.slug, { sourceId: r.source }) as any[]) {
@@ -160,16 +185,24 @@ export async function readBack(engine: Record<string, any>, targets: PageRef[], 
  * (A putPage creates its page and the link adds are judged by their own failures, so neither is held to this.)
  */
 export function nothingToCompare(op: string, args: any[], targets: PageRef[], pre: PreImage): 'target_absent' | 'nothing_to_compare' | null {
-  if (op === 'putPage' || op === 'addLink' || op === 'addLinksBatch') return null;
+  if (op === 'putPage') return null;
   const idOf = (r: PageRef): string | null => pre.pages.find((p) => p.source_id === r.source && p.slug === r.slug)?.id ?? null;
+  // A link add writes a row only for a link whose two ends exist exactly as named (the SQL looks each end up by its exact slug and source and skips, or refuses, the rest):
+  // a write none of whose links has both ends in the copy changes nothing on either side.
+  if (op === 'addLink' || op === 'addLinksBatch') {
+    const o = (args[OPTS_AT.addLink!] ?? {}) as Record<string, unknown>;
+    const pairs = op === 'addLink' ? [[asWritten(args[0], o.fromSourceId), asWritten(args[1], o.toSourceId)]] : items(args[0]).map((l) => [asWritten(l?.from_slug, l?.from_source_id, true), asWritten(l?.to_slug, l?.to_source_id, true)]);
+    const held = (r: PageRef | null): boolean => r !== null && idOf(r) !== null;
+    if (pairs.some(([from, to]) => held(from!) && held(to!))) return null;
+    return pairs.some(([from, to]) => held(from!) || held(to!)) ? 'nothing_to_compare' : 'target_absent';
+  }
   const present = targets.filter((r) => idOf(r) !== null);
   if (op === 'removeLink' ? present.length < targets.length : present.length === 0) return 'target_absent';
   if (op === 'removeLink') {
-    const o = (args[OPTS_AT.removeLink!] ?? {}) as Record<string, unknown>;
-    const ends = [ref(args[0], o.fromSourceId), ref(args[1], o.toSourceId)]; // from the arguments: the target list holds a self-link's one page once
-    const [from, to] = ends.map((r) => (r ? idOf(r) : null));
+    // The ends as the delete matches them (exact slugs, from the arguments: the target list holds a self-link's one page once); only an omitted type or source matches any, and a null source matches only a row with none.
+    const [from, to] = removalEnds(args).map((r) => (r ? idOf(r) : null));
     const [type, source] = [args[2], args[3]];
-    return pre.links.some((l) => l.from_page_id === from && l.to_page_id === to && (typeof type !== 'string' || l.link_type === type) && (typeof source !== 'string' || l.link_source === source)) ? null : 'nothing_to_compare';
+    return from !== null && to !== null && pre.links.some((l) => l.from_page_id === from && l.to_page_id === to && (type === undefined || l.link_type === type) && (source === undefined || l.link_source === source)) ? null : 'nothing_to_compare';
   }
   if (op === 'removeLinksByPagesAndSource') {
     const opts = (args[1] ?? {}) as { linkSource?: unknown; keepTypedNerPairs?: Array<{ from_slug: string; from_source_id: string; to_slug: string; to_source_id: string }> };
@@ -179,6 +212,26 @@ export function nothingToCompare(op: string, args: any[], targets: PageRef[], pr
     return pre.links.some((l) => from.has(l.from_page_id ?? null) && l.link_source === opts.linkSource && !(l.link_kind === 'typed_ner' && kept.has(`${l.from_page_id}\0${l.to_page_id}`))) ? null : 'nothing_to_compare';
   }
   return null;
+}
+
+/**
+ * True when a link write may change a temporal relationship (a link type with dated state: link-validity.ts `isTemporalLinkType`, which the serving process passes in, packs loaded):
+ * the SQL engines refresh `link_relationships` beside the link, which the comparison neither copies nor reads, so the sample is `uncomparable` / `temporal_state`.
+ * A removal that names no type counts every copied link between its ends; removeLinksByPagesAndSource every copied link from its pages.
+ */
+export function temporalLinkWrite(op: string, args: any[], targets: PageRef[], pre: PreImage, temporal: (type: string | null | undefined) => boolean): boolean {
+  const ids = (refs: Array<PageRef | null>): Set<string | null> => new Set(refs.map((r) => (r ? pre.pages.find((p) => p.source_id === r.source && p.slug === r.slug)?.id ?? null : null)));
+  switch (op) {
+    case 'addLink': return temporal(typeof args[3] === 'string' ? args[3] : undefined);
+    case 'addLinksBatch': return items(args[0]).some((l) => temporal(typeof l?.link_type === 'string' ? l.link_type : undefined));
+    case 'removeLink': {
+      if (args[2] !== undefined) return temporal(typeof args[2] === 'string' ? args[2] : null);
+      const ends = ids([...removalEnds(args), ...targets]);
+      return pre.links.some((l) => ends.has(l.from_page_id ?? null) && ends.has(l.to_page_id ?? null) && temporal(l.link_type));
+    }
+    case 'removeLinksByPagesAndSource': { const from = ids(targets); return pre.links.some((l) => from.has(l.from_page_id ?? null) && temporal(l.link_type)); }
+    default: return false;
+  }
 }
 
 /** Fields each engine generates itself (ids, clocks, a random revision): never compared. */

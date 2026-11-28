@@ -38,12 +38,19 @@ import { declarePersistence } from '../../src/core/engine-sql/persistence-declar
 import { lockEffectClaimRow } from '../../src/core/engine-sql/embedding-install.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../../src/core/rust-engine.ts';
-import { LOST_NONQUALIFYING, MAX_PRE_LINKS, QUALIFYING_LINE_REASONS, readWriteTally, WriteTally, type WriteEvent } from '../../src/shadow/write-compare.ts';
+import { LOST_NONQUALIFYING, MAX_PRE_LINKS, QUALIFYING_LINE_REASONS, readWriteTally, WRITE_SAMPLE_FORMAT, WriteTally, type WriteEvent } from '../../src/shadow/write-compare.ts';
 import { encodeArgs } from '../../src/shadow/codec.ts';
 import { ensureEpoch, readEpoch } from '../../src/shadow/evidence-epoch.ts';
 import { withEnv } from './with-env.ts';
 import { withStoredSlug } from '../../src/core/utils.ts';
-import { fillSeedFixture, seedInto } from './shadow-seed-fixture.ts';
+import { fillSeedFixture as fillSharedFixture, seedInto } from './shadow-seed-fixture.ts';
+
+
+/**
+ * The shared fixture with its one link of a type with no temporal state (`member_of`): a link write on a temporal type (`works_at`) is booked `uncomparable` / `temporal_state`
+ * (the SQL engines refresh link_relationships beside it, which the comparison does not read), so the scenarios that replay link writes use a plain reference type.
+ */
+const fillSeedFixture = (engine: BrainEngine): Promise<void> => fillSharedFixture(engine, 'member_of');
 
 export interface WriteCompareContext {
   primary: () => BrainEngine;
@@ -87,6 +94,21 @@ export function fakeComparer(dir: string, over: { imported?: (rows: number) => R
 export const settle = async (c: { handle(e: WriteEvent): void; idle(): Promise<unknown> }, events: WriteEvent[]) => { for (const e of events) c.handle(e); await c.idle(); };
 
 /** Counts the preimage reads an engine is asked for: they run inside a transaction, so this watches the SQL its transactions run. */
+/**
+ * Calls `act` before every read-back page read of a sampled write: the getPage on the engine itself, or, on Postgres, on the read-only transaction
+ * the read-back runs in. The pin read (a nested transaction's engine, inside the sampled transaction) never triggers it.
+ */
+function onReadBack(engine: BrainEngine, act: () => Promise<unknown>): { restore: () => void } {
+  const realGetPage = engine.getPage as (...a: Parameters<BrainEngine['getPage']>) => ReturnType<BrainEngine['getPage']>;
+  const realTransaction = engine.transaction as (...a: Parameters<BrainEngine['transaction']>) => ReturnType<BrainEngine['transaction']>;
+  const readOnly = new WeakSet<object>();
+  const txHook = spyOn(engine, 'transaction').mockImplementation((function (this: BrainEngine, fn: (tx: BrainEngine) => Promise<unknown>, opts?: { readOnly?: boolean }) {
+    return realTransaction.call(this, (opts?.readOnly && this === engine ? (tx: BrainEngine) => { readOnly.add(tx); return fn(tx); } : fn) as never, opts as never);
+  }) as never);
+  const hook = spyOn(engine, 'getPage').mockImplementation((async function (this: object, ...args: Parameters<BrainEngine['getPage']>) { if (this === engine || readOnly.has(this)) await act(); return realGetPage.apply(this, args); }) as never);
+  return { restore: () => { hook.mockRestore(); txHook.mockRestore(); } };
+}
+
 export function watchPreimage(engine: BrainEngine): { count: () => number; restore: () => void } {
   let n = 0;
   const real = engine.transaction.bind(engine) as (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => Promise<unknown>;
@@ -137,10 +159,8 @@ function fenceKit(ctx: WriteCompareContext) {
     }
     /** Runs `act` once, between the commit and the read-back of the first sampled write (the first read-back's page read). */
     function between(act: () => Promise<unknown>): { restore: () => void } {
-      const realGetPage = primary().getPage as (...a: Parameters<BrainEngine['getPage']>) => ReturnType<BrainEngine['getPage']>; let once = true;
-      // The read-back is the one getPage on the primary itself; the pin read (a nested transaction's engine, inside the sampled transaction) must not trigger it.
-      const hook = spyOn(primary(), 'getPage').mockImplementation((async function (this: unknown, ...args: Parameters<BrainEngine['getPage']>) { if (once && this === primary()) { once = false; await act(); } return realGetPage.apply(this, args); }) as never);
-      return { restore: () => hook.mockRestore() };
+      let once = true;
+      return onReadBack(primary(), async () => { if (once) { once = false; await act(); } });
     }
     const fresh = async () => { await ctx.reset(); await fillSeedFixture(primary()); await primary().setConfig('search.contextual_retrieval', 'none'); };
   return { pg, putEvents, sampled, prod, opCtx, replay, otherProcessWrite, between, fresh };
@@ -173,7 +193,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(forDelete.links).toHaveLength(1);
       expect(forDelete.pages.every((p) => !('k0' in p) && typeof p.compiled_truth === 'string')).toBe(true);
       const forLink = await readPreimage(primary(), 'addLink', [alice, acme]);
-      expect(forLink.links.map((l) => l.link_type)).toEqual(['works_at']);
+      expect(forLink.links.map((l) => l.link_type)).toEqual(['member_of']);
       expect((await readPreimage(primary(), 'putPage', [{ source: 'default', slug: 'people/new-example' }])).pages).toEqual([]); // a page not there yet has no rows
     }, 60_000);
 
@@ -237,9 +257,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     test('a write whose changed rows match is counted comparable (putPage, addLink, addLinksBatch, removeLink, deletePage)', async () => {
       const out = await replay(async (e, sampled) => {
         await e.putPage('people/dora-example', page('Dora Example')); await sampled(1);
-        await e.addLink('people/dora-example', 'companies/acme-example', 'works at', 'works_at'); await sampled(2);
+        await e.addLink('people/dora-example', 'companies/acme-example', 'works at', 'member_of'); await sampled(2);
         await e.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'people/dora-example', link_type: 'knows', context: 'met' }]); await sampled(3);
-        await e.removeLink('people/alice-example', 'companies/acme-example', 'works_at'); await sampled(4);
+        await e.removeLink('people/alice-example', 'companies/acme-example', 'member_of'); await sampled(4);
         await e.deletePage('people/alice-example');
       }, 5);
       expect(out.tally).toMatchObject({ comparable: 5, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
@@ -258,8 +278,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('addLink, removeLink and deletePage inside a transaction are replayed after the commit and counted comparable; rolled back, they leave no sample and no change', async () => {
       const out = await replay(async (e, sampled) => {
-        await e.transaction(async (tx) => { await tx.addLink('people/alice-example', 'companies/acme-example', 'in a transaction', 'works_at'); }); await sampled(1);
-        await e.transaction(async (tx) => { await tx.removeLink('people/alice-example', 'companies/acme-example', 'works_at'); }); await sampled(2);
+        await e.transaction(async (tx) => { await tx.addLink('people/alice-example', 'companies/acme-example', 'in a transaction', 'member_of'); }); await sampled(1);
+        await e.transaction(async (tx) => { await tx.removeLink('people/alice-example', 'companies/acme-example', 'member_of'); }); await sampled(2);
         for (const undo of [(tx: BrainEngine) => tx.addLink('people/alice-example', 'companies/acme-example', 'undone', 'invests_in'), (tx: BrainEngine) => tx.removeLink('people/alice-example', 'companies/acme-example'), (tx: BrainEngine) => tx.deletePage('people/alice-example')]) {
           await expect(e.transaction(async (tx) => { await undo(tx); throw new Error('roll back'); })).rejects.toThrow('roll back');
         }
@@ -296,16 +316,16 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a write that names no page to compare is uncomparable (target_unresolved), never comparable (it read back nothing from both sides)', async () => {
       const empty = { sources: [], pages: [], links: [] };
-      const tally = await lone({ t: 'write', op: 'addLinksBatch', args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false });
+      const tally = await lone({ t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false });
       expect(tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { target_unresolved: 1 } });
     }, 60_000);
 
     test('a target_unresolved sample and a nothing_to_compare sample each add 1 to uncomparable and leave comparable and unexplained_difference as they were', async () => {
       // Neither reason settles or stands for a lost page write: they are ordinary uncomparable verdicts, never a lost-line reason.
       for (const reason of ['target_unresolved', 'nothing_to_compare']) { expect(QUALIFYING_LINE_REASONS.has(reason)).toBe(false); expect(LOST_NONQUALIFYING.has(reason)).toBe(false); }
-      const noop = (await replay(async (e) => { await e.removeLink('companies/acme-example', 'people/alice-example', 'works_at'); }, 1)).inbox[0]!; // the link runs the other way
+      const noop = (await replay(async (e) => { await e.removeLink('companies/acme-example', 'people/alice-example', 'member_of'); }, 1)).inbox[0]!; // the link runs the other way
       const empty = { sources: [], pages: [], links: [] };
-      const unnamed: WriteEvent = { t: 'write', op: 'addLinksBatch', args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false };
+      const unnamed: WriteEvent = { t: 'write', op: 'addLinksBatch', v: WRITE_SAMPLE_FORMAT, args: encodeArgs([[]]), pre: empty, post: { pages: [], links: [] }, moved: false };
       const dir = ctx.tempDir(); const on = tallyOn(dir);
       on.tally.note('comparable'); on.tally.note('unexplained_difference'); on.tally.save();
       let before = on.counts();
@@ -321,7 +341,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a link removal with no link to remove is uncomparable (nothing_to_compare), never comparable: the wrong direction, the wrong type, or no link at all', async () => {
       const out = await replay(async (e, sampled) => {
-        await e.removeLink('companies/acme-example', 'people/alice-example', 'works_at'); await sampled(1); // the link runs the other way
+        await e.removeLink('companies/acme-example', 'people/alice-example', 'member_of'); await sampled(1); // the link runs the other way
         await e.removeLink('people/alice-example', 'companies/acme-example', 'invests_in'); // another type
       }, 2);
       expect(out.tally).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { nothing_to_compare: 2 } });
@@ -454,18 +474,18 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await primary().putPage('people/dora-example', page('Dora Example')); // not sampled: the primary, unwrapped
         const [link] = await primary().getLinks(ALICE.slug);
         await primary().addLink(ALICE.slug, 'people/dora-example', 'knows Dora', 'knows', link!.link_source!);
-        await primary().executeRaw(`UPDATE links SET link_kind = 'typed_ner' WHERE link_type = 'works_at'`);
+        await primary().executeRaw(`UPDATE links SET link_kind = 'typed_ner' WHERE link_type = 'member_of'`);
         await e.removeLinksByPagesAndSource([ALICE], { linkSource: link!.link_source!, keepTypedNerPairs: [{ from_slug: ALICE.slug, from_source_id: 'default', to_slug: ACME.slug, to_source_id: 'default' }] });
         kept = (await primary().getLinks(ALICE.slug)).map((l) => [l.to_slug, l.link_type]);
       }, 1);
-      expect(kept).toEqual([[ACME.slug, 'works_at']]);
+      expect(kept).toEqual([[ACME.slug, 'member_of']]);
       expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 0 });
     }, 60_000);
 
     test('removeLinksByPagesAndSource that keeps its only typed-NER link has nothing to compare', async () => {
       const out = await replay(async (e) => {
         const [link] = await primary().getLinks(ALICE.slug);
-        await primary().executeRaw(`UPDATE links SET link_kind = 'typed_ner' WHERE link_type = 'works_at'`);
+        await primary().executeRaw(`UPDATE links SET link_kind = 'typed_ner' WHERE link_type = 'member_of'`);
         await e.removeLinksByPagesAndSource([ALICE], { linkSource: link!.link_source!, keepTypedNerPairs: [{ from_slug: ALICE.slug, from_source_id: 'default', to_slug: ACME.slug, to_source_id: 'default' }] });
       }, 1);
       expect(out.tally).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { nothing_to_compare: 1 } });
@@ -524,7 +544,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         dir, tally: on.tally, alive: () => true, load: { ok: true, addon: {} } as never, scratchRoot: ctx.tempDir(),
         openEngine: () => ({ connect: async () => {}, disconnect: async () => {}, storeFor: async () => ({ brain: {}, importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }), putPage: async () => {}, getPage: async () => null, getLinks: async () => [] }),
       });
-      await settle(comparer, [{ t: 'write', op: 'putPage', args: encodeArgs(['people/x-example', page('X Example')]), pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, moved: false }]);
+      await settle(comparer, [{ t: 'write', op: 'putPage', v: WRITE_SAMPLE_FORMAT, args: encodeArgs(['people/x-example', page('X Example')]), pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] }, moved: false }]);
       expect(on.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { addon_unavailable: 1 } });
     });
 
@@ -902,7 +922,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const getPage = spyOn(primary(), 'getPage').mockResolvedValue(segmented as never);
       try {
         const { inbox, wrapped } = rig();
-        await wrapped.addLink('people/alice-example', 'companies/acme-example', 'also', 'works_at');
+        await wrapped.addLink('people/alice-example', 'companies/acme-example', 'also', 'member_of');
         await until(() => inbox.length >= 1);
         await new Promise((r) => setTimeout(r, 100));
         expect(inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'readback_failed']]);
@@ -965,7 +985,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await fillSeedFixture(primary());
       await primary().softDeletePage('companies/acme-example');
       const gone = rig();
-      await gone.wrapped.removeLink('people/alice-example', 'companies/acme-example', 'works_at');
+      await gone.wrapped.removeLink('people/alice-example', 'companies/acme-example', 'member_of');
       await until(() => gone.inbox.length >= 1);
       expect(gone.inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'soft_deleted_page']]);
       await primary().restorePage('companies/acme-example');
@@ -1027,9 +1047,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     const STEPS: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
       ['new page', (e) => e.putPage('people/dora-example', page('Dora Example'))],
       ['update', (e) => e.putPage('people/dora-example', page('Dora Example Again'))],
-      ['link', (e) => e.addLink('people/dora-example', 'companies/acme-example', 'works at', 'works_at')],
+      ['link', (e) => e.addLink('people/dora-example', 'companies/acme-example', 'works at', 'member_of')],
       ['batch', (e) => e.addLinksBatch([{ from_slug: 'people/alice-example', to_slug: 'people/dora-example', link_type: 'knows', context: 'met' }])],
-      ['unlink', (e) => e.removeLink('people/alice-example', 'companies/acme-example', 'works_at')],
+      ['unlink', (e) => e.removeLink('people/alice-example', 'companies/acme-example', 'member_of')],
       ['link to nothing', (e) => e.addLink('people/dora-example', 'people/ghost-example')],
       ['in a transaction', (e) => e.transaction((tx) => tx.putPage('people/gina-example', page('Gina Example')))],
       ['delete', (e) => e.deletePage('people/alice-example')],
@@ -1226,18 +1246,15 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await ctx.reset(); await fillSeedFixture(primary());
       let gen = 0; // PGLite has no data fence (one process writes): the serving process\'s write count says it; Postgres is caught by the fence alone
       const { inbox, wrapped } = rig(ctx.kind === 'pglite' ? { generation: () => gen } : {});
-      const realGetPage = primary().getPage as (...a: Parameters<BrainEngine['getPage']>) => ReturnType<BrainEngine['getPage']>; let once = true;
-      // Fires at the read-back (the getPage on the primary itself), not at the sampler's pin read, which runs on the transaction's own engine while the transaction still holds the page row: a writer started there would wait for that lock.
-      const hook = spyOn(primary(), 'getPage').mockImplementation((async function (this: unknown, ...args: Parameters<BrainEngine['getPage']>) {
-        if (once && this === primary()) { once = false; gen += 2; await primary().putPage('companies/acme-example', page('Acme Edited Elsewhere')); }
-        return realGetPage.apply(this, args);
-      }) as never);
+      let once = true;
+      // Fires at the read-back, not at the sampler's pin read, which runs on the transaction's own engine while the transaction still holds the page row: a writer started there would wait for that lock.
+      const hook = onReadBack(primary(), async () => { if (once) { once = false; gen += 2; await primary().putPage('companies/acme-example', page('Acme Edited Elsewhere')); } });
       try {
         await wrapped.transaction(async (tx) => { await tx.putPage('companies/acme-example', page('Acme Renamed')); });
         const events = await sampleOf(inbox);
         expect(events[0]!.moved).toBe(true);
         expect(await tallyOf(events)).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 1, uncomparable_by_reason: { moved: 1 } });
-      } finally { hook.mockRestore(); }
+      } finally { hook.restore(); }
     }, 60_000);
 
     test('an option the Rust store does not take is uncomparable (unknown_option), in a transaction or not; the ones it takes are not; the list is the store\'s own', async () => {
@@ -1882,9 +1899,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await ctx.reset(); await fillSeedFixture(primary());
         let gen = 0;
         const { inbox, wrapped } = rig({ generation: () => gen });
-        const realGetPage = primary().getPage as (...a: unknown[]) => Promise<unknown>; let once = true;
-        const hook = spyOn(primary(), 'getPage').mockImplementation((async function (this: unknown, ...a: unknown[]) { if (once && this === primary() && other) { once = false; gen += 1; } return realGetPage.apply(this, a); }) as never);
-        try { await (wrapped as any).withReservedConnection((conn: any) => conn.transaction(async (tx: BrainEngine) => { await tx.addLinksBatch(batch); })); await sampleOf(inbox, 'addLinksBatch'); } finally { hook.mockRestore(); }
+        let once = true;
+        const hook = onReadBack(primary(), async () => { if (once && other) { once = false; gen += 1; } });
+        try { await (wrapped as any).withReservedConnection((conn: any) => conn.transaction(async (tx: BrainEngine) => { await tx.addLinksBatch(batch); })); await sampleOf(inbox, 'addLinksBatch'); } finally { hook.restore(); }
         expect(Boolean(ofOp(inbox, 'addLinksBatch')[0]!.moved)).toBe(other); // master: one other write was read as the sample's own, so not moved
       }
     }, 60_000);
@@ -1972,9 +1989,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     test('a concurrent wrapped addLink that updates the same edge before the first read-back marks the first sample moved: the fence exempts the write\'s own edge, so the counter still decides for a link write', async () => {
       await fresh(); await primary().putPage('people/bob-example', page('Bob Example'));
       const { inbox, wrapped } = prod();
-      const hook = between(() => wrapped.addLink('people/alice-example', 'people/bob-example', 'second context', 'works_at'));
+      const hook = between(() => wrapped.addLink('people/alice-example', 'people/bob-example', 'second context', 'member_of'));
       try {
-        await wrapped.addLink('people/alice-example', 'people/bob-example', 'first context', 'works_at');
+        await wrapped.addLink('people/alice-example', 'people/bob-example', 'first context', 'member_of');
         await until(() => sampled(inbox, 'addLink').length >= 2);
       } finally { hook.restore(); }
       const first = sampled(inbox, 'addLink').find((e) => (e.args as unknown[])[2] === 'first context')!;
@@ -2029,8 +2046,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         // A completed fence is not enough where nothing pins the target row: a putPage outside a transaction (and every link write) keeps the counter.
         expect(await runStandalone(primary(), jump())).toBe(true);
         // A fence that cannot finish (its read fails) never passes: moved even though the counter never moved.
+        // The first read-only transaction is the read-back; the fence's reads come after it, and only those fail.
         const real = primary().transaction.bind(primary()) as (fn: unknown, o?: { readOnly?: boolean }) => Promise<unknown>;
-        const sabotage = () => { const spy = spyOn(primary(), 'transaction').mockImplementation(((fn: unknown, o?: { readOnly?: boolean }) => (o?.readOnly ? Promise.reject(new Error('fence read failed')) : real(fn, o))) as never); return { restore: () => spy.mockRestore() }; };
+        const sabotage = () => { let reads = 0; const spy = spyOn(primary(), 'transaction').mockImplementation(((fn: unknown, o?: { readOnly?: boolean }) => (o?.readOnly && reads++ > 0 ? Promise.reject(new Error('fence read failed')) : real(fn, o))) as never); return { restore: () => spy.mockRestore() }; };
         const quiet = jump(); quiet.bump = () => {};
         expect(await run(primary(), quiet, sabotage)).toBe(true);
       }
@@ -2245,9 +2263,9 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
     }
     /** Alice and Bob exist and are linked. A link write between them copies both pages and the links between the two; a put of Alice copies only Alice. */
     const linked = async () => { await fresh(); await primary().putPage('people/bob-example', page('Bob Example')); await primary().addLink('people/alice-example', 'people/bob-example', 'knows', 'knows'); };
-    const linkAlice = (wrapped: BrainEngine) => wrapped.addLink('people/alice-example', 'people/bob-example', 'works_at', 'works_at');
+    const linkAlice = (wrapped: BrainEngine) => wrapped.addLink('people/alice-example', 'people/bob-example', 'member_of', 'member_of');
     const putAlice = (wrapped: BrainEngine, more?: (tx: BrainEngine, written: { id: number }) => Promise<unknown>) => wrapped.transaction(async (tx) => { const written = await tx.putPage('people/alice-example', page('Alice Renamed')); await more?.(tx, written as { id: number }); });
-    const linkSamples = (inbox: WriteEvent[]) => sampled(inbox, 'addLink').filter((e) => (e.args as unknown[] | undefined)?.[3] === 'works_at');
+    const linkSamples = (inbox: WriteEvent[]) => sampled(inbox, 'addLink').filter((e) => (e.args as unknown[] | undefined)?.[3] === 'member_of');
 
     test('(i) a write by another call in this process to a copied row (the other page of a link write) marks the sample moved', async () => {
       await linked();
@@ -2289,7 +2307,7 @@ export function defineFenceNegatives(ctx: WriteCompareContext): void {
       const [title] = await primary().executeRaw<{ title: string }>("SELECT title FROM pages WHERE slug = 'people/bob-example'");
       expect(title!.title).toBe('Bob Edited By Another Process'); // the other process really wrote it
       const quiet = prod();
-      await quiet.wrapped.addLink('people/alice-example', 'people/bob-example', 'founded', 'founded');
+      await quiet.wrapped.addLink('people/alice-example', 'people/bob-example', 'founded', 'cofounder_of');
       await until(() => sampled(quiet.inbox, 'addLink').length >= 1);
       expect(Boolean(sampled(quiet.inbox, 'addLink')[0]!.moved)).toBe(false); // the same wiring with no writer beside it is clean
     }, 120_000);

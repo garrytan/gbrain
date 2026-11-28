@@ -12,7 +12,7 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
-import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
+import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
 const EXPECTED_UNMAPPED: ReadonlySet<string> = new Set(['generation', 'content_author', 'content_author_hash']);
@@ -106,8 +106,11 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
         const held = await Promise.all(targets.map(async (r) => String((await engine!.getPage(r.slug, { sourceId: r.source, includeDeleted: true }))?.id)));
         if (held.some((id) => !wanted.has(id)) || new Set(held).size !== wanted.size) return ['uncomparable', 'preimage_not_loaded'];
       }
-      try { await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
-      const theirs = readBackText(encodeValue(await readBack(engine, targets, pageSet(targets, pre), columns)));
+      let affected: unknown;
+      try { affected = await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
+      // A write that returns how many rows it changed must return the same count here: equal rows with another count is a caller-visible difference.
+      if (typeof event.affected === 'number' && typeof affected === 'number' && affected !== event.affected) return ['unexplained_difference'];
+      const theirs = readBackText(encodeValue(await readBack(engine, targets, pageSet(targets, pre), columns, { op: event.op })));
       if (theirs === readBackText(event.post)) return ['comparable'];
       return ['unexplained_difference'];
     } finally {
@@ -149,6 +152,8 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       // The serving process can only report what it saw itself; a verdict (`comparable`, `unexplained_difference`) is made here, from a replay.
       if (event.outcome === 'capability_missing' || event.outcome === 'uncomparable') { d.tally.note(event.outcome, event.family ?? event.reason, 1, false, 1, ownQ); return; }
       if (!event.pre || !event.args) { d.tally.note('uncomparable', 'no_sample', 1, false, 1, ownQ); return; }
+      // A sample another build made (older or newer) reads back other fields: compared, an identical write would read as a difference.
+      if (event.v !== WRITE_SAMPLE_FORMAT) { d.tally.note('uncomparable', 'sample_format', 1, false, 1, ownQ); return; }
       if (queued >= WRITE_QUEUE_BOUND || queuedBytes + bytes > WRITE_QUEUE_BYTES) { d.tally.note('uncomparable', 'queue_full', 1, false, 1, ownQ); return; }
       ownQualifying.set(event, ownQ);
       queued++; queuedBytes += bytes; waiting.add(event);

@@ -13,11 +13,11 @@ import { runSeed, type SeedRecord } from '../../src/shadow/seed.ts';
 
 export const SEED_FIXTURE_SLUGS = ['people/alice-example', 'companies/acme-example'] as const;
 
-/** Two pages with a link, a tag, a timeline entry and a fact. */
-export async function fillSeedFixture(engine: BrainEngine): Promise<void> {
+/** Two pages with a link (`works_at` unless `linkType` names another), a tag, a timeline entry and a fact. */
+export async function fillSeedFixture(engine: BrainEngine, linkType = 'works_at'): Promise<void> {
   await engine.putPage('people/alice-example', { type: 'person', title: 'Alice Example', compiled_truth: 'Alice runs the widget team.', timeline: '' });
   await engine.putPage('companies/acme-example', { type: 'company', title: 'Acme Example', compiled_truth: 'Acme makes widgets for everyone.', timeline: '' });
-  await engine.addLink('people/alice-example', 'companies/acme-example', 'works at', 'works_at');
+  await engine.addLink('people/alice-example', 'companies/acme-example', 'works at', linkType);
   await engine.addTag('people/alice-example', 'team');
   await engine.addTimelineEntry('people/alice-example', { date: '2026-03-01', source: 'meeting', summary: 'Alice joined Acme' });
   await engine.insertFact({ fact: 'Alice prefers async standups', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });

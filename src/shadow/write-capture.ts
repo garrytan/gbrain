@@ -11,7 +11,8 @@ import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/gradua
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
 import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
-import { footprint, ID_TARGET_WRITES, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, writeFamily, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
+import { footprint, ID_TARGET_WRITES, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
+import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
@@ -158,11 +159,14 @@ async function fenced(engine: BrainEngine, op: string, args: unknown[], targets:
       const wrote = committedRevision ?? (result as { knowledge_revision?: unknown } | null)?.knowledge_revision;
       if (typeof wrote !== 'string' || (back.pages[0] as { knowledge_revision?: unknown } | null)?.knowledge_revision !== wrote) return 'moved';
     }
-    const own = new Set(footprint(op, args, targets).pages.map((r) => `${r.source}\0${r.slug}`));
+    // Only a soft delete hides its own pages by itself: for any other write a page found soft-deleted afterwards was hidden by another writer, and the re-read refuses it (the sample is then moved).
+    const own = SOFT_DELETE_WRITES.has(op) ? new Set(footprint(op, args, targets).pages.map((r) => `${r.source}\0${r.slug}`)) : new Set<string>();
     const again = await readPreimage(engine, op, [...targets, ...pre.pages.map((p) => ({ source: p.source_id ?? 'default', slug: p.slug ?? '' }))], undefined, undefined, own, true);
     return movedOutsideFootprint(op, args, pre, again, targets) ? 'moved' : 'clear';
   } catch { return 'failed'; }
 }
+
+const SOFT_DELETE_WRITES: ReadonlySet<string> = new Set(['softDeletePage', 'softDeletePages']);
 
 /** The options the Rust putPage takes (store-members/pages.ts `takeOptions`; `inline` it ignores). The whole options object is sent with the write, and any other key (`contextualRetrieval`, which the store refuses) is one the replay does not carry: the sample is uncomparable. */
 export const PUT_PAGE_OPTIONS: ReadonlySet<string> = new Set(['sourceId', 'allowEmptyOverwrite', 'expectedRevision', 'force', 'inline', 'contextualRetrieval']);
@@ -259,7 +263,7 @@ const settledWithin = async (calls: Promise<void>[], ms: number): Promise<boolea
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { return await Promise.race([Promise.all(calls).then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); })]); } finally { clearTimeout(timer); }
 };
-const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved']);
+const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state']);
 
 /**
  * The pages a sampled write touches, exactly, or a throw (`target_unresolved`): the pages its arguments name, or for a write that names them by id (ID_TARGET_WRITES) the live pages of that source
@@ -285,6 +289,63 @@ export const readStateColumns = (engine: BrainEngine): StateColumnsRead => async
   `/* shadow write state */ SELECT source_id::text AS source_id, slug::text AS slug, (extract(epoch FROM links_extracted_at) * 1000000)::bigint::text AS links_extracted_at,
     links_attendance_blocked_revision::text AS links_attendance_blocked_revision, embedding_signature::text AS embedding_signature
     FROM pages WHERE (source_id::text, slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))`, [refs.map((r) => r.source), refs.map((r) => r.slug)]);
+
+/**
+ * The primary's read of the links among the read-back's pages, in the shape `getLinks` returns (its source-scoped arm: both ends live, the origin live or none), in one statement bounded to MAX_PRE_LINKS + 1
+ * rows: one sampled write never makes the serving process read a page's whole link list (a hub's thousands), only the links the comparison reads. More than MAX_PRE_LINKS throws, and the sample is `readback_failed`.
+ */
+export const readLinksAmong = (engine: BrainEngine): LinksAmongRead => async (refs) => {
+  const sources = refs.map((r) => r.source); const slugs = refs.map((r) => r.slug);
+  const rows = await engine.executeRaw<Record<string, unknown>>(
+    `/* shadow write links */ SELECT f.slug AS from_slug, f.source_id AS from_source_id, t.slug AS to_slug, t.source_id AS to_source_id, l.link_type, l.context, l.link_source,
+      o.slug AS origin_slug, o.source_id AS origin_source_id, l.origin_field
+      FROM links l JOIN pages f ON f.id = l.from_page_id JOIN pages t ON t.id = l.to_page_id LEFT JOIN pages o ON o.id = l.origin_page_id
+      WHERE (f.source_id::text, f.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[])) AND (t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))
+        AND f.deleted_at IS NULL AND t.deleted_at IS NULL AND (l.origin_page_id IS NULL OR EXISTS (SELECT 1 FROM pages lo WHERE lo.id = l.origin_page_id AND lo.deleted_at IS NULL))
+      ORDER BY l.id LIMIT ${MAX_PRE_LINKS + 1}`, [sources, slugs]);
+  if (rows.length > MAX_PRE_LINKS) throw new Error('readback_too_large');
+  return rows;
+};
+
+/**
+ * The read-back of a sampled write on the primary, after it returns: on Postgres in one read-only transaction that the database ends at PREIMAGE_TIMEOUT_MS (a lock a migration holds
+ * cannot keep it, or the pool connection under it, waiting), with the links read bounded (readLinksAmong).
+ */
+const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRef[], set: PageRef[]): Promise<{ pages: unknown[]; links: unknown[] }> => {
+  const read = (on: BrainEngine) => readBack(on, targets, set, readStateColumns(on), { op, links: readLinksAmong(on) });
+  // Only Postgres has other connections a lock can hold this read behind (an embedded brain has one, and samples no writes in production).
+  if (!hasCapability(engine, 'postgres_admin')) return read(engine);
+  return engine.transaction(async (tx) => { await digestQuery(tx)(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); return read(tx); }, { readOnly: true });
+};
+
+/**
+ * The argument list a sampled write runs with and is sampled from, copied when the call is made: the primary call is sent only after the preimage read, so a caller that changes its
+ * argument objects meanwhile must not change what the primary writes, nor what the sample says it wrote. Plain data is copied (arrays, and plain objects whose properties are all values,
+ * with their property flags and frozen state); anything else (a class instance, a Date, a buffer, an object with getters, a function) is passed as it is. Copies nothing it cannot read safely.
+ */
+export function snapshotArgs(args: unknown[]): unknown[] {
+  const seen = new Map<object, unknown>();
+  const copy = (v: unknown): unknown => {
+    if (v === null || typeof v !== 'object') return v;
+    if (seen.has(v)) return seen.get(v);
+    const proto = Object.getPrototypeOf(v);
+    const plain = Array.isArray(v) ? proto === Array.prototype : proto === Object.prototype || proto === null;
+    if (!plain) return v;
+    const descriptors = Object.getOwnPropertyDescriptors(v);
+    const keys = Reflect.ownKeys(descriptors) as Array<string | symbol>;
+    if (keys.some((k) => !('value' in (descriptors as Record<string | symbol, PropertyDescriptor>)[k as string]!))) return v;
+    const out: object = Array.isArray(v) ? new Array((v as unknown[]).length) : Object.create(proto);
+    seen.set(v, out);
+    for (const k of keys) {
+      if (Array.isArray(v) && k === 'length') continue;
+      const d = (descriptors as Record<string | symbol, PropertyDescriptor>)[k as string]!;
+      Object.defineProperty(out, k, { ...d, value: copy(d.value) });
+    }
+    if (Object.isFrozen(v)) Object.freeze(out); else if (Object.isSealed(v)) Object.seal(out); else if (!Object.isExtensible(v)) Object.preventExtensions(out);
+    return out;
+  };
+  try { return args.map(copy); } catch { return args; } // never fails a write: an argument the copy cannot read is passed as the caller gave it
+}
 
 const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Promise<T> => new Promise((resolve, reject) => {
   const timer = setTimeout(() => { onTimeout(); reject(new Error('preimage_timeout')); }, ms);
@@ -338,7 +399,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
-        const back = await readBack(engine, targets, pageSet(targets, pre), readStateColumns(engine));
+        const back = await boundedReadBack(engine, name, targets, pageSet(targets, pre));
         const after = o.generation?.();
         // A brain other processes can write (not PGLite, whose single-writer file lock rules them out) needs the data fence (write-compare.ts). The counter (this process's writes to pages or links, whichever rows) keeps deciding
         // too, because the fence exempts the write's own target rows, which a concurrent same-process write can change (a link's context, a page's contextual-retrieval mode). The one exemption: an in-transaction putPage
@@ -348,7 +409,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
-        if (!sample.abandoned) send({ t: 'write', op: name, args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
+        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...(typeof result === 'number' ? { affected: result } : {}), ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
@@ -376,6 +437,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (!targets.length) throw new Error('target_unresolved');
         if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
         if (!s.bad) pre = await readPreimage(scope.root, name, targets, undefined, tx);
+        if (pre && temporalLinkWrite(name, args, targets, pre, isTemporalLinkType)) { s.bad = 'temporal_state'; pre = undefined; }
       } catch (error) { const why = (error as Error)?.message; s.bad ??= why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable'; }
       let sent: unknown;
       try { sent = run(); } finally { open(); } // sent before other members are let go: they keep their order behind it
@@ -400,11 +462,14 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const kind = memberKind(name);
       if (kind !== 'mapped' && kind !== 'unmapped' && kind !== 'raw') return fn;
       return function sampledWrite(this: unknown, ...args: unknown[]) {
-        const run = (): unknown => fn.apply(this, args);
+        let callArgs = args;
+        const run = (): unknown => fn.apply(this, callArgs);
         let sampled = false;
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
         if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name) }); return run(); }
+        callArgs = snapshotArgs(args); // before the first await: the primary call and the sample both take the arguments as they were when the call was made
+        args = callArgs;
         const scope = ctx.inTransaction && !ctx.nested ? ctx.scope as Scope | undefined : undefined; // every pilot write of an outermost transaction is compared after its commit
         if (ctx.inTransaction && !scope) { uncomparable(name, 'in_transaction'); return run(); }
         if (scope) return inTransaction(scope, ctx.engine, name, args, run);
@@ -420,6 +485,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
               if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large'); // refused before any preimage read: the read-back looks at every named page
               return readPreimage(ctx.engine, name, targets, signal);
             })(), o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS, () => { signal.aborted = true; });
+            if (temporalLinkWrite(name, args, targets, pre, isTemporalLinkType)) throw new Error('temporal_state');
           } catch (error) {
             const why = (error as Error)?.message;
             uncomparable(name, why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable');
