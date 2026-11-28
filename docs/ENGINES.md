@@ -2158,16 +2158,13 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   it can switch to with SET ROLE: a NOINHERIT login that writes after `SET ROLE` counts) that is not idle, went idle
   under 61 s ago, or cannot be seen by the reading role (without superuser or `pg_read_all_stats` another role's
   `pg_stat_activity` row has NULL state, transaction id and backend type), because counters show only what the server
-  has flushed. A connection of a read-only role, such as a monitoring agent, is never waited on. The sealing process's
-  own connections are left out only when proven its own: the backend pid of a connection its database driver holds
-  (in its ordinary pool, and in its direct pool on a dual-pool brain when that pool is already open, where the
-  persistence heartbeat renews every 10 s), read before and after the check (the vendored driver's read-only `backend_pids`); its application name alone
-  exempts nothing, and a pool that cannot be proven refuses (`own_backends_unproven`). Of the direct pool, only the
-  connection its open probe proved counts, and only until any direct-pool connection closes (the seal then trusts no direct
-  connection until a new pool opens and proves itself), and not while two direct connections report the same pid: one probe statement read its `pg_backend_pid()`,
-  server identity (`pg_control_system()` system identifier, postmaster start) and database, the driver held exactly
-  that pid before and after, and the identity and database are those the seal reads on the primary. A direct URL to another server, through a pooler or proxy that sends its own pid, or under a role that may
-  not read the system identifier, leaves the direct pool unproven: its connections then count as any other connection's.
+  has flushed. A connection of a read-only role, such as a monitoring agent, is not waited on by
+  these checks, but it still refuses the seal while it has a write transaction open or the writer hooks recorded it as
+  a writer. The sealing process's own connections are left out only when proven its own, which takes the backend pid
+  of a connection its database driver holds in its ordinary pool, read before and after the check (the vendored driver's
+  read-only `backend_pids`); its application name alone exempts nothing, and a pool that cannot be proven refuses
+  (`own_backends_unproven`). The direct pool adds no pid. Until the driver proves each socket, its connections count
+  as any other connection's, so a dual-pool brain whose direct pool was used recently does not seal.
   No seal is written under the same conditions, and not while a
   connection the writer hooks recorded, other than the proven own ones, is still connected, whatever the age of its row: such a writer stays refused while
   it is connected, even after it commits (`other_writer_live`), until it disconnects. After the child took a confirmation the check reads once

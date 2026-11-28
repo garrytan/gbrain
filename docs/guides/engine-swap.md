@@ -250,14 +250,13 @@ session takes it over, still starts invalid, and continues the pass. A brain ser
 therefore reaches valid only after a session completes a full pass, so waiting does not help. Keep one serving session open until a full pass finishes (status shows the
 watermark valid), or stop the serving processes and run `gbrain engine shadow reconcile`, then plan again.
 
-A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves out of the seal
-only the one direct connection the pool's open probe proved: one statement read its backend pid with the primary's own
-server identity and database, and the driver held exactly that pid before and after. The pool's other connections, and
-the probed one once it closes, are checked as any other connection: one that was recently active refuses the seal (`other_backend_recent`, or `other_writer_live` once it wrote), unless its login may not write a copied relation, which is never waited on.
-When any direct-pool connection closes, the seal stops trusting the direct pool until a new pool opens and proves itself. While two direct connections report the same pid, the seal trusts no direct connection. A login that may not run has_function_privilege() still opens the direct pool, unproven.
-In particular, a transparent proxy that keeps the pid and the server identity passes the proof, while a pooler or proxy whose pid or identity fails the proof gets no benefit: its direct connections are checked as any other connection.
-Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL (every Supabase brain) trusts only the one direct connection its probe proved; while the direct pool holds more connections, its short sessions refuse the seal and the brain reaches valid only after a full reconcile pass.
-If the database login may not run pg_control_system(), a brain with both a pooled and a direct URL never proves its direct pool, so its short sessions keep refusing the seal.
+A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves none of its direct
+connections out of the seal. Until the driver proves each socket, they are checked as any other connection. One that
+was recently active refuses the seal (`other_backend_recent`). A connection whose login may not write a copied relation
+is not waited on by that check, but it still refuses the seal while it has a write transaction open (`other_writer_open`)
+or while the writer hooks recorded it as a writer (`other_writer_live`).
+Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL refuses the seal whenever its direct pool is open, so it reaches valid only after a full reconcile pass.
+If the database login may not run pg_backend_pid() or current_database(), the direct pool does not open at all.
 
 <a id="digest_mismatch"></a>
 ### `digest_mismatch`
