@@ -857,7 +857,7 @@ describe('engine parity: multi-writer conformance', () => {
 
   // C16: a format upgrade runs once under concurrent openers; each sees the whole brain, old or new, never a partial one.
   // The upgrade this case drives is the one an older brain gets when it is first opened in multi-user mode with the commit log
-  // on (the store enables the log, upgrades the format to 16, the commit log's own, and logs its own upkeep): so it runs on the `rust-mu` view only.
+  // on (the store enables the log, upgrades the format to the commit log's own, LOG_FORMAT_VERSION, and logs its own upkeep): so it runs on the `rust-mu` view only.
   // A brain is made in plain mode (log off, older format), closed, and then five engines open it at once with the mode on:
   // the one that wins the owner lock upgrades it, and the others become clients of that owner (never an error, never a
   // second upgrade). The proof of "exactly once" is a control: the upgrade writes records to the commit log, and a brain that
@@ -867,9 +867,11 @@ describe('engine parity: multi-writer conformance', () => {
     const mode = rustArmMultiuser();
     expect(mode, 'C16 upgrades a brain by opening it in multi-user mode: the arm must be multi-user').not.toBe('off');
     const route = rustMultiuserSwitch();
-    // The commit log format (rust/crates/gbrain-store/src/format.rs LOG_FORMAT_VERSION, 16 since lane L2's renumber
-    // e435301421; the addon does not export it). gbrain-store tests/commit_log.rs pins the same number.
-    const LOG_FORMAT_VERSION = 16;
+    // The commit log format, as the addon exports it (format::LOG_FORMAT_VERSION); its number is pinned only in
+    // gbrain-store tests/format_registry.rs.
+    const exported = (await loadRustArmAddon()).logFormatVersion;
+    expect(typeof exported, 'the addon does not export logFormatVersion').toBe('number');
+    const LOG_FORMAT_VERSION = exported as number;
     const SWITCHES = ['GBRAIN_RUST_MULTIUSER', 'GBRAIN_RUST_COMMIT_LOG'] as const;
     const formatOf = (dir: string) => JSON.parse(readFileSync(join(dir, 'FORMAT'), 'utf8')) as { format_version: number; log?: unknown };
     const roleOf = (e: unknown) => (e as { ownerRole?: string }).ownerRole;
