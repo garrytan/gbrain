@@ -153,11 +153,14 @@ import * as worktreeClaim from './worktree-claim.ts';
 import * as writerAdmin from './writer-admin.ts';
 import * as writerRelease from './writer-release.ts';
 import * as publicationJournal from './publication-journal.ts';
+import * as persistenceUpkeep from './persistence-upkeep.ts';
 import * as gitDurability from './git-durability.ts';
 import * as gitEffects from './git-effects.ts';
 import * as topologyStore from './topology-store.ts';
+import * as refreshStore from './refresh-store.ts';
+import * as groupPublishStore from './group-publish-store.ts';
+import * as managedSyncStore from './managed-sync-store.ts';
 import * as manualLinks from './manual-links.ts';
-import * as persistenceUpkeep from './persistence-upkeep.ts';
 import * as writerStatus from './writer-status.ts';
 import * as collateStoreReads from './collate-store-reads.ts';
 import * as writeAttribution from './write-attribution.ts';
@@ -335,12 +338,15 @@ export const STORE_MEMBERS = {
   ...writerReleaseMembers,
   // A bound publication's request-row reads and writes around its files (same doc, "Publication journal").
   ...publicationJournal,
+  // The write journal's upkeep statements (rust/docs/store/persistence.md, "Upkeep").
+  ...persistenceUpkeep,
   ...gitDurability,
   ...gitEffects,
   ...topologyStore,
+  ...refreshStore,
+  ...groupPublishStore,
+  ...managedSyncStore,
   ...manualLinks,
-  // The write journal's upkeep statements (rust/docs/store/persistence.md, "Upkeep").
-  ...persistenceUpkeep,
   ...writerStatus,
   // Reads callers once ran through executeRaw: feedback, pins, credentials (rust/docs/store).
   ...collateStoreReads,

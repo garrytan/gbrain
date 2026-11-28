@@ -1,9 +1,9 @@
 /**
- * Engine parity: managed mode on a Rust brain, with the user-facing hold kept (lane LM, slice 1).
+ * Engine parity: managed mode on a Rust brain (lane LM, slices 1 and 2).
  *
- * Every case lifts the `managed_persistence` hold on its own Rust test engine (rust-managed.ts `liftManagedHold`), so the
- * ordinary Rust arm runs the managed path for real; `servedCapabilities()` still withholds the capability, so a user's
- * Rust brain keeps refusing. Each case returns its answers and the arms must agree.
+ * A single-host Rust engine serves `managed_persistence` (slice 2 lifted the hold; managed mode on a multi-user store waits for the multi-user branch),
+ * so the ordinary Rust arm runs the managed path for real. `liftManagedHold` stays in the cases and changes nothing on such
+ * an engine. Each case returns its answers and the arms must agree.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on a claimed checkout, a put_page to the bound source commits the page and writes its file; a refusal at
@@ -15,6 +15,8 @@
  *    differently from PGLite.
  *  - Why existing coverage misses it: the managed parity files declare `requires: 'managed_persistence'`, so on the
  *    ordinary Rust arm they count the hold's refusal as stopped and never run the managed members.
+ *  - Secret publish maintenance (git/redact-finish.ts) reads the host bindings and the failed Git effects of managed mode
+ *    through gitDurabilityStore, and only where managed mode is served: no managed-table read refuses and is swallowed.
  *  - Seam: the publication fault hook (persistence/fault-points.ts); real engines, real Git checkouts.
  */
 import { execFileSync } from 'node:child_process';
@@ -39,6 +41,8 @@ import { OperationError } from '../../src/core/ops/contract.ts';
 import { runManagedSourceLifecycle } from '../../src/core/persistence/source-lifecycle.ts';
 import { movedPhysicalRoot } from '../../src/core/persistence/physical-root.ts';
 import { runPersistenceEffects } from '../../src/core/persistence/effects.ts';
+import { secretPublishMaintenance } from '../../src/core/git/redact-finish.ts';
+import { isEngineCapabilityRefusal } from '../../src/core/engine-capability-refusal.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -117,15 +121,41 @@ async function putSettled(engine: BrainEngine, sourceId: string, slug: string, t
   throw new Error(`the effects of ${slug} did not settle`);
 }
 
+/**
+ * The longest a queued Git effect can wait before it is claimable again: a worktree another holder keeps busy backs its
+ * effects off up to BUSY_RETRY_MAX_MS (60 s, effect-journal.ts), and a dependency refusal (owner_unavailable and the
+ * other DEPENDENCY_CODES, effects.ts) retries after 30 s. Under CI load the in-process consumer can push an effect into
+ * either backoff, so a fixed number of short passes is not a bound; the settle loop waits for the states instead.
+ */
+const GIT_SETTLE_DEADLINE_MS = 60_000 + 30_000 + 15_000;
+
+/**
+ * Drives effect passes until no Git effect `read` returns is queued or running, or GIT_SETTLE_DEADLINE_MS passes; at the
+ * deadline it fails naming each effect's state and error code, so a stuck effect (one no pass makes claimable) is told
+ * apart from a slow one. A pass that finds nothing due returns at once, so the loop polls every 250 ms.
+ */
+async function settleGitEffects(engine: BrainEngine, read: () => Promise<{ state: string; error_code: string | null }[]>): Promise<void> {
+  const deadline = Date.now() + GIT_SETTLE_DEADLINE_MS;
+  for (;;) {
+    const effects = await read();
+    if (!effects.some(effect => effect.state === 'queued' || effect.state === 'running')) return;
+    if (Date.now() >= deadline) {
+      throw new Error(`Git effects did not settle within ${GIT_SETTLE_DEADLINE_MS} ms: ${JSON.stringify(effects)} (queued or running at the deadline; a queued effect whose error_code stays the same across passes is stuck)`);
+    }
+    await runPersistenceEffects(engine, { engine: engine.kind } as never, { hostId: hostIdFor(engine), limit: 20 });
+    await Bun.sleep(250);
+  }
+}
+
 const codeOf = (run: () => Promise<unknown>) => run().then(() => null, (e: { code?: string }) => e?.code ?? String(e));
 
-describe('managed mode on a Rust brain, hold kept for users', () => {
-  parityTest('the hold is still reported off for every user Rust engine', {
+describe('managed mode on a Rust brain', () => {
+  parityTest('managed mode is served on a single-host Rust brain', {
     methods: ['getConfig'],
   }, async (engine) => {
     await engine.getConfig('managed_on_rust_probe');
-    const out = { held: !servedCapabilities().has('managed_persistence') };
-    expect(out).toEqual({ held: true });
+    const out = { served: servedCapabilities().has('managed_persistence') };
+    expect(out).toEqual({ served: true });
     return out;
   });
 
@@ -144,7 +174,8 @@ describe('managed mode on a Rust brain, hold kept for users', () => {
 
   parityTest('the Git effects of two bound writes commit and push the checkout', {
     methods: ['worktreeClaimStore', 'readRequestEffects', 'claimCoalescedGitEffects'],
-    timeout: 120_000,
+    // The settle deadline (GIT_SETTLE_DEADLINE_MS) on each of the three arms, plus the checkout setup.
+    timeout: 150_000,
   }, async (engine, backend) => withManagedCheckout(engine, backend, { durable: true }, async (home, root) => {
     const ids = [randomUUID(), randomUUID()];
     await submitPageMutation(ctxFor(engine) as never, { operation: 'put_page',
@@ -152,16 +183,13 @@ describe('managed mode on a Rust brain, hold kept for users', () => {
     await submitPageMutation(ctxFor(engine) as never, { operation: 'put_page',
       params: { slug: 'notes/hank-example', content: '---\ntype: note\ntitle: Hank Example\n---\nWorks at widget-co.\n', request_id: ids[1] } });
     const writer = (await readLocalWriter(engine, 'cli')).id;
-    const gitStates = async () => Promise.all(ids.map(async id => {
+    const gitEffects = async () => Promise.all(ids.map(async id => {
       const row = await engine.readWriteRequest('local_cli', writer, id);
-      return row ? (await engine.readRequestEffects(row.id, 'git'))[0]?.state ?? 'none' : 'no request';
+      const effect = row ? (await engine.readRequestEffects(row.id, 'git'))[0] : undefined;
+      return { state: row ? effect?.state ?? 'none' : 'no request', error_code: effect?.error_code ?? null };
     }));
-    // The consumer may already have run them, and an effect waits (publication_pending) until its write is published;
-    // bounded passes settle whatever is left.
-    for (let i = 0; i < 100 && (await gitStates()).some(state => state === 'queued' || state === 'running'); i++) {
-      await runPersistenceEffects(engine, { engine: engine.kind } as never, { hostId: hostIdFor(engine), limit: 20 });
-      await Bun.sleep(100);
-    }
+    const gitStates = async () => (await gitEffects()).map(effect => effect.state);
+    await settleGitEffects(engine, gitEffects);
     // A direct claim on the worktree now finds nothing left to coalesce.
     const worktree = (await engine.getWorktreeBinding('work', hostIdFor(engine)))!.worktree_id;
     const left = await engine.claimCoalescedGitEffects({ hostId: hostIdFor(engine), worktreeId: worktree, limit: 5, deadOwners: [], ownerJson: '{}' });
@@ -346,5 +374,45 @@ describe('managed mode on a Rust brain, hold kept for users', () => {
     expect(out).toEqual({ steps: ['ok', 'ok', 'ok', 'ok'], afterAdd: { file: true, links: ['notes/frank-example'] }, afterRemove: { file: false, links: [] } });
     return out;
   }));
+
+  /**
+   * Runs secret publish maintenance with `engine.executeRaw` watched: the managed-mode statements (host bindings,
+   * persistence effects) it sent that refused with a capability refusal, and the parked-push count it reported.
+   */
+  async function maintenanceRefusals(engine: BrainEngine): Promise<{ refused: string[]; retried: number }> {
+    const refused: string[] = [];
+    const own = Object.prototype.hasOwnProperty.call(engine, 'executeRaw');
+    const original = engine.executeRaw;
+    (engine as { executeRaw: unknown }).executeRaw = async function (this: BrainEngine, sql: string, params?: unknown[]) {
+      try { return await original.call(this, sql, params as never); }
+      catch (e) {
+        if (isEngineCapabilityRefusal(e) && /persistence_(host_bindings|effects)/.test(sql)) refused.push(sql.includes('persistence_effects') ? 'persistence_effects' : 'persistence_host_bindings');
+        throw e;
+      }
+    };
+    try {
+      const out = await withEnv({ GBRAIN_SECRETS_ON_PUSH: undefined }, () => secretPublishMaintenance(engine));
+      return { refused, retried: out.secret_parked_pushes_retried ?? 0 };
+    } finally {
+      if (own) (engine as { executeRaw: unknown }).executeRaw = original; else delete (engine as { executeRaw?: unknown }).executeRaw;
+    }
+  }
+
+  parityTest('secret publish maintenance on a managed checkout reads managed mode through its store: no refusal swallowed', {
+    methods: ['gitDurabilityStore', 'listAllSources'],
+    timeout: 120_000,
+  }, async (engine, backend) => withManagedCheckout(engine, backend, {}, async () => {
+    const out = await maintenanceRefusals(engine);
+    expect(out).toEqual({ refused: [], retried: 0 });
+    return out;
+  }));
+
+  parityTest('secret publish maintenance on a brain that does not serve managed mode sends no managed read to refuse', {
+    methods: ['listAllSources'],
+  }, async (engine) => {
+    const out = await maintenanceRefusals(engine);
+    expect(out).toEqual({ refused: [], retried: 0 });
+    return out;
+  });
 
 });
