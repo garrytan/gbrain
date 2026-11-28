@@ -371,6 +371,20 @@ the caller's tools/list_changed hook, as the in-process persist does. Until A1 l
 that floor may already set any client's surface (`gbrain auth rescope-client`); a non-owner principal's persist for a client
 id that is not its own needs its own check then.
 
+**The skill catalog reads (S5).** `list_skills` and `get_skill` with `schema_version: 2`, and `get_skill_asset`, are read-scope
+reads that write nothing. Their handlers read the catalog's cursor key (the brain's token secret, `readSharedSkillCatalogIdentity`),
+which never crosses to a remote caller, so they cross whole like `run_doctor`: the brain server runs the handler, the key stays on
+the server, and no answer, notice or log line carries it. The other forms of `list_skills` and `get_skill` (no `schema_version: 2`)
+run on the client as before. Each may run again on a retry with no request record, on the same terms as `run_doctor`; the replay
+row of each lists every parameter of its definition. `served-remote-skills-catalog` proves them. `get_skill_policy` stays a
+client-run read: it crosses as five typed reads (`readSharedSkillPolicyRow`, `readOAuthClientMemberGrant`,
+`readAccessTokenMemberGrant`, `readOAuthClientReceiptGrant`, `readAccessTokenReceiptGrant`), each with an A1 row, and an OAuth
+client's grant is read through `readOAuthClientMemberGrant` and, for a queued job, `readJobPrincipal` (which now also carries
+`bound_tools` and `bound_source_id`), never through the whole client row, whose secret hash a remote caller must not receive
+(`readOauthClient` stays refused). `served-remote-oauth-principal` proves it. `join_brain`, `leave_brain` and `sync_brain_skills`
+stay refused on a served client: they stop at `readSharedSkillServingEpoch`, the member authority's epoch read, and nothing runs
+(`served-remote-skills-membership`). S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
+
 **The one whole read.** `run_doctor` is an admin-scope read. Its checks read hundreds of engine members, most of them off
 `OWNER_IPC_REMOTE_READS`, so a client that ran it itself reported many checks as "could not run". It crosses whole: the
 brain server runs the doctor handler as the owner (`ctx.remote` true), under the caller's grant as a narrowing claim, and
