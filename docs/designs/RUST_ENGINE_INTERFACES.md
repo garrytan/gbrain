@@ -176,6 +176,7 @@ Rules:
   | 12 | `rust-engine/enforced-member-writes-rust` claims a provisional number (main's 11 plus one; the trunk renumbers at intake): the enforced member CLI's four reads in `store-members/page-mutation-reads.ts` |
   | 13 | `rust-engine/labelled-only-create-rust` (row 32e-b-3, landed on `rust-engine/main`; it claimed a provisional 12 on its branch, and the trunk renumbered it at intake): the writer's hidden-page read `readPageHiddenFromWriter` in `store-members/remote-links.ts` |
   | 14 | `rust-engine/owner-fact-reads` claims a provisional number (main's 13 plus one; the trunk renumbers at intake): the owner's lineage read flag `ownerLineage` that `storePrivacyPolicy` in `store-members/private-provenance.ts` sends |
+  | 15 | `rust-engine/member-page-readable-rust` (row ec05 stop pin: the enforced member page read `readMemberPageReadable` in `store-members/page-mutation-reads.ts` sends `labelledOnlyTerms`). it claimed a provisional 14 on its branch; `rust-engine/owner-fact-reads` landed 14 first in batch 17, so the trunk renumbered it at intake |
 
 Reserved tags:
 
