@@ -318,6 +318,8 @@ describe('raw SQL write targets', () => {
     ['plain select', 'SELECT * FROM pages WHERE id = 1', []],
     ['select for update', 'SELECT id FROM pages WHERE id = 1 FOR UPDATE', []],
     ['select for no key update', 'SELECT id FROM pages FOR NO KEY UPDATE SKIP LOCKED', []],
+    ['share update exclusive lock', 'LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE', []],
+    ['share update exclusive lock, then a write', 'LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE; UPDATE takes SET weight = 1', rel('takes')],
     ['transaction control', 'BEGIN', []],
     ['ddl create', 'CREATE TABLE x (a int)', [{ kind: 'invalid', reason: 'ddl:create' }]],
     ['ddl alter', 'ALTER TABLE pages ADD COLUMN z int', [{ kind: 'invalid', reason: 'ddl:alter' }]],

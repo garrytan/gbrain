@@ -21,6 +21,7 @@ import { join } from 'node:path';
 import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
 import samples from './fixtures/shadow-raw-write-samples.json';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { PURE_LOCK } from '../src/shadow/write-compare.ts';
 import { sqlWrites } from '../src/shadow/sql-writes.ts';
 import { memberKind } from '../src/shadow/write-map.ts';
 import * as readiness from '../src/core/engine-swap/readiness.ts';
@@ -64,6 +65,25 @@ describe('a sampled raw SQL statement is counted under the first table it writes
 
   // The PG17 run sampled lockTableForAnalyze's lock (src/core/analyze-lock.ts) twice; the write parser reads its
   // SHARE UPDATE EXCLUSIVE as an UPDATE of a table named "exclusive". A lock or a setting writes no row.
+  // A lock is left to the write parser when another statement rides behind it or a comment follows it: SHARE UPDATE
+  // EXCLUSIVE must still not read as an UPDATE of a table named "exclusive".
+  test.each([
+    ['LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE; UPDATE takes SET weight = 1 WHERE id = $1', 'takes'],
+    ['LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE NOWAIT -- analyze', 'no_row:executeRaw'],
+  ])('a SHARE UPDATE EXCLUSIVE lock the pure-lock check does not take is counted by what it writes: %s', async (sql, family) => {
+    expect(await sampleOne('executeRaw', [sql, [1]])).toEqual([{ t: 'write', op: 'executeRaw', outcome: 'capability_missing', family }]);
+  });
+
+  // A whitespace run that cannot end in a lock must fail in linear time: the check runs on the serving process before dispatch.
+  test.each([
+    [`LOCK TABLE pages IN${' '.repeat(3000)}x`],
+    [`LOCK TABLE pages IN${' '.repeat(3000)}SHARE MODE -- x`],
+  ])('the pure-lock check answers a long whitespace run at once (case %#)', (sql) => {
+    const started = performance.now();
+    expect(PURE_LOCK.test(sql)).toBe(false);
+    expect(performance.now() - started).toBeLessThan(250); // was about 2.4 s at 3,000 spaces: the run was backtracked cubically
+  });
+
   test.each([
     ['LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE NOWAIT'],
     ['LOCK TABLE minion_jobs IN SHARE ROW EXCLUSIVE MODE'],
@@ -123,5 +143,21 @@ describe('a family named for a table is counted as its own number, whatever the 
     const saved = counts();
     expect(saved.capability_missing).toBe(2);
     expect(Object.entries(saved.capability_missing_by_family)).toEqual([[table, 2]]);
+  });
+
+  // Every sampled write outside the pilot can name its own family (each table it writes, no_row:, unmapped:, pages: and
+  // links: per member), more than 64 of them in all; a family the report names must never fold into other for lack of room.
+  test('timeline_entries is counted on its own line after 100 other families, saved in two batches', () => {
+    const dir = tmp();
+    const { tally, counts } = tallyOn(dir);
+    for (let i = 0; i < 100; i++) tally.note('capability_missing', `side_table_${i}`, 1);
+    expect(tally.save()).toBe(true);
+    tally.note('capability_missing', 'timeline_entries', 3);
+    expect(tally.save()).toBe(true);
+    const saved = counts();
+    expect(saved.capability_missing).toBe(103);
+    expect(saved.capability_missing_by_family.timeline_entries).toBe(3); // was undefined: it folded into other
+    expect(saved.capability_missing_by_family.other).toBeUndefined();
+    expect(Object.keys(saved.capability_missing_by_family)).toHaveLength(101);
   });
 });
