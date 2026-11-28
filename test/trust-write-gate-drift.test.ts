@@ -100,6 +100,7 @@ const EXEMPT: Record<string, string> = {
   'src/core/facts/write-single.ts': 'callers gate first (loops-extract decides; remember gates in memory-prepare); it records a passed decision\'s flag receipt',
   'src/core/output/writer.ts': 'gbrain integrity auto-repair (owner-run local CLI) rewrites citations and back-links of existing pages',
   'src/core/persistence/prepared-maintenance.ts': 'consolidation takes gate in takes-prepare; pending: derived maintenance pages carry intent.derivation for the page-prepare gate',
+  'src/shadow/write-families.ts': 'the shadow tag-claim probe calls addTag only on a throwaway Rust scratch store in the compare child; it never writes a brain, and the tags it re-adds are ones the sampled primary already stored',
 };
 
 function inventory(): string[] {
