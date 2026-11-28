@@ -239,6 +239,7 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
       chunks = await rowsOf('content_chunks', 't.page_id = $1::int', [Number(target.id)], MAX_FAMILY_ROWS);
       model = await bounded(() => chunkModel(tx));
       // Chunks this transaction embedded already carry its start time: the primary keeps their vector against a later one of the same text (engine-sql/chunks.ts), which familyJudge checks.
+      // chunk-visibility-ok: the preimage copies every chunk row of the page as stored (rowsOf above), so this read of the same rows takes no filter either
       if (within) txEmbedded = (await bounded(() => tx.executeRaw<{ chunk_index: unknown }>(`/* shadow write preimage */ SELECT chunk_index FROM content_chunks WHERE page_id = $1::int AND embedded_at IS NOT NULL AND embedded_at >= now()`, [Number(target.id)]))).map((r) => Number(r.chunk_index));
     }
     const state = await bounded(() => sourceState(tx, target.source));
