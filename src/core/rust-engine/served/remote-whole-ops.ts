@@ -20,8 +20,9 @@
  *  - One operation crosses in one parameter form only (REMOTE_WHOLE_PARAM_FORMS): request_tools, as a surface persist.
  * Fencing and replay: the owner's persistence journal and claim fences, unchanged; a journaled operation reuses the wire
  * request id (served/session.ts), so a retry after a restart is answered by the journal's own receipt, never a second
- * write. One read crosses whole too, run_doctor: a retry of it with no request record runs it again
- * (replayableWholeRead), and only while its definition still says it writes nothing.
+ * write. Admin-scope reads cross whole too (run_doctor, and the job reads get_job, get_job_progress, list_jobs
+ * and get_job_stats): a retry of one with no request record runs it again (replayableWholeRead), and
+ * only while its definition still says it writes nothing.
  */
 import { opError, type Operation, type OperationContext } from '../../ops/contract.ts';
 import type { McpSurface } from '../../../mcp/surface.ts';
@@ -64,6 +65,14 @@ export const REMOTE_WHOLE_OPERATIONS: Readonly<Record<string, string>> = {
   // Ruled 2026-11-28 (lane L3 S1): an admin-scope read (test/rust-served-remote-whole-ops.test.ts names it). Its checks
   // read the brain server's store and host, so it crosses whole instead of as hundreds of single member reads.
   run_doctor: 'test/engine-parity/served-remote-doctor.test.ts',
+  // Ruled 2026-11-28 (lane L3 S5): admin-scope job reads (test/rust-served-remote-whole-ops.test.ts names them). Their rows
+  // hold the job queue token and the submission authority, which publicJob removes on the server, before the wire. An
+  // agent-scope caller (assertJobOwned reads raw SQL), wait_job, get_agent_job and a list_jobs `finished_since` stay refused.
+  // get_status_snapshot is not listed: its sync report reads raw SQL (sync-status-report.ts), which the Rust engine refuses.
+  get_job: 'test/engine-parity/served-remote-jobs.test.ts',
+  get_job_progress: 'test/engine-parity/served-remote-jobs.test.ts',
+  list_jobs: 'test/engine-parity/served-remote-jobs.test.ts',
+  get_job_stats: 'test/engine-parity/served-remote-jobs.test.ts',
 };
 
 /**
@@ -74,6 +83,12 @@ export const REMOTE_WHOLE_OPERATIONS: Readonly<Record<string, string>> = {
  */
 const REPLAYABLE_WHOLE_READS: Readonly<Record<string, ReadonlySet<string>>> = {
   run_doctor: new Set(['tier', 'only']),
+  get_job: new Set(['id']),
+  get_job_progress: new Set(['id']),
+  // `finished_since` is on the list because the definition carries it (every definition parameter must be listed); the
+  // server still refuses that form (its terminal-event read is raw SQL), so a replay of it is a refusal too.
+  list_jobs: new Set(['status', 'queue', 'name', 'limit', 'cursor', 'fields', 'finished_since']),
+  get_job_stats: new Set(['queue', 'since_hours']),
 };
 
 /**

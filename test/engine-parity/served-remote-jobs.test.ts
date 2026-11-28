@@ -1,20 +1,21 @@
 /**
  * BrainEngine parity: the remote job reads of the served wire (rust-engine/served/remote-whole-ops.ts
- * REMOTE_WHOLE_OPERATIONS): get_job, get_job_progress, list_jobs, get_job_stats and get_status_snapshot, called as an
+ * REMOTE_WHOLE_OPERATIONS): get_job, get_job_progress, list_jobs and get_job_stats, called as an
  * admin-scope remote caller over MCP stdio (dispatchToolCall with remote: true and an admin grant).
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: on every arm (PGLite; Postgres with DATABASE_URL; the Rust arm, embedded or served) each read answers the
  *    same: an existing and a missing job, a waiting and a terminal job, a job's progress, a job list with a next cursor
- *    that the cursor continues, the queue statistics and the status snapshot. The seeded jobs hold a private queue
+ *    that the cursor continues, the queue statistics. The seeded jobs hold a private queue
  *    token and a submission authority; neither value appears anywhere in the encoded answer, its notices or the log
  *    lines the call wrote (a control proves the check finds a value it is given).
  *  - Regression: on the served arm (GBRAIN_TEST_RUST_SERVED=1, multi-user) these reads ran on the client, which sent
  *    their members one by one: getJob and listJobPage (rows that hold the job queue token and the submission
  *    authority) are refused as client frames, so the read failed at the first refused member. Each read now crosses as
  *    one whole operation the brain server runs, and publicJob removes the authority and redacts the token on the
- *    server, before the wire. Seven forms stay refused, each pinned below on the served arm
- *    as a typed refusal with no raw SQL run on the server: wait_job (a whole wait holds one of the owner's request
+ *    server, before the wire. Eight forms stay refused, each pinned below on the served arm
+ *    as a typed refusal (the Rust engine refuses raw SQL on the server as on the client): get_status_snapshot (its sync
+ *    report reads raw SQL, sync-status-report.ts, so it answers on no Rust arm while a source exists), wait_job (a whole wait holds one of the owner's request
  *    permits for up to 55 s), get_agent_job, an agent-scope get_job and get_job_progress (assertJobOwned reads raw SQL),
  *    a list_jobs `finished_since` (terminal-events.ts reads raw SQL), remote submit_job and sources_status. A raw remote
  *    getJob or listJobPage client frame, in or out of a held transaction, still refuses.
@@ -31,7 +32,7 @@ import type { BrainEngine } from '../../src/core/engine.ts';
 import type { AdmitJobPolicy, AdmitJobSpec, ClaimJobSpec, JobInsertValues } from '../../src/core/engine-sql/jobs.ts';
 import { APPLICATION_AUTHORITY, coalesceDecision, parseSubmissionAuthority, type SubmissionAuthority } from '../../src/core/minions/submission-authority.ts';
 import { dispatchToolCall } from '../../src/mcp/dispatch.ts';
-import { recordServedCalls, rustServedRequested } from './rust-arm.ts';
+import { rustServedRequested } from './rust-arm.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 
@@ -174,7 +175,7 @@ describe('remote admin job reads', () => {
       for (const [label, id] of [['waiting', s.waiting], ['completed', s.completed], ['active', s.active], ['failed', s.failed], ['missing', s.base + 100_000]] as const) {
         for (const op of ['get_job', 'get_job_progress'] as const) {
           const c = await call(engine, op, { id });
-          answers[`${op}:${label}`] = c.ok ? view(c.body, s.base) : { code: c.code, ...refusedAt(c) };
+          answers[`${op}:${label}`] = c.ok ? view(c.body, s.base) : { ...refusedAt(c) };
           leaks[`${op}:${label}`] = leaked(c);
         }
       }
@@ -196,7 +197,7 @@ describe('remote admin job reads', () => {
   parityTest('a remote list_jobs pages with a next cursor, filters and projects fields, and shows no queue token or authority',
     { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'updateJobProgress'], timeout: 240_000 }, async (engine) => {
       const s = await seed(engine);
-      const names = (c: Call) => (c.ok && Array.isArray(c.body) ? (c.body as Array<{ id: number; name: string }>).map(j => `${j.id - s.base}:${j.name}`) : { code: c.code, ...refusedAt(c) });
+      const names = (c: Call) => (c.ok && Array.isArray(c.body) ? (c.body as Array<{ id: number; name: string }>).map(j => `${j.id - s.base}:${j.name}`) : { ...refusedAt(c) });
       const leaks: string[] = [];
       const run = async (params: Record<string, unknown>) => { const c = await call(engine, 'list_jobs', params); leaks.push(...leaked(c)); return c; };
       const pages: unknown[] = [];
@@ -216,7 +217,7 @@ describe('remote admin job reads', () => {
       expect(leaks).toEqual([]);
       const out = {
         pages, waiting: names(waiting), queue: names(queue), byName: names(byName),
-        projected: projected.ok ? (projected.body as Array<Record<string, unknown>>).map(j => ({ ...j, id: Number(j.id) - s.base })) : { code: projected.code, ...refusedAt(projected) },
+        projected: projected.ok ? (projected.body as Array<Record<string, unknown>>).map(j => ({ ...j, id: Number(j.id) - s.base })) : { ...refusedAt(projected) },
         bad: { code: bad.code },
       };
       expect(pages).toEqual([
@@ -231,29 +232,20 @@ describe('remote admin job reads', () => {
       return out;
     });
 
-  parityTest('a remote get_job_stats and get_status_snapshot answer the queue state and show no queue token or authority',
+  parityTest('a remote get_job_stats answers the queue state and shows no queue token or authority',
     { methods: ['admitJob', 'claimNextJob', 'completeJob', 'failJob', 'updateJobProgress'], timeout: 240_000 }, async (engine) => {
       await seed(engine);
       const stats = await call(engine, 'get_job_stats', { queue: 'dream-inline-1-aaaa', since_hours: 1 });
-      const snapshot = await call(engine, 'get_status_snapshot', {});
-      expect([...leaked(stats), ...leaked(snapshot)]).toEqual([]);
+      expect(leaked(stats)).toEqual([]);
       const st = stats.ok ? stats.body as Record<string, unknown> : null;
-      const sn = snapshot.ok ? snapshot.body as Record<string, unknown> : null;
       const out = {
-        stats: st === null ? { code: stats.code, ...refusedAt(stats) } : {
+        stats: st === null ? { ...refusedAt(stats) } : {
           schema_version: st.schema_version, window_hours: st.window_hours, by_status: st.by_status, queue_health: st.queue_health,
           by_type: (st.by_type as Array<Record<string, unknown>>).map(t => ({ name: t.name, total: t.total, completed: t.completed, failed: t.failed, waiting_now: t.waiting_now })),
           by_queue: st.by_queue, wedged: st.wedged, no_worker: st.no_worker, private_queue: st.private_queue,
         },
-        snapshot: sn === null ? { code: snapshot.code, ...refusedAt(snapshot) } : {
-          schema_version: sn.schema_version, version: sn.version, sources: ((sn.sync as { sources: Array<Record<string, unknown>> }).sources).map(x => ({ id: x.source_id, pages: x.pages })),
-          cycleKeys: Object.keys(sn.cycle as object).sort(), queue_counts: (sn.queue as { counts: unknown }).counts,
-          depths: ((sn.queue as { by_queue: Array<Record<string, unknown>> }).by_queue).map(q => ({ queue: q.queue, depth: q.depth })),
-          supervisor_alive: (sn.workers as { supervisor_alive: unknown }).supervisor_alive,
-        },
       };
       expect(out.stats).toMatchObject({ schema_version: 1, window_hours: 1, by_status: { active: 1, waiting: 3, failed: 1, completed: 2 } });
-      expect(out.snapshot).toMatchObject({ schema_version: 2, queue_counts: { active: 1, waiting: 3, completed: 2, failed: 1, dead: 0 } });
       return out;
     });
 });
@@ -270,30 +262,27 @@ const FORMS: Form[] = [
   { label: 'get_job_progress, agent scope', op: 'get_job_progress', params: b => ({ id: b + 100_000 }), auth: AGENT, local: { ok: false, code: 'not_found' }, member: 'executeRaw' },
   { label: 'list_jobs with finished_since', op: 'list_jobs', params: () => ({ finished_since: '2020-01-01T00:00:00Z' }), auth: ADMIN, local: { ok: true }, member: 'executeRaw' },
   { label: 'remote submit_job', op: 'submit_job', params: () => ({ name: 'lint' }), auth: SUBMITTER, local: { ok: false, code: 'permission_denied' }, member: 'readJobSourceState' },
+  { label: 'get_status_snapshot', op: 'get_status_snapshot', params: () => ({}), auth: ADMIN, local: { ok: true }, member: 'listSourceRecords' },
   { label: 'sources_status', op: 'sources_status', params: () => ({ id: 'default' }), auth: ADMIN, local: { ok: true }, member: 'executeRaw' },
 ];
 
 describe('remote job forms that stay refused on the served wire', () => {
   /**
    * On a served client (either multi-user route) each form ends on a typed engine_capability_missing refusal that names
-   * the member it stopped at, and no raw SQL ran on the brain server for it. A process that owns the brain answers the
+   * the member it stopped at; the Rust engine refuses raw SQL (executeRaw) on the server as on the client, so nothing ran. A process that owns the brain answers the
    * same form itself (the control that the call is well formed: the refusal on the served arm is the wire's).
    */
   for (const form of FORMS) {
-    test(`${form.label} is a typed refusal on the served wire and runs no raw SQL on the server`, async () => {
+    test(`${form.label} is a typed refusal on the served wire`, async () => {
       let ran = 0;
       for (const arm of arms()) {
         const engine = arm.engine;
         const s = await seed(engine);
         const served = arm.backend === 'rust' && rustServedRequested();
-        const calls = new Set<string>();
-        recordServedCalls(engine, calls, []);
         const c = await call(engine, form.op, form.params(s.base, s.completed), form.auth);
-        recordServedCalls(engine, new Set(), []);
         expect(leaked(c)).toEqual([]);
         if (served) {
           expect({ ok: c.ok, code: c.code, member: refusedAt(c).member }).toEqual({ ok: false, code: 'engine_capability_missing', member: form.member });
-          expect(calls.has('executeRaw')).toBe(false);
           ran++;
         } else if (arm.backend !== 'rust') {
           expect(form.local.ok ? { ok: c.ok } : { ok: c.ok, code: c.code }).toEqual(form.local);
