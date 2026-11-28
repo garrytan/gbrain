@@ -30,9 +30,15 @@
  * - The owner's hello lists the operations its runOperation runs; any other is refused at the client
  *   (`engine_capability_missing`, reason `owner_operations`) and nothing is sent. An owner from a build before the list
  *   lists none, so a newer client sends it nothing: restarting the owner on the new build lifts it.
- * - A local storage directory goes as an absolute path, so a purge deletes the file the caller's config names.
- * - extract_facts is not forwarded: the owner would run it with its own model provider and endpoint, so the caller's
- *   conversation text would reach a provider the caller did not configure. It stays in process (and refuses there).
+ * - The owner runs the handler with its own settings, so a write is run only when the caller's settings are the owner's
+ *   (forward-settings.ts: storage, embedding, model providers and endpoints, schema pack). The caller sends a hash of
+ *   each, never a value or a key; any difference refuses the write in the owner before its handler runs
+ *   (`engine_capability_missing`, reason `owner_settings`, naming each setting), and nothing is written or sent to a
+ *   provider. A relative storage directory and a `local_dir` parameter are resolved against the caller's working
+ *   directory, as they would be in the caller's process.
+ * - A lost answer's advice fits the operation (recoveryAdvice): put_pages reads its batch with put_pages and only the
+ *   request id; remember with items replays the same batch; a link write or extract_facts on a brain without managed
+ *   persistence keeps no receipt, so its advice promises no replay and says to read the result first.
  *
  * When the owner has gone and the engine registered an election rerun (client.ts `rejoin`), the operation waits for
  * it and goes to the new owner; when this process became the owner it ends `owner_unavailable` (`not_sent`) and the
@@ -45,7 +51,7 @@
  */
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
-import type { Notice } from '../../agent-output.ts';
+import type { Action, Notice } from '../../agent-output.ts';
 import { OperationError, opError, type OperationContext } from '../../ops/contract.ts';
 import { readFix } from '../../ops/op-fix.ts';
 import { currentVerifiedLocalWriter, registerLocalWriter, type LocalRegistration } from '../../persistence/identity.ts';
@@ -55,6 +61,7 @@ import {
 } from './client.ts';
 import { ownerGone, ownerIpcRefusal } from './routes.ts';
 import { PERSISTENCE_IPC_MUTATIONS } from '../../persistence/ipc.ts';
+import { forwardedSettings, type ForwardedSettings } from './forward-settings.ts';
 
 export type WholeOperationName =
   | 'importFromContent' | 'importFromFile' | 'importImageFile' | 'importManagedFiles' | 'snapshotStore' | 'snapshotStatus';
@@ -63,10 +70,14 @@ export type WholeOperationName =
 export const OWNER_RUN_OPERATION = 'runOperation';
 
 /**
- * Registry operations a client sends whole to an owner that reports persistence_journal: every journaled write but
- * extract_facts, whose text the owner would send to its own model provider.
+ * Registry operations a client sends whole to an owner that reports persistence_journal: every journaled write. The
+ * owner runs one only when the caller's settings are its own (forward-settings.ts), so extract_facts' text reaches the
+ * provider and endpoint the caller configured.
  */
-export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set([...PERSISTENCE_IPC_MUTATIONS].filter(name => name !== 'extract_facts'));
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(PERSISTENCE_IPC_MUTATIONS);
+
+/** Forwarded writes that store no write request on a brain without managed persistence: they write directly there. */
+const UNJOURNALED_WHEN_UNMANAGED: ReadonlySet<string> = new Set(['add_link', 'remove_link', 'extract_facts']);
 
 /**
  * The context fields a forwarded operation carries to the owner: plain data of a trusted local caller. Engine, config,
@@ -82,8 +93,10 @@ export interface ForwardedOperationContext {
   agentLabel?: string;
   deferEmbeds?: boolean;
   sessionId?: string;
-  /** The caller's local storage directory, absolute; the owner uses it in place of its own config's (owner-ops.ts). */
-  storageLocalPath?: string;
+  /** The caller's working directory: the owner resolves its own relative storage directory against it (owner-ops.ts). */
+  cwd?: string;
+  /** A hash of each of the caller's settings (forward-settings.ts); the owner refuses the write unless all are its own. */
+  settings?: ForwardedSettings;
 }
 
 /** What the owner sends back for a forwarded operation. */
@@ -140,19 +153,53 @@ async function callerRegistration(ctx: OperationContext, name: string): Promise<
 }
 
 /**
- * The error of a forwarded write whose answer never came back (`outcome_unknown`), naming the request id a retry must
- * reuse: with it the owner replays the stored receipt (or waits for the write still running) instead of writing again.
+ * What a caller whose forwarded write lost its answer should do, true for that operation: read the outcome with the
+ * command in `fix`, or replay the call with the same request id. `journaled` is false when the brain keeps no receipt
+ * for this operation (a link write or extract_facts without managed persistence).
  */
-function namingRequestId(error: unknown, name: string, requestId: string): unknown {
-  if (!(error instanceof OperationError) || error.code !== 'owner_unavailable' || error.reason !== 'outcome_unknown') return error;
-  const named = opError('owner_unavailable', `${error.message} Its request id is ${requestId}.`,
-    `Read request ${requestId} (the command in fix) to see whether it committed. To retry, send ${name} again with request_id ${requestId}: `
-      + 'the owner then returns the stored receipt, or waits for the earlier call, and never writes it twice. Do not retry under a new request id.',
+export function recoveryAdvice(name: string, params: Record<string, unknown>, requestId: string, journaled: boolean): { suggestion: string; fix?: Action } {
+  const never = 'Do not retry under a new request id.';
+  if (!journaled) {
+    const from = typeof params.from === 'string' ? params.from : undefined;
+    const read = from ? ` Read the links of ${from} (the command in fix) to see whether it landed.` : ' Read the facts it would add (gbrain recall) to see whether it landed.';
+    return { suggestion: `This brain has no managed persistence, so it keeps no receipt for ${name}: request ${requestId} cannot be read back, and a retry with it is a new write, not a replay.${read} Retry only if it did not land.`,
+      ...(from ? { fix: readFix(`Lists the links of ${from}, read-only: a ${name} that committed shows (or no longer shows) the link.`,
+        { argv: ['gbrain', 'links', from], mcp: { tool: 'get_links', arguments: { slug: from } } }) } : {}) };
+  }
+  if (name === 'put_pages') {
+    const status: Record<string, unknown> = { request_id: requestId, ...(typeof params.source_id === 'string' ? { source_id: params.source_id } : {}) };
+    return { suggestion: `Ask put_pages with only request_id ${requestId} (the command in fix) for the state of each page. To retry, send the same put_pages call with request_id ${requestId}: `
+      + `a page already admitted is never written twice. ${never}`,
+      fix: readFix(`Reads batch ${requestId}, read-only: put_pages with only the request id reports each page's state.`,
+        { argv: ['gbrain', 'call', 'put_pages', JSON.stringify(status)], mcp: { tool: 'put_pages', arguments: status } }) };
+  }
+  if (name === 'remember' && Array.isArray(params.items)) {
+    return { suggestion: `Each item is saved under an id derived from request ${requestId}, so there is no one request to read. Send the same remember call, `
+      + `with the same items and request_id ${requestId}, again: an item already saved is reported as it was saved, never saved twice. ${never}` };
+  }
+  return { suggestion: `Read request ${requestId} (the command in fix) to see whether it committed. To retry, send ${name} again with request_id ${requestId}: `
+    + `the owner then returns the stored receipt, or waits for the earlier call, and never writes it twice. ${never}`,
+    fix: readFix(`Reads request ${requestId}'s durable row, read-only: its state says whether the ${name} call committed.`,
+      { argv: ['gbrain', 'write-request', '--', requestId], mcp: { tool: 'get_write_request', arguments: { request_id: requestId } } }) };
+}
+
+/**
+ * The error of a forwarded write whose answer never came back (`outcome_unknown`), naming its request id and the
+ * operation's recovery advice (recoveryAdvice).
+ */
+function namingRequestId(error: unknown, name: string, params: Record<string, unknown>, requestId: string | undefined, journaled: boolean): unknown {
+  if (requestId === undefined || !(error instanceof OperationError) || error.code !== 'owner_unavailable' || error.reason !== 'outcome_unknown') return error;
+  const advice = recoveryAdvice(name, params, requestId, journaled);
+  return opError('owner_unavailable', `${error.message} Its request id is ${requestId}.`, advice.suggestion,
     { reason: 'outcome_unknown', retryable: false, detail: `${error.detail ?? `member=${name} via=owner_ipc`} request_id=${requestId}`,
-      ...(error.why ? { why: error.why } : {}),
-      fix: readFix(`Reads request ${requestId}'s durable row, read-only: its state says whether the ${name} call committed.`,
-        { argv: ['gbrain', 'write-request', '--', requestId], mcp: { tool: 'get_write_request', arguments: { request_id: requestId } } }) });
-  return named;
+      ...(error.why ? { why: error.why } : {}), ...(advice.fix ? { fix: advice.fix } : {}) });
+}
+
+/** Whether the brain keeps a receipt for `name`; a failed read answers false, so the advice promises nothing it cannot keep. */
+async function keepsReceipt(ctx: OperationContext, name: string): Promise<boolean> {
+  if (!UNJOURNALED_WHEN_UNMANAGED.has(name)) return true;
+  const { managedPersistenceEnabled } = await import('../../persistence/ownership.ts');
+  return managedPersistenceEnabled(ctx.engine).catch(() => false);
 }
 
 /** True when `engine` reaches its brain through another process (a client of the Rust brain's owner). */
@@ -231,16 +278,20 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   const registration = await callerRegistration(ctx, name);
   const context: ForwardedOperationContext = {};
   for (const key of FORWARDED_CONTEXT_KEYS) if (ctx[key] !== undefined) (context as Record<string, unknown>)[key] = ctx[key];
-  const storage = (ctx.config as { storage?: { backend?: unknown; localPath?: unknown } } | undefined)?.storage;
-  if (storage?.backend === 'local' && typeof storage.localPath === 'string') context.storageLocalPath = resolve(storage.localPath);
+  context.cwd = process.cwd();
+  context.settings = await forwardedSettings(ctx.engine, ctx.config, { cwd: context.cwd, sourceId: ctx.sourceId, schemaPack: params.schema_pack });
   // A retry of this call must reuse its request id, so the owner replays the receipt instead of writing again.
-  // A request id the caller gave goes as given (the owner's handler checks it, as in process).
-  const sent = params.request_id === undefined ? { ...params, request_id: randomUUID() } : params;
-  const requestId = String(sent.request_id);
+  // A request id the caller gave goes as given (the owner's handler checks it, as in process); put_pages without one
+  // goes without, so the owner refuses it as in process.
+  const sent: Record<string, unknown> = params.request_id === undefined && name !== 'put_pages' ? { ...params, request_id: randomUUID() } : { ...params };
+  // A relative local_dir names a directory in the caller's working directory, as in process.
+  if (typeof sent.local_dir === 'string' && sent.local_dir) sent.local_dir = resolve(sent.local_dir);
+  const requestId = sent.request_id === undefined ? undefined : String(sent.request_id);
+  const journaled = await keepsReceipt(ctx, name);
   let answer: ForwardedOperationResult;
   try {
     answer = await connection.request('fn', OWNER_RUN_OPERATION, [name, sent, context, registration]) as ForwardedOperationResult;
-  } catch (error) { throw namingRequestId(error, name, requestId); }
+  } catch (error) { throw namingRequestId(error, name, sent, requestId, journaled); }
   for (const notice of answer.notices) ctx.emitNotice?.(notice);
   for (const [level, message] of answer.logs) ctx.logger?.[level]?.(message);
   return { result: answer.result };

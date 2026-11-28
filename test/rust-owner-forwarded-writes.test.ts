@@ -1,16 +1,20 @@
 /**
  * A journaled write a client of a Rust brain's owner sends whole (owner-ipc/whole-op.ts `forwardOwnerOperation`, the
  * owner's `runOperation` in owner-ops.ts) when its answer never comes back, when the owner is older than the client,
- * and for the one write that stays in process.
+ * and when the owner's settings are not the caller's.
  *
  * 1. Protects: a forwarded save whose caller stopped waiting (cancel, closed connection) carries a request id the error
- *    names, so a retry with that id gives exactly one take, timeline entry or fact; the read that confirms it, and the
- *    retry itself, wait while the earlier call still runs. An owner that does not list an operation in its hello
- *    refuses it at the client, typed, and runs nothing. extract_facts is never sent (its text would reach the owner's
- *    model provider).
+ *    names, so a retry with that id gives exactly one take, timeline entry or fact; the reads that confirm it
+ *    (get_write_request, get_page, the take list), and the retry itself, wait while the earlier call still runs. Each
+ *    operation's advice names a command that really answers for it (put_pages' batch status, a remember batch replay, a
+ *    link read where an unmanaged brain keeps no receipt). An owner that does not list an operation in its hello
+ *    refuses it at the client, typed, and runs nothing. An owner whose storage, embedding or schema pack settings are not
+ *    the caller's refuses the write, typed and naming the setting, and runs nothing. A relative local_dir names the
+ *    caller's directory; put_pages without a request id refuses as in process.
  * 2. Fails on: an `outcome_unknown` error with no request id, a retry that writes a second row, a confirming read that
- *    answers while the abandoned write can still commit, a write run by an owner that did not say it runs it, or an
- *    extract_facts call that reaches the owner.
+ *    answers while the abandoned write can still commit, advice whose command does not answer for the write, a write
+ *    run by an owner that did not say it runs it or that has other settings, a relative local_dir sent as is, or a
+ *    put_pages call the owner gives a request id the caller never sent.
  * 3. Existing coverage: test/rust-owner-ipc-orphans.test.ts holds store-member reads behind a store-member write; no
  *    test covered a registry operation sent whole. test/rust-owner-client-writes.serial.test.ts runs the saves end to
  *    end with real processes but cannot stop a call halfway.
@@ -27,7 +31,10 @@ import { ownerWholeOperations } from '../src/core/rust-engine/owner-ipc/owner-op
 import { connectOwner, installOwnerClient } from '../src/core/rust-engine/owner-ipc/client.ts';
 import { serveOwnerEngine, type OwnerWholeOperation } from '../src/core/rust-engine/owner-ipc/server.ts';
 import { ownerSocketPath } from '../src/core/rust-engine/owner-ipc/protocol.ts';
-import { OWNER_FORWARDED_OPERATIONS } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
+import { OWNER_FORWARDED_OPERATIONS, OWNER_RUN_OPERATION } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
+import { forwardedSettings } from '../src/core/rust-engine/owner-ipc/forward-settings.ts';
+import { registerLocalWriter } from '../src/core/persistence/identity.ts';
+import { __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -36,31 +43,32 @@ type Handler = (ctx: never, params: Record<string, unknown>) => Promise<unknown>
 let operations: Record<string, Handler>;
 
 const silentLogger = { info() {}, warn() {}, error() {} };
-const localCtx = (engine: BrainEngine) =>
-  ({ engine, sourceId: 'default', config: { engine: engine.kind }, remote: false, dryRun: false, logger: silentLogger }) as never;
+const localCtx = (engine: BrainEngine, config: Record<string, unknown> = {}) =>
+  ({ engine, sourceId: 'default', config: { engine: engine.kind, ...config }, remote: false, dryRun: false, logger: silentLogger }) as never;
 const page = (title: string) => `---\ntitle: ${title}\ntype: note\n---\nA page.\n`;
 
 /** Polls `done` every 10 ms for up to 5 s; the caller asserts the state it waited for. */
 async function until(done: () => boolean): Promise<void> { for (let i = 0; i < 500 && !done(); i++) await Bun.sleep(10); }
 
 /** A client engine in this process: a bare object with the owner members installed, as RustEngine.connect does. */
-async function clientOf(socketPath: string): Promise<{ engine: BrainEngine; close: () => void }> {
+async function clientOf(socketPath: string): Promise<{ engine: BrainEngine; close: () => void; connection: Awaited<ReturnType<typeof connectOwner>> }> {
   const connection = await connectOwner(socketPath);
   const engine = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
-  return { engine, close: installOwnerClient(engine, connection) };
+  return { engine, close: installOwnerClient(engine, connection), connection };
 }
 
 interface Served { socketPath: string; stats(): { active: number; queued: number }; close(): Promise<void> }
 
-/** The owner's whole operations, with runOperation counted and held at a gate while `held` is true. */
-function gatedOperations() {
-  const real = ownerWholeOperations({ config: { engine: 'pglite' } as never }) as Record<string, OwnerWholeOperation>;
-  const state = { ran: 0, held: false, open: () => {}, gate: Promise.resolve() };
+/** The owner's whole operations (with `config` as its own), runOperation counted, its arguments kept, and held at a gate while `held` is true. */
+function gatedOperations(config: Record<string, unknown> = {}) {
+  const real = ownerWholeOperations({ config: { engine: 'pglite', ...config } as never }) as Record<string, OwnerWholeOperation>;
+  const state = { ran: 0, held: false, open: () => {}, gate: Promise.resolve(), args: [] as unknown[][] };
   const close = () => {
     if (state.held) return;
     state.held = true; state.gate = new Promise<void>(resolve => { state.open = () => { state.held = false; resolve(); }; }); };
   const wrapped: Record<string, OwnerWholeOperation> = { ...real, runOperation: async (engine, ...args) => {
     state.ran++;
+    state.args.push(args);
     await state.gate;
     return real.runOperation!(engine, ...args);
   } };
@@ -79,7 +87,7 @@ describe('a forwarded write whose caller stopped waiting', () => {
     await owner.connect({ database_path: join(dir, 'owner.pglite') });
     await owner.initSchema();
     operations = Object.fromEntries(Object.entries((await import('../src/core/operations.ts')).operationsByName).map(([name, op]) => [name, op.handler as unknown as Handler]));
-    for (const slug of ['retry/takes', 'retry/timeline', 'retry/remember', 'retry/held']) {
+    for (const slug of ['retry/takes', 'retry/timeline', 'retry/remember', 'retry/held', 'advice/from', 'advice/to', 'advice/take']) {
       await operations.put_page!(localCtx(owner), { slug, content: page(slug), request_id: crypto.randomUUID() });
     }
     gated = gatedOperations();
@@ -168,6 +176,120 @@ describe('a forwarded write whose caller stopped waiting', () => {
       expect(served.stats()).toMatchObject({ active: 0, queued: 0 });
     }, 60_000);
   }
+
+  // Value: protects=get_write_request and get_page, the reads a lost put_page's advice names, never say not_found while the save can still commit; fails_when=either answers before the abandoned put_page has ended (review finding F1: readWriteRequestsByRequestId and readPageSnapshot were not held); why_new=only listTakes and the like were held behind a forwarded save; seam=gated runOperation on a real owner socket; no_claim=reads by another brain process that is not a client of this owner
+  test('get_write_request and get_page wait until the abandoned put_page has ended, then see it committed', async () => {
+    gated.close();
+    const requestId = crypto.randomUUID();
+    const error = await abandoned('put_page', { slug: 'held/put', content: page('Held put'), request_id: requestId });
+    expect(error).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown' });
+    const reader = await clientOf(served.socketPath);
+    try {
+      const answeredAt: Record<string, number> = {};
+      const stamp = <T>(name: string, run: Promise<T>) => run.then(value => { answeredAt[name] = Date.now(); return value; }, e => { answeredAt[name] = Date.now(); throw e; });
+      const receipt = stamp('receipt', operations.get_write_request!(localCtx(reader.engine), { request_id: requestId }));
+      const got = stamp('page', operations.get_page!(localCtx(reader.engine), { slug: 'held/put' }));
+      await Bun.sleep(300);
+      expect(answeredAt).toEqual({});
+      const openedAt = Date.now();
+      gated.state.open();
+      expect(await receipt).toMatchObject({ request_id: requestId, state: 'committed' });
+      expect(await got).toMatchObject({ slug: 'held/put' });
+      expect(answeredAt.receipt).toBeGreaterThanOrEqual(openedAt);
+      expect(answeredAt.page).toBeGreaterThanOrEqual(openedAt);
+    } finally { reader.close(); }
+  }, 60_000);
+
+  /** Abandons `op` with the gate shut, opens the gate, waits until the owner is idle; returns the client's error. */
+  async function abandonedThenEnded(op: string, params: Record<string, unknown>): Promise<OperationError> {
+    gated.close();
+    const error = await abandoned(op, params);
+    gated.state.open();
+    await until(() => served.stats().active === 0 && served.stats().queued === 0);
+    expect(error).toMatchObject({ code: 'owner_unavailable', reason: 'outcome_unknown', retryable: false });
+    return error;
+  }
+
+  /** Runs a fix's MCP call as a local caller on a fresh client. */
+  async function runFix(fix: { mcp?: { tool: string; arguments: Record<string, unknown> } } | undefined): Promise<unknown> {
+    expect(fix?.mcp).toBeDefined();
+    const client = await clientOf(served.socketPath);
+    try { return await operations[fix!.mcp!.tool]!(localCtx(client.engine), fix!.mcp!.arguments); } finally { client.close(); }
+  }
+
+  // Value: protects=the read a lost write's advice names answers for that write; fails_when=the advice names a read that cannot see it (review findings F2, G4: a put_pages batch, a remember batch and an unmanaged link write have no one write request); why_new=every forwarded write got the get_write_request advice; seam=gated runOperation on a real owner socket, each advice's own command run afterwards; no_claim=advice for a write whose answer did come back
+  test('takes_add: the advice reads its write request, which answers committed', async () => {
+    const requestId = crypto.randomUUID();
+    const error = await abandonedThenEnded('takes_add', { slug: 'advice/take', claim: 'an advised claim', kind: 'take', holder: 'alice-example', request_id: requestId });
+    expect(error.fix?.argv).toEqual(['gbrain', 'write-request', '--', requestId]);
+    expect(await runFix(error.fix as never)).toMatchObject({ request_id: requestId, state: 'committed' });
+  }, 60_000);
+
+  test('put_pages: the advice asks put_pages with only the request id, which reports the batch', async () => {
+    const requestId = crypto.randomUUID();
+    const pages = [{ slug: 'advice/batch-a', content: page('Batch A') }, { slug: 'advice/batch-b', content: page('Batch B') }];
+    const error = await abandonedThenEnded('put_pages', { pages, request_id: requestId });
+    expect(error.fix?.argv).toEqual(['gbrain', 'call', 'put_pages', JSON.stringify({ request_id: requestId })]);
+    expect(error.fix?.mcp).toEqual({ tool: 'put_pages', arguments: { request_id: requestId } });
+    expect(error.suggestion).toContain(`request_id ${requestId}`);
+    const status = JSON.stringify(await runFix(error.fix as never));
+    expect(status).toContain(requestId);
+    expect(status).toContain('advice/batch-a');
+    expect(status).toContain('advice/batch-b');
+    expect(await owner.getPage('advice/batch-a')).not.toBeNull();
+  }, 60_000);
+
+  test('remember with items: the advice replays the same batch, which saves each item once', async () => {
+    const requestId = crypto.randomUUID();
+    const params = { items: [{ fact: 'batch fact one', entity: 'advice/to' }, { fact: 'batch fact two', entity: 'advice/to' }],
+      content_origin: 'user_said', provenance: 'test', request_id: requestId };
+    const error = await abandonedThenEnded('remember', params);
+    expect(error.fix).toBeUndefined();
+    expect(error.suggestion).toContain('same items');
+    expect(error.suggestion).toContain(`request_id ${requestId}`);
+    const client = await clientOf(served.socketPath);
+    try { await operations.remember!(localCtx(client.engine), { ...params }); } finally { client.close(); }
+    const facts = (await owner.listFactsByEntity('default', 'advice/to')).map(f => f.fact).filter(f => f.startsWith('batch fact')).sort();
+    expect(facts).toEqual(['batch fact one', 'batch fact two']);
+  }, 60_000);
+
+  test('add_link on a brain without managed persistence: the advice promises no replay and reads the links', async () => {
+    const requestId = crypto.randomUUID();
+    const error = await abandonedThenEnded('add_link', { from: 'advice/from', to: 'advice/to', link_type: 'mentions', request_id: requestId });
+    expect(error.suggestion).toContain('keeps no receipt');
+    expect(error.suggestion).not.toContain('never writes it twice');
+    expect(error.fix?.argv).toEqual(['gbrain', 'links', 'advice/from']);
+    expect(JSON.stringify(await runFix(error.fix as never))).toContain('advice/to');
+    const client = await clientOf(served.socketPath);
+    try {
+      const receipt = await operations.get_write_request!(localCtx(client.engine), { request_id: requestId }).then(() => null, e => e as OperationError);
+      expect(receipt?.code).toBe('not_found');
+    } finally { client.close(); }
+  }, 60_000);
+
+  // Value: protects=a relative local_dir names the caller's directory, as in process; fails_when=it reaches the owner as is and the owner resolves it in its own working directory; why_new=a forwarded write sent its params unchanged; seam=gated runOperation keeps the params it received; no_claim=the take's own local_dir check
+  test('a relative local_dir reaches the owner resolved against the caller\'s directory', async () => {
+    const before = gated.state.args.length;
+    const client = await clientOf(served.socketPath);
+    try {
+      await operations.takes_add!(localCtx(client.engine), { slug: 'advice/take', claim: 'a local_dir claim', kind: 'take', holder: 'alice-example', local_dir: 'a/relative/dir' })
+        .catch(() => undefined);
+    } finally { client.close(); }
+    const sent = gated.state.args[before]?.[1] as Record<string, unknown> | undefined;
+    expect(sent?.local_dir).toBe(join(process.cwd(), 'a/relative/dir'));
+  }, 60_000);
+
+  // Value: protects=put_pages without a request id refuses on a client as it does in process; fails_when=the client gives it a request id and the owner writes the batch; why_new=forwarded writes got a minted request id; seam=real owner socket; no_claim=put_pages with a request id
+  test('put_pages without a request id refuses invalid, as in process, and writes nothing', async () => {
+    const client = await clientOf(served.socketPath);
+    try {
+      const error = await operations.put_pages!(localCtx(client.engine), { pages: [{ slug: 'advice/no-id', content: page('No id') }] }).then(() => null, e => e as OperationError);
+      const inProcess = await operations.put_pages!(localCtx(owner), { pages: [{ slug: 'advice/no-id', content: page('No id') }] }).then(() => null, e => e as OperationError);
+      expect(error?.code).toBe(inProcess?.code);
+      expect(error?.message).toBe(inProcess?.message);
+      expect(await owner.getPage('advice/no-id')).toBeNull();
+    } finally { client.close(); }
+  }, 60_000);
 });
 
 describe('an owner that does not say it runs an operation', () => {
@@ -234,14 +356,102 @@ describe('an owner that does not say it runs an operation', () => {
     } finally { client.close(); }
   }, 60_000);
 
-  // Value: protects=a client's conversation text never reaches the owner's model provider or endpoint; fails_when=extract_facts is sent to the owner; why_new=the review found the owner would run it with its own provider config; seam=real owner socket that would run it; no_claim=extract_facts in the owner's own process
-  test('extract_facts is never sent to the owner', async () => {
-    const { server, gated } = await serveWith('extract', [...OWNER_FORWARDED_OPERATIONS, 'extract_facts']);
+  // Value: protects=extract_facts runs in the owner only when the caller's model and embedding settings are the owner's; fails_when=it is sent with other settings, or not sent with equal ones; why_new=extract_facts stayed in process because the owner would use its own provider; seam=real owner socket that would run it; no_claim=the extraction's model output
+  test('extract_facts is sent to an owner with the same settings and refused by one with other settings', async () => {
+    const { server, gated } = await serveWith('extract', [...OWNER_FORWARDED_OPERATIONS]);
     const client = await clientOf(server.socketPath);
     try {
+      expect(OWNER_FORWARDED_OPERATIONS.has('extract_facts')).toBe(true);
       await operations.extract_facts!(localCtx(client.engine), { turn_text: 'alice-example likes tea.', entity: 'old/page' }).catch(() => undefined);
-      expect(gated.state.ran).toBe(0);
-      expect(OWNER_FORWARDED_OPERATIONS.has('extract_facts')).toBe(false);
+      expect(gated.state.ran).toBe(1);
+      const refused = await operations.extract_facts!(localCtx(client.engine, { embedding_disabled: true }), { turn_text: 'alice-example likes tea.', entity: 'old/page' })
+        .then(() => null, e => e as OperationError);
+      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused!.detail)).toContain('setting=embedding.disabled');
+    } finally { client.close(); }
+  }, 60_000);
+});
+
+describe('an owner whose settings are not the caller\'s', () => {
+  let dir: string;
+  let owner: PGLiteEngine;
+  let served: Served;
+  let gated: ReturnType<typeof gatedOperations>;
+  let embedCalls = 0;
+
+  beforeAll(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-forwarded-settings-'));
+    owner = new PGLiteEngine();
+    await owner.connect({ database_path: join(dir, 'owner.pglite') });
+    await owner.initSchema();
+    operations = Object.fromEntries(Object.entries((await import('../src/core/operations.ts')).operationsByName).map(([name, op]) => [name, op.handler as unknown as Handler]));
+    for (const slug of ['settings/purged', 'settings/fact']) {
+      await operations.put_page!(localCtx(owner), { slug, content: page(slug), request_id: crypto.randomUUID() });
+    }
+    gated = gatedOperations({ storage: { backend: 's3', bucket: 'owner-bucket', region: 'us-east-1' } });
+    const server = await serveOwnerEngine(owner, ownerSocketPath(join(dir, 'brain.rust')),
+      { wholeOperations: gated.wrapped, forwardedOperations: [...OWNER_FORWARDED_OPERATIONS] } as never);
+    if (!server) throw new Error('no socket');
+    served = server as unknown as Served;
+    __setEmbedTransportForTests((async () => { embedCalls++; throw new Error('no provider call is expected'); }) as never);
+  }, 120_000);
+
+  afterAll(async () => {
+    __setEmbedTransportForTests(null);
+    await served?.close();
+    await disposePersistenceConsumer(owner);
+    await owner?.disconnect();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const s3 = (bucket: string) => ({ storage: { backend: 's3', bucket, region: 'us-east-1' } });
+
+  // Value: protects=a purge from a process whose storage is another bucket deletes nothing anywhere; fails_when=the owner purges with its own bucket (review finding G2); why_new=the owner ran forwarded writes with its own storage config; seam=real owner socket, owner and caller storage configs that differ; no_claim=the S3 delete itself (it never starts)
+  test('a purge whose caller names another bucket refuses, names storage.bucket, and deletes nothing', async () => {
+    const client = await clientOf(served.socketPath);
+    try {
+      const refused = await operations.delete_page!(localCtx(client.engine, s3('caller-bucket')), { slug: 'settings/purged', purge: true, force: true, request_id: crypto.randomUUID() })
+        .then(() => null, e => e as OperationError);
+      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused!.detail)).toContain('setting=storage.bucket');
+      expect(String(refused!.detail)).toContain('written=nothing');
+      expect(refused!.message).toContain('storage.bucket');
+      expect(await owner.getPage('settings/purged')).not.toBeNull();
+    } finally { client.close(); }
+  }, 60_000);
+
+  // Value: protects=a remember from a process with embeddings off is not embedded by an owner with them on; fails_when=the owner runs it with its own embedding settings (review finding G3); why_new=the owner ran forwarded writes with its own provider config; seam=real owner socket, a counting embed transport; no_claim=which provider either process would call
+  test('remember with embeddings off in the caller and on in the owner refuses, with no provider call', async () => {
+    const client = await clientOf(served.socketPath);
+    try {
+      const refused = await operations.remember!(localCtx(client.engine, { ...s3('owner-bucket'), embedding_disabled: true }),
+        { fact: 'a fact never embedded', entity: 'settings/fact', content_origin: 'user_said', provenance: 'test' }).then(() => null, e => e as OperationError);
+      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused!.detail)).toContain('setting=embedding.disabled');
+      expect(embedCalls).toBe(0);
+      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).not.toContain('a fact never embedded');
+    } finally { client.close(); }
+  }, 60_000);
+
+  // Value: protects=the owner refuses a write whose schema pack differs from its own, and one from a caller that sent no settings; fails_when=it runs either; why_new=no settings were compared; seam=the owner's runOperation called over the real socket with the settings a client computes, one changed; no_claim=how a schema pack is chosen
+  test('a schema pack that differs, or no settings at all, refuses and runs nothing', async () => {
+    const client = await clientOf(served.socketPath);
+    try {
+      const registration = await registerLocalWriter(owner, 'cli');
+      const settings = await forwardedSettings(client.engine, { engine: 'rust', ...s3('owner-bucket') } as never, { cwd: process.cwd(), sourceId: 'default' });
+      const send = (context: Record<string, unknown>) => client.connection.request('fn', OWNER_RUN_OPERATION,
+        ['takes_add', { slug: 'settings/fact', claim: 'a pack claim', kind: 'take', holder: 'alice-example', request_id: crypto.randomUUID() }, context, registration])
+        .then(() => null, e => e as OperationError);
+      const otherPack = await send({ sourceId: 'default', cwd: process.cwd(), settings: { ...settings, schema_pack: 'another-pack' } });
+      expect(otherPack).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(otherPack!.detail)).toContain('setting=schema_pack');
+      const none = await send({ sourceId: 'default', cwd: process.cwd() });
+      expect(String(none!.detail)).toContain('setting=settings');
+      expect(await owner.listTakes({ page_slug: 'settings/fact' })).toEqual([]);
+      // The same settings, unchanged, run.
+      const same = await send({ sourceId: 'default', cwd: process.cwd(), settings });
+      expect(same).toBeNull();
+      expect((await owner.listTakes({ page_slug: 'settings/fact' })).map(t => t.claim)).toEqual(['a pack claim']);
     } finally { client.close(); }
   }, 60_000);
 });

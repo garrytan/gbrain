@@ -6,10 +6,17 @@
  * as a trusted local caller: the owner's engine, its full config as the CLI loads it (effectiveConfig; the config is
  * never sent over the socket), the client's plain context fields. It runs as the client's own CLI writer registration,
  * verified against this brain, so the client's grant decides what it may write and the journal names the client; the
- * owner's own registration is never used. A client's local storage directory replaces the owner's. Notices and log
- * lines go back with the result, so the client shows them as the in-process call would.
+ * owner's own registration is never used. Notices and log lines go back with the result, so the client shows them as
+ * the in-process call would.
+ *
+ * Before the handler runs, the owner computes its own settings for the write (forward-settings.ts: storage, embedding,
+ * model providers and endpoints, schema pack, a relative storage directory resolved against the caller's working
+ * directory) and compares them with the hashes the caller sent. Any difference refuses the write
+ * (`engine_capability_missing`, reason `owner_settings`, naming each setting); nothing is written and no provider is
+ * called. The handler then runs with the owner's config, its local storage directory resolved against the caller's
+ * working directory, which the comparison proved is the caller's own.
  */
-import { isAbsolute, resolve } from 'node:path';
+import { resolve } from 'node:path';
 import type { BrainEngine } from '../../engine.ts';
 import type { GBrainConfig } from '../../config.ts';
 import type { Notice } from '../../agent-output.ts';
@@ -18,6 +25,8 @@ import { importFromContent, importFromFile, importImageFile } from '../../import
 import { importManagedFiles } from '../../persistence/import-mutations.ts';
 import { withVerifiedLocalRegistration, type LocalRegistration } from '../../persistence/identity.ts';
 import { ownerIpcRefusal } from './routes.ts';
+import { opError } from '../../ops/contract.ts';
+import { forwardedSettings, localStorageDir, settingsMismatch } from './forward-settings.ts';
 import { snapshotStatus, snapshotStore, type SnapshotStoreOptions } from '../store-snapshot.ts';
 import type { OwnerWholeOperation } from './server.ts';
 import {
@@ -39,11 +48,25 @@ function clientRegistration(name: string, value: unknown): LocalRegistration {
   return { id: r.id, credential: r.credential, lane: 'cli' };
 }
 
-/** The client's local storage directory (absolute, whole-op.ts) in place of this owner's, when both use local storage. */
-function withClientStorage(config: GBrainConfig, localPath: unknown): GBrainConfig {
-  const storage = (config as { storage?: { backend?: unknown } }).storage;
-  if (typeof localPath !== 'string' || !isAbsolute(localPath) || storage?.backend !== 'local') return config;
-  return { ...config, storage: { ...storage, localPath } } as GBrainConfig;
+/** `config` with its local storage directory resolved against the caller's working directory, as in the caller's process. */
+function withCallerStorageDir(config: GBrainConfig, cwd: string): GBrainConfig {
+  const localPath = localStorageDir(config, cwd);
+  if (localPath === undefined) return config;
+  return { ...config, storage: { ...(config as { storage?: object }).storage, localPath } } as GBrainConfig;
+}
+
+/** Refuses the write unless every setting the caller sent equals the owner's own; nothing has run yet. */
+async function requireSameSettings(engine: BrainEngine, config: GBrainConfig, name: string, params: Record<string, unknown>,
+  carried: Record<string, unknown>, sent: unknown, cwd: string): Promise<void> {
+  const own = await forwardedSettings(engine, config, { cwd, sourceId: typeof carried.sourceId === 'string' ? carried.sourceId : undefined,
+    schemaPack: params.schema_pack });
+  const differ = settingsMismatch(sent, own);
+  if (differ.length === 0) return;
+  throw opError('engine_capability_missing',
+    `${name} cannot run from a second process on this brain: the process that owns the brain has other settings than this one (${differ.join(', ')}), so nothing ran.`,
+    'Give both processes the same config file, gbrain config values and provider environment variables, or stop the owner process and run the command again here.',
+    { reason: 'owner_settings', detail: `member=${name} via=owner_ipc setting=${differ.join(',')} outcome=none written=nothing`,
+      why: 'The owner runs a forwarded write with its own settings. With other storage, embedding, model provider or schema pack settings it would write, delete or send text somewhere this process did not configure.' });
 }
 
 /**
@@ -80,10 +103,14 @@ async function runOperation(engine: BrainEngine, config: GBrainConfig | undefine
   for (const [key, value] of Object.entries(context && typeof context === 'object' ? context : {})) {
     if (CONTEXT_KEYS.has(key) && value !== undefined) carried[key] = value;
   }
+  const sentCwd = (context as { cwd?: unknown } | null)?.cwd;
+  const cwd = typeof sentCwd === 'string' && sentCwd ? resolve(sentCwd) : process.cwd();
+  const ownConfig = await effectiveConfig(engine, config, logs);
+  await requireSameSettings(engine, ownConfig, name, params as Record<string, unknown>, carried, (context as { settings?: unknown } | null)?.settings, cwd);
   const ctx = {
     ...carried,
     engine,
-    config: withClientStorage(await effectiveConfig(engine, config, logs), (context as { storageLocalPath?: unknown } | null)?.storageLocalPath),
+    config: withCallerStorageDir(ownConfig, cwd),
     remote: false,
     dryRun: false,
     logger: { info: (m: string) => { logs.push(['info', m]); }, warn: (m: string) => { logs.push(['warn', m]); }, error: (m: string) => { logs.push(['error', m]); } },
