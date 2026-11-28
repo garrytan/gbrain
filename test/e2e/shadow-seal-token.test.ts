@@ -504,7 +504,9 @@ d('the seal change token on Postgres', () => {
   }
   const directOpen = (e: PostgresEngine): boolean => (e.connectionManager as unknown as { _directPool: unknown })._directPool != null;
 
-  test('a dual-pool close whose heartbeat renewed on the direct lane moments ago still seals: the direct pool\'s connections are its own', async () => {
+  // The lane owner's ruling readiness-10635:1503-PST (fallback): until the driver proves each socket, the direct pool adds
+  // no pid of its own, so a dual-pool brain refuses the seal while its direct pool has a recent or recorded connection.
+  test('a dual-pool close whose heartbeat renewed on the direct lane moments ago refuses the seal: the direct pool adds no own pid (other_writer_live)', async () => {
     const dual = await useDualPool();
     const errors: unknown[] = [];
     const heartbeat = startConsumerHeartbeat(dual, randomUUID(), { kind: 'serve', mode: 'full', report: () => ({ restart_required: false, root_barrier_age_ms: null }), everyMs: 60_000, onError: (e) => errors.push(e) });
@@ -514,24 +516,15 @@ d('the seal change token on Postgres', () => {
       expect(directOpen(dual)).toBe(true); // the renewal ran on the direct pool, and its connection is still open
       const [{ n }] = await dual.executeRawDirect<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'idle' AND state_change > clock_timestamp() - interval '61 seconds'`);
       expect(n).toBeGreaterThan(0);
-      expect(await markNow(deps())).toEqual({ token: expect.any(String) });
+      expect(await markNow(deps())).toEqual({ refused: 'other_writer_live' }); // the renewal wrote, and its connection is still open
     } finally { await heartbeat.stop(); await dual.disconnect(); }
   }, 60_000);
 
-  test('a dual-pool close still refuses a foreign client that was active moments ago, under its own name or the sealing process\'s (other_backend_recent)', async () => {
+  test('a dual-pool close refuses the seal while its own direct connection was active moments ago: the direct pool adds no own pid (other_backend_recent)', async () => {
     const dual = await useDualPool();
     try {
       await dual.executeRawDirect('SELECT 1');
-      const mark = await markNow(deps());
-      expect(mark).toEqual({ token: expect.any(String) }); // its own direct connection, used moments ago, does not refuse it
-      const app = (JSON.parse((mark as { token: string }).token) as { app: string }).app;
-      const other = connection('psql');
-      await other`SELECT 1`;
-      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
-      await finish(other, 'psql');
-      const sameName = connection(app);
-      await sameName`SELECT 1`;
-      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
+      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' }); // its own direct connection, used moments ago
     } finally { await dual.disconnect(); }
   }, 60_000);
 
@@ -967,7 +960,7 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
     }
   }, 180_000);
 
-  test('a direct-pool open that finishes after the manager was closed and reopened does not hide the new pool\'s probe: the quiet brain seals', async () => {
+  test('a direct-pool open that finishes after the manager was closed and reopened does not hide the new pool\'s probe; the seal still does not trust it (other_backend_recent)', async () => {
     let holding = false;
     const proxy = await pgProxy({ hold: (i) => (i === 1 && !holding ? (holding = true, 3000) : 0) }); // holds the first open's startup 3 s
     const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was));
@@ -980,7 +973,7 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
       expect(await first).toBe('CONNECTION_ENDED');
       expect(cm.peekDirectProbe()).not.toBeNull();
       await dual.executeRawDirect('SELECT 1');
-      expect(await markNow(deps())).toHaveProperty('token');
+      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' }); // the direct pool adds no own pid, proven or not
     } finally {
       await dual.disconnect();
       await proxy.close();
@@ -1029,7 +1022,7 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
     }
   }, 120_000);
 
-  test('while two direct connections report the same pid, the seal trusts no direct pid: the probed connection under the sealing process\'s name refuses the seal (other_backend_recent)', async () => {
+  test('a probed direct connection under the sealing process\'s name refuses the seal, whether one or two direct connections report its pid (other_backend_recent)', async () => {
     const { app, basis } = await sealingName();
     const own = connection(app); // stands in for the probed direct connection: a writer login under the sealing process's name
     const [{ pid }] = await own<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
@@ -1039,7 +1032,7 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
       sql: engine.sql,
       connectionManager: { peekDirectPool: () => ({ backend_pids: pids }), peekDirectProbe: () => ({ pid, driverPids: [pid], database: server!.db, systemIdentifier: server!.sysid, postmasterStart: server!.started }) },
     }) as unknown as PostgresEngine;
-    expect(await sealMark({ ...deps(), primary: primary([pid]) }, basis)).toHaveProperty('token'); // one connection with the proven pid: its own
+    expect(await sealMark({ ...deps(), primary: primary([pid]) }, basis)).toEqual({ refused: 'other_backend_recent' }); // a proven probe adds no own pid
     expect(await sealMark({ ...deps(), primary: primary([pid, pid]) }, basis)).toEqual({ refused: 'other_backend_recent' });
   }, 60_000);
 
