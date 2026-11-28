@@ -206,6 +206,12 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'readFolderAccess', 'readGuestMarks', 'readHeldHitRows', 'readLiveSlugs', 'readLongPageSizes',
   'readNotifierStatusRows', 'readPageAliasRows', 'readPageDateFieldsByIds', 'readPageHiddenFromCaller',
   'readPageReferenceDate', 'readPageRevisionAttribution', 'readPageSynopses',
+  // served-remote-write-requests, served-remote-watches (both routes): the reads behind a remote get_write_request (the
+  // checkpoint-timeout index states, the request's effects and, with applied: true, the write watermark), list_write_conflicts,
+  // get_write_attribution of a row and list_watches. Each is scoped by an argument the client chose
+  // (test/fixtures/served-member-lists/a1-arg-guards.tsv), except the index states, which carry no row data.
+  'listDriftConflictGroups', 'listWakeWatches', 'readDriftConflictBounds', 'readDriftConflictDetails', 'readRequestEffects',
+  'readRequestIndexStates', 'readRowAttribution', 'readWriteWatermarkRow',
 ];
 
 /**

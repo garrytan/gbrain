@@ -210,6 +210,8 @@ test/engine-parity/served-remote-resolve.test.ts	served
 test/engine-parity/served-remote-search-reads.test.ts	served	
 test/engine-parity/served-remote-segmented.test.ts	served	
 test/engine-parity/served-remote-think.test.ts	served	
+test/engine-parity/served-remote-watches.test.ts	served	
+test/engine-parity/served-remote-write-requests.test.ts	served	
 test/engine-parity/served-remote-writes.test.ts	served	
 test/engine-parity/session-state-cap.test.ts	served	
 test/engine-parity/shared-skill-members.test.ts	served	

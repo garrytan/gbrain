@@ -371,7 +371,6 @@ listDreamChildJobTimings	owner process only: a gbrain command, a job worker or c
 listDreamJobCreatedAt	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listDreamPageIds	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listDreamQueueCandidates	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
-listDriftConflictGroups	ruling A default
 listDriftLiveRows	ruling A default
 listDriftVersionRows	ruling A default
 listDueWakeWatches	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
@@ -853,7 +852,6 @@ listVolunteerChannels	reached remotely only through run_doctor, which crosses wh
 listWaitingByQueue	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listWaitingChildJobIds	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 listWakeCrons	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
-listWakeWatches	ruling A default
 listWalkChunkRows	not reached: the only caller is hydrateChunks in search/two-pass.ts after expandAnchors, which expandStructuralNeighbors runs only when requireSafeChunks is false; every remote search and query sets requireSafeChunks
 listWantedPages	ruling A default
 listWaveAppliedTakeIds	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
@@ -994,8 +992,6 @@ readDreamJobStatus	local owner code only: a gbrain command reads it with the own
 readDreamPreRunRevision	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readDreamSourceIncarnation	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readDreamVerifyEpoch	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
-readDriftConflictBounds	ruling A default
-readDriftConflictDetails	ruling A default
 readDriftSchema	ruling A default
 readDueWantedMarkers	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readEdgeProposal	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
@@ -1294,8 +1290,6 @@ readRenameIdentityRows	reached remotely only through run_doctor, which crosses w
 readRepairBrainId	no caller in src outside the engine and its tests: no operation reaches it
 readRepairBusyRows	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readReplacementTarget	ruling A default
-readRequestEffects	ruling A default
-readRequestIndexStates	ruling A default
 readRestorePageHit	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 readRetainedSources	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readRetiredChunkVectors	ruling A default
@@ -1303,7 +1297,6 @@ readRetiredManagedSyncCursor	reached remotely only through run_doctor, which cro
 readRetrievalEvent	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
 readReviewAcceptedMark	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 readRevisionWriterRequest	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
-readRowAttribution	ruling A default
 readRowSecurityBrainTables	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readRowSecurityTables	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readRowTrustTier	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
@@ -1414,7 +1407,6 @@ readWorktreeManifest	owner process only: a gbrain command, a job worker or cycle
 readWriteRequestById	think save and take paths and write path only: a remote think forces save and take off; a remote caller's write crosses whole and runs on the server, or is refused
 readWriteRequestProgress	think save and take paths and write path only: a remote think forces save and take off; a remote caller's write crosses whole and runs on the server, or is refused
 readWriteRequestsByRequestId	ruling A default
-readWriteWatermarkRow	ruling A default
 readWriterAdminState	ruling A default
 readWriterDiagnosticRows	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readWriterStatusRows	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
