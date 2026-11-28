@@ -55,7 +55,11 @@ type Row = Record<string, string | null>;
 /** The page and the rows a family sample is about: `pageId` for addPageTagsById, else the slug and source; `norms` for setPageAliases. */
 export interface FamilyTarget { table: FamilyTable; source?: string; slug?: string; pageId?: number; norms?: string[] }
 /** The family preimage: the pilot's shape (no links) plus the family's rows, the target page and, for aliases, the norms the read-back answers. */
-export interface FamilyPre extends PreImage { table: FamilyTable; tags: Row[]; content_chunks: Row[]; page_aliases: Row[]; norms: string[]; target: { id: string; source: string; slug: string } }
+export interface FamilyPre extends PreImage {
+  table: FamilyTable; tags: Row[]; content_chunks: Row[]; page_aliases: Row[]; norms: string[]; target: { id: string; source: string; slug: string };
+  /** Chunks only: the model the primary stamps on a chunk that names none (chunkModel); the replay stamps the same one (withChunkModel). */
+  model?: string;
+}
 
 const opts = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
 const slugOf = (v: unknown): string => { if (typeof v !== 'string' || !v) throw new Error('family_target_unreadable'); return v.toLowerCase(); };
@@ -97,6 +101,27 @@ export function familyArgs(op: string, args: unknown[]): unknown[] {
 }
 
 /**
+ * The model the primary's upsertChunks stamps on a chunk that names none: the gateway's, else the brain's `embedding_model` config, else
+ * `unconfigured` (engine-sql/chunks.ts; the Rust adapter, chunk-input.ts, has the same order). The compare child has no gateway and the scratch store
+ * no config, so the replay takes this value instead (withChunkModel). A brain whose config registers an embedding column throws
+ * `chunk_embedding_column`: the primary writes that column, and the Rust adapter refuses the write.
+ */
+async function chunkModel(tx: BrainEngine): Promise<string> {
+  const rows = await tx.executeRaw<{ key: string; value: string }>(`/* shadow write preimage */ SELECT key, value FROM config WHERE key IN ('search_embedding_column', 'embedding_columns', 'embedding_model')`);
+  const value = (key: string): string | null => rows.find((r) => r.key === key)?.value || null;
+  if (value('search_embedding_column') || value('embedding_columns')) throw new Error('chunk_embedding_column');
+  let gateway: string | null = null;
+  try { gateway = (await import('../core/ai/gateway.ts')).getEmbeddingModelProvenance(); } catch { /* the config row decides, as in the engines */ }
+  return gateway || value('embedding_model') || 'unconfigured';
+}
+
+/** A replayed chunk write with the primary's default model (FamilyPre.model) on each chunk that names none; any other call as it is. */
+export function withChunkModel(op: string, args: unknown[], model: string | undefined): unknown[] {
+  if (op !== 'upsertChunks' || model === undefined || !Array.isArray(args[1])) return args;
+  return [args[0], (args[1] as Array<Record<string, unknown>>).map((c) => (c && typeof c === 'object' && !c.model ? { ...c, model } : c)), ...args.slice(2)];
+}
+
+/**
  * Runs a read inside a savepoint of a transaction the caller is running (`within`, a sampled write's own): a statement that fails is undone with the
  * savepoint, and the savepoint is always rolled back, so the session settings the read sets leave nothing behind.
  */
@@ -109,7 +134,7 @@ export async function inSavepoint<T>(within: BrainEngine, read: (tx: BrainEngine
 /**
  * The family preimage, read in one snapshot (or on the transaction's connection, `within`): the target page, the family's rows of it and, for
  * aliases, every frontmatter row of the source whose norm the page has or the write names, with the pages those rows name. Throws
- * `target_absent`, `soft_deleted_page`, `preimage_too_large` or `family_alias_columns`.
+ * `target_absent`, `soft_deleted_page`, `preimage_too_large`, `family_alias_columns` or `chunk_embedding_column`.
  */
 export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, timeoutMs: number, signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine): Promise<FamilyPre> {
   const live = (): void => { if (signal.aborted) throw new Error('preimage_aborted'); };
@@ -133,8 +158,8 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
     const target = { id: page.k0!, source: page.source_id ?? 'default', slug: page.slug ?? '' };
     const pages = [page];
     const empty: Row[] = [];
-    let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = [];
-    if (t.table === 'content_chunks') chunks = await rowsOf('content_chunks', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
+    let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = []; let model: string | undefined;
+    if (t.table === 'content_chunks') { chunks = await rowsOf('content_chunks', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS); live(); model = await chunkModel(tx); }
     if (t.table === 'tags') tags = await rowsOf('tags', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
     if (t.table === 'page_aliases') {
       live();
@@ -152,7 +177,7 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
     const named = [...new Set(pages.map((p) => p.source_id ?? 'default'))].filter((id) => id !== 'default');
     const sources = named.length ? await rowsOf('sources', 't.id::text = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
     const bare = (rows: Row[]): Row[] => rows.map(({ k0: _key, ...rest }) => rest);
-    return { table: t.table, sources: bare(sources), pages: bare(pages), links: [], tags: bare(tags), content_chunks: bare(chunks), page_aliases: bare(aliases), norms, target };
+    return { table: t.table, sources: bare(sources), pages: bare(pages), links: [], tags: bare(tags), content_chunks: bare(chunks), page_aliases: bare(aliases), norms, target, ...(model === undefined ? {} : { model }) };
   };
   return within ? inSavepoint(within, read) : root.transaction(read, { readOnly: true });
 }

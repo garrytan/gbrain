@@ -12,7 +12,7 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
-import { scratchFamilyBack, type FamilyPre } from './write-families.ts';
+import { scratchFamilyBack, withChunkModel, type FamilyPre } from './write-families.ts';
 import { droppedWeight, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
@@ -23,7 +23,16 @@ const EXPECTED_UNMAPPED: ReadonlySet<string> = new Set(['generation', 'content_a
  * the line's size (the parsed event is a few times larger in memory). A sample past either bound is still counted `uncomparable` / `queue_full` (except a disk-write failure, a known limit in the changelog), never dropped by the queue and never comparable.
  */
 export const WRITE_QUEUE_BOUND = 256;
+/**
+ * Chunk, tag and alias samples (write-families.ts) waiting, held apart from the page and link samples above: a sync sends about four family samples per page, which filled the
+ * shared queue and shed page and link samples. A page or link sample always replays before a waiting family sample and has the whole WRITE_QUEUE_BOUND to itself; a family
+ * sample past this bound, or past FAMILY_QUEUE_BYTES of waiting family lines, is counted `uncomparable` / `family_queue_full`. Family lines count toward WRITE_QUEUE_BYTES too, but never
+ * hold more than half of it, so page and link samples always keep 8 MiB. A full sync of a few hundred pages queues several hundred family samples at once; a family replay is
+ * a few ms, so 1024 drain well inside the exit deadline (a sample still waiting at the deadline is `child_exit_deadline`).
+ */
+export const FAMILY_QUEUE_BOUND = 1024;
 export const WRITE_QUEUE_BYTES = 16 * 1024 * 1024;
+export const FAMILY_QUEUE_BYTES = WRITE_QUEUE_BYTES / 2;
 export const WRITE_COMPARE_TIMEOUT_MS = 30_000;
 
 export interface WriteComparerDeps {
@@ -69,8 +78,13 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
   } catch { /* silent-read-ok: an unreadable scratch directory only leaves old scratch stores behind; nothing is counted from it, and a replay then fails as uncomparable */ }
   d.tally.recover(); // a replay a killed process left unresolved
   let chain: Promise<void> = Promise.resolve();
-  let queued = 0;
+  let queued = 0; // page and link samples waiting or running
+  let familyQueued = 0; // chunk, tag and alias samples waiting or running
   let queuedBytes = 0;
+  let familyBytes = 0; // the family part of queuedBytes
+  // Waiting samples in arrival order, page and link samples first: each link of `chain` runs the next one (one link per sample, so `idle` waits for all).
+  const pilotQueue: WriteEvent[] = []; const familyQueue: WriteEvent[] = [];
+  const queuedSize = new WeakMap<WriteEvent, number>();
   let runs = 0;
   let wedged = false;
   const waiting = new Set<WriteEvent>(); // queued replays that have not started
@@ -103,7 +117,7 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
         if (done.imported !== rows.length || done.skipped || done.dropped || Object.keys(done.losses).length || done.unmapped_columns?.some((c: string) => !kept(c))) return ['uncomparable', 'preimage_not_loaded'];
       }
       if (fp) { // a chunk, tag or alias sample: the write, the later writes of its transaction in order, then the family's answer
-        try { await engine[event.op](...args); for (const call of event.then ?? []) { const [op, a] = decodeValue(call) as [string, unknown[]]; await engine[op](...a); } } catch (error) { d.onError?.('write', error); return ['uncomparable', 'rust_write_failed']; }
+        try { await engine[event.op](...withChunkModel(event.op, args, fp.model)); for (const call of event.then ?? []) { const [op, a] = decodeValue(call) as [string, unknown[]]; await engine[op](...withChunkModel(op, a, fp.model)); } } catch (error) { d.onError?.('write', error); return ['uncomparable', 'rust_write_failed']; }
         return JSON.stringify(await scratchFamilyBack(engine, fp)) === JSON.stringify(decodeValue(event.post)) ? ['comparable'] : ['unexplained_difference'];
       }
       try { await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
@@ -150,10 +164,18 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       // The serving process can only report what it saw itself; a verdict (`comparable`, `unexplained_difference`) is made here, from a replay.
       if (event.outcome === 'capability_missing' || event.outcome === 'uncomparable') { d.tally.note(event.outcome, event.family ?? event.reason, 1, false, 1, ownQ); return; }
       if (!event.pre || !event.args) { d.tally.note('uncomparable', 'no_sample', 1, false, 1, ownQ); return; }
-      if (queued >= WRITE_QUEUE_BOUND || queuedBytes + bytes > WRITE_QUEUE_BYTES) { d.tally.note('uncomparable', 'queue_full', 1, false, 1, ownQ); return; }
-      ownQualifying.set(event, ownQ);
-      queued++; queuedBytes += bytes; waiting.add(event);
-      chain = chain.then(() => run(event)).finally(() => { queued--; queuedBytes -= bytes; }); // every path (a replay, an abandoned one, an early return) ends here
+      const fam = !!event.fam;
+      if (fam ? familyQueued >= FAMILY_QUEUE_BOUND : queued >= WRITE_QUEUE_BOUND) { d.tally.note('uncomparable', fam ? 'family_queue_full' : 'queue_full', 1, false, 1, ownQ); return; }
+      if (fam && familyBytes + bytes > FAMILY_QUEUE_BYTES) { d.tally.note('uncomparable', 'family_queue_full', 1, false, 1, ownQ); return; }
+      if (queuedBytes + bytes > WRITE_QUEUE_BYTES) { d.tally.note('uncomparable', 'queue_full', 1, false, 1, ownQ); return; }
+      ownQualifying.set(event, ownQ); queuedSize.set(event, bytes);
+      if (fam) { familyQueued++; familyBytes += bytes; familyQueue.push(event); } else { queued++; pilotQueue.push(event); }
+      queuedBytes += bytes; waiting.add(event);
+      chain = chain.then(async () => {
+        const next = pilotQueue.shift() ?? familyQueue.shift();
+        if (!next) return;
+        try { await run(next); } finally { const size = queuedSize.get(next) ?? 0; if (next.fam) { familyQueued--; familyBytes -= size; } else queued--; queuedBytes -= size; } // every path (a replay, an abandoned one, an early return) ends here
+      });
     },
     /**
      * A write line that could not be read (the weight its text states, `sampleWeight`), settled whole so it cannot hold its session unsettled. Only its page and link writes (`qualifying`, `sampleQualifyingWeight`) are `uncomparable` / `line_unreadable`;

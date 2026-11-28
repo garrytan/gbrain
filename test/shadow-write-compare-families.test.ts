@@ -14,6 +14,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, te
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { configureGateway, requireConfig, resetGateway } from '../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -97,6 +98,24 @@ async function comparedOnce(table: string, act: (e: BrainEngine) => Promise<unkn
   }, 60_000);
   test('upsertChunks over chunks the page already has', async () => {
     await comparedOnce('content_chunks', (w) => w.upsertChunks(ALICE, [chunk(0, 'Alice now runs two teams.')]), () => primary.upsertChunks(ALICE, [chunk(0, 'old'), chunk(1, 'older')]));
+  }, 60_000);
+  test('upsertChunks of chunks that name no model: the replay stamps the model the primary stamped, whatever the replaying process\'s own gateway says', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.'), chunk(1, 'She joined Acme.')]);
+    await settle();
+    const sampled = sampledOf(inbox);
+    expect(sampled.map((e) => (e as { fam?: string }).fam)).toEqual(['content_chunks']);
+    const stamped = (await primary.executeRaw<{ model: string }>('SELECT c.model FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = $1 ORDER BY c.chunk_index', [ALICE])).map((r) => r.model);
+    expect(stamped).toEqual([stamped[0], stamped[0]]);
+    expect((sampled[0]!.pre as { model?: string }).model).toBe(stamped[0]!);
+    expect(JSON.stringify(sampled[0]!.args)).not.toContain(stamped[0]!); // the write named no model: the replay stamps it, as the primary did
+    // The compare child is another process: its gateway does not know the primary's model (in a serving brain it has none at all).
+    configureGateway({ ...requireConfig(), embedding_model: 'acme:another-model' });
+    try {
+      const { counts } = await replay(sampled);
+      expect(counts.family_comparable).toEqual({ content_chunks: 1 });
+      expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    } finally { resetGateway(); }
   }, 60_000);
   test('sealChunks', async () => {
     await comparedOnce('content_chunks', (w) => w.sealChunks(ALICE, [chunk(0, 'Alice runs the widget team.')]), () => primary.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.')], { deferSeal: true }));
@@ -220,6 +239,10 @@ describe('a compared member that cannot be copied is uncomparable with its reaso
   });
   test('chunk_embedding_column: a vector column the store does not keep', async () => {
     expect(await reasonOf((w) => w.upsertChunks(ALICE, [chunk(0, 'a')], { embeddingColumn: { name: 'embedding_voyage', dims: 1024 } } as never))).toEqual([['upsertChunks', 'uncomparable', 'chunk_embedding_column']]);
+  });
+  test('chunk_embedding_column: a brain whose config registers another embedding column (the Rust adapter refuses the write)', async () => {
+    await primary.setConfig('search_embedding_column', 'embedding_voyage');
+    expect(await reasonOf((w) => w.upsertChunks(ALICE, [chunk(0, 'a')]))).toEqual([['upsertChunks', 'uncomparable', 'chunk_embedding_column']]);
   });
   test('family_target_unreadable: a page id that is not a whole number', async () => {
     expect(await reasonOf((w) => w.addPageTagsById(1.5, ['x']))).toEqual([['addPageTagsById', 'uncomparable', 'family_target_unreadable']]);
