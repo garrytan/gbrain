@@ -24,7 +24,8 @@ The census comes from reading the code. It was not built or run against `cd8eac4
   An audience of several identities for a labelled-only member stops too, and so does an audience of several identities of ordinary
   members (row 32e-b-5, fail closed): the reader-based fact and page text is one readers test per identity, which the store has no form
   for. The floors (`storeFloorPolicy`, `storeRemoteFloor`) read no identity, so an audience is served by them. `test/rust-private-reads-policy.test.ts`
-  pins both, and `test/engine-parity/labelled-only-floor-stops.test.ts` stops a `listFactsSince` read of the plain audience.
+  pins both, and `test/engine-parity/labelled-only-floor-stops.test.ts` stops a `listFactsSince` read of each audience. For the labelled-only
+  audience PGLite and Postgres return `[]` by design (`withCallerAccess`, `labelledOnlyFactSql`, `privateProvenanceFilterUnderPolicy`), so the stop loses no facts.
 - `storePrivacyPolicy` (fact policy) stops at `private-provenance.ts:166`. `storePageTextPolicy` and `storePagePolicy`
   stop at `:271` after `judgeWidenedCaller` (`:293`).
 - `storeFloorPolicy` (the remote provenance floor) serves a labelled-only grant and a caller record that holds a pending folder prefix (row 32e-b-5, `matchFloorRecord` in `private-provenance.ts`), and an owner read; it stops for a labelled-only audience of several identities.

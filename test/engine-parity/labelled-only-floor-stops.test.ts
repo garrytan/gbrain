@@ -138,7 +138,9 @@ describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a
       const rows = await withCallerAccess(audience as never, () => engine.listFactsSince('default', new Date(0), { excludePrivate: true, visibility: ['world'], limit: 50 } as never));
       return rows.map(r => String(r.fact)).sort();
     };
-    // The audience reads what every identity may read: neither of the two together reads a fact on a member page or an open page.
+    // PGLite and Postgres answer [] by construction (by design, fail closed): withCallerAccess sets identity to [] for an audience of
+    // more than one, labelledOnlyFactSql admits only the actor's own page or a provenance page naming an audience member, and
+    // privateProvenanceFilterUnderPolicy judges that page with the empty identity, which hides every page with readers or a rule.
     const answers = await eachMode(engine, async () => ({ facts: await attempt(backend, refusals, [], audienceRead) }));
     return finish(refusals, answers);
   });
