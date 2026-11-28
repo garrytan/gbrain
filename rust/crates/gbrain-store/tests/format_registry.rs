@@ -140,7 +140,7 @@ fn format_version_is_the_last_shipped_row() {
 /// `format::LOG_FORMAT_VERSION`, the `opt-in` row of rust/docs/store/format.md, and this pin. A
 /// bump that misses one of them fails here (the pin) or in
 /// `the_only_opt_in_format_is_the_commit_log_format` (the row).
-const LOG_FORMAT_PIN: u32 = 16;
+const LOG_FORMAT_PIN: u32 = 18;
 
 #[test]
 fn the_commit_log_format_number_is_pinned_once_and_matches_its_registry_row() {
