@@ -361,9 +361,10 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     const ACME = { slug: 'companies/acme-example', source_id: 'default' };
     const post = (ev: WriteEvent, i = 0) => (ev.post as { pages: Array<Record<string, unknown>> }).pages[i]!;
     const NINE: Array<{ op: string; act: (e: BrainEngine, sampled: (n: number) => Promise<void>) => Promise<unknown>; changed: (p: BrainEngine) => Promise<boolean>; tamper: (ev: WriteEvent) => void }> = [
-      { op: 'softDeletePage', act: (e) => e.softDeletePage(ALICE.slug, { sourceId: 'default' }),
+      // The soft deletes run with the seed link removed first: a soft delete of a page with a link is never compared (links_not_compared).
+      { op: 'softDeletePage', act: async (e) => { await primary().executeRaw('DELETE FROM links'); return e.softDeletePage(ALICE.slug, { sourceId: 'default' }); },
         changed: async (p) => (await p.getPage(ALICE.slug, { includeDeleted: true }))?.deleted_at != null, tamper: (ev) => { post(ev).deleted_at = null; } },
-      { op: 'softDeletePages', act: (e) => e.softDeletePages([ALICE.slug, ACME.slug], { sourceId: 'default' }),
+      { op: 'softDeletePages', act: async (e) => { await primary().executeRaw('DELETE FROM links'); return e.softDeletePages([ALICE.slug, ACME.slug], { sourceId: 'default' }); },
         changed: async (p) => (await p.getPage(ACME.slug, { includeDeleted: true }))?.deleted_at != null, tamper: (ev) => { post(ev, 1).deleted_at = null; } },
       { op: 'refreshPageBody', act: (e) => e.refreshPageBody(ALICE.slug, 'default', 'Alice now runs the gadget team.', '', 'hash-after-refresh'),
         changed: async (p) => (await p.getPage(ALICE.slug))?.compiled_truth === 'Alice now runs the gadget team.', tamper: (ev) => { post(ev).compiled_truth = 'Not what Rust wrote'; } },
@@ -446,6 +447,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await e.refreshPageBody('people/never-example', 'default', 'x', '', 'h'); await sampled(2);
         await e.setPageEmbeddingSignature('people/never-example', { signature: 'm:1' }); await sampled(3);
         await e.markPagesExtractedBatch([{ slug: 'people/never-example', source_id: 'default' }], '2026-11-02T00:00:00.000Z'); await sampled(4);
+        await primary().executeRaw('DELETE FROM links'); // a soft delete of a page with a link is never compared (links_not_compared)
         await e.softDeletePages([ALICE.slug, 'people/never-example'], { sourceId: 'default' });
       }, 5);
       expect(out.tally).toMatchObject({ comparable: 1, unexplained_difference: 0, uncomparable: 4, uncomparable_by_reason: { target_absent: 4 } });
@@ -696,6 +698,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     const b1InTransactions = async (): Promise<WriteEvent[]> => {
       await ctx.reset();
       await fillSeedFixture(primary());
+      await primary().executeRaw('DELETE FROM links'); // a soft delete of a page with a link is never compared (links_not_compared)
       const { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => { await tx.softDeletePage('people/alice-example', { sourceId: 'default' }); });
       await until(() => inbox.length >= 1);

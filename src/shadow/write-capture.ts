@@ -12,7 +12,7 @@ import { DIGEST_SESSION_SETTINGS, digestQuery } from '../core/persistence/gradua
 import { CAPTURE_BUDGET_BYTES, encodeArgs, encodeValue } from './codec.ts';
 import { pageSearchVectorSql } from '../core/fts-language.ts';
 import { relationRead } from './seed.ts';
-import { footprint, ID_TARGET_WRITES, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
+import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, temporalLinkWrite, WRITE_SAMPLE_FORMAT, writeFamily, writeReturn, type LinksAmongRead, type PageRef, type PreImage, type StateColumnsRead, type WriteEvent } from './write-compare.ts';
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
@@ -112,6 +112,13 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     };
     const pages = await rowsOf('pages', '(t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))', [targets.map((t) => t.source), targets.map((t) => t.slug)], MAX_PRE_PAGES);
     const ids = pages.map((p) => p.k0!);
+    // A soft-deleted page's links (to, from, or authored by it) are left out of the read-back on both sides (readLinksAmong reads links among live pages):
+    // a replay that destroyed them would read back the same, so a soft delete of a page with any link is not compared.
+    if (SOFT_DELETE_WRITES.has(op) && !fence && ids.length) {
+      live();
+      const [linked] = await tx.executeRaw<{ n: number }>('/* shadow write preimage */ SELECT 1 AS n FROM links t WHERE t.from_page_id::text = ANY($1::text[]) OR t.to_page_id::text = ANY($1::text[]) OR t.origin_page_id::text = ANY($1::text[]) LIMIT 1', [ids]);
+      if (linked) throw new Error('links_not_compared');
+    }
     // A deleted page also clears itself as the origin of links between other pages (links.origin_page_id ON DELETE SET NULL): those links are read too.
     const touching = op === 'deletePage' ? 't.from_page_id::text = ANY($1::text[]) OR t.to_page_id::text = ANY($1::text[]) OR t.origin_page_id::text = ANY($1::text[])'
       : `t.from_page_id::text = ANY($1::text[]) ${op === 'removeLinksByPagesAndSource' ? 'OR' : 'AND'} t.to_page_id::text = ANY($1::text[])`;
@@ -273,7 +280,7 @@ const settledWithin = async (calls: Promise<void>[], ms: number): Promise<boolea
   let timer: ReturnType<typeof setTimeout> | undefined;
   try { return await Promise.race([Promise.all(calls).then(() => true), new Promise<boolean>((resolve) => { timer = setTimeout(() => resolve(false), ms); })]); } finally { clearTimeout(timer); }
 };
-const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state']);
+const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay', 'target_unresolved', 'temporal_state', 'links_not_compared']);
 
 /**
  * The pages a sampled write touches, exactly, or a throw (`target_unresolved`): the pages its arguments name, or for a write that names them by id (ID_TARGET_WRITES) the live pages of that source
@@ -318,41 +325,69 @@ export const readLinksAmong = (engine: BrainEngine): LinksAmongRead => async (re
 };
 
 /**
- * The read-back of a sampled write on the primary, after it returns: on Postgres in one read-only transaction that the database ends at PREIMAGE_TIMEOUT_MS (a lock a migration holds
+ * The read-back of a sampled write on the primary, after it returns: on Postgres in one read-only REPEATABLE READ transaction (its statements see one snapshot, so a
+ * page's body and its state columns, read by two statements, never come from two commits) that the database ends at PREIMAGE_TIMEOUT_MS (a lock a migration holds
  * cannot keep it, or the pool connection under it, waiting), with the links read bounded (readLinksAmong).
  */
-const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRef[], set: PageRef[]): Promise<{ pages: unknown[]; links: unknown[] }> => {
+export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRef[], set: PageRef[]): Promise<{ pages: unknown[]; links: unknown[] }> => {
   const read = (on: BrainEngine) => readBack(on, targets, set, readStateColumns(on), { op, links: readLinksAmong(on) });
   // Only Postgres has other connections a lock can hold this read behind (an embedded brain has one, and samples no writes in production).
   if (!hasCapability(engine, 'postgres_admin')) return read(engine);
-  return engine.transaction(async (tx) => { await digestQuery(tx)(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`); return read(tx); }, { readOnly: true });
+  return engine.transaction(async (tx) => {
+    await digestQuery(tx)('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ'); // the first statement: the snapshot is taken at the first read after it
+    await digestQuery(tx)(`SET LOCAL statement_timeout = ${PREIMAGE_TIMEOUT_MS}`);
+    return read(tx);
+  }, { readOnly: true });
 };
+
+const EXACT_BUILT_INS: ReadonlySet<object> = new Set([Date.prototype, Map.prototype, Set.prototype, ArrayBuffer.prototype, DataView.prototype,
+  ...[Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array].map((t) => t.prototype)]);
 
 /**
  * The argument list as the caller passed it, copied when the call is made, and whether the copy is whole. A call the hold point queues, and a sampled write whose
  * primary waits for its preimage read, run later than the caller made them, so a caller that changes its argument objects meanwhile must not change what they write.
- * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), Dates, Maps, Sets, buffers and typed arrays.
+ * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), Dates, Maps, Sets, buffers and typed arrays
+ * of the built-in classes themselves (a subclass, or one with properties added, is not copied: it would lose what it adds).
  * Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else (a class instance,
  * an object with getters, a value a read throws on) cannot be copied: it is passed as the caller gave it and the copy is not whole (`complete` false).
+ * `pin`: a call that must wait with such arguments (TxScope.abandon cannot open a gate whose read is already running) takes them as they read now instead: a class
+ * instance or an object with getters becomes an object of the same prototype holding, as plain values, each of its own properties and each getter of its prototype
+ * chain read once (shadowing the getter). Only a value whose read throws leaves the copy not whole. A method that reads a private field of its object fails on such a copy.
  */
-export function copyArgs(args: unknown[]): { args: unknown[]; complete: boolean } {
+export function copyArgs(args: unknown[], pin = false): { args: unknown[]; complete: boolean } {
   const seen = new Map<object, unknown>();
   let complete = true;
   const copy = (v: unknown): unknown => {
     if (v === null || typeof v !== 'object') return v; // a function is shared by intent
     if (seen.has(v)) return seen.get(v);
+    const proto = Object.getPrototypeOf(v);
+    if (typeof AbortSignal !== 'undefined' && v instanceof AbortSignal) return v;
+    // A built-in is copied only as itself: a subclass (a Date that serializes as a calendar date) or one with added properties would lose what it adds, and its
+    // internal slots cannot be pinned. A promise is never copied.
+    if (v instanceof Date || v instanceof Map || v instanceof Set || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || v instanceof Promise) {
+      const exact = Buffer.isBuffer(v) ? proto === Buffer.prototype : EXACT_BUILT_INS.has(proto);
+      if (!exact || Reflect.ownKeys(v).some((k) => typeof k !== 'string' || !/^\d+$/.test(k))) { complete = false; return v; }
+    }
     if (v instanceof Date) { const out = new Date(v.getTime()); seen.set(v, out); return out; }
     if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : (v as unknown as { slice(): unknown }).slice(); seen.set(v, out); return out; }
     if (v instanceof ArrayBuffer) { const out = v.slice(0); seen.set(v, out); return out; }
-    if (typeof AbortSignal !== 'undefined' && v instanceof AbortSignal) return v;
     if (v instanceof Map) { const out = new Map(); seen.set(v, out); for (const [k, x] of v) out.set(copy(k), copy(x)); return out; }
     if (v instanceof Set) { const out = new Set(); seen.set(v, out); for (const x of v) out.add(copy(x)); return out; }
-    const proto = Object.getPrototypeOf(v);
     const plain = Array.isArray(v) ? proto === Array.prototype : proto === Object.prototype || proto === null;
-    if (!plain) { complete = false; return v; }
     const descriptors = Object.getOwnPropertyDescriptors(v) as Record<string | symbol, PropertyDescriptor>;
     const keys = Reflect.ownKeys(descriptors);
-    if (keys.some((k) => !('value' in descriptors[k as string]!))) { complete = false; return v; }
+    if (!plain || keys.some((k) => !('value' in descriptors[k as string]!))) {
+      if (!pin || Array.isArray(v)) { complete = false; return v; }
+      const out: object = Object.create(proto);
+      seen.set(v, out);
+      for (const k of keys) { const d = descriptors[k as string]!; Object.defineProperty(out, k, { value: copy('value' in d ? d.value : Reflect.get(v, k)), writable: true, enumerable: d.enumerable, configurable: true }); }
+      for (let p = proto; p && p !== Object.prototype; p = Object.getPrototypeOf(p)) {
+        for (const [k, d] of Object.entries(Object.getOwnPropertyDescriptors(p))) {
+          if (d.get && !Object.prototype.hasOwnProperty.call(out, k)) Object.defineProperty(out, k, { value: copy(Reflect.get(v, k)), writable: true, enumerable: false, configurable: true });
+        }
+      }
+      return out;
+    }
     const out: object = Array.isArray(v) ? new Array((v as unknown[]).length) : Object.create(proto);
     seen.set(v, out);
     for (const k of keys) {
@@ -386,6 +421,12 @@ function judge(sc: Scope, s: TxSample): string | null {
   return null;
 }
 
+/** What the primary write returned, as the sample compares it, read when it returns: its caller holds the result next and may change it (a slug popped off the list). */
+type Kept = { said: { affected?: number; returned?: unknown }; revision?: unknown };
+const keep = (name: string, result: unknown): Kept | undefined => {
+  try { return { said: writeReturn(name, result), revision: name === 'putPage' ? (result as { knowledge_revision?: unknown } | null | undefined)?.knowledge_revision : undefined }; } catch { return undefined; } // the shadow never fails a write
+};
+
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
 export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []): WriteSampler {
   const random = o.random ?? Math.random;
@@ -414,10 +455,12 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const reading = new Set<{ abandoned: boolean; done: Promise<void> }>();
   /** Off the request path, and nothing in it may escape: an encode that throws (a segmented page's body getters) is one more uncomparable sample. */
   /** `own`: how much the sampled write itself moves the write counter (one follow batch; none in a transaction the follower does not see), so only a move beyond it is another write. */
-  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, result: unknown, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
+  const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, kept: Kept | undefined, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
     const sample = { abandoned: false, done: Promise.resolve() };
     sample.done = (async () => {
       try {
+        if (!kept) throw new Error('result_unreadable');
+        const result = { knowledge_revision: kept.revision };
         const back = await boundedReadBack(engine, name, targets, pageSet(targets, pre));
         const after = o.generation?.();
         // A brain other processes can write (not PGLite, whose single-writer file lock rules them out) needs the data fence (write-compare.ts). The counter (this process's writes to pages or links, whichever rows) keeps deciding
@@ -428,7 +471,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         const fence = hasCapability(engine, 'postgres_admin') ? await fenced(engine, name, args, targets, pre, result, back, pin?.revision) : undefined;
         const pinMoved = pin !== undefined && readBackText(encodeValue({ pages: [back.pages[0]], links: [] })) !== pin.text;
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
-        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...writeReturn(name, result), ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
+        if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
@@ -441,7 +484,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
    * arguments cannot be copied (TxScope.abandon): it must not wait behind the gate holding caller-owned objects, so the write gives up its sample and is sent as soon as
    * no savepoint is open (at once before the preimage read starts, which waits one turn of the event loop for the calls made right after it).
    */
-  const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown): Promise<unknown> => {
+  const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown, changed: () => boolean): Promise<unknown> => {
     const s: TxSample = { at: scope.log.length, key: pageKey(name, args), op: name };
     scope.samples.push(s);
     const ahead = [...scope.running];
@@ -484,7 +527,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const { value } = await fired;
       let result: unknown;
       try { result = await value; } catch (error) { s.bad ??= 'primary_write_failed'; throw error; }
-      if (pre && !s.bad) { const copy = pre; s.read = (then) => readBackAndSend(scope.root, name, args, encoded, targets, copy, result, before, then, s.pin, scope.followed ? 1 : 0); }
+      if (changed()) s.bad ??= 'args_changed';
+      if (pre && !s.bad) { const copy = pre; const kept = keep(name, result); s.read = (then) => readBackAndSend(scope.root, name, args, encoded, targets, copy, kept, before, then, s.pin, scope.followed ? 1 : 0); }
       return result;
     })();
   };
@@ -511,11 +555,18 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name) }); return run(); }
         const copied = copyArgs(args); // before the first await: the primary call and the sample both take the arguments as they were when the call was made
         if (!copied.complete) { uncomparable(name, 'uncopyable_args'); return run(); } // a caller-owned object it cannot copy: sent at once, as given, never delayed
-        callArgs = copied.args;
-        args = callArgs;
+        // A late reader (LATE_READERS) reads its arguments after its own first await, so its primary call gets the caller's own: what it writes is what it writes with
+        // sampling off. The sample keeps the copy and is not compared when the arguments changed before the write returned (the primary may have read the change).
+        const late = LATE_READERS.has(name);
+        if (!late) callArgs = copied.args;
+        args = copied.args;
+        const changed = (): boolean => {
+          if (!late) return false;
+          try { const now = copyArgs(callArgs); return !now.complete || JSON.stringify(encodeArgs(now.args, { left: CAPTURE_BUDGET_BYTES })) !== JSON.stringify(encodeArgs(args, { left: CAPTURE_BUDGET_BYTES })); } catch { return true; }
+        };
         const scope = ctx.inTransaction && !ctx.nested ? ctx.scope as Scope | undefined : undefined; // every pilot write of an outermost transaction is compared after its commit
         if (ctx.inTransaction && !scope) { uncomparable(name, 'in_transaction'); return run(); }
-        if (scope) return inTransaction(scope, ctx.engine, name, args, run);
+        if (scope) return inTransaction(scope, ctx.engine, name, args, run, changed);
         if (!knownOptions(name, args)) { uncomparable(name, 'unknown_option'); return run(); }
         return (async () => {
           let encoded: unknown[]; let pre: PreImage; let targets: PageRef[] = [];
@@ -536,7 +587,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
           }
           let result: unknown;
           try { result = await run(); } catch (error) { uncomparable(name, 'primary_write_failed'); throw error; }
-          readBackAndSend(ctx.engine, name, args, encoded, targets, pre, result, before);
+          if (changed()) { uncomparable(name, 'args_changed'); return result; }
+          readBackAndSend(ctx.engine, name, args, encoded, targets, pre, keep(name, result), before);
           return result;
         })();
       };

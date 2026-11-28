@@ -29,6 +29,7 @@ import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
 import { copyArgs, type TxScope, type WriteSampler } from './write-capture.ts';
+import { LATE_READERS } from './write-compare.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
 
 export interface ShadowSink {
@@ -217,7 +218,7 @@ function renderValue(before: string, value: unknown, state: RenderState, options
  * it is wrapped then (`lazy`): one built as a fragment of another query is never sent on its own, and its text is what postgres.js sends (taggedText). Every other member is
  * the driver's own, called on the driver and keeping its own properties.
  */
-function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], send: () => unknown) => unknown): object {
+function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], send: (params: unknown) => unknown) => unknown): object {
   const raw = handle as Record<PropertyKey, any> & ((...args: unknown[]) => unknown);
   /**
    * Routes a postgres.js query through the wrapping when it is sent. Every way to send one (`await`, `.then`, `.catch`, `.finally`, `.execute()`,
@@ -234,12 +235,16 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       query.executed = true;
       const done = settledOf(query);
       let sent = false;
+      let values: unknown[] | undefined; // the query's values as postgres.js reads them, kept for a send the hold point delays
       const send = (): Promise<unknown> => {
-        if (!sent) { sent = true; void Promise.resolve().then(() => query.handler(query)); }
+        if (!sent) { sent = true; if (values) query.args = values; void Promise.resolve().then(() => query.handler(query)); }
         return done;
       };
       try {
         const routed = query.onlyDescribe ? asRaw(DESCRIBED_SQL, [], send) : asRaw(text, params, send);
+        // Held (not sent yet): postgres.js reads the values one microtask after the query is sent, so they are copied then; a caller that changes them while the
+        // statement waits changes nothing it sends. Values the copy cannot take (a fragment of another query) are sent as they are then.
+        if (!sent) void Promise.resolve().then(() => { if (sent || !Array.isArray(query.args)) return; const copied = copyArgs(query.args, true); if (copied.complete) values = copied.args; });
         // The wrapping's own outcome is the query's, which its caller holds; a wrapping that failed before the statement went out still sends it.
         if (isThenable(routed)) routed.then(undefined, () => { send(); }); else send();
       } catch { send(); }
@@ -255,9 +260,12 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       return asRaw(rendered.query, rendered.params, () => fn.call(raw, strings, ...values));
     };
     if (prop === 'unsafe') return function driverUnsafe(text: unknown, params?: unknown, ...rest: unknown[]) { const out = fn.call(raw, text, params, ...rest); return typeof text === 'string' ? lazy(out, text, Array.isArray(params) ? params : []) : out; };
-    // PGLite sends at the call: the statement goes through the wrapping before it is made.
+    // PGLite sends at the call: the statement goes through the wrapping before it is made, and is made with the values the hold point passes on (copied when the
+    // call was made, if the hold point delays it), so a caller that changes its values array while the statement waits changes nothing it sends.
     return function driverStatement(text: unknown, ...rest: unknown[]) {
-      return typeof text === 'string' ? asRaw(text, Array.isArray(rest[0]) ? rest[0] : [], () => fn.call(raw, text, ...rest)) : fn.call(raw, text, ...rest);
+      if (typeof text !== 'string') return fn.call(raw, text, ...rest);
+      const given = Array.isArray(rest[0]) ? rest[0] : undefined;
+      return asRaw(text, given ?? [], (params) => fn.call(raw, text, ...(given && Array.isArray(params) ? [params, ...rest.slice(1)] : rest)));
     };
   };
   const view = new Proxy(raw, {
@@ -433,15 +441,18 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const callback = hasFunctionArg(args);
     const caller = lane ? laneCall.getStore() : undefined; // the lane call this one is made from: a hold may let a nested transaction's own calls through
     // A call either gate holds runs later than it was made: it runs with its arguments as they were when it was made, copied now, so a caller that changes its objects
-    // meanwhile changes nothing it writes. Arguments that cannot be copied (a class instance, a getter) never wait behind a sampled write's gate: that write gives up
-    // its sample and opens the gate (TxScope.abandon) before this call queues; they still wait, as given, behind a follow pre-read, which holds a call either way.
-    let uncopyable = false;
-    if (scope?.gate || (lane && laneHeld(lane, caller))) { const copied = copyArgs(args); if (copied.complete) args = copied.args; else uncopyable = true; }
+    // meanwhile changes nothing it writes. Arguments that cannot be copied (a class instance, a getter) do not wait behind a sampled write's gate: that write gives up
+    // its sample and opens the gate (TxScope.abandon) before this call queues. When the gate cannot open yet (its read is running, until the statement ends) or a
+    // follow pre-read holds the call, the call waits with its arguments pinned as they read now (copyArgs `pin`). A late reader (LATE_READERS) reads its arguments
+    // after its own first await even with no shadow: it waits with the caller's own, so it writes what it would write with sampling off, the wait aside.
+    let uncopyable = false; let pinned = false;
+    if (!LATE_READERS.has(name as string) && (scope?.gate || (lane && laneHeld(lane, caller)))) { const copied = copyArgs(args); if (copied.complete) args = copied.args; else uncopyable = true; }
     if (scope) scope.inflight++; // counted from the call to the settling of its promise, queued ones included (beforeCommit pins nothing while one is open)
     const start = (): unknown => {
       for (let gate = scope?.gate; uncopyable && gate && scope!.abandon; gate = scope!.gate) { scope!.abandon(); if (scope!.gate === gate) break; } // a gate abandoned mid-read opens after its next statement
       // A held call starts later from whichever call opens its gate: bound to its own caller's async context, so request-scoped state (a stored slug spelling, a caller record) stays its own.
       const queue = scope?.gate ? scope.waiters : lane && laneHeld(lane, caller) ? lane.waiters : undefined;
+      if (queue && uncopyable && !pinned) { pinned = true; const copied = copyArgs(args, true); if (copied.complete) { args = copied.args; uncopyable = false; } }
       if (queue) return new Promise((resolve, reject) => { enqueue(queue, order, AsyncResource.bind(() => { try { resolve(start()); } catch (error) { reject(error); } }), caller); });
       // In the lane from before the member is entered (a callback member can run its callback at once), until it settles; its own pre-read finds this entry and does not wait for it.
       let settle!: () => void;
@@ -526,10 +537,10 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
 
   /**
    * Sends one driver statement (`send`) as if it were `executeRaw(text, params)`: the follower publishes its raw-SQL items, the sampler notes it, the writer observer
-   * marks the transaction, and the hold point keeps its place behind a running shadow pre-read. `params` serve only that look at the statement; `send` sends it as written.
+   * marks the transaction, and the hold point keeps its place behind a running shadow pre-read. `send` gets the values as the hold point passes them on (copied when the call was made, if it delays it).
    */
-  const asRaw = (target: E, text: string, params: unknown[], send: () => unknown): unknown =>
-    compose('executeRaw', function driverStatement() { return send(); }, target).call(target, text, params);
+  const asRaw = (target: E, text: string, params: unknown[], send: (params: unknown) => unknown): unknown =>
+    compose('executeRaw', function driverStatement(_text: unknown, passed: unknown) { return send(passed); }, target).call(target, text, params);
 
   const driverViews = new WeakMap<object, object>();
   const driverView = (handle: object, target: E): object => {

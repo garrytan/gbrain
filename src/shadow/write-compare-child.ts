@@ -110,7 +110,7 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       try { affected = await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
       // A write must return here what it returned there (how many rows it changed, the slugs a soft delete hid): equal rows with another return is a caller-visible difference.
       const mine = writeReturn(event.op, affected);
-      if (typeof event.affected === 'number' && typeof mine.affected === 'number' && mine.affected !== event.affected) return ['unexplained_difference'];
+      if (typeof event.affected === 'number' && mine.affected !== event.affected) return ['unexplained_difference']; // a missing count where the primary returned one disagrees too
       if ('returned' in event && JSON.stringify(mine.returned ?? null) !== JSON.stringify(event.returned ?? null)) return ['unexplained_difference'];
       const theirs = readBackText(encodeValue(await readBack(engine, targets, pageSet(targets, pre), columns, { op: event.op })));
       if (theirs !== readBackText(event.post)) return ['unexplained_difference'];

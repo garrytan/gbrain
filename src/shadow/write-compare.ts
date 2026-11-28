@@ -24,6 +24,13 @@ export const PILOT_WRITES: ReadonlySet<string> = new Set([
   'softDeletePage', 'softDeletePages', 'refreshPageBody', 'stripStaleFrontmatterKeys', 'setEmotionalWeightBatch', 'removeLinksByPagesAndSource',
   'markPagesExtractedBatch', 'markPagesAttendanceBlocked', 'setPageEmbeddingSignature',
 ]);
+
+/**
+ * Pilot writes that read their arguments after their own first await, so with sampling off a caller's change made after the call can still reach the write.
+ * Their primary call gets the caller's own arguments (never a copy), and a sample whose arguments changed before the write returned is `args_changed`.
+ * Every other pilot write reads its arguments as it is called, and its primary call gets the copy made then. Pinned by test (b) in shadow-write-compare.
+ */
+export const LATE_READERS: ReadonlySet<string> = new Set(['putPage', 'softDeletePages', 'stripStaleFrontmatterKeys']);
 /** Pilot writes that name their pages by id, not slug: the serving process looks the ids up and sends the pages with the sample (`WriteEvent.targets`). */
 export const ID_TARGET_WRITES: ReadonlySet<string> = new Set(['stripStaleFrontmatterKeys']);
 /** Most pages and links one sampled write copies; a bigger write is `uncomparable` (preimage_too_large). */
@@ -209,6 +216,11 @@ export function nothingToCompare(op: string, args: any[], targets: PageRef[], pr
   }
   const present = targets.filter((r) => idOf(r) !== null);
   if (op === 'removeLink' ? present.length < targets.length : present.length === 0) return 'target_absent';
+  // A signature stamp that writes the signature the page already holds changes nothing on either side (it returns no count to say so).
+  if (op === 'setPageEmbeddingSignature') {
+    const signature = (args[1] as { signature?: unknown } | undefined)?.signature;
+    return pre.pages.find((p) => p.source_id === targets[0]!.source && p.slug === targets[0]!.slug)?.embedding_signature === signature ? 'nothing_to_compare' : null;
+  }
   if (op === 'removeLink') {
     // The ends as the delete matches them (exact slugs, from the arguments: the target list holds a self-link's one page once); only an omitted type or source matches any, and a null source matches only a row with none.
     const [from, to] = removalEnds(args).map((r) => (r ? idOf(r) : null));

@@ -127,8 +127,14 @@ never a pass. With no shadow running, every criterion is `missing`.
    2 seconds, with every later call held behind the read so their statements keep their order. A call that does not finish in that time, or that runs a callback of its own (a nested
    transaction), is not waited for: nothing is read and the sample is `uncomparable` (`in_transaction_busy`), because that call's later statements would run inside the savepoint and be rolled back with it.
    A call held behind that read runs with its arguments as they were when it was made (a copy), so a caller that changes its objects after the call changes nothing the call writes. A call whose
-   arguments cannot be copied (a class instance, a getter) is never held behind a sampled write's read: that write gives up its sample (`in_transaction_busy`) and is sent first, and any sampled
-   write whose arguments cannot be copied is `uncomparable` (`uncopyable_args`) and runs as given.
+   arguments cannot be copied (a class instance, a getter, a Date or Map of a subclass) is never held behind a sampled write's read: that write gives up its sample (`in_transaction_busy`) and is sent first;
+   if that read is already running, the call waits with its arguments pinned as they read when it waited. Any sampled write whose arguments cannot be copied is `uncomparable` (`uncopyable_args`) and runs as given.
+   A statement sent on the transaction's driver handle while it is held is sent with the values it had when the driver would have read them. Three writes read their arguments after their
+   own first step even with sampling off (`putPage`, `softDeletePages`, `stripStaleFrontmatterKeys`): they run with the caller's own arguments, so they write what they would write without the
+   shadow, and a sample whose arguments changed before the write returned is `uncomparable` (`args_changed`). The residual: a change made while such a write waits behind a sampled write's read
+   reaches the write, as it can with sampling off, but the wait makes that window wider.
+   A soft delete (`softDeletePage`, `softDeletePages`) of a page with any link, to it, from it or made by it, is `uncomparable` (`links_not_compared`): the read-back reads only links among live pages,
+   so it could not see a replay that lost them. The read-back after a write reads in one snapshot (REPEATABLE READ) on Postgres.
    The outermost transaction's commit or rollback waits until every started sampled write has been sent, so a sampled write is never sent after its transaction ended; it also waits, at most
    2 seconds, for the calls its callback started and did not await. If one is still unfinished then, the transaction ends as it would without the shadow and the samples whose write had not finished are
    `uncomparable` (`drain_timeout`).

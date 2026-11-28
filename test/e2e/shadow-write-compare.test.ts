@@ -377,8 +377,9 @@ const ACME = 'companies/acme-example';
     expect(on).toEqual(off);
   }, 120_000);
 
-  // (b) Each pilot write, called right after a sampled write of the same transaction (so the hold point queues it) and with its argument objects changed at once:
-  // the primary ends with the same rows with sampling on as with sampling off. refreshPageBody takes only strings, which a caller cannot change.
+  // (b) Each pilot write, called right after a sampled write of the same transaction (so the hold point queues it) and with its argument objects changed at once,
+  // in both runs: the primary ends with the same rows with sampling on as with sampling off. A member that reads its arguments as it is called writes what the
+  // call passed; one that reads them after its first await (LATE_READERS) writes the change on both. refreshPageBody takes only strings, which a caller cannot change.
   type Pipelined = (tx: BrainEngine, change: boolean) => Promise<unknown>;
   const PIPELINED: Array<{ op: string; make: (e: BrainEngine) => Promise<Pipelined> }> = [
     { op: 'putPage', make: async () => (tx, change) => { const p = { type: 'person', title: 'Alice Example', compiled_truth: 'Alice runs the gadget team.', timeline: '' }; const call = tx.putPage(ALICE, p as never); if (change) p.compiled_truth = 'changed after the call'; return call; } },
@@ -401,7 +402,7 @@ const ACME = 'companies/acme-example';
     expect(PIPELINED.map((c) => c.op).sort()).toEqual([...PILOT_WRITES].sort());
   });
   for (const c of PIPELINED) {
-    test(`(b) ${c.op} queued behind a sampled write, its arguments changed after the call: the primary writes what the call passed, as sampling off does`, async () => {
+    test(`(b) ${c.op} queued behind a sampled write, its arguments changed after the call: the primary writes what sampling off writes`, async () => {
       const since = Date.now() - 1_000;
       const run = async (rate: 0 | 1) => {
         const f = await fresh();
@@ -409,7 +410,7 @@ const ACME = 'companies/acme-example';
           const call = await c.make(f.e);
           const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
           let failed = '';
-          try { await wrapped.transaction(async (tx: BrainEngine) => { await Promise.all([closeGate(tx), call(tx, rate === 1)]); }); } catch (error) { failed = String((error as Error)?.message); }
+          try { await wrapped.transaction(async (tx: BrainEngine) => { await Promise.all([closeGate(tx), call(tx, true)]); }); } catch (error) { failed = String((error as Error)?.message); }
           if (rate) await until(() => ofOp(inbox, c.op).length >= 1 && ofOp(inbox, 'setPageEmbeddingSignature').length >= (c.op === 'setPageEmbeddingSignature' ? 2 : 1));
           return { failed, state: await stateOf(f.e, since) };
         } finally { await f.close(); }
@@ -457,6 +458,204 @@ const ACME = 'companies/acme-example';
     }
   }, 120_000);
 
+  test('(c2) a write whose arguments hold a class instance, made while the sampled write ahead of it is already reading its preimage, writes what the caller passed', async () => {
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+        // Another connection holds the links table, so the sampled write's preimage read is still running when the next call is made.
+        let release!: () => void; const released = new Promise<void>((r) => { release = r; });
+        let locked!: () => void; const isLocked = new Promise<void>((r) => { locked = r; });
+        const locker = rate ? f.e.transaction(async (lk: BrainEngine) => { await lk.executeRaw('LOCK TABLE links IN ACCESS EXCLUSIVE MODE'); locked(); await released; }) : (locked(), Promise.resolve());
+        await isLocked;
+        const waiting = async () => Number((await f.e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+          WHERE NOT l.granted AND c.relname = 'links' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`))[0]!.n) >= 1;
+        await wrapped.transaction(async (tx: BrainEngine) => {
+          const gate = closeGate(tx);
+          if (rate) await untilAsync(waiting);
+          const row = new WeightRow(ALICE, 'default', 0.75);
+          const call = tx.setEmotionalWeightBatch([row as never]); row.slug = ACME;
+          release();
+          await Promise.all([gate, call]);
+        });
+        await locker;
+        if (rate) await until(() => ofOp(inbox, 'setEmotionalWeightBatch').length >= 1 && ofOp(inbox, 'setPageEmbeddingSignature').length >= 1);
+        return { weights: await weightsOf(f.e), samples: inbox.map((e) => [e.op, e.outcome ?? 'sample', e.reason ?? '']) };
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off.weights).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
+    expect(on.weights).toEqual(off.weights);
+    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args']);
+    expect(on.samples.find((s) => s[0] === 'setPageEmbeddingSignature')?.[1]).toBe('uncomparable'); // the read was abandoned: never compared
+  }, 120_000);
+
+  /** Holds the links table from another connection, so a sampled write's preimage read is still running while the test acts; `release` lets it go. */
+  const lockLinks = async (e: BrainEngine, on: boolean) => {
+    let release!: () => void; const released = new Promise<void>((r) => { release = r; });
+    let locked!: () => void; const isLocked = new Promise<void>((r) => { locked = r; });
+    const locker = on ? e.transaction(async (lk: BrainEngine) => { await lk.executeRaw('LOCK TABLE links IN ACCESS EXCLUSIVE MODE'); locked(); await released; }) : (locked(), Promise.resolve());
+    await isLocked;
+    const reading = async () => Number((await e.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation
+      WHERE NOT l.granted AND c.relname = 'links' AND l.database = (SELECT oid FROM pg_database WHERE datname = current_database())`))[0]!.n) >= 1;
+    return { locker, release, reading };
+  };
+
+  test('(r1) a write that reads its arguments as it is called, queued while the sampled write ahead of it reads its preimage and changed during the wait, writes what the caller passed', async () => {
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+        const lock = await lockLinks(f.e, rate === 1);
+        await wrapped.transaction(async (tx: BrainEngine) => {
+          const gate = closeGate(tx);
+          if (rate) await untilAsync(lock.reading);
+          const row = { slug: ALICE, source_id: 'default', weight: 0.75 };
+          const call = tx.setEmotionalWeightBatch([row]);
+          await new Promise((r) => setTimeout(r, 0)); // the call is waiting (with sampling on) when its caller changes the row
+          row.slug = ACME;
+          lock.release();
+          await Promise.all([gate, call]);
+        });
+        await lock.locker;
+        if (rate) await until(() => ofOp(inbox, 'setEmotionalWeightBatch').length >= 1);
+        return weightsOf(f.e);
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
+    expect(on).toEqual(off);
+  }, 120_000);
+
+  test('(r2) a sampled putPage whose arguments change before it returns writes the change, as with sampling off, and its sample is uncomparable (args_changed), outside and inside a transaction', async () => {
+    const run = async (rate: 0 | 1, inTx: boolean) => {
+      const f = await fresh();
+      try {
+        const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+        const p = { type: 'person', title: 'Alice Example', compiled_truth: 'as called', timeline: '' };
+        const write = (e: BrainEngine) => { const call = e.putPage(ALICE, p as never); p.compiled_truth = 'changed after the call'; return call; };
+        if (inTx) await wrapped.transaction(write); else await write(wrapped);
+        if (rate) await until(() => ofOp(inbox, 'putPage').length >= 1);
+        return { body: (await f.e.getPage(ALICE))!.compiled_truth, samples: ofOp(inbox, 'putPage').map((e) => [e.outcome ?? 'sample', e.reason ?? '']) };
+      } finally { await f.close(); }
+    };
+    for (const inTx of [false, true]) {
+      const off = await run(0, inTx); const on = await run(1, inTx);
+      expect(off.body).toBe('changed after the call'); // putPage reads its arguments after its first await
+      expect({ inTx, body: on.body }).toEqual({ inTx, body: off.body });
+      expect({ inTx, samples: on.samples }).toEqual({ inTx, samples: [['uncomparable', 'args_changed']] });
+    }
+  }, 120_000);
+
+  test('(r3) a driver statement queued while the sampled write ahead of it reads its preimage, its values array changed during the wait, sends what sampling off sends', async () => {
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped } = rate ? prod(f.e) : { wrapped: f.e };
+        const lock = await lockLinks(f.e, rate === 1);
+        await wrapped.transaction(async (tx: BrainEngine) => {
+          const gate = closeGate(tx);
+          if (rate) await untilAsync(lock.reading);
+          const params: unknown[] = [ALICE, '0.75'];
+          const sent = (tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe('UPDATE pages SET emotional_weight = $2 WHERE slug = $1', params);
+          const done = Promise.resolve(sent); // sent now: postgres.js reads the values one microtask later
+          await new Promise((r) => setTimeout(r, 0));
+          params[0] = ACME;
+          lock.release();
+          await Promise.all([gate, done]);
+        });
+        await lock.locker;
+        return weightsOf(f.e);
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
+    expect(on).toEqual(off);
+  }, 120_000);
+
+  test('(r4) a frontmatter date of a Date subclass is stored as the caller\'s own class writes it, and the sample is uncopyable_args', async () => {
+    class DayDate extends Date { override toJSON(): string { return this.toISOString().slice(0, 10); } }
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+        await wrapped.putPage('people/dora-example', { ...(page('Dora Example') as object), frontmatter: { met: new DayDate('2026-11-28T00:00:00.000Z') } } as never);
+        if (rate) await until(() => ofOp(inbox, 'putPage').length >= 1);
+        return { met: ((await f.e.getPage('people/dora-example'))!.frontmatter as Record<string, unknown>).met, samples: ofOp(inbox, 'putPage').map((e) => [e.outcome ?? 'sample', e.reason ?? '']) };
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off.met).toBe('2026-11-28');
+    expect(on.met).toEqual(off.met);
+    expect(on.samples).toEqual([['uncomparable', 'uncopyable_args']]);
+  }, 120_000);
+
+  test('(r5) a setPageEmbeddingSignature that stamps the signature the page already has changes nothing and is never comparable (nothing_to_compare)', async () => {
+    await primary().setPageEmbeddingSignature(ALICE, { sourceId: 'default', signature: 'model-a:1536' } as never);
+    const { inbox, wrapped } = prod();
+    await wrapped.setPageEmbeddingSignature(ALICE, { sourceId: 'default', signature: 'model-a:1536' } as never);
+    await until(() => inbox.length >= 1);
+    const tally = await compare(inbox);
+    expect({ comparable: tally.comparable, nothing: tally.uncomparable_by_reason.nothing_to_compare }).toEqual({ comparable: 0, nothing: 1 });
+  }, 120_000);
+
+  test('(r6) a caller that empties the slug list softDeletePages returned does not change what its sample says the write returned', async () => {
+    await primary().putPage('people/bob-example', page('Bob Example')); // no links: a soft delete of it is compared
+    const { inbox, wrapped } = prod();
+    const hid = await wrapped.softDeletePages(['people/bob-example'], { sourceId: 'default' });
+    expect(hid).toEqual(['people/bob-example']);
+    hid.pop();
+    await until(() => inbox.length >= 1);
+    expect(inbox[0]!.returned).toEqual(['people/bob-example']);
+    expect((await compare(inbox)).comparable).toBe(1);
+  }, 120_000);
+
+  test('(r7) a replay that returns no row count where the primary returned one is an unexplained difference, never comparable', async () => {
+    const { inbox, wrapped } = prod();
+    expect(await wrapped.setEmotionalWeightBatch([{ slug: ALICE, source_id: 'default', weight: 0.75 }])).toBe(1);
+    await until(() => inbox.length >= 1);
+    const { openRustEngine } = await import('../../src/core/rust-engine.ts');
+    const countless = (addon: unknown, path: string) => {
+      const e = openRustEngine({ addon: addon as never, databasePath: path }) as unknown as Record<string, any>;
+      return new Proxy(e, { get(t, prop) {
+        const v = Reflect.get(t, prop, t);
+        if (prop === 'setEmotionalWeightBatch') return async (...a: unknown[]) => { await v.apply(t, a); return undefined; };
+        return typeof v === 'function' ? v.bind(t) : v;
+      } });
+    };
+    const dir = tempDir(); const on = tallyOn(dir);
+    await settle(createWriteComparer({ dir, tally: on.tally, alive: () => true, load: { ok: true, addon: rust } as never, scratchRoot: tempDir(), openEngine: countless as never }), inbox);
+    const tally = on.counts();
+    expect({ comparable: tally.comparable, unexplained_difference: tally.unexplained_difference }).toEqual({ comparable: 0, unexplained_difference: 1 });
+  }, 120_000);
+
+  test('(r8) the read-back after a sampled write reads in one REPEATABLE READ snapshot: its first statement sets the isolation, and it reads the written rows', async () => {
+    const { boundedReadBack } = await import('../../src/shadow/write-capture.ts') as { boundedReadBack?: (e: BrainEngine, op: string, t: unknown[], s: unknown[]) => Promise<{ pages: unknown[] }> };
+    expect(typeof boundedReadBack).toBe('function');
+    const seen: string[] = [];
+    const proto = Object.getPrototypeOf(primary());
+    const realBegin = proto.transaction as (fn: (tx: BrainEngine) => unknown, o?: unknown) => Promise<unknown>;
+    const realRaw = proto.executeRaw as (q: string, p?: unknown[]) => Promise<unknown>;
+    let inside = false;
+    const begin = spyOn(proto, 'transaction').mockImplementation(async function (this: unknown, fn: (tx: BrainEngine) => unknown, o?: unknown) { return realBegin.call(this, async (tx: BrainEngine) => { inside = true; try { return await fn(tx); } finally { inside = false; } }, o); } as never);
+    const raw = spyOn(proto, 'executeRaw').mockImplementation(function (this: unknown, q: string, p?: unknown[]) { if (inside) seen.push(q.replace(/\s+/g, ' ').slice(0, 60)); return realRaw.call(this, q, p); } as never);
+    try {
+      const refs = [{ slug: ALICE, source: 'default' }];
+      const back = await boundedReadBack!(primary(), 'setEmotionalWeightBatch', refs, refs);
+      expect(back.pages.length).toBe(1);
+    } finally { raw.mockRestore(); begin.mockRestore(); }
+    expect(seen[0]).toBe('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+    expect(seen.length).toBeGreaterThan(2);
+  }, 120_000);
+
+  test('(r9) a soft delete of a page with a link is never comparable (links_not_compared): the read-back leaves out every link of a soft-deleted page', async () => {
+    const { inbox, wrapped } = prod();
+    expect(await wrapped.softDeletePage(ALICE, { sourceId: 'default' })).toEqual({ slug: ALICE }); // Alice has a member_of link to Acme
+    expect(await wrapped.softDeletePages([ACME], { sourceId: 'default' })).toEqual([ACME]);
+    await until(() => inbox.length >= 2);
+    expect(inbox.map((e) => [e.op, e.outcome ?? 'sample', e.reason ?? ''])).toEqual([['softDeletePage', 'uncomparable', 'links_not_compared'], ['softDeletePages', 'uncomparable', 'links_not_compared']]);
+  }, 120_000);
+
   test('#4 (p5) a sampled write that changed no row on the primary is uncomparable (nothing_to_compare), never comparable; one that changed a row still compares', async () => {
     const none = prod();
     expect(await none.wrapped.markPagesAttendanceBlocked([{ slug: ALICE, source_id: 'default', revision: randomUUID() }])).toBe(0); // a revision the page is not at: skipped
@@ -470,9 +669,11 @@ const ACME = 'companies/acme-example';
   }, 120_000);
 
   test('#3 (p5) a soft delete is compared on what it returned: a replay that returns something else is an unexplained difference, and one that hid nothing is never comparable', async () => {
+    const [BOB, CAROL] = ['people/bob-example', 'people/carol-example'];
+    for (const slug of [BOB, CAROL]) await primary().putPage(slug, page(slug)); // pages with no link: a soft delete of a page with one is never compared (r9)
     const { inbox, wrapped } = prod();
-    expect(await wrapped.softDeletePage(ALICE, { sourceId: 'default' })).toEqual({ slug: ALICE });
-    expect(await wrapped.softDeletePages([ACME], { sourceId: 'default' })).toEqual([ACME]);
+    expect(await wrapped.softDeletePage(BOB, { sourceId: 'default' })).toEqual({ slug: BOB });
+    expect(await wrapped.softDeletePages([CAROL], { sourceId: 'default' })).toEqual([CAROL]);
     await until(() => inbox.length >= 2);
     expect((await compare(inbox)).comparable).toBe(2);
     // The same samples, with only the primary's return changed: the rows still match, the return does not.
@@ -481,8 +682,8 @@ const ACME = 'companies/acme-example';
     expect({ comparable: liedTally.comparable, unexplained_difference: liedTally.unexplained_difference }).toEqual({ comparable: 0, unexplained_difference: 2 });
     // Soft-deleting pages already soft-deleted returns null and [] and changes nothing on either side.
     const again = prod();
-    expect(await again.wrapped.softDeletePage(ALICE, { sourceId: 'default' })).toBeNull();
-    expect(await again.wrapped.softDeletePages([ACME], { sourceId: 'default' })).toEqual([]);
+    expect(await again.wrapped.softDeletePage(BOB, { sourceId: 'default' })).toBeNull();
+    expect(await again.wrapped.softDeletePages([CAROL], { sourceId: 'default' })).toEqual([]);
     await until(() => again.inbox.length >= 2);
     const againTally = await compare(again.inbox);
     // The guard that books a write on an already soft-deleted page uncomparable takes these first: never comparable either way.
