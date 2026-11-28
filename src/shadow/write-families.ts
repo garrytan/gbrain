@@ -47,7 +47,7 @@ export const FAMILY_SKIPS: ReadonlyMap<string, { outcome: 'capability_missing' |
   ['stageSegmentChunks', { outcome: 'uncomparable', key: 'segment_chunks_not_seeded' }],
 ] as const);
 /** Reasons a family sample is uncomparable before it is sent (the family's own; the pilot's preimage reasons apply too). */
-export const FAMILY_REASONS: ReadonlySet<string> = new Set(['target_absent', 'chunk_embedding_column', 'family_target_unreadable', 'family_alias_columns', 'chunk_seal_partial']);
+export const FAMILY_REASONS: ReadonlySet<string> = new Set(['target_absent', 'chunk_embedding_column', 'family_target_unreadable', 'family_alias_columns', 'chunk_seal_partial', 'family_source_archived']);
 /** Most rows of one family a sample copies; a bigger write is uncomparable (`preimage_too_large`). */
 export const MAX_FAMILY_ROWS = 1_000;
 
@@ -62,8 +62,8 @@ export interface FamilyPre extends PreImage {
   table: FamilyTable; tags: Row[]; content_chunks: Row[]; page_aliases: Row[]; norms: string[]; target: { id: string; source: string; slug: string };
   /** Chunks only: the model the primary stamps on a chunk that names none (chunkModel); the replay stamps the same one (withChunkModel). */
   model?: string;
-  /** Aliases only: whether the target source was archived at the preimage; the primary alias read hides an archived source's rows (familySourceMoved). */
-  archived?: boolean;
+  /** The row version (`xmin`) of the target page's source at the preimage. Any change to that row before the read-back makes the sample `moved` (familySourceMoved): a source delete cascades to the page's chunks, tags and aliases, and the primary alias read hides an archived source's rows. */
+  sourceVersion?: string;
 }
 
 const opts = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' ? v as Record<string, unknown> : {});
@@ -180,16 +180,20 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
     const target = { id: page.k0!, source: page.source_id ?? 'default', slug: page.slug ?? '' };
     const pages = [page];
     const empty: Row[] = [];
-    let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = []; let model: string | undefined; let archived: boolean | undefined;
+    let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = []; let model: string | undefined; let sourceVersion: string | undefined;
     if (t.table === 'content_chunks') {
       chunks = await rowsOf('content_chunks', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
       if (t.sealed && chunks.length) throw new Error('chunk_seal_partial');
       live(); model = await chunkModel(tx);
     }
+    const state = await sourceState(tx, target.source);
+    if (!state) throw new Error('target_absent');
+    // The scratch store's source is active: an archived one, whose aliases the primary read hides, cannot be reproduced there.
+    if (t.table === 'page_aliases' && state.archived) throw new Error('family_source_archived');
+    sourceVersion = state.version;
     if (t.table === 'tags') tags = await rowsOf('tags', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
     if (t.table === 'page_aliases') {
       live();
-      archived = await sourceArchived(tx, target.source);
       const own = await tx.executeRaw<{ alias_norm: string }>(`/* shadow write preimage */ SELECT alias_norm FROM page_aliases WHERE source_id = $1 AND slug = $2 AND origin = 'frontmatter' LIMIT ${MAX_FAMILY_ROWS + 1}`, [target.source, target.slug]);
       if (own.length > MAX_FAMILY_ROWS) throw new Error('preimage_too_large');
       norms = [...new Set([...own.map((r) => r.alias_norm), ...(t.norms ?? [])])].sort();
@@ -204,7 +208,7 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
     const named = [...new Set(pages.map((p) => p.source_id ?? 'default'))].filter((id) => id !== 'default');
     const sources = named.length ? await rowsOf('sources', 't.id::text = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
     const bare = (rows: Row[]): Row[] => rows.map(({ k0: _key, ...rest }) => rest);
-    return { table: t.table, sources: bare(sources), pages: bare(pages), links: [], tags: bare(tags), content_chunks: bare(chunks), page_aliases: bare(aliases), norms, target, ...(model === undefined ? {} : { model }), ...(archived === undefined ? {} : { archived }) };
+    return { table: t.table, sources: bare(sources), pages: bare(pages), links: [], tags: bare(tags), content_chunks: bare(chunks), page_aliases: bare(aliases), norms, target, ...(model === undefined ? {} : { model }), ...(sourceVersion === undefined ? {} : { sourceVersion }) };
   };
   return within ? inSavepoint(within, read) : root.transaction(read, { readOnly: true });
 }
@@ -279,14 +283,19 @@ const aliasAnswer = (answer: Map<string, Array<{ slug: string; source_id: string
 /** A tag's claim as both answers name it: `frontmatter` (import-owned), `added`, or `null` (a legacy row with no claim). */
 const tagClass = (source: string | null): string | null => (source === null ? null : source === 'frontmatter' ? 'frontmatter' : 'added');
 
-const sourceArchived = async (engine: BrainEngine, source: string): Promise<boolean> =>
-  (await engine.executeRaw<{ archived: unknown }>('/* shadow write read-back */ SELECT archived FROM sources WHERE id = $1', [source]))[0]?.archived === true;
+/** A source's archive flag and row version (`xmin`, which every update of the row changes), or null when the row is gone. */
+const sourceState = async (engine: BrainEngine, source: string): Promise<{ archived: boolean; version: string } | null> => {
+  const [row] = await engine.executeRaw<{ archived: unknown; version: unknown }>('/* shadow write read-back */ SELECT archived, xmin::text AS version FROM sources WHERE id = $1', [source]);
+  return row ? { archived: row.archived === true, version: String(row.version) } : null;
+};
 /**
- * True when an alias sample's source was archived or restored since its preimage. The primary alias read hides an archived source's rows and the scratch copy keeps the
- * preimage's source, so the answers would differ for a reason outside the write: the sample is `moved`. Read after the read-back, so any change before it is seen. Other families: false.
+ * True when a family sample's source row changed in any way since its preimage, by any process: an archive, a restore, or both (the version moves even when the flag ends
+ * where it began), or the row is gone (a source delete cascades to the page's chunks, tags and aliases). The primary alias read hides an archived source's rows and the scratch
+ * copy keeps the preimage's source, so the answers could differ for a reason outside the write: the sample is `moved`. Read after the read-back, so any change before it is seen.
  */
 export async function familySourceMoved(engine: BrainEngine, pre: FamilyPre): Promise<boolean> {
-  return pre.table === 'page_aliases' && (await sourceArchived(engine, pre.target.source)) !== (pre.archived === true);
+  const now = await sourceState(engine, pre.target.source);
+  return !now || (pre.table === 'page_aliases' && now.archived) || now.version !== pre.sourceVersion;
 }
 
 /** The read-back of a family write on the primary: the typed read, and for tags the claim of each tag read from the table. Never writes. */

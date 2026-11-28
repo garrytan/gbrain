@@ -292,6 +292,12 @@ describe('a compared member that cannot be copied is uncomparable with its reaso
     await primary.executeRaw(`UPDATE page_aliases SET alias_text = 'Ally' WHERE alias_norm = 'ally'`);
     expect(await reasonOf((w) => w.setPageAliases(ALICE, 'default', ['ally']))).toEqual([['setPageAliases', 'uncomparable', 'family_alias_columns']]);
   });
+  test('family_source_archived: an alias write to a source that is already archived (the primary alias read hides it, the scratch store cannot)', async () => {
+    await primary.executeRaw(`UPDATE sources SET archived = true WHERE id = 'default'`);
+    try {
+      expect(await reasonOf((w) => w.setPageAliases(ALICE, 'default', ['ally']))).toEqual([['setPageAliases', 'uncomparable', 'family_source_archived']]);
+    } finally { await primary.executeRaw(`UPDATE sources SET archived = false WHERE id = 'default'`); }
+  });
   test('soft_deleted_page: the page is soft-deleted', async () => {
     await primary.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = $1`, [ALICE]);
     expect(await reasonOf((w) => w.addTag(ALICE, 'x'))).toEqual([['addTag', 'uncomparable', 'soft_deleted_page']]);
@@ -373,6 +379,30 @@ describe('a compared member that cannot be copied is uncomparable with its reaso
     const { counts } = await replay(sampled);
     expect(counts.uncomparable_by_reason).toEqual({ moved: 1 });
     expect(counts.family_unexplained_difference ?? {}).toEqual({});
+  }, 60_000);
+  test('a source archived and restored after an alias write marks the sample moved, though the flag ends where it began', async () => {
+    const { inbox, wrapped, settle } = rig();
+    try {
+      await wrapped.transaction(async (tx) => {
+        await tx.setPageAliases(ALICE, 'default', ['ally']);
+        await tx.executeRaw(`UPDATE sources SET archived = true WHERE id = 'default'`);
+        await tx.executeRaw(`UPDATE sources SET archived = false WHERE id = 'default'`);
+      });
+      await settle();
+    } finally { await primary.executeRaw(`UPDATE sources SET archived = false WHERE id = 'default'`); }
+    const sampled = sampledOf(inbox);
+    expect(sampled.map((e) => [e.op, e.moved])).toEqual([['setPageAliases', true]]);
+    const { counts } = await replay(sampled);
+    expect(counts.uncomparable_by_reason).toEqual({ moved: 1 });
+  }, 60_000);
+  test('a change to the source row of the page after a tag write marks the sample moved (a source delete would cascade to its tags)', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.addTag(ALICE, 'x'); await tx.executeRaw(`UPDATE sources SET name = name WHERE id = 'default'`); });
+    await settle();
+    const sampled = sampledOf(inbox);
+    expect(sampled.map((e) => [e.op, e.moved])).toEqual([['addTag', true]]);
+    const { counts } = await replay(sampled);
+    expect(counts.uncomparable_by_reason).toEqual({ moved: 1 });
   }, 60_000);
   test('a later alias write of another page makes an alias sample uncomparable', async () => {
     const { inbox, wrapped, settle } = rig();
