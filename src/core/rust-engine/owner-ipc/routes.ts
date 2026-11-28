@@ -253,6 +253,12 @@ export const OWNER_IPC_REMOTE_DENY: Readonly<Record<string, string>> = {
   getJob: 'returns the whole job row, the private queue owner token included, before the owner fence and the redaction',
   hasChunkImageVectors: 'an existence test over every chunk of the brain, private pages included, with no privacy argument',
   listGoogleSourceMembers: 'the Google account of every source and bound member ids across the brain, with no scope',
+  // Lane L3 S5: reached only by a write, a queue maintenance step or a host command, never by a remote read as a client frame.
+  listUnreviewedJobs: 'the submission authority of every live job, whoever queued it; only the worker and queue maintenance read it',
+  lockLegacyAccessTokens: 'token_hash of every legacy access token under a row lock; only auth migrate-legacy, a write the owner runs, reads it',
+  readLiveOauthClients: 'client_secret_hash of every live OAuth client; only client registration and grant writes, which run on the owner, read it',
+  readSharedSkillDeliveryBatch: 'a lock read keyed by a delivery token; only sync_brain, which a remote caller cannot send, reads it',
+  readSharedSkillMember: 'a FOR UPDATE read of a whole membership row; only join_brain and sync_brain, which a remote caller cannot send, read it',
 };
 
 /**

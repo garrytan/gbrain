@@ -834,7 +834,6 @@ listUnpreviewedTrustFacts	reached remotely only through run_doctor, which crosse
 listUnpricedDerivationModels	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listUnreadablePrivacyHoldIds	ruling A default
 listUnretiredPagesBySlugPattern	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
-listUnreviewedJobs	ruling A default
 listUnreviewedSyncTombstones	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 listUntiledSegmentedPageRows	no caller in src outside the engine and its tests: no operation reaches it
 listUntiledSegmentedPages	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
@@ -873,7 +872,6 @@ lockAllSourceRows	reached remotely only through run_doctor, which crosses whole:
 lockBodyStagingState	ruling A default
 lockEffectRow	ruling A default
 lockHeldConcept	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
-lockLegacyAccessTokens	ruling A default
 lockLiveConceptMembers	ruling A default
 lockLivePagesByKey	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 lockSegmentedGenerationPage	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
@@ -1137,7 +1135,6 @@ readLiveGenerationRow	ruling A default
 readLiveIdentityHolders	reached remotely only through run_doctor, which crosses whole: the brain server runs it as the owner (admin scope); no other remote operation reaches it
 readLiveJobIds	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readLiveMember	ruling A default
-readLiveOauthClients	ruling A default
 readLivePageBody	ruling A default
 readLivePageByPath	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readLivePageFrontmatter	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
@@ -1311,8 +1308,6 @@ readSegmentedRechunkPage	jobs and maintenance only: a worker, cycle phase or emb
 readSegmentedRewritePage	ruling A default
 readServerEncoding	ruling A default
 readSessionCursor	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
-readSharedSkillDeliveryBatch	ruling A default
-readSharedSkillMember	ruling A default
 readSharedSkillPolicyRow	ruling A default
 readSharedSkillRevision	ruling A default
 readSharedSkillServingEpoch	ruling A default
