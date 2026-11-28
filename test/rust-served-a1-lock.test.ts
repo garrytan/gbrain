@@ -34,7 +34,20 @@ const read = (rel: string) => readFileSync(join(ROOT, rel), 'utf8');
 const lines = read(PIN_FILE).split('\n').filter(line => line !== '' && !line.startsWith('#'));
 const [header, ...body] = lines;
 const rows = body.map(line => { const [member = '', hazard = '', ...rest] = line.split('\t'); return { member, hazard: hazard.trim(), extra: rest.length }; });
-const locked = rows.length > 0;
+/**
+ * The lock test's own list (coordinator rulings EMBER-L3:1408-PST item B1 and EMBER-L3:1420-PST item 2a, lane L3 S5): open paths
+ * that are not served typed reads, so they cannot be rows of the pin file, but that must also hold the lock. Each names the
+ * file and a marker the path still has; drop a row only in the commit that closes its path.
+ */
+const OPEN_PATHS: readonly { file: string; marker: string; hazard: string }[] = [
+  { file: 'src/core/grants/read-shared.ts', marker: 'engine.filterUnarchivedSourceIds(wanted)',
+    hazard: 'bearer-check filterUnarchivedSourceIds crosses outside withRemoteCaller (grants/read-shared.ts:92)' },
+  { file: 'src/core/ops/jobs.ts', marker: "'lock_token'",
+    hazard: "the list_jobs projection (LIST_JOB_FIELDS) can return a running job's lock_token to a remote caller" },
+  { file: 'src/core/ops/jobs.ts', marker: 'const { submission_authority: _authority, ...visible } = job;',
+    hazard: "publicJob keeps a running job's lock_token in get_job, get_job_progress and list_jobs answers to a remote caller" },
+];
+const locked = rows.length > 0 || OPEN_PATHS.length > 0;
 
 /** The members the page-id guard table of served/remote-member-policy.ts checks (read from its source). */
 function pageIdGuarded(): Set<string> {
@@ -61,7 +74,15 @@ describe('the A1 pin file', () => {
   });
 });
 
-describe('while the A1 pin file has rows, only the owner is admitted', () => {
+describe('the A1 open paths', () => {
+  test('each open path still has its marker and names a one-line hazard', () => {
+    const stale = OPEN_PATHS.filter(p => p.hazard.trim() === '' || p.hazard.includes('\n') || !read(p.file).includes(p.marker))
+      .map(p => `${p.file}: ${p.marker}`);
+    expect(stale).toEqual([]);
+  });
+});
+
+describe('while the A1 pin file or the open-path list has rows, only the owner is admitted', () => {
   const OWNER = 'owner-token-id';
   const ownerInfo = { principal: { kind: 'legacy_token', id: OWNER }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false };
   const admit = (info: Record<string, unknown>) => authenticateToken({} as never, 'presented-token', {
@@ -70,7 +91,7 @@ describe('while the A1 pin file has rows, only the owner is admitted', () => {
   const codeOf = (p: Promise<unknown>) => p.then(() => 'admitted', (e: unknown) => String((e as { reason?: string; code?: string }).reason ?? (e as { code?: string }).code));
 
   test('the v3 network admission refuses every principal that is not a listed, unnarrowed owner token', async () => {
-    if (!locked) return; // the lock holds only while the file has rows
+    if (!locked) return; // the lock holds only while the file or the open-path list has rows
     const refusals: Record<string, Record<string, unknown>> = {
       oauth_client: { ...ownerInfo, principal: { kind: 'oauth_client', id: OWNER } },
       unlisted_token: { ...ownerInfo, principal: { kind: 'legacy_token', id: 'someone-else' } },
@@ -93,7 +114,7 @@ describe('while the A1 pin file has rows, only the owner is admitted', () => {
   });
 
   test('the principal kinds are the two owner kinds, and no served module builds a remote floor or a store-built record', () => {
-    if (!locked) return; // the lock holds only while the file has rows
+    if (!locked) return; // the lock holds only while the file or the open-path list has rows
     expect(read('src/core/rust-engine/served/auth.ts')).toContain("kind: 'local_owner' | 'owner_token';");
     const dir = 'src/core/rust-engine/served';
     const hits = readdirSync(join(ROOT, dir)).filter(f => f.endsWith('.ts'))
@@ -102,7 +123,7 @@ describe('while the A1 pin file has rows, only the owner is admitted', () => {
   });
 
   test('a multi-user HTTP session opens only for the owner\'s own key', () => {
-    if (!locked) return; // the lock holds only while the file has rows
+    if (!locked) return; // the lock holds only while the file or the open-path list has rows
     expect(read('src/core/rust-engine/principal-session.ts')).toContain("only the brain owner\\'s own key is admitted for now");
     const scope = read('rust/crates/gbrain-store/src/scope.rs');
     expect(scope).toContain('let owner = store.live_owner_member()?.ok_or_else(refused)?;');
