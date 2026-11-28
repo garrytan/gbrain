@@ -369,7 +369,7 @@ src/core/company-brain/runtime.ts	execute_raw	14
 src/core/company-brain/status.ts	execute_raw	1
 src/core/company-brain/verification.ts	execute_raw	3
 src/core/config-db-merge.ts	execute_raw	1
-src/core/connection-manager.ts	sql_template	4	the direct pool's open probe reads its server identity (pg_control_system() system identifier, postmaster start) in a statement of its own, so a role that may not read it still opens the pool; the shadow seal trusts the direct pool's pids only when that identity is the primary's
+src/core/connection-manager.ts	sql_template	4	3 to 4: the server-identity read in the direct-pool open probe (pg_control_system() system identifier, postmaster start), its own statement so a role that may not read it still opens the pool; the shadow seal trusts the direct pool's pids only when that identity is the primary's (the lane owner's ruling readiness-10635:1310-PST)
 src/core/connectors/api-source.ts	execute_raw	2
 src/core/connectors/connector-hold-session.ts	execute_raw	1
 src/core/connectors/db-cursor.ts	execute_raw	2
