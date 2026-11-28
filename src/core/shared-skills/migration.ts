@@ -145,6 +145,13 @@ export async function runSharedSkillsMigration(ctx: OperationContext, options: {
         await pending('projection', sourcePolicy.reason);
         continue;
       }
+      // A source with no pages and no root has nothing to export (same test setup uses): no host work is owed.
+      const [pages] = await ctx.engine.executeRaw<{ present: boolean }>('SELECT EXISTS(SELECT 1 FROM pages WHERE source_id=$1) AS present', [source.id]);
+      if (!pages?.present) {
+        row.stages.push({ stage: 'inventory', status: 'complete', reason: 'no_pages: the source holds no pages, so there is nothing to export.' });
+        await persist();
+        continue;
+      }
       await pending('inventory', 'db_only_export_required: preview gbrain apply-migrations --migration 0.53.0 --export-db-only --content-root <new-root> --export-source ' + source.id + ' --dry-run --json; approve quiescence and backup choice before exporting. Memory stays available.');
       continue;
     }
