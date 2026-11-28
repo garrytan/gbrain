@@ -36,6 +36,7 @@ pub(crate) mod keyed_index;
 pub mod keys;
 pub mod keyspaces;
 pub mod kv;
+pub(crate) mod legacy_postings;
 pub mod link_slug_reads;
 pub mod links;
 pub mod occ_kv;
@@ -267,7 +268,12 @@ pub struct Store {
 /// a build with the `fjall` feature (never the addon's) keeps the records in a fjall database
 /// instead when `GBRAIN_RUST_BAKEOFF_STORE=fjall`.
 /// The record file of `dir`; with `create` false only one that is already there (never created).
-fn open_records_as(dir: &Path, concurrent: bool, create: bool) -> Result<Arc<dyn Kv>> {
+fn open_records_as(
+    dir: &Path,
+    concurrent: bool,
+    create: bool,
+    known: &[u32],
+) -> Result<Arc<dyn Kv>> {
     #[cfg(feature = "fjall")]
     if std::env::var("GBRAIN_RUST_BAKEOFF_STORE").is_ok_and(|v| v == "fjall") {
         let kv = fjall_kv::FjallKv::open_dir(&dir.join("records.fjall"))?;
@@ -284,10 +290,27 @@ fn open_records_as(dir: &Path, concurrent: bool, create: bool) -> Result<Arc<dyn
         redb_kv::RedbKv::open_existing_path(&path)?
     };
     Ok(if concurrent {
+        upgrade_before_occ(&kv, known)?;
         Arc::new(occ_kv::OccKv::new(kv)?)
     } else {
         Arc::new(kv)
     })
+}
+
+/// Runs a pending format upgrade on the record file itself, before the concurrent-writes layer
+/// wraps it. The upgrade is still one write transaction, but its writes go to the record file's
+/// own transaction instead of the concurrent layer's in-memory write set, which would hold every
+/// key the upgrade deletes until it commits (a format-14 upgrade over 2 million legacy postings
+/// peaked at about 1 GB that way, against about 150 MB here). A format this build does not open is
+/// left to `open_kv_in`, which refuses it.
+fn upgrade_before_occ(kv: &dyn Kv, known: &[u32]) -> Result<()> {
+    let stored: Option<StoredFormat> = get_json(&*kv.snapshot()?, &keys::meta("format"))?;
+    match stored {
+        Some(s) if known.contains(&s.format_version) && s.format_version < FORMAT_VERSION => {
+            upgrade_format(kv).map(|_| ())
+        }
+        _ => Ok(()),
+    }
 }
 
 /// How many times `Store::write` runs a transaction that keeps losing conflicts.
@@ -384,7 +407,12 @@ impl Store {
                 format::check_version_in(stored.format_version, known)?;
             }
         }
-        let kv = open_records_as(dir, options.concurrent_writes, options.create_missing)?;
+        let kv = open_records_as(
+            dir,
+            options.concurrent_writes,
+            options.create_missing,
+            known,
+        )?;
         let mut store = Store::open_kv_in(kv, Arc::new(SystemEnv), options.clone(), known)?;
         store.dir = Some(dir.to_path_buf());
         // FORMAT follows the records: written when missing (a crash before it, or a deleted
@@ -802,8 +830,9 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// the v0.60.766.0 addon's shadow seed kept in other shapes (`seed/format_5.rs`), 6 to 7 moves the
 /// loop mutes off the take purge prefix (`facts/key_split.rs`), 7 to 8 moves the shared-skill
 /// token secret off the member links' prefix (`access_key_split.rs`), 8 or 9 to 12 builds the keyed
-/// lookups (`keyed_index.rs`) and 12 to 13 writes nothing (a brain before 13 has no pending keyword
-/// record, `keyword/pending.rs`). The format record is re-read inside the transaction:
+/// lookups (`keyed_index.rs`), 12 to 13 writes nothing (a brain before 13 has no pending keyword
+/// record, `keyword/pending.rs`) and 13 or older to 14 deletes the legacy word postings
+/// (`legacy_postings.rs`). The format record is re-read inside the transaction:
 /// another handle on the same records may have upgraded the brain first.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
@@ -882,6 +911,11 @@ fn upgrade_format_to(kv: &dyn Kv, target: u32) -> Result<StoredFormat> {
     // this build's shapes: every keyed entry is dropped and rewritten in this one transaction.
     if stored.format_version < keyed_index::REBUILT_AT_FORMAT {
         keyed_index::rebuild(&mut *tx)?;
+    }
+    // The legacy word postings are gone (`legacy_postings.rs`), deleted in this one transaction,
+    // for a brain older than the format that dropped them.
+    if stored.format_version < legacy_postings::DROPPED_AT_FORMAT {
+        legacy_postings::delete_all(&mut *tx)?;
     }
     stored.format_version = target;
     put_json(&mut *tx, &keys::meta("format"), &stored)?;
@@ -1320,10 +1354,10 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list: every format from 1 to 9, then 12, then its own (formats 10 and 11
-        // belong to other lanes and are not opened).
+        // This build's own list: every format from 1 to 9, then 12, 13 and its own (formats 10 and
+        // 11 belong to other lanes and are not opened).
         let mut own: Vec<u32> = (1..=9).collect();
-        own.extend([12, FORMAT_VERSION]);
+        own.extend([12, 13, FORMAT_VERSION]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }
