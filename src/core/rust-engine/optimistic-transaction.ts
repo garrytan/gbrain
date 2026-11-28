@@ -39,6 +39,41 @@ interface Executor { Pool: new (threads: number) => { shutdown(waitMs: number): 
 
 type Attempt<T> = { kind: 'done'; value: T } | { kind: 'conflict'; error: unknown };
 
+/**
+ * What a rerun of one transaction keeps from the runs before it: the keys they lost on (a rerun queues for them first)
+ * and the first run's single-flight age (a rerun keeps its place, wait-die). In process the retry loop below keeps it;
+ * a transaction over the wire is run again by its client from a fresh server transaction, so the brain server carries
+ * it from the lost run to the client's rerun (served/session-calls.ts) in the transaction's options
+ * (`withTransactionRerun`).
+ */
+export interface TransactionRerun { readonly keys: Set<string>; readonly age: { value?: number } }
+
+export function newTransactionRerun(): TransactionRerun { return { keys: new Set(), age: {} }; }
+
+/** The options key that carries a rerun's state; a symbol, so no caller sets it by accident or over the wire. */
+const TRANSACTION_RERUN: unique symbol = Symbol('gbrain.transaction-rerun') as never;
+
+/** `opts` plus the rerun state the optimistic transaction they open starts from and records its runs into. */
+export function withTransactionRerun(opts: TransactionOptions | undefined, rerun: TransactionRerun): TransactionOptions {
+  return { ...opts, [TRANSACTION_RERUN]: rerun } as TransactionOptions;
+}
+
+/**
+ * Records the key a call inside a transaction lost on (`write_conflict`) into `rerun`, as a lost commit's key is
+ * recorded below. True when `error` is a lost conflict: the caller's rerun then keeps its place in line.
+ */
+export function noteLostConflict(rerun: TransactionRerun, error: unknown): boolean {
+  if (!isConflict(error)) return false;
+  const lost = conflictHex(error);
+  if (lost) rerun.keys.add(lost);
+  return true;
+}
+
+/** The rerun state `opts` carry (`withTransactionRerun`), or a fresh one. */
+export function transactionRerunOf(opts: TransactionOptions | undefined): TransactionRerun {
+  return (opts as { [TRANSACTION_RERUN]?: TransactionRerun } | undefined)?.[TRANSACTION_RERUN] ?? newTransactionRerun();
+}
+
 /** How many more times an optimistic transaction's callback runs after a lost commit (interface I-1). */
 export const OPTIMISTIC_TRANSACTION_RETRIES = 8;
 
@@ -143,10 +178,10 @@ export async function runOptimisticTransaction<T>(
   const signal = opts?.signal;
   if (signal?.aborted) throw transactionAborted(signal);
   const deadlineAt = transactionDeadlineAt();
-  // The keys earlier runs lost on: a rerun queues for them first, as a retried Store::write does.
-  const retryKeys = new Set<string>();
-  // The first run's single-flight age: a rerun keeps it, so it becomes the oldest and gets through (wait-die).
-  const age: { value?: number } = {};
+  // The keys earlier runs lost on (a rerun queues for them first, as a retried Store::write does) and the first run's
+  // single-flight age (a rerun keeps it, so it becomes the oldest and gets through, wait-die); carried in from a lost
+  // run over the wire when the brain server runs a client's rerun.
+  const { keys: retryKeys, age } = transactionRerunOf(opts);
   for (let attempt = 1; ; attempt++) {
     if (deadlineAt !== undefined && Date.now() >= deadlineAt) throw deadlineError('transaction');
     const outcome = await runAttempt(engine, state, context, opts, deadlineAt, { keys: [...retryKeys].sort(), age }, run);
