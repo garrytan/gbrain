@@ -33,6 +33,21 @@ native OAuth flow if available; otherwise use a private machine handoff. Follow
 the hosted setup guide and report configuration separately from an observed
 connection in this harness.”
 
+## Read pages in MCP Apps hosts
+
+Hosts that render MCP Apps show `get_page` results in a page viewer. Follow
+GBrain links inside the viewer to read another page. A successful `put_page`
+shows the committed Markdown there too. Other hosts still receive the normal
+tool result.
+
+If `put_page` returns a pending receipt, wait for `get_write_request` to confirm
+the commit, then replay the identical `put_page` call with the same
+`request_id`. This returns the committed result and opens the viewer without
+applying the write again.
+
+Say to your agent: “Open `people/alice-example` in the page viewer, then follow
+its link to `projects/acme-example`.”
+
 Tool descriptions are deliberately short (the starter list is pinned at 25,000
 characters by `test/mcp-schema-budget.test.ts`); the longer guidance for each
 starter tool is in the [MCP tool reference](TOOL_REFERENCE.md).

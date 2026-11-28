@@ -29,6 +29,7 @@ import { createHash } from 'crypto';
 import { hasScope, operationScopesAllowed } from '../core/scope.ts';
 import { createSkillResources } from './skill-resources.ts';
 import { CAPABILITIES_URI } from './capabilities.ts';
+import { PAGE_VIEWER_RESOURCE, PAGE_VIEWER_URI, pageViewerResource, pageViewerToolResult } from './page-viewer.ts';
 import { resolveAuthCapabilities } from '../core/harness/capabilities.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import { buildToolDefs } from './tool-defs.ts';
@@ -500,9 +501,10 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
           auth: auth.auth!, sourceId: auth.sourceId ?? 'default', allowedOps: surfaceAllowedOps, surface, config: operationConfig }));
         try {
           const result = method === 'resources/list'
-            ? { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, ...await resources.list()] }
+            ? { resources: [{ uri: CAPABILITIES_URI, name: 'GBrain capabilities', mimeType: 'application/json' }, PAGE_VIEWER_RESOURCE, ...await resources.list()] }
             : params?.uri === CAPABILITIES_URI
               ? { contents: [{ uri: CAPABILITIES_URI, mimeType: 'application/json', text: JSON.stringify(await resolveAuthCapabilities(auth.auth!, engine, fileConfig ?? { engine: engine.kind })) }] }
+              : params?.uri === PAGE_VIEWER_URI ? pageViewerResource()
               : await resources.read(params?.uri);
           logRequest(auth.tokenName!, method, 'success', Date.now() - startedMs);
           return Response.json({ jsonrpc: '2.0', id, result }, { headers: corsHeaders(origin) });
@@ -591,10 +593,7 @@ export async function startHttpTransport(opts: HttpTransportOptions) {
         // success_with_warnings feed the amendment-33 metric + E4 usage).
         const status = requestLogStatusForResult(result);
         logRequest(auth.tokenName!, `tools/call:${toolName}`, status, Date.now() - startedMs);
-        return Response.json(
-          { result, jsonrpc: '2.0', id },
-          { headers: corsHeaders(origin) },
-        );
+        return Response.json({ result: pageViewerToolResult(toolName, result), jsonrpc: '2.0', id }, { headers: corsHeaders(origin) });
       }
 
       logRequest(auth.tokenName!, method ?? 'unknown', 'unknown_method', Date.now() - startedMs);

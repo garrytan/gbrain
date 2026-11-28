@@ -1,4 +1,5 @@
 import type { OperationMeta, ParamDef } from '../core/ops/contract.ts';
+import { PAGE_VIEWER_URI } from './page-viewer.ts';
 
 export interface McpToolDef {
   name: string;
@@ -20,6 +21,9 @@ export interface McpToolDef {
     readOnlyHint?: boolean;
     destructiveHint?: boolean;
     idempotentHint?: boolean;
+  };
+  _meta?: {
+    ui?: { resourceUri: string };
   };
 }
 
@@ -132,6 +136,11 @@ export function buildToolDefs(ops: OperationMeta[], opts?: { strictParams?: bool
         ...(strict ? { additionalProperties: false as const } : {}),
       },
       ...(annotations ? { annotations } : {}),
+      ...(['get_page', 'put_page'].includes(op.name) ? {
+        _meta: {
+          ui: { resourceUri: PAGE_VIEWER_URI },
+        },
+      } : {}),
     };
   });
 }

@@ -34,6 +34,7 @@ import { scopeDeniedError } from '../core/ops/op-fix.ts';
 import { resolveStrictParamsMode } from '../mcp/validate-params.ts';
 import { GBRAIN_CLIENT_HEADER, isGbrainThinClient, resolveResultRowsMode, resultRowsForRequest, type ResultRowsMode } from '../mcp/result-rows.ts';
 import { buildToolDefs } from '../mcp/tool-defs.ts';
+import { pageViewerToolResult } from '../mcp/page-viewer.ts';
 import { withEngineScope } from '../core/engine-scope.ts';
 import {
   filterOpsForSurface,
@@ -532,7 +533,7 @@ async function callMcpTool(ctx: ServeHttpContext, state: McpRequestState, reques
     return errorResult(e, { remote: true, transport: 'http', auth: authInfo, surface, ...(surfaceAllowedOps ? { allowedOps: surfaceAllowedOps } : {}) }, { op: name });
   }
 
-  return recordMcpToolResult(ctx, state, name, toolResult, logParamsObj, broadcastParams);
+  return recordMcpToolResult(ctx, state, name, pageViewerToolResult(name, toolResult), logParamsObj, broadcastParams);
 }
 
 async function rejectUnknownMcpOperation(ctx: ServeHttpContext, state: McpRequestState, name: string, sessionId?: string): Promise<ToolResult> {

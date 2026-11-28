@@ -8,6 +8,7 @@ import { OPERATION_MANIFEST } from '../core/operation-manifest.generated.ts';
 import { isCallable, publishGatesFromDisabled } from '../core/ops/callable.ts';
 import { VERSION } from '../version.ts';
 import { buildToolDefs } from './tool-defs.ts';
+import { pageViewerToolResult } from './page-viewer.ts';
 import type { ToolResult } from './dispatch.ts';
 import { findInvalidParam, normalizeOptionalParams, schemaInvalidParams, parseStrictParamsMode } from './validate-params.ts';
 import { clampSurface, createStdioSurfaceState, resolveAdvertisedSurface, stdioToolListing, sessionWidenAllowed, surfaceEnvInvalidNotice, type McpAccess, type McpSurface, type SurfaceSource } from './surface.ts';
@@ -512,7 +513,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       sourceScope.tier,
       OPERATION_MANIFEST.find(o => o.name === name)?.mutating === true,
     );
-    return finishResult(await dispatchToolCall(engine, name, params, {
+    return finishResult(pageViewerToolResult(name, await dispatchToolCall(engine, name, params, {
       remote: true, admissionOrigin: 'interactive',
       // #1061: mark the transport so whoami can report {transport: 'stdio'}
       // instead of throwing unknown_transport. Trust posture unchanged —
@@ -543,7 +544,7 @@ export async function startMcpServer(engine: BrainEngine, opts: { surface?: McpS
       // request_tools bounds its catalog by; its {surface} call widens the session.
       surfaceCeiling: session.surface, stdioSurface: session, revealTools: listing.reveal, isListed: listing.isListed, servedToClient: listing.servedToClient,
       resultRows,
-    }), dispatchRenderContext);
+    })), dispatchRenderContext);
   })));
 
   const transport = mcpStdioTransport();

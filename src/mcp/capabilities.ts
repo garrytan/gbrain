@@ -1,6 +1,7 @@
 import type { Server } from '@modelcontextprotocol/sdk/server/index.js';
 import { ListResourcesRequestSchema, ReadResourceRequestSchema, McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type { SkillResources } from './skill-resources.ts';
+import { PAGE_VIEWER_RESOURCE, PAGE_VIEWER_URI, pageViewerResource } from './page-viewer.ts';
 
 export const CAPABILITIES_URI = 'gbrain://capabilities';
 export const MCP_ADMIN_GUIDE_URL = 'https://github.com/garrytan/gbrain/blob/master/docs/mcp/ADMIN.md';
@@ -34,9 +35,11 @@ export function mcpAdministrationGuidance(mcpUrl?: string) {
 export function installCapabilitiesResource(server: Server, describe: () => unknown | Promise<unknown>, skills?: SkillResources) {
   server.setRequestHandler(ListResourcesRequestSchema, async () => ({ resources: [
     { uri: CAPABILITIES_URI, name: 'GBrain capabilities', description: 'Effective permissions and setup readiness for this connection.', mimeType: 'application/json' },
+    PAGE_VIEWER_RESOURCE,
     ...(await skills?.list() ?? []),
   ] }));
   server.setRequestHandler(ReadResourceRequestSchema, async request => {
+    if (request.params.uri === PAGE_VIEWER_URI) return pageViewerResource();
     if (request.params.uri !== CAPABILITIES_URI) {
       if (skills) return skills.read(request.params.uri);
       throw new McpError(ErrorCode.InvalidParams, 'Unknown resource');

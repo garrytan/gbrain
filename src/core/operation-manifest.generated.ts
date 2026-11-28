@@ -270,7 +270,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "outputRedaction": {
       "exempt": "explicit page read by slug/id; governed by page visibility, not output redaction (CEO-17 raw-read exception)"
     },
-    "description": "Read a page; `section`/`grep` reads one part. Window selector order: cursor, around_chunk_id, lines, bytes (context only with grep). Edit: include_content:true, `content` to put_page, or edit_page. >256 KB: outline+window, then `next`.",
+    "description": "Read a page or a `section`/`grep`. Window by cursor, around_chunk_id, lines/bytes; `context` needs `grep`. For writes use `include_content:true` + `put_page`; partial edits use `edit_page`.",
     "params": {
       "slug": {
         "type": "string",
@@ -454,7 +454,7 @@ export const OPERATION_MANIFEST: OperationMeta[] = [
     "name": "put_page",
     "idempotent": true,
     "outputRedaction": "no_stored_text",
-    "description": "Complete content REPLACES the whole page: read get_page include_content:true; its revision is expected_revision. Keep a request_id UUID; retry with identical arguments. Remote callers: existing-page [[links]] become mentions; typed links are skipped (stdio `gbrain serve` sweeps later, `gbrain serve --http` does not self-sweep). Edits: edit_page; appends: append_page; >3 pages: put_pages.",
+    "description": "Complete content REPLACES the whole page. Read with get_page include_content:true; pass its revision as expected_revision. Keep a request_id UUID; retry with identical arguments. For pending, check get_write_request before replay. Use edit_page for partial changes, append_page to add text, put_pages for 4+ pages.",
     "params": {
       "source_id": {
         "type": "string",
