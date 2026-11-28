@@ -118,10 +118,11 @@ export const MIN_BENCH_PAIRS = 100;
 /** What a criterion 5 pass covers, said wherever write comparisons are shown (the shadow status line, this report). */
 export const WRITE_COVERAGE_LIMIT = 'a criterion 5 pass covers the pilot page and link writes only';
 /** The lane owner's wording for what criterion 5 leaves uncompared; the swap report appends it to the criterion 5 detail. */
-export const WRITE_COVERAGE_NAMED = 'Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). These write types are not compared and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.';
+export const WRITE_COVERAGE_NAMED = 'Criterion 5 covers the pilot page and link writes (putPage, deletePage, addLink, addLinksBatch, removeLink) only (#10350, #10360, #10382, #10390). Chunk, tag and alias writes (upsertChunks, sealChunks, deleteChunks, addTag, removeTag, pruneFrontmatterTags, addPageTagsById, setPageAliases) are compared apart: a difference fails criterion 5, and a match never counts toward the write bar. These write types are not compared, or (chunks, tags, aliases) not all compared, and get named lines in the swap report: chunks, tags, aliases, timeline entries, takes, facts, fact withdrawals, open loops, sources, owner-only marks and the decide store.';
 /**
  * The named write types and the `capability_missing_by_family` keys each one reads, in the order of WRITE_COVERAGE_NAMED. A key is the first table of the
- * sampled member (`writeFamily`, src/shadow/write-compare.ts), so a type's line reads only the writes whose first table it is.
+ * sampled member (`writeFamily`, src/shadow/write-compare.ts), so a type's line reads only the writes whose first table it is; a key's line also reads its
+ * `<key>:<reason>` keys (`content_chunks:rust_member_missing`, src/shadow/write-families.ts).
  * Fact withdrawals has no key of its own (only `updateSlug` writes them, and it is counted as `pages:updateSlug`), so its line reads that key.
  */
 const WRITE_NAMED_TYPES: ReadonlyArray<readonly [string, readonly string[]]> = [
@@ -273,15 +274,19 @@ function searchArms(r: Reader): Check {
 }
 
 /** The per-type lines for criterion 5: each named type with its sampled count, or "not sampled"; then every other sampled key; then the named loss. */
-function uncoveredWriteLines(byFamily: Record<string, unknown>): string[] {
+function uncoveredWriteLines(byFamily: Record<string, unknown>, families: Record<string, FamilyResult> = {}): string[] {
   const count = (k: string): number => { const n = byFamily[k]; return num(n) && n > 0 ? n : 0; };
   const named = new Set(WRITE_NAMED_TYPES.flatMap(([, keys]) => keys));
+  const isNamed = (k: string): boolean => named.has(k) || named.has(k.split(':')[0]!) && !/^(pages|links):/.test(k);
   const lines = WRITE_NAMED_TYPES.map(([type, keys]) => {
-    const seen = keys.filter(count).map((k) => `${k} ${count(k)}`);
-    return seen.length ? `${type}: sampled ${keys.reduce((n, k) => n + count(k), 0)} (${seen.join(', ')})` : `${type}: not sampled`;
+    const all = Object.keys(byFamily).filter((k) => keys.includes(k) || keys.some((key) => k.startsWith(`${key}:`)));
+    const seen = all.filter(count).map((k) => `${k} ${count(k)}`);
+    const fam = keys.map((k) => families[k]).find((f) => f !== undefined);
+    const compared = fam ? `compared ${fam.comparable + fam.unexplained_difference} (unexplained ${fam.unexplained_difference}); not compared: ` : '';
+    return seen.length ? `${type}: ${compared}sampled ${all.reduce((n, k) => n + count(k), 0)} (${seen.join(', ')})` : `${type}: ${compared}not sampled`;
   });
   lines.splice(6, 0, `fact withdrawals: not sampled separately (counted under ${FACT_WITHDRAWALS_FAMILY} ${count(FACT_WITHDRAWALS_FAMILY)})`);
-  const other = Object.keys(byFamily).filter((k) => !named.has(k) && count(k)).map((k) => `${k} ${count(k)}`);
+  const other = Object.keys(byFamily).filter((k) => !isNamed(k) && count(k)).map((k) => `${k} ${count(k)}`);
   return [...lines, `other write families sampled: ${other.length ? other.join(', ') : 'none'}`, WRITE_COVERAGE_LOSS];
 }
 
@@ -301,16 +306,36 @@ function writeComparisons(r: Reader): Check {
       if (num(unsettled) && unsettled > 0) return { state: 'missing', detail: BRAIN_BUSY }; // the swap check already waited for a lull (plan.ts)
       return { state: 'missing', detail: 'no evidence: write_comparisons.state is capability_missing' };
     }
+    // Chunk, tag and alias comparisons (src/shadow/write-families.ts): a status that says it carries them and has no readable result is no evidence; any difference fails.
+    const families = familyResults(r);
+    if (families === 'unreadable') return { state: 'missing', detail: 'no evidence: write_comparisons.family_compare is set but write_comparisons.families is missing or unreadable' };
     const fails: string[] = [];
     if (comparable < MIN_WRITE_COMPARISONS) fails.push(`${comparable} of ${MIN_WRITE_COMPARISONS} comparable write comparisons`);
     if (unexplained > 0) fails.push(`${unexplained} unexplained differences`);
+    for (const [family, f] of Object.entries(families)) if (f.unexplained_difference > 0) fails.push(`${f.unexplained_difference} unexplained differences in ${family} writes`);
     return fails.length ? { state: 'fail', detail: fails.join('; ') } : { state: 'pass', detail: `${comparable} comparable, zero unexplained` };
   });
   // The coverage limit rides on every outcome. Only page and link writes are compared; every other write family is capability_missing.
   const byFamily = r.peek<Record<string, number>>('write_comparisons.capability_missing_by_family') ?? {};
   const named = Object.entries(byFamily).filter(([, n]) => num(n) && n > 0).map(([f, n]) => `${f} ${n}`);
   const limit = `${WRITE_COVERAGE_LIMIT}; ${WRITE_PGLITE_LIMIT}; ${WRITE_CLIENT_LIMIT}; every other write family is capability_missing${named.length ? ` (sampled so far: ${named.join(', ')})` : ''}; ${WRITE_SETTLE_LIMIT}; ${WRITE_COVERAGE_NAMED}`;
-  return { ...out, detail: out.detail ? `${out.detail}; ${limit}` : limit, lines: uncoveredWriteLines(typeof byFamily === 'object' && byFamily !== null ? byFamily : {}) };
+  const families = familyResults(r);
+  return { ...out, detail: out.detail ? `${out.detail}; ${limit}` : limit, lines: uncoveredWriteLines(typeof byFamily === 'object' && byFamily !== null ? byFamily : {}, families === 'unreadable' ? {} : families) };
+}
+
+type FamilyResult = { comparable: number; unexplained_difference: number };
+/** `write_comparisons.families` as read: empty when the status does not carry family results (`family_compare` unset, an older writer), `unreadable` when it says it does and they cannot be read. */
+function familyResults(r: Reader): Record<string, FamilyResult> | 'unreadable' {
+  if (r.peek<unknown>('write_comparisons.family_compare') === undefined) return {};
+  const families = r.peek<unknown>('write_comparisons.families');
+  if (typeof families !== 'object' || families === null || Array.isArray(families)) return 'unreadable';
+  const out: Record<string, FamilyResult> = {};
+  for (const [family, f] of Object.entries(families as Record<string, unknown>)) {
+    const v = f as Partial<FamilyResult> | null;
+    if (!v || !num(v.comparable) || !num(v.unexplained_difference) || v.comparable < 0 || v.unexplained_difference < 0) return 'unreadable';
+    out[family] = { comparable: v.comparable, unexplained_difference: v.unexplained_difference };
+  }
+  return out;
 }
 
 function fingerprintsAndAllocators(r: Reader): Check {

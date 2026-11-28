@@ -4,8 +4,10 @@
  * A pilot covers ONLY putPage, deletePage, addLink, addLinksBatch and removeLink. For a sampled one the serving process copies the
  * rows the write touches from the primary (the preimage) and sends them with the write; the shadow child seeds a SCRATCH Rust store
  * with them, applies the same write there (never to the live shadow store, never to the primary) and compares typed read-backs
- * of the changed rows. Every sampled write of another family is `capability_missing`, by family. Fail closed: a write
- * whose preimage could not be read or loaded, or that failed on one side, is `uncomparable` and never `comparable`.
+ * of the changed rows. Chunk, tag and alias writes (write-families.ts) are compared the same way but counted apart, by table, in
+ * `family_comparable` and `family_unexplained_difference` (`noteFamily`): a match never counts toward the write bar, and a difference
+ * fails criterion 5. Every sampled write of another family is `capability_missing`, by family. Fail closed: a write whose preimage
+ * could not be read or loaded, or that failed on one side, is `uncomparable` and never `comparable`.
  *
  * Counts live in `write-comparisons.json`, written only through the locked tally below; `status` reads them.
  */
@@ -26,7 +28,7 @@ export interface PageRef { source: string; slug: string }
 /** Text-valued rows of the primary as the seed reads them (seed.ts `relationRead`). */
 export interface PreImage { sources: Array<Record<string, string | null>>; pages: Array<Record<string, string | null>>; links: Array<Record<string, string | null>> }
 /** What the serving process sends for one sampled write: a full sample (`pre`, `post`), or just its outcome (`outcome`, `reason`/`family`). */
-export interface WriteEvent { t: 'write'; op: string; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
+export interface WriteEvent { t: 'write'; op: string; /** A chunk, tag or alias sample (write-families.ts): the table it is about; its verdict is counted in the family maps. */ fam?: string; outcome?: WriteOutcome; reason?: string; family?: string; /** Earlier samples the pipe refused (counted uncomparable, `send_shed`). */ dropped?: number; args?: unknown[]; pre?: PreImage; post?: unknown; moved?: boolean; /** Calls the transaction made on the page after the write that change a compared column, replayed in order (`updatePageContextualRetrievalState`). */ then?: unknown[][] }
 
 const ref = (slug: unknown, source: unknown): PageRef | null =>
   (typeof slug === 'string' && slug ? { source: typeof source === 'string' && source ? source : 'default', slug: slug.toLowerCase() } : null);
@@ -143,9 +145,15 @@ export interface WriteTallyFile {
   line_seq?: Record<string, number>;
   /** Lost lines of this epoch that name no session (an older writer's): their obligation is unknown, so status reads no evidence for the epoch. */
   legacy_lines?: number;
+  /**
+   * Verdicts of chunk, tag and alias samples (write-families.ts), by table. Kept apart from `comparable` and `unexplained_difference`: they never count toward the write bar, and a
+   * difference fails criterion 5 (engine-swap/readiness.ts). Their uncomparable samples are counted in `uncomparable` under their reason. Not carried into a new epoch.
+   */
+  family_comparable?: Record<string, number>; family_unexplained_difference?: Record<string, number>;
 }
 export const writeTallyPath = (dir: string): string => join(dir, 'write-comparisons.json');
 const OUTCOMES = ['comparable', 'unexplained_difference', 'uncomparable', 'capability_missing'] as const;
+const FAMILY_FIELDS = ['family_comparable', 'family_unexplained_difference'] as const;
 const blank = (epoch: string): WriteTallyFile => ({ version: 1, epoch_id: epoch, updated_at: '', comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {}, uncomparable_by_reason: {}, in_flight: [] });
 const count = (n: unknown): boolean => Number.isInteger(n) && (n as number) >= 0;
 const counts = (m: unknown): boolean => typeof m === 'object' && m !== null && Object.values(m).every(count);
@@ -155,7 +163,7 @@ function loadTally(dir: string): WriteTallyFile | null {
   let text: string;
   try { text = readFileSync(writeTallyPath(dir), 'utf8'); } catch (e) { if ((e as NodeJS.ErrnoException).code === 'ENOENT') return null; throw e; }
   const f = JSON.parse(text) as WriteTallyFile;
-  if (!(f?.version === 1 && typeof f.epoch_id === 'string' && OUTCOMES.every((o) => count(f[o])) && counts(f.capability_missing_by_family) && counts(f.uncomparable_by_reason) && (f.applied === undefined || counts(f.applied)) && (f.lost_applied === undefined || counts(f.lost_applied)) && (f.settled === undefined || counts(f.settled)) && (f.settled_qualifying === undefined || counts(f.settled_qualifying)) && (f.settled_before === undefined || counts(f.settled_before)) && (f.settled_before_qualifying === undefined || counts(f.settled_before_qualifying)) && (f.line_seq === undefined || counts(f.line_seq)) && (f.legacy_lines === undefined || count(f.legacy_lines)) && Array.isArray(f.in_flight) && f.in_flight.every(Number.isInteger))) throw new Error('not a write tally');
+  if (!(f?.version === 1 && typeof f.epoch_id === 'string' && OUTCOMES.every((o) => count(f[o])) && counts(f.capability_missing_by_family) && counts(f.uncomparable_by_reason) && (f.applied === undefined || counts(f.applied)) && (f.lost_applied === undefined || counts(f.lost_applied)) && (f.settled === undefined || counts(f.settled)) && (f.settled_qualifying === undefined || counts(f.settled_qualifying)) && (f.settled_before === undefined || counts(f.settled_before)) && (f.settled_before_qualifying === undefined || counts(f.settled_before_qualifying)) && (f.line_seq === undefined || counts(f.line_seq)) && (f.legacy_lines === undefined || count(f.legacy_lines)) && (f.family_comparable === undefined || counts(f.family_comparable)) && (f.family_unexplained_difference === undefined || counts(f.family_unexplained_difference)) && Array.isArray(f.in_flight) && f.in_flight.every(Number.isInteger))) throw new Error('not a write tally');
   return f;
 }
 
@@ -665,6 +673,7 @@ export class WriteTally {
           for (const o of OUTCOMES) file[o] += b.delta[o];
           for (const [k, n] of Object.entries(b.delta.capability_missing_by_family)) bump(file.capability_missing_by_family, k, n);
           for (const [k, n] of Object.entries(b.delta.uncomparable_by_reason)) bump(file.uncomparable_by_reason, k, n);
+          for (const field of FAMILY_FIELDS) for (const [k, n] of Object.entries(b.delta[field] ?? {})) bump(file[field] ??= {}, k, n);
           if (b.ending) file.in_flight = file.in_flight.filter((p) => p !== this.pid);
           if (b.credit > 0 && this.key) { this.credit(file, this.key, b.credit, b.creditQualifying); credited.add(this.key); }
           file.applied[this.id] = b.seq;
@@ -850,6 +859,21 @@ export class WriteTally {
     applyVerdict(batch.delta, outcome, key, n);
     batch.credit += credit; batch.creditQualifying += Math.min(credit, creditQualifying);
     if (key === WINDOW_LOST_REASON) batch.windowCredit += credit; // the window's own credit is kept apart: a batch that never saved before its epoch was retired must not stand for a booked window
+    batch.ending ||= ends;
+    this.saveSoon();
+  }
+  /**
+   * One chunk, tag or alias replay's own verdict (write-families.ts), counted in the family maps only (never `comparable` or `unexplained_difference`); otherwise as `note` with the
+   * sample's own credit (a family sample is never a page or link write). A child with no epoch, or a retired one, records it as `note` does an uncomparable one: its verdict counts nowhere.
+   */
+  noteFamily(family: string, outcome: 'comparable' | 'unexplained_difference', ends = true, credit = 1): void {
+    const epoch = this.epoch();
+    if (!this.alive()) return;
+    if (epoch === null || this.retired) { this.note('uncomparable', undefined, 1, ends, credit, 0); return; }
+    let batch = this.pending.at(-1);
+    if (!batch || this.pending.length === this.sealed) this.pending.push(batch = { seq: ++this.seq, delta: blank(epoch), credit: 0, creditQualifying: 0, windowCredit: 0, ending: false });
+    bump(batch.delta[outcome === 'comparable' ? 'family_comparable' : 'family_unexplained_difference'] ??= {}, /^[a-z_]{1,40}$/.test(family) ? family : 'other', 1);
+    batch.credit += credit;
     batch.ending ||= ends;
     this.saveSoon();
   }

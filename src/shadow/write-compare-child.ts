@@ -12,6 +12,7 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
+import { scratchFamilyBack, type FamilyPre } from './write-families.ts';
 import { droppedWeight, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
@@ -45,6 +46,12 @@ export interface WriteComparerDeps {
  */
 export const scratchRootDefault = (): string => join(configDir(), 'scratch');
 type Verdict = [WriteOutcome, string?];
+/** The columns of each family table a family read-back compares (write-families.ts): the import may leave any other column out (ids, clocks, hashes), never one of these. */
+const FAMILY_COMPARED: Readonly<Record<string, ReadonlySet<string>>> = {
+  content_chunks: new Set(['chunk_index', 'chunk_text', 'chunk_source', 'model', 'token_count', 'language', 'symbol_name', 'symbol_type', 'start_line', 'end_line', 'parent_symbol_path', 'doc_comment', 'symbol_name_qualified', 'modality', 'embedded_at', 'embedding', 'page_id']),
+  tags: new Set(['page_id', 'tag', 'tag_source']),
+  page_aliases: new Set(['source_id', 'alias_norm', 'slug', 'origin', 'case_sensitive', 'alias_text']),
+};
 
 export function createWriteComparer(d: WriteComparerDeps): { handle(event: WriteEvent, bytes?: number, qualifying?: number): void; unreadable(weight: number, qualifying: number): void; idle(): Promise<boolean>; abandon(): void; flush(): boolean; pass(): boolean; missing(n: number, nonqualifying?: number, windowLost?: number): void; finish(): boolean } {
   // Each replay gets a private (0700) directory named for this process, removed when the replay ends, whatever its outcome. Directories of processes
@@ -86,11 +93,18 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       engine = (d.openEngine ?? ((addon, path) => openRustEngine({ addon, databasePath: path }) as unknown as Record<string, any>))(d.load.addon as RustEngineAddonHandle, dir);
       await engine.connect({ database_path: dir });
       const store = await engine.storeFor('seed');
-      for (const [relation, rows] of [['sources', pre.sources], ['pages', pre.pages], ['links', pre.links]] as const) {
-        if (!rows.length) continue;
+      const fp = event.fam ? pre as FamilyPre : undefined;
+      const relations = fp ? [['sources', fp.sources], ['pages', fp.pages], ['tags', fp.tags], ['content_chunks', fp.content_chunks], ['page_aliases', fp.page_aliases]] as const : [['sources', pre.sources], ['pages', pre.pages], ['links', pre.links]] as const;
+      for (const [relation, rows] of relations) {
+        if (!rows?.length) continue;
         const done = await store.importRelation(`write-compare-${runs}`, relation, rows);
-        // The scratch store must hold exactly the rows the primary held: a skipped, dropped or lossy import, or a column it does not keep, is not that copy.
-        if (done.imported !== rows.length || done.skipped || done.dropped || Object.keys(done.losses).length || done.unmapped_columns?.some((c: string) => !EXPECTED_UNMAPPED.has(c))) return ['uncomparable', 'preimage_not_loaded'];
+        // The scratch store must hold exactly the rows the primary held: a skipped, dropped or lossy import, or a column it does not keep (of a family table, one the read-back compares), is not that copy.
+        const kept = (c: string): boolean => EXPECTED_UNMAPPED.has(c) || (FAMILY_COMPARED[relation] !== undefined && !FAMILY_COMPARED[relation]!.has(c));
+        if (done.imported !== rows.length || done.skipped || done.dropped || Object.keys(done.losses).length || done.unmapped_columns?.some((c: string) => !kept(c))) return ['uncomparable', 'preimage_not_loaded'];
+      }
+      if (fp) { // a chunk, tag or alias sample: the write, the later writes of its transaction in order, then the family's answer
+        try { await engine[event.op](...args); for (const call of event.then ?? []) { const [op, a] = decodeValue(call) as [string, unknown[]]; await engine[op](...a); } } catch (error) { d.onError?.('write', error); return ['uncomparable', 'rust_write_failed']; }
+        return JSON.stringify(await scratchFamilyBack(engine, fp)) === JSON.stringify(decodeValue(event.post)) ? ['comparable'] : ['unexplained_difference'];
       }
       try { await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
       const theirs = readBackText(encodeValue(await readBack(engine, targets, pageSet(targets, pre))));
@@ -121,7 +135,8 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       d.onError?.('write', error);
       verdict = ['uncomparable', safeCode((error as { code?: unknown })?.code)];
     }
-    d.tally.note(verdict[0], verdict[1], 1, true, 1, ownQualifying.get(event) ?? 0); // the replay is over: its verdict ends its in-flight mark and settles the sample's own weight (1)
+    if (event.fam && (verdict[0] === 'comparable' || verdict[0] === 'unexplained_difference')) d.tally.noteFamily(event.fam, verdict[0]); // a family verdict: kept apart from the write bar (write-families.ts)
+    else d.tally.note(verdict[0], verdict[1], 1, true, 1, ownQualifying.get(event) ?? 0); // the replay is over: its verdict ends its in-flight mark and settles the sample's own weight (1)
   }
 
   return {

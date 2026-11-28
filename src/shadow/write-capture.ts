@@ -14,6 +14,7 @@ import { relationRead } from './seed.ts';
 import { MAX_DROPPED, MAX_PRE_LINKS, MAX_PRE_PAGES, movedOutsideFootprint, PILOT_WRITES, pageRefs, pageSet, readBack, readBackText, writeFamily, type PageRef, type PreImage, type WriteEvent } from './write-compare.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
+import { FAMILY_REASONS, FAMILY_SKIPS, FAMILY_WRITES, familyArgs, familyJudge, familyKey, familyTarget, inSavepoint, primaryFamilyBack, readFamilyPreimage, type FamilyPre, type FamilyTable, type FamilyTarget } from './write-families.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
@@ -33,6 +34,8 @@ export interface WriteSamplerOptions {
   send: (line: string) => boolean;
   /** The serving process's count of writes that can change a compared row (follower.pageLinkWrites): a move beyond the sampled write's own marks the sample `moved`. Only an in-transaction putPage with a completed data fence and a pre-commit pin of its page is exempt from it (see `readBackAndSend`). */
   generation?: () => number | undefined;
+  /** The serving process's count of writes that can change a compared chunk, tag or alias row (follower.familyWrites): it decides `moved` for a family sample (write-families.ts). Unset: `generation`. */
+  familyGeneration?: () => number | undefined;
   active: () => boolean;
   /** Records a sample that will never reach the child (`send_shed`, `readback_abandoned`) for the child to count uncomparable; false when it could not be recorded, and the count then rides on the next accepted line. */
   lost?: (reason: string) => boolean;
@@ -117,18 +120,6 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     return { sources: bare(sources), pages: bare(pages), links: bare(links) };
   };
   return within ? inSavepoint(within, read) : engine.transaction(read, { readOnly: true });
-}
-
-/**
- * Runs a read inside a savepoint of a transaction the caller is running (`within`, a sampled write's own): the transaction's own nested transaction, so a statement
- * that fails here is undone with the savepoint (the driver would otherwise fail the whole transaction at its end), and the savepoint is always rolled back, so the
- * session settings the read sets leave nothing behind. The caller waits for it (each statement is bound by the 2 s timeout on Postgres): a write sent while the savepoint
- * is open could be rolled back with it.
- */
-async function inSavepoint<T>(within: BrainEngine, read: (tx: BrainEngine) => Promise<T>): Promise<T> {
-  const undo = new Error('shadow_preimage_done'); let out: { value: T } | undefined;
-  try { await within.transaction(async (tx) => { out = { value: await read(tx) }; throw undo; }); } catch (error) { if (error !== undo) throw error; }
-  return out!.value;
 }
 
 /**
@@ -224,10 +215,13 @@ const pageKey = (name: string, args: unknown[]): string => { const r = pageRefs(
 
 /** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
 interface Pin { revision: string; text: string }
-interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void }
-interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number }
+/** `fam`: a chunk, tag or alias sample (write-families.ts), judged by `familyJudge` against its preimage `famPre`. */
+interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void; fam?: FamilyTable; famPre?: FamilyPre }
+/** `sql`: an executeRaw statement's text, read only when a family sample is judged. */
+interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal'; sql?: unknown }>; samples: TxSample[]; nested: number }
 
 const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay']);
+const whyNot = (error: unknown): string => { const why = (error as Error)?.message; return why && (PREIMAGE_REASONS.has(why) || FAMILY_REASONS.has(why)) ? why : 'preimage_unreadable'; };
 /**
  * Closes the gate of `scope`: until the returned function runs, the wrapper holds every new member call of the transaction. Opening it starts the held calls in order, each
  * at once, until one closes the gate again (a held sampled write); the rest stay queued for that one. Each call is woken once, however many writes are queued.
@@ -316,36 +310,69 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
   };
+  /** A family sample's read-back (write-families.ts): the typed answer of its family on the primary, `moved` by the family write counter alone (the data fence is a named gap). */
+  const familyBackAndSend = (engine: BrainEngine, name: string, encoded: unknown[], pre: FamilyPre, before: number | undefined, then: Array<[string, unknown[]]> = [], own = 1): void => {
+    const sample = { abandoned: false, done: Promise.resolve() };
+    sample.done = (async () => {
+      try {
+        const post = await primaryFamilyBack(engine, pre);
+        const after = (o.familyGeneration ?? o.generation)?.();
+        const moved = before !== undefined && after !== undefined && after - before > own;
+        if (!sample.abandoned) send({ t: 'write', op: name, fam: pre.table, args: encoded, pre, post: encodeValue(post), moved, ...(then.length ? { then: then.map(([op, a]) => [op, encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })]) } : {}) });
+      } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
+    })();
+    reading.add(sample); void sample.done.finally(() => reading.delete(sample));
+  };
   /**
    * A pilot write inside a transaction: the preimage is read on the transaction's own connection before the write is sent, the write runs untouched, and the sample waits for
    * the commit (TxScope.commit). A rolled-back transaction drops it. Calls that started before it and have not settled (a pipelined version row beside an edit) could send
    * statements inside the preimage savepoint and be rolled back with it, so the write first waits for them, with every later call held behind the gate; one that does not
    * settle in time, or that runs a callback (a nested transaction), leaves the write unsampled through the savepoint (`in_transaction_busy`).
    */
-  const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown): Promise<unknown> => {
-    const s: TxSample = { at: scope.log.length, key: pageKey(name, args), op: name };
+  const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown, fam?: FamilyTarget): Promise<unknown> => {
+    const s: TxSample = { at: scope.log.length, key: fam ? '' : pageKey(name, args), op: name, ...(fam ? { fam: fam.table } : {}) };
     scope.samples.push(s);
     const ahead = [...scope.running];
     if (ahead.some((c) => c.callback)) { s.bad = 'in_transaction_busy'; return Promise.resolve(run()); }
-    const before = o.generation?.();
+    const before = (fam ? o.familyGeneration ?? o.generation : o.generation)?.();
     const open = holdGate(scope);
     return (async () => {
       let encoded: unknown[] = []; let pre: PreImage | undefined; let targets: PageRef[] = [];
       try {
         if (ahead.length && !await settledWithin(ahead.map((c) => c.done), o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS)) s.bad = 'in_transaction_busy';
-        s.bad ??= (knownOptions(name, args) ? judge(scope, s) : 'unknown_option') ?? undefined;
-        encoded = encodeArgs(args, { left: CAPTURE_BUDGET_BYTES });
-        targets = pageRefs(name, args);
-        if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
-        if (!s.bad) pre = await readPreimage(scope.root, name, targets, undefined, tx);
-      } catch (error) { const why = (error as Error)?.message; s.bad ??= why && PREIMAGE_REASONS.has(why) ? why : 'preimage_unreadable'; }
+        if (fam) { // earlier writes of the transaction are in the preimage, read on its connection; later ones are judged at the commit (familyJudge)
+          encoded = encodeArgs(familyArgs(name, args), { left: CAPTURE_BUDGET_BYTES });
+          if (!s.bad) s.famPre = await readFamilyPreimage(scope.root, fam, PREIMAGE_TIMEOUT_MS, undefined, tx);
+        } else {
+          s.bad ??= (knownOptions(name, args) ? judge(scope, s) : 'unknown_option') ?? undefined;
+          encoded = encodeArgs(args, { left: CAPTURE_BUDGET_BYTES });
+          targets = pageRefs(name, args);
+          if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large');
+          if (!s.bad) pre = await readPreimage(scope.root, name, targets, undefined, tx);
+        }
+      } catch (error) { s.bad ??= whyNot(error); }
       let sent: unknown;
       try { sent = run(); } finally { open(); } // sent before other members are let go: they keep their order behind it
       let result: unknown;
       try { result = await sent; } catch (error) { s.bad ??= 'primary_write_failed'; throw error; }
       if (pre) s.read = (then) => readBackAndSend(scope.root, name, args, encoded, targets, pre!, result, before, then, s.pin, scope.followed ? 1 : 0);
+      if (s.famPre) s.read = (then) => familyBackAndSend(scope.root, name, encoded, s.famPre!, before, then as Array<[string, unknown[]]>, scope.followed ? 1 : 0);
       return result;
     })();
+  };
+  /** A family write outside a transaction: its preimage in one snapshot (bounded like the pilot's), the write untouched, then the read-back off the request path. */
+  const familyOutside = async (engine: BrainEngine, name: string, args: unknown[], fam: FamilyTarget, run: () => unknown): Promise<unknown> => {
+    let encoded: unknown[]; let pre: FamilyPre;
+    const before = (o.familyGeneration ?? o.generation)?.();
+    const signal = { aborted: false };
+    try {
+      encoded = encodeArgs(familyArgs(name, args), { left: CAPTURE_BUDGET_BYTES });
+      pre = await timeout(readFamilyPreimage(engine, fam, PREIMAGE_TIMEOUT_MS, signal), o.preimageTimeoutMs ?? PREIMAGE_TIMEOUT_MS, () => { signal.aborted = true; });
+    } catch (error) { uncomparable(name, whyNot(error)); return run(); }
+    let result: unknown;
+    try { result = await run(); } catch (error) { uncomparable(name, 'primary_write_failed'); throw error; }
+    familyBackAndSend(engine, name, encoded, pre, before);
+    return result;
   };
   return {
     fork: () => createWriteSampler(o, unsaid),
@@ -366,10 +393,16 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         let sampled = false;
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
-        if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name) }); return run(); }
+        const skip = FAMILY_SKIPS.get(name);
+        if (skip) { send({ t: 'write', op: name, outcome: skip.outcome, ...(skip.outcome === 'capability_missing' ? { family: skip.key } : { reason: skip.key }) }); return run(); }
+        const table = FAMILY_WRITES.get(name);
+        if (!table && !PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name) }); return run(); }
+        let fam: FamilyTarget | undefined;
+        if (table) try { fam = familyTarget(name, args); familyArgs(name, args); } catch (error) { uncomparable(name, whyNot(error) === 'preimage_unreadable' ? 'family_target_unreadable' : whyNot(error)); return run(); }
         const scope = ctx.inTransaction && !ctx.nested ? ctx.scope as Scope | undefined : undefined; // every pilot write of an outermost transaction is compared after its commit
         if (ctx.inTransaction && !scope) { uncomparable(name, 'in_transaction'); return run(); }
-        if (scope) return inTransaction(scope, ctx.engine, name, args, run);
+        if (scope) return inTransaction(scope, ctx.engine, name, args, run, fam);
+        if (fam) return familyOutside(ctx.engine, name, args, fam, run);
         if (!knownOptions(name, args)) { uncomparable(name, 'unknown_option'); return run(); }
         return (async () => {
           let encoded: unknown[]; let pre: PreImage; let targets: PageRef[];
@@ -396,7 +429,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const followed = opts?.followed !== false;
       const sc: Scope = {
         root, log: [], samples: [], gate: null, waiters: [], inflight: 0, running: new Set(), nested: 0, followed,
-        note: (name, args, path = []) => { sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : '', path, ...(name === STAMP ? { args } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); },
+        note: (name, args, path = []) => { const fam = FAMILY_WRITES.has(name); sc.log.push({ name, key: name === 'putPage' || name === 'createVersion' || name === STAMP ? pageKey(name, args) : fam ? familyKey(name, args) : '', path, ...(name === STAMP || fam ? { args } : {}), ...(name === 'executeRaw' ? { sql: args[0] } : {}), ...(BOOKKEEPING_MEMBERS.has(name) ? { kind: 'bookkeeping' as const } : name === SEAL_MEMBER ? { kind: 'seal' as const } : {}), ...(name === 'executeRaw' ? { kind: rawKind(args) } : {}) }); },
         beforeCommit: async (tx) => {
           try {
             if (!hasCapability(sc.root, 'postgres_admin')) return; // the fence (and so the pin) runs only where others can write
@@ -423,7 +456,14 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         unsettled: (reason) => { for (const s of sc.samples) if (!s.read) s.bad ??= reason; },
         open: () => ++sc.nested,
         drop: (id) => { for (let i = sc.log.length - 1; i >= 0; i--) if (sc.log[i]!.path.includes(id)) { sc.log.splice(i, 1); for (const s of sc.samples) if (s.at > i) s.at--; } },
-        commit: () => { for (const s of sc.samples) { const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []); } },
+        commit: () => {
+          for (const s of sc.samples) {
+            const family = s.fam && !s.bad && s.famPre ? familyJudge(sc.log, s.at, s.op, s.famPre) : undefined; // a family sample: the later writes it allows, replayed after it in order
+            const bad = s.bad ?? (s.fam ? family?.bad ?? null : judge(sc, s));
+            if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction');
+            else s.read(family ? family.then : s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []);
+          }
+        },
       };
       return sc;
     },

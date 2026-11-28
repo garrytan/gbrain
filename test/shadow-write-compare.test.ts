@@ -996,10 +996,10 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
 
 describe('worker engines opened beside a shadowed primary (sync and import workers)', () => {
   const URL_A = 'postgresql://shadow@127.0.0.1:1/brain_a';
-  /** A stand-in engine: its disconnect hooks are kept, and its one write is recorded. */
+  /** A stand-in engine: its disconnect hooks are kept, and its writes are recorded. */
   const fakeEngine = (url: string | undefined) => {
     const hooks: Array<() => Promise<void>> = []; const wrote: string[] = [];
-    return { hooks, wrote, kind: 'postgres', connectedDatabaseUrl: url, registerBeforeDisconnect(stop: () => Promise<void>) { hooks.push(stop); return () => {}; }, async addTag(slug: string, tag: string) { wrote.push(`${slug}:${tag}`); } };
+    return { hooks, wrote, kind: 'postgres', connectedDatabaseUrl: url, registerBeforeDisconnect(stop: () => Promise<void>) { hooks.push(stop); return () => {}; }, async addTag(slug: string, tag: string) { wrote.push(`${slug}:${tag}`); }, async addTimelineEntry(slug: string, entry: { date: string; summary: string }) { wrote.push(`${slug}:${entry.summary}`); } };
   };
   const sink = () => ({ counters: newMirrorCounters(), offer: () => {}, active: () => true });
 
@@ -1017,9 +1017,9 @@ describe('worker engines opened beside a shadowed primary (sync and import worke
     const worker = fakeEngine(URL_A);
     const shadowed = wrapShadowSibling(wrapped, worker);
     expect(shadowed).not.toBe(worker);
-    await shadowed.addTag('people/a-example', 'x'); // a sampled write outside the pilot: counted by family, through the worker's own sampler
+    await shadowed.addTimelineEntry('people/a-example', { date: '2026-01-02', summary: 'x' }); // a sampled write no comparison covers: counted by family, through the worker's own sampler
     expect(worker.wrote).toEqual(['people/a-example:x']); // the write itself is unchanged
-    expect(lines.map((l) => JSON.parse(l))).toEqual([{ t: 'write', op: 'addTag', outcome: 'capability_missing', family: 'tags' }]);
+    expect(lines.map((l) => JSON.parse(l))).toEqual([{ t: 'write', op: 'addTimelineEntry', outcome: 'capability_missing', family: 'timeline_entries' }]);
     expect(noted).toBe(1);
     expect(worker.hooks).toHaveLength(1); // the worker's read-backs settle before its pool closes
     await worker.hooks[0]!();

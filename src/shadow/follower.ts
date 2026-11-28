@@ -31,6 +31,10 @@ const UNMAPPED = 'unmapped_write:';
  */
 const movesComparedRows = (item: Invalidation): boolean =>
   item.kind === 'invalid' ? !(item.reason.startsWith(UNMAPPED) && bookkeepingMember(item.reason.slice(UNMAPPED.length))) : COMPARED_RELATIONS.has(item.relation);
+/** The relations a chunk, tag or alias comparison reads back (write-families.ts), with the pages they hang on. */
+const FAMILY_RELATIONS: ReadonlySet<string> = new Set(['pages', 'links', 'content_chunks', 'tags', 'page_aliases']);
+/** `movesComparedRows` for a family comparison: the same bookkeeping exemption, over the family relations. */
+const movesFamilyRows = (item: Invalidation): boolean => (item.kind === 'invalid' ? movesComparedRows(item) : FAMILY_RELATIONS.has(item.relation));
 const TYPED = new Set(['smallint', 'integer', 'bigint', 'uuid', 'text', 'character varying']);
 
 let lastGeneration = 0;
@@ -68,6 +72,8 @@ export class ShadowFollower implements InvalidationSink {
    * The write sampler's `generation` (attach.ts `writeGeneration`): this process's own bookkeeping (journal, effect and lease rows, a link's transition rows, the journal members' declarations and locks) does not move it.
    */
   pageLinkWrites = 0;
+  /** Batches accepted by `publish` that can change a row a chunk, tag or alias comparison reads (`movesFamilyRows`): the write sampler's `familyGeneration` (attach.ts). */
+  familyWrites = 0;
   private readonly queue: InvalidationBatch[] = [];
   private draining: Promise<void> | null = null;
   private lastSeq: number | null = null;
@@ -84,6 +90,7 @@ export class ShadowFollower implements InvalidationSink {
     try {
       this.published++;
       if (batch.items.some(movesComparedRows)) this.pageLinkWrites++;
+      if (batch.items.some(movesFamilyRows)) this.familyWrites++;
       if (this.queue.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
       this.queue.push(batch);
       this.draining ??= new Promise<void>((resolve) => setImmediate(() => { void this.drain().finally(resolve); }));

@@ -1,0 +1,320 @@
+/**
+ * Write comparisons for chunk, tag and alias writes (src/shadow/write-families.ts, wired through write-capture.ts and write-compare-child.ts).
+ *
+ * Authoring gate (docs/TESTING.md): (1) protects the family counts criterion 5 reads: each of the eight compared members, sampled on a real
+ * primary and replayed on a scratch Rust store, is counted in `family_comparable` only when the family's answer matches, and a difference is
+ * `family_unexplained_difference`, which fails criterion 5 while the pilot is clean. (2) Fails when a family verdict lands in the pilot's
+ * `comparable`, a family member left out is not named with its reason, a later write in the same transaction is ignored, the tag-claim probe
+ * touches the primary, or a status that says it carries family results without them reads as anything but missing. (3) The pilot's own tests
+ * (shadow-write-compare.test.ts) cover page and link writes. (4) The replay scenarios need the built addon and skip without it
+ * (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 or GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes that an error); the rest use no Rust engine.
+ * Imports only modules that exist without the family code, so on a build without it every test fails on its own assertion.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import type { BrainEngine } from '../src/core/engine.ts';
+import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { buildFollowStatus, renderFollowStatus } from '../src/shadow/follow-status.ts';
+import { newMirrorCounters } from '../src/shadow/mirror.ts';
+import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
+import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { createWriteComparer } from '../src/shadow/write-compare-child.ts';
+import type { WriteEvent } from '../src/shadow/write-compare.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
+import { tallyOn } from './helpers/shadow-write-compare-scenarios.ts';
+
+const TARGET = detectAddonTarget();
+const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON && (process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1' || process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1')) throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 or GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
+
+const NOW = new Date('2026-12-01T00:00:00Z');
+const ALICE = 'people/alice-example';
+const ACME = 'companies/acme-example';
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-write-families-')); dirs.push(d); return d; };
+
+let primary: PGLiteEngine;
+let addon: RustAddon | undefined;
+beforeAll(async () => {
+  primary = new PGLiteEngine(); await primary.connect({}); await primary.initSchema();
+  if (HAVE_ADDON) addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+});
+afterAll(async () => { await primary.disconnect(); });
+beforeEach(async () => { await resetPgliteState(primary); await fillSeedFixture(primary); await primary.setConfig('search.contextual_retrieval', 'none'); });
+
+/** The primary behind the write sampler at rate 1; `inbox` holds what a serving process would send the child. `gen` is the family write counter. */
+function rig(opts: { familyGeneration?: () => number } = {}) {
+  const inbox: WriteEvent[] = [];
+  const sampler = createWriteSampler({ rate: 1, send: (line: string) => { inbox.push(JSON.parse(line)); return true; }, active: () => true, ...(opts.familyGeneration ? { familyGeneration: opts.familyGeneration, generation: opts.familyGeneration } : {}) } as never);
+  const sink = { counters: newMirrorCounters(), offer: () => {}, active: () => true };
+  const wrapped = wrapShadowEngine(primary, sink, { sampleRate: 0, writes: sampler }) as BrainEngine;
+  return { inbox, wrapped, settle: () => sampler.settle(10_000) };
+}
+type Counts = ReturnType<ReturnType<typeof tallyOn>['counts']> & { family_comparable?: Record<string, number>; family_unexplained_difference?: Record<string, number> };
+/** Every event replayed by the real comparer on scratch Rust stores; the tally it wrote, and the directory it is in. */
+async function replay(events: WriteEvent[], tamper?: (e: WriteEvent) => void): Promise<{ counts: Counts; dir: string }> {
+  for (const e of events) tamper?.(e);
+  const dir = tmp(); const on = tallyOn(dir);
+  const comparer = createWriteComparer({ dir, tally: on.tally, alive: () => true, load: { ok: true, addon: addon! } as never, scratchRoot: tmp() });
+  for (const e of events) comparer.handle(e);
+  await comparer.idle();
+  return { counts: on.counts() as Counts, dir };
+}
+const sampledOf = (inbox: WriteEvent[]) => inbox.filter((e) => e.outcome === undefined);
+const chunk = (i: number, text: string, embedding?: Float32Array) => ({ chunk_index: i, chunk_text: text, chunk_source: 'compiled_truth' as const, ...(embedding ? { embedding, model: 'text-embedding-3-large', token_count: 4 } : {}) });
+const vector = (seed: number): Float32Array => { const v = new Float32Array(1536); for (let i = 0; i < v.length; i++) v[i] = ((i * 7 + seed) % 13) / 13; return v; };
+const pageId = async (slug: string): Promise<number> => (await primary.executeRaw<{ id: number }>('SELECT id FROM pages WHERE slug = $1', [slug]))[0]!.id;
+const tagRows = async (slug: string) => primary.executeRaw<{ tag: string; tag_source: string | null }>('SELECT t.tag, t.tag_source FROM tags t JOIN pages p ON p.id = t.page_id WHERE p.slug = $1 ORDER BY t.tag', [slug]);
+
+/** One compared member, sampled outside a transaction, then replayed: counted under its table only, never in the pilot's counts. */
+async function comparedOnce(table: string, act: (e: BrainEngine) => Promise<unknown>, before?: () => Promise<unknown>): Promise<WriteEvent[]> {
+  await before?.();
+  const { inbox, wrapped, settle } = rig();
+  await act(wrapped);
+  await settle();
+  const sampled = sampledOf(inbox);
+  expect(inbox.filter((e) => e.outcome !== undefined)).toEqual([]);
+  expect(sampled.map((e) => (e as { fam?: string }).fam)).toEqual([table]);
+  const { counts } = await replay(sampled);
+  expect(counts.family_comparable).toEqual({ [table]: 1 });
+  expect(counts.family_unexplained_difference ?? {}).toEqual({});
+  expect([counts.comparable, counts.unexplained_difference, counts.uncomparable, counts.capability_missing]).toEqual([0, 0, 0, 0]);
+  return sampled;
+}
+
+(HAVE_ADDON ? describe : describe.skip)('each compared member is replayed on a scratch Rust store and counted under its table', () => {
+  test('upsertChunks (with a vector, and the seal stamp the store does not take left out)', async () => {
+    const [e] = await comparedOnce('content_chunks', (w) => w.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.', vector(1)), chunk(1, 'She joined Acme.')], { sealChunkerVersion: 3 } as never));
+    expect(JSON.stringify(e!.args)).not.toContain('sealChunkerVersion');
+  }, 60_000);
+  test('upsertChunks over chunks the page already has', async () => {
+    await comparedOnce('content_chunks', (w) => w.upsertChunks(ALICE, [chunk(0, 'Alice now runs two teams.')]), () => primary.upsertChunks(ALICE, [chunk(0, 'old'), chunk(1, 'older')]));
+  }, 60_000);
+  test('sealChunks', async () => {
+    await comparedOnce('content_chunks', (w) => w.sealChunks(ALICE, [chunk(0, 'Alice runs the widget team.')]), () => primary.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.')], { deferSeal: true }));
+  }, 60_000);
+  test('deleteChunks', async () => {
+    await comparedOnce('content_chunks', (w) => w.deleteChunks(ALICE), () => primary.upsertChunks(ALICE, [chunk(0, 'a'), chunk(1, 'b')]));
+  }, 60_000);
+  test('addTag, an explicit add', async () => {
+    await comparedOnce('tags', (w) => w.addTag(ALICE, 'widgets'));
+  }, 60_000);
+  test('addTag as frontmatter, beside an added tag it must not claim', async () => {
+    await comparedOnce('tags', (w) => w.addTag(ALICE, 'team', { tagSource: 'frontmatter' }));
+  }, 60_000);
+  test('removeTag', async () => {
+    await comparedOnce('tags', (w) => w.removeTag(ALICE, 'team'));
+  }, 60_000);
+  test('pruneFrontmatterTags keeps added tags and the kept frontmatter tags', async () => {
+    await comparedOnce('tags', (w) => w.pruneFrontmatterTags(ALICE, ['b']), async () => { for (const t of ['a', 'b', 'c']) await primary.addTag(ALICE, t, { tagSource: 'frontmatter' }); });
+  }, 60_000);
+  test('addPageTagsById', async () => {
+    const id = await pageId(ALICE);
+    await comparedOnce('tags', (w) => w.addPageTagsById(id, ['x', 'team'], { tagSource: 'frontmatter' }));
+  }, 60_000);
+  test('setPageAliases, with a norm another page also holds', async () => {
+    await comparedOnce('page_aliases', (w) => w.setPageAliases(ALICE, 'default', ['ally', 'shared']), () => primary.setPageAliases(ACME, 'default', ['shared', 'acme']));
+  }, 60_000);
+  test('setPageAliases that clears the page\'s aliases', async () => {
+    await comparedOnce('page_aliases', (w) => w.setPageAliases(ALICE, 'default', []), () => primary.setPageAliases(ALICE, 'default', ['ally']));
+  }, 60_000);
+});
+
+(HAVE_ADDON ? describe : describe.skip)('a difference is unexplained, and only in the family maps', () => {
+  for (const [table, act] of [
+    ['content_chunks', (w: BrainEngine) => w.upsertChunks(ALICE, [chunk(0, 'Alice.')])],
+    ['tags', (w: BrainEngine) => w.addTag(ALICE, 'widgets')],
+    ['page_aliases', (w: BrainEngine) => w.setPageAliases(ALICE, 'default', ['ally'])],
+  ] as const) {
+    test(`a ${table} read-back that differs is family_unexplained_difference, never the pilot's`, async () => {
+      const { inbox, wrapped, settle } = rig();
+      await act(wrapped); await settle();
+      const { counts } = await replay(sampledOf(inbox), (e) => { e.post = { tampered: true } as never; });
+      expect(counts.family_unexplained_difference).toEqual({ [table]: 1 });
+      expect(counts.family_comparable ?? {}).toEqual({});
+      expect([counts.comparable, counts.unexplained_difference]).toEqual([0, 0]);
+    }, 60_000);
+  }
+
+  test('a forced difference shows in the status and fails criterion 5', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.addTag(ALICE, 'widgets'); await settle();
+    const { dir } = await replay(sampledOf(inbox), (e) => { e.post = { tampered: true } as never; });
+    writeFileSync(join(dir, 'seed.json'), JSON.stringify({ version: 1, seed_id: 's', digests: true }));
+    const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' };
+    const status = buildFollowStatus(dir, state as never, NOW);
+    expect(status.write_comparisons).toMatchObject({ family_compare: 1, families: { tags: { comparable: 0, unexplained_difference: 1 } } });
+    expect(renderFollowStatus(status).join('\n')).toContain('tags comparable 0, unexplained 1');
+    const wc = { ...status.write_comparisons, state: 'measured', comparable: 1_000 } as ShadowStatus['write_comparisons'];
+    const row = evaluateReadiness({ write_comparisons: wc } as ShadowStatus, NOW).criteria.find((c) => c.n === 5)!;
+    expect(row.state).toBe('fail');
+    expect(row.detail).toContain('1 unexplained differences in tags writes');
+  }, 60_000);
+});
+
+describe('criterion 5 reads the family results fail closed', () => {
+  const measured = (extra: Record<string, unknown>) => ({ state: 'measured', sample_rate: 1, comparable: 1_000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {}, uncomparable_by_reason: {}, ...extra });
+  const row5 = (wc: Record<string, unknown>) => evaluateReadiness({ write_comparisons: wc } as unknown as ShadowStatus, NOW).criteria.find((c) => c.n === 5)!;
+
+  test('a clean pilot with a family difference fails, naming the family and its count', () => {
+    const row = row5(measured({ family_compare: 1, families: { content_chunks: { comparable: 40, unexplained_difference: 0 }, page_aliases: { comparable: 9, unexplained_difference: 3 } } }));
+    expect(row.state).toBe('fail');
+    expect(row.detail).toContain('3 unexplained differences in page_aliases writes');
+    expect(row.detail).not.toContain('content_chunks writes');
+  });
+  test('a status that says it carries family results but has none is missing, not a pass', () => {
+    expect(row5(measured({ family_compare: 1 })).state).toBe('missing');
+    expect(row5(measured({ family_compare: 1 })).detail).toContain('write_comparisons.families is missing or unreadable');
+  });
+  test('family results that cannot be read are missing', () => {
+    for (const families of [[], 'x', { tags: { comparable: 1 } }, { tags: { comparable: -1, unexplained_difference: 0 } }, { tags: null }]) expect(row5(measured({ family_compare: 1, families })).state).toBe('missing');
+  });
+  test('clean family results pass beside a clean pilot, and an older status without them is read as before', () => {
+    expect(row5(measured({ family_compare: 1, families: { tags: { comparable: 5, unexplained_difference: 0 } } })).state).toBe('pass');
+    expect(row5(measured({})).state).toBe('pass');
+  });
+  test('the per-type lines count the family members that are not compared under their table, with what was compared', () => {
+    const row = row5(measured({ capability_missing_by_family: { 'content_chunks:rust_member_missing': 4, 'page_aliases:rust_member_missing': 2 }, family_compare: 1, families: { content_chunks: { comparable: 7, unexplained_difference: 0 } } }));
+    expect(row.lines).toContain('chunks: compared 7 (unexplained 0); not compared: sampled 4 (content_chunks:rust_member_missing 4)');
+    expect(row.lines).toContain('aliases: sampled 2 (page_aliases:rust_member_missing 2)');
+    expect(row.lines).toContain('other write families sampled: none');
+  });
+});
+
+describe('every family member that is not compared is named with its reason', () => {
+  for (const [op, args, outcome, key] of [
+    ['deleteChunksExcept', [ALICE, [1]], 'capability_missing', 'content_chunks:rust_member_missing'],
+    ['moveChunkIndexes', [ALICE, [], {}], 'capability_missing', 'content_chunks:rust_member_missing'],
+    ['sweepSegments', [ALICE, {}], 'capability_missing', 'content_chunks:rust_member_missing'],
+    ['replaceDerivedAliases', [ALICE, 'default', []], 'capability_missing', 'page_aliases:rust_member_missing'],
+    ['invalidateStaleSignatureEmbeddings', [{}], 'uncomparable', 'relation_wide_write'],
+    ['invalidateContentDriftEmbeddings', [{}], 'uncomparable', 'relation_wide_write'],
+    ['stageSegmentChunks', [ALICE, [], {}], 'uncomparable', 'segment_chunks_not_seeded'],
+  ] as const) {
+    test(`${op}: ${outcome} ${key}`, async () => {
+      const { inbox, wrapped, settle } = rig();
+      try { await (wrapped as unknown as Record<string, (...a: unknown[]) => Promise<unknown>>)[op]!(...args); } catch { /* the arguments are not a real call; only the sample matters */ }
+      await settle();
+      expect(inbox.map((e) => [e.op, e.outcome, e.family ?? e.reason])).toEqual([[op, outcome, key]]);
+    });
+  }
+});
+
+describe('a compared member that cannot be copied is uncomparable with its reason', () => {
+  const reasonOf = async (act: (w: BrainEngine) => Promise<unknown>): Promise<unknown[]> => {
+    const { inbox, wrapped, settle } = rig();
+    try { await act(wrapped); } catch { /* the primary may refuse the write too */ }
+    await settle();
+    return inbox.map((e) => [e.op, e.outcome, e.reason]);
+  };
+  test('target_absent: the page is not there', async () => {
+    expect(await reasonOf((w) => w.addTag('people/nobody-example', 'x'))).toEqual([['addTag', 'uncomparable', 'target_absent']]);
+  });
+  test('chunk_embedding_column: a vector column the store does not keep', async () => {
+    expect(await reasonOf((w) => w.upsertChunks(ALICE, [chunk(0, 'a')], { embeddingColumn: { name: 'embedding_voyage', dims: 1024 } } as never))).toEqual([['upsertChunks', 'uncomparable', 'chunk_embedding_column']]);
+  });
+  test('family_target_unreadable: a page id that is not a whole number', async () => {
+    expect(await reasonOf((w) => w.addPageTagsById(1.5, ['x']))).toEqual([['addPageTagsById', 'uncomparable', 'family_target_unreadable']]);
+  });
+  test('family_alias_columns: a frontmatter alias row with columns the store does not keep', async () => {
+    await primary.setPageAliases(ACME, 'default', ['ally']);
+    await primary.executeRaw(`UPDATE page_aliases SET alias_text = 'Ally' WHERE alias_norm = 'ally'`);
+    expect(await reasonOf((w) => w.setPageAliases(ALICE, 'default', ['ally']))).toEqual([['setPageAliases', 'uncomparable', 'family_alias_columns']]);
+  });
+  test('soft_deleted_page: the page is soft-deleted', async () => {
+    await primary.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug = $1`, [ALICE]);
+    expect(await reasonOf((w) => w.addTag(ALICE, 'x'))).toEqual([['addTag', 'uncomparable', 'soft_deleted_page']]);
+  });
+  test('moved: another write of the family between the preimage and the read-back', async () => {
+    let n = 0;
+    const { inbox, wrapped, settle } = rig({ familyGeneration: () => (n += 2) }); // between the two reads of the counter, one family write more than the sample's own
+    await wrapped.addTag(ALICE, 'x'); await settle();
+    const sampled = sampledOf(inbox);
+    expect(sampled.map((e) => e.moved)).toEqual([true]);
+    if (!HAVE_ADDON) return;
+    const { counts } = await replay(sampled);
+    expect(counts.uncomparable_by_reason).toEqual({ moved: 1 });
+    expect(counts.family_comparable ?? {}).toEqual({});
+  });
+});
+
+(HAVE_ADDON ? describe : describe.skip)('inside a transaction', () => {
+  test('two writes of one page\'s tags: each is compared, the first with the second replayed after it', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.addTag(ALICE, 'one'); await tx.addTag(ALICE, 'two'); await tx.removeTag(ALICE, 'team'); });
+    await settle();
+    const sampled = sampledOf(inbox);
+    expect(sampled.map((e) => [e.op, (e.then ?? []).map((c) => (c as unknown[])[0])])).toEqual([['addTag', ['addTag', 'removeTag']], ['addTag', ['removeTag']], ['removeTag', []]]);
+    const { counts } = await replay(sampled);
+    expect(counts.family_comparable).toEqual({ tags: 3 });
+    expect(counts.uncomparable).toBe(0);
+  }, 60_000);
+  test('a page write and its chunks in one transaction: the chunks are compared', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.putPage(ALICE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice runs two teams.', timeline: '' } as never); await tx.upsertChunks(ALICE, [chunk(0, 'Alice runs two teams.')]); });
+    await settle();
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_comparable).toEqual({ content_chunks: 1 });
+  }, 60_000);
+  test('a later write the replay cannot run makes the sample uncomparable (in_transaction_later_write)', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.addTag(ALICE, 'one'); await tx.executeRaw(`UPDATE tags SET tag = 'renamed' WHERE tag = 'one'`); });
+    await settle();
+    expect(inbox.filter((e) => e.op === 'addTag').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction_later_write']]);
+  }, 60_000);
+  test('a later alias write of another page makes an alias sample uncomparable', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.setPageAliases(ALICE, 'default', ['ally']); await tx.setPageAliases(ACME, 'default', ['ally']); });
+    await settle();
+    expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['setPageAliases', 'uncomparable', 'in_transaction_later_write'], ['setPageAliases', undefined, undefined]]);
+  }, 60_000);
+  test('a rolled-back transaction sends nothing', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.addTag(ALICE, 'one'); throw new Error('rollback'); }).catch(() => undefined);
+    await settle();
+    expect(inbox).toEqual([]);
+  }, 60_000);
+});
+
+(HAVE_ADDON ? describe : describe.skip)('the tag-claim probe', () => {
+  test('runs on the scratch store only: the primary is never pruned or tagged by it, and its rows are unchanged', async () => {
+    for (const t of ['a', 'b']) await primary.addTag(ALICE, t, { tagSource: 'frontmatter' });
+    await primary.executeRaw(`INSERT INTO tags (page_id, tag, tag_source) SELECT id, 'legacy', NULL FROM pages WHERE slug = $1`, [ALICE]);
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.removeTag(ALICE, 'a'); await settle();
+    const rows = await tagRows(ALICE);
+    const prune = spyOn(primary, 'pruneFrontmatterTags'); const add = spyOn(primary, 'addTag');
+    try {
+      const { counts } = await replay(sampledOf(inbox));
+      expect(counts.family_comparable).toEqual({ tags: 1 });
+      expect(prune).toHaveBeenCalledTimes(0);
+      expect(add).toHaveBeenCalledTimes(0);
+    } finally { prune.mockRestore(); add.mockRestore(); }
+    expect(await tagRows(ALICE)).toEqual(rows);
+    expect(rows).toEqual([{ tag: 'b', tag_source: 'frontmatter' }, { tag: 'legacy', tag_source: null }, { tag: 'team', tag_source: 'added' }]);
+  }, 60_000);
+  test('a claim that differs is a difference: the same tag names with another claim are not a match', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.addTag(ALICE, 'widgets'); await settle();
+    const { counts } = await replay(sampledOf(inbox), (e) => { const post = e.post as { claims: Array<[string, string | null]> }; post.claims = post.claims.map(([t, c]) => [t, c === 'added' ? 'frontmatter' : c]); });
+    expect(counts.family_unexplained_difference).toEqual({ tags: 1 });
+  }, 60_000);
+});
+
+describe('the pilot is unchanged', () => {
+  test('a page write is still a pilot sample, with no family', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.putPage('people/bob-example', { type: 'person', title: 'Bob Example', compiled_truth: 'Bob.', timeline: '' } as never); await settle();
+    const sampled = sampledOf(inbox);
+    expect(sampled.map((e) => [e.op, (e as { fam?: string }).fam])).toEqual([['putPage', undefined]]);
+    expect(inbox.filter((e) => e.op === 'addTag')).toEqual([]);
+  });
+});

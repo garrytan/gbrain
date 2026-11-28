@@ -345,14 +345,14 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     const dir = ctx.tempDir();
     const { inbox, wrapped } = rig();
     await wrapped.putPage('people/dora-example', page('Dora Example')); // pilot: not part of this test
-    await wrapped.addTag('people/dora-example', 'team');
+    await wrapped.addTimelineEntry('people/dora-example', { date: '2026-01-02', summary: 'Joined.' } as never); // a family no comparison covers (tags, chunks and aliases are compared: shadow-write-compare-families.test.ts)
     await wrapped.softDeletePage('people/dora-example'); // a page member the pilot does not cover
     await until(() => inbox.some((e) => e.op === 'softDeletePage'));
-    const others = inbox.filter((e) => e.op === 'addTag' || e.op === 'softDeletePage');
-    expect(others.map((e) => [e.op, e.outcome, e.family, e.pre])).toEqual([['addTag', 'capability_missing', 'tags', undefined], ['softDeletePage', 'capability_missing', 'pages:softDeletePage', undefined]]);
+    const others = inbox.filter((e) => e.op === 'addTimelineEntry' || e.op === 'softDeletePage');
+    expect(others.map((e) => [e.op, e.outcome, e.family, e.pre])).toEqual([['addTimelineEntry', 'capability_missing', 'timeline_entries', undefined], ['softDeletePage', 'capability_missing', 'pages:softDeletePage', undefined]]);
     const comparer = fakeComparer(dir);
     await settle(comparer, others);
-    expect(comparer.counts()).toMatchObject({ comparable: 0, capability_missing: 2, capability_missing_by_family: { tags: 1, 'pages:softDeletePage': 1 } });
+    expect(comparer.counts()).toMatchObject({ comparable: 0, capability_missing: 2, capability_missing_by_family: { timeline_entries: 1, 'pages:softDeletePage': 1 } });
   });
 
 
