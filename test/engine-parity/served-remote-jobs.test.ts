@@ -192,7 +192,8 @@ describe('remote admin job reads', () => {
       // The control: the stored row, read as the local owner, holds the secrets, so a silent check could not pass for clean.
       const stored = await engine.getJob(s.waiting);
       expect(parseSubmissionAuthority(stored?.submission_authority)).toEqual(REMOTE_AUTHORITY);
-      expect(leaked(JSON.stringify(stored)).sort()).toEqual([AUTHORITY_MARK, BEACON, 'remote_generic'].sort());
+      // The Postgres row carries bigint columns; JSON.stringify refuses them, so they are written as strings.
+      expect(leaked(JSON.stringify(stored, (_k, v) => typeof v === 'bigint' ? String(v) : v)).sort()).toEqual([AUTHORITY_MARK, BEACON, 'remote_generic'].sort());
       const get = (key: string) => answers[key] as Record<string, unknown>;
       expect({ waiting: get('get_job:waiting').private_queue_owner_token, completed: get('get_job:completed').private_queue_owner_token })
         .toEqual({ waiting: '[redacted]', completed: '[redacted]' });
