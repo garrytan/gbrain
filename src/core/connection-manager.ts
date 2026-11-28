@@ -49,6 +49,8 @@ import { settingsConnectionOptions } from './embedded-engine.ts';
 export { deriveDirectUrl, deriveSessionPoolerUrl, isSupabasePoolerUrl };
 
 export type Sql = ReturnType<typeof postgres>;
+/** What the direct pool's open probe read: its backend pid, the pids the driver held then, and the server it reached. */
+export interface DirectProbe { pid: number; driverPids: number[] | null; database: string | null; systemIdentifier: string | null; postmasterStart: string | null }
 
 export interface ConnectionManagerOpts {
   /** Primary URL — usually the pooler (port 6543) on Supabase. */
@@ -178,6 +180,7 @@ export class ConnectionManager {
   private _readPoolOwnedExternally: boolean;
   private _directInit: Promise<Sql | null> | null = null;
   private _directPool: Sql | null = null;
+  private _directProbe: { pool: Sql; probe: DirectProbe } | null = null;
   private _killSwitch: boolean;
   private _directUrl: string | null;
   private _isSupabase: boolean;
@@ -243,6 +246,9 @@ export class ConnectionManager {
 
   /** The direct pool when it is already open, else null; never opens it (the shadow seal reads its connections' pids). */
   peekDirectPool(): Sql | null { return this._directPool; }
+
+  /** What the open direct pool's probe read (`initDirectPool`), else null; never opens it (the shadow seal proves its pid with it). */
+  peekDirectProbe(): DirectProbe | null { return this._directProbe && this._directProbe.pool === this._directPool ? this._directProbe.probe : null; }
 
   /**
    * Set the read pool. Used by db.ts:connect or PostgresEngine.connect when
@@ -454,8 +460,14 @@ export class ConnectionManager {
     try {
       directOpts = this.opts.settingsConnection ? { ...opts, ...settingsConnectionOptions(this._directUrl) } : opts;
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
-      // Probe to validate connectivity early.
-      await pool`SELECT 1`;
+      // Probe to validate connectivity early. It also reads which backend and server it reached (the shadow seal trusts
+      // this pool's pid only when they match the primary's server and the pid the driver holds); a server identity the
+      // role may not read leaves those fields null and opens the pool all the same.
+      const [probe] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db`;
+      const driverPids = (pool as unknown as { backend_pids?: unknown }).backend_pids;
+      let id: { sysid?: string; started?: string } | undefined;
+      try { [id] = await pool`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`; } catch { id = undefined; } // silent-read-ok: an unreadable identity leaves the direct pool unproven
+      this._directProbe = { pool, probe: { pid: Number(probe?.pid), driverPids: Array.isArray(driverPids) ? [...driverPids] : null, database: probe?.db ?? null, systemIdentifier: id?.sysid ?? null, postmasterStart: id?.started ?? null } };
       logConnectionEvent({
         pool: 'ddl',
         op: 'init',

@@ -743,6 +743,38 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
     }, 180_000);
   }
 
+  test('the direct pool\'s open probe records its backend pid, the pid the driver held and the server it reached; nothing before the pool opens or after it closes', async () => {
+    const dual = await dualTo(url(), await databaseName(), (was) => was);
+    try {
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+      await dual.executeRawDirect('SELECT 1');
+      const probe = dual.connectionManager!.peekDirectProbe()!;
+      const [server] = await dual.executeRaw<{ pid: number; sysid: string; started: string; db: string }>(`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started, current_database()::text AS db`);
+      expect(probe).toEqual({ pid: expect.any(Number), driverPids: [probe.pid], database: server!.db, systemIdentifier: server!.sysid, postmasterStart: server!.started });
+      expect(directPids(dual)).toEqual([probe.pid]);
+    } finally { await dual.disconnect(); }
+    expect(dual.connectionManager?.peekDirectProbe() ?? null).toBeNull();
+  }, 60_000);
+
+  test('a direct login that may not read the server identity still opens the direct pool, which is left unproven', async () => {
+    await engine.executeRaw('REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC'); // this database only
+    const r = await throwawayRole([]);
+    const dual = await dualTo(url(), await databaseName(), (was) => {
+      const u = new URL(was);
+      u.username = r.role;
+      Object.assign(u, { password: ['gbtest', r.role].join('_') });
+      return u.toString();
+    });
+    try {
+      const [{ pid }] = await dual.executeRawDirect<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      expect(dual.connectionManager!.peekDirectProbe()).toEqual({ pid, driverPids: [pid], database: expect.any(String), systemIdentifier: null, postmasterStart: null });
+      expect(await markNow(deps())).toHaveProperty('token'); // the primary's own read is not affected
+    } finally {
+      await r.drop();
+      await dual.disconnect();
+    }
+  }, 60_000);
+
   test('a direct URL through a proxy that sends the driver another backend pid gets no exemption: a foreign writer with that pid under the sealing process\'s name is refused (other_writer_open)', async () => {
     const r = await throwawayRole([]); // a direct login that cannot write a copied relation, so its own backend is never waited on
     let pid = 0;

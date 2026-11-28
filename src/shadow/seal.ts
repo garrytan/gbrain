@@ -56,6 +56,7 @@
  * opened and wrote it between two sessions, so each session keeps its own full obligation and its 5 s check runs a pass.
  * Every refusal names its reason (a short code), which the child records in follower.json `seal_outcome` for status.
  */
+import type { DirectProbe } from '../core/connection-manager.ts';
 import type { BrainEngine } from '../core/engine.ts';
 import type { ReadQuery, ReadSource } from './read-pool.ts';
 import { readSeedRecord } from './seed.ts';
@@ -159,7 +160,8 @@ const FACTS_SQL = `SELECT current_setting('server_version_num')::int AS version,
       AND c ~* '^track_counts=' AND c !~* '^track_counts=(on|true|yes|1|t|tr|tru|y|ye)$') AS counts_role_off,
   current_setting('application_name') AS app,
   coalesce((SELECT extract(epoch FROM stats_reset)::text FROM pg_catalog.pg_stat_database WHERE datname = current_database()), '') AS stats_reset,
-  extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS postmaster`;
+  extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS postmaster,
+  current_database()::text AS db, has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS can_sysid`;
 
 /**
  * Whether the role `u` (a pg_stat_activity usesysid, the login) can change a copied relation ($3 names), itself or
@@ -227,6 +229,8 @@ type Observed = Omit<Mark, 'v'>;
 
 /** A postgres.js pool, as far as `ownBackends` uses it: the vendored driver's `backend_pids` (vendor/postgres src/index.js). */
 interface PidPool { backend_pids?: unknown }
+/** The primary's server as the seal reads it: system identifier (null when the role may not read it), postmaster start, database. */
+interface ServerId { sysid: string | null; postmaster: string; db: string | null }
 
 /**
  * The backend pids of the primary's live connections, whatever they are doing (idle, running a statement, or held
@@ -238,12 +242,17 @@ interface PidPool { backend_pids?: unknown }
  * `own_backends_unproven` when a connection carries this process's name. No primary, or one without a pool (PGLite):
  * nothing proven, nothing left out.
  */
-function poolPids(primary: BrainEngine | undefined): number[] | null {
+function poolPids(primary: BrainEngine | undefined, server: ServerId): number[] | null {
   if (!primary) return [];
   const pools: Array<PidPool | null | undefined> = [];
   try {
-    const p = primary as unknown as { sql?: PidPool; connectionManager?: { peekDirectPool?: () => PidPool | null } | null };
-    pools.push(p.sql, p.connectionManager?.peekDirectPool?.());
+    const p = primary as unknown as { sql?: PidPool; connectionManager?: { peekDirectPool?: () => PidPool | null; peekDirectProbe?: () => DirectProbe | null } | null };
+    pools.push(p.sql);
+    const probe = p.connectionManager?.peekDirectProbe?.();
+    // The direct pool's pids count only when its open probe proved its URL: the driver held exactly the pid the backend
+    // reported (no proxy sent another) and the probe reached the primary's own server and database. Else none count.
+    if (probe && probe.driverPids?.length === 1 && probe.driverPids[0] === probe.pid && server.sysid !== null && probe.systemIdentifier === server.sysid
+      && probe.postmasterStart === server.postmaster && probe.database === server.db) pools.push(p.connectionManager?.peekDirectPool?.());
   } catch { return null; } // silent-read-ok: a torn-down pool proves nothing, refused as own_backends_unproven
   const out: number[] = [];
   for (const pool of pools) {
@@ -260,17 +269,17 @@ function poolPids(primary: BrainEngine | undefined): number[] | null {
  * pid the pool holds. `poolPids` is read again after the activity read (`stillOwn`): a proven connection that closed in
  * between could have had its pid taken by a new backend, so the read is then refused rather than trusted.
  */
-function ownBackends(primary: BrainEngine | undefined, named: number[]): number[] | null {
+function ownBackends(primary: BrainEngine | undefined, named: number[], server: ServerId): number[] | null {
   if (named.length === 0) return [];
-  const pids = poolPids(primary);
+  const pids = poolPids(primary, server);
   if (!pids) return null;
   const held = new Set(pids);
   return named.filter((pid) => held.has(pid));
 }
 
-function stillOwn(primary: BrainEngine | undefined, proven: number[]): boolean {
+function stillOwn(primary: BrainEngine | undefined, proven: number[], server: ServerId): boolean {
   if (proven.length === 0) return true;
-  const pids = poolPids(primary);
+  const pids = poolPids(primary, server);
   if (!pids) return false;
   const held = new Set(pids);
   return proven.every((pid) => held.has(pid));
@@ -289,10 +298,12 @@ async function observe(tx: BrainEngine, query: ReadQuery, names: string[], mark:
   if (facts.version < MIN_SERVER_VERSION) return { refused: 'postgres_version_old' };
   if (String(facts.track_counts).toLowerCase() !== 'on' || facts.counts_role_off !== false) return { refused: 'track_counts_off' };
   const named = (await query(NAMED_SQL, [facts.app])).map((r) => Number(r.pid)).filter((pid) => Number.isInteger(pid));
-  const own = ownBackends(primary, named);
+  const sysid = facts.can_sysid === true ? (await query('SELECT system_identifier::text AS id FROM pg_catalog.pg_control_system()'))[0]?.id : null;
+  const server: ServerId = { sysid: typeof sysid === 'string' ? sysid : null, postmaster: facts.postmaster, db: typeof facts.db === 'string' ? facts.db : null };
+  const own = ownBackends(primary, named, server);
   if (!own) return { refused: OWN_BACKENDS_UNPROVEN };
   const [act] = await query(ACTIVITY_SQL, [mark ? [] : own, own, names]);
-  if (!stillOwn(primary, own)) return { refused: OWN_BACKENDS_UNPROVEN };
+  if (!stillOwn(primary, own, server)) return { refused: OWN_BACKENDS_UNPROVEN };
   if (!act) return { refused: 'mark_unreadable' };
   if (act.writing !== 0) return { refused: 'other_writer_open' };
   if (act.prepared !== 0) return { refused: 'prepared_transaction' };
