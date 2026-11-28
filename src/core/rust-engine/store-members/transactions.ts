@@ -205,8 +205,10 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
   const previous = engine._savepoints;
   let finished!: () => void;
   engine._savepoints = new Promise<void>((resolve) => { finished = resolve; });
-  await previous.catch(() => undefined);
+  // Counted from the call, its wait for a sibling included: the transaction never commits while it is pending.
+  scope.pendingChildren++;
   try {
+    await previous.catch(() => undefined);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
     const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
@@ -240,6 +242,7 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       return value;
     });
   } finally {
+    scope.pendingChildren--;
     finished();
   }
 }
