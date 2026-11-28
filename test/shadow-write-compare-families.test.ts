@@ -120,6 +120,27 @@ async function comparedOnce(table: string, act: (e: BrainEngine) => Promise<unkn
   test('sealChunks', async () => {
     await comparedOnce('content_chunks', (w) => w.sealChunks(ALICE, [chunk(0, 'Alice runs the widget team.')]), () => primary.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.')], { deferSeal: true }));
   }, 60_000);
+  test('sealChunks of chunks that name no model: the replay stamps the model the primary stamped, as for upsertChunks', async () => {
+    await primary.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.')], { deferSeal: true });
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.sealChunks(ALICE, [chunk(0, 'Alice runs the widget team.'), chunk(1, 'She joined Acme.')]);
+    await settle();
+    const sampled = sampledOf(inbox);
+    expect(sampled.map((e) => [e.op, (e as { fam?: string }).fam])).toEqual([['sealChunks', 'content_chunks']]);
+    configureGateway({ ...requireConfig(), embedding_model: 'acme:another-model' });
+    try {
+      const { counts } = await replay(sampled);
+      expect(counts.family_comparable).toEqual({ content_chunks: 1 });
+      expect(counts.family_unexplained_difference ?? {}).toEqual({});
+    } finally { resetGateway(); }
+  }, 60_000);
+  test('upsertChunks naming the embedding column with its own model: the replay stamps that model, which wins over the gateway on the primary', async () => {
+    const column = { name: 'embedding', type: 'vector', dimensions: 1536, embeddingModel: 'acme:column-model' };
+    const [e] = await comparedOnce('content_chunks', (w) => w.upsertChunks(ALICE, [chunk(0, 'Alice runs the widget team.'), chunk(1, 'She joined Acme.')], { embeddingColumn: column } as never));
+    const stamped = (await primary.executeRaw<{ model: string }>('SELECT c.model FROM content_chunks c JOIN pages p ON p.id = c.page_id WHERE p.slug = $1', [ALICE])).map((r) => r.model);
+    expect(stamped).toEqual(['acme:column-model', 'acme:column-model']);
+    expect(JSON.stringify(e!.args)).not.toContain('embeddingColumn');
+  }, 60_000);
   test('deleteChunks', async () => {
     await comparedOnce('content_chunks', (w) => w.deleteChunks(ALICE), () => primary.upsertChunks(ALICE, [chunk(0, 'a'), chunk(1, 'b')]));
   }, 60_000);
@@ -244,6 +265,16 @@ describe('a compared member that cannot be copied is uncomparable with its reaso
     await primary.setConfig('search_embedding_column', 'embedding_voyage');
     expect(await reasonOf((w) => w.upsertChunks(ALICE, [chunk(0, 'a')]))).toEqual([['upsertChunks', 'uncomparable', 'chunk_embedding_column']]);
   });
+  test('chunk_seal_partial: a sealed upsert over a page that has chunks (the primary keeps the chunks it does not list)', async () => {
+    await primary.upsertChunks(ALICE, [chunk(0, 'kept'), chunk(1, 'old')]);
+    expect(await reasonOf((w) => w.upsertChunks(ALICE, [chunk(1, 'new')], { sealChunkerVersion: 3 } as never))).toEqual([['upsertChunks', 'uncomparable', 'chunk_seal_partial']]);
+    expect((await primary.getChunks(ALICE, { includeUnsealed: true })).map((c) => c.chunk_text)).toEqual(['kept', 'new']);
+  });
+  test('chunk_seal_partial: a sealed upsert of no chunks over a page that has chunks (the primary writes nothing)', async () => {
+    await primary.upsertChunks(ALICE, [chunk(0, 'kept')]);
+    expect(await reasonOf((w) => w.upsertChunks(ALICE, [], { sealChunkerVersion: 3 } as never))).toEqual([['upsertChunks', 'uncomparable', 'chunk_seal_partial']]);
+    expect((await primary.getChunks(ALICE, { includeUnsealed: true })).map((c) => c.chunk_text)).toEqual(['kept']);
+  });
   test('family_target_unreadable: a page id that is not a whole number', async () => {
     expect(await reasonOf((w) => w.addPageTagsById(1.5, ['x']))).toEqual([['addPageTagsById', 'uncomparable', 'family_target_unreadable']]);
   });
@@ -292,6 +323,35 @@ describe('a compared member that cannot be copied is uncomparable with its reaso
     await wrapped.transaction(async (tx) => { await tx.addTag(ALICE, 'one'); await tx.executeRaw(`UPDATE tags SET tag = 'renamed' WHERE tag = 'one'`); });
     await settle();
     expect(inbox.filter((e) => e.op === 'addTag').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction_later_write']]);
+  }, 60_000);
+  test('a later raw write of the page\'s chunks makes a chunk sample uncomparable, though the capture counts that table as bookkeeping', async () => {
+    const id = await pageId(ALICE);
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'a'), chunk(1, 'b')]); await tx.executeRaw('DELETE FROM content_chunks WHERE page_id = $1 AND chunk_index = 1', [id]); });
+    await settle();
+    expect(inbox.filter((e) => e.op === 'upsertChunks').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction_later_write']]);
+  }, 60_000);
+  test('a table lock after a chunk write leaves the sample comparable', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'a')]); await tx.executeRaw('LOCK TABLE config IN SHARE MODE'); });
+    await settle();
+    const { counts } = await replay(sampledOf(inbox));
+    expect(counts.family_comparable).toEqual({ content_chunks: 1 });
+  }, 60_000);
+  test('a later sealed upsert of the same page\'s chunks is not replayed: both samples are chunk_seal_partial', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => { await tx.upsertChunks(ALICE, [chunk(0, 'a'), chunk(1, 'b')]); await tx.upsertChunks(ALICE, [chunk(1, 'c')], { sealChunkerVersion: 3 } as never); });
+    await settle();
+    expect(inbox.map((e) => [e.op, e.outcome, e.reason])).toEqual([['upsertChunks', 'uncomparable', 'chunk_seal_partial'], ['upsertChunks', 'uncomparable', 'chunk_seal_partial']]);
+  }, 60_000);
+  test('a later page write makes an alias sample uncomparable: it can change the quarantine the alias read filters on', async () => {
+    const { inbox, wrapped, settle } = rig();
+    await wrapped.transaction(async (tx) => {
+      await tx.setPageAliases(ALICE, 'default', ['ally']);
+      await tx.putPage(ALICE, { type: 'person', title: 'Alice Example', compiled_truth: 'Alice runs two teams.', timeline: '', frontmatter: { quarantine: true } } as never);
+    });
+    await settle();
+    expect(inbox.filter((e) => e.op === 'setPageAliases').map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'in_transaction_later_write']]);
   }, 60_000);
   test('a later alias write of another page makes an alias sample uncomparable', async () => {
     const { inbox, wrapped, settle } = rig();

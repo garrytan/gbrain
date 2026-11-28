@@ -47,13 +47,16 @@ export const FAMILY_SKIPS: ReadonlyMap<string, { outcome: 'capability_missing' |
   ['stageSegmentChunks', { outcome: 'uncomparable', key: 'segment_chunks_not_seeded' }],
 ] as const);
 /** Reasons a family sample is uncomparable before it is sent (the family's own; the pilot's preimage reasons apply too). */
-export const FAMILY_REASONS: ReadonlySet<string> = new Set(['target_absent', 'chunk_embedding_column', 'family_target_unreadable', 'family_alias_columns']);
+export const FAMILY_REASONS: ReadonlySet<string> = new Set(['target_absent', 'chunk_embedding_column', 'family_target_unreadable', 'family_alias_columns', 'chunk_seal_partial']);
 /** Most rows of one family a sample copies; a bigger write is uncomparable (`preimage_too_large`). */
 export const MAX_FAMILY_ROWS = 1_000;
 
 type Row = Record<string, string | null>;
-/** The page and the rows a family sample is about: `pageId` for addPageTagsById, else the slug and source; `norms` for setPageAliases. */
-export interface FamilyTarget { table: FamilyTable; source?: string; slug?: string; pageId?: number; norms?: string[] }
+/**
+ * The page and the rows a family sample is about: `pageId` for addPageTagsById, else the slug and source; `norms` for setPageAliases; `sealed` for
+ * an upsertChunks that carries `sealChunkerVersion` (the primary then keeps the chunks it does not list, which the store's upsert would remove).
+ */
+export interface FamilyTarget { table: FamilyTable; source?: string; slug?: string; pageId?: number; norms?: string[]; sealed?: boolean }
 /** The family preimage: the pilot's shape (no links) plus the family's rows, the target page and, for aliases, the norms the read-back answers. */
 export interface FamilyPre extends PreImage {
   table: FamilyTable; tags: Row[]; content_chunks: Row[]; page_aliases: Row[]; norms: string[]; target: { id: string; source: string; slug: string };
@@ -75,29 +78,45 @@ export function familyTarget(op: string, args: unknown[]): FamilyTarget {
     if (!Array.isArray(norms) || norms.some((n) => typeof n !== 'string')) throw new Error('family_target_unreadable');
     return { table, slug: slugOf(args[0]), source: sourceOf(args[1]), norms: [...new Set(norms as string[])].filter((n) => n.length > 0) };
   }
-  return { table, slug: slugOf(args[0]), source: sourceOf(opts(args[op === 'deleteChunks' ? 1 : 2]).sourceId) };
+  const o = opts(args[op === 'deleteChunks' ? 1 : 2]);
+  return { table, slug: slugOf(args[0]), source: sourceOf(o.sourceId), ...(op === 'upsertChunks' && o.sealChunkerVersion !== undefined ? { sealed: true } : {}) };
 }
+
+/**
+ * True for an upsertChunks with `sealChunkerVersion`. The primary writes only the listed chunks and keeps the rest (an empty list writes nothing);
+ * the store's upsert keeps only the listed ones. Such a write is compared only when the page has no chunks before it (`chunk_seal_partial`).
+ */
+const sealedUpsert = (op: string, args: unknown[]): boolean => op === 'upsertChunks' && opts(args[2]).sealChunkerVersion !== undefined;
 
 /** The sample key of a family write in a transaction's log: its table and page, by slug or by id. */
 export function familyKey(op: string, args: unknown[]): string {
   try { const t = familyTarget(op, args); return t.pageId !== undefined ? `${t.table}\0#${t.pageId}` : `${t.table}\0${t.source}\0${t.slug}`; } catch { return ''; }
 }
 
-/** The options of upsertChunks the replay drops: the seal stamp and the page id are primary-side hints the Rust store does not take (the stamp is a named gap), and the signal and audit site are not data. */
+/**
+ * The options of upsertChunks the replay drops: the seal stamp and the page id are primary-side hints the Rust store does not take (the stamp is a
+ * named gap, and a sealed write is compared only over a page with no chunks, `chunk_seal_partial`), and the signal and audit site are not data.
+ */
 const UPSERT_DROPPED = ['sealChunkerVersion', 'pageId', 'signal', 'auditSite'];
 /**
  * The arguments the replay runs: upsertChunks without the options above, and without `embeddingColumn` when it names the `embedding` column the
- * store keeps. Another embedding column throws `chunk_embedding_column` (uncomparable).
+ * store keeps. The primary stamps that descriptor's `embeddingModel` (when set) on each chunk that names no model, ahead of the gateway and the
+ * config (engine-sql/chunks.ts), so the replay stamps it on those chunks before it drops the descriptor. Another embedding column throws
+ * `chunk_embedding_column` (uncomparable).
  */
 export function familyArgs(op: string, args: unknown[]): unknown[] {
   if (op !== 'upsertChunks' || !args[2]) return args;
   const o = { ...opts(args[2]) };
   for (const k of UPSERT_DROPPED) delete o[k];
+  let chunks = args[1];
   if (o.embeddingColumn !== undefined) {
-    if ((o.embeddingColumn as { name?: unknown } | null)?.name !== 'embedding') throw new Error('chunk_embedding_column');
+    const column = o.embeddingColumn as { name?: unknown; embeddingModel?: unknown } | null;
+    if (column?.name !== 'embedding') throw new Error('chunk_embedding_column');
     delete o.embeddingColumn;
+    const model = column.embeddingModel;
+    if (typeof model === 'string' && model && Array.isArray(chunks)) chunks = withChunkModel(op, [args[0], chunks], model)[1];
   }
-  return [args[0], args[1], o, ...args.slice(3)];
+  return [args[0], chunks, o, ...args.slice(3)];
 }
 
 /**
@@ -116,9 +135,9 @@ async function chunkModel(tx: BrainEngine): Promise<string> {
   return gateway || value('embedding_model') || 'unconfigured';
 }
 
-/** A replayed chunk write with the primary's default model (FamilyPre.model) on each chunk that names none; any other call as it is. */
+/** A replayed chunk write (upsertChunks, sealChunks) with the primary's default model (FamilyPre.model) on each chunk that names none; any other call as it is. */
 export function withChunkModel(op: string, args: unknown[], model: string | undefined): unknown[] {
-  if (op !== 'upsertChunks' || model === undefined || !Array.isArray(args[1])) return args;
+  if ((op !== 'upsertChunks' && op !== 'sealChunks') || model === undefined || !Array.isArray(args[1])) return args;
   return [args[0], (args[1] as Array<Record<string, unknown>>).map((c) => (c && typeof c === 'object' && !c.model ? { ...c, model } : c)), ...args.slice(2)];
 }
 
@@ -135,7 +154,7 @@ export async function inSavepoint<T>(within: BrainEngine, read: (tx: BrainEngine
 /**
  * The family preimage, read in one snapshot (or on the transaction's connection, `within`): the target page, the family's rows of it and, for
  * aliases, every frontmatter row of the source whose norm the page has or the write names, with the pages those rows name. Throws
- * `target_absent`, `soft_deleted_page`, `preimage_too_large`, `family_alias_columns` or `chunk_embedding_column`.
+ * `target_absent`, `soft_deleted_page`, `preimage_too_large`, `family_alias_columns`, `chunk_embedding_column` or `chunk_seal_partial`.
  */
 export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, timeoutMs: number, signal: { aborted: boolean } = { aborted: false }, within?: BrainEngine): Promise<FamilyPre> {
   const live = (): void => { if (signal.aborted) throw new Error('preimage_aborted'); };
@@ -160,7 +179,11 @@ export async function readFamilyPreimage(root: BrainEngine, t: FamilyTarget, tim
     const pages = [page];
     const empty: Row[] = [];
     let chunks = empty; let tags = empty; let aliases = empty; let norms: string[] = []; let model: string | undefined;
-    if (t.table === 'content_chunks') { chunks = await rowsOf('content_chunks', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS); live(); model = await chunkModel(tx); }
+    if (t.table === 'content_chunks') {
+      chunks = await rowsOf('content_chunks', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
+      if (t.sealed && chunks.length) throw new Error('chunk_seal_partial');
+      live(); model = await chunkModel(tx);
+    }
     if (t.table === 'tags') tags = await rowsOf('tags', 't.page_id::text = $1', [target.id], MAX_FAMILY_ROWS);
     if (t.table === 'page_aliases') {
       live();
@@ -194,26 +217,37 @@ const PAGE_SAFE: ReadonlySet<string> = new Set(['putPage', 'updatePageContextual
 /**
  * Why a family sample cannot be compared given the writes its transaction made after it (`at`), or the later writes the replay must run after it, in
  * order. Earlier writes are in the preimage, which was read on the transaction's connection. A later write is harmless when it is the writer's
- * bookkeeping, a seal, a version row, a raw statement that writes neither the family's table nor pages, a mapped write whose tables do not include it (a page
- * write only when it is one of PAGE_SAFE or another family's), or (chunks, tags) a write of the family to another page; a
- * later compared write of the same family and page is replayed (`then`); a later replaceDerivedAliases leaves the frontmatter rows alone. Any other is
- * `in_transaction_later_write`.
+ * bookkeeping, a seal, a version row, a raw statement that writes neither the family's table nor pages (a raw statement the capture judged bookkeeping
+ * is read the same way, since `content_chunks` is a bookkeeping table there; one with no readable table is a lone table lock), a mapped write whose
+ * tables do not include it (a page write only when it is one of PAGE_SAFE or another family's; for aliases, never putPage, which can change the
+ * frontmatter quarantine the alias read filters on), or (chunks, tags) a write of the family to another page; a later compared write of the same
+ * family and page is replayed (`then`), except a sealed upsertChunks (`chunk_seal_partial`); a later replaceDerivedAliases leaves the frontmatter
+ * rows alone. Any other is `in_transaction_later_write`.
  */
 export function familyJudge(log: ReadonlyArray<{ name: string; key: string; args?: unknown[]; kind?: string; sql?: unknown }>, at: number, op: string, pre: FamilyPre): { bad: string | null; then: Array<[string, unknown[]]> } {
   const table = FAMILY_WRITES.get(op)!;
   const own = new Set([`${table}\0${pre.target.source}\0${pre.target.slug}`, `${table}\0#${pre.target.id}`]);
   const then: Array<[string, unknown[]]> = [];
   for (const [i, w] of log.entries()) {
-    if (i <= at || w.kind === 'bookkeeping' || w.kind === 'seal' || w.name === 'createVersion') continue;
-    if (w.name === 'executeRaw') { const touched = rawTables(w.sql); if (touched && !touched.includes(table) && !touched.includes('pages')) continue; return { bad: 'in_transaction_later_write', then }; }
+    if (i <= at || w.kind === 'seal' || w.name === 'createVersion') continue;
+    if (w.name === 'executeRaw') {
+      const touched = rawTables(w.sql);
+      if (touched ? !touched.includes(table) && (w.kind === 'bookkeeping' || !touched.includes('pages')) : w.kind === 'bookkeeping') continue;
+      return { bad: 'in_transaction_later_write', then };
+    }
+    if (w.kind === 'bookkeeping') continue;
     if (FAMILY_WRITES.get(w.name) === table) {
-      if (own.has(w.key)) { try { then.push([w.name, familyArgs(w.name, w.args ?? [])]); continue; } catch (error) { return { bad: (error as Error).message, then }; } }
+      if (own.has(w.key)) {
+        if (sealedUpsert(w.name, w.args ?? [])) return { bad: 'chunk_seal_partial', then };
+        try { then.push([w.name, familyArgs(w.name, w.args ?? [])]); continue; } catch (error) { return { bad: (error as Error).message, then }; }
+      }
       if (table !== 'page_aliases' && w.key) continue;
       return { bad: 'in_transaction_later_write', then };
     }
     if (table === 'page_aliases' && w.name === 'replaceDerivedAliases') continue;
     const tables = memberKind(w.name) === 'mapped' ? WRITE_MAP[w.name]!.tables : undefined;
-    if (tables && !tables.includes(table) && (!tables.includes('pages') || PAGE_SAFE.has(w.name) || FAMILY_WRITES.has(w.name))) continue;
+    const pageSafe = PAGE_SAFE.has(w.name) && !(table === 'page_aliases' && w.name === 'putPage');
+    if (tables && !tables.includes(table) && (!tables.includes('pages') || pageSafe || FAMILY_WRITES.has(w.name))) continue;
     return { bad: 'in_transaction_later_write', then };
   }
   return { bad: null, then };
