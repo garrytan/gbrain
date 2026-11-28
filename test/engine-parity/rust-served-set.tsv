@@ -206,9 +206,12 @@ test/engine-parity/served-remote-g1-household-members.test.ts	served
 test/engine-parity/served-remote-g1-link-notes.test.ts	served	
 test/engine-parity/served-remote-g1-search-probes.test.ts	served	
 test/engine-parity/served-remote-jobs.test.ts	served	
+test/engine-parity/served-remote-oauth-principal.test.ts	served	
 test/engine-parity/served-remote-resolve.test.ts	served	
 test/engine-parity/served-remote-search-reads.test.ts	served	
 test/engine-parity/served-remote-segmented.test.ts	served	
+test/engine-parity/served-remote-skills-catalog.test.ts	served	
+test/engine-parity/served-remote-skills-membership.test.ts	served	
 test/engine-parity/served-remote-think.test.ts	served	
 test/engine-parity/served-remote-watches.test.ts	served	
 test/engine-parity/served-remote-write-requests.test.ts	served	

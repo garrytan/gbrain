@@ -39,12 +39,16 @@ describe('the closed list of remote whole operations', () => {
   const ADMIN_READS = ['run_doctor', 'get_job', 'get_job_progress', 'list_jobs', 'get_job_stats'];
   // The job reads among them: each carries no local-only mark and is read-only and idempotent (replayable).
   const JOB_READS = ADMIN_READS.filter(name => name !== 'run_doctor');
+  // The named reads of the shared-skill catalog (ruled 2026-11-28, lane L3 S5): read-scope reads that write nothing. list_skills and
+  // get_skill cross only with schema_version 2; get_skill_asset crosses in every form.
+  const READ_SCOPE_READS = ['list_skills', 'get_skill', 'get_skill_asset'];
 
   test('every listed operation is a registered write operation that is not CLI-only; only takes_remove is local-only', () => {
     const bad = Object.keys(REMOTE_WHOLE_OPERATIONS).filter(name => {
       const op = operationsByName[name];
       if (!op || op.cliOnly !== undefined) return true;
       if (ADMIN_READS.includes(name)) return op.scope !== 'admin' || op.mutating !== false;
+      if (READ_SCOPE_READS.includes(name)) return op.scope !== 'read' || op.mutating !== false;
       return READ_SCOPE_WRITERS.includes(name) ? op.scope !== 'read' || op.mutating !== true : op.scope !== 'write';
     });
     expect(bad).toEqual([]);
@@ -59,7 +63,68 @@ describe('the closed list of remote whole operations', () => {
 
   test('the named exception is listed, and only it crosses in one parameter form', () => {
     expect(READ_SCOPE_WRITERS.filter(name => !Object.hasOwn(REMOTE_WHOLE_OPERATIONS, name))).toEqual([]);
-    expect(Object.keys(REMOTE_WHOLE_PARAM_FORMS)).toEqual(READ_SCOPE_WRITERS);
+    // The one-form operations: request_tools (a surface persist) and the two catalog reads that have a schema_version 2 form.
+    expect(Object.keys(REMOTE_WHOLE_PARAM_FORMS)).toEqual([...READ_SCOPE_WRITERS, 'list_skills', 'get_skill']);
+    expect(READ_SCOPE_READS.filter(name => !Object.hasOwn(REMOTE_WHOLE_OPERATIONS, name))).toEqual([]);
+  });
+
+  test('list_skills and get_skill cross only with schema_version 2, get_skill_asset in every form, and no other skill operation crosses', () => {
+    expect({
+      listV2: remoteWholeOperationForm('list_skills', { schema_version: 2, limit: 1 }, null),
+      listV2Bare: remoteWholeOperationForm('list_skills', { schema_version: 2 }, { scopes: ['read'] }),
+      listV1: remoteWholeOperationForm('list_skills', { limit: 1 }, null),
+      listNone: remoteWholeOperationForm('list_skills', {}, null),
+      listOne: remoteWholeOperationForm('list_skills', { schema_version: 1 }, null),
+      listString: remoteWholeOperationForm('list_skills', { schema_version: '2' }, null),
+      listNotAnObject: remoteWholeOperationForm('list_skills', [2], null),
+      getV2: remoteWholeOperationForm('get_skill', { schema_version: 2, qualified_id: 'q' }, null),
+      getV1: remoteWholeOperationForm('get_skill', { name: 'notes' }, null),
+      getNotAnObject: remoteWholeOperationForm('get_skill', 'notes', null),
+      asset: remoteWholeOperationForm('get_skill_asset', { qualified_id: 'q', revision: 'r', path: 'p' }, null),
+      assetNoParams: remoteWholeOperationForm('get_skill_asset', {}, null),
+      policy: remoteWholeOperationForm('get_skill_policy', {}, null),
+      join: remoteWholeOperationForm('join_brain', { adapter: 'generic' }, null),
+      leave: remoteWholeOperationForm('leave_brain', {}, null),
+      sync: remoteWholeOperationForm('sync_brain_skills', {}, null),
+    }).toEqual({ listV2: true, listV2Bare: true, listV1: false, listNone: false, listOne: false, listString: false, listNotAnObject: false,
+      getV2: true, getV1: false, getNotAnObject: false, asset: true, assetNoParams: true, policy: false, join: false, leave: false, sync: false });
+  });
+
+  // Value: protects=the three catalog reads replay with no request record only with the parameters their definition has; fails_when=a definition grows a parameter the row does not name, or a write replays; why_new=the first read-scope reads the server replays
+  test('the catalog reads replay with no request record, and only while they write nothing and take only the parameters named for them', () => {
+    const catalog = { list_skills: { schema_version: 2, limit: 1 }, get_skill: { schema_version: 2, qualified_id: 'q' }, get_skill_asset: { qualified_id: 'q', revision: 'r', path: 'p' } } as const;
+    const seen: Record<string, unknown> = {};
+    for (const [name, params] of Object.entries(catalog)) {
+      const op = operationsByName[name]!;
+      seen[name] = {
+        read: replayableWholeRead(name, params, op),
+        mutating: replayableWholeRead(name, params, { ...op, mutating: true }),
+        notIdempotent: replayableWholeRead(name, params, { ...op, idempotent: false }),
+        newDefinitionParam: replayableWholeRead(name, params, { ...op, params: { ...op.params, extra: { type: 'string' } } }),
+        frameParam: replayableWholeRead(name, { ...params, extra: 'x' }, op),
+        notAnObject: replayableWholeRead(name, [params], op),
+      };
+    }
+    const replays = { read: true, mutating: false, notIdempotent: false, newDefinitionParam: false, frameParam: false, notAnObject: false };
+    expect(seen).toEqual({ list_skills: replays, get_skill: replays, get_skill_asset: replays });
+    // Every parameter of each definition is on its row: a caller may send any of them and the retry still replays.
+    for (const name of Object.keys(catalog)) {
+      const op = operationsByName[name]!;
+      const all = Object.fromEntries(Object.keys(op.params ?? {}).map(key => [key, 'x']));
+      expect(replayableWholeRead(name, all, op)).toBe(true);
+    }
+    expect(['get_skill_policy', 'join_brain', 'get_page'].map(name => replayableWholeRead(name, {}, operationsByName[name]))).toEqual([false, false, false]);
+  });
+
+  test('a replayable runOperation frame is the catalog reads and run_doctor, not the membership operations', async () => {
+    const frame = (name: string, params: unknown) => replayableWholeCall('fn', 'runOperation', [name, params, {}, { auth: null }]);
+    expect({
+      list: await frame('list_skills', { schema_version: 2 }),
+      get: await frame('get_skill', { schema_version: 2, qualified_id: 'q' }),
+      asset: await frame('get_skill_asset', { qualified_id: 'q', revision: 'r', path: 'p' }),
+      join: await frame('join_brain', { adapter: 'generic', follow_policy: { approved: true } }),
+      sync: await frame('sync_brain_skills', {}),
+    }).toEqual({ list: true, get: true, asset: true, join: false, sync: false });
   });
 
   test('the job reads are listed with their own served parity file, cross in every form, and take the parameters their definitions carry', () => {
