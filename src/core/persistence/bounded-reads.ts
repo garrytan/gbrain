@@ -109,6 +109,8 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
   'findDuplicatePage', 'findByTitleFuzzy', 'searchKeyword',
   'readSegmentTexts', 'readManifest', 'readSegmentedGateEvidence', 'readJobSourceState', 'readJobPrincipal', 'readOauthClient', 'hasLabelledOnlyMember', 'hasLabelledOnlyMemberAmong', 'readSegmentedPageHead', 'readSourceIncarnation', 'readStoredPageTier', 'readFactSnapshots', 'readLabelGuardTiers',
   'readJournalCeiling', 'sweepJournalChunk',
+  // The recorded-origin census a removal prepares with (persistence/file-claims.ts findLiveFileClaimants).
+  'readSourceMaxPageId', 'listFileClaimCandidates',
   'listPurgeClaimFacts', 'listPurgeClaimTakes', 'listQueuedPagePurges', 'listPageLinkStreams', 'listPagePurgeTombstones',
   'listForcedCutSeqs', 'readSegmentedVersionBodyBytes',
   'listChunkedOccurrences', 'readRetiredChunkVectors', 'hasStaleSegmentChunks', 'readLiveSlugAliases', 'readSourceSlugProbe', 'readSegmentedLivePage', 'normalizeFenceLines', 'listGlobalPurgeWithdrawals',

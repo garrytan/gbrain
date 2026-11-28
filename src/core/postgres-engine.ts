@@ -225,6 +225,7 @@ import * as appliedWatermarkReadsImpl from './engine-sql/applied-watermark-reads
 import * as syncDispatchImpl from './engine-sql/sync-dispatch.ts';
 import type { GitHoldRecordsQuery } from './engine-sql/sync-hold-reads.ts';
 import * as writeGuardsImpl from './engine-sql/write-guards.ts';
+import * as fileClaimsImpl from './engine-sql/file-claims.ts';
 import * as pageVisibilityImpl from './engine-sql/page-visibility.ts';
 import * as remoteLinksImpl from './engine-sql/remote-links.ts';
 import * as factsBackstopImpl from './engine-sql/facts-backstop.ts';
@@ -5274,6 +5275,8 @@ export class PostgresEngine implements BrainEngine {
   bindPageOrigin(target: writeGuardsImpl.PageOriginTarget & { sourcePath: string; onlyIfUnset?: boolean; liveOnly?: boolean }) { return writeGuardsImpl.bindPageOrigin(this.autocommitSql, target); }
   detachPageOrigin(pageId: number, reason: string) { return writeGuardsImpl.detachPageOrigin(this.autocommitSql, pageId, reason); }
   readPageDatabaseOnlyReason(sourceId: string, slug: string) { return this.preparationRead(exec => writeGuardsImpl.readPageDatabaseOnlyReason(unscopedExecutor(exec, 'repair: database-only marker read ran unscoped through executeRaw'), sourceId, slug)); }
+  readSourceMaxPageId(sourceId: string) { return this.preparationRead(exec => fileClaimsImpl.readSourceMaxPageId(unscopedExecutor(exec, 'reconcile: the recorded-origin census ran unscoped through executeRaw'), sourceId)); }
+  listFileClaimCandidates(read: fileClaimsImpl.FileClaimCandidatesRead) { return this.preparationRead(exec => fileClaimsImpl.listFileClaimCandidates(unscopedExecutor(exec, 'reconcile: the recorded-origin census ran unscoped through executeRaw'), read)); }
   bumpPageKnowledgeRevision(pageId: number) { return writeGuardsImpl.bumpPageKnowledgeRevision(this.autocommitSql, pageId); }
   removePageFrontmatterKeys(sourceId: string, pageId: number, keys: readonly string[]) { return writeGuardsImpl.removePageFrontmatterKeys(this.autocommitSql, sourceId, pageId, keys); }
   setPageType(sourceId: string, slug: string, type: string) { return writeGuardsImpl.setPageType(this.autocommitSql, sourceId, slug, type); }

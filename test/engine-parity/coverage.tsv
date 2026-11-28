@@ -6,7 +6,7 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2563/2599
+# covered: 2565/2601
 # lifecycle: 21/22
 # pages: 152/154
 # search: 8/8
@@ -86,7 +86,7 @@
 # telemetry: 14/14
 # field_usage: 1/1
 # alias_fanout_reads: 18/18
-# write_guards: 16/16
+# write_guards: 18/18
 # page_visibility: 7/7
 # remote_links: 6/6
 # facts_backstop: 2/2
@@ -129,7 +129,7 @@ disconnect	lifecycle	yes	3	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	412	no	yes	yes	serves
+transaction	lifecycle	yes	413	no	yes	yes	serves
 transactionDirect	lifecycle	yes	27	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -150,13 +150,13 @@ getPage	pages	yes	312	yes	yes	yes	serves
 readPageSnapshot	pages	yes	138	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	9	no	yes	yes	serves
 lockPageKeys	pages	yes	17	no	yes	yes	serves
-putPage	pages	yes	1497	yes	yes	yes	serves
+putPage	pages	yes	1500	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	49	yes	yes	yes	serves
 deletePages	pages	yes	11	yes	yes	yes	serves
 resolveSlugsByPaths	pages	yes	2	yes	yes	yes	serves
-softDeletePage	pages	yes	372	yes	yes	yes	serves
+softDeletePage	pages	yes	374	yes	yes	yes	serves
 softDeletePages	pages	yes	11	yes	yes	yes	serves
 restorePage	pages	yes	22	yes	yes	yes	serves
 purgeDeletedPages	pages	yes	15	no	yes	yes	serves
@@ -2094,12 +2094,12 @@ hasSharedSkillPack	write_misc	yes	1	no	yes	yes	serves
 isSharedSkillPackMember	write_misc	yes	2	no	yes	yes	serves
 readPageFileAliases	write_misc	yes	2	no	yes	yes	serves
 readPageTombstoneSourcePath	write_misc	yes	1	no	yes	yes	serves
-getWorktreeBinding	write_misc	yes	46	no	yes	yes	serves
+getWorktreeBinding	write_misc	yes	47	no	yes	yes	serves
 listHostTopologyRows	write_misc	yes	2	no	yes	yes	serves
 listHostRepositoryRoots	write_misc	yes	1	no	yes	yes	serves
 listPendingGitEffectPaths	write_misc	no	0	no	-	-	-
 listWorktreeMembers	write_misc	yes	2	no	yes	yes	serves
-worktreeClaimStore	write_misc	yes	85	no	yes	yes	serves
+worktreeClaimStore	write_misc	yes	86	no	yes	yes	serves
 readWriterAdminState	write_misc	yes	24	no	yes	yes	serves
 readWorktreeManifest	write_misc	yes	5	no	yes	yes	serves
 writerAdminStore	write_misc	yes	7	no	yes	yes	serves
@@ -2351,6 +2351,8 @@ readLivePageBody	write_guards	yes	1	no	yes	yes	serves
 readInlinePageRegions	write_guards	yes	1	no	yes	yes	serves
 readStoredPageTier	write_guards	yes	1	no	yes	yes	serves
 readPageIndexingState	write_guards	yes	1	no	yes	yes	serves
+readSourceMaxPageId	write_guards	yes	2	no	yes	yes	serves
+listFileClaimCandidates	write_guards	yes	2	no	yes	yes	serves
 readPageHiddenFromCaller	page_visibility	yes	4	no	yes	yes	serves
 readPageWorldVisible	page_visibility	yes	2	no	yes	yes	serves
 readCallerPageAccess	page_visibility	yes	4	no	yes	yes	serves

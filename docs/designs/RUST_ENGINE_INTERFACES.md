@@ -629,6 +629,10 @@ store keeps the same rule in `pages.rs`.
   `readInlinePageRegions`, `readStoredPageTier`; SQL in `engine-sql/write-guards.ts`). The store answers them in
   `write_guards.rs`, and `bindPageOrigin` runs the same origin check as `putPage`. See
   [`rust/docs/store/write-guards.md`](../../rust/docs/store/write-guards.md).
+- **File claims.** A managed removal's census of the other live pages that record the same file is two typed
+  preparation reads (`readSourceMaxPageId`, `listFileClaimCandidates`; SQL in `engine-sql/file-claims.ts`). The store
+  answers them in `file_claims.rs` by scanning the source's page records. See
+  [`rust/docs/store/file-claims.md`](../../rust/docs/store/file-claims.md).
 - **Page visibility guards.** A remote page write's reads of whether the caller sees a page, which of a list of
   pages it reads, the opening probe of its visibility check, whether a live page fails the privacy part alone, and a
   stored writer's slug fence are typed engine members (`readPageHiddenFromCaller`, `readCallerPageAccess`,

@@ -166,6 +166,7 @@ test/engine-parity/fence-overlay.test.ts	2	0
 test/engine-parity/fence-row-trust.test.ts	4	0
 test/engine-parity/fenced-import-purge.test.ts	1	0
 test/engine-parity/field-usage.test.ts	3	0
+test/engine-parity/file-claims.test.ts	2	0
 test/engine-parity/files-ops-sites.test.ts	9	0
 test/engine-parity/first-due.test.ts	1	0
 test/engine-parity/floor-folder-rule.test.ts	1	0
@@ -283,7 +284,7 @@ test/engine-parity/page-embedding-budget.test.ts	9	0
 test/engine-parity/page-extraction-state.test.ts	4	0
 test/engine-parity/page-fence-writes.test.ts	6	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
-test/engine-parity/page-mutation-reads.test.ts	4	0
+test/engine-parity/page-mutation-reads.test.ts	5	0
 test/engine-parity/page-purge-holds.test.ts	4	0
 test/engine-parity/page-purge-journal.test.ts	7	0
 test/engine-parity/page-purge-probes.test.ts	7	0
