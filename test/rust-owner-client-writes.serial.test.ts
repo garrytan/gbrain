@@ -14,7 +14,8 @@
  *    `gbrain jobs work` owner.
  * 4. Seam: none. It runs the real CLI (`src/cli.ts`, one child per command) and a real owner process, and needs the
  *    addon `bun run rust:build` writes; it skips without it (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a missing addon an
- *    error). PGLite has no long-running jobs owner (its `jobs work` drains the queue and exits), so its arm runs each
+ *    error; the Rust engine workflow runs it that way through its rust-store receipt lane, so the stress gate does not
+ *    stress it where no addon exists). PGLite has no long-running jobs owner (its `jobs work` drains the queue and exits), so its arm runs each
  *    save in process; that is the output the Rust client must match. Revision ids, request ids and timestamps are
  *    replaced by placeholders before the compare, and so is the engine's own text: its name in a notice (`PGLite brain
  *    at` vs `Rust brain at`) and the vacuum sentence of a purge receipt (Rust CLI parity owns that text). The writer's
