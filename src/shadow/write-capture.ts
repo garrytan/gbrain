@@ -112,13 +112,6 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     };
     const pages = await rowsOf('pages', '(t.source_id::text, t.slug::text) IN (SELECT * FROM unnest($1::text[], $2::text[]))', [targets.map((t) => t.source), targets.map((t) => t.slug)], MAX_PRE_PAGES);
     const ids = pages.map((p) => p.k0!);
-    // A soft-deleted page's links (to, from, or authored by it) are left out of the read-back on both sides (readLinksAmong reads links among live pages):
-    // a replay that destroyed them would read back the same, so a soft delete of a page with any link is not compared.
-    if (SOFT_DELETE_WRITES.has(op) && !fence && ids.length) {
-      live();
-      const [linked] = await tx.executeRaw<{ n: number }>('/* shadow write preimage */ SELECT 1 AS n FROM links t WHERE t.from_page_id::text = ANY($1::text[]) OR t.to_page_id::text = ANY($1::text[]) OR t.origin_page_id::text = ANY($1::text[]) LIMIT 1', [ids]);
-      if (linked) throw new Error('links_not_compared');
-    }
     // A deleted page also clears itself as the origin of links between other pages (links.origin_page_id ON DELETE SET NULL): those links are read too.
     const touching = op === 'deletePage' ? 't.from_page_id::text = ANY($1::text[]) OR t.to_page_id::text = ANY($1::text[]) OR t.origin_page_id::text = ANY($1::text[])'
       : `t.from_page_id::text = ANY($1::text[]) ${op === 'removeLinksByPagesAndSource' ? 'OR' : 'AND'} t.to_page_id::text = ANY($1::text[])`;
@@ -143,8 +136,14 @@ export async function readPreimage(engine: BrainEngine, op: string, targets: Pag
     // `softDeleted` names the pages the write itself soft-deletes: the data fence reads them again afterwards, and they are hidden by then because the write hid them.
     if (pages.some((p) => p.deleted_at && !softDeleted.has(`${p.source_id}\0${p.slug}`))) throw new Error('soft_deleted_page');
     live();
-    const [overlay] = await tx.executeRaw<{ n: string }>(`/* shadow write preimage */ SELECT (SELECT count(*) FROM fact_withdrawals WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[])))
-      + (SELECT count(*) FROM fact_purges WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[]))) AS n`, [[...strings(pages, 'source_id'), ...targets.map((t) => t.source)], [...strings(pages, 'slug'), ...targets.map((t) => t.slug)]]); // a target not there yet counts too
+    // A soft-deleted page's links (to, from, or authored by it) are left out of the read-back on both sides (readLinksAmong reads links among live pages):
+    // a replay that destroyed them would read back the same, so a soft delete of a page with any link is not compared ($3 is empty for every other write).
+    const linkedIds = SOFT_DELETE_WRITES.has(op) && !fence ? ids : [];
+    const [overlay] = await tx.executeRaw<{ n: string; linked: boolean }>(`/* shadow write preimage */ SELECT (SELECT count(*) FROM fact_withdrawals WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[])))
+      + (SELECT count(*) FROM fact_purges WHERE source_id = ANY($1::text[]) AND (subject = '*' OR subject = ANY($2::text[]))) AS n,
+      EXISTS (SELECT 1 FROM links t WHERE t.from_page_id::text = ANY($3::text[]) OR t.to_page_id::text = ANY($3::text[]) OR t.origin_page_id::text = ANY($3::text[])) AS linked`,
+    [[...strings(pages, 'source_id'), ...targets.map((t) => t.source)], [...strings(pages, 'slug'), ...targets.map((t) => t.slug)], linkedIds]); // a target not there yet counts too
+    if (overlay?.linked === true) throw new Error('links_not_compared');
     if (Number(overlay?.n ?? 0) > 0) throw new Error('fact_overlay');
     const named = [...new Set([...strings(pages, 'source_id'), ...targets.map((t) => t.source)])].filter((id) => id !== 'default'); // a page not there yet still needs its source in the scratch store
     const sources = named.length ? await rowsOf('sources', 't.id::text = ANY($1::text[])', [named], MAX_PRE_PAGES) : [];
