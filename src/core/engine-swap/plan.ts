@@ -128,6 +128,7 @@ export async function assertRefreshesSettled(engine: BrainEngine): Promise<void>
  */
 export function rustHoldsManagedStorage(destination: DestinationOptions | undefined): boolean {
   if (!servedCapabilities().has('managed_persistence')) return false;
+  // Environment switch only without evidence: the destination store is not open before the cutover (destination.ts).
   return storeCapabilities({ multiuser: destination?.multiuser ?? rustMultiuserFromEnv() }).has('managed_persistence');
 }
 
@@ -142,10 +143,14 @@ export async function assertNotManaged(engine: BrainEngine, destination?: Destin
 
 /**
  * What a managed brain loses on a Rust destination today (single-host and multi-user), named in the plan instead of
- * refused (RUST_ENGINE.md conflict row 55a). Absent from the plan of an unmanaged brain.
+ * refused. The Rust engine serves managed_persistence in both modes (rust-engine/store-capabilities.ts HELD_FOR_CALLERS and
+ * MULTIUSER_WITHHELD are empty), so each raw read a managed write still runs is reachable and is named here, with its
+ * RUST_ENGINE.md conflict row. An entry leaves this list in the same commit that closes its row, with its pin in
+ * test/engine-swap-managed-storage.test.ts. A managed plan carries the field; an unmanaged plan does not.
  */
 export const MANAGED_RUST_LOSSES: readonly string[] = [
-  'A Git effect that fails (git_unavailable, a push refusal) records its failure through raw SQL (persistence/effects.ts recordFailure) until lane 7\'s typed persistenceUpkeepStore (20da396ebd, on rust-engine/managed-on-rust-2b) reaches the Rust engine, so on a Rust brain it refuses raw_sql instead of retrying and parking. Owner: lane 7.',
+  'Removing a page in managed mode can stop before it commits (RUST_ENGINE.md conflict row 61a): its preparation reads the other pages that claim the same file through raw SQL (persistence/file-claims.ts findLiveFileClaimants, called from persistence/page-prepare.ts), so on a Rust brain the removal refuses raw_sql and nothing changes. PGLite and Postgres commit the removal and push it, or hold it until the push works. Owner: lane LM, due 2026-12-10.',
+  'A managed write on a rooted source that no writer has claimed yet can stop after it claims the source (RUST_ENGINE.md conflict row 64): its preparation checks whether the page is a read-only mirror copy through raw SQL (persistence/mirror-read-only.ts isMirrorOnlyPage), so on a Rust brain the write refuses raw_sql, and the source stays claimed with no write. PGLite and Postgres read the page and finish or refuse the write. Owner: lane LM, due 2026-12-10.',
 ];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */

@@ -1,0 +1,1535 @@
+# Engine members a remote caller of a served client never reaches (multi-user lane L3; test/rust-served-member-lists.test.ts).
+# A row is a typed read off OWNER_IPC_REMOTE_READS and OWNER_IPC_REMOTE_DENY, or a store-returning member off
+# STORE_RETURNING_MEMBERS, with a one-line reason. Reason `ruling A default`: the baseline of 2026-11-28 (multiuser
+# d0a230d4ac), local-only because no served parity file proves the member for a remote caller. That reason is frozen:
+# its rows only leave. A new row names its own reason. Keep rows sorted (LC_ALL=C) and unique.
+member	reason
+accessTokenLive	ruling A default
+closedLoopWithActiveFact	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
+codeChunksExist	ruling A default
+countAccessFolderDrift	ruling A default
+countAccessReaderDrift	ruling A default
+countActiveConversationFacts	ruling A default
+countArchivedEmbeddingWork	ruling A default
+countAtomExtractionBacklog	ruling A default
+countAtomFacts	ruling A default
+countBeliefBaselineSlugs	ruling A default
+countBrainLivePages	ruling A default
+countChunkColumnCoverage	ruling A default
+countChunkVectorCoverage	ruling A default
+countChunksBySource	ruling A default
+countClaimConflictPairs	ruling A default
+countClaimLiftedRows	ruling A default
+countCoalescibleSynthJobs	ruling A default
+countCodeChunkPages	ruling A default
+countCompactedCallerRefusals	ruling A default
+countCompanyPages	ruling A default
+countConnectorCheckpointsKeyed	ruling A default
+countConversationFactsOutsideWindows	ruling A default
+countConversationPagesToExtract	ruling A default
+countConversationPipelinePages	ruling A default
+countConversationWindowFacts	ruling A default
+countCredentialProjectionPending	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countDatedMeetingPages	ruling A default
+countDeadDreamSubmissionRows	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countDefaultSourceFiles	ruling A default
+countDefaultSourceSplit	ruling A default
+countDerivedFactTaint	ruling A default
+countDerivedRowTaint	ruling A default
+countDerivedVisibility	ruling A default
+countDistinctInboundLinkers	ruling A default
+countDreamProvenancePages	ruling A default
+countEmbedPendingProjections	ruling A default
+countEmbedSkipNullChunks	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+countEmbeddedFactsAmong	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+countEntityPages	ruling A default
+countFactEmbeddingCoverage	ruling A default
+countFactFingerprintLeftovers	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+countFactRelinkOutcomes	ruling A default
+countFilesRegisteredElsewhere	localOnly file operations and the CLI only: the MCP dispatch refuses file_* for a remote caller
+countForeignEdges	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+countGitGapFactsOnPages	ruling A default
+countGitGapLivePages	ruling A default
+countGitGapTimelineOnPages	ruling A default
+countGitGapUnreadFacts	ruling A default
+countGitHolds	ruling A default
+countHeldBehindImport	ruling A default
+countIdentityDowngradeCarry	ruling A default
+countImageModalityMismatches	ruling A default
+countInboundLinks	ruling A default
+countJobsByStatus	ruling A default
+countKeptAtomRetirements	ruling A default
+countKeptFailedReceipts	ruling A default
+countLabelFacts	ruling A default
+countLeasePressure	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countLedgerCoveredAtomRetirements	ruling A default
+countLegacyDerivedPages	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+countLegacyFactsPending	ruling A default
+countLegacyUnknownBySource	ruling A default
+countLineageClosingRules	ruling A default
+countLiveFileBackedPages	ruling A default
+countLivePages	no caller in src outside the engine and its tests: no operation reaches it
+countLivePagesAtPathPrefix	ruling A default
+countLivePagesBySource	ruling A default
+countLivePagesByType	ruling A default
+countLiveSegmentedPages	ruling A default
+countLiveTimelineEntries	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+countMarkedPages	ruling A default
+countMcpRequestLogRows	ruling A default
+countMcpRequestsLastDay	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+countMcpRequestsLastDayByToken	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+countMcpResolvedTakes	ruling A default
+countMemberBoundCredentials	ruling A default
+countMemberPage	ruling A default
+countMemberPageFacts	ruling A default
+countMentionDueSince	ruling A default
+countMentionLinksTo	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+countOauthAccessTokens	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+countOffGridTakeWeights	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countOpenFactReasons	ruling A default
+countOpenJobsByOwner	ruling A default
+countOpenLoopsByCounterpartyEmail	ruling A default
+countOpenPages	ruling A default
+countOrphanChunks	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countOrphanEventProjections	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countOutstandingBySource	ruling A default
+countOversizedCorePages	ruling A default
+countOversizedEmbedSkips	ruling A default
+countPageCascadeRows	ruling A default
+countPageChildOrphans	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countPageChunks	ruling A default
+countPageConversationFacts	ruling A default
+countPageManifestRows	ruling A default
+countPagePurgeTombstones	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+countPageRows	ruling A default
+countPageTrustTiers	ruling A default
+countPageVersionRows	ruling A default
+countPagesBySlugPrefix	ruling A default
+countPagesByTypeAndOwner	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countPagesByTypeForSource	ruling A default
+countPagesDueForMentions	ruling A default
+countPagesHiddenByPrefix	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countPagesWithMentionLinks	ruling A default
+countParkedEffects	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countPendingTextChunks	ruling A default
+countPendingWakeForgets	ruling A default
+countPeopleFolderPages	ruling A default
+countPersistenceRequestRows	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countPurgeFingerprintResidue	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+countPurgeProbe	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+countPurgeReviewRows	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+countPurgeVersionsCarryingClaim	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+countPurgedPageFacts	ruling A default
+countReadersNoncanonicalHolds	ruling A default
+countRecentChronicleReservations	ruling A default
+countRecentCompletedJobs	ruling A default
+countRecentDreamSynthSubmissions	ruling A default
+countRedactedFacts	ruling A default
+countRelinkCandidates	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+countRepoBoundSources	ruling A default
+countRowTrustTiers	ruling A default
+countSafeIndexPending	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+countSearchVectorRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+countSegmentedCensusPages	ruling A default
+countSegmentedEmbedRows	ruling A default
+countSegmentedFencePages	no caller in src outside the engine and its tests: no operation reaches it
+countSegmentedMarkdownBodies	ruling A default
+countSegmentedOriginPages	ruling A default
+countSegmentedRecentPages	ruling A default
+countSegmentedTimelinePages	ruling A default
+countSegmentedVersionsOfPage	ruling A default
+countSharedSkillMembers	ruling A default
+countSourcePages	ruling A default
+countStaleFactEmbeddings	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+countSubagentMessages	ruling A default
+countSynopsisTierPages	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+countTakes	ruling A default
+countTimelineCommentMarkupRows	ruling A default
+countTranscriptImportPages	ruling A default
+countTtlCancelledByName	ruling A default
+countTtlExpiredWaiting	ruling A default
+countUncomparableFacts	ruling A default
+countUnconsolidatedFactsBySource	ruling A default
+countUnembeddedLiveFacts	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+countUnfencedFactGroups	ruling A default
+countUnfilledAttribution	ruling A default
+countUnlinkedFactStats	ruling A default
+countUnlinkedFactsByOrigin	ruling A default
+countUnreadableFilesAt	localOnly file operations and the CLI only: the MCP dispatch refuses file_* for a remote caller
+countUnscannedTrustRows	ruling A default
+countUnverifiedExtractions	ruling A default
+countValidityLapsedFacts	ruling A default
+countVisibilityNoncanonicalHolds	ruling A default
+countWaitingJobs	ruling A default
+countWaitingJobsForNames	ruling A default
+countWakeWatches	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+countWorldFacts	ruling A default
+countZeroWeightWithTakes	ruling A default
+currentCodeChunksExist	ruling A default
+edgeClosureLanded	ruling A default
+edgeValidityCounts	ruling A default
+entityFeatureCoverage	ruling A default
+entityGraphCoverage	ruling A default
+factReadableUnder	ruling A default
+factRelinkAttemptsTableExists	ruling A default
+factsOrAliasesMayMatch	local owner code and shadow write map only: a gbrain command, and the shadow wrapper after the owner's write commits
+filterPagesAtRevision	local owner code and shadow write map only: a gbrain command, and the shadow wrapper after the owner's write commits
+filterUnarchivedSourceIds	ruling A default
+findActiveAccessTokens	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+findActiveSingleFact	ruling A default
+findBulkFactDays	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+findCardRows	ruling A default
+findCodeDefinitions	ruling A default
+findCodeRefChunks	ruling A default
+findConsolidatedTakeIds	ruling A default
+findConsolidatedTakes	ruling A default
+findConsolidationPageIds	ruling A default
+findExactBasenameCandidates	ruling A default
+findFuzzyEntityCandidates	ruling A default
+findLiveFactsByText	no caller in src outside the engine and its tests: no operation reaches it
+findOntologyTwin	ruling A default
+findPurgeBlockedPublication	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+findSameClaimFenceRow	ruling A default
+findSpentConversationRequest	ruling A default
+findTakeId	ruling A default
+findTopologyChanges	ruling A default
+getFactsByIds	no caller in src outside the engine and its tests: no operation reaches it
+getFailedJobForRetry	ruling A default
+getJob	ruling A default
+getJobAttachment	ruling A default
+getLatestCalibrationProfile	ruling A default
+getTrustProposal	ruling A default
+getWriteGateHoldRow	ruling A default
+hasAccessPolicyState	ruling A default
+hasActiveAuditMarker	ruling A default
+hasActiveFactText	ruling A default
+hasBeliefBaseline	ruling A default
+hasBeliefEvents	ruling A default
+hasBodylessPageVersion	ruling A default
+hasChronicleSkipDecision	ruling A default
+hasChunkImageVectors	ruling A default
+hasClaimableWrite	ruling A default
+hasCodeEdgesSymbol	ruling A default
+hasColumn	no caller in src outside the engine and its tests: no operation reaches it
+hasCompanyBrainReceipt	ruling A default
+hasCompletedFactsExtraction	ruling A default
+hasCoveringFactWithdrawal	ruling A default
+hasDatabaseOnlyClaim	ruling A default
+hasDeferralRoom	ruling A default
+hasDrainableProjectionJob	ruling A default
+hasEmbeddingSignatureDrift	ruling A default
+hasExtractedEvents	ruling A default
+hasFactWithdrawalForSubject	ruling A default
+hasFenceAbsentHold	ruling A default
+hasFileWithHash	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+hasGuestSourceRow	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+hasHiddenFactCopy	ruling A default
+hasLabelledOnlyMember	ruling A default
+hasLabelledOnlyMemberAmong	ruling A default
+hasLiveFileBackedPage	ruling A default
+hasLiveSegmentedPage	ruling A default
+hasMcpLogRowsPastWindow	ruling A default
+hasOverdueWatchdogSuspect	ruling A default
+hasPendingAutoChronicleRow	ruling A default
+hasPendingFactsExtraction	ruling A default
+hasPersistenceTable	ruling A default
+hasPositionedPageFacts	ruling A default
+hasQueuedProjectionWork	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+hasRearmableTargets	ruling A default
+hasSegmentStorage	ruling A default
+hasSegmentedHistory	ruling A default
+hasSegmentedPage	ruling A default
+hasStaleSegmentChunks	ruling A default
+hasStoredVectors	ruling A default
+hasSubagentToolExecution	ruling A default
+hasSynopsisFrontmatterOverride	no caller in src outside the engine and its tests: no operation reaches it
+hasTable	no caller in src outside the engine and its tests: no operation reaches it
+hasTakeClaim	ruling A default
+hasWakeCron	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+hasWakeTermsAcceptance	ruling A default
+heldEntityPageDeleted	ruling A default
+heldGenerationRowsForInput	ruling A default
+heldMoveDue	ruling A default
+heldTargetPageLive	ruling A default
+holdsNotifierLease	ruling A default
+inboundLinkCoverage	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+isAccessStateUnreadable	ruling A default
+isCalibrationProfileUnchanged	ruling A default
+isConceptStillHeld	ruling A default
+isDeferredReplacementHeld	ruling A default
+isDrainClockPast	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+isFactEntityUnbacked	ruling A default
+isFactPurged	ruling A default
+isFactWithdrawn	ruling A default
+isSourceClaimed	ruling A default
+linkRelationshipKeysForOrigin	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
+linkRelationshipKeysForPages	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
+listAbandonedTakes	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+listAcceptedTakeRemovals	ruling A default
+listAccessCoverage	ruling A default
+listAccessGroupMemberships	ruling A default
+listAccessMemberLinks	ruling A default
+listAccessMemberRows	no caller in src outside the engine and its tests: no operation reaches it
+listAccessMemberStatuses	ruling A default
+listAccessPolicySourceIds	ruling A default
+listAccessPolicySources	no caller in src outside the engine and its tests: no operation reaches it
+listAccessPrefixSlugs	ruling A default
+listAccessReaderDrift	ruling A default
+listAccessRules	ruling A default
+listAccessTokenRows	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+listAccessTokens	ruling A default
+listActiveAccessMembers	ruling A default
+listActiveAccessTokenRows	ruling A default
+listActiveFactIdsOfPage	ruling A default
+listActiveFactsForEntity	no caller in src outside the engine and its tests: no operation reaches it
+listActiveOauthClientRows	ruling A default
+listActivePositionedFactIds	ruling A default
+listActiveSourceIds	ruling A default
+listActiveWorktreeRefreshRows	ruling A default
+listAdminClientRows	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+listAgentSessionTakeCandidates	ruling A default
+listAliasCandidatePages	ruling A default
+listAliasDuePages	ruling A default
+listAliasOnlyPrivatePages	ruling A default
+listAliasTargets	ruling A default
+listAllUnarchivedSourceIds	no caller in src outside the engine and its tests: no operation reaches it
+listAmbiguousExtractionInputs	ruling A default
+listAmendmentsNotApplied	ruling A default
+listAppliedEdgeProposalIds	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listAppliedPolicyRevisions	ruling A default
+listArchivedSourceIds	ruling A default
+listArchivedSourceRows	ruling A default
+listAtomBacklogSourceIds	ruling A default
+listAtomFenceCandidates	ruling A default
+listAtomLineageRows	ruling A default
+listAtomWriteReceipts	ruling A default
+listAttendanceMatches	ruling A default
+listAttendedOriginSlugs	ruling A default
+listAudienceAccessMembers	ruling A default
+listAudienceMemberIds	ruling A default
+listAwaitingMemoryProposals	ruling A default
+listBeliefBaselinePending	ruling A default
+listBeliefCarrierEvents	ruling A default
+listBeliefDriftCandidates	ruling A default
+listBeliefEventsForPurgeProbe	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listBeliefQuotingRows	ruling A default
+listBeliefStreamSlugs	ruling A default
+listBlockingEffectRows	ruling A default
+listBodyRecheckGroups	ruling A default
+listBodyRecheckVersions	ruling A default
+listBracketPathPages	ruling A default
+listBudgetLimitedRows	ruling A default
+listBudgetOwners	ruling A default
+listBuildSkewStacktraceLines	ruling A default
+listCallOffCueFacts	ruling A default
+listCallerRefusalRows	ruling A default
+listCanonicalFenceRowNums	ruling A default
+listCapacityCounters	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listCaptureDuplicateCandidates	ruling A default
+listCapturedFactsForClassification	ruling A default
+listCardRows	ruling A default
+listCatalogForeignKeys	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listCatalogRelations	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listCheckoutFiles	ruling A default
+listCheckoutRoots	ruling A default
+listCheckpointBlockedSources	ruling A default
+listChronicleCoverageGapRows	ruling A default
+listChronicleEventSlotRows	ruling A default
+listChronicleEventVisibilityRows	ruling A default
+listChronicleOwnedHashes	ruling A default
+listChunkTextsForRedaction	ruling A default
+listChunkedOccurrences	ruling A default
+listClaimConflictPairs	ruling A default
+listClaimPendingSourceIds	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listClearDependents	ruling A default
+listClearedRelinkedFacts	ruling A default
+listClosedConsolidationTies	ruling A default
+listCommittedOutputRequests	ruling A default
+listCommittedRestorePages	ruling A default
+listCompactableReceipts	ruling A default
+listCompletedSynthJobs	ruling A default
+listConceptIncomingLinks	ruling A default
+listConceptInputRows	ruling A default
+listConceptLineageRows	ruling A default
+listConnectorFencePages	ruling A default
+listConnectorSources	ruling A default
+listConsolidationClaimShapes	ruling A default
+listConsolidationClaimValues	ruling A default
+listConsumerOwners	ruling A default
+listContactRowPages	ruling A default
+listContentBlockedReceipts	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listContentHashDuplicates	ruling A default
+listContextualModeCandidates	ruling A default
+listContextualRetrievalModes	ruling A default
+listConversationBatchRequests	ruling A default
+listConversationFactRows	ruling A default
+listConversationRelinkPages	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listCorePageRows	ruling A default
+listCoveredSources	ruling A default
+listCredentialMemberBindings	ruling A default
+listCredentialResealHoldRows	ruling A default
+listDanglingFederatedReads	ruling A default
+listDateBulletPages	ruling A default
+listDeadFactsAbsorbJobsByKeys	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listDeletedPageSlugsWithActiveFacts	ruling A default
+listDerivationClaimForms	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listDerivationPurgeSweeps	ruling A default
+listDerivedAliasRows	ruling A default
+listDerivedOriginParks	ruling A default
+listDerivedRows	ruling A default
+listDerivedStreamSlugs	ruling A default
+listDreamAtomPages	ruling A default
+listDreamChildJobTimings	ruling A default
+listDreamJobCreatedAt	ruling A default
+listDreamPageIds	ruling A default
+listDreamQueueCandidates	ruling A default
+listDriftConflictGroups	ruling A default
+listDriftLiveRows	ruling A default
+listDriftVersionRows	ruling A default
+listDueWakeWatches	ruling A default
+listDuplicateFactRows	ruling A default
+listDurableManagedSyncFailureKeys	no caller in src outside the engine and its tests: no operation reaches it
+listEdgeContradictionCandidates	ruling A default
+listEdgeProposalCliRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listEffectRecoveries	ruling A default
+listEmailAliasPages	ruling A default
+listEmbedPendingProjections	ruling A default
+listEmbedProjectionRepairPages	ruling A default
+listEmbeddingCandidates	ruling A default
+listEmbeddingStores	ruling A default
+listEnabledLabelledOnlyMemberIds	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listEntityHintPages	ruling A default
+listEntityIdentityRows	ruling A default
+listEvalCandidateQueries	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listEventProjectionRows	ruling A default
+listExactRescanChunks	ruling A default
+listExpirableFactIdsOfDeletedPage	ruling A default
+listExpiredArchivedSources	ruling A default
+listExpiredFactIds	ruling A default
+listExpiringOriginPages	ruling A default
+listExportPageKeys	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listExportWithdrawals	ruling A default
+listExtractionInputReceipts	ruling A default
+listExtractionPendingPages	ruling A default
+listExtractorFactsForClassification	ruling A default
+listFactContextsForPurgeProbe	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listFactHoldingRefs	ruling A default
+listFactIdsBySourcePrefix	ruling A default
+listFactIdsStillOnPage	ruling A default
+listFactRelinkOutcomes	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listFactSourcePages	ruling A default
+listFactWithdrawalDates	ruling A default
+listFactWithdrawalKeys	ruling A default
+listFactsAboveWriter	ruling A default
+listFactsAbsorbFailureGroups	ruling A default
+listFactsAbsorbJobsByKeyPrefix	ruling A default
+listFactsAbsorbJobsStillDead	ruling A default
+listFactsFencePages	ruling A default
+listFactsForPage	ruling A default
+listFactsHomeCandidates	ruling A default
+listFactsOnValidDay	ruling A default
+listFactsPageBodies	ruling A default
+listFactsReconcileBacklog	ruling A default
+listFactsToRetireFromPage	ruling A default
+listFailedWriteRequests	ruling A default
+listFenceCandidateRecords	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listFenceCensusPagesById	ruling A default
+listFenceCensusPagesUpdated	ruling A default
+listFenceCensusSources	ruling A default
+listFenceFactRowNums	ruling A default
+listFenceFactRows	ruling A default
+listFenceRetireCandidates	ruling A default
+listFenceRewriteRows	ruling A default
+listFenceRowClaims	ruling A default
+listFenceRowGroups	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listFenceRowSupersession	ruling A default
+listFenceVersionBodies	ruling A default
+listFencedFactsOfMissingPages	no caller in src outside the engine and its tests: no operation reaches it
+listFileRowsForVerify	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listFileTombstones	ruling A default
+listForcedCutSeqs	ruling A default
+listFreshExtractionOutcomes	ruling A default
+listFreshnessTargets	ruling A default
+listFrontmatterAliasNorms	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listGatedMirrorRequests	ruling A default
+listGazetteerAliases	ruling A default
+listGazetteerEntryKeys	ruling A default
+listGazetteerPages	ruling A default
+listGenerationOrphanCandidates	ruling A default
+listGenerationSourceIncarnations	no caller in src outside the engine and its tests: no operation reaches it
+listGitEffectsCarryingReason	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listGitGapNewestPages	ruling A default
+listGitImageHoldCounts	no caller in src outside the engine and its tests: no operation reaches it
+listGitPushHoldRows	ruling A default
+listGlobalPurgeWithdrawals	ruling A default
+listGoogleSourceMembers	ruling A default
+listGuardedTakeRows	ruling A default
+listGuestNotes	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listGuestSourceIds	ruling A default
+listGuestSourceRows	ruling A default
+listHandoverPrefixPages	ruling A default
+listHandoverReaderPages	ruling A default
+listHeldFactRows	no caller in src outside the engine and its tests: no operation reaches it
+listHeldFactSlots	ruling A default
+listHeldFenceFactRows	ruling A default
+listHeldFenceTakeRows	ruling A default
+listHeldGenerationRows	ruling A default
+listHeldGenerations	ruling A default
+listHeldHomeRows	ruling A default
+listHeldManagedAtomRows	ruling A default
+listHeldMoveRows	ruling A default
+listHeldRows	ruling A default
+listHeldWideningFactIds	ruling A default
+listHorizonScanRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listHostConsumerRows	ruling A default
+listHostRepositoryRoots	ruling A default
+listHostTopologyRows	ruling A default
+listImageAssetFiles	ruling A default
+listImageSealChunks	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listImageSealWindow	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listInactiveTakeIds	ruling A default
+listInlineVersionTexts	ruling A default
+listInterimStoredObjectCounts	ruling A default
+listJobAttachmentNames	ruling A default
+listJobAttachments	ruling A default
+listJobPage	ruling A default
+listJobs	ruling A default
+listJunkEntityHubs	ruling A default
+listKeysReadingSource	ruling A default
+listKnownBeliefSubjectKeys	ruling A default
+listKnownEdgeProposals	ruling A default
+listLabelFactCandidates	ruling A default
+listLabelledOnlyMemberIds	ruling A default
+listLabelledPages	ruling A default
+listLaterPersistenceRequests	ruling A default
+listLatestTakeGrades	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listLegacyOriginPairs	ruling A default
+listLexicalContestCandidates	ruling A default
+listLifetimeClaimEvents	ruling A default
+listLifetimeCounters	ruling A default
+listLinkCandidatePages	ruling A default
+listLinkContexts	ruling A default
+listLinkEndpointPages	ruling A default
+listLinkIdsOnPage	ruling A default
+listLinkPageMetadata	ruling A default
+listLinkPageMetadataForSlugs	ruling A default
+listLiveChunksByIds	ruling A default
+listLiveConceptMemberRevisions	ruling A default
+listLiveDreamCycleLocks	ruling A default
+listLiveDuplicateRows	ruling A default
+listLiveEmbedSegments	ruling A default
+listLiveFencePageIds	ruling A default
+listLiveGenerationItems	ruling A default
+listLiveGenerationRetirements	ruling A default
+listLiveLabelRows	ruling A default
+listLiveManagedSyncPassRows	no caller in src outside the engine and its tests: no operation reaches it
+listLiveOriginPages	ruling A default
+listLivePageSourceIds	ruling A default
+listLivePageSummaries	ruling A default
+listLivePageTitles	ruling A default
+listLivePagesByFileName	ruling A default
+listLivePagesBySourcePaths	ruling A default
+listLivePagesSharingFrontmatterId	ruling A default
+listLivePersonTitles	ruling A default
+listLiveSlugOrigins	ruling A default
+listLiveSlugSourceIds	ruling A default
+listLiveSourceIncarnations	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listLiveTakesByIds	ruling A default
+listLocalEditAdoptions	ruling A default
+listLocalPathSources	ruling A default
+listLoopSuppressions	ruling A default
+listMalformedReaderPages	ruling A default
+listManagedPurgeCandidates	ruling A default
+listManagedRootBindings	ruling A default
+listManagedRoots	ruling A default
+listManagedSyncBacklogHeaders	ruling A default
+listManagedSyncCursorFailureRows	no caller in src outside the engine and its tests: no operation reaches it
+listManagedSyncFailureKeys	ruling A default
+listManagedSyncOrphanRows	ruling A default
+listManagedSyncOrphanRowsets	no caller in src outside the engine and its tests: no operation reaches it
+listManagedSyncPassStops	ruling A default
+listManualLinkTransitions	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listMarkdownPageSlugs	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listMaterializedMarkerPages	ruling A default
+listMemberSourceRows	ruling A default
+listMemoryProposalRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listMentionCandidatePages	ruling A default
+listMentionDuePages	ruling A default
+listMentionLinkOrigins	ruling A default
+listMentionLinkersOfTargets	ruling A default
+listMentionSourceIds	ruling A default
+listMergedEntityAliases	ruling A default
+listMissingPreimages	ruling A default
+listMuteRecheckThreads	ruling A default
+listNameVariantCandidates	ruling A default
+listNamedVisibilityRows	ruling A default
+listNearestFacts	ruling A default
+listNearestFactsForPurge	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listNotifierHostSourceRows	ruling A default
+listOauthClientAuthShapes	ruling A default
+listOauthClients	ruling A default
+listOauthGrantAudit	no caller in src outside the engine and its tests: no operation reaches it
+listOccupiedFenceRowNums	ruling A default
+listOccurrenceChunks	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listOlderDriftReceiptSlugs	ruling A default
+listOnboardingSources	ruling A default
+listOntologyFactCandidates	ruling A default
+listOntologyObservationSlugs	ruling A default
+listOntologyStreamSlugs	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listOpenFactsWindow	ruling A default
+listOpenIdentityDowngrades	no caller in src outside the engine and its tests: no operation reaches it
+listOpenJobIdsInQueue	ruling A default
+listOpenLoops	ruling A default
+listOpenPassCheckpointBlockers	ruling A default
+listOpenTwinRows	ruling A default
+listOriginClaimants	ruling A default
+listOriginDependents	ruling A default
+listOriginTwinCounts	ruling A default
+listOriginTwinGroups	ruling A default
+listOrphanBindingRows	no caller in src outside the engine and its tests: no operation reaches it
+listOrphanBindings	ruling A default
+listOrphanConnectorCheckpoints	ruling A default
+listOrphanGenerationCandidates	no caller in src outside the engine and its tests: no operation reaches it
+listOrphanLifetimes	ruling A default
+listOrphanWorkspaceSources	ruling A default
+listOrphanedAliasCounts	no caller in src outside the engine and its tests: no operation reaches it
+listOrphanedChronicleOwners	ruling A default
+listOrphanedFenceRows	ruling A default
+listOtherAttributedFactIds	ruling A default
+listOutsideContentFenceCounts	ruling A default
+listOutstandingHolders	ruling A default
+listOverdueHeldWrites	ruling A default
+listOversizedPages	ruling A default
+listOversizedStaleFacts	ruling A default
+listOverwriteCandidates	ruling A default
+listOverwriteLivePages	ruling A default
+listOwedPurgeRecords	ruling A default
+listOwnLinkIds	ruling A default
+listOwnedContentRows	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listOwnedGenerationItems	ruling A default
+listOwnedPrivateQueues	ruling A default
+listOwnerBindings	ruling A default
+listOwnerMemberLinks	ruling A default
+listOwnerProposalRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listOwnerRecoveryHeads	ruling A default
+listPageAccessKeys	ruling A default
+listPageAliasNames	ruling A default
+listPageBeliefLifetimes	ruling A default
+listPageChangeReasons	ruling A default
+listPageContentHashes	ruling A default
+listPageFenceFactCells	ruling A default
+listPageGitEffectsForStrip	ruling A default
+listPageIdSlugs	no caller in src outside the engine and its tests: no operation reaches it
+listPageLinkStreams	ruling A default
+listPageMirrorFacts	ruling A default
+listPageMirrorTakeHashes	ruling A default
+listPageOutLinks	ruling A default
+listPageProseHits	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPagePurgeLiveClaims	ruling A default
+listPagePurgeRows	ruling A default
+listPagePurgeTombstones	ruling A default
+listPageRefsForSlugs	ruling A default
+listPageSegmentShas	ruling A default
+listPageSourcePathsForPurge	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPageStates	ruling A default
+listPageTakeRowNums	ruling A default
+listPageTimelineReceipts	ruling A default
+listPageTrustTiersByKey	ruling A default
+listPageTruths	ruling A default
+listPageTypePairs	ruling A default
+listPageVersionBodiesForPurge	ruling A default
+listPageVersionFenceBodies	ruling A default
+listPageVersionSourcePaths	ruling A default
+listPagelessEntityFacts	ruling A default
+listPagesByOriginPath	ruling A default
+listPagesForPurgeRewrite	ruling A default
+listPagesNamingReader	ruling A default
+listPagesReadByNobody	ruling A default
+listParkedEffects	ruling A default
+listParkedGroupRows	ruling A default
+listPassAdmittedReceipts	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listPathTwinSlugs	ruling A default
+listPendingContradictions	ruling A default
+listPendingCoreEditNotices	ruling A default
+listPendingGenerationMembers	ruling A default
+listPendingGitEffectPaths	ruling A default
+listPendingRoster	ruling A default
+listPendingSegmentedProjections	ruling A default
+listPendingTakeProposals	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPersistentWriterContention	ruling A default
+listPhantomFactRows	ruling A default
+listPinnedQuestions	ruling A default
+listPoolEntityPairs	ruling A default
+listPoolUnbackedKeys	ruling A default
+listPrivateQueueHealth	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listPrivilegedDcrClients	ruling A default
+listProducerVersionRows	ruling A default
+listProjectedFenceRows	ruling A default
+listProjectionDrainPreview	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listProposeTakesCandidatePages	ruling A default
+listProvenAttributionTargets	ruling A default
+listPurgeCarrierVersions	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPurgeClaimFacts	ruling A default
+listPurgeClaimTakes	ruling A default
+listPurgeEffects	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPurgeMatchCandidates	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPurgeOrigins	ruling A default
+listPurgePagesById	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPurgeParks	ruling A default
+listPurgeProbeItems	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPurgeSegmentClaims	ruling A default
+listPurgeStreamSlugs	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPurgeTombstoneMatches	ruling A default
+listPurgeTombstones	no caller in src outside the engine and its tests: no operation reaches it
+listPurgeVersionBodies	ruling A default
+listPurgedPageFactCandidates	ruling A default
+listPurgedPageRevisions	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listPurgedTakeRows	ruling A default
+listQualifiedSymbolNames	ruling A default
+listQuarantinedSlugs	ruling A default
+listQueueWedgeCounts	ruling A default
+listQueuedPageProjections	ruling A default
+listQueuedPagePurges	ruling A default
+listQuotedTakeRows	ruling A default
+listRawOnlyRules	ruling A default
+listReadableFilePaths	localOnly file operations and the CLI only: the MCP dispatch refuses file_* for a remote caller
+listReadableFileRows	localOnly file operations and the CLI only: the MCP dispatch refuses file_* for a remote caller
+listReadablePageSlugs	ruling A default
+listReaderCandidatePages	ruling A default
+listReadersSourcedFactIds	ruling A default
+listReceiptCompactionCandidates	ruling A default
+listRecentDriftReceiptSlugs	ruling A default
+listRecentFailedJobErrors	ruling A default
+listRecentLeasePressure	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listRecentPageBodies	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listRecentPurgeRequests	ruling A default
+listRecentReaderNarrowings	ruling A default
+listRecentSourceCycleFailures	ruling A default
+listRecentSynthesisCompletions	ruling A default
+listRecentWriterVersions	no caller in src outside the engine and its tests: no operation reaches it
+listRecordMetadataRows	ruling A default
+listRecordedFenceItemKeys	ruling A default
+listRecordedHaltReasons7d	ruling A default
+listRecordedTombstones	ruling A default
+listRedactedFactCandidates	ruling A default
+listRefusalBreakerRows	ruling A default
+listRejectedDeclarationPages	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listRejectedTakeProposalClaims	ruling A default
+listRekeyLosers	ruling A default
+listRelationshipNoteRows	ruling A default
+listReleasedPurgeOrigins	ruling A default
+listRelinkCandidateRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listRepairScanPages	ruling A default
+listRequestsCarryingClaim	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listRequestsForSlugs	ruling A default
+listRequestsHoldingStagings	ruling A default
+listRequestsRecordingReasons	ruling A default
+listReservationsAfter	ruling A default
+listRestatedPrivateCopies	ruling A default
+listRestorableAtomRetirements	ruling A default
+listRestorableAtoms	ruling A default
+listRestorableGenerationRows	ruling A default
+listResumableRefreshes	ruling A default
+listRetainedDreamOutputSources	ruling A default
+listRetainedVersionBodies	ruling A default
+listRetiredDeactivations	ruling A default
+listRetiredFenceItems	ruling A default
+listRetiredGenerationItemKeys	ruling A default
+listRetryTrackedEffects	ruling A default
+listRevivalPages	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listRootPageSlugsAfter	ruling A default
+listRulePagesReadByNobody	ruling A default
+listRunningClaimOwners	ruling A default
+listRunningRequestStalls	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listSafeChunksPending	ruling A default
+listScraperJunkCandidates	ruling A default
+listSegmentChunkRows	ruling A default
+listSegmentedLabelPages	ruling A default
+listSegmentedPageBodies	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listSegmentedPageSlugs	ruling A default
+listSegmentedPagesBySlug	no caller in src outside the engine and its tests: no operation reaches it
+listSegmentedRechunkCandidates	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listSegmentedStaleRows	ruling A default
+listSegmentedVersionBodies	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listSegmentedVersionsForPurge	ruling A default
+listSessionFactTwins	ruling A default
+listSessionFactsForClassification	ruling A default
+listSettledSessionFacts	ruling A default
+listSharedMemberMigrationRows	ruling A default
+listSharedSkillCatalogHeads	ruling A default
+listSharedSkillFollowSources	ruling A default
+listSimilarActiveFacts	ruling A default
+listSingleFactMetadata	ruling A default
+listSlugAliases	ruling A default
+listSlugPathCandidates	ruling A default
+listSlugSpellingCandidates	ruling A default
+listSourceBindingsForMovement	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listSourceChangedPagesAfter	ruling A default
+listSourceCheckpointRecords	ruling A default
+listSourceHoldRecords	ruling A default
+listSourceIds	ruling A default
+listSourceIncarnations	ruling A default
+listSourceLastCommits	ruling A default
+listSourceManagedSyncFailures	ruling A default
+listSourceOAuthClients	ruling A default
+listSourcePathPages	ruling A default
+listSourcePathRows	ruling A default
+listSourceRecords	ruling A default
+listSourceRequestsByRequestId	ruling A default
+listSourceRoutingRows	ruling A default
+listSourceSlugSpellingCandidates	ruling A default
+listSourceWantedMarkers	ruling A default
+listSplitFactsPages	ruling A default
+listStagingPartEdges	ruling A default
+listStagingsHoldingClaim	ruling A default
+listStaleAtoms	ruling A default
+listStaleChunkVectors	ruling A default
+listStaleDerivedAliasSlugs	ruling A default
+listStaleEmbeddingEffects	ruling A default
+listStaleSyncSourceIds	ruling A default
+listStaleWaitingJobIds	ruling A default
+listStalledCatchupRows	ruling A default
+listStalledEmbedBackfillSources	ruling A default
+listStandingPreferences	ruling A default
+listStoredFenceFactRows	ruling A default
+listStoredTimelineRows	ruling A default
+listStoredTimelineRowsOrdered	ruling A default
+listStruckHeldRows	ruling A default
+listStuckActiveJobsByName	ruling A default
+listStuckWorktreeRefreshes	ruling A default
+listSubagentMessages	ruling A default
+listSubagentOneshotLedger	ruling A default
+listSubagentPutPageSlugs	ruling A default
+listSubagentPutPageWrites	ruling A default
+listSubagentRetainedPutPages	ruling A default
+listSubagentStagedPages	ruling A default
+listSubagentTimelineAppendCalls	ruling A default
+listSubagentToolExecutions	ruling A default
+listSubagentWriteOutcomes	ruling A default
+listSupportedChunkIds	ruling A default
+listSweepDeferredPages	ruling A default
+listSweepStalePages	ruling A default
+listSymbolChunkIds	ruling A default
+listSymbolLanguages	ruling A default
+listSymbolTypesForName	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listSynopsisSourceIds	no caller in src outside the engine and its tests: no operation reaches it
+listSynthesisCompletionKeys	ruling A default
+listSynthesisPageBodies	ruling A default
+listTakeHoldersAtRows	ruling A default
+listTakeHorizons	ruling A default
+listTakeIdsLeavingFence	ruling A default
+listTakeNudges	no caller in src outside the engine and its tests: no operation reaches it
+listTakePointers	ruling A default
+listTakePreimages	no caller in src outside the engine and its tests: no operation reaches it
+listTakeProposalTombstones	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listTakeRowNums	ruling A default
+listTakeRowsForPage	ruling A default
+listTakeSupersedeReceipts	ruling A default
+listTakeSupersessionCandidates	ruling A default
+listTerminalFailureBatch	ruling A default
+listTextBearingColumns	no caller in src outside the engine and its tests: no operation reaches it
+listTimelineDedupRows	ruling A default
+listTimelineHistoryBatch	no caller in src outside the engine and its tests: no operation reaches it
+listTimelineHistoryPages	ruling A default
+listTimelineMarkupRows	ruling A default
+listTimelineOrphanPages	ruling A default
+listTimelineVersionWitnesses	ruling A default
+listTopResolvedTakesForHolder	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+listTopologyRecoveries	ruling A default
+listTrueUpRequests	ruling A default
+listTruncatedMarkdownBodies	ruling A default
+listTrustAllowRuleRows	ruling A default
+listTrustClaimTargets	ruling A default
+listTrustColumns	ruling A default
+listTrustProposals	ruling A default
+listTrustScanRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listTrustedPrivateCopies	ruling A default
+listTwinMergeLosers	ruling A default
+listTypeOrphanRows	ruling A default
+listTypedClaimFactsAtPages	ruling A default
+listUnarchivedSourceRows	ruling A default
+listUnattributedFacts	ruling A default
+listUnbackedConversationRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listUnboundClientIds	ruling A default
+listUnboundSourcePages	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listUnboundTokenNames	ruling A default
+listUnembeddedChunkIndexes	ruling A default
+listUnembeddedChunkPages	ruling A default
+listUnexpiredFactIds	ruling A default
+listUnfencedFactRows	ruling A default
+listUnfinishedJobsByName	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listUnfinishedManagedSyncCursors	ruling A default
+listUnknownReaders	ruling A default
+listUnlinkedConversationRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listUnlinkedConversationSlugs	ruling A default
+listUnmatchedGenerationRows	ruling A default
+listUnpreviewedTrustFacts	ruling A default
+listUnpricedDerivationModels	ruling A default
+listUnreadablePrivacyHoldIds	ruling A default
+listUnretiredPagesBySlugPattern	ruling A default
+listUnreviewedJobs	ruling A default
+listUnreviewedSyncTombstones	ruling A default
+listUntiledSegmentedPageRows	no caller in src outside the engine and its tests: no operation reaches it
+listUntiledSegmentedPages	ruling A default
+listUnverifiedArchivedSourceIds	ruling A default
+listUnwithdrawnFacts	ruling A default
+listValidTimeIdentities	ruling A default
+listVectorlessChunkIndexes	ruling A default
+listVersionBodiesForRedaction	ruling A default
+listVersionTrustTiers	ruling A default
+listVersionsAfter	ruling A default
+listVersionsByChangeReason	ruling A default
+listVisibilityCandidatePages	ruling A default
+listVisibleBeliefLifetimes	ruling A default
+listVisiblePageSlugs	ruling A default
+listVolunteerChannels	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listWaitingByQueue	ruling A default
+listWaitingChildJobIds	ruling A default
+listWakeCrons	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listWakeWatches	ruling A default
+listWalkChunkRows	ruling A default
+listWantedPages	ruling A default
+listWaveAppliedTakeIds	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+listWithdrawalChunks	ruling A default
+listWithdrawalSlugs	ruling A default
+listWorktreeBlockerRequests	ruling A default
+listWorktreeIds	ruling A default
+listWorktreeMembers	ruling A default
+listWorldFactsFromPrivateSources	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+listWriteGateHoldRows	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+listWriteGateReceiptsFor	ruling A default
+listWriteRequestsByRequestId	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+listWriteRequestsByRequestIds	ruling A default
+listWriterVersions	ruling A default
+liveGenerationForOperation	ruling A default
+loadPurgeTarget	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+lockActiveAccessTokens	ruling A default
+lockAllSourceRows	ruling A default
+lockBodyStagingState	ruling A default
+lockEffectRow	ruling A default
+lockHeldConcept	ruling A default
+lockLegacyAccessTokens	ruling A default
+lockLiveConceptMembers	ruling A default
+lockLivePagesByKey	ruling A default
+lockSegmentedGenerationPage	ruling A default
+lockSharedSkillBrainId	ruling A default
+lockSourceForUpdate	ruling A default
+loopFactDrift	ruling A default
+markTransactionReadOnly	ruling A default
+matchHeadStems	ruling A default
+maxConversationRowNum	ruling A default
+maxFenceRowNum	ruling A default
+maxFenceRowNumOfPage	ruling A default
+nextLivePageAfter	ruling A default
+normalizeFenceLines	ruling A default
+oauthClientHoldsAuthorization	ruling A default
+oauthClientLive	ruling A default
+originIndexPresent	shadow write map only: the shadow wrapper reads it after the owner's write commits, never in a remote caller's read
+ownerReachesFact	ruling A default
+ownsSchemaTables	ruling A default
+pageHasFrontmatterKey	jobs and shadow write map only: a worker or cycle phase, and the shadow wrapper after the owner's write commits
+pageHasTimelineEntries	ruling A default
+pagePrefixSamples	ruling A default
+pageSlugExists	ruling A default
+pageTypeTotals	ruling A default
+pendingTrustProposalsFor	ruling A default
+pickValidTimeEdition	ruling A default
+pingStore	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+planFactPurgeIds	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
+planFactPurgeTakes	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
+probeIdleWork	ruling A default
+probeLiveConsumerRows	ruling A default
+probeNoopEmbeddingSettle	ruling A default
+probePageTypes	ruling A default
+probeProjectionWindowCandidates	ruling A default
+probePurgeDerivations	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
+probeRetypeRows	ruling A default
+probeTargetRows	ruling A default
+probeTornPages	ruling A default
+probeUntypedPathPrefix	ruling A default
+purgeSubjectPageLive	write path and shadow write map only: a write or purge reads it, and the shadow wrapper after the owner's write commits
+readAccessGroups	ruling A default
+readAccessMemberLink	ruling A default
+readAccessMembers	ruling A default
+readAccessPolicyMarks	ruling A default
+readAccessPolicyRevisions	ruling A default
+readAccessStateUnreadable	ruling A default
+readAccessStoreConfig	ruling A default
+readAccessTokenAttest	ruling A default
+readAccessTokenMemberGrant	ruling A default
+readAccessTokenReceiptGrant	ruling A default
+readActiveAccessTokenGrant	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readAdmissionRate	ruling A default
+readAdmissionSample	ruling A default
+readAdmittedPageDateFields	ruling A default
+readAdmittedWriteRequests	ruling A default
+readAgentClientSpend	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+readArchivedVersionBody	ruling A default
+readAtomGeneration	ruling A default
+readAtomOriginInput	ruling A default
+readAtomProvenanceCounts	ruling A default
+readAttendanceWindow	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readAudiencePrincipals	ruling A default
+readBackupEntryHold	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readBeliefCoverageEvents	ruling A default
+readBeliefEventValue	ruling A default
+readBeliefFactsById	ruling A default
+readBeliefHistoryRows	ruling A default
+readBeliefRedactions	ruling A default
+readBeliefStateRows	ruling A default
+readBeliefTombstones	ruling A default
+readBodyManifestMeta	ruling A default
+readBodyManifestOutline	ruling A default
+readBodyManifestRows	ruling A default
+readBodyRecheckPage	ruling A default
+readBrainMaturity	ruling A default
+readBriefEditPage	ruling A default
+readBriefEmailAliasPages	ruling A default
+readBriefEntityPages	ruling A default
+readBriefMeetingPages	ruling A default
+readBriefPageVersions	ruling A default
+readBriefTimelineEntry	ruling A default
+readBriefWorldFacts	ruling A default
+readBudgetHoldAge	ruling A default
+readBudgetLedgerDay	ruling A default
+readCallerPageAccess	ruling A default
+readCanonicalTwin	ruling A default
+readCapacityForecastInputs	ruling A default
+readCatalogSchemaVersion	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readChatCensusRows	ruling A default
+readChatUsage	ruling A default
+readCheckpointManifestRow	ruling A default
+readChildCompletions	ruling A default
+readChronicleBackfillBatch	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readChronicleDepthRow	ruling A default
+readChronicleDuplicateEvents	ruling A default
+readChronicleLedgerStats	ruling A default
+readChronicleRow	ruling A default
+readChunkColumnTypes	ruling A default
+readChunkInputHashes	ruling A default
+readChunkKeepState	ruling A default
+readChunkRowsFingerprint	ruling A default
+readChunkVectorColumn	ruling A default
+readClaimWithdrawal	ruling A default
+readClientBudgetUsd	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readClientOpUsage	ruling A default
+readClockMillisText	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readCompanyBrainEvidenceRows	ruling A default
+readConceptStatedKinds	ruling A default
+readConfigForUpdate	ruling A default
+readConsolidationTakesMaxRowNum	ruling A default
+readContentReceiptBinding	ruling A default
+readConversationSlotValueHash	ruling A default
+readCounterDrift	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readCounterRows	ruling A default
+readCredentialBindingForUpdate	ruling A default
+readCredentialMemberId	ruling A default
+readCurrentWriteTrust	ruling A default
+readCursorEdition	ruling A default
+readCycleListingInstant	ruling A default
+readDatabaseClock	ruling A default
+readDeletePageRequest	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readDeletedPageBody	ruling A default
+readDeltaSessionRow	ruling A default
+readDerivationPurgeState	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readDoctorLastKnown	ruling A default
+readDoctorSources	ruling A default
+readDrainHolderProgress	ruling A default
+readDrainLeaseBeacon	ruling A default
+readDrainRunStart	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readDreamDeferralReceipt	ruling A default
+readDreamJobStatus	ruling A default
+readDreamPreRunRevision	ruling A default
+readDreamSourceIncarnation	ruling A default
+readDreamVerifyEpoch	ruling A default
+readDriftConflictBounds	ruling A default
+readDriftConflictDetails	ruling A default
+readDriftSchema	ruling A default
+readDueWantedMarkers	ruling A default
+readEdgeProposal	ruling A default
+readEdgeProposalEvidence	ruling A default
+readEdgeProposalHash	ruling A default
+readEdgeProposalSourceId	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readEffectBytes	ruling A default
+readEmbedBackfillBySource	ruling A default
+readEmbedBacklogRows	ruling A default
+readEmbeddingBacklogAge	ruling A default
+readEmbeddingColumnTypmod	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readEmbeddingCompletion	ruling A default
+readEmbeddingIdentity	ruling A default
+readEmbeddingSignatureCensus	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readEngineMigrationHistory	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readEntityAnchoredPages	ruling A default
+readEntityIdentityIdsForPages	ruling A default
+readEntityInboundEdges	ruling A default
+readEntityNewestFacts	ruling A default
+readEntityOpenLoops	ruling A default
+readEntityRehomeState	ruling A default
+readEventProjectionId	ruling A default
+readExactSnippetChunks	ruling A default
+readExplainPage	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readExplainScanPage	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readExportPageRows	ruling A default
+readExportWithdrawalLedgerBytes	ruling A default
+readExtractKindRollup7d	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readExtractReceiptSeal	ruling A default
+readExtractReceiptSlot	ruling A default
+readExtractRollup7d	ruling A default
+readExtractionLagCounts	ruling A default
+readFactActivity	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readFactCacheWatermark	ruling A default
+readFactEntitySlug	ruling A default
+readFactEntitySlugById	ruling A default
+readFactForForget	ruling A default
+readFactForOwnerAction	ruling A default
+readFactLiveVisibility	ruling A default
+readFactPreimages	ruling A default
+readFactRestorePage	ruling A default
+readFactSnapshots	ruling A default
+readFactSubject	ruling A default
+readFactTableCatalog	ruling A default
+readFactTrustTier	ruling A default
+readFactVisibility	ruling A default
+readFactWithdrawalClaim	ruling A default
+readFactWithdrawnBacking	no caller in src outside the engine and its tests: no operation reaches it
+readFactWithdrawnRow	no caller in src outside the engine and its tests: no operation reaches it
+readFactsEmbeddingColumn	ruling A default
+readFactsFtsIndexState	ruling A default
+readFalseStampedChunkCounts	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readFederationExposedPages	ruling A default
+readFeedbackStatus	ruling A default
+readFenceHoldFiles	ruling A default
+readFenceOriginGone	ruling A default
+readFencePassHorizon	ruling A default
+readFenceRowNumHint	ruling A default
+readFenceRowOccupant	ruling A default
+readFenceScanRecord	ruling A default
+readFenceTrendRecords	ruling A default
+readFileOwner	localOnly file operations and the CLI only: the MCP dispatch refuses file_* for a remote caller
+readFirstDue	ruling A default
+readFirstLiveSlugAtPath	ruling A default
+readFirstSourceId	ruling A default
+readFolderAccess	ruling A default
+readForecastPredictions	ruling A default
+readForgetTarget	ruling A default
+readGenerationActivationState	ruling A default
+readGenerationFenceBlocks	ruling A default
+readGenerationItemsByIds	ruling A default
+readGenerationPageRows	ruling A default
+readGenerationRestored	ruling A default
+readGenerationValve	ruling A default
+readGitGapPageBatch	ruling A default
+readGitGapSourceRow	ruling A default
+readGitGapSourceRows	ruling A default
+readGitHoldCodeCountRows	ruling A default
+readGitHoldListingRows	ruling A default
+readGitHoldRecords	ruling A default
+readGitHoldReportInputs	ruling A default
+readGitHoldRetryRequest	ruling A default
+readGitHoldRow	ruling A default
+readGitImageHoldCountRows	ruling A default
+readGlobalMaintenanceDeaths	ruling A default
+readGraduationGateRow	ruling A default
+readGroupSpendTotals	ruling A default
+readGuestDeleteRow	ruling A default
+readGuestMarks	ruling A default
+readGuestSourceRow	ruling A default
+readHandoverRow	ruling A default
+readHeadBlockerRows	ruling A default
+readHealthMemoClock	ruling A default
+readHeldAccessState	ruling A default
+readHeldConcept	ruling A default
+readHeldConceptRows	ruling A default
+readHeldConfigValue	ruling A default
+readHeldGenerationContext	ruling A default
+readHeldGenerationProposal	ruling A default
+readHeldHitRows	ruling A default
+readHeldPageLocation	ruling A default
+readHeldRowVisibility	ruling A default
+readHeldVersionsEdited	ruling A default
+readHiddenPageSlugs	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readIdentityDowngradeOldPage	ruling A default
+readIdentityDowngradeRows	ruling A default
+readIdentityRemedySide	ruling A default
+readIgnoredPrivacyLabelCounts	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readIgnoredPrivacyLabelPages	ruling A default
+readImagePageCoverage	ruling A default
+readImageSealPages	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readImageSealProbe	ruling A default
+readIncompleteSyncReceipt	ruling A default
+readIncompleteSyncReceiptRows	ruling A default
+readInlinePageRegions	ruling A default
+readJobDataByIdempotencyKey	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+readJobInsight	ruling A default
+readJobPrincipal	ruling A default
+readJobSourceState	ruling A default
+readJobSpendTree	ruling A default
+readJobStats	ruling A default
+readJournalCeiling	ruling A default
+readKnowledgeRevisionNotNull	ruling A default
+readLabelGuardTiers	ruling A default
+readLastAutopilotCycles	ruling A default
+readLastCompletedJobAt	ruling A default
+readLastContradictionsPromptVersion	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readLastFailedGlobalMaintenanceJob	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readLastFinishedJobAt	ruling A default
+readLastUndoneHandoverId	ruling A default
+readLatestBeliefCoverage	ruling A default
+readLatestCatalogProvenanceAudit	ruling A default
+readLatestConnectorReceipt	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readLatestTakeGrades	ruling A default
+readLatestVersionId	ruling A default
+readLatestVersionIdAtTier	ruling A default
+readLegacyBeliefTombstones	ruling A default
+readLegacyClaimFingerprints	ruling A default
+readLegacyJobAuthority	ruling A default
+readLinkRelationshipEvidence	ruling A default
+readLinkTargetPages	ruling A default
+readLinkedFactCopies	ruling A default
+readLinkedMember	ruling A default
+readLiveAccessToken	ruling A default
+readLiveAccessTokenRows	ruling A default
+readLiveAccessTokenScope	ruling A default
+readLiveConsumerSummary	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readLiveFactEntityPage	ruling A default
+readLiveFactRowTier	ruling A default
+readLiveFenceFactAt	ruling A default
+readLiveGenerationId	ruling A default
+readLiveGenerationRow	ruling A default
+readLiveIdentityHolders	ruling A default
+readLiveJobIds	ruling A default
+readLiveMember	ruling A default
+readLiveOauthClients	ruling A default
+readLivePageBody	ruling A default
+readLivePageByPath	ruling A default
+readLivePageFrontmatter	ruling A default
+readLivePageIdBySlug	ruling A default
+readLivePageTypes	ruling A default
+readLivePagesByIds	ruling A default
+readLiveSlugAliases	ruling A default
+readLiveSlugs	ruling A default
+readLiveStoredBody	ruling A default
+readLiveSyncJobId	ruling A default
+readLiveSyncPassRows	ruling A default
+readLiveTakePage	ruling A default
+readLocalWriterMemberGrant	ruling A default
+readLongPageSizes	ruling A default
+readLoopFactState	ruling A default
+readManagedSyncCursorHeader	ruling A default
+readManagedSyncFailureRows	ruling A default
+readManagedSyncPassRow	no caller in src outside the engine and its tests: no operation reaches it
+readManifestSeqAt	ruling A default
+readMaterializingRevision	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readMaxFactRowNum	ruling A default
+readMaxRequestSequence	ruling A default
+readMaxTimelineEntryId	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readMayActFor	ruling A default
+readMcpLifetimeUsage	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+readMcpLogPruneCutoff	ruling A default
+readMcpRequestLogBytes	ruling A default
+readMcpRequestLogPage	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+readMcpRollupPrunedBefore	ruling A default
+readMeetingPage	ruling A default
+readMemberPageReadable	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readMemberPageWithdrawal	ruling A default
+readMentionGenerations	ruling A default
+readMentionLastPass	ruling A default
+readMentionPageRevisions	ruling A default
+readMentionPolicyFingerprints	ruling A default
+readMentionStatusStates	ruling A default
+readMigrationPageColumns	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readMigrationRows	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readMirrorGateRows	ruling A default
+readMovedBeliefLifetimes	ruling A default
+readNamedEntitySlugs	ruling A default
+readNewestBeliefEvent	ruling A default
+readNewestConversationFactId	ruling A default
+readNewestTimelineEntryId	ruling A default
+readNoopEmbeddingCandidates	ruling A default
+readNotifierFirstDue	no caller in src outside the engine and its tests: no operation reaches it
+readNotifierLease	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readNotifierSources	ruling A default
+readNotifierStatusRows	ruling A default
+readOAuthClientMemberGrant	ruling A default
+readOAuthClientReceiptGrant	ruling A default
+readOauthAccessTokenRows	ruling A default
+readOauthClient	ruling A default
+readOauthClientAttest	ruling A default
+readOauthClientColumns	ruling A default
+readOauthClientForUpdate	ruling A default
+readOldestPageCreatedAt	ruling A default
+readOldestSourceCreatedAt	ruling A default
+readOldestSyncHoldAt	ruling A default
+readOldestVersionAttribution	ruling A default
+readOldestWaitingAge	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readOntologyRival	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readOpCheckpointCompletedKeys	no caller in src outside the engine and its tests: no operation reaches it
+readOpCheckpointDoc	ruling A default
+readOpCheckpointKeys	ruling A default
+readOpCheckpointRecord	ruling A default
+readOpCheckpointRecords	ruling A default
+readOpenBeliefLifetimes	ruling A default
+readOpenPassWork	ruling A default
+readOriginIndexState	ruling A default
+readOrphanedManagedSyncFailureRows	ruling A default
+readOwnedLinks	ruling A default
+readOwnerHostBinding	ruling A default
+readOwnerOnlySourcesPresent	ruling A default
+readPageAccessAllowed	ruling A default
+readPageAliasRows	ruling A default
+readPageChunkerVersion	ruling A default
+readPageCompiledTruths	no caller in src outside the engine and its tests: no operation reaches it
+readPageDatabaseOnlyReason	ruling A default
+readPageDateFieldsByIds	ruling A default
+readPageEmbeddingBudget	ruling A default
+readPageExtractionReceipt	ruling A default
+readPageExtractionWatermark	ruling A default
+readPageFeedbackWeights	ruling A default
+readPageFileOrigin	ruling A default
+readPageFolderRulesAllowed	ruling A default
+readPageHiddenFromCaller	ruling A default
+readPageHiddenFromWriter	ruling A default
+readPageIdInSource	ruling A default
+readPageIdentity	ruling A default
+readPageIndexingState	ruling A default
+readPageInlineBody	ruling A default
+readPageIsSegmented	ruling A default
+readPageLabelRow	ruling A default
+readPageNameText	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readPageOrigin	ruling A default
+readPagePrivacyHidden	ruling A default
+readPageProvenanceComplete	ruling A default
+readPageRedactionRow	ruling A default
+readPageRedactionRows	ruling A default
+readPageReferenceDate	ruling A default
+readPageRevisionAttribution	ruling A default
+readPageRevisionForShare	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readPageRevisionWriter	ruling A default
+readPageRevisions	ruling A default
+readPageSizeRows	ruling A default
+readPageSlugInSource	ruling A default
+readPageStampTimes	ruling A default
+readPageSynopses	ruling A default
+readPageTierRef	ruling A default
+readPageTierRows	ruling A default
+readPageTitle	ruling A default
+readPageTitlesById	ruling A default
+readPageTruthLead	ruling A default
+readPageVersionEdition	ruling A default
+readPageVersionRow	ruling A default
+readPageViewDigest	ruling A default
+readPageWorldVisible	ruling A default
+readPagesForVersionHistory	ruling A default
+readPagesRowEstimate	ruling A default
+readPairFactRow	ruling A default
+readPendingProposalSummary	ruling A default
+readPendingWriteHealth	HTTP admin routes only: the serve process reads it as the owner, outside any remote caller's operation
+readPendingWriteReceipt	ruling A default
+readPersistenceBrainIdText	ruling A default
+readPinnedQuestion	ruling A default
+readPlainSyncSource	ruling A default
+readPredictionLedgerEvents	ruling A default
+readPrefixAnchoredPages	ruling A default
+readPrefixCandidates	ruling A default
+readPrefixDirs	ruling A default
+readPrefixTitleMatches	ruling A default
+readPrincipalCounters	ruling A default
+readPrivacyOrigin	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readPrivateQueueState	ruling A default
+readProjectionBacklog	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readProjectionHead	ruling A default
+readProjectionJobReason	ruling A default
+readPublicationRefusals	ruling A default
+readPurgePageBody	ruling A default
+readPurgeReceiptSourcePath	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readPurgeReplaySchema	ruling A default
+readPurgeSourceLocalPath	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readQueueDivergence	ruling A default
+readQueueFamilyStats	ruling A default
+readQueueHealthSignals	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readQueuedPageChars	ruling A default
+readQueuedSpendRows	ruling A default
+readRawDataValue	ruling A default
+readRawProvenanceGaps	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readReadableFileForUrl	localOnly file operations and the CLI only: the MCP dispatch refuses file_* for a remote caller
+readReadableFileForVerify	localOnly file operations and the CLI only: the MCP dispatch refuses file_* for a remote caller
+readReadablePageId	localOnly file operations and the CLI only: the MCP dispatch refuses file_* for a remote caller
+readReasonPurgeTombstones	ruling A default
+readRebuildAccess	ruling A default
+readReceiptBudget	ruling A default
+readReceiptCompactionWindow	ruling A default
+readRecoveringHeadRow	ruling A default
+readReextractOutcomeRow	ruling A default
+readReferrerGroupRows	ruling A default
+readReferrerRecordCandidates	ruling A default
+readReferrerRecordPages	ruling A default
+readReferrerTypes	ruling A default
+readReflexLiveKeys	ruling A default
+readReflexPages	ruling A default
+readRefreshTiming	ruling A default
+readReindexSpendInputs	ruling A default
+readRelinkSource	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readRemirrorEffects	ruling A default
+readRemoteForgetTier	ruling A default
+readRenameIdentityRows	ruling A default
+readRepairBrainId	no caller in src outside the engine and its tests: no operation reaches it
+readRepairBusyRows	ruling A default
+readReplacementTarget	ruling A default
+readRequestEffects	ruling A default
+readRequestIndexStates	ruling A default
+readRestorePageHit	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readRetainedSources	ruling A default
+readRetiredChunkVectors	ruling A default
+readRetiredManagedSyncCursor	ruling A default
+readRetrievalEvent	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readReviewAcceptedMark	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readRevisionWriterRequest	ruling A default
+readRowAttribution	ruling A default
+readRowSecurityBrainTables	ruling A default
+readRowSecurityTables	ruling A default
+readRowTrustTier	ruling A default
+readScopeSourceConfigs	ruling A default
+readSearchStats	ruling A default
+readSeedTitleSlugs	ruling A default
+readSegmentChunkInputHashes	ruling A default
+readSegmentRegions	ruling A default
+readSegmentedEmbedPage	ruling A default
+readSegmentedGateEvidence	ruling A default
+readSegmentedLivePage	ruling A default
+readSegmentedPageHead	ruling A default
+readSegmentedPageSealed	ruling A default
+readSegmentedProjectionPage	ruling A default
+readSegmentedRechunkPage	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readSegmentedRewritePage	ruling A default
+readSegmentedVersionBodyBytes	ruling A default
+readServerEncoding	ruling A default
+readSessionCursor	ruling A default
+readSharedSkillDeliveryBatch	ruling A default
+readSharedSkillMember	ruling A default
+readSharedSkillPolicyRow	ruling A default
+readSharedSkillRevision	ruling A default
+readSharedSkillServingEpoch	ruling A default
+readSharedSourceRows	ruling A default
+readShelfPageRows	ruling A default
+readSiblingGroupRows	ruling A default
+readSlugFolderRules	ruling A default
+readSlugRepairPage	ruling A default
+readSlugRepairSource	ruling A default
+readSoakCounterRows	ruling A default
+readSoftDeletedAliasCounts	no caller in src outside the engine and its tests: no operation reaches it
+readSoleSourceId	ruling A default
+readSourceArchivedForShare	ruling A default
+readSourceAttestState	ruling A default
+readSourceCheckoutPath	ruling A default
+readSourceCheckoutRoot	ruling A default
+readSourceChunkerVersion	ruling A default
+readSourceCloneRow	ruling A default
+readSourceDeleteImpact	ruling A default
+readSourceIncarnation	ruling A default
+readSourceIncarnationArchived	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readSourceJobCounts	ruling A default
+readSourceLastCommit	ruling A default
+readSourceLocalPath	ruling A default
+readSourceLocalPathForVerify	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readSourceMovementRows	ruling A default
+readSourcePurgeEpoch	ruling A default
+readSourcePurgeFlags	ruling A default
+readSourceRequestById	ruling A default
+readSourceSlugProbe	ruling A default
+readSourceState	ruling A default
+readSourceSyncShape	ruling A default
+readSourceWriteRow	ruling A default
+readSourcesNotReadable	ruling A default
+readSpellingKeyPages	ruling A default
+readStaleEmbeddingCounts	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readStaleMentionScan	ruling A default
+readStoredConfigValue	ruling A default
+readStoredConversationEntry	ruling A default
+readStoredPageHead	ruling A default
+readStoredPageLabels	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readStoredPageTier	ruling A default
+readStrandedTakeProposalClaim	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readSupersessionReplacement	ruling A default
+readSyncAdmissionEffects	ruling A default
+readSyncAdmissionSettingRow	ruling A default
+readSyncConversionRows	ruling A default
+readSyncDispatchRow	ruling A default
+readSyncHeadRequestRow	ruling A default
+readSyncImportPageRows	ruling A default
+readSyncPassRow	ruling A default
+readSyncRecoveryProbeRow	ruling A default
+readSyncStatusCommittedRow	ruling A default
+readSyncStatusSourceRow	ruling A default
+readSynopsisTierSources	ruling A default
+readTakeClaim	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readTakeGrade	ruling A default
+readTakeHorizonRows	no caller in src outside the engine and its tests: no operation reaches it
+readTakePreimages	ruling A default
+readTakeProposal	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readTakeRowTier	ruling A default
+readTakeRowTierByClaim	ruling A default
+readTakeRowTrust	ruling A default
+readTakeTrustRef	ruling A default
+readTerminalFailureGroups	ruling A default
+readTextMentionPages	ruling A default
+readTierProjectionPage	ruling A default
+readTimelineVersionBody	ruling A default
+readTokenLifetimeClampedClients	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readTombstoneWindow	ruling A default
+readTopologyChange	ruling A default
+readTopologyChangeDigest	ruling A default
+readTrigramCandidates	ruling A default
+readTrustAllowRule	ruling A default
+readTrustGeneration	ruling A default
+readTrustScanCeilings	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readTrustScanCursor	ruling A default
+readUnembeddedPageSummary	ruling A default
+readUnfinishedAccessMigration	ruling A default
+readUntakenWaitingJobs	ruling A default
+readUploadSessionByRequest	write path only: a write or purge operation reads it; a remote caller's write crosses whole and runs on the server, or is refused
+readVersionAttributions	ruling A default
+readVersionContent	ruling A default
+readVersionSourcePath	ruling A default
+readVoiceGateHealth	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+readVolunteerUsage	ruling A default
+readWaitingQueueDepths	ruling A default
+readWaitingScopeState	ruling A default
+readWakeDoctor	ruling A default
+readWantedMarkers	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+readWedgeSignals	ruling A default
+readWhoCanReadRows	ruling A default
+readWindowChunk	ruling A default
+readWithdrawalAnchor	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
+readWithdrawalDiscovery	ruling A default
+readWorktreeAdmission	ruling A default
+readWorktreeManifest	ruling A default
+readWriteAttributionNames	ruling A default
+readWriteRequestById	ruling A default
+readWriteRequestProgress	ruling A default
+readWriteRequestsByRequestId	ruling A default
+readWriteWatermarkRow	ruling A default
+readWriterAdminState	ruling A default
+readWriterDiagnosticRows	ruling A default
+readWriterStatusRows	ruling A default
+readWriterVersionCutoff	reached remotely only through run_doctor (admin scope); skipped for a remote caller
+recentWriterVersions	ruling A default
+relationExists	ruling A default
+resolveChainAnchorRows	ruling A default
+resolveFrozenHits	ruling A default
+sampleEffectiveDateSources	ruling A default
+sampleEffectiveDates	ruling A default
+scanExactBatch	ruling A default
+scanTextColumns	shadow write map only: the shadow wrapper reads it after the owner's write commits, never in a remote caller's read
+scanUnfencedFactRows	shadow write map only: the shadow wrapper reads it after the owner's write commits, never in a remote caller's read
+selectClaimableEffect	ruling A default
+selectClaimableLaneHead	ruling A default
+selectClaimableWrite	ruling A default
+selectProjectionWindowJobs	ruling A default
+sourceIdExists	localOnly file operations and shadow write map only: the MCP dispatch refuses file_* for a remote caller
+staleLinkRelationshipKeys	ruling A default
+storedTimelineRowsByPageIds	ruling A default
+sumClientSpendSince	jobs and maintenance only: a worker, cycle phase or embedding migration reads it in the owner's process; no remote-callable operation reaches it
+sumEmbedBackfillChars	ruling A default
+summarizeSubagentToolExecutions	ruling A default
+sweepJournalChunk	ruling A default
+takeProposalCached	ruling A default

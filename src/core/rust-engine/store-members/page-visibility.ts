@@ -72,7 +72,7 @@ export const readPageHiddenFromCaller: StoreMember<[sourceId: string, slug: stri
 export const readPageWorldVisible: StoreMember<[sourceId: string, slug: string], boolean> = async (brain, sourceId, slug) => {
   const owner = currentCallerAccess().owner;
   const rendered = withCallerAccess({ restricted: true, identity: [], privateReadableSources: [] }, () =>
-    storePageTextPolicy('readPageWorldVisible', () => privatePagesFilterFragment('p'), { callerReaders: true }));
+    storePageTextPolicy('readPageWorldVisible', () => privatePagesFilterFragment('p'), { callerReaders: true, fragment: 'plain' }));
   const policy: StorePrivacyPolicy = owner ? { ...rendered, ownerOnly: 'off' } : rendered;
   const rows = await storeCall({ member: 'readPageWorldVisible', slug, sourceId }, () =>
     brain.readCallerPageAccess([{ sourceId, slug }], policy)) as CallerPageAccessRow[];

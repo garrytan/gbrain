@@ -89,6 +89,7 @@ test/engine-parity/forget-whole.test.ts	served
 test/engine-parity/generation-output-parity.test.ts	served	
 test/engine-parity/generation-write-parity.test.ts	served	
 test/engine-parity/git-durability-credential.test.ts	served	
+test/engine-parity/guest-note-save.test.ts	served	
 test/engine-parity/harness-consumer-stop.test.ts	served	
 test/engine-parity/holding-page-purges.test.ts	served	
 test/engine-parity/hot-memory-meta.test.ts	served	
@@ -108,6 +109,7 @@ test/engine-parity/meetings-sync.test.ts	served
 test/engine-parity/memory-mutation-reads.test.ts	served	
 test/engine-parity/mention-pass.test.ts	served	
 test/engine-parity/multi-writer-conformance.test.ts	served	
+test/engine-parity/nonowner-remote-writes.test.ts	served	
 test/engine-parity/oauth-clients.test.ts	served	
 test/engine-parity/oauth-dcr.test.ts	served	
 test/engine-parity/oauth-http.test.ts	served	
