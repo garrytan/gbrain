@@ -11,6 +11,8 @@
  * `engine shadow reconcile` that finishes quickly seals too, though its own pool connection was used moments ago.
  * Needs DATABASE_URL and the addon `bun run rust:build` writes; skips without either
  * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error).
+ * GBRAIN_TEST_REQUIRE_RUST_ADDON=1, set by the Rust engine workflow's shadow-follow-pg lane that runs this file, makes a
+ * missing addon or database an error too.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -33,6 +35,14 @@ const BUILT = join(ROOT, 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? '
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
   throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+// The Rust engine workflow's shadow-follow-pg lane owns this file (the stress gate leaves it to that lane) and sets
+// GBRAIN_TEST_REQUIRE_RUST_ADDON=1 there: a missing addon or database fails the file at load instead of skipping it.
+if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !HAVE_ADDON) {
+  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !hasDatabase()) {
+  throw new Error('GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but no test database is set; set DATABASE_URL (and GBRAIN_TEST_ALLOW_DATABASE_URL=1)');
 }
 const SESSION_MS = 10_000;
 
