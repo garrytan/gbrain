@@ -801,8 +801,9 @@ pub const DEFAULT_WRITE_GATE_DETECTOR_VERSION: u32 = 2;
 /// reads `unknown`), so a format-4 brain keeps its postings, and 5 to 6 carries over the records
 /// the v0.60.766.0 addon's shadow seed kept in other shapes (`seed/format_5.rs`), 6 to 7 moves the
 /// loop mutes off the take purge prefix (`facts/key_split.rs`), 7 to 8 moves the shared-skill
-/// token secret off the member links' prefix (`access_key_split.rs`) and 8 or 9 to this build's format
-/// builds the keyed lookups (`keyed_index.rs`). The format record is re-read inside the transaction:
+/// token secret off the member links' prefix (`access_key_split.rs`), 8 or 9 to 12 builds the keyed
+/// lookups (`keyed_index.rs`) and 12 to 13 writes nothing (a brain before 13 has no pending keyword
+/// record, `keyword/pending.rs`). The format record is re-read inside the transaction:
 /// another handle on the same records may have upgraded the brain first.
 fn upgrade_format(kv: &dyn Kv) -> Result<StoredFormat> {
     upgrade_format_to(kv, FORMAT_VERSION)
@@ -1319,12 +1320,10 @@ mod older_build_tests {
             assert_refused(&dir, &known, n + 1);
             let _ = fs::remove_dir_all(dir.parent().unwrap());
         }
-        // This build's own list: every format from 1 to 9, then its own (formats between 9 and
-        // FORMAT_VERSION belong to other lanes and are not opened).
+        // This build's own list: every format from 1 to 9, then 12, then its own (formats 10 and 11
+        // belong to other lanes and are not opened).
         let mut own: Vec<u32> = (1..=9).collect();
-        if FORMAT_VERSION > 9 {
-            own.push(FORMAT_VERSION);
-        }
+        own.extend([12, FORMAT_VERSION]);
         assert_eq!(FORMAT_VERSIONS, own.as_slice());
     }
 }

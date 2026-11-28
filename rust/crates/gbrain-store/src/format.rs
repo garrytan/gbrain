@@ -49,11 +49,17 @@ use std::path::Path;
 ///   build): the keyed lookups gain the updated-order entry (`keyed_index::UPDATED`), so `listPages`
 ///   sorted by `updated_at` reads only the pages it returns. The upgrade rebuilds every keyed entry
 ///   in its one write transaction. A build that stops at format 9 refuses a format-12 brain.
-///   The trunk may renumber this at merge by landing order: change this constant only; every test
-///   and the upgrade read it.
-pub const FORMAT_VERSION: u32 = 12;
+/// - 13 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): a write keeps one pending record per document it changed instead of rewriting that
+///   document's keyword postings, and a later write folds the pending records into the postings
+///   (`keyword/pending.rs`); every keyword read applies the pending records. The upgrade writes no
+///   record: a format-8, 9 or 12 brain has no pending record (an 8 or 9 brain still gets its keyed
+///   lookups built, as above). A build that stops at format 12 would read the postings without the
+///   pending records, so it refuses a format-13 brain. The trunk may renumber this at merge by
+///   landing order: change this constant only; every test and the upgrade read it.
+pub const FORMAT_VERSION: u32 = 13;
 /// Every format version this build can open. Addon exports list these as `formatVersions`.
-pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, FORMAT_VERSION];
+pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, FORMAT_VERSION];
 
 pub const FORMAT_FILE: &str = "FORMAT";
 pub const RECORDS_FILE: &str = "records.redb";

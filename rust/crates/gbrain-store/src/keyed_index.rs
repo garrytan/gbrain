@@ -403,9 +403,8 @@ pub(crate) fn stored_entries(read: &dyn KvRead) -> Result<BTreeSet<Vec<u8>>> {
 }
 
 /// The store format whose upgrade last rebuilt the keyed entries (12: the updated-order entry).
-/// The upgrade rebuilds them only for a brain older than this, so a later format's upgrade never
-/// runs the rebuild again. It equals `FORMAT_VERSION` on this branch; a renumber at merge changes
-/// both.
+/// The upgrade rebuilds them only for a brain older than this, so a later format's upgrade (13, the
+/// pending keyword records) never runs the rebuild again.
 pub(crate) const REBUILT_AT_FORMAT: u32 = 12;
 
 /// Drops every entry and writes the ones the stored records derive (the format upgrade, in its one
