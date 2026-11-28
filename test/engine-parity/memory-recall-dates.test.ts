@@ -276,4 +276,33 @@ describe('engine parity: ownMemberFactIds, the own_page flag of memory_recall', 
     expect(out.noIds).toEqual([]);
     return out;
   }));
+
+  // A request captures the caller's folder rules and pending prefixes once (remoteCallerAccess). A narrowing that becomes pending after
+  // that capture is judged by the captured record on PGLite and Postgres (the record's coverage, empty here, and the page's folder-rule
+  // column), so the caller's own page still admits it; a record captured after the narrowing holds the prefix and hides the page.
+  parityTest('a member keeps its own facts under the record captured before a folder narrowing became pending, and loses them under one captured after', {
+    methods: ['putPage', 'insertFacts', 'readOwnMemberFactIds'], timeout: 360_000,
+  }, (engine, backend) => inFreshHome(async () => {
+    await createMember(engine, backend, { id: OWNER, email: 'alice@example.com' });
+    await createMember(engine, backend, { id: MEMBER });
+    await setOwner(engine, OWNER);
+    await engine.putPage(MEMBER_PAGE, { type: 'note' as never, title: MEMBER_PAGE, compiled_truth: `page ${MEMBER_PAGE}`, timeline: '', frontmatter: { readable_by: [`member:${MEMBER}`] } }, { sourceId: 'default' });
+    await drainProjections(engine);
+    const inserted = await engine.insertFacts([{ fact: 'own page captured', kind: 'fact', visibility: 'private', source: 'test', entity_slug: null, source_markdown_slug: MEMBER_PAGE, row_num: 1, valid_from: new Date('2026-03-04T00:00:00Z') }] as never, { source_id: 'default' });
+    const id = Number(inserted.ids[0]);
+    const owned = async (record: Awaited<ReturnType<typeof remoteCallerAccess>>): Promise<unknown> => {
+      try { return [...await withCallerAccess({ ...record }, () => ownMemberFactIds(engine, 'default', [id]))].map(x => x === id ? 'own page captured' : `unknown:${x}`); }
+      catch (e) {
+        if ((e as { code?: string } | null)?.code === 'engine_capability_missing') return { refused: 'engine_capability_missing' };
+        throw e;
+      }
+    };
+    const before = await remoteCallerAccess(engine, undefined, [], 'stdio', null, MEMBER, false);
+    expect({ satisfied: [...before.satisfiedRuleIds], coverage: [...before.folderCoverage] }).toEqual({ satisfied: [], coverage: [] });
+    await restrictFolder(engine, backend, 'default', 'memory/members/', 'pending');
+    const after = await remoteCallerAccess(engine, undefined, [], 'stdio', null, MEMBER, false);
+    const out = { capturedBefore: await owned(before), capturedAfter: await owned(after) };
+    expect(out).toEqual({ capturedBefore: ['own page captured'], capturedAfter: [] });
+    return out;
+  }));
 });
