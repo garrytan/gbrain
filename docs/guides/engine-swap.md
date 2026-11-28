@@ -250,12 +250,13 @@ session takes it over, still starts invalid, and continues the pass. A brain ser
 therefore reaches valid only after a session completes a full pass, so waiting does not help. Keep one serving session open until a full pass finishes (status shows the
 watermark valid), or stop the serving processes and run `gbrain engine shadow reconcile`, then plan again.
 
-A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) seals only when that
-pool's open probe proved it reaches the primary's own server and database and that the backend pid the server reported
-is the one the driver holds; otherwise the direct pool's recently active connections refuse the seal
-(`other_backend_recent`, or `other_writer_live` once they wrote). In particular,
-a brain whose direct URL is a pooler or proxy gets no benefit from the direct-pool fix: its sessions keep refusing the seal while the direct pool is active.
-After the direct pool is proven, a connection in that pool that reopens to a different server (a DNS or load-balancer change) and whose pid collides with a foreign writer on the primary can still let the seal pass. Closing this fully needs a driver change.
+A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves out of the seal
+only the one direct connection the pool's open probe proved: one statement read its backend pid with the primary's own
+server identity and database, and the driver held exactly that pid before and after. The pool's other connections, and
+the probed one once it closes, refuse the seal when recently active (`other_backend_recent`, or `other_writer_live` once they wrote). In particular,
+a transparent proxy that keeps the pid and the server identity passes the proof, while a pooler or proxy whose pid or identity fails the proof gets no benefit: its sessions keep refusing the seal while the direct pool is active.
+Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL (every Supabase brain) trusts only the one direct connection its probe proved; while the direct pool holds more connections, its short sessions refuse the seal and the brain reaches valid only after a full reconcile pass.
+If the database login may not run pg_control_system(), a brain with both a pooled and a direct URL never proves its direct pool, so its short sessions keep refusing the seal.
 
 <a id="digest_mismatch"></a>
 ### `digest_mismatch`
