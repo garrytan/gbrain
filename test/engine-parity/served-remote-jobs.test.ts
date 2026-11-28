@@ -460,7 +460,7 @@ describe("a running job's lock token", () => {
       const seen = { get: get.ok ? 'answered' : get.code, list: list.ok ? list.body : list.code };
       if (served) {
         expect(seen).toEqual({ get: 'permission_denied', list: 'permission_denied' });
-        expect([refusedAt(get).reason, refusedAt(list).reason]).toEqual(['scope_missing', 'scope_missing']);
+        expect([(get.body as { reason?: unknown }).reason, (list.body as { reason?: unknown }).reason]).toEqual(['scope_missing', 'scope_missing']);
       }
       else if (arm.backend !== 'rust') expect(seen).toEqual({ get: 'not_found', list: [] });
       else expect(seen).toEqual({ get: 'engine_capability_missing', list: [] });
