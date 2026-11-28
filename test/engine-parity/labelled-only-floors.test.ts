@@ -260,4 +260,41 @@ describe('engine parity: the remote fact floors of a labelled-only member and of
     expect(answers).toEqual({ off: both, on: both });
     return answers;
   });
+  parityTest('a member whose own member page widens the world-only fact check reads a private fact on that page only, never one on another member\'s page or an open page, on every arm', {
+    methods: ['putPage', 'insertFacts', 'factReadableUnder'], timeout: 240_000,
+  }, async (engine, backend) => {
+    await members(engine, backend);
+    await note(engine, ENTITY, {}, 'person');
+    await note(engine, `memory/members/${DANA}`, { readable_by: [`member:${DANA}`] });
+    await note(engine, OWN_PAGE, { readable_by: [`member:${CAROL}`] });
+    await note(engine, 'open/plain');
+    await drainProjections(engine);
+    const put = async (label: string, slug: string, visibility: 'world' | 'private', row: number) =>
+      (await engine.insertFacts([{ fact: `zzwiden ${label}`, source_markdown_slug: slug, row_num: row, kind: 'fact', visibility, source: 'test', entity_slug: ENTITY }] as never, { source_id: 'default' })).ids[0]!;
+    const ids = {
+      worldOpen: await put('worldOpen', 'open/plain', 'world', 1),
+      privateOpen: await put('privateOpen', 'open/plain', 'private', 2),
+      privateOwnDana: await put('privateOwnDana', `memory/members/${DANA}`, 'private', 3),
+      privateOwnCarol: await put('privateOwnCarol', OWN_PAGE, 'private', 4),
+      worldOwnDana: await put('worldOwnDana', `memory/members/${DANA}`, 'world', 5),
+    };
+    const asMember = async <T>(member: string, labelled: boolean, read: () => Promise<T>) => withCallerAccess(await record(engine, member, labelled) as never, read);
+    const answers = await eachMode(engine, async () => {
+      const readableBy = async (member: string, labelled: boolean, excludePrivate: boolean) =>
+        readable(ids, id => asMember(member, labelled, () => engine.factReadableUnder({ id, sourceId: 'default', anyVisibility: false, eligibility: undefined, excludePrivate })));
+      return {
+        danaPlain: await readableBy(DANA, false, false), danaFloor: await readableBy(DANA, false, true),
+        carolPlain: await readableBy(CAROL, true, false), carolFloor: await readableBy(CAROL, true, true),
+      };
+    });
+    // Dana reads the world fact on an open page and, through her own member page, the private fact on it (and the world one on it); never
+    // the private fact on an open page or on carol's page. Carol, labelled-only: with no page policy she reads what the widened list
+    // admits (the world fact on an open page, her own page's private fact); under the policy only the fact on her own page, since a
+    // fact on an open page is not one she is labelled on. The private fact on dana's page is never hers.
+    const dana = ['worldOpen', 'privateOwnDana', 'worldOwnDana'];
+    const carol = { plain: ['worldOpen', 'privateOwnCarol', 'worldOwnDana'], floor: ['privateOwnCarol'] };
+    const both = { danaPlain: dana, danaFloor: dana, carolPlain: carol.plain, carolFloor: carol.floor };
+    expect(answers).toEqual({ off: both, on: both });
+    return answers;
+  });
 });

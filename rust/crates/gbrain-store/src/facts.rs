@@ -139,7 +139,8 @@ pub(crate) use privacy::{
     stamped_rules, successor_withholds_reason, version_hidden,
 };
 pub use widen::VisibilityWidening;
-use widen::{visibility_admits, world_admits};
+use widen::visibility_admits;
+pub(crate) use widen::world_admits;
 
 use crate::chunks::embedding_dimensions;
 use crate::config::read_config;

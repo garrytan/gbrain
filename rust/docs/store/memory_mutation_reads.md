@@ -27,8 +27,8 @@ from the source, fact and page records the other families write
 
 ## Rules
 
-- `factReadableUnder` checks, in this order: the fact belongs to the source; its visibility is `world` unless
-  `anyVisibility` (the brain owner); its provenance page is not deleted or quarantined; the trust floor and flag
+- `factReadableUnder` checks, in this order: the fact belongs to the source; its visibility is `world` (or, with `widen`, a private fact on the caller's own member page or in a source of its
+  private-facts grant: `world_admits`, `facts/widen.rs`) unless `anyVisibility` (the brain owner); its provenance page is not deleted or quarantined; the trust floor and flag
   suppression admit it (`TrustPolicy`); and, with `excludePrivate`, the private-provenance policy
   (`facts/privacy.rs`) does not hide it. A fact a purge marked in `needs_rederive` (`generations/needs_rederive.rs`) is hidden, as that part of
   `projectionEligibleSql` hides it.
@@ -82,12 +82,15 @@ from the source, fact and page records the other families write
 - The TypeScript member (`src/core/rust-engine/store-members/memory-mutation-reads.ts`) refuses with
   `engine_capability_missing`:
   - a fact id that is not a safe integer;
-  - `factReadableUnder` for a caller whose world rule a member page or a private-facts grant widens
-    (`factVisibilitySql('facts', ['world'])` renders more than `facts.visibility IN ('world')`);
+  - `factReadableUnder` for a caller whose world rule a member page or a private-facts grant widens in a way
+    `storeVisibility` does not model (an audience, a folder rule, a relaxed read); a widening it models is sent as `widen`
+    (row 32e-b-5);
   - `excludePrivate` for a caller policy `storePrivacyPolicy` refuses;
   - `readRemoteForgetTier` under `remoteFloor` when `remoteProvenanceFloorSql('facts')` renders other text than with
-    no caller record or with a fresh record carrying only the caller's `restricted`, `owner` and schema version (a
-    labelled-only caller, folder coverage or a relaxed privacy setting);
+    no caller record or with a fresh record carrying only the caller's `restricted`, `owner` and schema version, or the
+    record `matchFloorRecord` reproduces for a labelled-only caller or a caller whose record holds pending folder prefixes
+    (row 32e-b-5: `RemoteFloor.labelledOnly`, `folderCoverage` and `callerRecord`); a labelled-only audience of several
+    identities or a relaxed privacy setting refuses;
   - `readForgetTarget` under `remoteFloor` (without `ownPage`), `readLinkedFactCopies` and `readFactWithdrawalClaim`
     under `remoteFloor`, and `hasHiddenFactCopy`, on the same terms;
   - `ownerReachesFact` for an owner bound to a member when `storeOwnerReachPolicy`

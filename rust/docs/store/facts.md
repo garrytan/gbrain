@@ -111,7 +111,7 @@ families share the same step (`page-visibility.md`).
 The four list reads and `listSupersessions` take `visibility` as a plain list. A list without `private` is widened
 per row by `factVisibilitySql` (`src/core/access/member-facts.ts`), and the store applies the same two rules when the
 member sends `widen`. `findTrajectory` and the relevance pool (`listFactsForRelevance`, `countUncomparableFacts`) take
-`worldOnly` instead; PGLite widens it with the same `factVisibilitySql(['world'])`, and the store keeps a world row or
+`worldOnly` instead, and `factReadableUnder` (`memory_mutation_reads.rs`) takes the same `widen` record; PGLite widens it with the same `factVisibilitySql(['world'])`, and the store keeps a world row or
 a private row the same `widen` record admits (`world_admits`):
 
 | Rule | Store test | PGLite text |

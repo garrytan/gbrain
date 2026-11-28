@@ -146,6 +146,7 @@ fn a_fact_is_readable_under_the_visibility_rule_eligibility_and_provenance_polic
             min_trust: None,
             suppress_flagged: false,
             exclude_private: None,
+            widen: None,
         })
         .unwrap()
     };

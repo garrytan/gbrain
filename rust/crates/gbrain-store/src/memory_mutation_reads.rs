@@ -21,7 +21,7 @@ use crate::facts::{
     FactRecord, access_id, access_readers, fact_fingerprint, hidden_by_deleted_page,
     hidden_by_policy, hidden_by_provenance_page, hidden_by_quarantine, read_fact, source_rows,
 };
-use crate::facts::{PrivacyPolicy, owner_reads_page};
+use crate::facts::{PrivacyPolicy, VisibilityWidening, owner_reads_page, world_admits};
 use crate::kv::KvRead;
 use crate::links::no_nul;
 use crate::owner_only::{OwnerOnlyForm, fact_owner_only};
@@ -39,6 +39,10 @@ pub struct FactReadableQuery {
     pub source_id: String,
     /// The brain owner reads a fact of any visibility; anyone else only a `world` one.
     pub any_visibility: bool,
+    /// What widens the world-only rule for the caller (`factVisibilitySql(facts, ['world'])`): a private fact on the caller's own
+    /// member page, or in a source of its private-facts grant (`facts/widen.rs`). Unused with `any_visibility`.
+    #[serde(default)]
+    pub widen: Option<VisibilityWidening>,
     /// `eligibility.floor`: `trustFloorSql` over the fact's stored tier; null sets none.
     pub min_trust: Option<String>,
     /// `eligibility.suppressFlagged`: drop a fact `activationSuppressedSql('facts')` flags.
@@ -280,7 +284,7 @@ impl Store {
             return Ok(false);
         };
         Ok(row.source_id == q.source_id
-            && (q.any_visibility || row.visibility == "world")
+            && (q.any_visibility || world_admits(&*read, &q.widen, &row)?)
             && !hidden_by_deleted_page(&*read, &row)?
             && !hidden_by_quarantine(&*read, &row)?
             && !crate::facts::hidden_by_rederive(&*read, &row)?
@@ -606,6 +610,45 @@ mod tests {
         assert!(
             !hides(&store, &no_floor_labels, "open/plain"),
             "without the terms the plain floor reads an open page"
+        );
+    }
+
+    /// The world-only fact check (`factReadableUnder`) admits a private fact only on the caller's own member page while that page
+    /// names it, never one on another member's page or an open page, and a world fact whatever the widening.
+    #[test]
+    fn a_widened_world_rule_admits_a_private_fact_on_the_callers_own_member_page_only() {
+        let store = fixture();
+        let widen: Option<VisibilityWidening> = Some(
+            serde_json::from_value(json!({
+                "member": "carol-example",
+                "memberPagePolicy": { "honorAliases": true, "entityPrivacy": true, "ownerOnly": "off", "identity": ["member:carol-example", "carol-example"] },
+            }))
+            .unwrap(),
+        );
+        let private = |slug: &str| FactRecord {
+            visibility: "private".into(),
+            ..on(slug)
+        };
+        let read = store.read().unwrap();
+        let admits = |widen: &Option<VisibilityWidening>, row: &FactRecord| {
+            world_admits(&*read, widen, row).unwrap()
+        };
+        assert!(admits(&widen, &private("memory/members/carol-example")));
+        assert!(
+            !admits(&widen, &private("memory/members/dana-example")),
+            "another member's page"
+        );
+        assert!(!admits(&widen, &private("open/plain")), "an open page");
+        assert!(admits(
+            &widen,
+            &FactRecord {
+                visibility: "world".into(),
+                ..on("open/plain")
+            }
+        ));
+        assert!(
+            !admits(&None, &private("memory/members/carol-example")),
+            "no widening: world only"
         );
     }
 }

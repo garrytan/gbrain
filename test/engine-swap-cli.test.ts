@@ -105,7 +105,7 @@ describe('engine swap --plan', () => {
     const json = JSON.parse((await run(['--to', 'rust', '--plan', '--json'])).stdout);
     expect(json.way_back.losses.not_carried_tables).toContain('page_versions');
     expect(json.way_back.known_limits.length).toBe(3);
-    expect(r.stdout).toContain('Named loss for remote callers: On a Rust brain a labelled-only member with an audience of several identities, as_of editions for a labelled-only member, and the existence check of a fact over a world-only list that a member\'s own page widens refuse by name');
+    expect(r.stdout).toContain('Named loss for remote callers: On a Rust brain a labelled-only member with an audience of several identities, and as_of editions for a labelled-only member refuse by name');
     expect(json.way_back.remote_limits.length).toBe(1);
   });
 

@@ -1,10 +1,10 @@
 /**
  * BrainEngine parity — the reads a Rust brain still refuses for a labelled-only member or audience, whatever access.members_read_lineage
- * says (row 32e-b-5): a labelled-only audience of several identities, `as_of` editions, and a widened world-only fact list. PGLite and
+ * says (row 32e-b-5): a labelled-only audience of several identities and `as_of` editions. PGLite and
  * Postgres answer each; the Rust store stops with engine_capability_missing (fail closed: it never answers a different set of facts).
  *
- * The remote fact floors of a labelled-only member and of a caller with a pending folder prefix are served now: see
- * labelled-only-floors.test.ts.
+ * The remote fact floors of a labelled-only member and of a caller with a pending folder prefix, and the fact existence check
+ * over a world-only list that a member's own page widens, are served now: see labelled-only-floors.test.ts.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a labelled-only caller reads, through the remote provenance floor, only a fact on its own member page (the labelled-only
@@ -86,13 +86,6 @@ const carolRecord = async (engine: BrainEngine): Promise<Record<string, unknown>
   return { ...record };
 };
 
-/** dana's record: an ordinary member, never labelled-only. */
-const danaRecord = async (engine: BrainEngine): Promise<Record<string, unknown>> => {
-  const record = await remoteCallerAccess(engine, undefined, [], 'stdio', null, DANA, true);
-  expect(record.labelledOnly).not.toBe(true);
-  return { ...record };
-};
-
 /**
  * One attempt of a pinned read. On a SQL arm the read must answer `expected`. On the Rust arm it may instead refuse with the typed
  * refusal (recorded, and the case goes on to its other inputs and its other lineage mode); a value it does answer must equal `expected`,
@@ -123,7 +116,7 @@ async function eachMode<T>(engine: BrainEngine, all: (mode: Mode) => Promise<T>)
   return { off, on: await all('on') };
 }
 
-describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a caller with a pending prefix: fact floors, an audience of several identities, as_of editions, a widened fact list)', () => {
+describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a caller with a pending prefix: fact floors, an audience of several identities, as_of editions)', () => {
   // Each case attempts every input in both lineage modes on its own (`attempt`): the SQL arms answer the expected value, and Rust either
   // answers the same value or refuses with the typed refusal; the first refusal is rethrown at the end, so the pin and the tally stay 0 equal.
   parityTest('a labelled-only audience of two identities reads the facts both may read on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
@@ -163,21 +156,6 @@ describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a
     const answers = await eachMode(engine, async () => ({
       february: await attempt(backend, refusals, '2026-01-01:visible', pick('2026-02-01')),
       july: await attempt(backend, refusals, '2026-06-01:hidden', pick('2026-07-01')),
-    }));
-    return finish(refusals, answers);
-  });
-
-  parityTest('an ordinary member whose own member page widens the world-only fact list reads a fact check on an open page only, lineage off and on, on PGLite and Postgres, and the Rust store stops on factReadableUnder (row 32e-b-5)', {
-    methods: ['putPage', 'insertFacts', 'factReadableUnder'], timeout: 240_000,
-  }, async (engine, backend) => {
-    const ids = await seed(engine, backend);
-    const refusals: unknown[] = [];
-    const readable = (id: number) => async () => withCallerAccess(await danaRecord(engine) as never, () =>
-      engine.factReadableUnder({ id, sourceId: 'default', anyVisibility: false, eligibility: undefined, excludePrivate: true }));
-    // The fact on an open page is read; the fact on another member's page is not.
-    const answers = await eachMode(engine, async () => ({
-      open: await attempt(backend, refusals, true, readable(ids.open)),
-      own: await attempt(backend, refusals, false, readable(ids.own)),
     }));
     return finish(refusals, answers);
   });
