@@ -1735,7 +1735,10 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
   member is not classified. What each capability still lacks is under "What a Rust brain serves now".
 - **One owner process per brain.** `connect()` takes the kernel lock `<database_path>.gbrain-owner.lock`; its
   holder opens the store and serves it on `<database_path>/.gbrain-owner.sock` (`ownerRole` `'owner'`). Any other
-  process is a `'client'` that forwards each call; transactions refuse there. Limits and errors:
+  process is a `'client'` that forwards each call; transactions refuse there, so a client's journaled write from the
+  CLI (`remember`, `forget`, `tag`, `link`, `timeline-add`, `takes`, `delete`, `put` and the rest of
+  `PERSISTENCE_IPC_MUTATIONS`) goes whole to the owner instead, whether the owner is `gbrain jobs work` or
+  `gbrain serve`; a dry run stays in the client. Limits and errors:
   `docs/designs/RUST_ENGINE.md` ("Process model").
 - **SQL-only paths.** Code that only works through SQL (migrations, cycle locks, engine migration and graduation,
   embed backfill, page-body staging) takes the kind as `EngineKind`, narrows it with `sqlEngineKind` or
