@@ -645,8 +645,11 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
   beforeEach(async () => { ({ engine, close } = await template.clone()); await prepare(); }, 60_000);
   afterEach(teardown, 60_000);
 
-  /** The clone reopened as a dual-pool engine whose one direct connection goes to `directUrl(cloneUrl)`; the direct pool is not opened yet. */
-  async function dualTo(was: string, db: string, directUrl: (cloneUrl: string) => string): Promise<PostgresEngine> {
+  /**
+   * The clone reopened as a dual-pool engine whose direct connections (`size`, default one) go to `directUrl(cloneUrl)`,
+   * its primary to `primary` (default the clone's own URL); the direct pool is not opened yet.
+   */
+  async function dualTo(was: string, db: string, directUrl: (cloneUrl: string) => string, o: { size?: number; primary?: string } = {}): Promise<PostgresEngine> {
     for (const r of sources.splice(0)) await r.close();
     await engine.disconnect(); // the clone's engine (or the previous attempt's) goes away; teardown still drops the database
     const admin = postgres(was, { max: 1, onnotice: () => undefined });
@@ -655,9 +658,9 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
     } finally { await admin.end({ timeout: 5 }); }
     const saved = { url: process.env.GBRAIN_DIRECT_DATABASE_URL, size: process.env.GBRAIN_DIRECT_POOL_SIZE };
     process.env.GBRAIN_DIRECT_DATABASE_URL = directUrl(was);
-    process.env.GBRAIN_DIRECT_POOL_SIZE = '1';
+    process.env.GBRAIN_DIRECT_POOL_SIZE = String(o.size ?? 1);
     const dual = new PostgresEngine();
-    try { await dual.connect({ database_url: was, poolSize: 2 }); } finally {
+    try { await dual.connect({ database_url: o.primary ?? was, poolSize: 2 }); } finally {
       if (saved.url === undefined) delete process.env.GBRAIN_DIRECT_DATABASE_URL; else process.env.GBRAIN_DIRECT_DATABASE_URL = saved.url;
       if (saved.size === undefined) delete process.env.GBRAIN_DIRECT_POOL_SIZE; else process.env.GBRAIN_DIRECT_POOL_SIZE = saved.size;
     }
@@ -668,6 +671,75 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
     return dual;
   }
   const directPids = (e: PostgresEngine): unknown => (e.connectionManager?.peekDirectPool() as unknown as { backend_pids?: unknown } | null)?.backend_pids;
+
+  /**
+   * A Postgres-protocol proxy in front of the direct URL. Per accepted connection `i` (1-based): `to(i)` is the server it
+   * forwards to (default the clone's), `keyPid(i)` a pid written into the BackendKeyData the driver records (null: passed
+   * through), `status(i)` a status byte written into its next ReadyForQuery (null: passed through), `hold(i, chunk)` a delay
+   * in ms before a client chunk is forwarded. A TLS session (SSLRequest answered 'S') is passed through untouched, so the
+   * rewrites need a plaintext URL (`plaintext` below).
+   */
+  async function pgProxy(o: { to?: (i: number) => URL; keyPid?: (i: number) => number | null; status?: (i: number) => number | null; hold?: (i: number, chunk: Buffer) => number }): Promise<{ port: number; via: (was: string, role?: { role: string }) => string; close: () => Promise<void> }> {
+    const accepted: Socket[] = [];
+    let n = 0;
+    const server = createServer((client) => {
+      const i = ++n;
+      const target = o.to?.(i) ?? new URL(url());
+      const up = netConnect({ host: target.hostname, port: Number(target.port || 5432) });
+      accepted.push(client, up);
+      let queue = Promise.resolve();
+      let sslAsked = false;
+      let first = true;
+      let through = false;
+      let buf = Buffer.alloc(0);
+      client.on('data', (c: Buffer) => {
+        if (first && c.length === 8 && c.readInt32BE(4) === 80877103) sslAsked = true; // SSLRequest: one byte comes back
+        first = false;
+        queue = queue.then(async () => { const ms = o.hold?.(i, c) ?? 0; if (ms > 0) await new Promise((r) => setTimeout(r, ms)); up.write(c); });
+      });
+      up.on('data', (c: Buffer) => {
+        if (through) { client.write(c); return; }
+        if (sslAsked) {
+          sslAsked = false;
+          client.write(c.subarray(0, 1));
+          if (c[0] === 0x53) { through = true; if (c.length > 1) client.write(c.subarray(1)); return; } // 'S': a TLS stream from here on
+          c = c.subarray(1);
+        }
+        buf = Buffer.concat([buf, c]);
+        let at = 0;
+        while (buf.length - at >= 5) {
+          const len = buf.readInt32BE(at + 1);
+          if (buf.length - at < 1 + len) break;
+          if (buf[at] === 0x4b) { const pid = o.keyPid?.(i) ?? null; if (pid !== null) buf.writeInt32BE(pid, at + 5); } // BackendKeyData: the pid the driver records
+          if (buf[at] === 0x5a) { const st = o.status?.(i) ?? null; if (st !== null) buf[at + 5] = st; } // ReadyForQuery
+          at += 1 + len;
+        }
+        if (at > 0) { client.write(buf.subarray(0, at)); buf = buf.subarray(at); }
+      });
+      client.on('close', () => up.destroy());
+      up.on('close', () => client.destroy());
+      client.on('error', () => undefined);
+      up.on('error', () => undefined);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    return {
+      port,
+      /** `was` (the clone's URL) through this proxy, as `role` (a throwawayRole) when given. */
+      via: (was, role) => {
+        const u = new URL(was);
+        u.hostname = '127.0.0.1';
+        u.port = String(port);
+        if (role) { u.username = role.role; Object.assign(u, { password: ['gbtest', role.role].join('_') }); }
+        return u.toString();
+      },
+      close: async () => { for (const sk of accepted) sk.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); },
+    };
+  }
+  /** The proxy can read and rewrite the startup only on a plaintext URL; with sslmode set those tests are skipped, saying so. */
+  const plaintext = !/[?&]sslmode=/.test(process.env.DATABASE_URL ?? '');
+  const rewriting = plaintext ? test : test.skip;
+  const tlsSkip = plaintext ? '' : ' [skipped: DATABASE_URL sets sslmode, so the proxy cannot read or rewrite the encrypted startup]';
 
   /** The sealing process's own name, read the way the seal reads it (a quiet seal now, before anything else connects). */
   async function sealingName(): Promise<{ app: string; basis: string }> {
@@ -775,45 +847,11 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
     }
   }, 60_000);
 
-  test('a direct URL through a proxy that sends the driver another backend pid gets no exemption: a foreign writer with that pid under the sealing process\'s name is refused (other_writer_open)', async () => {
+  rewriting(`a direct URL through a proxy that sends the driver another backend pid gets no exemption: a foreign writer with that pid under the sealing process's name is refused (other_writer_open)${tlsSkip}`, async () => {
     const r = await throwawayRole([]); // a direct login that cannot write a copied relation, so its own backend is never waited on
     let pid = 0;
-    const accepted: Socket[] = [];
-    const proxy = createServer((client) => {
-      const target = new URL(url());
-      const up = netConnect({ host: target.hostname, port: Number(target.port || 5432) });
-      accepted.push(client, up);
-      let buf = Buffer.alloc(0);
-      let through = false;
-      client.on('data', (c) => up.write(c));
-      up.on('data', (c: Buffer) => {
-        if (through) { client.write(c); return; }
-        buf = Buffer.concat([buf, c]);
-        let at = 0;
-        while (buf.length - at >= 5) {
-          const len = buf.readInt32BE(at + 1);
-          if (buf.length - at < 1 + len) break;
-          if (buf[at] === 0x4b) { buf.writeInt32BE(pid, at + 5); through = true; } // BackendKeyData: the pid the driver records
-          at += 1 + len;
-          if (through) break;
-        }
-        if (through) { client.write(buf); buf = Buffer.alloc(0); } else if (at > 0) { client.write(buf.subarray(0, at)); buf = buf.subarray(at); }
-      });
-      client.on('close', () => up.destroy());
-      up.on('close', () => client.destroy());
-      client.on('error', () => undefined);
-      up.on('error', () => undefined);
-    });
-    await new Promise<void>((resolve) => proxy.listen(0, '127.0.0.1', () => resolve()));
-    const port = (proxy.address() as AddressInfo).port;
-    const dual = await dualTo(url(), await databaseName(), (was) => {
-      const u = new URL(was);
-      u.hostname = '127.0.0.1';
-      u.port = String(port);
-      u.username = r.role;
-      Object.assign(u, { password: ['gbtest', r.role].join('_') });
-      return u.toString();
-    });
+    const proxy = await pgProxy({ keyPid: () => pid });
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was, r));
     try {
       const { app, basis } = await sealingName();
       const f = await foreign(app);
@@ -828,8 +866,146 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
       for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
       await r.drop(); // through the dual engine's primary pool, before it closes
       await dual.disconnect();
-      for (const s of accepted) s.destroy();
-      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      await proxy.close();
+    }
+  }, 120_000);
+
+  rewriting(`a proxy that passes the probe's connection through and sends a second direct connection a foreign writer's pid: only the probed pid is trusted, so the foreign writer is refused at the seal (other_writer_open) and at the check${tlsSkip}`, async () => {
+    const r = await throwawayRole([]);
+    let pid: number | null = null;
+    const proxy = await pgProxy({ keyPid: (i) => (i >= 2 ? pid : null) });
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was, r), { size: 2 });
+    try {
+      const { app, basis } = await sealingName();
+      const sql = connection(app);
+      const [{ pid: fpid }] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      pid = fpid;
+      await dual.executeRawDirect('SELECT 1'); // the probe's connection, passed through
+      expect(dual.connectionManager!.peekDirectProbe()).not.toBeNull();
+      await Promise.all([1, 2].map(() => dual.executeRawDirect('SELECT pg_sleep(0.4)'))); // a second direct connection
+      expect(directPids(dual)).toContain(fpid);
+      let release!: () => void;
+      const held = new Promise<void>((res) => { release = res; });
+      let started!: () => void;
+      const open = new Promise<void>((res) => { started = res; });
+      const tx = sql.begin(async (t) => { await t`INSERT INTO config (key, value) VALUES ('seal-two-direct-open', '1')`; started(); await held; });
+      await open;
+      let mark: unknown;
+      try { mark = await sealMark(deps(), basis); } finally { release(); await tx; }
+      for (let i = 0; i < 30 && !((await quietSince(deps(), basis)) as { reason?: string }).reason?.startsWith('writes'); i++) await new Promise((res) => setTimeout(res, 1000));
+      const basis2 = (await readBasisNow(deps()))!;
+      await sql`SELECT count(*) FROM seal_probe_rel`; // its statistics flush at idle; the write right after stays pending a while
+      await sql`INSERT INTO config (key, value) VALUES ('seal-two-direct-committed', '1')`;
+      const { calls, rpc } = fakeRpc(basis2);
+      await confirmSeal({ ...deps(), rpc, revokeRetryMs: [] });
+      // both verdicts at once, so a failure shows each: the seal and the check
+      expect({ mark, check: calls.map((c) => (c.method === 'confirmSeal' ? `confirmSeal ok=${c.args.ok}` : c.method)) }).toEqual({ mark: { refused: 'other_writer_open' }, check: ['state', 'confirmSeal ok=false'] });
+    } finally {
+      for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
+      await r.drop();
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  rewriting(`a probed direct connection that closes is not trusted again, even when a new connection comes back with the same pid${tlsSkip}`, async () => {
+    const r = await throwawayRole([]);
+    let pid: number | null = null;
+    const proxy = await pgProxy({ keyPid: (i) => (i >= 2 ? pid : null) });
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was, r));
+    try {
+      await dual.executeRawDirect('SELECT 1');
+      const probe = dual.connectionManager!.peekDirectProbe()!;
+      expect(directPids(dual)).toEqual([probe.pid]);
+      pid = probe.pid;
+      await engine.executeRaw('SELECT pg_terminate_backend($1)', [probe.pid]);
+      for (let i = 0; i < 100 && (directPids(dual) as number[]).includes(probe.pid); i++) await new Promise((res) => setTimeout(res, 50));
+      expect(directPids(dual)).toEqual([]);
+      await dual.executeRawDirect('SELECT 1').catch(() => dual.executeRawDirect('SELECT 1')); // a new connection; the proxy sends it the probed pid
+      expect(directPids(dual)).toEqual([probe.pid]);
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+    } finally {
+      await r.drop();
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  const twoPlain = secondUrl && plaintext ? test : test.skip;
+  twoPlain(`a proxy whose probe connection goes to another server and is retired before the identity read, which then reaches the primary: the direct pool is not proven, and a foreign writer whose pid a later direct connection holds is refused (other_writer_open)${tlsSkip}${secondUrl ? '' : ' [skipped: needs GBRAIN_TEST_SECOND_SERVER_URL]'}`, async () => {
+    assertSafeE2eDatabaseUrl(secondUrl);
+    const admin = postgres(secondUrl, { max: 1, onnotice: () => undefined });
+    const db = await databaseName();
+    await admin.unsafe(`CREATE DATABASE "${db}"`); // the same database name on the other server
+    let armed = false;
+    const other = new URL(secondUrl);
+    const proxy = await pgProxy({
+      to: (i) => (i === 2 ? new URL(url()) : other),
+      hold: (i, c) => { if (i === 1 && c.toString('latin1').includes('pg_backend_pid()')) armed = true; return 0; },
+      status: (i) => (i === 1 && armed ? (armed = false, 0x54) : null), // 'T': the driver retires the probe's first connection
+    });
+    const dual = await dualTo(url(), db, (was) => proxy.via(was), { size: 3 });
+    try {
+      const { app, basis } = await sealingName();
+      const f = await foreign(app);
+      await dual.executeRawDirect('SELECT 1').catch(() => undefined);
+      const [{ last }] = await admin<{ last: number }[]>`SELECT pg_backend_pid() AS last`;
+      if (last >= f.pid - 1) throw new Error(`the second server's pids (${last}) are already past the foreign pid ${f.pid}: use a fresh second server`);
+      await advanceSecondTo(admin, f.pid);
+      await Promise.all([1, 2].map(() => dual.executeRawDirect('SELECT pg_sleep(0.3)').catch(() => undefined))); // a direct connection to the other server
+      expect(directPids(dual)).toContain(f.pid);
+      const release = await f.hold();
+      try {
+        expect(await sealMark(deps(), basis)).toEqual({ refused: 'other_writer_open' });
+      } finally { await release(); }
+    } finally {
+      for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
+      await dual.disconnect();
+      await proxy.close();
+      await admin.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`).catch(() => undefined);
+      await admin.end({ timeout: 5 });
+    }
+  }, 180_000);
+
+  test('a direct-pool open that finishes after the manager was closed and reopened does not hide the new pool\'s probe: the quiet brain seals', async () => {
+    let holding = false;
+    const proxy = await pgProxy({ hold: (i) => (i === 1 && !holding ? (holding = true, 3000) : 0) }); // holds the first open's startup 3 s
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was));
+    try {
+      const cm = dual.connectionManager!;
+      const first = dual.executeRawDirect('SELECT 1').then(() => 'opened', (e: { code?: string }) => e.code ?? 'failed');
+      for (let i = 0; i < 100 && !holding; i++) await new Promise((res) => setTimeout(res, 20));
+      await cm.disconnect();
+      await dual.executeRawDirect('SELECT 1'); // the second open is adopted first
+      expect(await first).toBe('CONNECTION_ENDED');
+      expect(cm.peekDirectProbe()).not.toBeNull();
+      await dual.executeRawDirect('SELECT 1');
+      expect(await markNow(deps())).toHaveProperty('token');
+    } finally {
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  test('a writer login that may not run pg_control_system() never proves its direct pool, so a quiet brain with both pools refuses the seal (other_backend_recent)', async () => {
+    const r = await throwawayRole(['GRANT ALL ON ALL TABLES IN SCHEMA public TO $ROLE', 'GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $ROLE', 'GRANT USAGE, CREATE ON SCHEMA public TO $ROLE'], true);
+    await engine.executeRaw('REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC'); // this database only
+    const ownerUrl = url();
+    const u = new URL(ownerUrl);
+    u.username = r.role;
+    Object.assign(u, { password: ['gbtest', r.role].join('_') });
+    const as = u.toString();
+    const dual = await dualTo(ownerUrl, await databaseName(), () => as, { primary: as });
+    try {
+      await dual.executeRawDirect('SELECT 1');
+      expect(dual.connectionManager!.peekDirectProbe()).toMatchObject({ systemIdentifier: null });
+      await dual.executeRaw(`INSERT INTO config (key, value) VALUES ('seal-no-sysid', '1')`); // the login writes
+      await dual.executeRawDirect('SELECT 1'); // a heartbeat-like direct statement
+      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
+    } finally {
+      await dual.disconnect();
+      const admin = postgres(ownerUrl, { max: 1, onnotice: () => undefined }); // the role's own engine cannot drop it
+      try { await admin.unsafe(`DROP OWNED BY ${r.role}`).catch(() => undefined); await admin.unsafe(`DROP ROLE IF EXISTS ${r.role}`).catch(() => undefined); } finally { await admin.end({ timeout: 5 }); }
     }
   }, 120_000);
 });
