@@ -238,14 +238,23 @@ shadow status; then report.
 
 When criterion 1's other checks pass, its detail names why the watermark is invalid and the last seal decision, as
 `engine shadow status` does (`coverage watermark: invalid (<reason>)`, `seal: <outcome> (<reason>)`). A short serving session that wrote to
-the brain after its last full reconcile pass leaves `seal: not_sealed (writes_since_verified)`, its own writes included.
+the brain after its last full reconcile pass leaves `seal: not_sealed (writes_since_verified)`, its own writes included,
+unless a writer the hooks recorded, other than the session's own proven connections, is still connected at the close:
+that refuses first, as `not_sealed (other_writer_live)`.
 One that closed with no verified point leaves `not_sealed (no_verified_mark)`: no full pass restored the watermark, no
-carried seal was committed, and no full pass had read its starting counters (or they could not be read). Either way the
+carried seal was committed, and no resumable full pass in progress or stopped at close retains readable starting
+counters. Either way the
 next session starts invalid and needs a full pass of its own. A session that closes during a full pass whose starting
 counters were read can still seal, but that seal carries the invalid watermark and the pass's obligation: the next
 session takes it over, still starts invalid, and continues the pass. A brain served only by short writing sessions
 therefore reaches valid only after a session completes a full pass, so waiting does not help. Keep one serving session open until a full pass finishes (status shows the
 watermark valid), or stop the serving processes and run `gbrain engine shadow reconcile`, then plan again.
+
+A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) seals only when that
+pool's open probe proved it reaches the primary's own server and database and that the backend pid the server reported
+is the one the driver holds; otherwise the direct pool's recently active connections refuse the seal
+(`other_backend_recent`, or `other_writer_live` once they wrote). In particular,
+a brain whose direct URL is a pooler or proxy gets no benefit from the direct-pool fix: its sessions keep refusing the seal while the direct pool is active.
 
 <a id="digest_mismatch"></a>
 ### `digest_mismatch`

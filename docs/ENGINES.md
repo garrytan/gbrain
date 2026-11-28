@@ -2162,8 +2162,13 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   own connections are left out only when proven its own: the backend pid of a connection its database driver holds
   (in its ordinary pool, and in its direct pool on a dual-pool brain when that pool is already open, where the
   persistence heartbeat renews every 10 s), read before and after the check (the vendored driver's read-only `backend_pids`); its application name alone
-  exempts nothing, and a pool that cannot be proven refuses (`own_backends_unproven`). No seal is written under the same conditions, and not while a
-  connection the writer hooks recorded is still connected, whatever the age of its row: such a writer stays refused while
+  exempts nothing, and a pool that cannot be proven refuses (`own_backends_unproven`). The direct pool's pids count only
+  when its open probe proved the pool: the probe's `pg_backend_pid()` is the one pid the driver held, and its server
+  identity (`pg_control_system()` system identifier, postmaster start) and database are those the seal reads on the
+  primary. A direct URL to another server, through a pooler or proxy that sends its own pid, or under a role that may
+  not read the system identifier, leaves the direct pool unproven: its connections then count as any other connection's.
+  No seal is written under the same conditions, and not while a
+  connection the writer hooks recorded, other than the proven own ones, is still connected, whatever the age of its row: such a writer stays refused while
   it is connected, even after it commits (`other_writer_live`), until it disconnects. After the child took a confirmation the check reads once
   more: the child stays invalid (`seal_confirm_pending`) until that second read is quiet and the serving process sends
   `commitSeal`, and a failure withdraws it (`revokeSeal`: invalid again, full obligation). A commit that was sent but

@@ -34,7 +34,9 @@
  *    only at close), not the counters: what it commits is published to the follower, and a write published after the
  *    follower closed is recorded as lost (follower.ts `close`), which voids the seal; its own writes after the token
  *    move the counters and refuse the seal. A connection is left out only when proven ours: its backend pid is one the
- *    server sent a live connection of the primary's pool, or of its direct pool when that one is already open, over
+ *    server sent a live connection of the primary's pool, or of its direct pool when that one is already open and its
+ *    open probe proved it (the probe's `pg_backend_pid()` is the one pid the driver held, on the primary's own server
+ *    and database: `poolPids`), over
  *    that connection's own socket (the vendored driver's `backend_pids`), read before and after the activity read (`ownBackends`), so a pool connection held reserved or
  *    busy elsewhere in the process is proven too; a connection name proves nothing, since any client can set it, and a
  *    proof that cannot be made refuses (`own_backends_unproven`);
@@ -238,7 +240,11 @@ interface ServerId { sysid: string | null; postmaster: string; db: string | null
  * direct pool on a dual-pool brain (Supabase, or an explicit direct URL) when that pool is already open, where the
  * persistence heartbeat renews every 10 s. The direct pool is never opened here. Each pid is the one the server
  * sent that connection over its own socket at startup (BackendKeyData), so another client cannot claim it by copying
- * this process's connection name. Null when a pool reports none (a driver without the accessor): refused as
+ * this process's connection name. That holds for the direct pool only when it reaches the primary's server itself, so
+ * its pids count only when the pool's open probe (`ConnectionManager.peekDirectProbe`) read the pid the driver held
+ * and the system identifier, postmaster start and database `server` names; another server, a pooler or proxy that
+ * sends its own pid, or an identity the role may not read adds none. Connections the pool opens after the probe use
+ * the same URL and count too. Null when a pool reports none (a driver without the accessor): refused as
  * `own_backends_unproven` when a connection carries this process's name. No primary, or one without a pool (PGLite):
  * nothing proven, nothing left out.
  */
