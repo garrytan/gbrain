@@ -34,6 +34,8 @@ export const PAGES_MEMBERS = {
   bindPageOrigin: 'pages',
   detachPageOrigin: 'pages',
   readPageDatabaseOnlyReason: 'pages',
+  readSourceMaxPageId: 'pages',
+  listFileClaimCandidates: 'pages',
   bumpPageKnowledgeRevision: 'pages',
   removePageFrontmatterKeys: 'pages',
   setPageType: 'pages',

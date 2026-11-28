@@ -149,8 +149,7 @@ export async function assertNotManaged(engine: BrainEngine, destination?: Destin
  * test/engine-swap-managed-storage.test.ts. A managed plan carries the field; an unmanaged plan does not.
  */
 export const MANAGED_RUST_LOSSES: readonly string[] = [
-  'Removing a page in managed mode can stop before it commits (RUST_ENGINE.md conflict row 61a): its preparation reads the other pages that claim the same file through raw SQL (persistence/file-claims.ts findLiveFileClaimants, called from persistence/page-prepare.ts), so on a Rust brain the removal refuses raw_sql and nothing changes. PGLite and Postgres commit the removal and push it, or hold it until the push works. Owner: lane LM, due 2026-12-10.',
-  'A managed write on a rooted source that no writer has claimed yet can stop after it claims the source (RUST_ENGINE.md conflict row 64): its preparation checks whether the page is a read-only mirror copy through raw SQL (persistence/mirror-read-only.ts isMirrorOnlyPage), so on a Rust brain the write refuses raw_sql, and the source stays claimed with no write. PGLite and Postgres read the page and finish or refuse the write. Owner: lane LM, due 2026-12-10.',
+  'A managed write on a rooted source that no writer has claimed yet stops before it claims the source (RUST_ENGINE.md conflict row 64): its preparation checks whether the page is a read-only mirror copy through raw SQL (persistence/mirror-read-only.ts isMirrorOnlyPage), so on a Rust brain the write refuses raw_sql, and nothing is claimed or written. PGLite and Postgres read the page and finish or refuse the write. Owner: lane LM, due 2026-12-10.',
 ];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */

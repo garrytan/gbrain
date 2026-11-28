@@ -38,6 +38,9 @@ const members: ReadonlyArray<readonly [string, string, (e: BrainEngine) => Promi
   ['readCredentialMemberId', 'SELECT member_id FROM oauth_clients WHERE client_id = $1', e => e.readCredentialMemberId({ kind: 'client', id: 'client-1' })],
   ['readLinkedMember', 'FROM access_member_links l JOIN access_members m', e => e.readLinkedMember('qm', 'person-1')],
   ['getAllConfig', 'SELECT key, value FROM config', e => e.getAllConfig()],
+  // The recorded-origin census a removal prepares with (persistence/file-claims.ts findLiveFileClaimants, row 61a).
+  ['readSourceMaxPageId', 'SELECT max(id) AS id FROM pages WHERE source_id=$1', e => e.readSourceMaxPageId('default')],
+  ['listFileClaimCandidates', 'SELECT id,slug,source_path,source_uri FROM pages WHERE source_id=$1', e => e.listFileClaimCandidates({ sourceId: 'default', pageId: 1, afterId: 0, maxId: 10, fileName: 'a.md', uriNames: ['a.md'], win32: false })],
   ['listConfigKeys', 'SELECT key FROM config WHERE key LIKE', e => e.listConfigKeys('a.')],
   ['readPageSnapshot', 'WITH chosen AS (', e => e.readPageSnapshot('a', { sourceId: 'default' })],
   ['getPage', 'WITH chosen AS (', e => e.getPage('a', { sourceId: 'default' })],
