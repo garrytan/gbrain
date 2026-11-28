@@ -222,9 +222,10 @@ describeIf('short MCP serve sessions on a Postgres brain with a separate direct 
   // An explicit direct URL to the same server, as a Supabase brain derives one: the serving process opens a second pool,
   // and its persistence heartbeat renews on that lane every 10 s, so a direct connection always wrote moments before the
   // close. Until the driver proves every direct connection, only the one the pool's probe proved is the process's own
-  // (the lane owner's ruling readiness-10635:1356-PST): the pool holds more, so the close refuses the seal and the next
-  // session reaches valid only through its own full pass.
-  beforeAll(() => setUp({ GBRAIN_DIRECT_DATABASE_URL: '$BRAIN_URL' }), 120_000);
+  // (the lane owner's ruling readiness-10635:1356-PST). The direct pool is pinned at 3 connections (readiness-10635:1503-PST).
+  // The test shows the close refuses the seal while the pool holds unproven connections, and the next session reaches
+  // valid only through its own full pass; it does not prove which backend caused the refusal.
+  beforeAll(() => setUp({ GBRAIN_DIRECT_DATABASE_URL: '$BRAIN_URL', GBRAIN_DIRECT_POOL_SIZE: '3' }), 120_000);
   afterAll(tearDown, 60_000);
 
   test('a quiet session with a full pass does not seal at close while its direct pool holds connections the probe did not prove, so the next quiet session runs its own pass', async () => {
