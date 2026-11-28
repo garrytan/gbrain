@@ -167,7 +167,7 @@ test/engine-parity/field-usage.test.ts	3	0
 test/engine-parity/files-ops-sites.test.ts	9	0
 test/engine-parity/first-due.test.ts	1	0
 test/engine-parity/floor-folder-rule.test.ts	1	0
-test/engine-parity/folder-rule-fact-reads.test.ts	3	1
+test/engine-parity/folder-rule-fact-reads.test.ts	5	0
 test/engine-parity/forget-commit.test.ts	3	0
 test/engine-parity/forget-fence-path.test.ts	3	0
 test/engine-parity/forget-members.test.ts	3	0
@@ -190,7 +190,7 @@ test/engine-parity/handover-reads.test.ts	2	1
 test/engine-parity/harness-consumer-stop.test.ts	2	0
 test/engine-parity/held-fact-folder-rule.test.ts	1	0
 test/engine-parity/held-fence-cells.test.ts	5	0
-test/engine-parity/hidden-exact-identity.test.ts	8	2
+test/engine-parity/hidden-exact-identity.test.ts	9	1
 test/engine-parity/hidden-refusals-2.test.ts	12	0
 test/engine-parity/hidden-refusals.test.ts	5	0
 test/engine-parity/holding-page-purges.test.ts	3	0
@@ -220,12 +220,14 @@ test/engine-parity/journal-upkeep-steps.test.ts	5	0
 test/engine-parity/keyword-visibility.test.ts	7	0
 test/engine-parity/label-guard-tiers.test.ts	2	0
 test/engine-parity/labelled-access-allowed.test.ts	2	0
+test/engine-parity/labelled-only-floor-stops.test.ts	0	7
 test/engine-parity/labelled-only-for.test.ts	1	0
 test/engine-parity/labelled-only-policy.test.ts	29	0
-test/engine-parity/labelled-only-reads.test.ts	10	1
+test/engine-parity/labelled-only-reads.test.ts	11	0
 test/engine-parity/large-page.test.ts	3	0
 test/engine-parity/legacy-slug-spellings-doctor.test.ts	2	0
 test/engine-parity/lifecycle.test.ts	10	1
+test/engine-parity/lineage-fact-reads.test.ts	14	0
 test/engine-parity/link-read-options.test.ts	17	0
 test/engine-parity/link-reads.test.ts	16	0
 test/engine-parity/link-temporal.test.ts	22	0
@@ -264,7 +266,7 @@ test/engine-parity/op-checkpoint.test.ts	2	0
 test/engine-parity/open-loops.test.ts	7	0
 test/engine-parity/open-pages.test.ts	5	0
 test/engine-parity/orphan-lifetimes.test.ts	1	0
-test/engine-parity/owner-fact-reads.test.ts	1	0
+test/engine-parity/owner-fact-reads.test.ts	2	0
 test/engine-parity/owner-lineage-plain-fact-forms.test.ts	1	0
 test/engine-parity/owner-only-marks.test.ts	1	1
 test/engine-parity/owner-only-reads.test.ts	4	0
