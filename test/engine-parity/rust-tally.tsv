@@ -9,7 +9,7 @@ test/engine-parity/access-read-log.test.ts	3	0
 test/engine-parity/access-serves-rust-refusal.test.ts	0	0
 test/engine-parity/access-setup.test.ts	7	0
 test/engine-parity/access-sort-order.test.ts	6	0
-test/engine-parity/access-tokens.test.ts	27	0
+test/engine-parity/access-tokens.test.ts	28	0
 test/engine-parity/admin-counts.test.ts	3	0
 test/engine-parity/admin-http.test.ts	3	0
 test/engine-parity/admin-unowned-http.test.ts	8	0
@@ -64,7 +64,7 @@ test/engine-parity/collate-referrer-ties.test.ts	3	0
 test/engine-parity/collate-repair-scans.test.ts	4	0
 test/engine-parity/collate-schema-pack-samples.test.ts	4	0
 test/engine-parity/collate-slug-sources.test.ts	8	0
-test/engine-parity/collate-store-listings.test.ts	21	2
+test/engine-parity/collate-store-listings.test.ts	22	2
 test/engine-parity/collate-ties.test.ts	2	0
 test/engine-parity/concept-rebuild.test.ts	4	0
 test/engine-parity/config-ingest.test.ts	9	0

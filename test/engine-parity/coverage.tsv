@@ -791,8 +791,8 @@ replaceDerivedAliases	sync_aliases	yes	18	no	yes	yes	serves
 refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
-getConfig	config	yes	60	no	yes	yes	serves
-setConfig	config	yes	101	no	yes	yes	serves
+getConfig	config	yes	61	no	yes	yes	serves
+setConfig	config	yes	102	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	5	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1264,7 +1264,7 @@ insertOauthClientGrant	minion_queue	yes	7	no	yes	yes	serves
 readTokenLifetimeClampedClients	minion_queue	yes	1	no	yes	yes	serves
 readScopeSourceConfigs	minion_queue	yes	6	no	yes	yes	serves
 readOauthClientForUpdate	minion_queue	yes	19	no	yes	yes	serves
-readLiveOauthClients	minion_queue	yes	2	no	yes	yes	serves
+readLiveOauthClients	minion_queue	yes	3	no	yes	yes	serves
 readLiveAccessTokenRows	minion_queue	yes	1	no	yes	yes	serves
 listAccessTokenRows	minion_queue	yes	1	no	yes	yes	serves
 lockOauthClientName	minion_queue	yes	2	no	yes	yes	serves
@@ -1384,13 +1384,13 @@ settleSpendWithLog	minion_queue	yes	6	no	yes	yes	serves
 insertSpendLog	minion_queue	yes	2	no	yes	yes	serves
 sumClientSpendSince	minion_queue	yes	3	no	yes	yes	serves
 readClientBudgetUsd	minion_queue	yes	1	no	yes	yes	serves
-insertOauthClient	minion_queue	yes	92	no	yes	yes	serves
+insertOauthClient	minion_queue	yes	94	no	yes	yes	serves
 updateOauthClientBudget	minion_queue	yes	2	no	yes	yes	serves
 readAgentClientSpend	minion_queue	yes	2	no	yes	yes	serves
 readOauthClient	minion_queue	yes	32	no	yes	yes	serves
 listOauthClients	minion_queue	yes	8	no	yes	yes	serves
 patchOauthClient	minion_queue	yes	4	no	yes	yes	serves
-insertAccessToken	minion_queue	yes	57	no	yes	yes	serves
+insertAccessToken	minion_queue	yes	59	no	yes	yes	serves
 findActiveAccessTokens	minion_queue	yes	3	no	yes	yes	serves
 setAccessTokenMinTrust	minion_queue	yes	2	no	yes	yes	serves
 readLiveAccessTokenScope	minion_queue	yes	2	no	yes	yes	serves
@@ -2166,8 +2166,8 @@ listAccessPolicySources	write_misc	yes	1	no	yes	yes	serves
 countPeopleFolderPages	write_misc	yes	1	no	yes	yes	serves
 countOpenPages	write_misc	yes	4	no	yes	yes	serves
 readAccessMembers	write_misc	yes	21	no	yes	yes	serves
-readAccessCredentials	write_misc	yes	5	no	yes	yes	serves
-listOwnerCredentialRows	write_misc	yes	2	no	yes	yes	serves
+readAccessCredentials	write_misc	yes	6	no	yes	yes	serves
+listOwnerCredentialRows	write_misc	yes	3	no	yes	yes	serves
 insertPinnedQuestion	write_misc	yes	1	no	yes	yes	serves
 readPinnedQuestion	write_misc	no	0	no	-	-	-
 listPinnedQuestions	write_misc	yes	1	no	yes	yes	serves
@@ -2188,7 +2188,7 @@ countGitGapFactsOnPages	write_misc	no	0	no	-	-	-
 countGitGapTimelineOnPages	write_misc	no	0	no	-	-	-
 readGitGapSourceRows	write_misc	no	0	no	-	-	-
 revokeAccessTokensNamed	write_misc	yes	4	no	yes	yes	serves
-revokeAccessToken	write_misc	yes	13	no	yes	yes	serves
+revokeAccessToken	write_misc	yes	14	no	yes	yes	serves
 deleteOAuthClient	write_misc	yes	9	no	yes	yes	serves
 listAudienceAccessMembers	write_misc	yes	6	no	yes	yes	serves
 readAccessGroups	write_misc	yes	4	no	yes	yes	serves

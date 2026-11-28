@@ -465,9 +465,10 @@ export function touchTokenLastUsed(sql: SqlQuery | BrainEngine, row: Record<stri
 
 /** A bare `auth rescope <name>`: a token name, an OAuth client id, or a client name. Both kinds matching refuses. */
 export async function resolveRescopeTarget(engine: BrainEngine, name: string): Promise<{ kind: 'token' } | { kind: 'client'; clientId: string }> {
-  const tokens = await engine.executeRaw<{ id: string }>('SELECT id FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [name]);
-  const clients = await engine.executeRaw<{ client_id: string }>(
-    'SELECT client_id FROM oauth_clients WHERE (client_id = $1 OR client_name = $1) AND deleted_at IS NULL', [name]);
+  // The typed reads (not executeRaw), so a store with no raw SQL (the Rust engine) answers; the id-or-name filter is exact text equality.
+  // The token read selects only the token's id and name: readLiveAccessToken also selects member_id (v282), which a brain older than v282 lacks.
+  const tokens = await engine.readAccessCredentials({ tokenName: name });
+  const clients = (await engine.readLiveOauthClients()).filter(c => c.client_id === name || c.client_name === name);
   if (tokens.length && clients.length) {
     throw new GrantError('invalid_grant', `"${name}" names both a legacy token and an OAuth client; pass --token ${name} or --client ${clients[0].client_id}`, ['rescope_target_ambiguous']);
   }
