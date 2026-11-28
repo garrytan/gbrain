@@ -23,10 +23,16 @@
  *    test/rust-served-remote-whole-ops.test.ts requires one served parity file per listed whole read.
  *  - Seam: none. Jobs are seeded through admitJob, claimNextJob and completeJob; each tool runs through dispatchToolCall;
  *    job ids are compared relative to the case's first job, times only as present or absent, cursors as present.
+ *  - Lock token (coordinator ruling EMBER-L3:1510-PST): a running job's lock_token is a worker's fence, and no worker reads
+ *    it from an op answer (job-context.ts, inline-drain.ts and queue.ts read MinionQueue rows). No op caller gets it raw:
+ *    a local stdio caller, a remote admin over MCP stdio and MCP HTTP, and a member's admin credential (on a served route
+ *    its claim crosses to the brain server) read get_job, get_job_progress, list_jobs (with and without fields), wait_job
+ *    and submit_job, and publicJob shows a held lock as '[redacted]' (the key and its null stay). Before the fix every
+ *    get_job, list_jobs and wait_job answer carried the raw token on every arm.
  *  - S5 makes no per-user security claim; per-user access must not lift while a1-arg-guards.tsv has rows.
  */
 import { describe, expect, test } from 'bun:test';
-import { parityArms } from './harness.ts';
+import { parityArms, resetArm } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { AdmitJobPolicy, AdmitJobSpec, ClaimJobSpec, JobInsertValues } from '../../src/core/engine-sql/jobs.ts';
@@ -36,6 +42,11 @@ import { rustServedRequested } from './rust-arm.ts';
 import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../../src/core/remote-caller.ts';
 import { STDIO } from './served-remote-read-fixtures.ts';
+import { addMember, bindCredential } from '../../src/core/access/members.ts';
+import { setOwner } from '../../src/core/access/owner.ts';
+import { mintLegacyToken } from '../../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 
 type Conn = { request(kind: 'call' | 'fn', member: string, args: unknown[], opts?: { txn: string }): Promise<unknown>; txn(op: 'begin' | 'commit' | 'rollback', opts: { txn?: string }): Promise<unknown> };
 const { parityTest, arms } = parityArms(testBackends());
@@ -127,14 +138,15 @@ async function seed(engine: BrainEngine): Promise<Seeded> {
 interface Call { ok: boolean; code: string | null; body: unknown; encoded: string }
 
 /** One MCP call by `auth`, with its whole encoded answer (content, notices, meta) and every log line it wrote. */
-async function call(engine: BrainEngine, name: string, params: Record<string, unknown>, auth: Record<string, unknown> = ADMIN): Promise<Call> {
+async function call(engine: BrainEngine, name: string, params: Record<string, unknown>, auth: Record<string, unknown> | undefined = ADMIN,
+  over: Record<string, unknown> = {}): Promise<Call> {
   const logs: string[] = [];
   const write = process.stderr.write.bind(process.stderr);
   process.stderr.write = ((chunk: unknown, ...rest: unknown[]) => { logs.push(String(chunk)); return (write as (...a: unknown[]) => boolean)(chunk, ...rest); }) as typeof process.stderr.write;
   let out: Awaited<ReturnType<typeof dispatchToolCall>>;
   try {
     out = await dispatchToolCall(engine, name, params, {
-      ...STDIO, auth: auth as never,
+      ...STDIO, auth: auth as never, ...over,
       logger: { info: (m: string) => logs.push(m), warn: (m: string) => logs.push(m), error: (m: string) => logs.push(m) },
     } as never);
   } finally { process.stderr.write = write; }
@@ -328,6 +340,127 @@ describe('remote job forms that stay refused on the served wire', () => {
       }
       const refused = { code: 'engine_capability_missing', leak: [] as string[] };
       expect(seen).toEqual({ 'getJob outside': refused, 'listJobPage outside': refused, 'getJob inside': refused, 'listJobPage inside': refused });
+    }
+  }, 240_000);
+});
+
+/** The lock token of the running job in the lock-token cases: a worker's fence, never op output. */
+const LOCK = 'locktoken-5b9e2c71-parity';
+
+/** A running job (claimed with LOCK, with progress) and a waiting one; returns their ids. */
+async function seedLocked(engine: BrainEngine): Promise<{ active: number; waiting: number }> {
+  const active = await add(engine, 'locked-job');
+  expect(Number((await engine.claimNextJob(claimSpec(LOCK, 'locked-job', 'default')))?.id)).toBe(active);
+  expect(await engine.updateJobProgress(active, LOCK, { step: 1, of: 3 })).toBe(true);
+  const waiting = await add(engine, 'unlocked-job');
+  return { active, waiting };
+}
+
+/**
+ * A member credential the server verifies: alice-example owns the brain, bob-example is a member, and a legacy token
+ * with `scopes` is bound to bob-example. The answer is the verified grant (principal legacy_token, member bob-example).
+ */
+async function memberAuth(engine: BrainEngine, scopes: string[], tokenName: string): Promise<Record<string, unknown>> {
+  if (!(await engine.getConfig('access.owner'))) {
+    await addMember(engine, 'alice-example');
+    await setOwner(engine, 'alice-example');
+    await addMember(engine, 'bob-example');
+  }
+  const minted = await mintLegacyToken(engine, { name: tokenName, scopes, takesHolders: ['world'], sourceGrant: ['default'] });
+  await bindCredential(engine, { kind: 'token', id: minted.id }, { member: 'bob-example' });
+  const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(engine), engine }).verifyAccessToken(minted.token);
+  return auth as unknown as Record<string, unknown>;
+}
+
+/** The lock_token values of an answer: one job, or each job of a list (keyed by name), or "absent" when it has no key. */
+function lockFields(body: unknown): unknown {
+  const one = (j: Record<string, unknown>) => ('lock_token' in j ? j.lock_token : 'absent');
+  if (Array.isArray(body)) return Object.fromEntries((body as Array<Record<string, unknown>>).map((j, n) => [String(j.name ?? `row${n}`), one(j)]));
+  return body !== null && typeof body === 'object' ? one(body as Record<string, unknown>) : body;
+}
+
+describe("a running job's lock token", () => {
+  /**
+   * No op caller gets the raw lock token of a running job: a local stdio caller, a remote admin caller over MCP stdio and
+   * MCP HTTP, and a member's admin credential (legacy token bound to bob-example, verified by the server; on a served
+   * route its claim crosses to the brain server). get_job and list_jobs keep the lock_token key and show '[redacted]'
+   * for a held lock and null for none (the private_queue_owner_token form); get_job_progress has no lock_token key.
+   */
+  parityTest('get_job, get_job_progress and list_jobs (with and without fields) show it as [redacted] to every op caller',
+    { methods: ['admitJob', 'claimNextJob', 'updateJobProgress'], timeout: 240_000 }, async (engine) => {
+      const s = await seedLocked(engine);
+      const member = await memberAuth(engine, ['read', 'write', 'admin'], 'bob-admin');
+      const callers: Array<[string, Record<string, unknown> | undefined, Record<string, unknown>]> = [
+        ['local stdio', undefined, { remote: false }],
+        ['remote stdio admin', ADMIN, {}],
+        ['MCP HTTP admin', ADMIN, { transport: 'http' }],
+        ['member admin over MCP HTTP', member, { transport: 'http' }],
+      ];
+      const answers: Record<string, unknown> = {};
+      const leaks: Record<string, boolean> = {};
+      for (const [who, auth, over] of callers) {
+        for (const [op, params] of [['get_job', { id: s.active }], ['get_job_progress', { id: s.active }], ['list_jobs', {}],
+          ['list_jobs', { fields: ['id', 'name', 'status', 'lock_token'] }]] as const) {
+          const c = await call(engine, op, params, auth, over);
+          const key = `${who}: ${op}${'fields' in params ? ' fields' : ''}`;
+          answers[key] = c.ok ? lockFields(c.body) : refusedAt(c);
+          leaks[key] = c.encoded.includes(LOCK);
+        }
+      }
+      expect(Object.entries(leaks).filter(([, leak]) => leak).map(([key]) => key)).toEqual([]);
+      // The control: the stored row holds the raw token, so a check that never saw it could not pass for clean.
+      expect((await engine.getJob(s.active))?.lock_token).toBe(LOCK);
+      for (const [who] of callers) {
+        expect({ get: answers[`${who}: get_job`], progress: answers[`${who}: get_job_progress`], list: answers[`${who}: list_jobs`], fields: answers[`${who}: list_jobs fields`] })
+          .toEqual({ get: '[redacted]', progress: 'absent', list: { 'locked-job': '[redacted]', 'unlocked-job': null }, fields: { 'locked-job': '[redacted]', 'unlocked-job': null } });
+      }
+      return answers;
+    });
+
+  /**
+   * wait_job answers the job like get_job, and submit_job answers the job it admitted (a new waiting row, so its lock is
+   * null). A remote wait_job stays refused on a served route (pinned above), so it is checked where it answers.
+   */
+  test('wait_job and submit_job answers carry no raw lock token on any arm', async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const engine = arm.engine;
+      const s = await seedLocked(engine);
+      const served = arm.backend === 'rust' && rustServedRequested();
+      const wait = await call(engine, 'wait_job', { id: s.active, timeout_s: 0 });
+      const submit = await call(engine, 'submit_job', { name: 'lockcase-new', data: {} }, undefined, { remote: false });
+      expect({ wait: wait.encoded.includes(LOCK), submit: submit.encoded.includes(LOCK) }).toEqual({ wait: false, submit: false });
+      if (served) expect({ ok: wait.ok, code: wait.code }).toEqual({ ok: false, code: 'engine_capability_missing' });
+      else expect({ ok: wait.ok, lock: lockFields(wait.body), terminal: (wait.body as { terminal?: unknown }).terminal })
+        .toEqual({ ok: true, lock: '[redacted]', terminal: false });
+      expect({ ok: submit.ok, lock: lockFields(submit.body), status: (submit.body as { status?: unknown }).status })
+        .toEqual({ ok: true, lock: null, status: 'waiting' });
+    }
+  }, 240_000);
+
+  /**
+   * A member's read-only credential reads no job on any route, and the routes refuse at different points. In process
+   * (PGLite, Postgres) get_job and list_jobs are agent-callable, so a caller without admin runs under the owner fence
+   * (agentOwnerFence): get_job answers not_found and list_jobs answers [] (the member owns no job). On a served route the
+   * brain server checks the stored grant against the op's admin scope before the op runs (served/remote-claim.ts
+   * verifyRemoteClaim), so both answer permission_denied. On a Rust arm that is not served the fenced get_job stops at
+   * assertJobOwned's raw SQL (engine_capability_missing, as the agent-scope form above) and list_jobs answers []. No
+   * route returns a job or its lock token.
+   */
+  test("a member's read-only credential reads no job: not_found and [] in process, permission_denied on a served route", async () => {
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const engine = arm.engine;
+      const s = await seedLocked(engine);
+      const reader = await memberAuth(engine, ['read'], 'bob-read');
+      const served = arm.backend === 'rust' && rustServedRequested();
+      const get = await call(engine, 'get_job', { id: s.active }, reader, { transport: 'http' });
+      const list = await call(engine, 'list_jobs', {}, reader, { transport: 'http' });
+      expect({ get: get.encoded.includes(LOCK), list: list.encoded.includes(LOCK) }).toEqual({ get: false, list: false });
+      const seen = { get: get.ok ? 'answered' : get.code, list: list.ok ? list.body : list.code };
+      if (served) expect(seen).toEqual({ get: 'permission_denied', list: 'permission_denied' });
+      else if (arm.backend !== 'rust') expect(seen).toEqual({ get: 'not_found', list: [] });
+      else expect(seen).toEqual({ get: 'engine_capability_missing', list: [] });
     }
   }, 240_000);
 });
