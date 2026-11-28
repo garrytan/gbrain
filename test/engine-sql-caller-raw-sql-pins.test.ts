@@ -2067,9 +2067,9 @@ const PINS: Pin[] = [
     texts: ['SELECT purge_epoch FROM sources WHERE id = $1'],
   },
   {
-    from: 'src/core/minions/submission-authority.ts assertCurrentRemoteJobPrincipal (OAuth client; the check now reads readOauthClient, this pins readJobPrincipal)',
+    from: 'src/core/minions/submission-authority.ts assertCurrentRemoteJobPrincipal (OAuth client, and the old-shape agent check; both read readJobPrincipal)',
     case: { method: 'readJobPrincipal', variant: 'oauth-client', run: e => e.readJobPrincipal({ kind: 'oauth_client', id: 'client-1' }) },
-    texts: ['SELECT client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations FROM oauth_clients WHERE client_id = $1'],
+    texts: ['SELECT client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations, bound_tools, bound_source_id FROM oauth_clients WHERE client_id = $1'],
   },
   {
     from: 'src/core/minions/submission-authority.ts:160 assertCurrentRemoteJobPrincipal (legacy token)',

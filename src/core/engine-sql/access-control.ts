@@ -80,7 +80,7 @@ export type JobPrincipalKind = 'oauth_client' | 'legacy_token';
  * kind. Neither filters on revocation: the caller reads deleted_at or revoked_at itself and names which one denied the job.
  */
 export const JOB_PRINCIPAL_SQL: Record<JobPrincipalKind, string> = {
-  oauth_client: 'SELECT client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations FROM oauth_clients WHERE client_id = $1',
+  oauth_client: 'SELECT client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations, bound_tools, bound_source_id FROM oauth_clients WHERE client_id = $1',
   legacy_token: 'SELECT * FROM access_tokens WHERE id = $1',
 };
 

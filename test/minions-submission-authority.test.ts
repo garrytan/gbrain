@@ -142,7 +142,7 @@ describe('generic remote job authority', () => {
 
   test('the current-principal check reads the client and the token through a typed engine member, not caller raw SQL', () => isolated(async () => {
     // The two statements assertCurrentRemoteJobPrincipal ran before they moved to readJobPrincipal; a Rust brain refuses caller raw SQL.
-    const moved = (sql: string) => sql.startsWith('SELECT client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations FROM oauth_clients')
+    const moved = (sql: string) => sql.startsWith('SELECT client_id, deleted_at, scope, source_id, bound_slug_prefixes, surface, allowed_operations, bound_tools, bound_source_id FROM oauth_clients')
       || sql === 'SELECT * FROM access_tokens WHERE id = $1';
     const strict = new Proxy(engine, { get(target, key) {
       if (key === 'executeRaw') return (sql: string, params?: unknown[]) => moved(sql) ? Promise.reject(new Error('caller raw SQL in the principal check')) : target.executeRaw(sql, params);
