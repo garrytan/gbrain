@@ -1,17 +1,16 @@
 /**
- * BrainEngine parity — the reads a Rust brain refuses for a labelled-only member (or a labelled-only audience, or a caller with a pending folder
- * prefix) whatever access.members_read_lineage says (row 32e-b-5): the remote fact floors (`storeFloorPolicy` and `storeRemoteFloor`), a
- * labelled-only audience of several identities, and `as_of` editions. PGLite and Postgres answer each; the Rust store stops with
- * engine_capability_missing (fail closed: it never answers a different set of facts).
+ * BrainEngine parity — the reads a Rust brain still refuses for a labelled-only member or audience, whatever access.members_read_lineage
+ * says (row 32e-b-5): a labelled-only audience of several identities, `as_of` editions, and a widened world-only fact list. PGLite and
+ * Postgres answer each; the Rust store stops with engine_capability_missing (fail closed: it never answers a different set of facts).
  *
- * The fourth item is not about labelled-only members: the same two floors also refuse any caller, an ordinary member included, whose record
- * holds a pending folder prefix (the floor text then renders the record's coverage, which the store has no form for). It is pinned here too.
+ * The remote fact floors of a labelled-only member and of a caller with a pending folder prefix are served now: see
+ * labelled-only-floors.test.ts.
  *
  * Authoring gate (docs/TESTING.md#authoring-gate):
  *  - Contract: a labelled-only caller reads, through the remote provenance floor, only a fact on its own member page (the labelled-only
  *    fact conjunct), and an edition of a page only when the edition's own readers or the live page's rules name it; a labelled-only
  *    audience of several identities reads what every identity may read. A fact or edition the caller may not read is not returned.
- *  - Regression (named stop): the Rust store has no form for these three policies, so each case stops on the typed refusal, which is
+ *  - Regression (named stop): the Rust store has no form for these policies, so each case stops on the typed refusal, which is
  *    pinned in test/rust-stop-pins/labelled-only-floors.tsv with an owner and a due date. The day Rust answers one, its case fails,
  *    and the pin, the RUST_ENGINE.md row 32e-b-5 and the swap-report loss entry go. A wrong answer would not stop: it would differ from
  *    PGLite and fail here, so a pinned case that reached a wrong Rust answer is a leak, never a stop.
@@ -87,24 +86,10 @@ const carolRecord = async (engine: BrainEngine): Promise<Record<string, unknown>
   return { ...record };
 };
 
-/** An ordinary member (dana) whose record holds a pending folder prefix: a fact on a page under it is hidden, one on an open page is read. */
-async function seedPending(engine: BrainEngine, backend: ParityBackend): Promise<{ open: number; pending: number }> {
-  await seed(engine, backend);
-  await engine.putPage('pend/plain', { type: 'note', title: 'pend/plain', compiled_truth: 'page pend/plain', timeline: '', frontmatter: {} }, { sourceId: 'default' });
-  const ids: number[] = [];
-  for (const [i, slug] of ['open/plain', 'pend/plain'].entries()) {
-    const row = { fact: `zzpending on ${slug}`, source_markdown_slug: slug, row_num: 11 + i, kind: 'fact', visibility: 'world', source: 'test', entity_slug: ENTITY };
-    ids.push((await engine.insertFacts([row] as never, { source_id: 'default' })).ids[0]!);
-  }
-  await restrictFolder(engine, backend, 'default', 'pend/', 'pending');
-  return { open: ids[0]!, pending: ids[1]! };
-}
-
-/** dana's record, holding the pending prefix: an ordinary member, never labelled-only. */
-const danaRecord = async (engine: BrainEngine, pending = true): Promise<Record<string, unknown>> => {
+/** dana's record: an ordinary member, never labelled-only. */
+const danaRecord = async (engine: BrainEngine): Promise<Record<string, unknown>> => {
   const record = await remoteCallerAccess(engine, undefined, [], 'stdio', null, DANA, true);
   expect(record.labelledOnly).not.toBe(true);
-  if (pending) expect((record.folderCoverage as unknown[]).length).toBeGreaterThan(0);
   return { ...record };
 };
 
@@ -141,42 +126,6 @@ async function eachMode<T>(engine: BrainEngine, all: (mode: Mode) => Promise<T>)
 describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a caller with a pending prefix: fact floors, an audience of several identities, as_of editions, a widened fact list)', () => {
   // Each case attempts every input in both lineage modes on its own (`attempt`): the SQL arms answer the expected value, and Rust either
   // answers the same value or refuses with the typed refusal; the first refusal is rethrown at the end, so the pin and the tally stay 0 equal.
-  parityTest('a labelled-only member\'s remote forget-tier read answers its own member page fact and nothing else on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
-    methods: ['putPage', 'insertFacts', 'readRemoteForgetTier'], timeout: 240_000,
-  }, async (engine, backend) => {
-    const ids = await seed(engine, backend);
-    const refusals: unknown[] = [];
-    // Lineage off: the floor judges the provenance page by the plain policy (a member page names readers, so it is closed) and the
-    // labelled-only conjunct (the member's own page only): nothing is read. Lineage on: the atom of a raw-only origin passes both.
-    const tier = (id: number) => async () => {
-      const got = await withCallerAccess(await carolRecord(engine) as never, () => engine.readRemoteForgetTier({ factId: id, sourceId: 'default', remoteFloor: true }));
-      return got === null ? null : typeof got;
-    };
-    const answers = await eachMode(engine, async (mode) => ({
-      own: await attempt(backend, refusals, null, tier(ids.own)),
-      open: await attempt(backend, refusals, null, tier(ids.open)),
-      atom: await attempt(backend, refusals, mode === 'on' ? 'string' : null, tier(ids.atom)),
-    }));
-    return finish(refusals, answers);
-  });
-
-  parityTest('a labelled-only member\'s single-fact lookup under the remote floor (storeFloorPolicy) finds the fact on its own member page only on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
-    methods: ['putPage', 'insertFacts', 'findActiveSingleFact'], timeout: 240_000,
-  }, async (engine, backend) => {
-    await seed(engine, backend);
-    const refusals: unknown[] = [];
-    const find = (pageSlug: string, fact: string) => async () => withCallerAccess(await carolRecord(engine) as never, async () => {
-      const row = await engine.findActiveSingleFact({ sourceId: 'default', entitySlug: ENTITY, visibility: 'world', fact, attributedTo: null, pageSlug, remoteFloor: true });
-      return row ? 'found' : 'none';
-    });
-    const answers = await eachMode(engine, async (mode) => ({
-      own: await attempt(backend, refusals, 'none', find(OWN_PAGE, 'zzfloor on the member page of carol')),
-      open: await attempt(backend, refusals, 'none', find('open/plain', 'zzfloor on an open page')),
-      atom: await attempt(backend, refusals, mode === 'on' ? 'found' : 'none', find('ctrl/atom-raw', 'zzfloor on an atom of a raw-only origin')),
-    }));
-    return finish(refusals, answers);
-  });
-
   parityTest('a labelled-only audience of two identities reads the facts both may read on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
     methods: ['putPage', 'insertFacts', 'listFactsSince'], timeout: 240_000,
   }, async (engine, backend) => {
@@ -218,45 +167,12 @@ describe('engine parity: named stops of row 32e-b-5 (a labelled-only member or a
     return finish(refusals, answers);
   });
 
-  parityTest('an ordinary member whose record holds a pending folder prefix reads a forget tier on an open page only, lineage off and on, on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
-    methods: ['putPage', 'insertFacts', 'readRemoteForgetTier'], timeout: 240_000,
-  }, async (engine, backend) => {
-    const ids = await seedPending(engine, backend);
-    const refusals: unknown[] = [];
-    // The fact on a page under the pending prefix is hidden whoever reads; the one on an open page is read.
-    const tier = (id: number) => async () => {
-      const got = await withCallerAccess(await danaRecord(engine) as never, () => engine.readRemoteForgetTier({ factId: id, sourceId: 'default', remoteFloor: true }));
-      return got === null ? null : typeof got;
-    };
-    const answers = await eachMode(engine, async () => ({
-      open: await attempt(backend, refusals, 'string', tier(ids.open)),
-      pending: await attempt(backend, refusals, null, tier(ids.pending)),
-    }));
-    return finish(refusals, answers);
-  });
-
-  parityTest('an ordinary member whose record holds a pending folder prefix finds a fact on an open page only through the remote floor (storeFloorPolicy), lineage off and on, on PGLite and Postgres, and the Rust store stops (row 32e-b-5)', {
-    methods: ['putPage', 'insertFacts', 'findActiveSingleFact'], timeout: 240_000,
-  }, async (engine, backend) => {
-    await seedPending(engine, backend);
-    const refusals: unknown[] = [];
-    const find = (pageSlug: string) => async () => withCallerAccess(await danaRecord(engine) as never, async () => {
-      const row = await engine.findActiveSingleFact({ sourceId: 'default', entitySlug: ENTITY, visibility: 'world', fact: `zzpending on ${pageSlug}`, attributedTo: null, pageSlug, remoteFloor: true });
-      return row ? 'found' : 'none';
-    });
-    const answers = await eachMode(engine, async () => ({
-      open: await attempt(backend, refusals, 'found', find('open/plain')),
-      pending: await attempt(backend, refusals, 'none', find('pend/plain')),
-    }));
-    return finish(refusals, answers);
-  });
-
   parityTest('an ordinary member whose own member page widens the world-only fact list reads a fact check on an open page only, lineage off and on, on PGLite and Postgres, and the Rust store stops on factReadableUnder (row 32e-b-5)', {
     methods: ['putPage', 'insertFacts', 'factReadableUnder'], timeout: 240_000,
   }, async (engine, backend) => {
     const ids = await seed(engine, backend);
     const refusals: unknown[] = [];
-    const readable = (id: number) => async () => withCallerAccess(await danaRecord(engine, false) as never, () =>
+    const readable = (id: number) => async () => withCallerAccess(await danaRecord(engine) as never, () =>
       engine.factReadableUnder({ id, sourceId: 'default', anyVisibility: false, eligibility: undefined, excludePrivate: true }));
     // The fact on an open page is read; the fact on another member's page is not.
     const answers = await eachMode(engine, async () => ({

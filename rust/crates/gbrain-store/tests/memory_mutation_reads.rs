@@ -217,6 +217,9 @@ fn a_remote_forget_reads_the_tier_of_a_world_fact_under_the_remote_floor() {
                 honor_aliases,
                 restricted: true,
                 owner_only: OwnerOnlyForm::Fn,
+                labelled_only: None,
+                folder_coverage: Vec::new(),
+                caller_record: false,
             }),
         })
         .unwrap()
@@ -240,6 +243,9 @@ fn a_remote_forget_reads_the_tier_of_a_world_fact_under_the_remote_floor() {
                 honor_aliases: true,
                 restricted,
                 owner_only: OwnerOnlyForm::Fn,
+                labelled_only: None,
+                folder_coverage: Vec::new(),
+                caller_record: false,
             }),
         })
         .unwrap()
@@ -292,6 +298,9 @@ fn the_forget_target_reads_under_visibility_the_floor_and_a_member_page() {
                 honor_aliases: true,
                 restricted: true,
                 owner_only: OwnerOnlyForm::Fn,
+                labelled_only: None,
+                folder_coverage: Vec::new(),
+                caller_record: false,
             }),
             own_page: own.map(|slug| OwnPage {
                 slug: slug.into(),
@@ -616,6 +625,9 @@ fn the_remote_floor_hides_owner_only_facts_in_its_form() {
                 honor_aliases: true,
                 restricted: true,
                 owner_only: form,
+                labelled_only: None,
+                folder_coverage: Vec::new(),
+                caller_record: false,
             }),
         })
         .unwrap()

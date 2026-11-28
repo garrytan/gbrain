@@ -15,6 +15,7 @@ use crate::Store;
 use crate::cli_reads::pg_text::fm_text;
 use crate::env::iso;
 use crate::error::Result;
+use crate::facts::privacy::{FolderCoverage, LabelledOnly, fact_labelled};
 use crate::facts::purge::{outcome_marker, unbacked};
 use crate::facts::{
     FactRecord, access_id, access_readers, fact_fingerprint, hidden_by_deleted_page,
@@ -57,7 +58,8 @@ pub struct RemoteForgetTierQuery {
     pub remote_floor: Option<RemoteFloor>,
 }
 
-/// The settings the remote provenance floor renders with, for a caller that is not labelled-only.
+/// The settings the remote provenance floor renders with: those of the no-caller floor, and for a labelled-only caller or a caller
+/// whose record holds pending folder prefixes, the terms the floor adds for them.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct RemoteFloor {
@@ -70,6 +72,17 @@ pub struct RemoteFloor {
     /// takes `closed`, which hides the most.
     #[serde(default)]
     pub owner_only: OwnerOnlyForm,
+    /// A labelled-only caller's conjunct (`labelledOnlyFactSql`): the fact sits on its own member page, or with lineage on on a
+    /// provenance page that names it. Absent for any other caller.
+    #[serde(default)]
+    pub labelled_only: Option<Box<LabelledOnly>>,
+    /// The prefixes the caller's record reads as nobody: a provenance page under one (in its source) is hidden.
+    #[serde(default)]
+    pub folder_coverage: Vec<FolderCoverage>,
+    /// The floor is a caller record's rendering (`PrivacyPolicy::caller_record`): the folder rules a labelled-only caller meets
+    /// are read as the record keeps them.
+    #[serde(default)]
+    pub caller_record: bool,
 }
 
 /// `readForgetTarget(spec)`; `lock` (FOR UPDATE) is dropped by the TypeScript member: one store
@@ -156,8 +169,17 @@ pub(crate) fn floor_hides(
         honor_aliases: floor.honor_aliases,
         provenance_only: true,
         owner_only: floor.owner_only,
+        labelled_only: floor.labelled_only.clone(),
+        folder_coverage: floor.folder_coverage.clone(),
+        caller_record: floor.caller_record,
         ..PrivacyPolicy::default()
     };
+    // `labelledOnlyFactSql`, ahead of the provenance page the way the floor's text reads it.
+    if let Some(labelled) = &policy.labelled_only
+        && !fact_labelled(read, row, labelled, policy.caller_record)?
+    {
+        return Ok(true);
+    }
     hidden_by_provenance_page(read, row, &policy, floor.restricted)
 }
 
@@ -488,4 +510,102 @@ fn owner_member(identity: &[String]) -> bool {
         .iter()
         .find_map(|p| p.strip_prefix("member:"))
         .is_some_and(access_id)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn floor(value: Value) -> RemoteFloor {
+        let mut base = json!({ "honorAliases": true, "restricted": true, "ownerOnly": "off" });
+        base.as_object_mut()
+            .unwrap()
+            .extend(value.as_object().unwrap().clone());
+        serde_json::from_value(base).unwrap()
+    }
+
+    fn fixture() -> crate::Store {
+        let store = crate::test_support::store();
+        let put = |slug: &str, frontmatter: Value| {
+            let input: crate::pages::PageInput = serde_json::from_value(json!({
+                "type": "note", "title": slug, "compiled_truth": "body", "timeline": "", "frontmatter": frontmatter,
+            }))
+            .unwrap();
+            store.put_page(slug, &input, &Default::default()).unwrap();
+        };
+        put("open/plain", json!({}));
+        put("pend/plain", json!({}));
+        put(
+            "named/carol",
+            json!({ "readable_by": ["member:carol-example"] }),
+        );
+        put(
+            "memory/members/carol-example",
+            json!({ "readable_by": ["member:carol-example"] }),
+        );
+        store
+    }
+
+    fn on(slug: &str) -> FactRecord {
+        FactRecord {
+            source_id: "default".into(),
+            source_markdown_slug: Some(slug.into()),
+            ..Default::default()
+        }
+    }
+
+    fn hides(store: &crate::Store, floor: &RemoteFloor, slug: &str) -> bool {
+        let read = store.read().unwrap();
+        floor_hides(&*read, &on(slug), floor).unwrap()
+    }
+
+    /// A caller whose record holds a pending prefix never reads a fact whose provenance page is under it, in that source only; the
+    /// plain floor (no prefix) reads it.
+    #[test]
+    fn a_pending_prefix_hides_a_fact_under_it_in_its_source_only() {
+        let store = fixture();
+        let plain = floor(json!({}));
+        assert!(!hides(&store, &plain, "pend/plain"));
+        let covered = floor(
+            json!({ "callerRecord": true, "folderCoverage": [{ "source_id": "default", "prefix": "pend/" }] }),
+        );
+        assert!(hides(&store, &covered, "pend/plain"));
+        assert!(!hides(&store, &covered, "open/plain"));
+        let other = floor(
+            json!({ "callerRecord": true, "folderCoverage": [{ "source_id": "team", "prefix": "pend/" }] }),
+        );
+        assert!(!hides(&store, &other, "pend/plain"));
+    }
+
+    /// A labelled-only caller reads a fact only on a provenance page it is labelled on: its own member page while that page names
+    /// it (never through the plain floor, which judges the page with no identity: the page names readers), and with lineage on a
+    /// page the labelled terms pass. Never an open page.
+    #[test]
+    fn a_labelled_only_floor_reads_a_fact_only_where_the_caller_is_labelled() {
+        let store = fixture();
+        let labelled = |lineage: bool| {
+            floor(json!({
+                "callerRecord": true,
+                "labelledOnly": { "identity": ["member:carol-example", "carol-example"], "lineage": lineage, "member": "carol-example" },
+            }))
+        };
+        for lineage in [false, true] {
+            let f = labelled(lineage);
+            assert!(
+                hides(&store, &f, "open/plain"),
+                "an open page is labelled by nobody"
+            );
+            assert!(hides(&store, &f, "nowhere/page"));
+            // The plain floor judges the provenance page with no identity, and these pages name readers.
+            assert!(hides(&store, &f, "memory/members/carol-example"));
+            assert!(hides(&store, &f, "named/carol"));
+        }
+        let mut no_floor_labels = labelled(true);
+        no_floor_labels.labelled_only = None;
+        assert!(
+            !hides(&store, &no_floor_labels, "open/plain"),
+            "without the terms the plain floor reads an open page"
+        );
+    }
 }

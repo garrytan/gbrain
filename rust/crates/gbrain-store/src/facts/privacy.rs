@@ -1133,7 +1133,7 @@ fn declared_items(frontmatter: &Map<String, Value>) -> Option<Vec<Option<String>
 /// `labelledOnlyFactSql`: the fact sits on the caller's own member page ([`own_page_fact`]) or, with lineage on, on a provenance
 /// page (the fact's source and `source_markdown_slug`, a soft-deleted page included, as the SQL has no `deleted_at` test) that
 /// `labelledOnlySql` passes ([`page_labelled`]). With no such page the second arm is false, and `own` alone decides.
-fn fact_labelled(
+pub(crate) fn fact_labelled(
     read: &dyn KvRead,
     row: &FactRecord,
     labelled: &LabelledOnly,

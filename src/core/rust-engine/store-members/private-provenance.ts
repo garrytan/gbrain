@@ -277,7 +277,40 @@ export function storeFloorPolicy(member: string): StorePrivacyPolicy {
   const { restricted, owner } = currentCallerAccess();
   const fresh = renderForStoreCaller({ restricted, owner }, () => remoteProvenanceFloorSql('facts'));
   if (text === normalizeConceptInputs(fresh)) return floor(fresh, !restricted);
-  refuseMember(member, 'the remote provenance floor for a caller whose labelled-only grant, folder coverage or relaxed privacy changes it');
+  const record = matchFloorRecord(text);
+  if (record) return { ...floor(record.sql, !restricted), ...record.flags };
+  refuseMember(member, 'the remote provenance floor for a caller whose labelled-only audience, relaxed privacy or other grants change it');
+}
+
+/**
+ * The remote provenance floor of a caller that is labelled-only (its member pages and lineage, `labelledOnlyFactSql`) or whose record
+ * holds pending folder prefixes (`coverageSql`), when the caller's own text equals the floor rendered for a fresh record of exactly
+ * those grants: the caller's `restricted` and `owner` flags, its folder coverage, and for a labelled-only caller its identity,
+ * satisfied folder rules, actor and lineage read (`callerReference`). The text match is the proof: a floor text this does not
+ * reproduce is not one the store models. Undefined for any other caller (the plain floors above decide), for a labelled-only
+ * audience of several identities (`callerReference` is null) and for an owner that is also labelled-only. `flags` is what the store
+ * policy and the remote floor hold; the floor never reads the caller's identity except through the labelled-only terms, and a
+ * record's folder rules are read by those terms alone, so a labelled-only floor is always sent as a caller record.
+ */
+export function matchFloorRecord(text: string): { sql: string; flags: Pick<StorePrivacyPolicy, 'labelledOnly' | 'folderCoverage' | 'callerRecord'> } | undefined {
+  const access = currentCallerAccess();
+  const labelled = access.labelledOnly === true;
+  const folderCoverage = access.folderCoverage.map(c => ({ source_id: c.source_id, prefix: c.prefix }));
+  if (!labelled && folderCoverage.length === 0) return undefined;
+  if (labelled && access.owner) return undefined;
+  const reference = callerReference();
+  if (!reference) return undefined;
+  const record: Partial<CallerAccess> = {
+    restricted: access.restricted, owner: access.owner, ...(folderCoverage.length ? { folderCoverage } : {}),
+    ...(labelled ? { identity: [...access.identity], satisfiedRuleIds: [...access.satisfiedRuleIds], ...(access.actor ? { actor: access.actor } : {}), ...reference.record } : {}),
+  };
+  const sql = renderForStoreCaller(record, () => remoteProvenanceFloorSql('facts'));
+  if (text !== normalizeConceptInputs(sql)) return undefined;
+  const labelledOnly = labelled ? reference.flags.labelledOnly : undefined;
+  return {
+    sql,
+    flags: { ...(labelledOnly ? { labelledOnly } : {}), ...(folderCoverage.length ? { folderCoverage } : {}), callerRecord: true },
+  };
 }
 
 /**

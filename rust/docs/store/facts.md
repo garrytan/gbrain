@@ -1470,7 +1470,7 @@ Served on Rust: `listClaimConflictPairs`, `countClaimConflictPairs`, `listUnarch
 - `readLiveFactEntityPage` is none for a soft-deleted page or one the remote page-read floor hides. Its TypeScript
   member uses `storePageTextPolicy(remoteReadFloorSql)`, which serves supported labelled-only callers, including
   lineage reads, and ordinary callers carrying pending folder prefixes when their policy text matches. This is
-  distinct from the fact-provenance floor (`storeFloorPolicy`), which still refuses a labelled-only caller and a caller whose record holds a pending folder prefix (row 32e-b-5).
+  distinct from the fact-provenance floor (`storeFloorPolicy`), which serves a labelled-only caller and a caller whose record holds a pending folder prefix (row 32e-b-5: `RemoteFloor` holds the labelled-only terms and the prefixes) and still refuses a labelled-only audience of several identities.
 - `expireFactsOfGonePages` expires, in one write, the facts filed on a gone page (an ontology observation is not
   filed there), the conversation slots filed on it (the row gives up its dimension, value and slot), the facts extracted
   from it and filed on none, and the facts about it that no other page row holds. The first rule that matches a row

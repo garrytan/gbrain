@@ -1,0 +1,4 @@
+**A Rust brain now answers the remote fact floors for a labelled-only member and for a member whose folder rules are still pending, instead of refusing them.**
+
+### Fixed
+- On a Rust brain, a labelled-only member's forget, single-fact lookup, linked-copy, hidden-copy, withdrawal-claim, replacement-target and fact-metadata reads used to stop with `engine_capability_missing`, and so did the same reads for any member whose record holds a pending folder prefix. The store now applies the labelled-only fact rule (the fact sits on the member's own page, or with `access.members_read_lineage` on, on a page that names the member) and the pending prefixes, in the source they name only. A fact the member may not read is still never returned. A labelled-only member with an audience of several identities, `as_of` editions for a labelled-only member, and the fact check over a widened world-only list still refuse.

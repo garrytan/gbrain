@@ -14,8 +14,9 @@
  *    policy `storePrivacyPolicy` refuses;
  *  - `readRemoteForgetTier` under `remoteFloor` for a caller whose remote provenance floor (remoteProvenanceFloorSql)
  *    is none of the forms the store models: the floor with no caller record, or a caller record on a brain with or
- *    without member-access restrictions, for the owner or not, at the caller's schema version. A labelled-only caller,
- *    folder coverage or a relaxed privacy setting renders other text. `readForgetTarget`, `readLinkedFactCopies`
+ *    without member-access restrictions, for the owner or not, at the caller's schema version, and the floor of a labelled-only
+ *    caller or of a caller whose record holds pending folder prefixes (`matchFloorRecord`: the store reads the labelled-only
+ *    terms and the prefixes). A labelled-only audience or a relaxed privacy setting renders other text. `readForgetTarget`, `readLinkedFactCopies`
  *    and `readFactWithdrawalClaim` under `remoteFloor`, and `hasHiddenFactCopy` (always under the floor), refuse the same;
  *  - `ownerReachesFact` for an owner bound to a member (ownerReadPolicyFragment renders GST-2490's owner read rule rather
  *    than FALSE) whose rule text, or the member read rule's, is not the canonical rendering `storeOwnerReachPolicy`
