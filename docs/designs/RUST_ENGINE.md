@@ -625,6 +625,7 @@ The shadow is an eventual-state copy, not a commit-log replica. Three mechanisms
 - Every full pass rewrites rows that were already correct, so that each interval's generation fence stands; this costs time on a large brain.
 - A seed written before follow existed has no digest entries and is not followed: `status` says the brain needs a reseed and gives the commands.
 - The write map names what each member writes, including trigger and cleanup effects (owner marks, slug-keyed stores, the restriction flag); a member added later without an entry is reported as unmapped and invalidates the watermark.
+- After the direct pool is proven, a connection in that pool that reopens to a different server (a DNS or load-balancer change) and whose pid collides with a foreign writer on the primary can still let the seal pass. Closing this fully needs a driver change.
 
 The shadow lives on one host, the **shadow host**: the machine that would own the brain after a swap. On Postgres brains with several hosts, the others keep writing to Postgres as today and reconcile picks their writes up.
 

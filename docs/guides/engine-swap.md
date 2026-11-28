@@ -255,6 +255,7 @@ pool's open probe proved it reaches the primary's own server and database and th
 is the one the driver holds; otherwise the direct pool's recently active connections refuse the seal
 (`other_backend_recent`, or `other_writer_live` once they wrote). In particular,
 a brain whose direct URL is a pooler or proxy gets no benefit from the direct-pool fix: its sessions keep refusing the seal while the direct pool is active.
+After the direct pool is proven, a connection in that pool that reopens to a different server (a DNS or load-balancer change) and whose pid collides with a foreign writer on the primary can still let the seal pass. Closing this fully needs a driver change.
 
 <a id="digest_mismatch"></a>
 ### `digest_mismatch`
