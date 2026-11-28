@@ -7,7 +7,8 @@
  * Carrying evidence over must fail closed: a write the follower never saw between two sessions (a line another
  * process left in follower-invalidations.jsonl, or a direct SQL write the writer hooks recorded) must not be trusted.
  *
- * Every session here is about 10 s long, well under the 60 s the reconciler used to wait before its first check.
+ * Every session here is about 10 s long, well under the 60 s the reconciler used to wait before its first check. A manual
+ * `engine shadow reconcile` that finishes quickly seals too, though its own pool connection was used moments ago.
  * Needs DATABASE_URL and the addon `bun run rust:build` writes; skips without either
  * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error).
  */
@@ -55,7 +56,7 @@ function snapshot(): Snapshot {
   let passes: Pass[] = [];
   try { passes = readFileSync(join(dir, 'reconcile', 'passes.jsonl'), 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as Pass); } catch { /* no pass yet */ }
   const w = s.follower?.coverage_watermark;
-  return { valid: w?.valid === true, reason: w?.invalidated_reason ?? null, through: w?.through ?? null, clean: s.reconcile?.consecutive_clean_full_passes ?? 0, passes, seal: s.follower?.seal ?? null };
+  return { valid: w?.valid === true, reason: w?.invalidated_reason ?? null, through: w?.through ?? null, clean: s.reconcile?.consecutive_clean_full_passes ?? 0, passes, seal: s.follower?.seal ? { outcome: s.follower.seal.outcome, reason: s.follower.seal.reason } : null };
 }
 
 /** Full passes that started inside [from, to]. */
@@ -117,32 +118,38 @@ async function serve(tag: string, o: { write?: boolean; ms?: number; writeAfterM
 
 const describeIf = hasDatabase() && HAVE_ADDON ? describe : describe.skip;
 
-describeIf('short MCP serve sessions on Postgres', () => {
-  beforeAll(async () => {
-    const base = process.env.DATABASE_URL!;
-    assertSafeE2eDatabaseUrl(base);
-    database = `gbrain_test_short_sessions_${randomUUID().replace(/-/g, '')}`;
-    admin = postgres(base, { max: 1, prepare: false });
-    await admin.unsafe(`CREATE DATABASE ${database}`);
-    const url = new URL(base);
-    url.pathname = `/${database}`;
-    brainUrl = url.toString();
-    home = mkdtempSync(join(tmpdir(), 'gbrain-short-sessions-'));
-    env = keylessBrainEnv(process.env, home, { DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SOURCE: undefined, GBRAIN_RUST_ENGINE_ADDON: BUILT });
-    expect(cli(['init', '--url', brainUrl, '--no-embedding', '--non-interactive', '--db-only']).status).toBe(0);
-    expect(cli(['engine', 'shadow', 'seed']).status).toBe(0);
-    const plan = cli(['engine', 'shadow', 'start', '--plan']);
-    const hash = /plan_hash:?\s+(\S+)/.exec(plan.stdout + plan.stderr)?.[1];
-    expect(hash).toBeDefined();
-    expect(cli(['engine', 'shadow', 'start', '--yes', '--expect', hash!]).status).toBe(0);
-    snapshot();
-  }, 120_000);
+/** A fresh database with a seeded, started shadow brain; `extra` adds to every command's environment. */
+async function setUp(extra: Record<string, string> = {}): Promise<void> {
+  const base = process.env.DATABASE_URL!;
+  assertSafeE2eDatabaseUrl(base);
+  database = `gbrain_test_short_sessions_${randomUUID().replace(/-/g, '')}`;
+  admin = postgres(base, { max: 1, prepare: false });
+  await admin.unsafe(`CREATE DATABASE ${database}`);
+  const url = new URL(base);
+  url.pathname = `/${database}`;
+  brainUrl = url.toString();
+  home = mkdtempSync(join(tmpdir(), 'gbrain-short-sessions-'));
+  env = keylessBrainEnv(process.env, home, { DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined, GBRAIN_SOURCE: undefined, GBRAIN_RUST_ENGINE_ADDON: BUILT });
+  for (const [k, v] of Object.entries(extra)) env[k] = v.replace('$BRAIN_URL', brainUrl);
+  expect(cli(['init', '--url', brainUrl, '--no-embedding', '--non-interactive', '--db-only']).status).toBe(0);
+  expect(cli(['engine', 'shadow', 'seed']).status).toBe(0);
+  const plan = cli(['engine', 'shadow', 'start', '--plan']);
+  const hash = /plan_hash:?\s+(\S+)/.exec(plan.stdout + plan.stderr)?.[1];
+  expect(hash).toBeDefined();
+  expect(cli(['engine', 'shadow', 'start', '--yes', '--expect', hash!]).status).toBe(0);
+  snapshot();
+}
 
-  afterAll(async () => {
-    if (home) cli(['engine', 'shadow', 'stop', '--delete']);
-    if (admin) { await admin.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`).catch(() => undefined); await admin.end(); }
-    if (home) rmSync(home, { recursive: true, force: true });
-  }, 60_000);
+async function tearDown(): Promise<void> {
+  if (home) cli(['engine', 'shadow', 'stop', '--delete']);
+  if (admin) { await admin.unsafe(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`).catch(() => undefined); await admin.end(); }
+  if (home) rmSync(home, { recursive: true, force: true });
+  home = ''; admin = undefined;
+}
+
+describeIf('short MCP serve sessions on Postgres', () => {
+  beforeAll(() => setUp(), 120_000);
+  afterAll(tearDown, 60_000);
 
   test('each short session reaches a valid watermark, and a quiet session keeps it without a new pass', async () => {
     const s1 = await serve('one');
@@ -231,4 +238,40 @@ describeIf('short MCP serve sessions on Postgres', () => {
     expect(runs.map((r) => r.end)).toEqual(plan.map(() => 'sealed'));
     expect(runs.map((r) => r.valid)).toEqual(plan.map(() => true));
   }, 150_000);
+  test('a quick clean manual reconcile seals, and the next quiet session confirms it without a full pass', async () => {
+    // The command opens the primary (a startup query on its pool) and finishes its pass well inside the pool's idle
+    // timeout, so that connection is still open and was used moments ago when it seals. It is the command's own, so
+    // it must not refuse the seal as another writer (other_backend_recent).
+    const from = Date.now();
+    const r = cli(['engine', 'shadow', 'reconcile', '--json']);
+    expect(r.status).toBe(0);
+    expect(Date.now() - from).toBeLessThan(20_000);
+    const sealed = snapshot();
+    expect(sealed.seal).toEqual({ outcome: 'sealed', reason: null });
+    expect(sealed.clean).toBeGreaterThanOrEqual(1);
+    const s = await serve('six');
+    const after = snapshot();
+    expect({ valid: after.valid, reason: after.reason }).toEqual({ valid: true, reason: null });
+    expect(fullPassesIn(after, s.from, s.to)).toEqual([]);
+    expect(after.clean).toBe(sealed.clean);
+  }, 90_000);
+});
+
+describeIf('short MCP serve sessions on a Postgres brain with a separate direct pool', () => {
+  // An explicit direct URL to the same server, as a Supabase brain derives one: the serving process opens a second pool,
+  // and its persistence heartbeat renews on that lane every 10 s, so a direct connection always wrote moments before the
+  // close. It is the process's own: the close must still seal.
+  beforeAll(() => setUp({ GBRAIN_DIRECT_DATABASE_URL: '$BRAIN_URL' }), 120_000);
+  afterAll(tearDown, 60_000);
+
+  test('a quiet session with a full pass seals at close, and the next quiet session carries it without a pass', async () => {
+    const s1 = await serve('dual-one');
+    const a = snapshot();
+    expect(fullPassesIn(a, s1.from, s1.to).filter((p) => !p.error).length).toBeGreaterThanOrEqual(1);
+    expect(a.seal).toEqual({ outcome: 'sealed', reason: null });
+    const s2 = await serve('dual-two');
+    const b = snapshot();
+    expect({ valid: b.valid, reason: b.reason }).toEqual({ valid: true, reason: null });
+    expect(fullPassesIn(b, s2.from, s2.to)).toEqual([]);
+  }, 90_000);
 });

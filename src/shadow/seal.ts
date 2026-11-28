@@ -32,16 +32,17 @@
  *    server refuses it (resetting one table's counters moves the statistics epoch too: `stats_reset_changed`, pinned
  *    by test/e2e/shadow-seal-token.test.ts). Counters only prove what the server has flushed (a backend flushes at most about a minute
  *    after a write, and at exit), so the check also refuses while another connection to this database, of a login that
- *    can write a copied relation itself or through a role it can SET ROLE to, is not idle, went idle less than a minute ago, or cannot be seen by the reading role
+ *    can write a copied relation itself or through a role it can SET ROLE to, is not idle, went idle less than 61 s ago (`SETTLE_SECONDS`), or cannot be seen by the reading role
  *    (a read-only role, such as a monitoring agent, is never waited on), while a prepared transaction exists, while another connection
  *    has a write transaction open, and while a connection the hooks recorded is still connected (the cost: a writer
- *    still connected during the seal check is refused until it commits or disconnects). The same activity checks run
+ *    with a write transaction open is refused until it commits or disconnects, and a writer the hooks recorded is
+ *    refused until it disconnects, even after it commits: `other_writer_live`). The same activity checks run
  *    at close. The sealing process's own pool connections are left out of the activity checks (the open-write check
  *    only at close), not the counters: what it commits is published to the follower, and a write published after the
  *    follower closed is recorded as lost (follower.ts `close`), which voids the seal; an own write the count left out
  *    moves the counters past the token and refuses the seal. A connection is left out only when proven ours: its backend pid is one the
- *    server sent a live connection of the primary's pool over that connection's own socket (the vendored driver's
- *    `backend_pids`), read before and after the activity read (`ownBackends`), so a pool connection held reserved or
+ *    server sent a live connection of the primary's pool, or of its direct pool when that one is already open, over
+ *    that connection's own socket (the vendored driver's `backend_pids`), read before and after the activity read (`ownBackends`), so a pool connection held reserved or
  *    busy elsewhere in the process is proven too; a connection name proves nothing, since any client can set it, and a
  *    proof that cannot be made refuses (`own_backends_unproven`);
  *  - a login role that can write a brain table with no complete way to record evidence (`uncovered_roles` of
@@ -275,21 +276,30 @@ type Observed = Omit<Mark, 'v'>;
 interface PidPool { backend_pids?: unknown }
 
 /**
- * The backend pids of the primary pool's live connections, whatever they are doing (idle, running a statement, or held
- * reserved by another part of the process, such as the persistence consumer's idle lane). Each is the pid the server
+ * The backend pids of the primary's live connections, whatever they are doing (idle, running a statement, or held
+ * reserved by another part of the process, such as the persistence consumer's idle lane): its ordinary pool, plus its
+ * direct pool on a dual-pool brain (Supabase, or an explicit direct URL) when that pool is already open, where the
+ * persistence heartbeat renews every 10 s. The direct pool is never opened here. Each pid is the one the server
  * sent that connection over its own socket at startup (BackendKeyData), so another client cannot claim it by copying
- * this process's connection name. Null when the pool reports none (a driver without the accessor): refused as
+ * this process's connection name. Null when a pool reports none (a driver without the accessor): refused as
  * `own_backends_unproven` when a connection carries this process's name. No primary, or one without a pool (PGLite):
  * nothing proven, nothing left out.
  */
 function poolPids(primary: BrainEngine | undefined): number[] | null {
   if (!primary) return [];
-  let pool: PidPool | undefined;
-  try { pool = (primary as unknown as { sql?: PidPool }).sql; } catch { return null; } // silent-read-ok: a torn-down pool proves nothing, refused as own_backends_unproven
-  if (!pool) return [];
-  const pids = pool.backend_pids;
-  if (!Array.isArray(pids)) return null;
-  return pids.filter((pid): pid is number => Number.isInteger(pid));
+  const pools: Array<PidPool | null | undefined> = [];
+  try {
+    const p = primary as unknown as { sql?: PidPool; connectionManager?: { peekDirectPool?: () => PidPool | null } | null };
+    pools.push(p.sql, p.connectionManager?.peekDirectPool?.());
+  } catch { return null; } // silent-read-ok: a torn-down pool proves nothing, refused as own_backends_unproven
+  const out: number[] = [];
+  for (const pool of pools) {
+    if (!pool) continue;
+    const pids = pool.backend_pids;
+    if (!Array.isArray(pids)) return null;
+    out.push(...pids.filter((pid): pid is number => Number.isInteger(pid)));
+  }
+  return out;
 }
 
 /**
