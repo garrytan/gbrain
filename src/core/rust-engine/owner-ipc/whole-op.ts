@@ -16,9 +16,11 @@
  * reports `persistence_journal`. A client of an owner without it refuses at once with `engine_capability_missing`
  * (reason `persistence_journal`) and sends nothing.
  *
- * Page-write operations of the operation registry (OWNER_FORWARDED_OPERATIONS, put_page today) go the same way through
- * `forwardOwnerOperation`: the owner runs the operation's own handler on its engine, so the caller gets the receipt (or
- * the error) the same handler gives in the owner's process, and through the persistence socket of a `gbrain serve`.
+ * The journaled writes of the operation registry (OWNER_FORWARDED_OPERATIONS: page, memory, skill, tag, link, timeline
+ * and take writes) go the same way through `forwardOwnerOperation`: the owner runs the operation's own handler on its
+ * engine, so the caller gets the receipt (or the error) the same handler gives in the owner's process, and through the
+ * persistence socket of a `gbrain serve`. operation-load.ts sends every such write of the trusted local CLI before its
+ * handler runs (`forwardLocalOwnerWrite`), whichever process owns the brain; a dry run stays in process.
  *
  * When the owner has gone and the engine registered an election rerun (client.ts `rejoin`), the operation waits for
  * it and goes to the new owner; when this process became the owner it ends `owner_unavailable` (`not_sent`) and the
@@ -37,6 +39,7 @@ import {
   callEndCheck, callerIsRemote, ownerConnectionFor, ownerRejoinFor, rustOwnerServesPersistence, untilCallEnds, type OwnerConnection,
 } from './client.ts';
 import { ownerGone, ownerIpcRefusal } from './routes.ts';
+import { PERSISTENCE_IPC_MUTATIONS } from '../../persistence/ipc.ts';
 
 export type WholeOperationName =
   | 'importFromContent' | 'importFromFile' | 'importImageFile' | 'importManagedFiles' | 'snapshotStore' | 'snapshotStatus';
@@ -44,8 +47,8 @@ export type WholeOperationName =
 /** The owner's entry for a registry operation sent whole (owner-ops.ts runs it). */
 export const OWNER_RUN_OPERATION = 'runOperation';
 
-/** Registry operations a client sends whole to an owner that reports persistence_journal. */
-export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page']);
+/** Registry operations a client sends whole to an owner that reports persistence_journal: every journaled write. */
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = PERSISTENCE_IPC_MUTATIONS;
 
 /**
  * The context fields a forwarded operation carries to the owner: plain data of a trusted local caller. Engine, config,
@@ -74,6 +77,12 @@ const FORWARDED_CONTEXT_KEYS = ['sourceId', 'admissionOrigin', 'writeWaitMs', 'l
 /** Context fields that carry an authority or a scope the owner would not see; a context with any of them is refused. */
 const UNFORWARDED_AUTHORITY_KEYS = ['auth', 'replayAuthority', 'viaSubagent', 'subagentId', 'jobId', 'allowedSlugPrefixes',
   'attestedOp', 'attestedSource', 'accessIdentity', 'stdioMember', 'thinClient'] as const;
+
+/** True when `ctx` carries an authority or scope the owner would not see, or is not the trusted local CLI. */
+function carriesUnforwardedAuthority(ctx: OperationContext): boolean {
+  const record = ctx as unknown as Record<string, unknown>;
+  return ctx.remote !== false || UNFORWARDED_AUTHORITY_KEYS.some(key => record[key] !== undefined);
+}
 
 /** Refuses a caller other than the trusted local CLI; its authority would not reach the owner. */
 function refuseUntrustedCaller(name: string): void {
@@ -154,10 +163,7 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
     if (ownerConnectionFor(ctx.engine) === connection) throw ownerGone(name, connection.hello.pid, false);
     return forwardOwnerOperation(ctx, name, params);
   }
-  const record = ctx as unknown as Record<string, unknown>;
-  if (ctx.remote !== false || UNFORWARDED_AUTHORITY_KEYS.some(key => record[key] !== undefined)) {
-    throw ownerIpcRefusal(name, 'only the trusted local CLI\'s operations are sent to the brain owner');
-  }
+  if (carriesUnforwardedAuthority(ctx)) throw ownerIpcRefusal(name, 'only the trusted local CLI\'s operations are sent to the brain owner');
   refuseUntrustedCaller(name);
   requireOwnerJournal(connection, name);
   const context: ForwardedOperationContext = {};
@@ -166,4 +172,16 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   for (const notice of answer.notices) ctx.emitNotice?.(notice);
   for (const [level, message] of answer.logs) ctx.logger?.[level]?.(message);
   return { result: answer.result };
+}
+
+/**
+ * The trusted local CLI's journaled write (OWNER_FORWARDED_OPERATIONS) on a client engine, sent whole to the owner
+ * before its handler runs, so a write that opens a transaction runs inside the owner. Returns undefined, and sends
+ * nothing, for a dry run, a caller other than the trusted local CLI, an operation outside the set, or an engine that
+ * is not an owner client: the handler then runs in process as before (and a client's handler gives its own refusal).
+ */
+export function forwardLocalOwnerWrite(ctx: OperationContext, name: string, params: Record<string, unknown>): Promise<{ result: unknown } | undefined> | undefined {
+  if (!OWNER_FORWARDED_OPERATIONS.has(name) || ctx.dryRun || params.dry_run === true) return undefined;
+  if (!ownerConnectionFor(ctx.engine) || callerIsRemote() || carriesUnforwardedAuthority(ctx)) return undefined;
+  return forwardOwnerOperation(ctx, name, params);
 }

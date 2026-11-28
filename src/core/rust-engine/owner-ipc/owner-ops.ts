@@ -28,7 +28,7 @@ const CONTEXT_KEYS: ReadonlySet<string> = new Set(['sourceId', 'admissionOrigin'
 async function runOperation(engine: BrainEngine, config: GBrainConfig | undefined, name: unknown, params: unknown,
   context: unknown): Promise<ForwardedOperationResult> {
   if (typeof name !== 'string' || !OWNER_FORWARDED_OPERATIONS.has(name)) {
-    throw ownerIpcRefusal(String(name), 'the brain owner runs only page writes and imports whole');
+    throw ownerIpcRefusal(String(name), 'the brain owner runs only journaled writes and imports whole');
   }
   if (!params || typeof params !== 'object' || Array.isArray(params)) throw ownerIpcRefusal(name, 'its parameters are not an object');
   const { operationsByName } = await import('../../operations.ts');
