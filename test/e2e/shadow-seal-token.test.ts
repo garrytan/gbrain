@@ -1008,4 +1008,59 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
       try { await admin.unsafe(`DROP OWNED BY ${r.role}`).catch(() => undefined); await admin.unsafe(`DROP ROLE IF EXISTS ${r.role}`).catch(() => undefined); } finally { await admin.end({ timeout: 5 }); }
     }
   }, 120_000);
+  rewriting(`a second direct connection that reports the probed connection's pid does not keep the probe once the probed connection closes${tlsSkip}`, async () => {
+    let pid: number | null = null;
+    const proxy = await pgProxy({ keyPid: (i) => (i >= 2 ? pid : null) });
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was), { size: 2 });
+    try {
+      await dual.executeRawDirect('SELECT 1'); // the probe's connection, passed through
+      const probe = dual.connectionManager!.peekDirectProbe()!;
+      expect(probe.driverPids).toEqual([probe.pid]);
+      pid = probe.pid;
+      await Promise.all([1, 2].map(() => dual.executeRawDirect('SELECT pg_sleep(0.4)'))); // a second direct connection; the proxy sends it the probed pid
+      expect(directPids(dual)).toEqual([probe.pid, probe.pid]);
+      await engine.executeRaw('SELECT pg_terminate_backend($1)', [probe.pid]);
+      for (let i = 0; i < 100 && (directPids(dual) as number[]).length > 1; i++) await new Promise((res) => setTimeout(res, 50));
+      expect(directPids(dual)).toEqual([probe.pid]); // the second connection still reports the closed one's pid
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+    } finally {
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  test('while two direct connections report the same pid, the seal trusts no direct pid: the probed connection under the sealing process\'s name refuses the seal (other_backend_recent)', async () => {
+    const { app, basis } = await sealingName();
+    const own = connection(app); // stands in for the probed direct connection: a writer login under the sealing process's name
+    const [{ pid }] = await own<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    const [server] = await engine.executeRaw<{ sysid: string; started: string; db: string }>(`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started, current_database()::text AS db`);
+    // The engine's own pool, and a direct pool whose driver reports `pids` and whose probe proved `pid` on this server.
+    const primary = (pids: number[]) => ({
+      sql: engine.sql,
+      connectionManager: { peekDirectPool: () => ({ backend_pids: pids }), peekDirectProbe: () => ({ pid, driverPids: [pid], database: server!.db, systemIdentifier: server!.sysid, postmasterStart: server!.started }) },
+    }) as unknown as PostgresEngine;
+    expect(await sealMark({ ...deps(), primary: primary([pid]) }, basis)).toHaveProperty('token'); // one connection with the proven pid: its own
+    expect(await sealMark({ ...deps(), primary: primary([pid, pid]) }, basis)).toEqual({ refused: 'other_backend_recent' });
+  }, 60_000);
+
+  test('a direct login that may not run has_function_privilege() still opens the direct pool, left unproven: its recent direct connection refuses the seal (other_backend_recent)', async () => {
+    const r = await throwawayRole(['GRANT ALL ON ALL TABLES IN SCHEMA public TO $ROLE', 'GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $ROLE', 'GRANT USAGE, CREATE ON SCHEMA public TO $ROLE'], true);
+    await engine.executeRaw('REVOKE EXECUTE ON FUNCTION pg_catalog.has_function_privilege(text, text) FROM PUBLIC'); // this database only
+    const ownerUrl = url();
+    const dual = await dualTo(ownerUrl, await databaseName(), (was) => {
+      const u = new URL(was);
+      u.username = r.role;
+      Object.assign(u, { password: ['gbtest', r.role].join('_') });
+      return u.toString();
+    });
+    try {
+      const [{ pid }] = await dual.executeRawDirect<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      expect(dual.connectionManager!.peekDirectProbe()).toEqual({ pid, driverPids: [pid], database: expect.any(String), systemIdentifier: null, postmasterStart: null });
+      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
+    } finally {
+      await dual.disconnect();
+      const admin = postgres(ownerUrl, { max: 1, onnotice: () => undefined });
+      try { await admin.unsafe(`DROP OWNED BY ${r.role}`).catch(() => undefined); await admin.unsafe(`DROP ROLE IF EXISTS ${r.role}`).catch(() => undefined); } finally { await admin.end({ timeout: 5 }); }
+    }
+  }, 120_000);
 });
