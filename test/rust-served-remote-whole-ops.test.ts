@@ -5,6 +5,8 @@
  *
  * 1. Protects: the closed list lives in one constant; every listed operation is a registered write operation that is
  *    not local-only, and names the served parity file that proves it, which must be a `served` row of the served set.
+ *    Three named reads of the shared-skill catalog (list_skills, get_skill, get_skill_asset): read-scope reads that write nothing;
+ *    list_skills and get_skill cross only with `schema_version: 2`, and all three may run again on a retry like run_doctor.
  *    One named exception: request_tools, a read-scope operation marked `mutating` that crosses only in its persist form
  *    (`{surface}` without `tools`, for a caller grant with an OAuth client id); its other forms run on the client. One
  *    named read: run_doctor, an admin-scope read that writes nothing; it alone may run again on a retry with no request

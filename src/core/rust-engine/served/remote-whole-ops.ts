@@ -17,12 +17,13 @@
  *    (B3): it can only take scopes away, and the server checks the operation's scope against it again (run_doctor
  *    needs admin).
  *  - The client strips the bearer token from the grant it sends.
- *  - One operation crosses in one parameter form only (REMOTE_WHOLE_PARAM_FORMS): request_tools, as a surface persist.
+ *  - An operation may cross in one parameter form only (REMOTE_WHOLE_PARAM_FORMS): request_tools, as a surface persist; list_skills
+ *    and get_skill, with schema_version 2.
  * Fencing and replay: the owner's persistence journal and claim fences, unchanged; a journaled operation reuses the wire
  * request id (served/session.ts), so a retry after a restart is answered by the journal's own receipt, never a second
- * write. Admin-scope reads cross whole too (run_doctor, and the job reads get_job, get_job_progress, list_jobs
- * and get_job_stats): a retry of one with no request record runs it again (replayableWholeRead), and
- * only while its definition still says it writes nothing.
+ * write. Reads cross whole too: run_doctor, the admin-scope job reads (get_job, get_job_progress, list_jobs and
+ * get_job_stats) and the shared-skill catalog reads. A retry of one with no request record runs it again
+ * (replayableWholeRead), and only while its definition still says it writes nothing.
  */
 import { opError, type Operation, type OperationContext } from '../../ops/contract.ts';
 import type { McpSurface } from '../../../mcp/surface.ts';
@@ -73,6 +74,12 @@ export const REMOTE_WHOLE_OPERATIONS: Readonly<Record<string, string>> = {
   get_job_progress: 'test/engine-parity/served-remote-jobs.test.ts',
   list_jobs: 'test/engine-parity/served-remote-jobs.test.ts',
   get_job_stats: 'test/engine-parity/served-remote-jobs.test.ts',
+  // Ruled 2026-11-28 (lane L3 S5): the shared-skill catalog reads, read-scope and writing nothing. They read the catalog's cursor
+  // key (the brain's token secret), which never crosses to a remote caller, so the brain server runs them whole. list_skills and
+  // get_skill cross only with schema_version 2 (REMOTE_WHOLE_PARAM_FORMS); get_skill_asset in every form.
+  list_skills: 'test/engine-parity/served-remote-skills-catalog.test.ts',
+  get_skill: 'test/engine-parity/served-remote-skills-catalog.test.ts',
+  get_skill_asset: 'test/engine-parity/served-remote-skills-catalog.test.ts',
 };
 
 /**
@@ -89,6 +96,10 @@ const REPLAYABLE_WHOLE_READS: Readonly<Record<string, ReadonlySet<string>>> = {
   // server still refuses that form (its terminal-event read is raw SQL), so a replay of it is a refusal too.
   list_jobs: new Set(['status', 'queue', 'name', 'limit', 'cursor', 'fields', 'finished_since']),
   get_job_stats: new Set(['queue', 'since_hours']),
+  // Every parameter of each definition, not only the ones a caller sends: a new parameter fails the replay closed until it is named here.
+  list_skills: new Set(['schema_version', 'limit', 'cursor', 'source_id', 'section', 'query']),
+  get_skill: new Set(['schema_version', 'qualified_id', 'expected_brain_id', 'source_incarnation', 'pack_id', 'revision', 'name', 'source_id']),
+  get_skill_asset: new Set(['source_id', 'source_incarnation', 'name', 'pack_id', 'qualified_id', 'expected_brain_id', 'revision', 'path']),
 };
 
 /**
@@ -124,6 +135,9 @@ export async function replayableWholeCall(kind: unknown, member: unknown, args: 
 export const REMOTE_WHOLE_PARAM_FORMS: Readonly<Record<string, (params: Record<string, unknown>, auth: Record<string, unknown> | null) => boolean>> = {
   request_tools: (params, auth) => params.surface !== undefined && params.tools === undefined
     && typeof auth?.clientId === 'string' && auth.clientId !== '',
+  // Only the schema 2 catalog: the other forms (schema 1 and the unversioned call) run on the client, as before.
+  list_skills: params => params.schema_version === 2,
+  get_skill: params => params.schema_version === 2,
 };
 
 /** True when `name` is a whole operation a remote caller may send over the served wire. */
