@@ -321,6 +321,8 @@ export const READ_ONLY_MEMBERS: ReadonlySet<string> = new Set([
   'purgeSubjectPageLive', 'rankEntities', 'recentWriterVersions', 'scanExactBatch', 'scanUnfencedFactRows',
   'selectClaimableEffect', 'selectClaimableLaneHead', 'selectClaimableWrite', 'selectProjectionWindowJobs', 'sourceIdExists',
   'staleLinkRelationshipKeys', 'wordLexemes',
+  // The pinned-question publication's FOR SHARE rereads (engine-sql/question-reads.ts), SELECTs only.
+  'lockQuestionEvidenceRows',
   // The member handover preview reads (engine-sql/handover-reads.ts) whose names carry no read prefix.
   'countMemberPage', 'countMemberPageFacts', 'countMemberBoundCredentials',
   // Lane 15 reads whose names carry no read prefix: the schema-pack retype probe and the explain-target probe.

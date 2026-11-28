@@ -6,9 +6,9 @@
 #   (source_path writes, listColumnsOnly, vectors, fuzzy resolveSlugs, multi-source getChunks), or differ only as a row in
 #   test/rust-expected-divergence/ names),
 #   refuses:<capability> (throws engine_capability_missing), n/a:<why> (no such member on that arm), - (not covered).
-# covered: 2529/2565
+# covered: 2540/2576
 # lifecycle: 21/22
-# pages: 141/143
+# pages: 152/154
 # search: 8/8
 # search_reads: 9/9
 # link_reads: 15/15
@@ -192,7 +192,7 @@ listSourceIds	pages	yes	3	no	yes	yes	serves
 readSoleSourceId	pages	yes	1	no	yes	yes	serves
 readFirstSourceId	pages	yes	1	no	yes	yes	serves
 lockAllSourceRows	pages	yes	1	no	yes	yes	serves
-readSourceRow	pages	yes	10	no	yes	yes	serves
+readSourceRow	pages	yes	11	no	yes	yes	serves
 lockSourceRow	pages	yes	8	no	yes	yes	serves
 lockSourceForUpdate	pages	yes	4	no	yes	yes	serves
 advanceSourceCommit	pages	yes	8	no	yes	yes	serves
@@ -232,7 +232,7 @@ readLivePagesByIds	pages	yes	1	no	yes	yes	serves
 listStaleAtoms	pages	yes	2	no	yes	yes	serves
 getPageSealState	pages	yes	6	no	yes	yes	serves
 refreshPageOrigin	pages	yes	10	no	yes	yes	serves
-readLivePageIdBySlug	pages	yes	20	no	yes	yes	serves
+readLivePageIdBySlug	pages	yes	21	no	yes	yes	serves
 readPageTierRef	pages	yes	1	no	yes	yes	serves
 readPageTierRows	pages	yes	1	no	yes	yes	serves
 pageHasFrontmatterKey	pages	yes	1	no	yes	yes	serves
@@ -287,6 +287,17 @@ countMemberBoundCredentials	pages	yes	1	no	yes	yes	serves
 readLastUndoneHandoverId	pages	yes	1	no	yes	yes	serves
 readHandoverRow	pages	yes	2	no	yes	yes	serves
 listMemberSourceRows	pages	yes	1	no	yes	yes	serves
+listQuestionCandidatePages	pages	yes	1	no	yes	yes	refuses:pages
+listPublishedQuestionAnswers	pages	yes	1	no	yes	yes	refuses:pages
+listQuestionEvidenceFacts	pages	yes	2	no	yes	yes	serves
+listQuestionEvidenceTimeline	pages	yes	1	no	yes	yes	refuses:pages
+listQuestionEvidenceTakes	pages	yes	1	no	yes	yes	refuses:pages
+readQuestionEvidenceClock	pages	yes	1	no	yes	yes	refuses:pages
+readQuestionPageRow	pages	yes	1	no	yes	yes	refuses:pages
+listQuestionEvidenceJoin	pages	yes	1	no	yes	yes	refuses:pages
+hasNewQuestionPages	pages	yes	1	no	yes	yes	refuses:pages
+hasNewQuestionFacts	pages	yes	1	no	yes	yes	serves
+lockQuestionEvidenceRows	pages	yes	1	no	yes	yes	refuses:pages
 searchKeyword	search	yes	54	yes	yes	yes	serves
 countKeywordPages	search	yes	13	no	yes	yes	serves
 searchKeywordPages	search	yes	18	no	yes	yes	serves
@@ -1242,7 +1253,7 @@ readEntityAnchoredPages	entity_reads	yes	2	no	yes	yes	serves
 readPageTitlesById	entity_reads	yes	2	no	yes	yes	serves
 readImageSealProbe	entity_reads	yes	1	no	yes	yes	serves
 readPageChunkerVersion	entity_reads	yes	2	no	yes	yes	serves
-readPrefixAnchoredPages	entity_reads	yes	2	no	yes	yes	serves
+readPrefixAnchoredPages	entity_reads	yes	4	no	yes	yes	serves
 readTextMentionPages	entity_reads	yes	2	no	yes	yes	serves
 acquireCycleLock	cycle_locks	yes	17	no	yes	yes	serves
 refreshCycleLock	cycle_locks	yes	1	no	yes	yes	serves

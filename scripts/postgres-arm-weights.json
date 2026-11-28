@@ -457,6 +457,7 @@
   "test/engine-parity/purge-writes.test.ts": 8500,
   "test/engine-parity/put-page-missing-link.test.ts": 10300,
   "test/engine-parity/put-page-reason.test.ts": 9600,
+  "test/engine-parity/question-reads.test.ts": 8000,
   "test/engine-parity/put-source-fork.test.ts": 7700,
   "test/engine-parity/query-filters.test.ts": 12000,
   "test/engine-parity/raw-sql.test.ts": 4944,

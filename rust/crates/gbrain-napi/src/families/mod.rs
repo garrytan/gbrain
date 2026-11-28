@@ -68,6 +68,7 @@ mod manual_links;
 mod page_visibility;
 mod pages;
 mod publication_journal;
+mod question_reads;
 mod reflex_reads;
 mod refresh_store;
 mod restore;
