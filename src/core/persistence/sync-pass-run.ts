@@ -31,7 +31,7 @@ import { OPEN_AT_STAMP_CAP, passFingerprint, readPassRow, SYNC_ORIGIN_DELETED_OP
   type PassKind, type PassOutcome, type SyncSelection } from './sync-pass-row.ts';
 import { readSyncAdmission, type SyncAdmission } from './sync-admission.ts';
 import { faultPoint } from './fault-points.ts';
-import { passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingIdleChange, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
+import { passFoldBase, passIdleProbe, readLevelHead, readShadowLevel, workingFileStat, workingIdleChange, type PassLevelCache, type ShadowLevel, type ShadowPath } from './sync-pass.ts';
 import { ownWritebackCommit, type PassFold } from './sync-pass-fold.ts';
 import { openPassRequests, settleCarried } from './sync-pass-carried.ts';
 import { loopYield } from './sync-yield.ts';
@@ -68,6 +68,7 @@ import { unbornHead } from '../hardened-git.ts';
 import { SIZE_STATE_SAMPLE, type SyncSizeStates } from '../page-embedding-budget.ts';
 import { massReconcileAllowed } from '../sync-reconcile.ts';
 import { keepDbHeadroom } from '../repair/keep-db-policy.ts';
+import { removalPendingChanged } from './sync-removal-pending.ts';
 
 /** Rounds a pass runs before it stops `not_converged` (design §3.1). */
 export const PASS_MAX_ROUNDS = 4;
@@ -464,8 +465,10 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   const { heldDeletions, levelReuse } = await readPassSwitches(engine, sourceId);
   // GST-2201: `sync_deleted_restore` marks the classifier that imports a file restored over its sync-made tombstone, so the first
   // pass after the upgrade reads the whole level once and brings back pages an older pass left deleted beside their file.
+  // LC-1: `restored_file_hold` does the same for the classifier that holds a restored file: a stamp from before it carries no
+  // `removal_pending`, so its idle check would never see a file restored after its delete settled.
   const selectionFp = digest({ ...selection, ...(metafilePages === 'off' ? {} : { metafile_pages: metafilePages }), ...(heldDeletions ? { apply_held_deletions: true } : {}), ...(strict ? { canonical: 'git' } : {}),
-    sync_deleted_restore: 1 }), parserFp = parserFingerprint();
+    sync_deleted_restore: 1, restored_file_hold: 1 }), parserFp = parserFingerprint();
   const obligations: ManagedSyncPassValue['obligations'] = prior ? structuredClone(prior.value.obligations)
     : { baseline_commit: context.source.last_commit, mismatch: {}, not_converged_streak: 0, faults: {} };
   obligations.mismatch ??= {}; obligations.faults ??= {}; obligations.not_converged_streak ??= 0;
@@ -496,8 +499,10 @@ async function pinPass(engine: BrainEngine, input: SyncPassInput, lease: NonNull
   const driftMoved = (await movedDriftHolds(engine, sourceId, holds)).size > 0;
   // Working mode (design §2.2): the stat cache this process kept from the round its last stamp used; a cold process has none.
   const cacheKey = passFingerprint(sourceId, incarnation);
-  const kindStarted = Date.now();
-  const working = mode === 'working' && converged ? await workingIdleChange(context, recallWorkingStatCache(cacheKey)) : { changed: mode === 'working', cache: null };
+  const kindStarted = performance.now();
+  // LC-1: committed mode re-stats the paths the stamp settled on a delete's uncommitted removal (sync-removal-pending.ts).
+  const working = mode === 'working' && converged ? await workingIdleChange(context, recallWorkingStatCache(cacheKey))
+    : { changed: mode === 'working' || removalPendingChanged(converged?.removal_pending, path => workingFileStat(context.gitRoot, path)), cache: null };
   // A configured stamp writes last_commit = converged.target: a source whose last_commit moved since (a topology re-clone
   // clears it, as an upgrade's catch-up does) has no converged state to be idle against.
   const stamped = converged && (!configured || context.source.last_commit === converged.target) ? converged : null;
@@ -561,7 +566,8 @@ async function stampIdlePass(engine: BrainEngine, input: SyncPassInput, lease: N
   // Design §7: an owner approval (--yes) on an idle tick still makes an unknown cost known again.
   if (opts.costApproved && value.obligations.cost?.approved_usd === null) value.obligations.cost = (await passCostDecision(engine, { sourceId, incarnation,
     scope: episode?.full_id ?? passId, priorRow: true, prior: value.obligations.cost, approved: true })).cost;
-  value.telemetry = { ...value.telemetry, outcome: 'up_to_date', ended_at: at, duration_ms: Date.now() - started, timings_ms: { setup: kindStarted - started, kind: Date.now() - kindStarted } };
+  const durationMs = Math.round(performance.now() - started), setupMs = Math.round(kindStarted - started);
+  value.telemetry = { ...value.telemetry, outcome: 'up_to_date', ended_at: at, duration_ms: durationMs, timings_ms: { setup: setupMs, kind: durationMs - setupMs } };
   await engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], async () => {
     assertActive();
     // One round trip: the lease check, the stamp and the row (started at the transaction's clock) are pipelined; a lost
@@ -641,10 +647,10 @@ async function stampUnchangedPass(engine: BrainEngine, input: SyncPassInput, rou
     for (const path of [...level.releasableHolds, ...await settledDeletionHolds(tx, sourceId, level.deletionCandidates)]) await clearGitHold(tx, { sourceId, incarnation, path, observedAt: startedAt });
     await recordPassFenceTrend(tx, { worktreeId: context.binding.worktree_id, sourceId, passId, since: converged?.request_hwm ?? null, prefix: trend });
     const watermark = await readConvergedWatermark(tx, { worktreeId: context.binding.worktree_id, sourceId, incarnation }, null, OPEN_AT_STAMP_CAP, { prior: converged?.writeback });
-    value.obligations.converged = { target: head, at, ...watermark, parser_fp: parserFp, pack, selection_fp: selectionFp,
+    value.obligations.converged = { target: head, at, ...watermark, ...(level.removalPending !== undefined ? { removal_pending: level.removalPending } : {}), parser_fp: parserFp, pack, selection_fp: selectionFp,
       last_full_at: kind === 'full' || !converged ? at : converged.last_full_at, passes_since_full: kind === 'full' || !converged ? 0 : converged.passes_since_full + 1 };
     Object.assign(value.obligations, { not_converged_streak: 0, mismatch: {}, stuck_since: null, stamped_behind: undefined });
-    value.telemetry = { ...value.telemetry, outcome: 'up_to_date', ended_at: at, remaining: 0, duration_ms: Date.now() - started, counts: { ...counts, ...passApplyCounts(applied) },
+    value.telemetry = { ...value.telemetry, outcome: 'up_to_date', ended_at: at, remaining: 0, duration_ms: Math.round(performance.now() - started), counts: { ...counts, ...passApplyCounts(applied) },
       classes: applied.classes, ...(applied.summary ? { summary: applied.summary } : {}) };
     await writePassRow(tx, value);
   }, principalAttribution(authority.writer.principal)));
@@ -743,7 +749,7 @@ async function passStampFor(engine: BrainEngine, input: { context: ManagedSyncCo
   const closesEpisode = closure?.closes === true;
   if (closure?.released) counts.episodeReleased = closure.released;
   return { leaseToken: input.leaseToken, incarnation: context.incarnation, configured, stampChunker: configured && (context.source.last_commit === null || (closesEpisode && !!episode?.full_id && closure!.stampChunker)),
-    closesEpisode, retryTaken: [...input.retry], releasedHolds: input.level.releasableHolds, ...(input.level.deletionCandidates.length ? { deletionCandidates: input.level.deletionCandidates } : {}), selectionFp: input.selectionFp, parserFp: input.parserFp, pack: input.pack, full: input.full,
+    closesEpisode, retryTaken: [...input.retry], releasedHolds: input.level.releasableHolds, ...(input.level.deletionCandidates.length ? { deletionCandidates: input.level.deletionCandidates } : {}), ...(input.level.removalPending !== undefined ? { removalPending: input.level.removalPending } : {}), selectionFp: input.selectionFp, parserFp: input.parserFp, pack: input.pack, full: input.full,
     changed: counts.added + counts.modified + counts.deleted + counts.renamed, extract: input.extract, since: input.since, ...(input.rescreen ? { rescreen: true as const } : {}) };
 }
 
@@ -809,9 +815,9 @@ async function envelopeCrossed(engine: BrainEngine, value: ManagedSyncPassValue,
 
 /** #7243: a round's level read, then its `managed_sync.round_level` progress event, so a long round (the legacy sweep, the import walk) says where it stands first. */
 async function readLevelReporting(engine: BrainEngine, levelInput: Parameters<typeof readShadowLevel>[1], round: number, onProgress: SyncOpts['onProgress']): Promise<Awaited<ReturnType<typeof readShadowLevel>>> {
-  const started = Date.now();
+  const started = performance.now();
   const level = await readShadowLevel(engine, levelInput);
-  if (level) onProgress?.({ phase: 'managed_sync.round_level', round: { round, target: level.head, paths: level.paths.length, read_ms: Date.now() - started, ...(level.confirm?.taken ? { patched: true } : {}) } });
+  if (level) onProgress?.({ phase: 'managed_sync.round_level', round: { round, target: level.head, paths: level.paths.length, read_ms: Math.round(performance.now() - started), ...(level.confirm?.taken ? { patched: true } : {}) } });
   return level;
 }
 
@@ -841,8 +847,9 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
   const lease = currentDrainLease(sourceId);
   if (!lease) throw new Error(`The live sync pass of ${sourceId} runs only under the source's drain lease.`);
   lease.tailClear = false; lease.idleClear = false;
-  const started = Date.now(), startedAt = new Date(started).toISOString();
-  const pinned = await pinPass(engine, input, lease, started);
+  // #10441: durations read the monotonic clock; a wall-clock step during the pass neither adds nor hides time.
+  const started = performance.now(), startedAtMs = Date.now(), startedAt = new Date(startedAtMs).toISOString();
+  const pinned = await pinPass(engine, input, lease, startedAtMs);
   if (pinned.ended) return pinned.ended;
   const { prior, admission, tail, retry, failed, holds, mode, selection, configured, selectionFp, parserFp, obligations, passId, optOutEpisode,
     processingOptions, inherited, pack, converged, cacheKey, working, kind, value, markersOwed, heldDeletions, levelReuse } = pinned;
@@ -901,7 +908,7 @@ export async function runSyncPass(engine: BrainEngine, input: SyncPassInput): Pr
     }
     value.telemetry = { ...value.telemetry, outcome, stop_reason: stopReason, settled: S.size + (yieldSettled || roundSettled + inBatch), counts: { ...counts, ...passApplyCounts(applied) },
       classes: applied.classes, ...(applied.summary ? { summary: applied.summary } : {}),
-      ...(ended ? { ended_at: new Date().toISOString(), duration_ms: Date.now() - started, step: undefined } : {}) };
+      ...(ended ? { ended_at: new Date().toISOString(), duration_ms: Math.round(performance.now() - started), step: undefined } : {}) };
     if (outcome === 'blocked' || stopReason === 'not_converged') value.obligations.stuck_since ??= new Date().toISOString();
     await engine.transaction(async tx => { if (fenced) await assertDrainLease(tx, sourceId); await writePassRow(tx, value, { pin, onlyOpen }); });
   };
