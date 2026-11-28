@@ -81,6 +81,7 @@ mod freshness;
 mod git_durability;
 mod git_effects;
 mod git_holds;
+mod graduation_blockers;
 mod group_publish_store;
 mod head_blocker;
 mod housekeeping;
