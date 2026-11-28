@@ -30,15 +30,18 @@
  * - The owner's hello lists the operations its runOperation runs; any other is refused at the client
  *   (`engine_capability_missing`, reason `owner_operations`) and nothing is sent. An owner from a build before the list
  *   lists none, so a newer client sends it nothing: restarting the owner on the new build lifts it.
- * - The owner runs the handler with its own settings, so a write is run only when the caller's settings are the owner's
- *   (forward-settings.ts: storage, embedding, model providers and endpoints, schema pack). The caller sends a hash of
+ * - The owner runs the handler with its own settings, so a write is run only when the caller's settings that write
+ *   reads are the owner's (forward-settings.ts: the target source's schema pack and the content checks for page
+ *   writes, storage for delete_page, the fact embedding's provider settings for remember). The caller sends a hash of
  *   each, never a value or a key; any difference refuses the write in the owner before its handler runs
  *   (`engine_capability_missing`, reason `owner_settings`, naming each setting), and nothing is written or sent to a
  *   provider. A relative storage directory and a `local_dir` parameter are resolved against the caller's working
  *   directory, as they would be in the caller's process.
+ * - extract_facts is not forwarded: the owner would run its extraction with its own chat model and endpoint, which a
+ *   second process cannot check. It stays in process, where a Rust brain owned elsewhere refuses it.
  * - A lost answer's advice fits the operation (recoveryAdvice): put_pages reads its batch with put_pages and only the
- *   request id; remember with items replays the same batch; a link write or extract_facts on a brain without managed
- *   persistence keeps no receipt, so its advice promises no replay and says to read the result first.
+ *   request id; remember with items replays the same batch; a link write on a brain without managed persistence keeps
+ *   no receipt, so its advice promises no replay and says to read the links first.
  *
  * When the owner has gone and the engine registered an election rerun (client.ts `rejoin`), the operation waits for
  * it and goes to the new owner; when this process became the owner it ends `owner_unavailable` (`not_sent`) and the
@@ -70,14 +73,14 @@ export type WholeOperationName =
 export const OWNER_RUN_OPERATION = 'runOperation';
 
 /**
- * Registry operations a client sends whole to an owner that reports persistence_journal: every journaled write. The
- * owner runs one only when the caller's settings are its own (forward-settings.ts), so extract_facts' text reaches the
- * provider and endpoint the caller configured.
+ * Registry operations a client sends whole to an owner that reports persistence_journal: every journaled write but
+ * extract_facts, whose chat model and endpoint the owner's settings would choose. The owner runs one only when the
+ * settings it reads are the caller's own (forward-settings.ts).
  */
-export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(PERSISTENCE_IPC_MUTATIONS);
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set([...PERSISTENCE_IPC_MUTATIONS].filter(name => name !== 'extract_facts'));
 
 /** Forwarded writes that store no write request on a brain without managed persistence: they write directly there. */
-const UNJOURNALED_WHEN_UNMANAGED: ReadonlySet<string> = new Set(['add_link', 'remove_link', 'extract_facts']);
+const UNJOURNALED_WHEN_UNMANAGED: ReadonlySet<string> = new Set(['add_link', 'remove_link']);
 
 /**
  * The context fields a forwarded operation carries to the owner: plain data of a trusted local caller. Engine, config,
@@ -155,13 +158,13 @@ async function callerRegistration(ctx: OperationContext, name: string): Promise<
 /**
  * What a caller whose forwarded write lost its answer should do, true for that operation: read the outcome with the
  * command in `fix`, or replay the call with the same request id. `journaled` is false when the brain keeps no receipt
- * for this operation (a link write or extract_facts without managed persistence).
+ * for this operation (a link write without managed persistence).
  */
 export function recoveryAdvice(name: string, params: Record<string, unknown>, requestId: string, journaled: boolean): { suggestion: string; fix?: Action } {
   const never = 'Do not retry under a new request id.';
   if (!journaled) {
     const from = typeof params.from === 'string' ? params.from : undefined;
-    const read = from ? ` Read the links of ${from} (the command in fix) to see whether it landed.` : ' Read the facts it would add (gbrain recall) to see whether it landed.';
+    const read = from ? ` Read the links of ${from} (the command in fix) to see whether it landed.` : ' Read the result first to see whether it landed.';
     return { suggestion: `This brain has no managed persistence, so it keeps no receipt for ${name}: request ${requestId} cannot be read back, and a retry with it is a new write, not a replay.${read} Retry only if it did not land.`,
       ...(from ? { fix: readFix(`Lists the links of ${from}, read-only: a ${name} that committed shows (or no longer shows) the link.`,
         { argv: ['gbrain', 'links', from], mcp: { tool: 'get_links', arguments: { slug: from } } }) } : {}) };
@@ -279,7 +282,7 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   const context: ForwardedOperationContext = {};
   for (const key of FORWARDED_CONTEXT_KEYS) if (ctx[key] !== undefined) (context as Record<string, unknown>)[key] = ctx[key];
   context.cwd = process.cwd();
-  context.settings = await forwardedSettings(ctx.engine, ctx.config, { cwd: context.cwd, sourceId: ctx.sourceId, schemaPack: params.schema_pack });
+  context.settings = await forwardedSettings(ctx.engine, ctx.config, { name, params, cwd: context.cwd, sourceId: ctx.sourceId });
   // A retry of this call must reuse its request id, so the owner replays the receipt instead of writing again.
   // A request id the caller gave goes as given (the owner's handler checks it, as in process); put_pages without one
   // goes without, so the owner refuses it as in process.

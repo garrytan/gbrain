@@ -9,9 +9,10 @@
  * owner's own registration is never used. Notices and log lines go back with the result, so the client shows them as
  * the in-process call would.
  *
- * Before the handler runs, the owner computes its own settings for the write (forward-settings.ts: storage, embedding,
- * model providers and endpoints, schema pack, a relative storage directory resolved against the caller's working
- * directory) and compares them with the hashes the caller sent. Any difference refuses the write
+ * Before the handler runs, the owner computes its own values of the settings that write reads (forward-settings.ts:
+ * the target source's schema pack and the content checks for page writes, storage for delete_page with a relative
+ * directory resolved against the caller's working directory, the fact embedding's provider settings for remember) and
+ * compares them with the hashes the caller sent. Any difference refuses the write
  * (`engine_capability_missing`, reason `owner_settings`, naming each setting); nothing is written and no provider is
  * called. The handler then runs with the owner's config, its local storage directory resolved against the caller's
  * working directory, which the comparison proved is the caller's own.
@@ -58,15 +59,15 @@ function withCallerStorageDir(config: GBrainConfig, cwd: string): GBrainConfig {
 /** Refuses the write unless every setting the caller sent equals the owner's own; nothing has run yet. */
 async function requireSameSettings(engine: BrainEngine, config: GBrainConfig, name: string, params: Record<string, unknown>,
   carried: Record<string, unknown>, sent: unknown, cwd: string): Promise<void> {
-  const own = await forwardedSettings(engine, config, { cwd, sourceId: typeof carried.sourceId === 'string' ? carried.sourceId : undefined,
-    schemaPack: params.schema_pack });
+  const own = await forwardedSettings(engine, config, { name, params, cwd,
+    sourceId: typeof carried.sourceId === 'string' ? carried.sourceId : undefined });
   const differ = settingsMismatch(sent, own);
   if (differ.length === 0) return;
   throw opError('engine_capability_missing',
     `${name} cannot run from a second process on this brain: the process that owns the brain has other settings than this one (${differ.join(', ')}), so nothing ran.`,
     'Give both processes the same config file, gbrain config values and provider environment variables, or stop the owner process and run the command again here.',
     { reason: 'owner_settings', detail: `member=${name} via=owner_ipc setting=${differ.join(',')} outcome=none written=nothing`,
-      why: 'The owner runs a forwarded write with its own settings. With other storage, embedding, model provider or schema pack settings it would write, delete or send text somewhere this process did not configure.' });
+      why: 'The owner runs a forwarded write with its own settings. With another schema pack, other content checks, other storage or another embedding provider it would write, delete or send text in a way this process did not configure.' });
 }
 
 /**

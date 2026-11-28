@@ -1736,14 +1736,17 @@ addon, and refusing a missing or mismatched one, belong to the loader (below), n
 - **One owner process per brain.** `connect()` takes the kernel lock `<database_path>.gbrain-owner.lock`; its
   holder opens the store and serves it on `<database_path>/.gbrain-owner.sock` (`ownerRole` `'owner'`). Any other
   process is a `'client'` that forwards each call; transactions refuse there, so a client's journaled write from the
-  CLI (`remember`, `forget`, `tag`, `link`, `timeline-add`, `takes`, `delete`, `put`, `extract_facts` and the rest
-  of `PERSISTENCE_IPC_MUTATIONS`) goes whole to the owner instead, whether the owner is
+  CLI (`remember`, `forget`, `tag`, `link`, `timeline-add`, `takes`, `delete`, `put` and the rest of
+  `PERSISTENCE_IPC_MUTATIONS` but `extract_facts`) goes whole to the owner instead, whether the owner is
   `gbrain jobs work` or `gbrain serve`. The owner runs it under the caller's own CLI writer registration and grant,
   so the journal names the caller; an owner from an older build is refused `engine_capability_missing` reason
-  `owner_operations`. The owner runs it with its own settings, so it runs only when they equal the caller's: storage
-  (backend, bucket, prefix, local directory), embedding (on or off, model), model providers and endpoints, and the
-  schema pack. Any difference refuses `engine_capability_missing` reason `owner_settings`, naming each setting, and
-  nothing is written; give both processes the same config, or stop the owner. A dry run is not sent to the owner socket: under a ready `gbrain serve` it goes over the serve's
+  `owner_operations`. The owner runs it with its own settings, so it runs only when the settings that write reads
+  equal the caller's: the target source's schema pack and the content checks for page writes, storage for
+  `delete_page`, and for `remember` whether the fact is embedded and with which model, dimensions, endpoint and
+  provider chat options. Any difference refuses `engine_capability_missing` reason `owner_settings`, naming each
+  setting, and nothing is written; give both processes the same config, or stop the owner. A setting the write does
+  not read (another provider key, a DB-only setting) never refuses it. `extract_facts` from a second process while a
+  jobs worker owns a Rust brain refuses; run it in the owner or with serve. A dry run is not sent to the owner socket: under a ready `gbrain serve` it goes over the serve's
   persistence socket as any CLI operation does, and otherwise it runs in the client. Limits and errors:
   `docs/designs/RUST_ENGINE.md` ("Process model").
 - **SQL-only paths.** Code that only works through SQL (migrations, cycle locks, engine migration and graduation,

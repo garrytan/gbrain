@@ -8,13 +8,16 @@
  *    (get_write_request, get_page, the take list), and the retry itself, wait while the earlier call still runs. Each
  *    operation's advice names a command that really answers for it (put_pages' batch status, a remember batch replay, a
  *    link read where an unmanaged brain keeps no receipt). An owner that does not list an operation in its hello
- *    refuses it at the client, typed, and runs nothing. An owner whose storage, embedding or schema pack settings are not
- *    the caller's refuses the write, typed and naming the setting, and runs nothing. A relative local_dir names the
- *    caller's directory; put_pages without a request id refuses as in process.
+ *    refuses it at the client, typed, and runs nothing; extract_facts is never sent. An owner whose settings for that
+ *    write are not the caller's (the target source's schema pack, the content checks, a purge's storage, remember's
+ *    embedding provider settings) refuses it, typed and naming the setting, and runs nothing; a setting the write never
+ *    reads (another provider key, a DB-only setting) does not refuse it. A relative local_dir names the caller's
+ *    directory; put_pages without a request id refuses as in process.
  * 2. Fails on: an `outcome_unknown` error with no request id, a retry that writes a second row, a confirming read that
  *    answers while the abandoned write can still commit, advice whose command does not answer for the write, a write
- *    run by an owner that did not say it runs it or that has other settings, a relative local_dir sent as is, or a
- *    put_pages call the owner gives a request id the caller never sent.
+ *    run by an owner that did not say it runs it or that has other settings for it, a write refused over a setting it
+ *    never reads, extract_facts reaching the owner, a relative local_dir sent as is, or a put_pages call the owner gives
+ *    a request id the caller never sent.
  * 3. Existing coverage: test/rust-owner-ipc-orphans.test.ts holds store-member reads behind a store-member write; no
  *    test covered a registry operation sent whole. test/rust-owner-client-writes.serial.test.ts runs the saves end to
  *    end with real processes but cannot stop a call halfway.
@@ -34,7 +37,8 @@ import { ownerSocketPath } from '../src/core/rust-engine/owner-ipc/protocol.ts';
 import { OWNER_FORWARDED_OPERATIONS, OWNER_RUN_OPERATION } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { forwardedSettings } from '../src/core/rust-engine/owner-ipc/forward-settings.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
-import { __setEmbedTransportForTests } from '../src/core/ai/gateway.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
@@ -356,18 +360,16 @@ describe('an owner that does not say it runs an operation', () => {
     } finally { client.close(); }
   }, 60_000);
 
-  // Value: protects=extract_facts runs in the owner only when the caller's model and embedding settings are the owner's; fails_when=it is sent with other settings, or not sent with equal ones; why_new=extract_facts stayed in process because the owner would use its own provider; seam=real owner socket that would run it; no_claim=the extraction's model output
-  test('extract_facts is sent to an owner with the same settings and refused by one with other settings', async () => {
-    const { server, gated } = await serveWith('extract', [...OWNER_FORWARDED_OPERATIONS]);
+  // Value: protects=extract_facts from a second process is never run by the owner, whose own chat model and endpoint would receive the text; fails_when=the client sends it to the owner (the owner ran it); why_new=extract_facts was forwarded with a settings check that could not cover its chat provider (review round p5); seam=real owner socket that would run it; no_claim=the extraction's model output
+  test('extract_facts is not sent to the owner, even one whose hello lists it: the owner runs nothing', async () => {
+    const { server, gated } = await serveWith('extract', [...OWNER_FORWARDED_OPERATIONS, 'extract_facts']);
     const client = await clientOf(server.socketPath);
     try {
-      expect(OWNER_FORWARDED_OPERATIONS.has('extract_facts')).toBe(true);
+      expect(OWNER_FORWARDED_OPERATIONS.has('extract_facts')).toBe(false);
+      // The bare client engine here has no transaction check, so the call runs (or fails) in process; the real Rust
+      // client refuses it with the base text (test/rust-owner-client-writes.serial.test.ts).
       await operations.extract_facts!(localCtx(client.engine), { turn_text: 'alice-example likes tea.', entity: 'old/page' }).catch(() => undefined);
-      expect(gated.state.ran).toBe(1);
-      const refused = await operations.extract_facts!(localCtx(client.engine, { embedding_disabled: true }), { turn_text: 'alice-example likes tea.', entity: 'old/page' })
-        .then(() => null, e => e as OperationError);
-      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
-      expect(String(refused!.detail)).toContain('setting=embedding.disabled');
+      expect(gated.state.ran).toBe(0);
     } finally { client.close(); }
   }, 60_000);
 });
@@ -397,7 +399,9 @@ describe('an owner whose settings are not the caller\'s', () => {
   }, 120_000);
 
   afterAll(async () => {
+    gated?.state.open();
     __setEmbedTransportForTests(null);
+    resetGateway();
     await served?.close();
     await disposePersistenceConsumer(owner);
     await owner?.disconnect();
@@ -427,7 +431,7 @@ describe('an owner whose settings are not the caller\'s', () => {
       const refused = await operations.remember!(localCtx(client.engine, { ...s3('owner-bucket'), embedding_disabled: true }),
         { fact: 'a fact never embedded', entity: 'settings/fact', content_origin: 'user_said', provenance: 'test' }).then(() => null, e => e as OperationError);
       expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
-      expect(String(refused!.detail)).toContain('setting=embedding.disabled');
+      expect(String(refused!.detail)).toMatch(/setting=\S*embedding\.sends/);
       expect(embedCalls).toBe(0);
       expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).not.toContain('a fact never embedded');
     } finally { client.close(); }
@@ -438,9 +442,11 @@ describe('an owner whose settings are not the caller\'s', () => {
     const client = await clientOf(served.socketPath);
     try {
       const registration = await registerLocalWriter(owner, 'cli');
-      const settings = await forwardedSettings(client.engine, { engine: 'rust', ...s3('owner-bucket') } as never, { cwd: process.cwd(), sourceId: 'default' });
+      const take = (requestId: string) => ({ slug: 'settings/fact', claim: 'a pack claim', kind: 'take', holder: 'alice-example', request_id: requestId });
+      const settings = await forwardedSettings(client.engine, { engine: 'rust' } as never,
+        { name: 'takes_add', params: take('probe'), cwd: process.cwd(), sourceId: 'default' });
       const send = (context: Record<string, unknown>) => client.connection.request('fn', OWNER_RUN_OPERATION,
-        ['takes_add', { slug: 'settings/fact', claim: 'a pack claim', kind: 'take', holder: 'alice-example', request_id: crypto.randomUUID() }, context, registration])
+        ['takes_add', take(crypto.randomUUID()), context, registration])
         .then(() => null, e => e as OperationError);
       const otherPack = await send({ sourceId: 'default', cwd: process.cwd(), settings: { ...settings, schema_pack: 'another-pack' } });
       expect(otherPack).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
@@ -453,5 +459,78 @@ describe('an owner whose settings are not the caller\'s', () => {
       expect(same).toBeNull();
       expect((await owner.listTakes({ page_slug: 'settings/fact' })).map(t => t.claim)).toEqual(['a pack claim']);
     } finally { client.close(); }
+  }, 60_000);
+
+  /**
+   * Starts `op` on a new client with the gate closed, runs `during` once the owner holds the call (the caller has sent its
+   * settings; the owner has not computed its own), then `after`, and opens the gate. Returns the call's error, or null.
+   */
+  async function heldCall(op: string, params: Record<string, unknown>, during: (started: () => Promise<void>) => Promise<void>, after: () => Promise<void> | void):
+    Promise<OperationError | null> {
+    // The caller's storage is the owner's, so only the setting the test changes can differ.
+    const client = await clientOf(served.socketPath);
+    let call: Promise<OperationError | null> | undefined;
+    try {
+      gated.close();
+      const ranBefore = gated.state.ran;
+      await during(async () => {
+        call = operations[op]!(localCtx(client.engine, s3('owner-bucket')), params).then(() => null, e => e as OperationError);
+        await until(() => gated.state.ran > ranBefore);
+        expect(gated.state.ran).toBe(ranBefore + 1);
+      });
+      await after();
+      gated.state.open();
+      return await call!;
+    } finally { gated.state.open(); client.close(); }
+  }
+
+  // Value: protects=a put_page into another source is checked against THAT source's schema pack in the owner; fails_when=the owner compares the caller's default source's pack and runs a write whose target pack differs (review finding B, p5); why_new=the pack was computed for ctx.sourceId, not params.source_id; seam=real owner socket, the target source's pack changed while the owner holds the call; no_claim=what either pack does to the page
+  test('a put_page into source side whose pack differs in the owner refuses, naming schema_pack, and writes nothing', async () => {
+    await owner.executeRaw(`INSERT INTO sources (id, name) VALUES ('side', 'side') ON CONFLICT DO NOTHING`);
+    await owner.setConfig('schema_pack.source.side', 'gbrain-creator');
+    try {
+      const refused = await heldCall('put_page', { slug: 'settings/side', source_id: 'side', content: page('Side'), request_id: crypto.randomUUID() },
+        start => start(), () => owner.setConfig('schema_pack.source.side', 'gbrain-investor'));
+      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused!.detail)).toContain('setting=schema_pack');
+      expect(await owner.getPage('settings/side', { sourceId: 'side' })).toBeNull();
+    } finally { await owner.unsetConfig('schema_pack.source.side'); }
+  }, 60_000);
+
+  // Value: protects=a put_page whose content checks differ between caller and owner (GBRAIN_NO_SANITY, content_sanity, the write gate) refuses; fails_when=the owner screens the page with checks the caller did not have (review finding GPT 6, p5); why_new=content checks were not compared; seam=real owner socket, the caller's environment differs while it computes its settings; no_claim=what the checks reject
+  test('a put_page whose caller had the content checks off refuses, naming content_checks, and writes nothing', async () => {
+    const refused = await heldCall('put_page', { slug: 'settings/unchecked', content: page('Unchecked'), request_id: crypto.randomUUID() },
+      start => withEnv({ GBRAIN_NO_SANITY: '1' }, start), () => {});
+    expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+    expect(String(refused!.detail)).toContain('setting=content_checks');
+    expect(await owner.getPage('settings/unchecked')).toBeNull();
+  }, 60_000);
+
+  // Value: protects=add_tag from a caller whose config lacks a setting the owner reads from the brain's DB runs; fails_when=the owner refuses it over embedding_multimodal, a setting no tag write reads (review finding GPT 7, p5); why_new=multimodal settings were compared for every write, from configs merged differently; seam=real owner socket, a DB-only setting in the owner's merged config; no_claim=multimodal embedding
+  test('add_tag runs when the brain holds a DB-only setting the caller\'s config does not', async () => {
+    await owner.setConfig('embedding_multimodal', 'true');
+    const client = await clientOf(served.socketPath);
+    try {
+      const tagged = await operations.add_tag!(localCtx(client.engine, s3('owner-bucket')), { slug: 'settings/fact', tag: 'db-only', request_id: crypto.randomUUID() })
+        .then(() => null, e => e as OperationError);
+      expect(tagged).toBeNull();
+      expect(await owner.getTags('settings/fact')).toContain('db-only');
+    } finally { client.close(); await owner.unsetConfig('embedding_multimodal'); }
+  }, 60_000);
+
+  // Value: protects=remember refuses when the owner's provider chat options are not the caller's; fails_when=the owner runs it with other provider_chat_options (review finding A, p5); why_new=provider_chat_options was not hashed; seam=real owner socket, the gateway's options changed while the owner holds the call, a counting embed transport; no_claim=what the options change
+  test('remember whose provider chat options differ in the owner refuses, naming ai.provider_chat_options, with no provider call', async () => {
+    const gateway = (options: Record<string, unknown>) => configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536,
+      env: { OPENAI_API_KEY: 'test' }, provider_chat_options: { openai: options } } as never);
+    gateway({ a: 1 });
+    try {
+      const calls = embedCalls;
+      const refused = await heldCall('remember', { fact: 'a fact with other options', entity: 'settings/fact', content_origin: 'user_said', provenance: 'test' },
+        start => start(), () => gateway({ a: 2 }));
+      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
+      expect(String(refused!.detail)).toContain('setting=ai.provider_chat_options');
+      expect(embedCalls).toBe(calls);
+      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).not.toContain('a fact with other options');
+    } finally { resetGateway(); }
   }, 60_000);
 });

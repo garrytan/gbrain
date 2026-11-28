@@ -80,8 +80,8 @@ function childEnv(arm: Arm, home = arm.home): Record<string, string> {
   };
 }
 
-async function cli(arm: Arm, args: string[], home = arm.home): Promise<Run> {
-  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: arm.root, env: childEnv(arm, home), stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
+async function cli(arm: Arm, args: string[], home = arm.home, extraEnv: Record<string, string> = {}): Promise<Run> {
+  const proc = Bun.spawn(['bun', 'run', CLI, ...args], { cwd: arm.root, env: { ...childEnv(arm, home), ...extraEnv }, stdin: 'ignore', stdout: 'pipe', stderr: 'pipe' });
   const [stdout, stderr, exitCode] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { exitCode, stdout, stderr };
 }
@@ -100,7 +100,8 @@ await registerLocalWriter(engine, 'cli', { sourceIds: ['side'], scopes: ['read',
 await engine.disconnect();
 `;
 
-async function makeArm(name: string, engine: Arm['engine'], owner: Owner): Promise<Arm> {
+/** `setup` runs after the arm's pages exist and before its owner starts (a setting only the brain's DB holds, say). */
+async function makeArm(name: string, engine: Arm['engine'], owner: Owner, setup: string[][] = []): Promise<Arm> {
   const root = join(base, name);
   const home = join(root, 'home');
   const restricted = join(root, 'restricted-home');
@@ -121,6 +122,7 @@ async function makeArm(name: string, engine: Arm['engine'], owner: Owner): Promi
     [['put', 'notes/c', '--content', page('C', 'Page C.'), '--json']],
     [['sources', 'add', 'side', '--no-federated']],
     [['put', 'notes/s', '--source', 'side', '--content', page('S', 'Page S.'), '--json']],
+    ...setup.map(args => [args] as [string[]]),
   ] as Array<[string[], string?]>) {
     const run = await cli(arm, args, as);
     expect({ args, exitCode: run.exitCode, out: run.exitCode === 0 ? '' : run.stdout + run.stderr }).toEqual({ args, exitCode: 0, out: '' });
@@ -326,13 +328,34 @@ describeRust('a second process saves while another gbrain process owns a Rust br
     expect(pages(rows)).toEqual(pages(inProcess));
   }, 1_800_000);
 
-  // Value: protects=CLI saves (remember, forget, tag, link, timeline, takes, delete and the rest) while autopilot's jobs worker owns a Rust brain, under the caller's own writer grant, with the caller's storage directory, source and session; fails_when=a save refuses engine_capability_missing (transactions), runs under the owner's grant, deletes a blob relative to the owner's directory, or prints anything PGLite does not; why_new=no test ran a real CLI save against a real jobs-work owner; seam=none; no_claim=put_skill, delete_skill and import_skill_proposal (not in the sequence); extract_facts stays in process (test/rust-owner-forwarded-writes.test.ts)
+  // Value: protects=CLI saves (remember, forget, tag, link, timeline, takes, delete and the rest) while autopilot's jobs worker owns a Rust brain, under the caller's own writer grant, with the caller's storage directory, source and session; fails_when=a save refuses engine_capability_missing (transactions), runs under the owner's grant, deletes a blob relative to the owner's directory, or prints anything PGLite does not; why_new=no test ran a real CLI save against a real jobs-work owner; seam=none; no_claim=put_skill, delete_skill and import_skill_proposal (not in the sequence); extract_facts stays in process (the next test)
   test('`gbrain jobs work` owns the Rust brain: output is identical to PGLite', async () => {
     const [baseline, { arm, rows: all }] = await Promise.all([pglite(), armRun('rust-jobs', 'rust', 'jobs work')]);
     const rows = splitWriterLog(all);
     expect(arm.proc?.exitCode ?? null).toBeNull();
     expect(rows.logged).toEqual([]);
     expect(rows.rows).toEqual(splitWriterLog(baseline).rows);
+  }, 1_800_000);
+
+  // Value: protects=a second process's plain saves while a jobs worker owns a Rust brain are not refused over settings they never read; fails_when=add_tag via `gbrain call` refuses owner_settings over a DB-only setting (review finding GPT 7, p5), `gbrain put` refuses over an extra STRIPE_API_KEY (GPT 8), or a plain put or tag fails; why_new=the settings gate compared every setting for every write; seam=none; no_claim=a provider call (no key reaches any child), so extract_facts' refusal at its write (it skips first here)
+  test('`gbrain jobs work` owns the Rust brain: plain saves run despite a DB-only setting and an extra key, and extract_facts stays in process', async () => {
+    const arm = await makeArm('rust-jobs-settings', 'rust', 'jobs work', [['config', 'set', 'embedding_multimodal', 'true']]);
+    const runs = {
+      'call add_tag': await cli(arm, ['call', 'add_tag', JSON.stringify({ slug: 'notes/a', tag: 'db-only' })]),
+      'put with STRIPE_API_KEY': await cli(arm, ['put', 'notes/e', '--content', page('E', 'Page E.'), '--json'], arm.home, { STRIPE_API_KEY: 'sk_test_example' }),
+      'put': await cli(arm, ['put', 'notes/f', '--content', page('F', 'Page F.'), '--json']),
+      'tag': await cli(arm, ['tag', 'notes/b', 'plain', '--json']),
+    };
+    expect(Object.entries(runs).map(([label, run]) => ({ label, exitCode: run.exitCode, out: run.exitCode === 0 ? '' : run.stdout + run.stderr })))
+      .toEqual(Object.keys(runs).map(label => ({ label, exitCode: 0, out: '' })));
+    const tags = await cli(arm, ['call', 'get_tags', JSON.stringify({ slug: 'notes/a' })]);
+    expect(tags.stdout).toContain('db-only');
+    const extract = await cli(arm, ['call', 'extract_facts', JSON.stringify({ turn_text: 'alice-example likes tea.', entity: 'notes/a' })]);
+    // extract_facts runs in this process, as on the base: with no chat model (no key reaches a child) it skips before
+    // any write. That it is never sent to the owner is pinned in test/rust-owner-forwarded-writes.test.ts.
+    expect({ exitCode: extract.exitCode, skipped: /"skipped": "extraction_unavailable"/.test(extract.stdout) })
+      .toEqual({ exitCode: 0, skipped: true });
+    expect(arm.proc?.exitCode ?? null).toBeNull();
   }, 1_800_000);
 
   // Value: protects=the serve owner's path (persistence socket) is unchanged by sending writes to the owner; fails_when=any save under a Rust serve prints differently from the same save under a PGLite serve; why_new=the same sequence pins both owners; seam=none; no_claim=HTTP or MCP callers of the serve
