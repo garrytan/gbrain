@@ -262,9 +262,12 @@ values. It fails closed: a settings write the copy has not applied yet refuses a
 a child that does not answer refuses as `read_failed`.
 
 A serving process closing with unrepaired relations waits up to 2 seconds for one last repair pass before it stops, so a
-close can take up to 2 s longer. A pass that does not finish in that time leaves its relations owed to the next session.
-If the shadow's store is slow enough that the child never reads the close's seal line, the close may write no seal at
-all and the next session starts with a full obligation, not recorded per relation.
+close can take up to 2 s longer. A pass that does not finish in that time is stopped, and its relations stay owed to the
+next session. The close appends an `exit_cap` pass to `reconcile/passes.jsonl` (`error` is `exit_cap`, `unreconciled`
+lists the relations it gave up on), and the status reads `reconcile.state: error` until the next pass is logged; no
+readiness criterion reads that field. If the store is so slow that the shadow child never reads the close's seal line, the
+close writes no seal at all: the next session starts with an invalid watermark and a full obligation. That obligation is
+not recorded per relation; only the `exit_cap` pass names them.
 
 On Postgres, shadow mode hooks every table in the brain's schema, including tables gbrain did not create; stop removes the
 hooks. Saves to those tables are slower and write evidence rows while shadow runs.
