@@ -1012,9 +1012,9 @@ Facts and their supersession chains.
     `hasHiddenFactCopy` and `ownerReachesFact` for what its withdrawal reaches, and `readFactWithdrawalClaim` for the
     claim `planFactWithdrawal` in `facts/withdrawal.ts` changes).
     The store serves them from the source, `F 0x01` and page records (`memory_mutation_reads.rs`, no new key prefix;
-    rust/docs/store/memory_mutation_reads.md). The member refuses a non-integer fact id and a caller whose world rule
-    a member page or a private-facts grant widens, a remote provenance floor that is not the no-caller one, and
-    `ownerReachesFact` for an owner bound to a member whose policy texts match no reference rendering. Pinned by `test/engine-parity/memory-mutation-reads.test.ts`
+    rust/docs/store/memory_mutation_reads.md). These members refuse non-integer fact ids and world-rule widenings or
+    remote provenance floors whose text matches none of the store's reference renderings. `ownerReachesFact` also
+    refuses an owner bound to a member whose policy texts match no reference rendering. Pinned by `test/engine-parity/memory-mutation-reads.test.ts`
     and `test/engine-parity/forget-reach-reads.test.ts`.
   - The forget commit is typed too (`engine-sql/trust-withdrawals.ts`): `lockFactForWithdrawal`, `queueWithdrawalReview`,
     `listSegmentedPagesBySlug`, `bumpWithdrawnPageRevisions`, `readPageRevisions` and `appendFactForgetReason`, and
