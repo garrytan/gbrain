@@ -60,9 +60,23 @@ export interface TimedRawRead {
  * `{ chunker_version }`; null when no row has the id (search/safe-chunks.ts provenanceDistrusted: a negative version
  * is a body write that removed a protected fence).
  */
-export async function readPageChunkerVersion(exec: TimedRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
+export async function readPageChunkerVersion(exec: PlainRawRead, pageId: number): Promise<{ chunker_version: number | null } | null> {
   const [row] = await exec.executeRaw<{ chunker_version: number | null }>('SELECT chunker_version FROM pages WHERE id = $1', [pageId]);
   return row ? { chunker_version: row.chunker_version === null ? null : Number(row.chunker_version) } : null;
+}
+
+/** A page whose chunker version the source-bound read (RLS scope binding) could not see: its OCR provenance cannot be verified, so the importer fails closed. */
+export class ProvenanceUnverifiedError extends Error {
+  readonly code = 'provenance_unverified';
+  constructor(pageId: number) {
+    super(`The stored chunker version of page ${pageId} was not visible under its source binding, so its OCR provenance cannot be verified.`);
+    this.name = 'ProvenanceUnverifiedError';
+  }
+}
+
+/** The Postgres engine's source-bound read (RLS on): a page the importer observed but the bound read cannot see fails closed. */
+export function verifiedChunkerVersion(pageId: number): (row: { chunker_version: number | null } | null) => { chunker_version: number | null } {
+  return row => { if (row === null) throw new ProvenanceUnverifiedError(pageId); return row; };
 }
 
 /**

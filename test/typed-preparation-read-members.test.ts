@@ -56,7 +56,7 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   listPurgedTakeRows: (e) => e.listPurgedTakeRows('default', [{ row_num: 1, claim: 'c' }], null),
   // Part C: the image import's seal probe and the chunker-version read behind provenanceDistrusted (import-file.ts importImageFile).
   readImageSealProbe: (e) => e.readImageSealProbe('default', 'images/a.png'),
-  readPageChunkerVersion: (e) => e.readPageChunkerVersion(7),
+  readPageChunkerVersion: (e) => e.readPageChunkerVersion(7, 'default'),
 };
 /** The image-import reads that replaced importImageFile's and provenanceDistrusted's `executeRaw` statements. */
 const IMAGE_IMPORT = ['readImageSealProbe', 'readPageChunkerVersion'];

@@ -2971,11 +2971,13 @@
           "pool"
         ],
         "flagOffOpensTransaction": false,
-        "flagOn": "unscoped",
+        "flagOn": "scoped",
         "flagOnLanes": [
-          "pool"
+          "tx"
         ],
-        "flagOnScopes": []
+        "flagOnScopes": [
+          "src-a"
+        ]
       },
       "readPageSnapshot#default": {
         "flagOffLanes": [
@@ -3995,7 +3997,7 @@
       }
     },
     "static": {
-      "callSites": 37,
+      "callSites": 38,
       "directMethods": {
         "_searchKeywordCJK": 1,
         "countChunklessPagesWithContent": 1,
@@ -4025,6 +4027,7 @@
         "listStalePagesForExtraction": 1,
         "readEmbeddingStateCounts": 1,
         "readImageSealProbe": 1,
+        "readPageChunkerVersion": 1,
         "readPageSnapshot": 1,
         "readPageSnapshotsBatch": 1,
         "runVectorAttempt": 1,
@@ -4482,7 +4485,7 @@
         "readOwnerOnlySourcesPresent": "none",
         "readPageAliasRows": "none",
         "readPageBodySizes": "none",
-        "readPageChunkerVersion": "none",
+        "readPageChunkerVersion": "direct",
         "readPageEmbeddingBudget": "none",
         "readPageIndexingState": "none",
         "readPageOrigin": "none",
