@@ -104,6 +104,16 @@ describe('save-dir precedence', () => {
     expect(await resolveSkillSaveDir({ cwd: b.cwd, env: { ...env, CLAUDECODE: '1' } })).toMatchObject({ dir: join(b.root, 'cc', 'skills'), loaded_by: ['claude-code'] });
   });
 
+  test('the gbrain repo tier never follows a skills/ symlink out of the checkout', async () => {
+    const b = box();
+    const repo = join(b.root, 'repo'), outside = join(b.root, 'outside');
+    mkdirSync(join(repo, 'src'), { recursive: true }); writeFileSync(join(repo, 'src', 'cli.ts'), '');
+    mkdirSync(outside); writeFileSync(join(outside, 'AGENTS.md'), '# global\n');
+    symlinkSync(outside, join(repo, 'skills'));
+    const a = await resolveSkillSaveDir({ cwd: repo, env: { ...b.env, CLAUDECODE: '1' } });
+    expect(a).toMatchObject({ scope: 'harness_user', dir: join(b.home, '.claude', 'skills'), project_layout: false });
+  });
+
   test('unresolved names the harness and every tier checked, and creates nothing', async () => {
     const b = box();
     const e = await resolveSkillSaveDir({ cwd: b.cwd, env: b.env }).catch((x) => x);
@@ -188,6 +198,19 @@ describe('save log', () => {
     expect(r.saves.map((s) => s.id)).toEqual([a.id, c.id]);
     expect(r).toMatchObject({ gap: true, skipped_corrupt: 1 });
     expect(readSaves({ env: b.env, after: r.saves[0]!.cursor.replace(/\.1$/, '.2') })).toMatchObject({ gap: false, skipped_corrupt: 1 });
+  });
+
+  test('a damaged header rotates the log and readers from the start see a gap', () => {
+    const b = box();
+    const dir = skill(join(b.root, 'demo'));
+    const a = recordSkillSave({ saver: 'manual', event: 'saved', dir, env: b.env });
+    const file = join(saveLogDir(b.env), 'saves.jsonl');
+    writeFileSync(file, 'garbage\n' + readFileSync(file, 'utf8').split('\n').slice(1).join('\n'));
+    const c = recordSkillSave({ saver: 'manual', event: 'saved', dir, env: b.env });
+    const r = readSaves({ env: b.env });
+    expect(r.saves.map((s) => s.id)).toEqual([c.id]);
+    expect(r.gap).toBe(true);
+    expect(readSaves({ env: b.env, after: a.cursor }).gap).toBe(true);
   });
 
   test('cursor formats: start, unknown future format, malformed', () => {
@@ -303,6 +326,9 @@ describe('gbrain skills save-dir|saved|saves (CLI)', () => {
     expect(all.saves.map((x: { event: string }) => x.event)).toEqual(['pending', 'created']);
     expect(cli(env, b.cwd, ['skills', 'saves', '--after', 'bogus']).code).toBe(2);
     expect(cli(env, b.cwd, ['skills', 'saved', join(b.root, 'nope')]).code).toBe(1);
+    const later = join(b.root, 'later');
+    const pend = JSON.parse(cli(env, b.cwd, ['skills', 'saved', later, '--pending', '--json']).out);
+    expect(pend).toMatchObject({ recorded: true, save: { event: 'pending', skill_md_sha256: null } });
   });
 
   test('config set skills.save_dir: absolute only, engine-free, and an unreadable config.json is never replaced', () => {
@@ -317,6 +343,19 @@ describe('gbrain skills save-dir|saved|saves (CLI)', () => {
     writeFileSync(join(b.gh, '.gbrain', 'config.json'), '{ not json');
     expect(cli(b.env, b.cwd, ['config', 'set', 'skills.save_dir', target]).code).toBe(1);
     expect(readFileSync(join(b.gh, '.gbrain', 'config.json'), 'utf8')).toBe('{ not json');
+  });
+
+  test('config unset skills.save_dir removes the key and deletes config.json only when nothing is left', () => {
+    const b = box();
+    const cfg = join(b.gh, '.gbrain', 'config.json');
+    const target = join(b.root, 'saves-here');
+    expect(cli(b.env, b.cwd, ['config', 'set', 'skills.save_dir', target]).code).toBe(0);
+    expect(cli(b.env, b.cwd, ['config', 'unset', 'skills.save_dir']).code).toBe(0);
+    expect(existsSync(cfg)).toBe(false);
+    expect(cli(b.env, b.cwd, ['config', 'unset', 'skills.save_dir']).code).toBe(1);
+    writeFileSync(cfg, JSON.stringify({ engine: 'pglite', skills: { save_dir: target } }));
+    expect(cli(b.env, b.cwd, ['config', 'unset', 'skills.save_dir']).code).toBe(0);
+    expect(JSON.parse(readFileSync(cfg, 'utf8'))).toEqual({ engine: 'pglite' });
   });
 });
 
@@ -358,6 +397,27 @@ describe('skillify scaffold in a harness folder', () => {
     expect(JSON.parse(r.out)).toMatchObject({ ok: true, recorded: false });
     expect(r.err).toContain('skill_save_unrecorded');
     expect(existsSync(join(b.home, '.claude', 'skills', 'webhook-verify', 'SKILL.md'))).toBe(true);
+  });
+
+  test('an explicit --skills-dir with no index file that no harness loads fails with no_resolver', () => {
+    const b = box();
+    const bare = join(b.root, 'bare'); mkdirSync(bare);
+    const r = cli(b.env, b.cwd, [...args, '--skills-dir', bare, '--json']);
+    expect(r.code).toBe(2);
+    expect(JSON.parse(r.out)).toMatchObject({ ok: false, error: 'no_resolver' });
+    expect(readdirSync(bare)).toEqual([]);
+  });
+
+  test('a collision on a later file removes the files this scaffold already wrote', async () => {
+    const b = box();
+    const sd = join(b.root, 'skills'); mkdirSync(sd);
+    const vars = { name: 'race-skill', description: 'x', triggers: [], writesTo: [], writesPages: false, mutating: false };
+    const p = planScaffold({ skillsDir: sd, vars, projectLayout: false });
+    mkdirSync(join(sd, 'race-skill', 'scripts'), { recursive: true });
+    writeFileSync(join(sd, 'race-skill', 'scripts', 'race-skill.mjs'), 'theirs');
+    expect(await applyScaffoldLocked(p, sd, vars).catch((e) => e instanceof SkillifyScaffoldError && e.code)).toBe('exists');
+    expect(existsSync(join(sd, 'race-skill', 'SKILL.md'))).toBe(false);
+    expect(readFileSync(join(sd, 'race-skill', 'scripts', 'race-skill.mjs'), 'utf8')).toBe('theirs');
   });
 
   test('two scaffolds of one name: the second never overwrites the first', async () => {

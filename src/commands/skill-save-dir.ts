@@ -162,7 +162,8 @@ export async function resolveSkillSaveDir(input: SaveDirInput = {}): Promise<Sav
       }
       throw e;
     }
-    const project = !harnessHomes(env).includes(dirname(dir)) && (scope === 'project' || scope === 'gbrain_repo' || scope === 'openclaw_workspace'
+    const homes = harnessHomes(env);
+    const project = !homes.includes(dir) && !homes.includes(dirname(dir)) && (scope === 'project' || scope === 'gbrain_repo' || scope === 'openclaw_workspace'
       || (scope === 'explicit' && (!!findResolverFile(dir) || !!findResolverFile(dirname(dir))) && loadedBy(dir, scope, env).length === 0));
     return { schema_version: 1, dir, source, scope, harness, agent, loaded_by: loadedBy(dir, scope, env), project_layout: project };
   };
@@ -189,7 +190,7 @@ export async function resolveSkillSaveDir(input: SaveDirInput = {}): Promise<Sav
     if (hit?.dir) return answer(hit.dir, hit.source!, 'openclaw_workspace');
   }
   const repo = findRepoRoot(cwd);
-  if (repo && isGbrainRepoRoot(repo)) return answer(join(repo, 'skills'), 'repo_root', 'gbrain_repo');
+  if (repo && isGbrainRepoRoot(repo) && isPathContained(join(repo, 'skills'), repo)) return answer(join(repo, 'skills'), 'repo_root', 'gbrain_repo');
   const configured = configuredSaveDir(env);
   if (configured) return answer(configured, 'config', 'configured');
   const user = harness ? harnessUserDir(harness, env) : null;

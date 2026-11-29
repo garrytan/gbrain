@@ -97,6 +97,8 @@ function assertSafe(dir: string): void {
   check(join(dir, LOCK), 'lock');
 }
 
+/** A new log's prev when the file it replaced had no readable header: no generation matches it, so a reader from the start reports a gap. */
+const DAMAGED_PREV = 'damaged';
 interface Header { generation: string; prev: string | null }
 function parseHeader(line: string | undefined): Header | null {
   if (!line) return null;
@@ -247,7 +249,7 @@ export function recordSkillSave(input: RecordSaveInput): SaveRecord & { cursor: 
       const prevGen = cur?.header?.generation ?? null;
       if (cur) { renameSync(curPath, prevPath); written = 'the full log was rotated to saves.1.jsonl'; }
       generation = newGeneration();
-      appendWhole(curPath, JSON.stringify({ skill_saves: 1, generation, prev: prevGen ?? (cur ? null : prev?.header?.generation ?? null) }) + '\n' + line, true);
+      appendWhole(curPath, JSON.stringify({ skill_saves: 1, generation, prev: prevGen ?? (cur ? DAMAGED_PREV : prev?.header?.generation ?? null) }) + '\n' + line, true);
       ordinal = 1;
     } else {
       generation = cur.header.generation;

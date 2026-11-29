@@ -15,7 +15,7 @@
  * the skill carries the judgment steps.
  */
 
-import { join } from 'path';
+import { dirname, join } from 'path';
 
 import { exitCliError, writeCliError, writeCliNotice } from '../cli/cli-error.ts';
 import {
@@ -28,7 +28,7 @@ import {
 } from '../core/skillify/generator.ts';
 import { resolveSkillSaveDir, SaveDirUnresolved, type SaveDirAnswer } from './skill-save-dir.ts';
 import { recordSkillSave, unrecordedNotice } from './skill-save-log.ts';
-import { RESOLVER_FILENAMES_LABEL } from '../core/resolver-filenames.ts';
+import { findResolverFile, RESOLVER_FILENAMES_LABEL } from '../core/resolver-filenames.ts';
 
 // Re-exports for tests.
 export { planScaffold, applyScaffold, SkillifyScaffoldError, SKILL_NAME_PATTERN };
@@ -208,6 +208,15 @@ export async function runSkillifyScaffold(args: string[]): Promise<void> {
     exitCliError(e, 'skillify', { json: flags.json });
   }
   const skillsDir = target.dir;
+  if (target.scope === 'explicit' && target.loaded_by.length === 0 && !findResolverFile(skillsDir) && !findResolverFile(dirname(skillsDir))) {
+    const msg = RESOLVER_FILENAMES_LABEL + ' not found in ' + skillsDir + ' or its parent, and no harness loads skills from it. Create one, or pass a harness skills folder.';
+    if (flags.json) {
+      console.log(JSON.stringify({ ok: false, error: 'no_resolver', message: msg }, null, 2));
+    } else {
+      console.error(msg);
+    }
+    process.exit(2);
+  }
 
   let plan: ScaffoldPlan;
   const vars = {
