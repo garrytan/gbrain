@@ -872,6 +872,29 @@ const ACME = 'companies/acme-example';
     expect({ comparable: tally.comparable, nothing: tally.uncomparable_by_reason.nothing_to_compare }).toEqual({ comparable: 0, nothing: 1 });
   }, 120_000);
 
+  test('(r10) a sampled write that leaves every compared value as it was is never comparable (nothing_to_compare), whatever row count it returns (outside-voice p15 finding 7)', async () => {
+    // Red before the fix: both repeats were comparable (comparable 2, nothing 0), so repeated same-value stamps could fill the criterion 5 write bar.
+    // Each repeat runs right after the same stamp on the primary (an extraction stamp clears the attendance block, so the two are not interleaved).
+    const ts = '2026-11-01T00:00:00.000Z';
+    await primary().markPagesExtractedBatch([{ slug: ALICE, source_id: 'default' }], ts);
+    const { inbox, wrapped } = prod();
+    // Each repeat matches its row, so the primary returns a count of 1, and changes no compared value.
+    expect(await wrapped.markPagesExtractedBatch([{ slug: ALICE, source_id: 'default' }], ts)).toBe(1);
+    await until(() => inbox.length >= 1);
+    const revision = (await primary().getPage(ALICE))!.knowledge_revision!;
+    await primary().markPagesAttendanceBlocked([{ slug: ALICE, source_id: 'default', revision }]);
+    expect(await wrapped.markPagesAttendanceBlocked([{ slug: ALICE, source_id: 'default', revision }])).toBe(1);
+    await until(() => inbox.length >= 2);
+    const same = await compare(inbox);
+    expect({ comparable: same.comparable, nothing: same.uncomparable_by_reason.nothing_to_compare ?? 0 }).toEqual({ comparable: 0, nothing: 2 });
+    // A write that changes a compared value is still compared.
+    const changed = prod();
+    expect(await changed.wrapped.markPagesExtractedBatch([{ slug: ALICE, source_id: 'default' }], '2026-11-02T00:00:00.000Z')).toBe(1);
+    await until(() => changed.inbox.length >= 1);
+    const moved = await compare(changed.inbox);
+    expect({ comparable: moved.comparable, nothing: moved.uncomparable_by_reason.nothing_to_compare ?? 0 }).toEqual({ comparable: 1, nothing: 0 });
+  }, 120_000);
+
   test('(r6) softDeletePages is not sampled since ruling C2: the slug list it returned is the caller\'s own, and its event is capability_missing with no return in it', async () => {
     await primary().putPage('people/bob-example', page('Bob Example'));
     const { inbox, wrapped } = prod();
@@ -959,7 +982,7 @@ const ACME = 'companies/acme-example';
     expect({ comparable: againTally.comparable, capability_missing: againTally.capability_missing }).toEqual({ comparable: 0, capability_missing: 2 });
   }, 120_000);
 
-  test('#5 (p5) a sampled deletePage of a slug in another case compares the page that slug names exactly, as the delete matches it', async () => {
+  test('#5 (p5) a sampled deletePage of a slug in another case copies the page that slug names exactly, as the delete matches it; the copy\'s page read cannot see that slug, so the read-back equals its preimage and compares nothing (outside-voice p15 finding 7)', async () => {
     const UPPER = 'People/Alice-Example';
     await primary().executeRaw(`INSERT INTO pages (slug, source_id, type, title, compiled_truth, timeline) VALUES ($1, 'default', 'person', 'Alice Upper', 'Upper case.', '')`, [UPPER]);
     const { inbox, wrapped } = prod();
@@ -971,7 +994,10 @@ const ACME = 'companies/acme-example';
     const copied = sample.pre!.pages.map((p) => p.slug);
     expect(copied).toContain(UPPER);
     expect(copied).not.toContain(ALICE);
-    expect((await compare([sample])).comparable).toBe(1);
+    // The copy holds the page and the replayed delete removes it, but the copy's getPage of a slug in another case reads null before and after the
+    // delete, as the primary reads null after it: the read-back saw no change, so this was a match on nothing. It now books nothing_to_compare.
+    const tally = await compare([sample]);
+    expect({ comparable: tally.comparable, nothing: tally.uncomparable_by_reason.nothing_to_compare ?? 0 }).toEqual({ comparable: 0, nothing: 1 });
   }, 120_000);
 
   test('#6 (p5) a sampled deletePage copies a link the deleted page authored between two other pages, so the origin the delete clears is compared', async () => {

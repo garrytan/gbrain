@@ -7,7 +7,7 @@
  */
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { types } from 'node:util';
-import { PHYSICAL_POOL } from '../core/pool-budget.ts';
+import { PHYSICAL_POOL, physicalPool } from '../core/pool-budget.ts';
 
 export interface StatementHold {
   /** Closed holds not yet opened: while any is, statements queue. */
@@ -90,47 +90,64 @@ function nestedBegin(h: StatementHold, run: () => unknown): unknown {
 }
 
 /**
- * Root holds of sampled writes outside a transaction, per primary engine, in the order they closed (write-capture.ts `atRoot`). A statement another caller
- * sends through the same engine while one is closed overtakes it (ruling EMBER-lane12:0108-PST): `overtakeRoot` opens every closed one at once, so its held
- * statements go first, in order, and the caller's statement is queued behind them; the sample is then not compared (`hold_overtaken`).
+ * Root holds of sampled writes outside a transaction, per physical connection pool of the primary engine, in the order they closed (write-capture.ts
+ * `atRoot`). A statement another caller sends to the same pool while one is closed overtakes it (ruling EMBER-lane12:0108-PST): `overtakeRoot` opens every
+ * closed one at once, so its held statements go first, in order, and the caller's statement is queued behind them; the sample is then not compared
+ * (`hold_overtaken`). The key is the pool, not the engine object: two engines can share one pool (the module pool, outside-voice p15 finding 2), and a
+ * statement of one sent while the other's hold is closed would otherwise reach the pool first and save the older value last.
  */
 interface RootEntry { hold: StatementHold; opened: boolean; overtake: () => void }
 const rootHolds = new WeakMap<object, Set<RootEntry>>();
+/** Root holds that have opened (by their owner or by an overtake): `rootHoldOf` never hands one to a later statement of its call (outside-voice p15 finding 3). */
+const openedRoots = new WeakSet<StatementHold>();
+
+/** The physical pool `engine` sends its statements to (its driver handle, `sql` or `db`, as pool-budget.ts names it), or the engine itself when it has none. */
+function rootKey(engine: object): object {
+  for (const prop of ['sql', 'db']) {
+    try {
+      const handle = Reflect.get(engine, prop, engine) as unknown;
+      if (handle && (typeof handle === 'object' || typeof handle === 'function')) return physicalPool(handle as object);
+    } catch { /* not connected, or no such handle */ }
+  }
+  return engine;
+}
 
 /** Registers a closed root hold of `engine`; `onOvertaken` opens it. Returns the function its owner calls when it opens the hold itself. */
 export function registerRootHold(engine: object, hold: StatementHold, onOvertaken: () => void): () => void {
-  let set = rootHolds.get(engine);
-  if (!set) { set = new Set(); rootHolds.set(engine, set); }
+  const key = rootKey(engine);
+  let set = rootHolds.get(key);
+  if (!set) { set = new Set(); rootHolds.set(key, set); }
   const entry: RootEntry = { hold, opened: false, overtake: onOvertaken };
   set.add(entry);
   return () => {
     entry.opened = true;
-    void whenIdle(hold).then(() => { rootHolds.get(engine)?.delete(entry); });
+    openedRoots.add(hold);
+    void whenIdle(hold).then(() => { rootHolds.get(key)?.delete(entry); });
   };
 }
 
 /**
- * Opens every closed root hold of `engine` (another caller's statement overtakes it) and returns the last hold that still has statements to send, so the
+ * Opens every closed root hold on `engine`'s pool (another caller's statement overtakes it) and returns the last hold that still has statements to send, so the
  * caller's statement is queued behind them; none when nothing is held. Never throws.
  */
 export function overtakeRoot(engine: object): StatementHold | undefined {
-  const set = rootHolds.get(engine);
+  const set = rootHolds.get(rootKey(engine));
   if (!set || set.size === 0) return undefined;
   let behind: StatementHold | undefined;
   for (const entry of [...set]) {
-    if (!entry.opened) { entry.opened = true; try { entry.overtake(); } catch { /* the shadow never fails a call */ } }
+    if (!entry.opened) { entry.opened = true; openedRoots.add(entry.hold); try { entry.overtake(); } catch { /* the shadow never fails a call */ } }
     if (holdIdle(entry.hold)) set.delete(entry); else behind = entry.hold;
   }
   return behind;
 }
 
 /**
- * True while a root hold of `engine` is closed or still has statements to send. A sampled write called then is not held (write-capture.ts `wrap`): it runs as
+ * True while a root hold on `engine`'s pool is closed or still has statements to send. A sampled write called then is not held (write-capture.ts `wrap`): it runs as
  * another caller does, so its first statement overtakes the closed hold and is queued behind what that hold queued. A hold of its own would send its
  * statements when its own preimage read ends, which can be before the older hold opens, so the older write would be saved last.
  */
 export function rootHoldBusy(engine: object): boolean {
-  const set = rootHolds.get(engine);
+  const set = rootHolds.get(rootKey(engine));
   if (!set) return false;
   for (const entry of set) if (!entry.opened || !holdIdle(entry.hold)) return true;
   return false;
@@ -268,8 +285,11 @@ export function holdFacade<E extends object>(raw: E, holdOf: () => StatementHold
   return facade;
 }
 
-/** The hold `rootHold` names for `raw`, when the current call is a sampled write on it. */
-export const rootHoldOf = (raw: object) => (): StatementHold | undefined => { const store = rootHold.getStore(); return store && store.engine === raw ? store.hold : undefined; };
+/**
+ * The hold `rootHold` names for `raw`, when the current call is a sampled write on it and that hold has not opened. A statement its call sends after the hold
+ * opened (an async continuation still carrying it) is sent as any other caller's: it overtakes a newer closed hold instead of going out ahead of it.
+ */
+export const rootHoldOf = (raw: object) => (): StatementHold | undefined => { const store = rootHold.getStore(); return store && store.engine === raw && !openedRoots.has(store.hold) ? store.hold : undefined; };
 
 // Only the classes the codec encodes exactly (codec.ts `TYPED_ARRAYS`, `$date`): it drops a Buffer, a Uint8ClampedArray or a BigInt64/BigUint64 array and
 // reads an ArrayBuffer as an empty object, so a write given one would read as a difference; such an argument is refused (`unreadable_args`).

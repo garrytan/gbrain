@@ -106,16 +106,20 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
         const held = await Promise.all(targets.map(async (r) => String((await engine!.getPage(r.slug, { sourceId: r.source, includeDeleted: true }))?.id)));
         if (held.some((id) => !wanted.has(id)) || new Set(held).size !== wanted.size) return ['uncomparable', 'preimage_not_loaded'];
       }
+      // The copy as it holds the preimage, read the way the read-back is: a write whose read-back equals it changed no compared value (a repeated stamp, a
+      // same-value update), whatever row count it returned, so it compares nothing (outside-voice p15 finding 7).
+      const readText = async (): Promise<string> => readBackText(encodeValue(await readBack(engine!, targets, pageSet(targets, pre), columns, { op: event.op })));
+      const before = await readText();
       let affected: unknown;
       try { affected = await engine[event.op](...args); for (const call of event.then ?? []) await engine.updatePageContextualRetrievalState(...decodeValue(call) as unknown[]); } catch (error) { d.onError?.('write', error); return ['uncomparable', `rust_write_failed`]; }
       // A write must return here what it returned there (how many rows it changed, the slugs a soft delete hid): equal rows with another return is a caller-visible difference.
       const mine = writeReturn(event.op, affected);
       if (typeof event.affected === 'number' && mine.affected !== event.affected) return ['unexplained_difference']; // a missing count where the primary returned one disagrees too
       if ('returned' in event && JSON.stringify(mine.returned ?? null) !== JSON.stringify(event.returned ?? null)) return ['unexplained_difference'];
-      const theirs = readBackText(encodeValue(await readBack(engine, targets, pageSet(targets, pre), columns, { op: event.op })));
+      const theirs = await readText();
       if (theirs !== readBackText(event.post)) return ['unexplained_difference'];
-      // A write that changed no row on the primary (and none here) agrees on nothing: two unchanged copies prove nothing about the write.
-      return event.affected === 0 ? ['uncomparable', 'nothing_to_compare'] : ['comparable'];
+      // A write that changed no row on the primary (and none here), or no compared value on either, agrees on nothing: two unchanged copies prove nothing about the write.
+      return event.affected === 0 || theirs === before ? ['uncomparable', 'nothing_to_compare'] : ['comparable'];
     } finally {
       await engine?.disconnect().catch(() => undefined);
       if (run) try { rmSync(run, { recursive: true, force: true }); } catch { /* swept at the next shadow start */ }

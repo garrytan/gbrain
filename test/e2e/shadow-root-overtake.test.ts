@@ -16,6 +16,7 @@
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { writeGeneration } from '../../src/shadow/attach.ts';
 import { ShadowFollower } from '../../src/shadow/follower.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
@@ -104,6 +105,44 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
     }
     const off = await twoWrites(0);
     const on = await twoWrites(1);
+    expect(off.saved).toBe(0.75);
+    expect(on.saved).toBe(off.saved);
+    expect(on.events).toEqual(['uncomparable:hold_overtaken', 'uncomparable:hold_overtaken']);
+  }, 60_000);
+
+  test('two engines on one physical pool save sampled writes in call order, as with sampling off (outside-voice p15 finding 2)', async () => {
+    // Red before the fix (root holds keyed by the engine object): sampling off saved 0.75, sampling on 0.25, and the second sample was compared.
+    async function twoEngines(rate: 0 | 1): Promise<{ saved: number; events: string[] }> {
+      const c = await tpl.clone();
+      const e = c.engine as unknown as BrainEngine;
+      const was = process.env.GBRAIN_POOL_SIZE;
+      const first = new PostgresEngine(); const second = new PostgresEngine();
+      try {
+        await fillSeedFixture(e, 'member_of');
+        const [{ d }] = await e.executeRaw<{ d: string }>('SELECT current_database() AS d');
+        if (!d.startsWith('gbrain_test_')) throw new Error('refusing to touch a database that is not a test clone');
+        const url = new URL(process.env.DATABASE_URL!); url.pathname = `/${d}`;
+        // Both engines use the module pool (one connection): the second one borrows the pool the first one made.
+        process.env.GBRAIN_POOL_SIZE = '1';
+        await first.connect({ database_url: url.toString() });
+        await second.connect({ database_url: url.toString() });
+        const a = prod(first as unknown as BrainEngine, rate); const b = prod(second as unknown as BrainEngine, rate);
+        const extra = Array.from({ length: 40 }, (_, i) => ({ slug: `missing/p${i}`, source_id: 'default', weight: 0.5 }));
+        const one = a.wrapped.setEmotionalWeightBatch([{ slug: ACME, source_id: 'default', weight: 0.25 }]);
+        const two = b.wrapped.setEmotionalWeightBatch([{ slug: ACME, source_id: 'default', weight: 0.75 }, ...extra]);
+        await Promise.all([one, two]);
+        const sampled = () => [...a.inbox, ...b.inbox].filter((x) => x.op === 'setEmotionalWeightBatch');
+        if (rate) await until(() => sampled().length >= 2);
+        const rows = await e.executeRaw<{ w: number }>('SELECT emotional_weight AS w FROM pages WHERE slug = $1 AND source_id = $2', [ACME, 'default']);
+        const events = sampled().map((x) => `${x.outcome}:${(x as { reason?: string }).reason ?? ''}`).sort();
+        return { saved: Number(rows[0]!.w), events };
+      } finally {
+        if (was === undefined) delete process.env.GBRAIN_POOL_SIZE; else process.env.GBRAIN_POOL_SIZE = was;
+        await second.disconnect().catch(() => undefined); await first.disconnect().catch(() => undefined); await c.close();
+      }
+    }
+    const off = await twoEngines(0);
+    const on = await twoEngines(1);
     expect(off.saved).toBe(0.75);
     expect(on.saved).toBe(off.saved);
     expect(on.events).toEqual(['uncomparable:hold_overtaken', 'uncomparable:hold_overtaken']);
