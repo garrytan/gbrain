@@ -54,7 +54,7 @@ The plan reads the shadow status (`gbrain engine shadow status --json`). A missi
 never a pass. With no shadow running, every criterion is `missing`.
 
 1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of 2026-12-08 PST, 5 days count
-   for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute (when rounding up would reach the override's expiry, they print the exact time to the millisecond instead, since the brain is not ready at the expiry); when `start`
+   for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute (when rounding up would reach the override's expiry, they print the exact time to the millisecond instead, since the brain is not ready at the expiry, and name the time the override ends); when `start`
    recorded managed storage, they label a shortened date "applies only to brains without managed mode"), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
    the newest of which finished under 24 hours ago (`reconcile.last_clean_full_pass_at`; only a finished clean full
    pass counts, never a carried seal or a half-done pass, and a status without the field is `missing`), no unseeded gap
@@ -205,8 +205,9 @@ readiness criterion. Fix: `gbrain sources refresh <source> --resume` for each li
 ### `evidence_epoch_changed`
 
 A new shadow evidence epoch opened while the plan was read. The plan reads the shadow status, checks the storage mode
-again, then reads the status once more: the status is a file and the storage mode is a database row, so no single
-snapshot covers both. A different epoch id means the evidence the plan read no longer counts, so the plan refuses
+again, then reads the epoch id from the shadow's epoch file: the status is a file and the storage mode is a database
+row, so no single snapshot covers both. That last read does not wait, so nothing can change the storage mode between
+the check and the verdict. A different epoch id means the evidence the plan read no longer counts, so the plan refuses
 instead of judging the old epoch. Retryable: read the plan again right away, up to 3 times; if the epoch keeps
 changing, report it. Nothing was written.
 

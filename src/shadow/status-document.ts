@@ -81,6 +81,18 @@ export function seedStatus(record: SeedRecord | null): {
   };
 }
 
+/** The evidence epoch id the configured brain's epoch file names, read synchronously from that file alone (no database,
+ * no wait); null when no shadow runs for the brain or no readable manifest exists, as the status document's `epoch_id`.
+ * The swap plan re-checks it after its last storage-mode query. */
+export function readConfiguredEpochId(config: () => Pick<EngineConfig, 'engine' | 'database_path' | 'database_url'> | null): string | null {
+  const c = config();
+  const key = c ? shadowBrainKey(c) : null;
+  if (!key) return null;
+  const dir = shadowDirFor(key);
+  if (!existsSync(shadowStatePath(dir))) return null;
+  return readEpoch(dir)?.epoch_id ?? null;
+}
+
 /**
  * The swap's reader: the status document of the configured brain's shadow, or null when no shadow was ever started
  * for it (no `state.json`), which the swap reports as `no_shadow`. A shadow that was stopped, or whose `state.json`

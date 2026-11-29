@@ -276,7 +276,7 @@ export function buildEvidenceStatus(o: EvidenceOptions): EvidenceStatus {
     epoch_id: epoch.epoch_id, epoch_started_at: epoch.started_at, readiness_days: days,
     earliest_ready_at: new Date(started + days * DAY_MS).toISOString(),
     ...(o.readinessNote && days < DEFAULT_READINESS_DAYS ? { readiness_note: o.readinessNote } : {}),
-    ...(until !== null && days < DEFAULT_READINESS_DAYS ? { readiness_until: new Date(until).toISOString() } : {}), min_successful_per_op: MIN_SUCCESSFUL_PER_OP,
+    ...(until !== null && days < DEFAULT_READINESS_DAYS ? { readiness_until: new Date(until!).toISOString() } : {}), min_successful_per_op: MIN_SUCCESSFUL_PER_OP,
     rust_error_rule: RUST_ERROR_RULE, panics_label: PANICS_LABEL, ops_lacking_samples: lacking, usage, collation_order: collation,
     ...(epoch.build ? { build: epoch.build } : {}),
     recall_samples: recall?.length ?? 0, recall_unavailable: recall === null, ...(recall?.length ? { vector_overlap_with_primary: mean((l) => l.overlap) } : {}),
@@ -300,7 +300,10 @@ export function renderEvidenceStatus(s: EvidenceStatus): string[] {
   const keepSeconds = until !== null && rounded >= until;
   const ready = new Date(keepSeconds ? exact : rounded).toISOString();
   const note = e.readiness_note ? `; ${e.readiness_note}` : '';
-  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${ready.slice(0, 10)} ${ready.slice(11, keepSeconds ? 23 : 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes${note})`];
+  // In that last minute the window is short, so the text names when the override ends too.
+  const end = keepSeconds ? new Date(until!).toISOString() : '';
+  const ends = keepSeconds ? `; the ${e.readiness_days}-day override ends ${end.slice(0, 10)} ${end.slice(11, 23)} UTC, then 14 days apply` : '';
+  const lines = [`  evidence epoch ${e.epoch_id}: started ${e.epoch_started_at}; earliest READY ${ready.slice(0, 10)} ${ready.slice(11, keepSeconds ? 23 : 16)} UTC (${e.readiness_days} days after the start, if every other criterion passes${ends}${note})`];
   const b = e.build;
   lines.push(b ? `  build: commit ${b.gbrain_commit ?? 'unknown (unstamped build)'}, gbrain ${b.gbrain_version}, addon target ${b.addon_target ?? 'unknown'}` : '  build: not recorded (the epoch began before the build fields; consumers treat it as unknown)');
   if (!s.reads) lines.push('  reads: no evidence (no operation class used yet, or the ledger or usage files cannot be read)');

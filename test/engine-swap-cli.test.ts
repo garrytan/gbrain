@@ -464,23 +464,23 @@ describe('A1: the swap check waits a bounded 60 s for a moment when every sample
     expect(c.detail.startsWith(BUSY)).toBe(true); // verbatim
     expect(c.detail).toContain('the child keeps up only below ~19 samples/s on this VM'); // the limit is named in the report
     expect(rig.sleeps.reduce((a, b) => a + b, 0)).toBe(60_000); // a constant 60 s, not a setting
-    expect(reads).toBe(62); // 61 reads in the wait, then the epoch re-check after the last storage-mode check
+    expect(reads).toBe(61);
   });
 
   test('a brain with a lull passes on its first settled read: it stops waiting at once and reads criterion 5 from that read', async () => {
     const rig = clockRig(); let reads = 0;
     const r = await run(['--to', 'rust', '--plan', '--json'], { readShadowStatus: async () => doc(++reads < 3 ? 1 : 0), clock: rig.clock, sleep: rig.sleep });
     const c = crit5(r.stdout);
-    expect(reads).toBe(4); // the first read with nothing unsettled (the third), then the epoch re-check
+    expect(reads).toBe(3); // the first read with nothing unsettled
     expect(rig.sleeps).toHaveLength(2);
     expect(c.detail).not.toContain('brain busy');
     expect(c.state).toBe('pass');
   });
 
-  test('a settled status, or no shadow at all, is read once for the wait (then once for the epoch re-check) and never waits', async () => {
+  test('a settled status, or no shadow at all, is read once and never waits', async () => {
     const rig = clockRig(); let reads = 0;
     await run(['--to', 'rust', '--plan', '--json'], { readShadowStatus: async () => { reads++; return doc(0); }, clock: rig.clock, sleep: rig.sleep });
-    expect([reads, rig.sleeps.length]).toEqual([2, 0]);
+    expect([reads, rig.sleeps.length]).toEqual([1, 0]);
     await run(['--to', 'rust', '--plan', '--json'], { readShadowStatus: async () => null, clock: rig.clock, sleep: rig.sleep });
     expect(rig.sleeps.length).toBe(0);
   });

@@ -143,6 +143,7 @@ describe('the earliest READY date follows the minimum in force', () => {
     expect(report.evidence.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-09T07:59:30.000Z' });
     for (const text of [renderEvidenceStatus(report.evidence)[0]!, renderProvisionalMarkdown(report)]) {
       expect(text).toContain('earliest READY 2026-12-09 07:59:30.000 UTC (5 days after the start');
+      expect(text).toContain('the 5-day override ends 2026-12-09 08:00:00.000 UTC, then 14 days apply');
       expect(text).not.toContain('08:00 UTC');
     }
   });
@@ -156,6 +157,7 @@ describe('the earliest READY date follows the minimum in force', () => {
     expect(report.evidence.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-09T07:59:59.999Z' });
     for (const text of [renderEvidenceStatus(report.evidence)[0]!, renderProvisionalMarkdown(report)]) {
       expect(text).toContain('earliest READY 2026-12-09 07:59:59.999 UTC (5 days after the start');
+      expect(text).toContain('the 5-day override ends 2026-12-09 08:00:00.000 UTC, then 14 days apply');
       expect(text).not.toContain('07:59:59 UTC');
       expect(text).not.toContain('08:00 UTC');
     }

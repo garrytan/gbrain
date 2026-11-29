@@ -55,6 +55,9 @@ export interface SwapPlan {
 export interface SwapPlanInputs {
   /** The shadow status document (S3); null when no shadow runs for this brain. */
   readShadowStatus?: (engine: BrainEngine) => Promise<ShadowStatus | null>;
+  /** The evidence epoch id the shadow's epoch file names now (null: none). Synchronous by type (a value, never a promise),
+   * so the re-check after the last storage-mode query cannot wait and nothing can run between it and the verdict. */
+  readEpochId?: () => string | null;
   /** Engine-selecting variable names set on this machine (the caller reads the environment, by name only). */
   envNames?: string[];
   services?: ServiceDefinition[];
@@ -126,17 +129,20 @@ function planHash(p: Omit<SwapPlan, 'plan_hash'>, policy: string): string {
 
 /** Builds the read-only plan. Throws `engine_swap_refused` (`managed_storage`, `refresh_unsettled`) before reading any
  * criterion. The storage mode is read again after the settled-status wait (up to SWAP_SETTLE_WAIT_MS): managed storage
- * turned on during the wait refuses, so the override's minimum is never granted from the read made before it. The
- * status (a file) and the storage mode (a row) share no snapshot, so the status is read once more after that check: a
- * different epoch id refuses `evidence_epoch_changed` (retryable), so the plan never judges a superseded epoch. */
+ * turned on during the wait refuses, so the override's minimum is never granted from the read made before it. That
+ * query is the last thing the plan awaits. The status (a file) and the storage mode (a row) share no snapshot, so the
+ * epoch file is read once more after it, synchronously: a different epoch id refuses `evidence_epoch_changed`
+ * (retryable), so the plan never judges a superseded epoch. The verdict is then computed with no wait, from the one
+ * status read it judges (the newest it read). */
 export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs = {}): Promise<SwapPlan> {
   await assertNotManaged(engine);
   await assertRefreshesSettled(engine);
   const status = await readSettledStatus(engine, deps);
   const managed = await assertNotManaged(engine);
-  if (deps.readShadowStatus) {
+  // No await from here to the return: the storage mode just read and the epoch id below hold at the verdict.
+  if (deps.readEpochId) {
     const before = status?.epoch_id ?? null;
-    const after = (await deps.readShadowStatus(engine))?.epoch_id ?? null;
+    const after = deps.readEpochId();
     if (after !== before) throw evidenceEpochChangedError(before, after);
   }
   const now = deps.now ?? new Date();
