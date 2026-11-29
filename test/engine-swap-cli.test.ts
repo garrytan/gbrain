@@ -389,7 +389,9 @@ describe('the swap report names each write type criterion 5 does not compare', (
       'guest_sources', 'guest_marks', 'trust_allow_rules',
       // remove_link's manual transition cleanup (removeManualLinkTransitions, src/shadow/write-map.ts) writes link_transitions only: a side table, on the side tables line.
       // The guest promotion link (linkGuestPromotion, src/shadow/write-map.ts) is a non-pilot write counted on the other line.
-      'guest_promotions']);
+      'guest_promotions',
+      // A consumer's worktree heartbeat stamp (stampWorktreeHeartbeats, src/shadow/write-map.ts) is counted on the other line, as its raw statement was.
+      'persistence_worktrees']);
     const stray = Object.keys(WRITE_MAP).filter(op => !PILOT_WRITES.has(op)).map(op => writeFamily(op))
       .filter(f => !named.has(f) && !grouped.has(f) && !other.has(f) && !/^(pages|links):[A-Za-z]+$/.test(f));
     expect(stray).toEqual([]);

@@ -141,6 +141,23 @@ export const WRITE_MAP: Record<string, WriteSpec> = {
   // write comparison does not read. It was the raw DELETE the SQL parser mapped to this relation; unmapped, every remove_link published `invalid`, which
   // counted as another writer's page or link write and marked its own removeLink sample moved.
   removeManualLinkTransitions: { tables: ['link_transitions'] },
+  // Process bookkeeping the serve and the persistence consumer write on their own: the consumer row and its worktree
+  // heartbeats (persistence/consumer-heartbeat.ts), the notifier lease (notifier/store.ts), MCP session state
+  // (session_context_state), stale write claims and the receipt true-up (persistence_requests, persistence_counters).
+  // The seed copies none of these tables (seed/not_copied.rs). They were raw statements the follower judged by their
+  // table; as typed members outside the map each published `invalid`, so a serve's consumer shutdown after the
+  // follower closed was a lost write (no seal, the watermark invalid) and a true-up during a read-back marked the
+  // sample moved. test/shadow-process-bookkeeping-map.test.ts pins each entry's tables to the statements its member sends.
+  renewConsumerRow: { tables: ['persistence_consumers'] },
+  deleteConsumerRow: { tables: ['persistence_consumers'] },
+  stampWorktreeHeartbeats: { tables: ['persistence_worktrees'] },
+  claimNotifierLease: { tables: ['sync_notifier_leases'] },
+  releaseNotifierLease: { tables: ['sync_notifier_leases'] },
+  ageOutSessionState: { tables: ['session_context_state'] },
+  capSessionStatePerClient: { tables: ['session_context_state'] },
+  expireStaleWriteClaims: { tables: ['persistence_requests'] },
+  // The true-up also counts a clamp in config (copied): the follower re-reads that relation, as it did for the raw statement.
+  trueUpReservations: { tables: ['persistence_requests', 'persistence_counters', 'config'] },
   // Timeline
   addTimelineEntry: { tables: ['timeline_entries'], plan: (a) => [child('timeline_entries', a[0], a[2]?.sourceId)] },
   addTimelineEntriesBatch: { tables: ['timeline_entries'], plan: (a) => each<any>(a[0], (e) => [child('timeline_entries', e.slug, e.source_id)]) },
@@ -351,12 +368,12 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'abortPurgedStagings', 'acknowledgeSharedSkillDeliveryBatch', 'activateGenerationRows', 'addAccessGroupMembers',
   'addJobTokens', 'addLoopSuppression', 'addPersistenceCounters', 'addWakeCron', 'adjustGitHoldSummary', 'admitJob',
   'adoptFactIntoFence', 'advanceEffectRow', 'advanceSourceCommit', 'advanceSourcePurgeEpoch', 'advanceSyncCheckpoint',
-  'ageOutSessionState', 'appendFactForgetReason', 'appendOpCheckpointPaths', 'applyAccessRuleChanges',
+  'appendFactForgetReason', 'appendOpCheckpointPaths', 'applyAccessRuleChanges',
   'applyGazetteerEntryChanges', 'applyLinkTemporalRows', 'applyManagedSyncRetireLimits', 'approveAccessPolicyRevision',
   'archiveSource', 'assertCycleLease', 'attachWantedMarkerJob', 'backfillSearchVectors', 'beginSnapshotRead',
   'bindPageOrigin', 'blankPurgeCoreEditNotices', 'bumpGenerationValve', 'bumpPageKnowledgeRevision', 'bumpPageRetrievals',
-  'bumpSourcePurgeEpoch', 'bumpWithdrawnPageRevisions', 'cancelJobs', 'cancelWriteRow', 'capSessionStatePerClient',
-  'chargeTransientInterruption', 'claimCoalescedGitEffects', 'claimEffectRecovery', 'claimFilePage', 'claimHousekeepingTurn', 'claimNextJob', 'claimNotifierLease', 'claimSegmentedProjection',
+  'bumpSourcePurgeEpoch', 'bumpWithdrawnPageRevisions', 'cancelJobs', 'cancelWriteRow',
+  'chargeTransientInterruption', 'claimCoalescedGitEffects', 'claimEffectRecovery', 'claimFilePage', 'claimHousekeepingTurn', 'claimNextJob', 'claimSegmentedProjection',
   'claimWakeForgets', 'claimWakeWatch', 'clearChunkVectors', 'clearConversationPageFacts', 'clearFenceCandidateParts',
   'clearFenceHoldRows', 'clearGenerationAttempts', 'clearImageSealVectors', 'clearMentionSourceIndex',
   'clearOntologySlots', 'clearPageChildOrphans', 'clearTieHeldGenerationRows', 'clearUnkeptChunkVectors',
@@ -364,7 +381,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'completeEffectRow', 'completeHousekeepingTurn', 'completeJob', 'completeSubagentToolExecution', 'completeSyncedRefresh',
   'completeWriteRow', 'convertLegacyAccessTokenGrant', 'deactivateDerivedTakes', 'decideWriteGateHold',
   'declarePersistence', 'declareSyncImportPageCursor', 'deferClaimForQuietHours', 'deferProjectionJob', 'delayActiveJob', 'deleteAccessGroup',
-  'deleteAccessMemberLink', 'deleteChunksForPages', 'deleteConsumerRow', 'deleteConversationOutcomeRows',
+  'deleteAccessMemberLink', 'deleteChunksForPages', 'deleteConversationOutcomeRows',
   'deleteDerivedAliasesForSlugs', 'deleteEventProjections', 'deleteExpiredOauthCredentials', 'deleteFactRelinkMemos',
   'deleteGitHoldRow', 'deleteJobAttachment', 'deleteLinksById', 'deleteManagedSyncFailureObservation', 'deleteManagedSyncFailureRow', 'deleteManagedSyncManifest',
   'deleteOAuthClient', 'deleteOauthClientCodes', 'deleteOauthClientRow', 'deleteOauthClientTokens', 'deleteOauthCode',
@@ -381,7 +398,7 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'ensureFactsKeywordIndex', 'expireAllOauthCredentials', 'expireAndDetachFact', 'expireCapturedFacts',
   'expireDerivedFacts', 'expireFactAtDate', 'expireFactInPlace', 'expireFactRows', 'expireFactSuperseded',
   'expireFactWithNote', 'expireFactsByIds', 'expireFactsByWithdrawal', 'expireFactsOfGonePages', 'expirePageFactsBySource',
-  'expireSourceFactNow', 'expireSpendReservations', 'expireStaleWriteClaims', 'expireSupersededFact', 'failEffectRow',
+  'expireSourceFactNow', 'expireSpendReservations', 'expireSupersededFact', 'failEffectRow',
   'failJob', 'failParentJob', 'failSubagentToolExecution', 'fetchSyncImportPageCursor', 'finishAccessRestamp',
   'forgetWakeCredential', 'forgetWakeMember', 'gitDurabilityStore', 'gitEffectStore', 'groupPublishStore', 'holdPageEmbedding', 'insertAccessMember', 'insertAccessMemberLink',
   'insertAccessMigration', 'insertAccessPolicyRevision', 'insertAccessReadLogRows', 'insertAccessToken', 'insertBeliefEvents',
@@ -412,10 +429,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'recordSubagentToolExecutions', 'recordTokenSetupReads', 'recordWakeCronRun', 'recordWakeTermsAcceptance',
   'recountMentionIndexStatus', 'redactVersionChangeReasons', 'refreshConsolidatedTakeSource', 'refreshDrainLeaseHolder', 'refreshStore',
   'registerFileRow', 'registerPurgeRedaction', 'rehomeEntityFacts', 'rejectOpenEdgeProposal', 'rekeyProjectionJob',
-  'releaseBeliefRedactions', 'releaseDeferredReplacementClaim', 'releaseDrainLeaseHolder', 'releaseNotifierLease',
+  'releaseBeliefRedactions', 'releaseDeferredReplacementClaim', 'releaseDrainLeaseHolder',
   'releasePageEmbeddingLease', 'releasePurgeRedactionsForField', 'releaseSegmentedProjectionClaim',
   'releaseClaimForPause', 'releaseUnpublishedClaim', 'releaseWatchdogClaim', 'removeAccessGroupMembers', 'removeLoopSuppression',
-  'removePageFrontmatterKeys', 'removeWakeCron', 'renameBeliefLifetime', 'renewConsumerRow',
+  'removePageFrontmatterKeys', 'removeWakeCron', 'renameBeliefLifetime',
   'renewDeferredReplacementClaim', 'renewEffectClaim', 'renewJobLease', 'renewPageEmbeddingLease',
   'renewPrivateQueueLease', 'renewSegmentedProjectionClaim', 'renewWriteClaim', 'replaceAccessInvalidCoverage',
   'replaceGitHoldRow', 'replaceSearchVectorTriggerFunction', 'replaceSourceConfig', 'replaceVersionChangeReasons',
@@ -436,10 +453,10 @@ export const UNMAPPED_WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'settleMuteRecheck', 'settleNoopEmbeddingRows', 'settlePageEmbeddingReservation', 'settleSpendReservation',
   'settleSpendWithLog', 'settleWakeForget', 'settleWakeWatch', 'shareLockWriteCredential', 'softDeleteDerivedPages',
   'softDeleteOauthClient', 'stampConversationSourceWindows', 'stampDeferredProjectionJob', 'stampDreamPageProvenance',
-  'stampEffectClaim', 'stampLaneHeadClaim', 'stampPageFrontmatter', 'stampPageIngest', 'stampVersionChangeReason', 'stampWorktreeHeartbeats',
+  'stampEffectClaim', 'stampLaneHeadClaim', 'stampPageFrontmatter', 'stampPageIngest', 'stampVersionChangeReason',
   'stampWriteClaim', 'startSubagentToolExecution', 'storeSegmentDerivationsIfLive', 'swapFactsFtsIndex',
   'switchAccessMigration', 'takePageEmbeddingLease', 'tombstoneAccessMember', 'topologyStore', 'touchAccessTokenLastUsed',
-  'touchUnclaimedProjectionJob', 'transitionTrustProposal', 'trueUpReservations', 'unlinkEntityIdentityRow',
+  'touchUnclaimedProjectionJob', 'transitionTrustProposal', 'unlinkEntityIdentityRow',
   'updateFenceFactCells', 'updateJobProgress', 'updateOauthClientBudget', 'updatePageBodyForPurge',
   'updatePendingTrustProposalAfter', 'upsertCliFileRow', 'upsertFactRelinkAttempt', 'upsertFenceCandidatePart',
   'upsertOpFileRow', 'upsertPageAliasState', 'upsertPageMentionState', 'upsertPagePurges', 'upsertPageWriteGateReceipt',
