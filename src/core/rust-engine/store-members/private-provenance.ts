@@ -199,8 +199,9 @@ export function storePrivacyPolicy(
     const open = currentCallerAccess().restricted === false;
     const text = normalizeConceptInputs(rendered());
     for (const form of FACT_FORMS) {
-      const baseline = renderForStoreCaller(open ? { restricted: false } : {}, () => form.sql('facts'));
-      if (text === normalizeConceptInputs(baseline)) return factPolicyFlags(baseline);
+      const base = open ? { restricted: false } : {};
+      const baseline = renderForStoreCaller(base, () => form.sql('facts'));
+      if (text === normalizeConceptInputs(baseline)) return { ...factPolicyFlags(baseline), ...recordRenderingFlag(base) };
     }
     if (!opts.callerReaders) return undefined;
     const own = readers.identity.find(p => p.startsWith('member:'))?.slice('member:'.length);
@@ -251,7 +252,8 @@ export function storePrivacyPolicy(
         const ownerLineageFlags = record.lineage === true && record.owner === true
           ? (form.memberCase ? { ownerRead: true, ownerLineage: true } : { ownerRead: true, provenanceLineage: false })
           : {};
-        return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...lineageFlags, ...ownerLineageFlags };
+        const recordFlags = recordRenderingFlag(record);
+        return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...recordFlags, ...lineageFlags, ...ownerLineageFlags };
       }
     }
     return undefined;
@@ -615,9 +617,22 @@ export function callerFoldersPagePolicy(readers: StoreCallerReaders, folders: Re
  * remote policy renders outside any caller record, as the no-caller baseline always has.
  */
 export function renderForStoreCaller<T>(record: Partial<CallerAccess>, render: () => T): T {
-  const remotePolicy = currentCallerAccess().remotePolicy;
-  const fresh: Partial<CallerAccess> = { ...(remotePolicy ? { remotePolicy } : {}), ...record };
+  const fresh = storeCallerRecord(record);
   return withoutCallerAccess(() => Object.keys(fresh).length === 0 ? render() : withCallerAccess(fresh, render));
+}
+
+function storeCallerRecord(record: Partial<CallerAccess>): Partial<CallerAccess> {
+  const remotePolicy = currentCallerAccess().remotePolicy;
+  return { ...(remotePolicy ? { remotePolicy } : {}), ...record };
+}
+
+/**
+ * `callerRecord` for a policy whose text renderForStoreCaller(record) rendered: set when it renders inside a caller record. There
+ * `coverageSql` reads the record's own folder coverage (empty when it holds none) and never the live pending prefixes, so the store
+ * must judge folder state by the record that the request captured, not by a narrowing that became pending after it.
+ */
+export function recordRenderingFlag(record: Partial<CallerAccess>): { callerRecord?: true } {
+  return Object.keys(storeCallerRecord(record)).length > 0 ? { callerRecord: true } : {};
 }
 
 /** The process-setting flags of a rendered page policy, and its owner-only form. */

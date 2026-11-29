@@ -300,30 +300,60 @@ describe('engine parity: the remote fact floors of a labelled-only member and of
   // A request captures the caller's folder rules and pending prefixes once (remoteCallerAccess). A narrowing that becomes pending after
   // that capture is judged by the captured record on PGLite and Postgres (its coverage, empty here), so the member's own page still
   // widens the world-only check to its private fact; a record captured after the narrowing holds the prefix and hides it on every engine.
+  // The same captured record never reads another member's private fact, and a caller bound to no member reads neither (row 32e-b-5, G5).
   parityTest('a member\'s own private fact passes the widened world-only check under the record captured before a folder narrowing became pending, and fails under one captured after', {
     methods: ['putPage', 'insertFacts', 'factReadableUnder'], timeout: 240_000,
   }, async (engine, backend) => {
     await members(engine, backend);
     await note(engine, ENTITY, {}, 'person');
     await note(engine, `memory/members/${DANA}`, { readable_by: [`member:${DANA}`] });
+    await note(engine, OWN_PAGE, { readable_by: [`member:${CAROL}`] });
+    await note(engine, 'memory/members/open-note');
     await drainProjections(engine);
-    const id = (await engine.insertFacts([{ fact: 'zzcaptured own', source_markdown_slug: `memory/members/${DANA}`, row_num: 1, kind: 'fact', visibility: 'private', source: 'test', entity_slug: ENTITY }] as never, { source_id: 'default' })).ids[0]!;
+    const put = async (label: string, slug: string, row: number, visibility = 'private') =>
+      (await engine.insertFacts([{ fact: `zzcaptured ${label}`, source_markdown_slug: slug, row_num: row, kind: 'fact', visibility, source: 'test', entity_slug: ENTITY }] as never, { source_id: 'default' })).ids[0]!;
+    // `openUnder`: a world fact on a page with no readers under the prefix that becomes pending; the captured record decides it too.
+    const ids = { own: await put('own', `memory/members/${DANA}`, 1), otherMember: await put('otherMember', OWN_PAGE, 2), openUnder: await put('openUnder', 'memory/members/open-note', 3, 'world') };
     const check = async (rec: Record<string, unknown>, excludePrivate: boolean): Promise<unknown> => {
-      try { return await withCallerAccess(rec as never, () => engine.factReadableUnder({ id, sourceId: 'default', anyVisibility: false, eligibility: undefined, excludePrivate })); }
-      catch (e) {
-        if ((e as { code?: string } | null)?.code === 'engine_capability_missing') return { refused: 'engine_capability_missing' };
-        throw e;
+      const out: Record<string, unknown> = {};
+      for (const [label, id] of Object.entries(ids)) {
+        try { out[label] = await withCallerAccess(rec as never, () => engine.factReadableUnder({ id, sourceId: 'default', anyVisibility: false, eligibility: undefined, excludePrivate })); }
+        catch (e) {
+          if ((e as { code?: string } | null)?.code !== 'engine_capability_missing') throw e;
+          out[label] = { refused: 'engine_capability_missing' };
+        }
       }
+      return out;
     };
+    // A caller bound to no member: an HTTP request with no token, on a brain whose sources name readers.
+    const unbound = async () => ({ ...await remoteCallerAccess(engine, undefined, [], 'http', null, undefined, true) });
     const before = await record(engine, DANA, false);
-    expect({ satisfied: [...((before.satisfiedRuleIds as string[] | undefined) ?? [])], coverage: [...((before.folderCoverage as unknown[] | undefined) ?? [])] }).toEqual({ satisfied: [], coverage: [] });
+    const nobodyBefore = await unbound();
+    for (const r of [before, nobodyBefore]) {
+      expect({ satisfied: [...((r.satisfiedRuleIds as string[] | undefined) ?? [])], coverage: [...((r.folderCoverage as unknown[] | undefined) ?? [])] }).toEqual({ satisfied: [], coverage: [] });
+    }
+    expect((nobodyBefore.identity as string[] | undefined ?? []).some(p => p.startsWith('member:'))).toBe(false);
     await restrictFolder(engine, backend, 'default', 'memory/members/', 'pending');
     const after = await record(engine, DANA, false);
+    const both = async (rec: Record<string, unknown>) => ({ plain: await check(rec, false), floor: await check(rec, true) });
     const out = {
-      capturedBefore: { plain: await check(before, false), floor: await check(before, true) },
-      capturedAfter: { plain: await check(after, false), floor: await check(after, true) },
+      capturedBefore: await both(before),
+      capturedAfter: await both(after),
+      unboundBefore: await both(nobodyBefore),
+      unboundAfter: await both(await unbound()),
     };
-    expect(out).toEqual({ capturedBefore: { plain: true, floor: true }, capturedAfter: { plain: false, floor: false } });
+    // The plain check has no folder test, so the open page under the prefix stays readable; the floor hides it once the record holds
+    // the prefix. The own page and the open page follow the record that was captured, never the live pending prefix.
+    const own = { own: true, otherMember: false, openUnder: true };
+    const covered = { own: false, otherMember: false, openUnder: false };
+    const plainCovered = { ...covered, openUnder: true };
+    const unboundOpen = { own: false, otherMember: false, openUnder: true };
+    expect(out).toEqual({
+      capturedBefore: { plain: own, floor: own },
+      capturedAfter: { plain: plainCovered, floor: covered },
+      unboundBefore: { plain: unboundOpen, floor: unboundOpen },
+      unboundAfter: { plain: unboundOpen, floor: covered },
+    });
     return out;
   });
   parityTest('as_of reads an edition of a page a labelled-only member may read when the edition names it or its live page is labelled for it, and never one of a page it is not labelled on, lineage off and on, on every arm', {

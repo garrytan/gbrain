@@ -15,7 +15,7 @@
 import { callerMember, factVisibilitySql } from '../../access/member-facts.ts';
 import { currentCallerAccess, privateFactSources } from '../../search/private-visibility.ts';
 import { refuseMember } from './common.ts';
-import { callerFolders, callerFoldersPagePolicy, callerReference, callerReadersPagePolicy, judgeWidenedCaller, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
+import { callerFolders, callerFoldersPagePolicy, callerReference, judgeWidenedCaller, renderForStoreCaller, type StorePrivacyPolicy } from './private-provenance.ts';
 
 /** What the store reads to widen a visibility list without 'private' (`VisibilityWidening` in widen.rs). */
 export interface StoreVisibilityWidening {
@@ -57,7 +57,9 @@ export function storeVisibility(member: string, visibility: readonly string[] | 
       const fresh = { ...readers, ...record, ...reference.record, privateFactSources: [...privateFactSources()], hidePrivate: true };
       const canonical = renderForStoreCaller(fresh, () => ({ sql: factVisibilitySql('facts', visibility), member: callerMember() }));
       if (text !== canonical.sql) continue;
-      const pagePolicy = 'satisfiedRuleIds' in record ? callerFoldersPagePolicy(readers, folders) : callerReadersPagePolicy(readers);
+      // Always the caller record's form: the store judges the member page by the record's own coverage (empty when it holds none),
+      // never by pending prefixes that became live after the request captured the record, as the rendered SQL does.
+      const pagePolicy = callerFoldersPagePolicy(readers, 'satisfiedRuleIds' in record ? folders : { satisfiedRuleIds: [], folderCoverage: [] });
       return {
         ...(canonical.member ? { member: canonical.member, memberPagePolicy: { ...pagePolicy, ...reference.flags, ...openFlag } } : {}),
         privateFactSources: fresh.privateFactSources,
