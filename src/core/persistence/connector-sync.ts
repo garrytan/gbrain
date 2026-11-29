@@ -37,6 +37,7 @@ import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
 import { LockStolenError, syncLockId, withRefreshingLock, type DbLockHandle } from '../db-lock.ts';
+import { refuseUnservedManagedConnector } from './connector-kind-stop.ts';
 import { ownedGoogleReceipts, prepareGoogleReceiptPatch, type GoogleReceipts } from './connector-google-receipts.ts';
 import { connectorCheckpointKeys, connectorIdentity, connectorIdentityMatches, type ConnectorIdentity, type ConnectorKind } from './connector-identity.ts';
 import { connectorDirKey } from './connector-kinds.ts';
@@ -346,6 +347,7 @@ function factsConnector(connector: ConnectorKind): boolean {
 export async function beginConnectorSync(engine: BrainEngine, sourceId: string, connector: ConnectorKind,
   suppliedConfig: unknown, opts: SyncOpts & { resetCheckpoint?: boolean }, lease?: ConnectorLease): Promise<ManagedConnectorSync | null> {
   if (!await readManagedMode(engine)) return null;
+  refuseUnservedManagedConnector(engine, connector);
   assertPersistenceAccepting(engine);
   validateManagedSyncOptions(opts);
   if (opts.dryRun || opts.skipFailed || opts.srcSubpath || opts.exclude?.length || opts.includeHidden?.length ||
@@ -402,6 +404,7 @@ export async function withConnectorSync<T>(engine: BrainEngine, sourceId: string
     if (!opts.dryRun) await recordConnectorSyncAttempt(engine, sourceId);
     return work(null, opts);
   }
+  refuseUnservedManagedConnector(engine, connector); // row 74a: before the lock, the provider and any write
   opts.signal?.throwIfAborted();
   return withRefreshingLock(engine, syncLockId(sourceId), async (signal, handle) => {
     const held = opts.signal ? AbortSignal.any([opts.signal, signal]) : signal;

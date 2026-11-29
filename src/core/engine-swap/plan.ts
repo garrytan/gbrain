@@ -159,12 +159,12 @@ export async function assertNotManaged(engine: BrainEngine): Promise<boolean> {
  * serves managed_persistence on one host (rust-engine/store-capabilities.ts HELD_FOR_CALLERS is empty), so each raw read a
  * managed write still runs is reachable and is named here, with its RUST_ENGINE.md conflict row. An entry leaves this list
  * in the same commit that closes its row, with its pin in test/engine-swap-managed-storage.test.ts, which also checks this
- * list against the open managed-mode rows of the RUST_ENGINE.md conflict table. It names row 74 (the managed connector
- * sync; row 70 on rust-engine/multiuser); rows 61a and 64 are closed. A managed plan carries the field; an unmanaged plan
- * does not.
+ * list against the open managed-mode rows of the RUST_ENGINE.md conflict table. It names row 74a (the managed connector
+ * sync of every kind but GitHub; row 70a on rust-engine/multiuser); rows 61a, 64 and 74 are closed. A managed plan carries
+ * the field; an unmanaged plan does not.
  */
 export const MANAGED_RUST_LOSSES: readonly string[] = [
-  'A managed connector sync (gbrain sync of a GitHub, Google, Slack or other connector source, and its connector retry approval) stops before it reads the source (RUST_ENGINE.md conflict row 74): ManagedConnectorSync in persistence/connector-sync.ts reads and writes the source row, the connector cursor, the receipts and the retry approval through raw SQL (the first read is in beginConnectorSync), so on a Rust brain the sync refuses raw_sql, and nothing is fetched, admitted or written. PGLite and Postgres run the sync. Owner: lane LM, due 2026-12-09.',
+  'A managed connector sync of a Google, meetings, Slack, iMessage or Apple Contacts source (gbrain sync of that source) stops before it asks the provider for anything (RUST_ENGINE.md conflict row 74a): those kinds still read and write their receipts, items and cursors through raw SQL, so on a Rust brain the sync refuses engine_capability_missing (raw_sql) before the sync lock, the provider and any write (persistence/connector-kind-stop.ts), and nothing is fetched, admitted or written. A GitHub connector source syncs on a Rust brain as on PGLite. PGLite and Postgres run every kind. Owner: lane LM, due 2026-12-18.',
 ];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */
