@@ -561,7 +561,8 @@ describe('engine parity: search', () => {
       expect(got.code).toBe('engine_capability_missing');
       expect(got.message).toContain(Object.keys(extra)[0]!);
     }
-    // The title arm answers excludePrivate too (its own parity case reads the rows); the other keyword members refuse it.
+    // The title arm and the page count answer excludePrivate too (their own parity cases read the rows); the other keyword
+    // members refuse it.
     expect((await engine.searchTitles('refusal probe', { limit: 5, excludePrivate: true })).map((r) => r.slug)).toEqual(['notes/refusal-probe']);
     expect((await engine.searchTitles('refusal', { limit: 5 })).map((r) => r.slug).sort()).toEqual(['notes/refusal-hidden', 'notes/refusal-probe']);
     for (const extra of [{ minTrust: 'medium' }, { suppressFlagged: true }, { notAnOption: true }]) {
@@ -569,9 +570,10 @@ describe('engine parity: search', () => {
       expect(got.code).toBe('engine_capability_missing');
       expect(got.message).toContain(Object.keys(extra)[0]!);
     }
+    expect(await engine.countKeywordPages('periwinkle', { excludePrivate: true })).toBe(1);
+    expect(await engine.countKeywordPages('periwinkle')).toBe(2);
     const others: Array<[string, () => Promise<unknown>]> = [
       ['searchKeywordChunks', () => engine.searchKeywordChunks('periwinkle', { excludePrivate: true })],
-      ['countKeywordPages', () => engine.countKeywordPages('periwinkle', { excludePrivate: true })],
       ['searchKeywordPages', () => engine.searchKeywordPages('periwinkle', { excludePrivate: true }, { limit: 5, offset: 0 })],
     ];
     for (const [member, run] of others) {

@@ -3,6 +3,7 @@ import type { LinkBatchInput } from '../../engine.ts';
 import type { LinkReadScope } from '../../link-validity.ts';
 import type { Link } from '../../types.ts';
 import { storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type EndpointSources = { fromSourceId?: string; toSourceId?: string; originSourceId?: string };
 
@@ -33,8 +34,27 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
     return storeCall({ member: 'removeLink', slug: from }, () => brain.removeLink(from, to, { linkType, linkSource, ...sources }));
   };
 
-export const getLinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = (brain, slug, opts) =>
-  storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, takeOptions('getLinks', opts, ['sourceId', 'sourceIds'])));
+/**
+ * The scope of `getLinks` / `getBacklinks`: the source filter, and `excludePrivate` as the page policy the SQL applies
+ * to both endpoints and the origin page (engine-sql/links.ts `privatePagesFilterForCaller` on `f` and `t`,
+ * `privateLinkOriginFilterForCaller` on `l`, all the same page policy). A caller whose policy is wider than the
+ * store's refuses (private-provenance.ts). `requireSafeChunks` and `takesHoldersAllowList` (readPolicyOpts) are never
+ * read by the link SQL, so they change nothing here either. The keyset page and the temporal policy still refuse.
+ */
+function linkScope(member: 'getLinks' | 'getBacklinks', opts: LinkReadScope | undefined): Record<string, unknown> {
+  const scope = takeOptions(member, opts, ['sourceId', 'sourceIds'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
+  const excludePrivate = storePagePolicy(member, opts?.excludePrivate, CALLER_RECORD);
+  return { ...scope, ...(excludePrivate ? { excludePrivate } : {}) };
+}
 
-export const getBacklinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = (brain, slug, opts) =>
-  storeCall({ member: 'getBacklinks', slug }, () => brain.getBacklinks(slug, takeOptions('getBacklinks', opts, ['sourceId', 'sourceIds'])));
+export const getLinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
+  const scope = linkScope('getLinks', opts);
+  await refuseUnmodelledLineage(brain, 'getLinks', scope.excludePrivate as StorePrivacyPolicy | undefined, { slug });
+  return storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope));
+};
+
+export const getBacklinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
+  const scope = linkScope('getBacklinks', opts);
+  await refuseUnmodelledLineage(brain, 'getBacklinks', scope.excludePrivate as StorePrivacyPolicy | undefined, { slug });
+  return storeCall({ member: 'getBacklinks', slug }, () => brain.getBacklinks(slug, scope));
+};

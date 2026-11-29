@@ -5,8 +5,8 @@
  *
  * The keyword members resolve every engine default here (the hard-exclude list, the source-boost map, the slug
  * handles, the dash-run collapse, the date bounds) and send the store only predicates; rust/docs/store/keyword.md
- * lists what each member reads, ignores and refuses. `searchKeyword` and `searchTitles` also serve `excludePrivate` (the
- * page policy of private-provenance.ts); the other members refuse it.
+ * lists what each member reads, ignores and refuses. `searchKeyword`, `searchTitles` and `countKeywordPages` also serve
+ * `excludePrivate` (the page policy of private-provenance.ts); the other members refuse it.
  *
  * Export only BrainEngine members from this file, each a `StoreMember` named after the member it serves (see tags.ts):
  * index.ts spreads the whole module into STORE_MEMBERS, so every export is served. Row decoders and other helpers stay
@@ -33,7 +33,7 @@ import { titleWholeVectorCandidates } from '../../search/title-statement.ts';
 import type { SearchOpts, SearchResult } from '../../types.ts';
 import { rowToSearchResult } from '../../utils.ts';
 import { refuseMember, storeCall, type StoreMember } from './common.ts';
-import { storePagePolicy } from './private-provenance.ts';
+import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type FuzzyHit = { slug: string; similarity: number } | null;
 
@@ -67,7 +67,7 @@ const PAGE_FILTERS = ['type', 'types', 'where', 'exclude_slugs'] as const;
 /** Visibility options the store cannot apply (safe chunks on their own, the trust floor, flag suppression). */
 const VISIBILITY = ['requireSafeChunks', 'minTrust', 'suppressFlagged'] as const;
 /** The members that serve `excludePrivate` (as the page policy of private-provenance.ts, with the safe-chunks rule it turns on). */
-const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles'];
+const PRIVATE_PAGES_MEMBERS: readonly Member[] = ['searchKeyword', 'searchTitles', 'countKeywordPages'];
 
 type Member = 'searchKeyword' | 'searchKeywordChunks' | 'countKeywordPages' | 'searchKeywordPages' | 'searchTitles';
 
@@ -104,7 +104,7 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate) {
     // `buildVisibilityClause`: the page policy, and the safe-chunks rule unless `requireSafeChunks` says otherwise. A caller
     // whose policy is wider than the store's refuses (private-provenance.ts).
-    out.excludePrivate = storePagePolicy(member, o.excludePrivate);
+    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? CALLER_RECORD : {});
     out.requireSafeChunks = o.requireSafeChunks ?? true;
   }
   if (o.detail === 'low') out.detailLow = true;
@@ -214,6 +214,7 @@ export const searchKeywordChunks: StoreMember<[query: string, opts?: SearchOpts]
 export const countKeywordPages: StoreMember<[query: string, opts?: SearchOpts & { timeoutMs?: number }], number> = async (brain, query, opts) => {
   const options = keywordOptions('countKeywordPages', query, opts);
   if (query.trim() === '') return 0;
+  await refuseUnmodelledLineage(brain, 'countKeywordPages', options.excludePrivate as StorePrivacyPolicy | undefined);
   options.handles = slugHandles(query, true) ?? [];
   return Number(await storeCall({ member: 'countKeywordPages' }, () => brain.countKeywordPages(query, options)));
 };
