@@ -126,8 +126,8 @@ async function openclawAgentSkillsDir(agent: string): Promise<string> {
   const { openclawConfigPath } = await import('../core/setup/brain-first.ts');
   const roster = openclawRoster();
   const suggestion = 'Pass the agent\'s skills folder with --skills-dir <agent workspace>/skills.';
-  if (roster.length === 0 && agent !== 'main' && existsSync(openclawConfigPath())) {
-    throw opError('skill_save_agent_unresolved', `OpenClaw's agent list in ${openclawConfigPath()} is empty or unreadable, so the workspace of agent "${agent}" is unknown; nothing was chosen.`, suggestion, { reason: 'roster_unreadable' });
+  if (roster.length === 0 && agent !== 'main') {
+    throw opError('skill_save_agent_unresolved', `OpenClaw's agent list in ${openclawConfigPath()} is missing, empty or unreadable, so the workspace of agent "${agent}" is unknown; nothing was chosen.`, suggestion, { reason: 'roster_unreadable' });
   }
   if (roster.length > 0 && !roster.some((r) => r.id === agent)) {
     throw opError('skill_save_agent_unknown', `OpenClaw has no agent "${agent}" (agents: ${roster.map((r) => r.id).join(', ')}); nothing was chosen.`,
@@ -155,6 +155,11 @@ export async function resolveSkillSaveDir(input: SaveDirInput = {}): Promise<Sav
   const agent = input.agent ?? null;
   const answer = (raw: string, source: string, scope: SaveScope): SaveDirAnswer => {
     const dir = realpathAsFarAsExists(raw);
+    if (scope === 'explicit') {
+      let configured: string | null = null;
+      try { configured = configuredSaveDir(env); } catch { /* an invalid skills.save_dir never matches */ }
+      if (configured && realpathAsFarAsExists(configured) === dir) scope = 'configured';
+    }
     try { assertManagedFilesystemWrite(dir); } catch (e) {
       if (e instanceof OperationError && e.code === 'writer_coordinator_required') {
         throw opError('skill_save_dir_managed', `${dir} is inside a managed brain checkout, which only the brain's writer changes; nothing was written.`,

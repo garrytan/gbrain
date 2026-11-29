@@ -329,6 +329,18 @@ describe('gbrain skills save-dir|saved|saves (CLI)', () => {
     expect(JSON.parse(bad.out).code).toBe('skill_save_agent_unknown');
   });
 
+  test('save-dir --agent with no OpenClaw agent list accepts only main', () => {
+    const b = box();
+    const state = join(b.root, 'oc'); mkdirSync(join(state, 'workspace', 'skills'), { recursive: true });
+    const env = { ...b.env, OPENCLAW_STATE_DIR: state };
+    const bad = cli(env, b.cwd, ['skills', 'save-dir', '--harness', 'openclaw', '--agent', 'mian', '--json']);
+    expect(bad.code).toBe(1);
+    expect(JSON.parse(bad.out).code).toBe('skill_save_agent_unresolved');
+    const main = cli(env, b.cwd, ['skills', 'save-dir', '--harness', 'openclaw', '--agent', 'main', '--json']);
+    expect(main.code).toBe(0);
+    expect(JSON.parse(main.out)).toMatchObject({ agent: 'main', scope: 'openclaw_workspace' });
+  });
+
   test('save-dir --skill records a pending line; saved and the saves probe', () => {
     const b = box();
     const env = { ...b.env, CLAUDECODE: '1' };
@@ -467,6 +479,19 @@ describe('skillify scaffold in a harness folder', () => {
     expect(r.code).toBe(0);
     expect(JSON.parse(r.out).skillsDir).toBe(folder);
     expect(readdirSync(join(repo, 'skills'))).toEqual([]);
+  });
+
+  test('the skills.save_dir folder passed back as --skills-dir keeps scope configured and scaffolds there', () => {
+    const b = box();
+    const target = join(b.root, 'my-skills'); mkdirSync(target);
+    expect(cli(b.env, b.cwd, ['config', 'set', 'skills.save_dir', target]).code).toBe(0);
+    const doc = JSON.parse(cli(b.env, b.cwd, ['skills', 'save-dir', '--json']).out);
+    expect(doc).toMatchObject({ dir: target, scope: 'configured' });
+    expect(JSON.parse(cli(b.env, b.cwd, ['skills', 'save-dir', '--skills-dir', target, '--json']).out)).toMatchObject({ dir: target, scope: 'configured', source: 'flag' });
+    const r = cli(b.env, b.cwd, [...args, '--skills-dir', doc.dir, '--json']);
+    expect(r.code).toBe(0);
+    expect(JSON.parse(r.out)).toMatchObject({ ok: true, skillsDir: target, scope: 'configured', resolverFile: null });
+    expect(readdirSync(target)).toEqual(['webhook-verify']);
   });
 
   test('two scaffolds of one name: the second never overwrites the first', async () => {
