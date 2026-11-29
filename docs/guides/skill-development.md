@@ -132,3 +132,59 @@ A skill is ready when:
 ---
 
 *Part of the [GBrain Skillpack](../GBRAIN_SKILLPACK.md).*
+
+
+## Check a skill before it goes live
+
+A skill loads into every session of the harness that has it, so test it
+before you save it. Three commands do this. None of them needs a brain, a key or a
+repository.
+
+```bash
+gbrain skills draft weekly-report                 # a draft outside every harness folder
+# edit ~/.gbrain/skill-drafts/weekly-report/SKILL.md, and write 3-5 example
+# requests in .gbrain-examples.json, worded differently from the triggers
+gbrain skills check weekly-report --harness claude-code --json
+gbrain skills activate weekly-report --skills-dir ~/.claude/skills --json
+```
+
+`check` reports a verdict:
+
+- `pass`: the skill passed every check.
+- `advisory`: it routes weakly or overlaps a skill you already have. You can still activate it, but read the advisory first.
+- `fail`: it has a lint error, a placeholder or a secret. Activate refuses it.
+
+It runs the draft's trigger phrases and example requests through gbrain's word ranker, over
+a temporary catalog of the draft plus the skill folders the harness loads (the
+built `<harness>-user` catalog's folders when there is one, else the harness
+defaults; `catalog: transient`). It also runs the phrases of the nearest installed skills, to see which
+ones the draft would take (`overlap[].stolen`). Secrets are found with gbrain's secret
+scanner, and the result gives the file, line and pattern but never the value; a
+`.gbrain-scan-allow` file in the skill folder accepts a known false positive.
+Known person names are not checked yet (`privacy.names_source: unavailable`).
+Overlap stays advisory until a calibration run measures how often a refusal
+would be wrong.
+
+`activate` reruns the check when the draft changed after its last check, and copies only the files the
+check read (never the dot files) into a staging folder beside the destination.
+It then renames that folder into place. A skill folder that is a symlink (often a skill another tool
+installed) is refused unless you pass `--write-through`, which writes the new
+files into the real folder it points to and keeps the link. It refuses
+to write into a plugin or marketplace folder, or into a folder you cannot write.
+It also refuses to replace a live skill unless the caller passes the live
+folder's hash and the live folder still matches it.
+
+### Errors
+
+| Code | Exit | What to do |
+|---|---|---|
+| <a id="skills_subcommand_unknown"></a>`skills_subcommand_unknown` | 2 | Use a listed subcommand; plain `gbrain skills` lists skills |
+| <a id="skills_subcommand_unavailable"></a>`skills_subcommand_unavailable` | 2 | That subcommand comes in a later release: `gbrain upgrade` |
+| <a id="skill_check_failed"></a>`skill_check_failed` | 1 | Fix what `gbrain skills check <draft> --json` lists under `lint` and `privacy` |
+| <a id="skill_check_overlap"></a>`skill_check_overlap` | 1 | Improve the existing skill instead, or pass `--new-anyway --reason` (once overlap refuses) |
+| <a id="skill_activate_conflict"></a>`skill_activate_conflict` | 1 | The skill is already live or changed after the draft was made; compare, then re-draft from the live copy |
+| <a id="skill_save_dir_unresolved"></a>`skill_save_dir_unresolved` | 2 | Pass `--skills-dir <absolute folder your harness loads>` |
+| <a id="skill_managed_readonly"></a>`skill_managed_readonly` | 1 | Save into a skills folder you own |
+| <a id="skill_draft_exists"></a>`skill_draft_exists` | 1 | Edit or remove the existing draft, or pick a valid name |
+| <a id="skill_version_missing"></a>`skill_version_missing` | 1 | No kept earlier version: `gbrain skills versions <name> --json` |
+| <a id="skill_live_changed"></a>`skill_live_changed` | 1 | The live skill was edited since its last version; compare first |

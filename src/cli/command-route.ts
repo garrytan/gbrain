@@ -8,10 +8,14 @@
  *
  * GBRA-377: `skills index ...`, `skills resolve ...`, `skills library` and `skills pin` route to the
  * engine-free skill resolver (`skill-resolver`) before help, prewarming or
- * any engine work; plain `skills` stays the `list_skills` listing.
+ * any engine work; plain `skills` stays the `list_skills` listing. Any other
+ * positional (`check`, `draft`, `activate`, a planned verb or a typo) goes to
+ * the engine-free `skills-loop`, which refuses what it does not know instead of
+ * listing skills.
  */
 export function routeCommand(command: string, subArgs: string[]): { command: string; subArgs: string[] } {
   if (command === 'skills' && (subArgs[0] === 'index' || subArgs[0] === 'resolve' || subArgs[0] === 'library' || subArgs[0] === 'pin')) return { command: 'skill-resolver', subArgs };
+  if (command === 'skills' && subArgs[0] !== undefined && subArgs[0] !== 'help' && subArgs[0] !== 'list' && !subArgs[0].startsWith('-')) return { command: 'skills-loop', subArgs };
   if (command !== 'search') return { command, subArgs };
   const at = subArgs.indexOf('--exact');
   const end = subArgs.indexOf('--');
