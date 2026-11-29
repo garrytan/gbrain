@@ -54,7 +54,7 @@ afterAll(() => {
 });
 
 (HAVE_ADDON ? describe : describe.skip)('gbrain backup on a Rust brain', () => {
-  test('create then restore: human output names what was revoked and the fix; --json is one document', async () => {
+  test('create then restore: human output names the brain id change and how to set access up again; --json is one document', async () => {
     const root = join(temporary, 'home'); makeHome(root); await seedBrain(addon, root);
     process.env.GBRAIN_HOME = root;
     const archive = join(temporary, 'a.gbrain-backup');
@@ -65,12 +65,12 @@ afterAll(() => {
     expect(human.exitCode).toBe(0);
     expect(human.stdout).toContain('Restored memory:');
     expect(human.stdout).toContain('1 unfinished jobs quarantined');
-    expect(human.stdout).toContain('Revoked by this restore: 1 local writer registration(s)');
-    expect(human.stdout).toContain('Re-issue access');
+    expect(human.stdout).toContain('gbrain auth register-client');
+    expect(human.stdout).not.toContain('Revoked by this restore');
     expect(human.stdout).toContain('Brain id changed by this restore:');
     const json = await cli(['restore', archive, '--into', join(temporary, 'r2'), '--json']);
     expect(json.exitCode).toBe(0);
-    expect(JSON.parse(json.stdout.trim())).toMatchObject({ ok: true, quarantined_jobs: 1, revoked: { oauth_clients: ['c1'] } });
+    expect(JSON.parse(json.stdout.trim())).toMatchObject({ ok: true, quarantined_jobs: 1 });
     const again = await cli(['restore', archive, '--into', join(temporary, 'r2'), '--json']);
     expect(again.exitCode).toBe(1);
     expect(JSON.parse(again.stdout.trim())).toMatchObject({ ok: false, reason: 'restore_target_exists' });

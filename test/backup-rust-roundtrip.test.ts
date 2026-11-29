@@ -18,7 +18,7 @@ import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { hashFile, readBackupManifest } from '../src/core/backup/archive.ts';
 import { createBackup as create, restoreBackup as restore, type RustBackupResult, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
 import { PURGE_MIRROR_FILE } from '../src/core/belief/purge-mirror.ts';
-import { brainDir, forgeArchive, makeHome, queueWrite, seedBrain, QUEUED_REQUEST, WRITER } from './helpers/rust-backup-fixture.ts';
+import { brainDir, forgeArchive, liveAuthority, makeHome, queueWrite, seedBrain, QUEUED_REQUEST, WRITER } from './helpers/rust-backup-fixture.ts';
 
 const TARGET = detectAddonTarget();
 const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
@@ -69,12 +69,12 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
     const before = hashFile(join(brainDir(root), 'records.redb'));
     const into = fresh('restored');
     const result = await restoreBackup({ archive, into, mode: 'new_brain', addon });
-    expect(result.revoked).toEqual({ local_writers: [WRITER], oauth_clients: ['c1'] });
+    expect(result).not.toHaveProperty('revoked');
     expect(result.quarantined_jobs).toBe(1);
     expect(result.brain_id.restored).not.toBe(result.brain_id.archived);
     expect(result.brain_id.archived).toBe((readBackupManifest(archive) as Record<string, any>).store.brain_id);
-    expect(result.reconnect_required.join('\n')).toContain('Re-issue access');
-    expect(result.reconnect_required.join('\n')).toContain('Access tokens are not revoked');
+    expect(result.reconnect_required.join('\n')).toContain('gbrain auth register-client');
+    expect(result.reconnect_required.join('\n')).not.toContain('Revoked by this restore');
     expect(hashFile(join(brainDir(root), 'records.redb'))).toEqual(before);
     const detached = JSON.parse(readFileSync(join(into, '.gbrain', 'restore-detached.json'), 'utf8'));
     const archived = JSON.parse(readFileSync(join(into, '.gbrain', 'restore-snapshot.json'), 'utf8'));
@@ -85,8 +85,8 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
     const after = await verifyStoreDir(addon, brainDir(into));
     expect(after.verdict).toBe('ok');
     const moved = Object.keys({ ...archived.tags, ...after.tags }).filter(tag => archived.tags[tag]?.sha256 !== after.tags[tag]?.sha256).sort();
-    // Only the records a restore step owns changed: config, the meta record (new brain id, rotated_from), pages (origins), sources, jobs, writers, the commit sequence, OAuth clients.
-    expect(moved).toEqual(['43', '4d', '50', '53', '57', '6d', '6f']);
+    // Only the records a restore step owns changed: config, the meta record (new brain id, rotated_from), pages (origins), sources, jobs, the commit sequence.
+    expect(moved).toEqual(['43', '4d', '50', '53', '6d', '6f']);
     expect(JSON.parse(readFileSync(join(into, '.gbrain', 'config.json'), 'utf8'))).toMatchObject({ engine: 'rust', database_path: brainDir(into) });
     expect(readFileSync(join(into, 'memory', 'note.md'), 'utf8')).toContain('Preserve this file');
     // A fresh process reads the restored brain while the original tree cannot be read.
@@ -185,6 +185,20 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
       expect(existsSync(join(into, '.gbrain'))).toBe(false);
       expect(readdirSync(into).filter(name => name.startsWith('.restore-'))).toHaveLength(1);
       expect((await failure(restoreBackup({ archive, into, addon }))).code).toBe('restore_target_exists');
+    });
+
+    test('live sign-in apps (an OAuth client, a local writer) refuse by name as archived_authority, publish nothing, and say how to go on', async () => {
+      const root = fresh('home'); makeHome(root); await seedBrain(addon, root, liveAuthority);
+      const created = await createBackup({ output: `${root}.gbrain-backup`, root, addon });
+      expect(created.restore_blockers).toHaveLength(1);
+      expect(created.restore_blockers[0]).toContain('archived_authority');
+      const { into, error } = await refusal(created.archive);
+      expect(error).toMatchObject({ code: 'restore_step_unsupported', reason: 'archived_authority' });
+      expect(error.message).toContain('Nothing was published');
+      expect(error.message).toContain(WRITER);
+      expect(error.message).toContain('c1');
+      expect(reserved(into)).toMatchObject({ state: 'failed', reason: 'restore_step_unsupported', refusal_reason: 'archived_authority' });
+      expect(existsSync(join(into, '.gbrain'))).toBe(false);
     });
 
     test('recovery mode and an addon without the restore step refuse before any folder is reserved', async () => {

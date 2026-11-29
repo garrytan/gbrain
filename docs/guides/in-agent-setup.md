@@ -294,9 +294,9 @@ three times over a minute while the copy holds unfinished write requests; if the
 
 Restoring an archive of a Rust brain (`gbrain backup restore ARCHIVE --into <new absent root>`) checks the restored bytes
 against the snapshot before it changes anything, then detaches external sources, rebases managed ones, switches
-automation off, cancels unfinished jobs and revokes archived local writers and OAuth clients, and prints exactly which. It
+automation off, cancels unfinished jobs and prints what to reconnect. It
 refuses, by name and publishing nothing, an archive that holds unfinished write requests, a purge that was committed after
-the snapshot, or a record kind this build cannot make safe (access tokens among them); see
+the snapshot, a live OAuth client or local writer (`archived_authority`), or a record kind this build cannot make safe (access tokens among them); see
 [`restore_step_unsupported`](troubleshooting.md#restore-step-unsupported). The default `new-brain` mode is the only one. The restored brain gets a
 fresh brain id, and the restore output names the old and the new one.
 

@@ -244,16 +244,11 @@ function purgesToCheck(lines: PurgeMirrorLine[], sources: RustSourceInventory[])
 
 const record = (intent: PurgeMirrorIntent, outcome: ReplayRecord['outcome']): ReplayRecord => ({ request: intent.request, request_id: intent.request_id, scope: intent.scope, outcome });
 
-function revokedText(revoked: { local_writers: string[]; oauth_clients: string[] }): string {
-  const list = (what: string, ids: string[]): string => `${ids.length} ${what}${ids.length ? ` (${ids.join(', ')})` : ''}`;
-  return `Revoked by this restore: ${list('local writer registration(s)', revoked.local_writers)}, ${list('OAuth client(s)', revoked.oauth_clients)}. ` +
-    'Re-issue access for the restored brain: register its local writers again, run gbrain auth register-client <name> for each OAuth client, and have MCP users sign in again. ' +
-    'Access tokens are not revoked by this restore: an archive that holds any is refused as unclassified_state, so none are in this root.';
-}
+/** A restore that publishes holds no OAuth client or local writer (an archive that has one is refused, `archived_authority`), so access is set up again on the restored brain. */
+const REISSUE_ACCESS = 'Set up access again on the restored brain: run gbrain auth register-client <name> for each OAuth client and gbrain auth create <name> for each token, and have MCP users sign in again.';
 
 export interface RustRestoreResult {
   root: string; quarantined_jobs: number; reconnect_required: string[]; shared_skills: null; purge_replay: PurgeReplayResult;
-  revoked: { local_writers: string[]; oauth_clients: string[] };
   /** The brain id the archive held and the fresh one the restored brain has: the two are never equal. */
   brain_id: { archived: string; restored: string };
 }
@@ -373,11 +368,11 @@ export async function restoreRustBackup(options: { archive: string; into: string
       : unverified.length ? [`Purge(s) ${unverified.map(i => i.request).join(', ')} were recorded but never confirmed committed, and the snapshot does not hold them: review them and run those purges again if the content is still present.`] : [];
     const reconnect = [...new Set([...metadata.credential_references.map(key => `Configure credential: ${key}`), ...metadata.omitted, ...detachedConfig, ...quarantine.reconnect,
       `Brain id changed by this restore: ${quarantine.previous_brain_id} (the original) -> ${quarantine.brain_id} (this restored brain). Anything that names the old id (a shared-skills member, a receipt) does not reach this brain.`,
-      revokedText(quarantine.revoked), ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
+      REISSUE_ACCESS, ...replayWarning, 'Autopilot is paused; review .gbrain/restore-detached.json before explicitly resuming automation.'])];
     const result: RustRestoreResult = { root, quarantined_jobs: quarantine.jobs_cancelled, reconnect_required: reconnect, shared_skills: null, purge_replay: purgeReplay,
-      revoked: quarantine.revoked, brain_id: { archived: quarantine.previous_brain_id, restored: quarantine.brain_id } };
+      brain_id: { archived: quarantine.previous_brain_id, restored: quarantine.brain_id } };
     privateWrite(receiptPath, JSON.stringify({ format_version: 1, restore_id: restoreId, state: 'ready', original_root: metadata.original_root, engine: 'rust', quarantined_jobs: result.quarantined_jobs,
-      reconnect_required: reconnect, purge_replay: purgeReplay, revoked: result.revoked, store: { archived: metadata.store, generation_restored: phase2.generation }, brain_id: result.brain_id, launcher_ready: false, setup_required: true, native_automation_started: false }, null, 2) + '\n');
+      reconnect_required: reconnect, purge_replay: purgeReplay, store: { archived: metadata.store, generation_restored: phase2.generation }, brain_id: result.brain_id, launcher_ready: false, setup_required: true, native_automation_started: false }, null, 2) + '\n');
     syncDirectory(root);
     published = true;
     return result;

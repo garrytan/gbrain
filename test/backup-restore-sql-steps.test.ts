@@ -20,6 +20,7 @@ const tablesIn = (source: string): string[] => [...new Set([...source.matchAll(W
 const SAFETY = 'test/rust-engine-restore-safety.test.ts';
 const ROUNDTRIP = 'test/backup-rust-roundtrip.test.ts';
 const SCENARIO = { file: SAFETY, title: 'Rust: the typed restore ends in the same state' };
+const AUTHORITY = { file: SAFETY, title: 'live OAuth client or local writer authority is refused by name' };
 const TOKENS = { file: SAFETY, title: 'a mode or mirror the Rust restore cannot serve is refused first; a blocker is named; a clean census passes' };
 const PENDING = { file: ROUNDTRIP, title: 'an unfinished request refuses by name, publishes nothing' };
 const BRAIN_ID = { file: 'test/backup-restore-brain-id.test.ts', title: 'Rust: the restore rotates the store brain id' };
@@ -29,8 +30,8 @@ const DISPOSITIONS: Record<string, { how: string; outcome: { file: string; title
   sources: { how: 'restoreQuarantine: external sources detached, managed sources rebased', outcome: SCENARIO },
   pages: { how: 'restoreQuarantine: managed page origins rebased', outcome: SCENARIO },
   minion_jobs: { how: 'restoreQuarantine: unfinished jobs cancelled, previous status kept', outcome: SCENARIO },
-  oauth_clients: { how: 'restoreQuarantine: archived OAuth clients revoked and named', outcome: SCENARIO },
-  persistence_local_writers: { how: 'restoreQuarantine: archived local writers revoked and named', outcome: SCENARIO },
+  oauth_clients: { how: 'refused: archived_authority (a live OAuth client; this restore revokes nothing yet)', outcome: AUTHORITY },
+  persistence_local_writers: { how: 'refused: archived_authority (a live local writer; this restore revokes nothing yet)', outcome: AUTHORITY },
   access_tokens: { how: 'refused: unclassified_state naming access tokens (not revoked by this restore)', outcome: TOKENS },
   oauth_tokens: { how: 'refused: unclassified_state (OAuth token records)', outcome: TOKENS },
   oauth_codes: { how: 'refused: unclassified_state (OAuth code records)', outcome: TOKENS },

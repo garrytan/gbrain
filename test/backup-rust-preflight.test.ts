@@ -122,7 +122,8 @@ describe('the physical-copy runbook on the Rust layout', () => {
     const bytes = readFileSync(join(clean, 'records.redb'));
     for (let at = bytes.length - 6000; at < bytes.length - 100; at += 97) bytes[at] = bytes[at]! ^ 0xff;
     writeFileSync(join(clean, 'records.redb'), bytes);
-    expect(await verifyRustStoreDir(clean, addon)).toMatchObject({ verdict: 'integrity', integrity: 'store_corrupt' });
+    // Where the flipped bytes land depends on the store's layout: redb either refuses (store_corrupt) or panics on the read, which verify reports as read_panicked. Either way the verdict is integrity, never ok.
+    expect(await verifyRustStoreDir(clean, addon)).toMatchObject({ verdict: 'integrity', integrity: expect.stringMatching(/^(store_corrupt|read_panicked)$/) });
     // A copy with no FORMAT file is not the runbook's layout: the report says so.
     rmSync(join(clean, 'FORMAT'));
     expect(await verifyRustStoreDir(clean, addon)).toMatchObject({ format_file_version: null });

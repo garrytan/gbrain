@@ -29,7 +29,7 @@ export function makeHome(root: string): void {
     created_at: new Date().toISOString(), updated_at: new Date().toISOString() });
 }
 
-/** Seeds the brain at `<root>/.gbrain/brain.rust`: sources, pages with origins, settings, a live job, a local writer, an OAuth client. */
+/** Seeds the brain at `<root>/.gbrain/brain.rust`: sources, pages with origins, settings, a live job. `extra` adds more, e.g. `liveAuthority`. */
 export async function seedBrain(addon: RustAddon, root: string, extra?: (brain: any) => Promise<unknown>): Promise<void> {
   const store = await openRustStore(addon, brainDir(root));
   const b = store.brain;
@@ -41,10 +41,14 @@ export async function seedBrain(addon: RustAddon, root: string, extra?: (brain: 
     await b.setConfig('autopilot.dream.enabled', 'true');
     await b.admitJob({ maxSpawnDepth: 5, insert: { name: 'work', queue: 'default', status: 'waiting', priority: 0, data: {}, max_attempts: 3, backoff_type: 'fixed',
       backoff_delay: 1000, backoff_jitter: 0, on_child_fail: 'fail_parent', remove_on_complete: false, remove_on_fail: false, submission_authority: { version: 1, kind: 'application' } } });
-    await b.registerLocalWriter({ id: WRITER, lane: 'cli', credentialHash: 'ab'.repeat(32), grantCeiling: null });
-    await b.insertOauthClient({ client_id: 'c1', client_name: 'one', scope: 'read' });
     await extra?.(b);
   } finally { await store.close(); }
+}
+
+/** A local writer and an OAuth client: live authority, which a restore does not revoke yet, so it refuses an archive that holds any (`archived_authority`). */
+export async function liveAuthority(b: any): Promise<void> {
+  await b.registerLocalWriter({ id: WRITER, lane: 'cli', credentialHash: 'ab'.repeat(32), grantCeiling: null });
+  await b.insertOauthClient({ client_id: 'c1', client_name: 'one', scope: 'read' });
 }
 
 /** One queued write request, left unfinished: what a busy brain's snapshot often holds. */
