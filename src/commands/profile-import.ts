@@ -5,9 +5,9 @@
  * as a private copy keyed by the preview hash, so the printed apply and resume commands work after stdin is gone; with
  * nothing piped, `--from <product>` prints the copy steps and the one prompt to paste into that product.
  */
-import { chmodSync, existsSync, fstatSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, fstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
-import { IMPORT_FORMATS, IMPORT_PRESET_FORMATS, isProfilePreset, planImport, previewHash, resolveImportFormat, type ImportFormat, type ImportTarget } from '../core/profile/import.ts';
+import { IMPORT_FORMATS, IMPORT_PRESET_FORMATS, isProfilePreset, planImport, previewHash, redactCredentials, resolveImportFormat, type ImportFormat, type ImportTarget } from '../core/profile/import.ts';
 import { newReceipt, runImport, summarize, type ImportCall, type ImportReceipt } from '../core/profile/import-run.ts';
 import { PROFILE_PRESETS, type ProfilePreset } from '../core/profile/export.ts';
 import { setCliExitVerdict, writeJsonDocument } from '../core/cli-force-exit.ts';
@@ -94,13 +94,34 @@ export function importSteps(preset: ProfilePreset | undefined, format: ImportFor
   return { steps: [`1. Open a new chat in ${name} and paste the prompt below. ${where}`.trim(), `2. Copy ${name}'s whole reply.`, pipe, check], prompt };
 }
 
-/** Text piped on stdin, or null when stdin is a terminal or empty (never waits on a terminal). */
-export function pipedStdin(): string | null {
+/** How long a pipe nobody writes to may keep `--from <product>` from printing its steps. */
+const FIRST_BYTE_MS = 2000;
+
+/**
+ * Text piped on stdin, or null when stdin is a terminal or empty (never waits on a terminal). A pipe that sends nothing
+ * within FIRST_BYTE_MS counts as empty unless `explicit` (the file argument was `-`), so a caller that leaves stdin open
+ * gets the steps instead of a hang.
+ */
+export async function pipedStdin(explicit = false): Promise<string | null> {
   let st;
   try { st = fstatSync(0); } catch { return null; }
-  if (!st.isFIFO() && !st.isFile() && !st.isSocket()) return null;
-  const text = readFileSync(0, 'utf8');
-  return text.trim() ? text : null;
+  const whole = (text: string) => text.trim() ? text : null;
+  if (st.isFile()) return whole(readFileSync(0, 'utf8'));
+  if (!st.isFIFO() && !st.isSocket()) return null;
+  const input = process.stdin;
+  return new Promise(done => {
+    const chunks: Buffer[] = [];
+    const finish = (text: string | null) => {
+      clearTimeout(timer);
+      input.removeAllListeners('data').removeAllListeners('end').removeAllListeners('error');
+      if (text === null) input.destroy(); else input.pause();
+      done(text);
+    };
+    const timer = explicit ? undefined : setTimeout(() => finish(null), FIRST_BYTE_MS);
+    input.on('data', (c: Buffer) => { clearTimeout(timer); chunks.push(c); });
+    input.on('end', () => finish(whole(Buffer.concat(chunks).toString('utf8'))));
+    input.on('error', () => finish(null));
+  });
 }
 
 export function loadReceipt(path: string): ImportReceipt {
@@ -153,7 +174,7 @@ function saveInput(path: string, text: string): void {
  * global flags (`--brain <id>`) the printed apply and resume commands repeat, with the `--source` the import was given.
  * `stdin` reads piped input (tests pass their own).
  */
-export async function runProfileImport(args: string[], call: ImportCall, target: () => Promise<ImportTarget>, homeDir: string, global: string[] = [], stdin: () => string | null = pipedStdin): Promise<void> {
+export async function runProfileImport(args: string[], call: ImportCall, target: () => Promise<ImportTarget>, homeDir: string, global: string[] = [], stdin: (explicit: boolean) => Promise<string | null> | string | null = pipedStdin): Promise<void> {
   if (args.includes('--help') || args.includes('-h')) { console.log(IMPORT_HELP); return; }
   const { opError } = await import('../core/ops/contract.ts');
   const f = parseImportArgs(args);
@@ -173,7 +194,7 @@ export async function runProfileImport(args: string[], call: ImportCall, target:
   let text: string;
   let file: string;
   if (piped && !prior && !f.yes) {
-    const got = stdin();
+    const got = await stdin(f.file === '-');
     if (got === null) {
       const { steps, prompt } = importSteps(f.preset, format);
       if (f.json) { await writeJsonDocument(JSON.stringify({ from: f.preset ?? null, format: format === 'auto' ? null : format, steps, prompt }, null, 2)); return; }
@@ -187,12 +208,21 @@ export async function runProfileImport(args: string[], call: ImportCall, target:
     file = prior ? prior.file : piped ? inputPath(homeDir, f.preview!) : resolve(f.file!);
     try { text = readFileSync(file, 'utf8'); } catch (e) {
       const code = (e as NodeJS.ErrnoException).code ?? (e as Error).message;
+      const donePath = piped ? f.resume ?? receiptPath(homeDir, f.preview!) : '';
+      const done = prior ?? (piped && existsSync(donePath) ? readReceipt(donePath) : null);
+      if (done && summarize(done).complete && !done.batches.some(b => b.state === 'pending')) {
+        await report(done, donePath, f.json, global, scope);
+        if (summarize(done).failed.length) setCliExitVerdict(1);
+        return;
+      }
       if (piped) throw opError('invalid_params', `profile import: the copy of the piped text this ${prior ? 'receipt' : 'preview'} needs is gone (${code}); nothing was sent.`,
         'Pipe the text into a preview again (gbrain profile import --from <product>) and apply the hash it prints; lines already saved come back as duplicates.');
       throw opError('invalid_params', `profile import: cannot read ${file} (${code}); nothing was sent.`, 'Pass the path of the exported memory file.');
     }
   }
-  const plan = planImport(text, format);
+  let plan = planImport(text, format);
+  const dropped = plan.dropped;
+  if (piped && !prior && !f.yes) { text = redactCredentials(text, plan); plan = planImport(text, plan.format); }
   const who = await target();
   const hash = previewHash(plan, who, preset);
   if (prior && (hash !== prior.preview || who.principal !== prior.target.principal || who.profile !== prior.target.profile)) {
@@ -206,11 +236,11 @@ export async function runProfileImport(args: string[], call: ImportCall, target:
     const byFacet: Record<string, number> = {};
     for (const i of plan.items) byFacet[i.facet] = (byFacet[i.facet] ?? 0) + 1;
     const apply = ['gbrain', ...global, 'profile', 'import', ...(piped ? [] : [file]), ...from, '--format', plan.format, '--yes', '--preview', hash, ...scope];
-    if (f.json) { await writeJsonDocument(JSON.stringify({ preview: hash, format: plan.format, ...(preset ? { from: preset } : {}), input: piped ? 'stdin' : 'file', profile: who.profile, items: plan.items.length, by_facet: byFacet, facts: plan.items, dropped: plan.dropped, apply_argv: apply }, null, 2)); return; }
+    if (f.json) { await writeJsonDocument(JSON.stringify({ preview: hash, format: plan.format, ...(preset ? { from: preset } : {}), input: piped ? 'stdin' : 'file', profile: who.profile, items: plan.items.length, by_facet: byFacet, facts: plan.items, dropped, apply_argv: apply }, null, 2)); return; }
     console.log(`Preview ${hash}: ${plan.items.length} fact(s) from ${label} (${plan.format}${preset ? `, from ${preset}` : ''}) onto ${who.profile}, saved private and inferred.`);
     for (const i of plan.items) console.log(`  line ${i.line} [${i.facet}] ${i.fact.length > 100 ? i.fact.slice(0, 99) + '…' : i.fact}`);
-    for (const d of plan.dropped) console.log(`  dropped line ${d.line}: ${d.reason}`);
-    if (piped) console.log('The piped text is kept, readable only by you, so the apply below needs nothing piped.');
+    for (const d of dropped) console.log(`  dropped line ${d.line}: ${d.reason}`);
+    if (piped) console.log('The piped text is kept, readable only by you and with credential lines blanked, so the apply below needs nothing piped; it is deleted once the apply completes.');
     console.log(`Apply: ${shellQuote(apply)}`);
     return;
   }
@@ -226,6 +256,8 @@ export async function runProfileImport(args: string[], call: ImportCall, target:
   await runImport(plan, receipt, call, r => saveReceipt(path, r));
   await report(receipt, path, f.json, global, scope);
   const s = summarize(receipt);
-  if (receipt.batches.some(b => b.state === 'pending')) setCliExitVerdict(10);
+  const pending = receipt.batches.some(b => b.state === 'pending');
+  if (piped && s.complete && !pending) rmSync(file, { force: true });
+  if (pending) setCliExitVerdict(10);
   else if (!s.complete || s.failed.length) setCliExitVerdict(1);
 }

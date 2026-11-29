@@ -104,10 +104,13 @@ function childReceipts(items: ImportItem[], out: Record<string, unknown>): Impor
   });
 }
 
+/** Codes a batch dry run refuses one item with (`items[N]: …`); an older brain refuses a facet it does not know this way. */
+const ITEM_REFUSALS = new Set(['invalid_params', 'profile_facet_unknown', 'profile_metric_reserved']);
+
 /**
  * Brings the receipt forward: polls pending items, then sends each batch never sent, saving the receipt after every
  * step. Stops at the first batch the brain refuses as a whole (its error is on the batch; later batches stay
- * not_started for a resume). A batch refused for one of its items (invalid_params or a write-gate hold naming items[N]) records that line
+ * not_started for a resume). A batch refused for one of its items (invalid_params, an unknown facet or a write-gate hold naming items[N]) records that line
  * as failed and sends the rest of the batch again under its own request id, so one bad line costs only itself; after a
  * hold the rest go one line at a time.
  * Returns the receipt.
@@ -135,7 +138,7 @@ export async function runImport(plan: ImportPlan, receipt: ImportReceipt, call: 
       } catch (e) {
         const error = errorOf(e);
         const hold = held(error.message);
-        const named = error.code === 'invalid_params' || hold ? /\bitems\[(\d+)\]/.exec(error.message) : null;
+        const named = ITEM_REFUSALS.has(error.code) || hold ? /\bitems\[(\d+)\]/.exec(error.message) : null;
         const bad = named ? Number(named[1]) : -1;
         if (bad < 0 || bad >= group.length) {
           if (refused.length || sent.length) batch.items = [...refused, ...sent].sort((a, b) => a.line - b.line);

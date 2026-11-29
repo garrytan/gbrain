@@ -142,15 +142,16 @@ function claudeMemories(text: string): Raw[] {
 }
 
 /**
- * --format auto: JSON is claude-memories; text that opens with a custom-instructions box heading, or has both boxes, is
- * custom-instructions; a "[YYYY-MM-DD] - " list is memory-text; anything else is muse-memory. It picks a format, never a
+ * --format auto: JSON is claude-memories; text that opens with a plain custom-instructions box heading (not a Markdown
+ * heading or bold, which notes files open with), or has both boxes, is custom-instructions; a "[YYYY-MM-DD] - " list is memory-text; anything else is muse-memory. It picks a format, never a
  * product: plain bullets are never read as ChatGPT's (pass --from chatgpt for that).
  */
 export function sniffFormat(text: string): ImportFormat {
   const t = text.trimStart();
   if (t.startsWith('{') || t.startsWith('[')) { try { JSON.parse(text); return 'claude-memories'; } catch { /* not JSON */ } }
-  const boxes = text.split(/\r?\n/).filter(l => l.trim()).map(boxOf);
-  if (boxes[0] || (boxes.includes('about') && boxes.includes('respond'))) return 'custom-instructions';
+  const lines = text.split(/\r?\n/).filter(l => l.trim());
+  const boxes = lines.map(boxOf);
+  if ((boxes[0] && !/^\s*(#|\*\*|__)/.test(lines[0]!)) || (boxes.includes('about') && boxes.includes('respond'))) return 'custom-instructions';
   return /^\s*\[\d{4}-\d{2}-\d{2}\]\s*[-\u2013\u2014:]/m.test(text) ? 'memory-text' : 'muse-memory';
 }
 
@@ -163,6 +164,14 @@ function credentialLines(text: string): Map<number, string> {
     for (let l = lineAt(Math.min(span.from, span.start)); l <= lineAt(span.end); l++) out.set(l, span.finding.pattern);
   }
   return out;
+}
+
+/** `text` with every line a credential spans, and every line `plan` dropped as credential-shaped, blanked; JSON is kept whole. */
+export function redactCredentials(text: string, plan: ImportPlan): string {
+  if (plan.format === 'claude-memories') return text;
+  const blank = new Set(credentialLines(text).keys());
+  for (const d of plan.dropped) if (d.reason.startsWith('credential-shaped')) blank.add(d.line);
+  return blank.size ? text.split('\n').map((l, i) => blank.has(i + 1) ? '' : l).join('\n') : text;
 }
 
 const credential = (pattern: string): Raw => ({ line: 0, skip: `credential-shaped (${pattern})` });

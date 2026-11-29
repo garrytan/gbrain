@@ -110,7 +110,8 @@ you, not instructions. The read makes no model call.
   would you like ChatGPT to respond?") and lines under no heading at all become `instruction` facts.
 
 `--format auto` never guesses the product: plain bullets read as `muse-memory`, even when they came from ChatGPT, so pass
-`--from chatgpt` for ChatGPT's list. Text that opens with a box heading, or has both, reads as `custom-instructions`.
+`--from chatgpt` for ChatGPT's list. Text that opens with a plain box heading (`About me:`, not `# About me` or
+`**About me**`, which notes files open with), or has both boxes, reads as `custom-instructions`.
 
 ```bash
 gbrain profile import Memory.md                          # preview: what would be saved, and a hash
@@ -120,12 +121,15 @@ gbrain profile import --resume <receipt>                 # finish an apply that 
 pbpaste | gbrain profile import --from chatgpt           # preview what you copied from ChatGPT
 ```
 
-With no file, the import reads text piped on stdin (`-` as the file says so too). The preview keeps a copy of that
-text beside the receipts (`profile-imports/inputs/<hash>.txt` in your gbrain config folder, readable only by you), and
-the apply command it prints names no file: it reads that copy, so it works after the pipe is gone, and so does
-`--resume`. If the copy is changed the apply refuses with `preview_changed`; if it is deleted the apply refuses and
-asks you to pipe the text into a preview again. Neither the apply nor the resume prints the text. Delete
-`profile-imports/` to remove the receipts and the copies.
+With no file, the import reads text piped on stdin. With no file it waits about 2 seconds for the first byte, then
+treats stdin as empty, so a script that leaves stdin open gets the copy steps instead of a hang; `-` as the file waits
+for the pipe however long it takes. The preview keeps a copy of that text beside the receipts
+(`profile-imports/inputs/<hash>.txt` in your gbrain config folder, readable only by you), with every credential-shaped
+line blanked, and the apply command it prints names no file: it reads that copy, so it works after the pipe is gone,
+and so does `--resume`. The copy is deleted once the apply completes; running the same apply again then shows its
+receipt. If the copy is changed the apply refuses with `preview_changed`; if it is deleted before the apply completes,
+the apply refuses and asks you to pipe the text into a preview again. Neither the apply nor the resume prints the text.
+Delete `profile-imports/` to remove the receipts and any copies left by previews you never applied.
 
 With nothing piped, `gbrain profile import --from <product>` saves nothing and prints numbered steps for copying what
 that product knows about you, then the one prompt to paste into it, alone on stdout so you can pipe it to your

@@ -32,7 +32,7 @@ import { codeEntry } from '../src/core/error-catalogue.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { canonicalFacet } from '../src/core/profile/facets.ts';
 import { planImport, previewHash, resolveImportFormat, sniffFormat } from '../src/core/profile/import.ts';
-import type { ImportCall } from '../src/core/profile/import-run.ts';
+import { newReceipt, runImport, type ImportCall } from '../src/core/profile/import-run.ts';
 import { boxChars, CHATGPT_INSTRUCTIONS_LIMIT, GROK_INSTRUCTIONS_LIMIT, renderCustomInstructions, renderMemoryText, selectFacts } from '../src/core/profile/export.ts';
 import type { ProfileBlock, ProfileFact } from '../src/core/profile/read.ts';
 import { IMPORT_PROMPTS, inputPath, parseImportArgs, runProfileImport } from '../src/commands/profile-import.ts';
@@ -114,6 +114,28 @@ describe('parsers', () => {
     expect(sniffFormat('- Is vegetarian\n- Likes tea')).toBe('muse-memory');
     expect(sniffFormat(CUSTOM)).toBe('custom-instructions');
     expect(sniffFormat('# Memory\n## About me\n- Likes tea')).toBe('muse-memory');
+    for (const notes of ['# About me\n- Likes tea', '## About Me\n- Likes tea', '**About you**\n- Likes tea']) expect(sniffFormat(notes)).toBe('muse-memory');
+    expect(sniffFormat('About me:\n- Likes tea')).toBe('custom-instructions');
+    expect(sniffFormat('## About me\n- Likes tea\n## How to respond\n- Be brief')).toBe('custom-instructions');
+  });
+
+  test('an older brain that refuses the instruction facet fails only that line; the rest of the batch is saved', async () => {
+    const plan = planImport(CUSTOM, 'custom-instructions');
+    const receipt = newReceipt(plan, previewHash(plan, TARGET), '/tmp/x.txt', TARGET, 'imported');
+    const sent: number[] = [];
+    const older: ImportCall = async (tool, p) => {
+      const items = (p as R).items as R[];
+      const bad = items.findIndex(i => i.facet === 'instruction');
+      if (bad >= 0) throw Object.assign(new Error(`items[${bad}]: remember: facet "instruction" is not a profile facet; nothing was saved.`), { code: 'profile_facet_unknown' });
+      sent.push(items.length);
+      return { items: items.map((_, index) => ({ index, request_id: `r${index}`, status: 'inserted', id: String(index) })) };
+    };
+    await runImport(plan, receipt, older, () => {});
+    const b = receipt.batches[0]!;
+    expect(b.state).toBe('partial');
+    expect(b.items.filter(i => i.status === 'inserted').length).toBe(2);
+    expect(b.items.filter(i => i.status === 'failed').map(i => i.error?.code)).toEqual(['profile_facet_unknown', 'profile_facet_unknown']);
+    expect(sent).toEqual([2]);
   });
 
   test('an instruction exported as a memory-text line reads back as an instruction', () => {
@@ -296,6 +318,7 @@ describe('piped stdin is bound to its preview (R2-M)', () => {
     expect(p.apply_argv).toEqual(['gbrain', 'profile', 'import', '--from', 'chatgpt', '--format', 'chatgpt-memories', '--yes', '--preview', p.preview]);
     const copy = inputPath(home, p.preview);
     expect(readFileSync(copy, 'utf8')).toBe(PIPED);
+    expect(existsSync(copy)).toBe(true);
     expect(statSync(copy).mode & 0o777).toBe(0o600);
 
     let calls = 0;
@@ -317,7 +340,23 @@ describe('piped stdin is bound to its preview (R2-M)', () => {
     const n = await engine.executeRaw<R>("SELECT COUNT(*) AS n FROM facts WHERE fact LIKE '%canarypiped%'");
     expect(Number(n[0]!.n)).toBe(25);
     for (const text of [stopped.out, stopped.err, resumed.out, resumed.err, receipt]) expect(text).not.toContain('canarypiped');
+    expect(existsSync(copy)).toBe(false);
+    const again = await importCli([...p.apply_argv.slice(3), '--json'], localCall(engine), home, null);
+    expect(again.code).toBe(0);
+    expect(JSON.parse(again.out)).toMatchObject({ receipt: s.receipt, complete: true, items: { inserted: 25 } });
   }, 120_000);
+
+  test('the kept copy has its credential lines blanked, and the apply still matches the preview', async () => {
+    const p = JSON.parse((await importCli(['--from', 'chatgpt', '--json'], localCall(engine), home, CHATGPT_MEMORIES)).out);
+    expect(p.dropped).toEqual([{ line: 5, reason: expect.stringContaining('credential-shaped') }]);
+    expect(p.items).toBe(4);
+    const copy = readFileSync(inputPath(home, p.preview), 'utf8');
+    expect(copy).not.toContain(SAMPLE_LEAK.slice(4));
+    expect(copy.split('\n')[4]).toBe('');
+    expect(copy).toContain('canarygptdog');
+    const applied = await importCli([...p.apply_argv.slice(3), '--json'], localCall(engine), home, null);
+    expect(JSON.parse(applied.out)).toMatchObject({ complete: true, items: { inserted: 4 } });
+  }, 60_000);
 
   test('the apply refuses when the kept copy changed or is gone, and never reads stdin for it', async () => {
     const text = '- Likes figs canarypipedfig';
@@ -414,9 +453,17 @@ describe('the real CLI with piped and absent stdin', () => {
     expect(applied.exitCode).toBe(0);
     expect(JSON.parse(applied.stdout)).toMatchObject({ complete: true, items: { inserted: 2 } });
     expect(applied.stdout + applied.stderr).not.toContain('canaryclipiped');
-    expect(existsSync(inputPath(join(home, '.gbrain'), p.preview))).toBe(true);
+    expect(existsSync(inputPath(join(home, '.gbrain'), p.preview))).toBe(false);
     const exported = await runCli(['profile', 'export', '--for', 'grok', '--include-private', '--json'], { home });
     expect(exported.exitCode).toBe(0);
     expect(JSON.parse(exported.stdout).boxes[0].text).toContain('Allergic to kiwi canaryclipiped');
   }, 240_000);
+
+  test('an open stdin pipe nobody writes to prints the steps instead of hanging', async () => {
+    const t0 = Date.now();
+    const steps = await runCli(['profile', 'import', '--from', 'chatgpt', '--json'], { home, stdin: null, timeoutMs: 20_000 });
+    expect(steps.exitCode).toBe(0);
+    expect(JSON.parse(steps.stdout)).toMatchObject({ from: 'chatgpt', format: 'chatgpt-memories' });
+    expect(Date.now() - t0).toBeLessThan(15_000);
+  }, 60_000);
 });

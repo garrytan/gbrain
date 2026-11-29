@@ -41,8 +41,8 @@ export interface CliSpawnOpts {
   home?: string;
   /** SIGTERM the child after this long (SIGKILL +2s later). Default 60000. */
   timeoutMs?: number;
-  /** Text piped to the child's stdin; without it stdin is /dev/null. */
-  stdin?: string;
+  /** Text piped to the child's stdin; null keeps an open pipe nothing writes to; without it stdin is /dev/null. */
+  stdin?: string | null;
 }
 
 /**
@@ -100,8 +100,8 @@ function buildEnv(opts?: CliSpawnOpts): Record<string, string> {
 
 // Wrapper exists so `Child` is the exact inferred Subprocess specialization
 // (stdout/stderr typed as ReadableStream) without naming Bun generics.
-function spawnChild(cmd: string[], env: Record<string, string>, cwd: string, stdin?: string) {
-  return Bun.spawn({ cmd, env, cwd, stdin: stdin === undefined ? 'ignore' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
+function spawnChild(cmd: string[], env: Record<string, string>, cwd: string, stdin?: string | null) {
+  return Bun.spawn({ cmd, env, cwd, stdin: stdin === undefined ? 'ignore' : stdin === null ? 'pipe' : new Blob([stdin]), stdout: 'pipe', stderr: 'pipe' });
 }
 type Child = ReturnType<typeof spawnChild>;
 
