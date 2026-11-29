@@ -1062,6 +1062,19 @@ describe('worker engines opened beside a shadowed primary (sync and import worke
     expect(owed).toEqual([5]); // owed through the same supervisor option the primary uses, never left only in the worker's memory
   });
 
+  test('more than 10,000 samples abandoned at the settle bound are recorded in batches of at most 10,000, not one flushed append per sample', async () => {
+    const calls: Array<{ reason: string; n: number }> = []; const lines: string[] = [];
+    const sampler = createWriteSampler({ rate: 1, random: () => 0, active: () => true, preimageTimeoutMs: 60_000, send: (line) => { lines.push(line); return true; },
+      lost: (reason, n = 1) => { calls.push({ reason, n }); return n <= 10_000; } }); // the recorder takes at most 10,000 samples in one call (recordLost) and refuses more
+    const engine = { transaction: () => new Promise<never>(() => {}) }; // a preimage read that never ends keeps each sample waiting, at no cost
+    const put = sampler.wrap('putPage', async () => ({}), { engine, inTransaction: false, mayWrite: () => true }) as (slug: string, page: unknown) => Promise<unknown>;
+    for (let i = 0; i < 10_001; i++) void put(`people/batch-cap-${i}`, { type: 'person', title: `Batch Cap ${i}`, compiled_truth: 'x' });
+    await sampler.settle(50);
+    expect(calls.length).toBe(2); // was 10,002: the whole batch was refused, then each sample was recorded alone (one append and two syncs each)
+    expect(calls).toEqual([{ reason: 'readback_abandoned', n: 10_000 }, { reason: 'readback_abandoned', n: 1 }]);
+    expect(lines).toHaveLength(0);
+  });
+
   test('a loss a worker\'s sampler could not record is carried by the next line its primary sends, after the worker is gone', async () => {
     const lines: string[] = []; let accept = false;
     const sampler = createWriteSampler({ rate: 1, send: (line) => { if (!accept) return false; lines.push(line); return true; }, active: () => true, lost: () => false });
