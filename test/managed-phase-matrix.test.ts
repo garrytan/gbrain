@@ -42,6 +42,7 @@ import { isolatedPersistencePostgres } from './helpers/persistence-postgres.ts';
 import { getPin, insertPin } from '../src/core/questions/store.ts';
 import { questionSlug } from '../src/core/questions/identity.ts';
 import { withEnv } from './helpers/with-env.ts';
+import { recordPeopleLabelConsent } from '../src/core/people/synthesize.ts';
 import { testBackends } from './helpers/test-backends.ts';
 
 const backends = testBackends();
@@ -380,6 +381,22 @@ const MATRIX: Record<CyclePhase, Entry> = {
     assert: async ({ engine, sourceId, result }) => {
       expect(result.details).toMatchObject({ pairs_found: 1, proposals_written: 1, deferred: 0 });
       expect(await engine.executeRaw("SELECT status FROM decide_proposals WHERE source_id=$1 AND sweep_id LIKE 'claim_conflicts:%'", [sourceId])).toEqual([{ status: 'pending' }]);
+    },
+  },
+  synthesize_people: {
+    config: { 'cycle.synthesize_people.enabled': 'true' },
+    seed: async ({ engine, sourceId }) => {
+      for (const [i, at] of [daysAgo(12), daysAgo(12), daysAgo(8), daysAgo(8), daysAgo(2)].entries()) {
+        await engine.executeRaw(`INSERT INTO facts(source_id,entity_slug,fact,kind,source,visibility,confidence,source_markdown_slug,created_at)
+          VALUES($1,'alice-example',$2,'fact','cli:extract-conversation-facts','private',0.9,$3,$4::timestamptz)`,
+          [sourceId, `Alice Example note ${i}`, `conversations/${at}/chat-example`, at]);
+      }
+      await recordPeopleLabelConsent(engine);
+    },
+    reply: () => JSON.stringify({ label: 'person', aliases: ['Alice'] }),
+    assert: async ({ engine, sourceId, result }) => {
+      expect(result.details).toMatchObject({ labelled: 1 });
+      expect(await engine.executeRaw("SELECT label FROM people_candidate_labels WHERE source_id=$1", [sourceId])).toEqual([{ label: 'person' }]);
     },
   },
   facts_drain: {

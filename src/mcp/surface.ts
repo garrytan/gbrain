@@ -173,7 +173,7 @@ export function parseAdvertiseFlag(args: string[]): McpSurface | null {
   const raw = inline !== undefined ? inline.slice('--advertise='.length) : args[idx + 1];
   if (raw === undefined || raw.startsWith('--') || !isMcpSurface(raw)) {
     throw opError('invalid_params', `gbrain serve --advertise takes verbs, starter or full${raw === undefined || raw.startsWith('--') ? '' : ` (got "${raw}")`}`,
-      'Run gbrain serve --advertise verbs (list the 7 memory verbs and request_tools), gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
+      'Run gbrain serve --advertise verbs (list the 7 memory verbs, correct and request_tools), gbrain serve --advertise starter or gbrain serve --advertise full. Every tool the surface allows stays callable.');
   }
   return raw;
 }
@@ -284,6 +284,7 @@ export const STARTER_CALLABLE_PARAMS: Readonly<Record<string, Readonly<Record<st
     grammar_diagnostics: 'The line-grammar findings for the page being read; put_page and capture receipts on starter point at it.',
   },
   edit_page: { within: 'Narrows an edit to the byte range a get_page window hands back as edit_target.' },
+  correct: { resume: 'A stopped correction\'s receipt names correct {receipt_id, resume: true} as its next call; it finishes only the uncommitted steps of a receipt this caller made.' },
   put_page: { drop_timeline: 'Confirms a timeline removal the starter schema already allows by omitting the section; put_page\'s own refusal names it.' },
   remember: {
     visibility: 'Already accepted per item in items, which starter lists; the segmented-entity refusal and the connection check pass it.',
@@ -524,15 +525,19 @@ export async function clientAdvertisedSurface(
 }
 
 /**
- * The tools to list: the callable set narrowed to the advertised surface
- * (never wider). A narrowed list always keeps request_tools when it is
- * callable: it is how an agent reaches the unlisted tools (the verbs surface
- * itself has none).
+ * Tools a narrowed list always keeps when they are callable. request_tools is
+ * how an agent reaches the unlisted tools; correct (GST-4058) is the only tool
+ * for a user's standing rule, and agents that never saw it fell back to
+ * remember plus forget. The verbs surface itself lists neither: it stays the
+ * seven frozen verbs.
  */
+const ALWAYS_LISTED: ReadonlySet<string> = new Set(['request_tools', 'correct']);
+
+/** The tools to list: the callable set narrowed to the advertised surface (never wider), plus ALWAYS_LISTED. */
 export function advertisedOps<T extends OperationMeta>(callable: T[], callableSurface: McpSurface, advertised: McpSurface | null): T[] {
   if (!advertised || !surfaceWiderThan(callableSurface, advertised)) return callable;
   const listed = new Set(filterOpsForSurface(callable, advertised).map(op => op.name));
-  return callable.filter(op => listed.has(op.name) || op.name === 'request_tools');
+  return callable.filter(op => listed.has(op.name) || ALWAYS_LISTED.has(op.name));
 }
 
 /**
@@ -612,6 +617,8 @@ export function effectiveSurfaceForClient(opts: {
  */
 export interface StdioSurfaceState {
   surface: McpSurface;
+  /** The surface the session started at (its registration); `surface` moves on a widen, this never does. */
+  readonly registered: McpSurface;
   readonly source: SurfaceSource;
   readonly readOnly: boolean;
   /** `mcp.allow_session_widen` as last resolved (boot, then each request_tools call). */
@@ -632,6 +639,7 @@ export function createStdioSurfaceState(
   };
   const state: StdioSurfaceState = {
     source: init.source,
+    registered: init.surface,
     readOnly: init.readOnly,
     widenAllowed: true,
     ...compute(init.surface),

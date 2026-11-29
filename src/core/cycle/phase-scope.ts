@@ -33,6 +33,7 @@ export const PHASE_SCOPE: Record<CyclePhase, PhaseScope> = {
   standing_questions: 'global',
   edge_contradictions: 'global',
   claim_conflicts: 'global',
+  synthesize_people: 'global',
   chronicle: 'global',
   facts_drain: 'global',
   embed: 'global',

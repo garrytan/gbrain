@@ -1,5 +1,7 @@
 # Usage: how gbrain-evals and gbrain's agent docs use the gbrain CLI and MCP
 
+> This map is not yet refreshed. It describes gbrain-evals at `cd447b3ae` and gbrain at `8bbfd0b5e8` (VERSION `0.60.733.0`, read on 2026-11-16), not current gbrain master `d97ddd139c`. The maps refreshed to `d97ddd139c` are listed in [README.md](README.md#reference-pins).
+
 Inputs: eval repo `gbrain-evals@cd447b3ae` (detached worktree, HEAD `cd447b3ae` "Release v0.10.237", read only); gbrain (`github.com/garrytan/gbrain`) (VERSION 0.60.733.0); inventories in `docs/research/rust-engine/data/`. Counts come from rg and small Python scans over the working trees. Scratch scripts and intermediate tables are in `scratch script ` (not in any repo). Nothing in either repo was modified.
 
 ## 0. Summary

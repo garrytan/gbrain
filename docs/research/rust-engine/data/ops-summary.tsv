@@ -94,6 +94,14 @@ storage_list	storage-list		read							storage		ro
 storage_register	storage-register		write	mut	localOnly	cliOnly						rw
 storage_update	storage-update		write	mut	localOnly	cliOnly						rw
 reveal_secret	reveal-secret		read							secrets	hidden	ro
+check_claims			read							search	hidden	ro
+correct			write	mut				starter		correct	hidden	rw
+policy_check	policy-check		read							agent-policy	hidden	ro
+agent_policy	agent-policy		read							agent-policy	hidden	ro
+capabilities			read							discovery		ro
+log_action	log-action		write	mut						action-ledger	hidden	rw
+ledger	ledger-totals		read							action-ledger	hidden	ro
+policy_reserve	policy-reserve		write	mut						agent-policy	hidden	rw
 submit_job			admin	mut						jobs		rw
 get_job			admin							jobs		rw
 wait_job			admin							jobs		rw
@@ -198,6 +206,10 @@ open_loops			read							loops		ro
 loops_close			write	mut						loops		rw
 loops_mute			write	mut						loops		rw
 loops_unmute			write	mut						loops		rw
+household_due			read					starter		household		ro
+household_add			write	mut						household		rw
+household_mark			write	mut						household		rw
+household_replace			write	mut	localOnly	cliOnly				household		rw
 questions_pin			write	mut						questions		rw
 questions_list			read							questions		ro
 questions_status			read							questions		ro
@@ -205,3 +217,9 @@ questions_refresh			write	mut						questions		rw
 questions_unpin			write	mut						questions		rw
 mute_notice			write	mut				starter		admin		rw
 learned	learned		read							insights		ro
+learned_keep	learned-keep		write	mut						insights		rw
+learned_undo	learned-undo		write	mut						insights		rw
+onboarding_status	onboarding-status		read							onboarding	hidden	ro
+onboarding_off	onboarding-off		write	mut						onboarding	hidden	rw
+propose_jobs	propose-jobs		read							onboarding	hidden	ro
+propose_decide	propose-decide		write	mut						onboarding	hidden	rw

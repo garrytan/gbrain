@@ -450,6 +450,7 @@ async function setConfigWithDecideHooks(engine: BrainEngine, key: string, value:
   await engine.setConfig(key, value);
   if (key === 'search.contextual_retrieval') console.log((await import('./config/contextual-mode-hint.ts')).contextualModeHint());
   if (key === 'auto_chronicle') await acknowledgeAutoChronicle(engine, value);
+  if (key === 'cycle.synthesize_people.enabled' && value === 'true') console.log(await (await import('../core/people/synthesize.ts')).recordPeopleLabelConsent(engine));
   if (!key.startsWith('decide.slots.')) return;
   try {
     const { printEffectiveModeLines } = await import('./decide.ts');
@@ -1029,7 +1030,7 @@ export async function runConfig(engine: BrainEngine, args: string[]) {
       if (hasStaleDbRow) {
         console.error(`[config] a stale DB-plane row holds '${redactConfigValue(key, String(dbVal))}', but nothing reads it; the runtime default applies. Remove it: gbrain config unset ${key}`);
       }
-      console.error(`Config key not found: ${key}`);
+      if (await (await import('./config/unset-default.ts')).reportUnsetKey(engine, key)) return;
       process.exit(1);
     }
   } else if (action === 'set' && key && value) {

@@ -1,5 +1,7 @@
 # Postgres features map
 
+> This map is not yet refreshed. It describes gbrain at `8bbfd0b5e8` (VERSION `0.60.733.0`, read on 2026-11-16), not current master `d97ddd139c`. The maps refreshed to `d97ddd139c` are listed in [README.md](README.md#reference-pins).
+
 This map lists every Postgres-specific feature gbrain uses: pgvector, full-text search, pg_trgm, JSONB, recursive CTEs, triggers, LISTEN/NOTIFY, advisory and row locks, the `SKIP LOCKED` job queue, RLS and roles, transactions and isolation, and runtime features. For each feature it gives the file paths, the behavior that depends on it, and candidate embedded Rust replacements with tradeoffs and parity risks.
 
 - Reference: `garrytan/gbrain` at commit `8bbfd0b5e8` (master, 2026-11-16). Every `path:line` citation is relative to the gbrain repo root at that commit.
