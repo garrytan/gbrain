@@ -17,7 +17,8 @@ import { performManagedSync } from '../src/core/persistence/sync-run.ts';
 import { performSync } from '../src/commands/sync/perform.ts';
 import { readGitSourceHolds } from '../src/core/persistence/sync-holds.ts';
 import { withCoordinatedWrite } from '../src/core/persistence/context.ts';
-import { ORIGIN_TWIN_REASON, slugPathOccupied } from '../src/core/persistence/origin-twins.ts';
+import { decideOriginTwins, ORIGIN_TWIN_REASON, readOriginClaimants, slugPathOccupied } from '../src/core/persistence/origin-twins.ts';
+import { addFolderRules } from '../src/commands/access-rules.ts';
 import { scanOriginTwins } from '../src/core/repair/origin-twins.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
 import { dropOriginIndex } from './helpers/origin-index.ts';
@@ -113,6 +114,22 @@ for (const backend of testBackends()) {
       await performSync(engine, OPTS as Parameters<typeof performSync>[1]);
       expect((await originHolds(engine)).map(hold => [hold.path, hold.meta.reason])).toEqual([[FILE, 'visibility_differs']]);
       expect(await row(engine, RAW)).toMatchObject({ source_path: FILE, deleted_at: null });
+    }), 180_000);
+
+    test('twins under different folder rules hold the group (visibility_differs), though both are restricted', () => brain(async ({ engine }) => {
+      expect((await performManagedSync(engine, OPTS)).status).toBe('first_sync');
+      const page = { type: 'concept' as const, title: 'Example', compiled_truth: 'A synthetic note.', timeline: '', frontmatter: {} };
+      await engine.transaction(tx => withCoordinatedWrite(tx, ['default'], async () => {
+        for (const slug of ['open/example', 'kept/example']) await tx.putPage(slug, { ...page, content_hash: crypto.randomUUID() }, { sourceId: 'default' });
+      }, TEST_WRITE_ATTRIBUTION));
+      const ids = (await engine.executeRaw<{ id: number }>('SELECT id FROM pages WHERE source_id=$1 AND slug = ANY($2::text[])', ['default', ['open/example', 'kept/example']])).map(r => Number(r.id));
+      const decide = async () => decideOriginTwins({ sourcePath: 'open/example.md', claimants: await readOriginClaimants(engine, 'default', ids), fileId: null });
+      expect(await decide()).toMatchObject({ verdict: 'resolve' });
+      await addFolderRules(engine, 'default', [
+        { id: 'open-notes', prefix: 'open/', readable_by: ['alice-example'] },
+        { id: 'kept-notes', prefix: 'kept/', readable_by: ['bob-example'] },
+      ], { apply: true, json: true });
+      expect(await decide()).toMatchObject({ verdict: 'hold', reason: 'visibility_differs' });
     }), 180_000);
 
     test('twins whose reader lists differ hold the file, though both are restricted', () => brain(async ({ engine, root }) => {
