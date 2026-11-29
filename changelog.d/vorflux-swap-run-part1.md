@@ -1,4 +1,4 @@
-**`gbrain engine swap --to rust --yes --expect <hash>` now moves a PGLite brain to the Rust engine, once the opt-in swap opens on Thu Dec 3.**
+**`gbrain engine swap --to rust --yes --expect <hash>` can now move a PGLite brain to the Rust engine, but this build refuses every run: the swap stays closed until the swap safety fixes ship.**
 
 <!-- behavior-change: engine_swap_run_part1 -->
 
