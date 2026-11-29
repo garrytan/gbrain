@@ -4507,7 +4507,7 @@ More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The Google sync gbrain onboard --propose ran failed for every connected Google source, so no new mail or calendar came in. | The run syncs each Google source the brain already has; a revoked sign-in, a Google quota, the time budget or another sync error stops it, and the stage reports which. | Run gbrain sync --source <id> to see the error in full (gbrain google setup signs in again), then run gbrain onboard --propose again. | agent | `repeat the read that failed` | 1 | yes |
+| The Google sync gbrain onboard --propose ran failed for every connected Google source, so no new mail or calendar came in. | The run syncs each Google source the brain already has; a revoked sign-in, a Google quota, the time budget or another sync error stops it, and the stage reports which. | Run gbrain sync --source <id> to see the error in full; gbrain google setup signs in again. Then run gbrain onboard --propose again. | agent | `repeat the read that failed` | 1 | yes |
 
 Reasons: `auth`, `quota`, `aborted`, `error`.
 

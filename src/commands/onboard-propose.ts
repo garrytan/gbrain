@@ -76,7 +76,7 @@ async function print(r: OnboardProposeResult, json: boolean): Promise<void> {
   if (json) { console.log(JSON.stringify(r, null, 2)); return; }
   for (const line of renderOnboardPropose(r)) console.log(line);
   const { renderProposeResult } = await import('./propose.ts');
-  if (!r.proposals.jobs.length) { console.log(`No jobs to propose from the last ${r.proposals.days} days yet. Connect more (gbrain google setup) or import sessions, then run gbrain onboard --propose again.`); return; }
+  if (!r.proposals.jobs.length) { console.log(`No jobs to propose from the last ${r.proposals.days} days yet. Connect more with gbrain google setup, or import sessions. Then run gbrain onboard --propose again.`); return; }
   console.log(renderProposeResult(r.proposals, r.list_id).join('\n'));
 }
 

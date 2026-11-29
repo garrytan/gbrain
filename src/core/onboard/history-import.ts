@@ -285,7 +285,7 @@ const BLOCKER_TEXT: Record<OnboardBlocker, string> = {
 
 const ineligible = (reason: OnboardBlocker) =>
   opError('onboard_import_ineligible', 'Local agent sessions are imported only into a personal brain with the conversation archive on, and ' + BLOCKER_TEXT[reason] + '; nothing was read or written.',
-    reason === 'archive_off' ? 'Turn the archive on with gbrain transcripts archive on, then run gbrain onboard --propose --import-history.' : 'Propose from what the brain already holds: gbrain propose.', { reason });
+    reason === 'archive_off' ? 'Turn the archive on with gbrain transcripts archive on. Then run gbrain onboard --propose --import-history.' : 'Propose from what the brain already holds: gbrain propose.', { reason });
 
 /** Why this run may not import the owner's sessions: historyBlocker, a brain that serves several people, or a mounted brain. */
 export async function onboardBlocker(engine: BrainEngine, brainId?: string): Promise<OnboardBlocker | null> {
