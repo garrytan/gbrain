@@ -11,7 +11,7 @@ import { storeMultiuser } from '../access-self-check.ts';
 import { servedMultiuserClient } from './remote-whole-ops.ts';
 
 type HttpEngine = { kind?: unknown; openStoreIfOpen?: (member: string) => object | null; capabilities?: ReadonlySet<string>;
-  ownerRole?: unknown; brainMultiuser?: unknown };
+  ownerRole?: unknown; brainMultiuser?: unknown; storeFor?: (member: string) => Promise<object> };
 
 /**
  * Which front with no store of its own serves this multi-user Rust brain over HTTP: `served` for a client of a brain
@@ -42,11 +42,17 @@ type SessionLike = import('../../../mcp/session-dispatch.ts').PrincipalSessionRu
  * Runs one HTTP tool call of a multi-user Rust brain in a principal session opened from `bearer` (I-6 steps 1-8): the
  * store admits only the owner's own key (A1); every other credential gets the session's one `permission_denied`, raised
  * inside the dispatcher so it answers in the usual error envelope, before any tool runs. The session is released when
- * the call ends. Off (`rustHttpServing` false), `fn` runs with no session, exactly as before.
+ * the call ends. Off (`rustHttpServing` false), `fn` runs with no session, exactly as before. A call that arrives while
+ * this process takes the brain over waits for the store, so it is gated as the store decides, never let through ungated.
  */
 export async function withHttpPrincipalSession<T>(engine: object, bearer: string | undefined, fn: (session: SessionLike | undefined) => Promise<T>,
   member?: { id?: unknown } | null): Promise<T> {
   const rust = engine as HttpEngine & { addon?: object };
+  // A process taking the brain over is already the owner but has no store yet, so neither a store nor a storeless front
+  // would decide: wait for the open, then decide on the store. A store that fails to open refuses with its own error.
+  if (rust.kind === 'rust' && rust.ownerRole === 'owner' && !rust.openStoreIfOpen?.('serveHttp') && rust.storeFor) {
+    try { await rust.storeFor('serveHttp'); } catch (error) { return fn({ run: () => Promise.reject(error) }); }
+  }
   if (!rustHttpServing(rust)) return fn(undefined);
   const store = rust.openStoreIfOpen?.('serveHttp');
   const front = store ? null : storelessFront(rust);
