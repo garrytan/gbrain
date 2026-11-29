@@ -572,8 +572,8 @@ export const MW_CASES: readonly MwCase[] = [
     needs: 'commit_log',
     members: ['putPage', 'transaction', 'readCommitLog', 'lastCommitPosition'],
     storeTests: {
-      runnable: ['c22_commit_position_strictly_increases', 'c22_commit_position_strictly_increases_multi_writer', 'c22_logged_single_writer_positions_have_index_zero_and_each_matches_a_record'],
-      pending: ['c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_multi_writer'],
+      runnable: ['c22_commit_position_strictly_increases', 'c22_commit_position_strictly_increases_multi_writer', 'c22_logged_single_writer_positions_have_index_zero_and_each_matches_a_record', 'c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_multi_writer'],
+      pending: [],
     },
     cells: {
       pglite: na('a SQL engine keeps no commit log: it refuses engine_capability_missing, reason commit_log'), postgres: na('a SQL engine keeps no commit log: it refuses engine_capability_missing, reason commit_log'),

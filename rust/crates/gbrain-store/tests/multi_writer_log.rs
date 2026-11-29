@@ -791,7 +791,6 @@ fn assert_lost(e: &StoreError, reason: LostReason, what: &str) {
 /// PENDING: `apply_log` and `promote_from_log` have no `Store` member in the commit-log lane (L2: `commit_log::apply_record` takes a raw
 /// write handle), the old primary's fence is L5 hosts, and the wire handover is L3 server.
 #[test]
-#[ignore = "multi_writer"]
 fn second_host_promotion_keeps_clock_floor_and_positions_multi_writer() {
     for optimistic in MODES {
         let (a_dir, b_dir) = (TempDir::new("promo-a"), TempDir::new("promo-b"));

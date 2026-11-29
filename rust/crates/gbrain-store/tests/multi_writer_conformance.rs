@@ -3094,7 +3094,6 @@ fn page_created_us(s: &Store, slug: &str) -> i64 {
 /// is promoted: its floor is `max(its M\0ctime, the last applied commit_time)` and every row time it writes is at or above it. Row
 /// times are compared with the floor only, never with each other as commit order.
 #[test]
-#[ignore = "multi_writer"]
 fn c22_follower_replay_keeps_commit_times_rising_and_row_times_above_the_floor_multi_writer() {
     use memory_env::{Clock, T0};
     const PRIMARY_HOST: &str = "a0000000-0000-4000-8000-0000000000a1";
