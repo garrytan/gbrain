@@ -605,7 +605,7 @@ export class Reconciler {
    * generation, so it no longer holds the deleted page's rows. At most `REPLACE_RETRIES` times; any other error, and the
    * last refusal, go to the caller unchanged.
    */
-  private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number, attempt = 0): Promise<{ rows: KeysetRow[]; hi: string | null; result: { repaired: number; displaced: number } }> {
+  private async repairInterval(relation: string, lo: string | null, after: readonly string[] | null, read: DigestPlan, size: number, attempt = 0): Promise<{ rows: KeysetRow[]; hi: string | null; result: { repaired: number; displaced: number; fingerprintError?: string } }> {
     const generation = nextGeneration();
     const rows: KeysetRow[] = await this.read((tx) => readKeysetRows(tx, read, after, size));
     // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
