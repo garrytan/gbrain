@@ -69,7 +69,7 @@ test/engine-parity/concept-rebuild.test.ts	4	0
 test/engine-parity/config-ingest.test.ts	9	0
 test/engine-parity/connect-gate.test.ts	7	0
 test/engine-parity/connector-attempts.test.ts	2	0
-test/engine-parity/connector-kind-refusals.test.ts	0	5
+test/engine-parity/connector-kind-refusals.test.ts	0	4
 test/engine-parity/connector-retry-rerun.test.ts	1	0
 test/engine-parity/connector-statements-on-rust.test.ts	14	0
 test/engine-parity/connector-sync-stamp.test.ts	2	0
@@ -246,6 +246,7 @@ test/engine-parity/managed-sync-pass-on-rust.test.ts	9	0
 test/engine-parity/managed-sync-run-on-rust.test.ts	11	0
 test/engine-parity/mcp-get-tags.test.ts	1	0
 test/engine-parity/meeting-pages.test.ts	1	0
+test/engine-parity/meetings-connector-sync-end-to-end.test.ts	2	0
 test/engine-parity/meetings-sync.test.ts	1	0
 test/engine-parity/memory-mutation-reads.test.ts	6	0
 test/engine-parity/memory-proposal-reads.test.ts	3	0

@@ -9,7 +9,7 @@
  * on, `gbrain engine swap --to rust --plan` shows a plan, reads a readiness criterion or writes anything for a brain
  * whose `persistence_brain.enabled` is true, when the refusal loses its reason, exit code, next step or guide anchor,
  * or when a managed brain with the switch off is refused; when a managed plan names any Rust known loss other than row
- * 70a, the managed connector sync of every kind but GitHub (rows 55a, 61a, 64 and 70 are closed, so `managed_known_losses`
+ * 70a, the managed connector sync of every kind the Rust engine does not serve yet (rows 55a, 61a, 64 and 70 are closed, so `managed_known_losses`
  * names row 70a only and the text plan has one "known loss" line, with the switch on or off, never "no loss") or an unmanaged plan starts carrying the field; and when `MANAGED_RUST_LOSSES` and the open
  * managed-mode rows of the RUST_ENGINE.md conflict table disagree (the table is read by its `#`, `Class` and `State`
  * headers; a synthetic table proves the check sees an open row and a mismatch). (3) No existing test sets managed
@@ -19,6 +19,8 @@
 import { readFileSync } from 'node:fs';
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { MANAGED_RUST_LOSSES } from '../src/core/engine-swap/plan.ts';
+import { connectorKindLabel, unservedManagedConnectorKinds } from '../src/core/persistence/connector-kind-stop.ts';
+import { CONNECTOR_SOURCE_KINDS } from '../src/core/persistence/connector-kinds.ts';
 import type { Capability } from '../src/core/engine-capabilities.ts';
 import { MULTIUSER_WITHHELD } from '../src/core/rust-engine/store-capabilities.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -48,17 +50,21 @@ async function swapPlan(engine: BrainEngine, json = true, env: Record<string, st
   return { code, stdout, error, statusReads };
 }
 
-/** A managed plan names one Rust known loss, row 70a (the managed connector sync of every kind but GitHub); rows 55a, 61a, 64 and 70 are closed. */
+/** A managed plan names one Rust known loss, row 70a (the managed connector sync of every kind the Rust engine does not serve yet); rows 55a, 61a, 64 and 70 are closed. */
 function expectNamedLosses(losses: unknown): void {
   expect(Array.isArray(losses)).toBe(true);
   const list = losses as string[];
   expect(list).toHaveLength(1);
   for (const closed of ['row 55a', 'row 61a', 'row 64', 'row 70 ', 'row 70)', 'row 70,', 'isMirrorOnlyPage', 'findLiveFileClaimants']) expect(list[0]).not.toContain(closed);
   expect(list[0]).toContain('row 70a');
-  // Every connector kind that refuses is named; GitHub syncs.
-  for (const kind of ['Google', 'meetings', 'Slack', 'iMessage', 'Apple Contacts']) expect(list[0]).toContain(kind);
+  // The refusing clause names exactly the kinds the served set leaves out (persistence/connector-kind-stop.ts); the rest sync.
+  const refusing = list[0]!.slice(0, list[0]!.indexOf(' stops before'));
+  const syncing = list[0]!.match(/A ([^.]*) connector source syncs on a Rust brain as on PGLite/)?.[1] ?? '';
+  const named = (text: string) => CONNECTOR_SOURCE_KINDS.filter(kind => new RegExp(`\\b${connectorKindLabel(kind)}\\b`).test(text));
+  expect({ refusing: named(refusing), syncing: named(syncing) }).toEqual({ refusing: unservedManagedConnectorKinds(),
+    syncing: CONNECTOR_SOURCE_KINDS.filter(kind => !unservedManagedConnectorKinds().includes(kind)) });
+  expect(unservedManagedConnectorKinds()).toEqual(['google', 'slack', 'imessage', 'apple-contacts']);
   expect(list[0]).toContain('connector-kind-stop.ts');
-  expect(list[0]).toContain('A GitHub connector source syncs on a Rust brain as on PGLite');
   expect(list[0]).toContain('nothing is fetched, admitted or written');
   expect(list[0]).toContain('Owner: lane LM, due 2026-12-18');
 }
@@ -177,7 +183,7 @@ describe(`engine swap refuses a managed brain only where Rust cannot hold it (${
     expect(run.code).toBe(0);
     expect(run.statusReads).toBe(1);
     expect(await persistenceSnapshot(engine)).toBe(before);
-    // RUST_ENGINE.md conflict rows 61a, 64 and 70 are closed; row 70a (the managed connector sync of every kind but GitHub) is the one open loss.
+    // RUST_ENGINE.md conflict rows 61a, 64 and 70 are closed; row 70a (the managed connector sync of every kind the Rust engine does not serve yet) is the one open loss.
     expectNamedLosses(JSON.parse(run.stdout).managed_known_losses);
     const text = await swapPlan(engine, false);
     expect(text.code).toBe(0);

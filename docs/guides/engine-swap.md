@@ -29,10 +29,10 @@ migrating it and reads whether the brain uses managed storage. The Rust engine h
 (`GBRAIN_RUST_MULTIUSER=1`, where its checkout locks are leases). A managed brain is refused with `engine_swap_refused`
 (reason `managed_storage`) only when the build's Rust engine does not serve managed mode. A managed brain gets its
 plan with a `managed_known_losses` list (one "known loss" line per entry in the text plan). It names one loss today
-([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict row 70a): `gbrain sync` of a Google, meetings, Slack, iMessage or
-Apple Contacts connector source refuses on a Rust brain before it asks the provider for anything, so nothing is fetched
-or written. PGLite and Postgres run every kind. A GitHub connector source syncs on a Rust brain as on PGLite (row 70,
-closed). A failing Git effect on a Rust brain retries and parks as on PGLite and Postgres
+([RUST_ENGINE.md](../designs/RUST_ENGINE.md) conflict row 70a): `gbrain sync` of a Google, Slack, iMessage or Apple
+Contacts connector source refuses on a Rust brain before it asks the provider for anything, so nothing is fetched or
+written. PGLite and Postgres run every kind. A GitHub connector source (row 70, closed) and a meetings connector source
+(row 70a, meetings closed) sync on a Rust brain as on PGLite. A failing Git effect on a Rust brain retries and parks as on PGLite and Postgres
 (row 55a, closed), removing a page in managed mode commits as on
 PGLite and Postgres (row 61a, closed), and a managed write on a rooted source no writer has claimed yet claims it and
 commits as on PGLite (row 64, closed). An unmanaged brain's plan does not carry the field. It reads the worktree
