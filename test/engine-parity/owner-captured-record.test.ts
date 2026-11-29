@@ -99,12 +99,7 @@ describe('engine parity: the owner\'s fact reads under a caller record captured 
       methods: ['putPage', 'insertFacts', 'listFactsSince', 'readBriefWorldFacts'], timeout: 300_000,
     }, async (engine, backend) => {
       const out = await underRecords(engine, backend, lineage);
-      // danaBefore lineage off = G5 shape (storePrivacyPolicy drops callerRecord); proven on 32e-b-5's merged tree, row 32e-b-5
-      const { danaBefore, ...owner } = out;
-      const { danaBefore: danaExpected, ...ownerExpected } = EXPECTED;
-      expect(owner).toEqual(ownerExpected);
-      if (!lineage) return owner;
-      expect(danaBefore).toEqual(danaExpected);
+      expect(out).toEqual(EXPECTED);
       return out;
     });
   }
