@@ -118,6 +118,7 @@ export const DOMAIN_OF: Record<string, string> = {
   'clearUnkeptChunkVectors': OOS.projectionRebuild,
   'countFactFingerprintLeftovers': OOS.factsPurge,
   'countLegacyDerivedPages': OOS.factsPurgeSites,
+  'countOwnWrites': OOS.lifecycle,
   'countPendingTextChunks': OOS.projectionRebuild,
   'countPurgeFingerprintResidue': OOS.factsPurgeSites,
   'countPurgeReviewRows': OOS.factPurgeSites,

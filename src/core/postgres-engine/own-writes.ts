@@ -258,7 +258,9 @@ export class OwnWriteCounter {
     if (!opts.pipelineFirst) return opts;
     const o = ((pool as Sql | null)?.options ?? {}) as unknown as { transaction_pipeline?: number; max_pipeline?: number };
     if (!((o.transaction_pipeline ?? 0) > (o.max_pipeline ?? 0))) return opts;
-    const { pipelineFirst: first, ...rest } = opts;
+    const first = opts.pipelineFirst;
+    const rest: TransactionOptions = { ...opts };
+    delete rest.pipelineFirst;
     let seen = false;
     return { ...rest, pipelineEarly: (text: string) => {
       if (ownStart(text)) return true;
