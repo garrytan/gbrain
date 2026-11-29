@@ -5,7 +5,8 @@
  * minions_migration` ran without the brain, so it reported "not applicable" while the full doctor warned.
  *
  * Protects: such a source owes no host work (the migration records no export stage for it, and a stored report from
- * before the fix no longer warns), a rootless source that holds a page still owes its export, and `--only
+ * before the fix no longer warns); once it holds a page, the recorded `no_pages` row warns again and a rerun asks for the
+ * export; and `--only
  * minions_migration` connects the brain like the full run. Seams: none; the real migration and doctor check on PGLite
  * always and Postgres with DATABASE_URL (test/postgres-unit-arms.txt).
  */
@@ -64,13 +65,18 @@ for (const { backend, databaseUrl } of arms) {
     }, 120_000);
     afterAll(async () => { await close(); });
 
+    const stored = (row: object) => engine.setConfig(REPORT_KEY, JSON.stringify({ version: 1, status: 'complete', pending_actions: [], permission_changes: [], sources: [row] }));
+    let recorded: object;
     const migrate = async () => (await withEnv({ GBRAIN_HOME: home }, () => runSharedSkillsMigration(ctxOf(engine)))).sources.find(s => s.source_id === SOURCE)!;
 
     test('owes no export, and a stored report from before the fix no longer warns', async () => {
       const row = await migrate();
       expect(row.stages.map(s => [s.stage, s.status, s.reason?.split(':')[0]])).toEqual([['inventory', 'complete', 'no_pages']]);
       expect(row.status).toBe('complete');
-      expect((await sharedSkillsHostWork(engine)).sources).not.toContain(SOURCE);
+      recorded = row;
+      await stored(recorded);
+      expect((await sharedSkillsHostWork(engine)).sources).toEqual([]);
+      expect(await hostWorkChecks(engine)).toEqual([]);
       await engine.setConfig(REPORT_KEY, staleReport);
       expect((await sharedSkillsHostWork(engine)).sources).toEqual([]);
       expect(await hostWorkChecks(engine)).toEqual([]);
@@ -78,6 +84,9 @@ for (const { backend, databaseUrl } of arms) {
 
     test('once it holds a page it owes the export again, and doctor warns', async () => {
       await engine.putPage('notes/first-day', { type: 'note', title: 'First day', compiled_truth: 'Archived notes.', timeline: '', frontmatter: {} }, { sourceId: SOURCE });
+      await stored(recorded);
+      expect((await sharedSkillsHostWork(engine)).sources).toEqual([SOURCE]);
+      expect(await hostWorkChecks(engine)).toHaveLength(1);
       const row = await migrate();
       expect(row.stages.map(s => [s.stage, s.status, s.reason?.split(':')[0]])).toEqual([['inventory', 'action_required', 'db_only_export_required']]);
       expect((await sharedSkillsHostWork(engine)).sources).toContain(SOURCE);

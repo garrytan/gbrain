@@ -13,7 +13,8 @@ import { createConnectorFixture, options, json, googleConfig, sourceCheckpoint, 
  *
  * Protects: the threads a walk landed below its floor persist with the cursor, so a backfill cut off by its deadline
  * on every sweep still passes the crowded second and finishes; a carried thread whose listed version changed is fetched
- * again; the carry is gone once the backfill is done. Seams: the real managed Gmail importer with a fake Gmail API,
+ * again; a thread with a later reply is carried by the message the window listed; the carry is gone once the backfill is
+ * done. Seams: the real managed Gmail importer with a fake Gmail API,
  * each sweep aborted after a fixed number of thread fetches; PGLite always and Postgres with DATABASE_URL
  * (test/e2e/google-gmail-backfill-crowded-second-10630.test.ts).
  */
@@ -27,18 +28,21 @@ const DAY = 86_400_000;
 const CROWDED_MS = NOW_MS - 50 * DAY;
 const PER_SWEEP = 60;
 const config = { ...googleConfig, g_services: 'gmail', g_history_days: 400 };
-type Thread = { tid: string; ms: number };
-/** 160 threads whose newest message is in one millisecond, plus 5 ordinary older threads below them. */
+type Thread = { tid: string; ms: number; replyMs?: number };
+/** 160 threads with a message in one millisecond, plus 5 ordinary older threads below them. */
 const THREADS: Thread[] = [
   ...Array.from({ length: 160 }, (_, i) => ({ tid: `17cc0000000c${String(i).padStart(4, '0')}`, ms: CROWDED_MS })),
   ...Array.from({ length: 5 }, (_, i) => ({ tid: `17cc0000000d${String(i).padStart(4, '0')}`, ms: NOW_MS - (60 + i) * DAY })),
 ];
+/** The same, with a later reply on 80 of the crowded threads: more than one sweep fetches, each newer than the floor. */
+const REPLIED: Thread[] = THREADS.map((t, i) => i < 80 ? { ...t, replyMs: NOW_MS - DAY - i * 1000 } : t);
 type GmailState = { gmail_backfill_done?: boolean; gmail_backfill_floor_ms?: number | null; gmail_floor_settled?: Record<string, Record<string, unknown>> };
 
-/** Fake Gmail whose sweep aborts after `limit` thread fetches; `versions` overrides a thread's newest message id. */
-function gmail(account: string, limit: number, abort: AbortController, versions: Map<string, string>) {
+/** Fake Gmail whose sweep aborts after `limit` thread fetches; `versions` overrides a thread's crowded message id. */
+function gmail(account: string, threads: Thread[], limit: number, abort: AbortController, versions: Map<string, string>) {
   const fetched = new Set<string>();
   const messageId = (t: Thread) => versions.get(t.tid) ?? `18f3f4a9b3d2${t.tid.slice(-5)}`;
+  const messages = (t: Thread) => [{ id: messageId(t), ms: t.ms }, ...(t.replyMs ? [{ id: `18f3f4a9b3d3${t.tid.slice(-5)}`, ms: t.replyMs }] : [])];
   const fetcher = async (url: string) => {
     const u = new URL(url);
     if (u.pathname.endsWith('/settings/sendAs')) return json({ sendAs: [] });
@@ -48,17 +52,18 @@ function gmail(account: string, limit: number, abort: AbortController, versions:
       const q = u.searchParams.get('q') ?? '';
       const after = Number(/after:(\d+)/.exec(q)?.[1] ?? -1);
       const before = Number(/before:(\d+)/.exec(q)?.[1] ?? Infinity);
-      const hits = THREADS.filter(t => Math.floor(t.ms / 1000) > after && Math.floor(t.ms / 1000) < before).sort((a, b) => b.ms - a.ms);
-      return json({ messages: hits.map(t => ({ id: messageId(t), threadId: t.tid })) });
+      const hits = threads.flatMap(t => messages(t).map(m => ({ ...m, threadId: t.tid })))
+        .filter(m => Math.floor(m.ms / 1000) > after && Math.floor(m.ms / 1000) < before).sort((a, b) => b.ms - a.ms);
+      return json({ messages: hits.map(m => ({ id: m.id, threadId: m.threadId })) });
     }
     const m = u.pathname.match(/\/users\/me\/threads\/([^/]+)$/);
     if (m) {
       fetched.add(m[1]!);
       if (fetched.size >= limit) abort.abort();
-      const t = THREADS.find(x => x.tid === m[1])!;
-      return json({ id: t.tid, messages: [{ id: messageId(t), threadId: t.tid, labelIds: [], internalDate: String(t.ms),
+      const t = threads.find(x => x.tid === m[1])!;
+      return json({ id: t.tid, messages: messages(t).map(msg => ({ id: msg.id, threadId: t.tid, labelIds: [], internalDate: String(msg.ms),
         payload: { mimeType: 'text/plain', headers: [{ name: 'From', value: 'Reminder Example <reminder@example.invalid>' },
-          { name: 'To', value: account }, { name: 'Subject', value: `Reminder ${t.tid}` }], body: { data: b64url(`Body ${t.tid}.`) } } }] });
+          { name: 'To', value: account }, { name: 'Subject', value: `Reminder ${t.tid}` }], body: { data: b64url(`Body ${msg.id}.`) } } })) });
     }
     return json({ error: { message: 'unexpected fixture route' } }, 400);
   };
@@ -71,23 +76,23 @@ async function gmailState(engine: BrainEngine, id: string): Promise<GmailState |
   return row?.completed_keys[0]?.state;
 }
 
-async function sweep(engine: BrainEngine, f: { id: string; dir: string }, versions = new Map<string, string>()) {
+async function sweep(engine: BrainEngine, f: { id: string; dir: string }, threads: Thread[], versions = new Map<string, string>()) {
   const cfg = parseGoogleSourceConfig(config, f.dir);
   const abort = new AbortController();
-  const run = gmail(cfg.account, PER_SWEEP, abort, versions);
+  const run = gmail(cfg.account, threads, PER_SWEEP, abort, versions);
   await runGoogleSync(engine, f.id, cfg, { ...options, signal: abort.signal }, run.fetcher).catch(() => undefined);
   await settleConnectorWrites(engine, f.id);
   return run.fetched;
 }
 
-test('#10630: a crowded second larger than one sweep still finishes over deadline-cut sweeps', async () => withEnv(env, async () => {
+test('#10630: a crowded second larger than one sweep, where more than a sweep of its threads have later replies, still finishes', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const f = await boundSource(engine, config);
     const seen = new Set<string>();
     const perSweep: number[] = [];
     let state: GmailState | undefined;
-    for (let run = 0; run < 8 && state?.gmail_backfill_done !== true; run++) {
-      const fetched = await sweep(engine, f);
+    for (let run = 0; run < 10 && state?.gmail_backfill_done !== true; run++) {
+      const fetched = await sweep(engine, f, REPLIED);
       for (const tid of fetched) seen.add(tid);
       perSweep.push(fetched.size);
       state = await gmailState(engine, f.id);
@@ -103,12 +108,12 @@ test('#10630: a crowded second larger than one sweep still finishes over deadlin
 test('#10630: a carried thread whose listed version changed is fetched again; unchanged carried threads are not', async () => withEnv(env, async () => {
   for (const engine of engines) {
     const f = await boundSource(engine, config);
-    const first = await sweep(engine, f);
+    const first = await sweep(engine, f, THREADS);
     const carried = Object.keys((await gmailState(engine, f.id))?.gmail_floor_settled?.gmail_backfill_floor_ms ?? {});
     expect(carried.length).toBeGreaterThan(0);
     expect(carried.every(tid => first.has(tid))).toBe(true);
     const changed = carried[0]!;
-    const second = await sweep(engine, f, new Map([[changed, '18f3f4a9b3d2ffff1']]));
+    const second = await sweep(engine, f, THREADS, new Map([[changed, '18f3f4a9b3d2ffff1']]));
     expect([...second].filter(tid => carried.includes(tid))).toEqual([changed]);
   }
 }), 600_000);

@@ -10,7 +10,7 @@ import { contentSetupKey, installPackagedSharedSkills, setupSharedBrainContent, 
 import type { DatabaseContentExportReceipt } from './migration-export.ts';
 import { inspectSharedMemberMigration, type SharedMemberMigration } from './migration-members.ts';
 import { sharedSkillSourcePolicyOrPreserve } from './setup-source-policy.ts';
-import { rootlessEmptySource } from './migration-host-work.ts';
+import { rootlessSourceContent } from './migration-host-work.ts';
 import { INVENTORY_LIMIT_CEILINGS, readInventoryLimits, type InventoryLimits } from './inventory-limits.ts';
 import { SHARED_SKILL_LIMITS } from './model.ts';
 
@@ -146,7 +146,7 @@ export async function runSharedSkillsMigration(ctx: OperationContext, options: {
         await pending('projection', sourcePolicy.reason);
         continue;
       }
-      if (await rootlessEmptySource(ctx.engine, source.id)) {
+      if (await rootlessSourceContent(ctx.engine, source.id) === 'empty') {
         row.stages.push({ stage: 'inventory', status: row.status, reason: 'no_pages: the source has no content root and holds no page, so there is nothing to export. '
           + 'Once it holds pages, run gbrain apply-migrations --migration 0.53.0 --yes again.' });
         await persist();

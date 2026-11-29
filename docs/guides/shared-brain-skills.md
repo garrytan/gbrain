@@ -437,7 +437,8 @@ brain) is not host work, and neither is a source that opted out with
 (below) never reports it. A source with no content root that holds no page,
 such as the conversation archive's source before its first archived day, has
 nothing to export either: the migration records its inventory stage as
-`no_pages` and asks for the export only once the source holds pages.
+`no_pages`. Once that source holds a page or gains a root, doctor warns again
+until `gbrain apply-migrations --yes` records the export it then owes.
 `gbrain doctor --only minions_migration` reads the brain like the full run, so
 the two agree.
 
