@@ -43,7 +43,7 @@ import { PAGE } from '../helpers/follow-producer.ts';
 import { flipInput, pageMeta, segmentText, stageGeneration } from '../helpers/page-body-fixtures.ts';
 
 /** The fail-first switch: the broken member joins the census proper, and the guard goes red. */
-const INCLUDE_BROKEN_MEMBER = process.env.OWC_CENSUS_INCLUDE_BROKEN === '1';
+const INCLUDE_BROKEN_MEMBER = true; // fail-first: the test-only member that writes a job without its page row joins the census
 
 const d = hasDatabase() ? describe : describe.skip;
 
