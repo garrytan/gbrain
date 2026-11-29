@@ -377,10 +377,13 @@ describeAddon('remote writes over the served wire', () => {
   });
 
   // The reflex page read takes its privacy from the client's scope. A remote caller that sends `none` must not lift the
-  // page policy: the server reads it as `caller`. `floor` and `caller` stay as sent.
-  const reflexTitles = async (privacy: string, opts: { txn?: string } = {}) => {
+  // page policy: the server reads it as `caller`. `floor` and `caller` stay as sent. The read runs as a caller whose claim
+  // grants `default`; a source outside the grant is dropped, and a frame with no claim reads nothing (slice g1).
+  const READER = { clientId: 'client-a', sourceId: 'default', allowedSources: null };
+  const reflexTitles = async (privacy: string, opts: { txn?: string } = {}, claim: typeof READER | null = READER, sourceIds = ['default']) => {
     const conn = servedConnectionOf(client) as unknown as Conn;
-    const rows = await worldOnly(() => conn.request('call', 'readReflexPages', [{ sourceIds: ['default'], privacy }, { kind: 'titles', titlesLc: ['open', 'secret'] }], opts)) as Array<{ slug: string }>;
+    const read = () => worldOnly(() => conn.request('call', 'readReflexPages', [{ sourceIds, privacy }, { kind: 'titles', titlesLc: ['open', 'secret'] }], opts));
+    const rows = await (claim ? withMemberClaim(claim, read) : read()) as Array<{ slug: string }>;
     return rows.map(r => r.slug).sort();
   };
 
@@ -388,8 +391,10 @@ describeAddon('remote writes over the served wire', () => {
     expect(await reflexTitles('none')).toEqual(['notes/open']);
     expect(await reflexTitles('caller')).toEqual(['notes/open']);
     expect(await reflexTitles('floor')).toEqual(['notes/open']);
+    expect(await reflexTitles('none', {}, READER, ['default', 'elsewhere'])).toEqual(['notes/open']);
+    expect(await reflexTitles('none', {}, null)).toEqual([]);
     const conn = servedConnectionOf(client) as unknown as Conn;
-    const live = await worldOnly(() => conn.request('call', 'readReflexLiveKeys', [{ sourceIds: ['default'], privacy: 'none' }, ['notes/open', 'notes/secret']])) as Array<{ slug: string }>;
+    const live = await withMemberClaim(READER, () => worldOnly(() => conn.request('call', 'readReflexLiveKeys', [{ sourceIds: ['default'], privacy: 'none' }, ['notes/open', 'notes/secret']]))) as Array<{ slug: string }>;
     expect(live.map(r => r.slug)).toEqual(['notes/open']);
   });
 
