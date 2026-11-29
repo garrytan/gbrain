@@ -11,8 +11,10 @@
  * --trace      a run of the served set gate on one route with the trace preload (scripts/served-remote-proof-trace.ts):
  *              <dir> holds the preload's *.jsonl files and the gate's summary.tsv (RUST_SERVED_SET_LOG_DIR). Repeat it
  *              for both routes (env, config).
- * --overrides  rows that name a held proof or an exclusion: member, status (held | excluded), owner, date, reason.
- *              Default: docs/research/served-remote-proof-overrides.tsv when it exists.
+ * --overrides  rows that name a held proof, an exclusion or a named difference: member, status (held | excluded |
+ *              difference), owner, date, case, reason. A row whose case is `-` sets the member's status (held, excluded);
+ *              a `difference` row, or a row that names one case, only adds a note: the member keeps the status its proof
+ *              gives it. Default: docs/research/served-remote-proof-overrides.tsv when it exists.
  * --out        where the TSV goes (default: stdout). A summary goes to stderr.
  * --check      with --out: fail when the file differs from what the tool writes now (nothing is written).
  *
@@ -233,6 +235,13 @@ function srcCallers(reader: ReturnType<typeof makeReader>, members: string[]): M
 
 const AREA_ALIASES: Record<string, string> = {};
 
+/** The pages-class members split into served-remote-pages-policy.test.ts (rank 1 of the accepted dated split, 2026-11-29). */
+const PAGES_POLICY = new Set(['getPageSealState', 'listExactIdentityCandidates', 'listIdentityDecisions', 'listNameVariantCandidates',
+  'listNameVariantCardCandidates', 'listRestrictedIdentityMembers', 'readGuestMarks', 'readPrivateOnlySlugs', 'readSeedTitleSlugs',
+  'readWriteVisibilityProbe']);
+
+interface Override { status: string; owner: string; date: string; case: string; reason: string }
+
 function main() {
   const args = parseArgs(process.argv.slice(2));
   const reader = makeReader(args.ref);
@@ -263,9 +272,18 @@ function main() {
   const callers = srcCallers(reader, remote);
 
   const overridesPath = args.overrides ?? (reader.read(DEFAULT_OVERRIDES) !== null ? DEFAULT_OVERRIDES : null);
-  const overrides = new Map(tsvRows(overridesPath ? (args.overrides ? readFileSync(args.overrides, 'utf8') : reader.read(overridesPath)) : null,
-    'member\tstatus\towner\tdate\treason').map(r => [r[0]!, { status: r[1]!, owner: r[2]!, date: r[3]!, reason: r[4] ?? '' }]));
-  for (const m of overrides.keys()) if (!remote.includes(m)) throw new Error(`overrides row ${m} is not a remote read`);
+  const overrides = new Map<string, Override[]>();
+  for (const r of tsvRows(overridesPath ? (args.overrides ? readFileSync(args.overrides, 'utf8') : reader.read(overridesPath)) : null,
+    'member\tstatus\towner\tdate\tcase\treason')) {
+    const o: Override = { status: r[1]!, owner: r[2]!, date: r[3]!, case: r[4] ?? '-', reason: r[5] ?? '' };
+    if (!remote.includes(r[0]!)) throw new Error(`overrides row ${r[0]} is not a remote read`);
+    if (!['held', 'excluded', 'difference'].includes(o.status)) throw new Error(`overrides row ${r[0]}: unknown status ${o.status}`);
+    const list = overrides.get(r[0]!) ?? overrides.set(r[0]!, []).get(r[0]!)!;
+    if (o.case === '-' && o.status !== 'difference' && list.some(x => x.case === '-' && x.status !== 'difference')) {
+      throw new Error(`overrides: ${r[0]} has two member status rows`);
+    }
+    list.push(o);
+  }
 
   const header = ['member', 'list', 'a1_status', 'proof', 'proof_basis', 'status', 'capability_class', 'store_members_file', 'proposed_test_file', 'owner', 'note'];
   const rows: string[][] = [];
@@ -321,7 +339,8 @@ function main() {
       if (traces.length > 0 && lead) notes.push(`static lead ${lead.file}:${lead.line} not confirmed by the trace`);
       else if (local) notes.push(`declared without a remote caller at ${local.file}:${local.line}`);
     }
-    const override = overrides.get(member);
+    const rowsFor = overrides.get(member) ?? [];
+    const override = rowsFor.find(o => o.case === '-' && o.status !== 'difference');
     let status: string;
     if (override?.status === 'held') status = 'held';
     else if (proof !== 'none' && basis.startsWith('traced')) status = 'proven';
@@ -330,7 +349,11 @@ function main() {
     else if ((callers.get(member) ?? []).length === 0) status = 'exclusion candidate';
     else status = 'unproven';
     if (override && status !== 'held' && status !== 'excluded') notes.push(`override ${override.status} ignored: the member is ${status}`);
-    if (override) notes.push(`${override.status} by ${override.owner} ${override.date}: ${override.reason}`);
+    for (const o of rowsFor) {
+      if (o.case === '-' && o.status !== 'difference') notes.push(`${o.status} by ${o.owner} ${o.date}: ${o.reason}`);
+      else if (o.case === '-') notes.push(`named difference (not a proof), owner ${o.owner} ${o.date}: ${o.reason}`);
+      else notes.push(`${o.status} case "${o.case}", owner ${o.owner} ${o.date}: ${o.reason}`);
+    }
     if (status === 'exclusion candidate') notes.push('no src file outside the engine implementations names it');
     if (status === 'proven') counts.proven++;
     else if (status === 'held') counts.held++;
@@ -338,7 +361,7 @@ function main() {
     else if (status === 'exclusion candidate') counts.exclusion++;
     else counts.unproven++;
     const cls = classes.get(member);
-    const area = AREA_ALIASES[cls?.cls ?? ''] ?? (cls?.cls ?? 'unclassified').replace(/_/g, '-');
+    const area = PAGES_POLICY.has(member) ? 'pages-policy' : AREA_ALIASES[cls?.cls ?? ''] ?? (cls?.cls ?? 'unclassified').replace(/_/g, '-');
     const proposed = status === 'proven' ? '-' : `test/engine-parity/served-remote-${area}.test.ts`;
     const owner = override?.owner ?? (status === 'proven' ? '-' : 'L3b');
     rows.push([member, handSet.has(member) ? 'HAND' : 'TYPED', a1, proof, basis, status, cls ? `${cls.group}/${cls.cls}` : 'unclassified',

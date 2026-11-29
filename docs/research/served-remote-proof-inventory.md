@@ -30,6 +30,16 @@ it by hand: `scripts/served-remote-proof-inventory.ts` writes it.
 - Held: `readBeliefCoverageEvents`, until L3's g1 change lands (L3 holds a red test and a grant filter for it). The
   trace saw it answered inside a compared case; the hold comes from
   [served-remote-proof-overrides.tsv](served-remote-proof-overrides.tsv).
+- Named difference (ruled 2026-11-29): `readGuestMarks` on a page id the caller may not read. Served refuses it
+  (`permission_denied` `read_out_of_scope`); in process the engine member returns the marks, because engine members are
+  not caller-scoped in process. The served guard is the contract, so this is recorded as a difference, not a proof. The
+  proof of `readGuestMarks` is a case on readable ids only.
+- Held case (2026-11-29): a remote member reads guest notes through `get_page`, `search` and `list_pages`, one of them
+  soft-deleted. Both served routes answer `engine_capability_missing` for all four reads, for two causes: the guest stamp
+  reads raw SQL (`src/core/guests/stamp-readable.ts:33`; the typed member comes with a trunk sync, then needs a guarded
+  remote-list row), and served refuses `readGuestMarks` on a soft-deleted guest page the caller may read, which
+  `loadGuestMarks` swallows (`src/core/guests/marker.ts:129-130`). The case is committed unchanged once both fixes are on
+  multiuser. Both rows are in the overrides file.
 - 19 unproven TYPED reads have no row in `a1-hand-reads.tsv` or `a1-arg-guards.tsv` (the `a1_status` column says
   `none`).
 - On both routes, no remote read was refused, and no answered remote read came from a hook or a plain `test()`.
@@ -49,11 +59,12 @@ it by hand: `scripts/served-remote-proof-inventory.ts` writes it.
    remote caller, and the harness requires the two answers to be equal.
 4. The proof cell is `file:line` of that case, preferring a case that names the member in its `methods`.
 5. A member that is not proven is `exclusion candidate` when no `src/` file outside the engine implementations names
-   it, else `unproven`. An overrides row with status `held` or `excluded` (with owner, date and reason) takes
-   precedence.
+   it, else `unproven`. An overrides row about the member (case `-`) with status `held` or `excluded` (with owner, date
+   and reason) takes precedence. A `difference` row, or a row that names one case, adds a note and leaves the status.
 6. The proposed test file for an unproven member is `test/engine-parity/served-remote-<capability class>.test.ts`, from
    the member-to-class maps in `src/core/rust-engine/members/*.ts`. The `store_members_file` column gives a finer split
-   for the big classes (the pages class has 29 unproven members).
+   for the big classes (the pages class has 27 unproven members). The 10 pages members of rank 1 of the dated split go
+   to `served-remote-pages-policy.test.ts`; the other 17 stay with `served-remote-pages.test.ts`.
 
 Limits of the proof:
 
