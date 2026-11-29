@@ -21,7 +21,7 @@ const RELATIONS: Readonly<Record<string, string>> = {
   boss: 'boss', manager: 'manager', cofounder: 'cofounder', 'co-founder': 'cofounder', roommate: 'roommate', therapist: 'therapist',
   'mother-in-law': 'mother-in-law', 'father-in-law': 'father-in-law', 'sister-in-law': 'sister-in-law', 'brother-in-law': 'brother-in-law',
 };
-const RELATION_RE = new RegExp(`\\b(?:my|our|the user'?s|user'?s)\\s+(?:(?:older|younger|little|big|late|ex-)\\s*)?(${Object.keys(RELATIONS)
+const RELATION_RE = new RegExp(`\\b(?:my|our|the user'?s|user'?s|(?:the )?user (?:and|with) (?:their|his|her))\\s+(?:(?:older|younger|little|big|late|ex-)\\s*)?(${Object.keys(RELATIONS)
   .sort((a, b) => b.length - a.length).map(r => r.replace(/-/g, '\\-')).join('|')})\\b`, 'gi');
 
 /** Capitalised words that open sentences or name no one: never a name on their own or inside one. */
@@ -78,6 +78,13 @@ export function nameMentions(claim: string): NameMention[] {
     if (rel) add({ key: 'relationship/' + rel, name: 'my ' + rel, kind: 'relationship' });
   }
   return [...out.values()];
+}
+
+/** The relationship a name key the extractor made from one names (`user-s-sister`, `my-dad`), or null. */
+export function relationshipOfKey(key: string): NameMention | null {
+  const m = /^(?:my|our|users?|the-users?)(?:-s)?-(.+)$/.exec(key);
+  const rel = m ? RELATIONS[m[1]!] : undefined;
+  return rel ? { key: 'relationship/' + rel, name: 'my ' + rel, kind: 'relationship' } : null;
 }
 
 /** The display name for a name key (`alice-example`): the capitalised spelling a claim uses, else the key in title case. */

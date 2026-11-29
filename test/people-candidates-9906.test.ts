@@ -17,7 +17,8 @@ import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
 import type { ExtractedFact } from '../src/core/facts/extract.ts';
 import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
-import { candidateId, listCandidates } from '../src/core/people/candidates.ts';
+import { candidateId, groupCandidateFacts, listCandidates, type CandidateFact } from '../src/core/people/candidates.ts';
+import { nameMentions } from '../src/core/people/names.ts';
 import { planPromote } from '../src/core/people/plan.ts';
 import { promote, readReceipt, undoPromote } from '../src/core/people/promote.ts';
 import { recordPeopleVerdict } from '../src/core/people/decisions.ts';
@@ -58,7 +59,7 @@ async function buildChatBrain(visibility: 'private' | 'world' = 'private') {
   await engine.setConfig('conversation_parser.llm_fallback_enabled', 'false');
   for (const chat of CHATS) {
     await engine.putPage(chat.slug, { type: 'conversation' as never, title: `Conversation ${chat.date}`, timeline: '', frontmatter: { date: chat.date },
-      effective_date: chat.date, effective_date_source: 'date',
+      effective_date: new Date(chat.date), effective_date_source: 'date',
       compiled_truth: chat.facts.map((f, i) => `**user** (${chat.date} 9:0${i} AM): ${f.fact}`).join('\n') }, { sourceId: SRC });
     await disposePersistenceConsumer(engine);
     const spy = spyOn(process.stderr, 'write').mockImplementation(() => true);
@@ -77,6 +78,18 @@ const quiet = async <T>(fn: () => Promise<T>) => {
   const spy = spyOn(process.stderr, 'write').mockImplementation(() => true);
   try { return await fn(); } finally { spy.mockRestore(); }
 };
+
+// Real extraction writes "User's sister" and keys some rows user-s-sister or user-s-father: one relationship, not three groups.
+test('a relationship groups across the extractor phrasings and its relationship-shaped name keys', () => {
+  expect(nameMentions('User and their sister are planning a trip.').map(m => m.key)).toEqual(['relationship/sister']);
+  expect(nameMentions("User's dad started learning to paint.").map(m => m.key)).toEqual(['relationship/father']);
+  const row = (id: number, fact: string, entity_slug: string | null) => ({ id, fact, entity_slug, page: 'conversations/c', conversation: 'conversations/c',
+    observed_at: '2026-03-01', visibility: 'private', user_attributed: true, path: entity_slug ? 'name_key' : 'mention', revision: 'r', dimension: null, superseded_by: null }) as CandidateFact;
+  const { groups } = groupCandidateFacts([row(1, "User's sister moved away.", null), row(2, "User's sister got a promotion.", 'user-s-sister'),
+    row(3, "User's father wants to visit.", 'user-s-father'), row(4, 'Maya Example closed the round.', 'maya-example')]);
+  expect([...groups.keys()].sort()).toEqual(['maya-example', 'relationship/father', 'relationship/sister']);
+  expect([...groups.get('relationship/sister')!.facts.keys()]).toEqual([1, 2]);
+});
 
 for (const backend of testBackends()) {
   describe(backend, () => {

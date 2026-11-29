@@ -1,0 +1,86 @@
+# People from your chats
+
+People you talk about keep turning up in the facts gbrain extracts from your chat transcripts ("Alice Example joined
+Acme Example", "my sister started a bakery"), but nobody made them a page, so those facts hang off a bare name.
+`gbrain people candidates` lists the people who come up often enough to deserve a page. You approve each one:
+`gbrain people promote` makes the page and moves the facts onto it, `reject` and `hold` set a name aside, and
+`undo` reverses a promote exactly. Nothing is created on its own.
+
+## Who can run it
+
+Only the brain's owner, at a shell on the brain host. MCP callers, remote and thin-client CLIs, and member launchers
+(`GBRAIN_ENFORCED_MEMBER`) are refused with `people_owner_only`. The tables behind it are readable by the brain's own
+database role only. It works the same on a brain with no git repository; on a brain with one, nothing it writes about
+private chat facts is committed to git.
+
+## Candidates
+
+```bash
+gbrain people candidates            # the default source
+gbrain people candidates --json     # evidence, digests and counts for scripts
+```
+
+A candidate is a name, a first name ("Carol") or a relationship ("my sister") that your chat facts mention in at least
+3 conversations, 5 facts and over 7 days, and that has no page yet. Each one shows its facts, the conversations they
+came from, any existing page with the same name, a model label if the [model check](#model-check) ran, and the digest
+promote needs. Names below the thresholds are counted, not listed. Change the thresholds with
+`gbrain config set people.candidates.min_conversations|min_facts|min_span_days <n>`. Listing is free and only reads.
+
+## Promote
+
+```bash
+gbrain people promote <candidate> --dry-run                 # shows the page and the facts it would move, plus a digest
+gbrain people promote <candidate> --expect <digest>         # does exactly what the dry run showed
+gbrain people promote <candidate> --into people/alice-example --alias "Alice" --expect <digest>
+gbrain people promote relationship/sister --slug people/dana-example --name "Dana Example" --expect <digest>
+```
+
+The dry run is the preview; the real run needs its digest and refuses with `preview_changed` if the facts moved since.
+Promote makes a person page, or with `--into` adds to a page you already have, and moves the listed facts onto it in
+one step. A first name or a relationship needs `--slug` and `--name`, because the right page name is yours to say.
+Aliases are added only when you pass `--alias`; a model's suggested aliases are shown, never applied.
+
+A page built from private chat facts is private and lives in the database only. Facts marked `world` never move onto
+a private page, and neither do lines the assistant or someone else said; they stay where they are and the preview says
+so. Each promote writes a receipt, printed at the end,
+which `undo` takes. If a promote stops partway (a crash, a pending write), running the same command again finishes it.
+
+## Reject and hold
+
+`gbrain people reject <candidate>` hides a name that is not a person worth a page (a product, a band, a support bot).
+`gbrain people hold <candidate>` marks a name two different people share: it then moves only with
+`--facts <id,id,...>` naming one person's rows, and never onto a page that would answer for both. Each verdict is a
+decision you reverse with `gbrain dedupe undo <decision id>`. A verdict about private facts stays in the database and
+names no one.
+
+## Undo
+
+```bash
+gbrain people undo <receipt>
+```
+
+Moves back the facts the promote moved, removes the aliases it added and deletes the page it created, if nothing
+changed them since; anything that changed is left alone and listed. When a moved fact was purged, the receipt is
+cleared with it and undo refuses with reason `purged`.
+
+## Unsettled promotes
+
+`gbrain doctor` reports `people_promotions_pending` when a promote stopped before it finished. Each one holds its
+candidate, so a second promote of it is busy (`people_promote_busy`). Finish it with the promote command doctor
+prints, or release it with `gbrain people undo <receipt>`.
+
+## Model check
+
+Off by default. When on, the `synthesize_people` step of the nightly cycle asks a small model to label each candidate
+(person, public figure, service contact, assistant, not a person) and suggest up to 3 aliases. Labels only inform the
+list; you still approve every page.
+
+```bash
+gbrain config set cycle.synthesize_people.enabled true
+```
+
+Turning it on prints which provider and model will receive each candidate's name and up to 8 of its facts, private
+ones included, and for which sources, and records your consent to exactly that. A different model, a new source or a
+recreated source sends nothing until you turn it on again. Spend is capped at $0.25 a day
+(`cycle.synthesize_people.max_daily_cost_usd`). Pick the model with `cycle.synthesize_people.model`.
+`cycle.synthesize_people.route batch` asks for the batch lane, which this build does not have, so the step skips.

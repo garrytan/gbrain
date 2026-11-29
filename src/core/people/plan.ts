@@ -91,8 +91,8 @@ function planDigest(p: Omit<PromotePlan, 'receipt_id' | 'digest' | 'blocked' | '
 const refuse = (reason: string, message: string, suggestion: string) => ({ reason, message, suggestion });
 
 async function personType(engine: BrainEngine, sourceId: string): Promise<{ type: string; types: string[] }> {
-  const r = await resolvePersonTypes(engine, [sourceId]).catch(() => null);
-  const types = r?.filter.per_source.find(s => s.source_id === sourceId)?.types ?? r?.filter.types ?? [];
+  const r = await resolvePersonTypes(engine, [sourceId]);
+  const types = r.filter.per_source.find(s => s.source_id === sourceId)?.types ?? r.filter.types ?? [];
   return { type: types.includes('person') || !types.length ? 'person' : types[0]!, types: types.length ? types : ['person'] };
 }
 
@@ -209,7 +209,7 @@ export async function planPromote(engine: BrainEngine, opts: PromoteOptions): Pr
     if (widen) block(refuse('readers_widen', `Promote refused: ${widen}.`, 'Leave this candidate, or merge into a page with the same or narrower readers.'));
   }
   const [labelRow] = await engine.executeRaw<{ suggested_aliases: unknown }>(`SELECT suggested_aliases FROM people_candidate_labels
-    WHERE source_id = $1 AND candidate_id = $2 AND evidence_hash = $3`, [opts.sourceId, c.candidate_id, c.evidence_hash]).catch(() => []);
+    WHERE source_id = $1 AND candidate_id = $2 AND evidence_hash = $3`, [opts.sourceId, c.candidate_id, c.evidence_hash]);
   const suggested = Array.isArray(labelRow?.suggested_aliases) ? (labelRow!.suggested_aliases as unknown[]).filter((a): a is string => typeof a === 'string') : [];
   const base = { source_id: opts.sourceId, source_incarnation: source?.incarnation ?? '', candidate_id: c.candidate_id, key: c.key, kind: c.kind, held: c.held,
     mode, target, target_revision: targetRevision, target_private: targetPrivate, title, type, aliases, moves, ineligible };

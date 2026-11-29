@@ -135,6 +135,8 @@ export const BRAIN_CHECK_NAMES: ReadonlySet<string> = new Set([
   'unwithdrawn_facts',
   'purged_page_facts',
   'loop_facts_drift',
+  // #9906: people promotes that stopped before their receipt settled (doctor/checks/people-promotions.ts).
+  'people_promotions_pending',
   'ontology_facts_fenced',
   'orphan_persistence_bindings',
   'foreign_ownership_marker',

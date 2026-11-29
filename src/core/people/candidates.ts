@@ -1,8 +1,8 @@
 /**
  * #9906: `gbrain people candidates`, the free, read-only list of people who keep coming up in a source's chat facts and
  * have no page. Computed on every read, never stored. Three discovery paths, one bounded read per source:
- * - name_key: live conversation facts saved under a bare name key with no page at that key (facts.unbacked_entity_keys,
- *   GBRA-574);
+ * - name_key: live conversation facts saved under a bare name key with no page at that key (facts.unbacked_entity_keys);
+ *   a key the extractor made from a relationship (`user-s-sister`) joins that relationship's group;
  * - mention: live conversation facts with no person, grouped by the free name-mention pass (names.ts), marked
  *   first_name_only or relationship when that is all the claim says;
  * - holding: rows a holding page (memory/unattributed) holds for a bare name key on a strict git-canonical source.
@@ -28,7 +28,8 @@ import { resolveStrictEntityReference, slugify } from '../entities/resolve.ts';
 import { ownerIdentity } from '../identity/owner.ts';
 import { ENTITY_LINKABLE_SQL } from '../facts/attribution.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
-import { displayName, isAssistantName, nameMentions, type CandidateKind } from './names.ts';
+import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
+import { displayName, isAssistantName, nameMentions, relationshipOfKey, type CandidateKind } from './names.ts';
 
 export const MIN_CONVERSATIONS_KEY = 'people.candidates.min_conversations';
 export const MIN_FACTS_KEY = 'people.candidates.min_facts';
@@ -164,7 +165,11 @@ export function groupCandidateFacts(facts: readonly CandidateFact[], deadline = 
   };
   let timedOut = false;
   for (const [i, f] of facts.entries()) {
-    if (f.entity_slug) { put(f.entity_slug, '', 'full_name', f); continue; }
+    if (f.entity_slug) {
+      const rel = relationshipOfKey(f.entity_slug);
+      if (rel) put(rel.key, rel.name, rel.kind, f); else put(f.entity_slug, '', 'full_name', f);
+      continue;
+    }
     if (i % 500 === 0 && Date.now() > deadline) { timedOut = true; break; }
     for (const m of nameMentions(f.fact)) put(m.key, m.name, m.kind, f);
   }
@@ -208,9 +213,10 @@ export async function duplicateCheck(engine: BrainEngine, c: Pick<PeopleCandidat
     if (list.length === 1) return { status: 'merge_suggestion', pages: list };
     if (list.length > 1) return { status: 'ambiguous', pages: list };
     const [near] = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.deleted_at IS NULL AND p.type = 'person'
-        AND similarity(lower(p.title), lower($2)) > 0.6 ORDER BY similarity(lower(p.title), lower($2)) DESC, p.slug LIMIT 1`, [c.source_id, c.name]).catch(() => []);
+        AND similarity(lower(p.title), lower($2)) > 0.6 ORDER BY similarity(lower(p.title), lower($2)) DESC, p.slug LIMIT 1`, [c.source_id, c.name]).catch((err: unknown) => { rethrowCapabilityRefusal(err); return []; }); // silent-read-ok: the near-name hint is optional (pg_trgm may be missing)
     return { status: 'new', pages: [], ...(near ? { near: near.slug } : {}) };
-  } catch {
+  } catch (err) {
+    rethrowCapabilityRefusal(err);
     return { status: 'check_incomplete', pages: [] };
   }
 }
