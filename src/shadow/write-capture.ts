@@ -335,18 +335,21 @@ export const boundedReadBack = (engine: BrainEngine, op: string, targets: PageRe
 
 const EXACT_BUILT_INS: ReadonlySet<object> = new Set([Date.prototype, Map.prototype, Set.prototype, ArrayBuffer.prototype, DataView.prototype,
   ...[Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array, Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array].map((t) => t.prototype)]);
+// A view is copied with these intrinsics only, never its own methods; one with any own symbol or one of these own names is not copied (the driver would use them).
+const VIEW_OWN = ['toJSON', 'toString', 'valueOf', 'slice', 'subarray', 'buffer', 'byteOffset', 'byteLength', 'length', 'constructor'];
+const TYPED_SLICE = Object.getPrototypeOf(Uint8Array.prototype).slice as (this: unknown) => unknown; const BUFFER_SLICE = ArrayBuffer.prototype.slice;
 
 /**
  * The argument list as the caller passed it, copied when the call is made, and whether the copy is whole. A call the hold point queues, and a sampled write whose
  * primary waits for its preimage read, run later than the caller made them, so a caller that changes its argument objects meanwhile must not change what they write.
  * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), Dates, Maps, Sets, buffers and typed arrays
  * of the built-in classes themselves (a subclass, or a Date, Map or Set with properties added, is not copied: it would lose what it adds). A buffer or typed array
- * is told by its prototype alone: its indexes are never walked, so a large one costs one byte copy, and a property added to one is not kept (the named residual).
+ * is told by its prototype and VIEW_OWN, never its indexes, so a large one costs one intrinsic byte copy; another added property is not kept (the named residual).
  * Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else (a class instance,
  * an object with getters, a value a read throws on) cannot be copied: it is passed as the caller gave it and the copy is not whole (`complete` false).
  * `pin`: a call that must wait with such arguments (TxScope.abandon cannot open a gate whose read is already running) takes a plain object with getters as it reads
  * now instead: a plain object holding each getter's value, read once. A class instance is never pinned (a copy would lose its private fields and internal slots):
- * the call waits with the caller's own object, and the copy is not whole.
+ * it alone stays the caller's own object, every other argument is still copied, and the copy is not whole.
  */
 export function copyArgs(args: unknown[], pin = false): { args: unknown[]; complete: boolean } {
   const seen = new Map<object, unknown>();
@@ -360,10 +363,11 @@ export function copyArgs(args: unknown[], pin = false): { args: unknown[]; compl
     // internal slots cannot be pinned. A promise is never copied.
     if (v instanceof Date || v instanceof Map || v instanceof Set || v instanceof ArrayBuffer || ArrayBuffer.isView(v) || v instanceof Promise) {
       const exact = Buffer.isBuffer(v) ? proto === Buffer.prototype : EXACT_BUILT_INS.has(proto);
-      if (!exact || (!ArrayBuffer.isView(v) && Reflect.ownKeys(v).length > 0)) { complete = false; return v; } // a view by its prototype only: its keys are its indexes
+      const view = ArrayBuffer.isView(v) && (Object.getOwnPropertySymbols(v).length > 0 || VIEW_OWN.some((k) => Object.hasOwn(v, k)));
+      if (!exact || view || (!ArrayBuffer.isView(v) && Reflect.ownKeys(v).length > 0)) { complete = false; return v; } // a view by its prototype and a closed list of own names, never its indexes
     }
     if (v instanceof Date) { const out = new Date(v.getTime()); seen.set(v, out); return out; }
-    if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : (v as unknown as { slice(): unknown }).slice(); seen.set(v, out); return out; }
+    if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : v instanceof DataView ? new DataView(Reflect.apply(BUFFER_SLICE, v.buffer, [v.byteOffset, v.byteOffset + v.byteLength]) as ArrayBuffer) : Reflect.apply(TYPED_SLICE, v, []); seen.set(v, out); return out; }
     if (v instanceof ArrayBuffer) { const out = v.slice(0); seen.set(v, out); return out; }
     if (v instanceof Map) { const out = new Map(); seen.set(v, out); for (const [k, x] of v) out.set(copy(k), copy(x)); return out; }
     if (v instanceof Set) { const out = new Set(); seen.set(v, out); for (const x of v) out.add(copy(x)); return out; }

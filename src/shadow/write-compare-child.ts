@@ -12,7 +12,7 @@ import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.
 import { configDir } from '../core/config.ts';
 import { safeCode } from './child-checks.ts';
 import { decodeValue, encodeValue } from './codec.ts';
-import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
+import { droppedWeight, ID_TARGET_WRITES, nothingToCompare, pageRefs, PILOT_WRITES, writeFamily, pageSet, readBack, readBackText, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, writeReturn, type PageRef, type StateColumnsRead, type WriteEvent, type WriteOutcome, type WriteTally } from './write-compare.ts';
 
 /** Columns the seed always reports as unmapped and the typed read-back never shows (rust/docs/store/seed.md, "Some unmapped columns are expected": `pages.generation`, the primary's cache clock, and `pages.content_author` / `content_author_hash`, who wrote the text, which no typed read returns). */
 const EXPECTED_UNMAPPED: ReadonlySet<string> = new Set(['generation', 'content_author', 'content_author_hash']);
@@ -154,6 +154,7 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       if (shed > 0) d.tally.note('uncomparable', 'send_shed', shed, false, shed, shedQ);
       // The serving process can only report what it saw itself; a verdict (`comparable`, `unexplained_difference`) is made here, from a replay.
       if (event.outcome === 'capability_missing' || event.outcome === 'uncomparable') { d.tally.note(event.outcome, event.family ?? event.reason, 1, false, 1, ownQ); return; }
+      if (!PILOT_WRITES.has(event.op)) { d.tally.note('capability_missing', writeFamily(event.op), 1, false, 1, ownQ); return; } // an op this build does not compare (an older build's pilot list) is never counted
       if (!event.pre || !event.args) { d.tally.note('uncomparable', 'no_sample', 1, false, 1, ownQ); return; }
       // A sample another build made (older or newer) reads back other fields: compared, an identical write would read as a difference.
       if (event.v !== WRITE_SAMPLE_FORMAT) { d.tally.note('uncomparable', 'sample_format', 1, false, 1, ownQ); return; }

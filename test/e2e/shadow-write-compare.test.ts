@@ -522,6 +522,32 @@ const ACME = 'companies/acme-example';
     expect(on.samples.find((s) => s[0] === 'setPageEmbeddingSignature')?.[1]).toBe('uncomparable'); // the read was abandoned: never compared
   }, 120_000);
 
+  // The residual is the class instance alone: the call's other arguments still wait as copied (ruling EMBER-lane12:1545-PST, A2).
+  test('(c3) a write holding a class instance and a plain row, made while a preimage read runs: a change to the plain row during the wait changes nothing it writes; only the class instance stays the caller\'s own', async () => {
+    const run = async (rate: 0 | 1) => {
+      const f = await fresh();
+      try {
+        const { wrapped, inbox } = rate ? prod(f.e) : { wrapped: f.e, inbox: [] as WriteEvent[] };
+        const { release, locker, reading } = await lockLinks(f.e, rate === 1);
+        await wrapped.transaction(async (tx: BrainEngine) => {
+          const gate = closeGate(tx);
+          if (rate) await untilAsync(reading);
+          const plain = { slug: ALICE, source_id: 'default', weight: 0.25 }; const row = new WeightRow(ACME, 'default', 0.75);
+          const call = tx.setEmotionalWeightBatch([plain, row as never]); plain.weight = 0.125; row.weight = 0.5;
+          release();
+          await Promise.all([gate, call]);
+        });
+        await locker;
+        if (rate) await until(() => ofOp(inbox, 'setEmotionalWeightBatch').length >= 1 && ofOp(inbox, 'setPageEmbeddingSignature').length >= 1);
+        return { weights: await weightsOf(f.e), samples: inbox.map((e) => [e.op, e.outcome ?? 'sample', e.reason ?? '']) };
+      } finally { await f.close(); }
+    };
+    const off = await run(0); const on = await run(1);
+    expect(off.weights).toEqual({ [ACME]: '0.75', [ALICE]: '0.25' });
+    expect(on.weights).toEqual({ [ACME]: '0.5', [ALICE]: '0.25' }); // the plain row waited as copied; the class instance is the named residual
+    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args']);
+  }, 120_000);
+
   /** Holds the links table from another connection, so a sampled write's preimage read is still running while the test acts; `release` lets it go. */
   const lockLinks = async (e: BrainEngine, on: boolean) => {
     let release!: () => void; const released = new Promise<void>((r) => { release = r; });

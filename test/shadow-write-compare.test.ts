@@ -28,12 +28,12 @@ import { encodeArgs } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { copyArgs, createWriteSampler } from '../src/shadow/write-capture.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
-import { droppedWeight, ID_TARGET_WRITES, MAX_DROPPED, lostPath, movedOutsideFootprint, nothingToCompare, owedPath, PILOT_WRITES, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
+import { droppedWeight, ID_TARGET_WRITES, MAX_DROPPED, writeFamily, lostPath, movedOutsideFootprint, nothingToCompare, owedPath, PILOT_WRITES, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, WRITE_SAMPLE_FORMAT, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { defineWriteCompareScenarios, fakeComparer, page, row5, settle, tallyOn, watchPreimage } from './helpers/shadow-write-compare-scenarios.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -2007,5 +2007,92 @@ describe('every compared write has an explicit way to name its pages', () => {
     expect(pageRefs('addLinksBatch', [[{ from_slug: 'notes/a', to_slug: 'notes/b' }, { from_slug: 'notes/c' }]])).toEqual([]);
     expect(pageRefs('softDeletePages', [['notes/a', 'notes/a'], { sourceId: 's1' }])).toEqual([{ source: 's1', slug: 'notes/a' }]);
     expect(pageRefs('putPage', ['', {}])).toEqual([]);
+  });
+});
+
+describe('the argument copy a held call waits with', () => {
+  class Payload { note = 'x'; }
+  test('an argument list with one value the copy cannot take is still copied around it: same length, that value the caller\'s own, every other value a copy', () => {
+    for (const pin of [false, true]) {
+      const plain = { slug: 'people/alice-example' }; const list = ['a', 'b']; const payload = new Payload();
+      const args: unknown[] = [plain, payload, list, 7];
+      const copied = copyArgs(args, pin);
+      expect(copied.complete).toBe(false);
+      expect(copied.args.length).toBe(args.length);
+      expect(copied.args[1]).toBe(payload); // the uncopyable value: the identical reference
+      expect(copied.args[0]).not.toBe(plain); expect(copied.args[0]).toEqual(plain);
+      expect(copied.args[2]).not.toBe(list); expect(copied.args[2]).toEqual(list);
+      expect(copied.args[3]).toBe(7);
+      plain.slug = 'companies/acme-example'; list.push('c');
+      expect(copied.args[0]).toEqual({ slug: 'people/alice-example' }); expect(copied.args[2]).toEqual(['a', 'b']);
+    }
+  });
+  test('when the copy throws, the call keeps the original list, unchanged', () => {
+    const plain = { slug: 'people/alice-example' };
+    const hostile = new Proxy({}, { ownKeys() { throw new Error('no keys'); } });
+    const args: unknown[] = [plain, hostile];
+    for (const pin of [false, true]) {
+      const copied = copyArgs(args, pin);
+      expect(copied.complete).toBe(false);
+      expect(copied.args).toBe(args);
+      expect(copied.args[0]).toBe(plain); expect(copied.args[1]).toBe(hostile); expect(args.length).toBe(2);
+    }
+  });
+  test('a typed array with its own slice is not copied: the call writes the bytes the driver reads from it, never what its slice returns', () => {
+    const v = new Uint8Array([1]); (v as unknown as { slice: () => Uint8Array }).slice = () => new Uint8Array([2]);
+    const copied = copyArgs(['a', v], true);
+    expect(copied.complete).toBe(false);
+    expect(copied.args[1]).toBe(v);
+    expect(Buffer.from(copied.args[1] as Uint8Array).toString('hex')).toBe(Buffer.from(v).toString('hex')); // 01, as with sampling off
+  });
+  test('a buffer or typed array with its own toJSON is not copied, so a JSON write of it reads as with sampling off', () => {
+    for (const v of [new Uint8Array([7]), Buffer.from([7])]) {
+      (v as unknown as { toJSON: () => string }).toJSON = () => 'own';
+      const arg = { meta: { blob: v } };
+      const copied = copyArgs([arg], true);
+      expect(copied.complete).toBe(false);
+      expect(JSON.stringify(copied.args[0])).toBe(JSON.stringify(arg)); // {"meta":{"blob":"own"}}
+      expect((copied.args[0] as typeof arg).meta.blob).toBe(v);
+    }
+  });
+  test('a typed array with an own symbol (Symbol.toPrimitive) or any name of the closed list is not copied', () => {
+    const sym = new Uint8Array([1]); (sym as unknown as Record<symbol, unknown>)[Symbol.toPrimitive] = () => 9;
+    expect(copyArgs([sym]).complete).toBe(false); expect(copyArgs([sym]).args[0]).toBe(sym);
+    for (const name of ['toJSON', 'toString', 'valueOf', 'slice', 'subarray', 'buffer', 'byteOffset', 'byteLength', 'length', 'constructor']) {
+      for (const v of [new Uint16Array([1, 2]), Buffer.from([1, 2]), new DataView(new ArrayBuffer(2))]) {
+        Object.defineProperty(v, name, { value: () => 0, configurable: true });
+        expect({ name, complete: copyArgs([v]).complete }).toEqual({ name, complete: false });
+      }
+    }
+  });
+  test('a plain buffer, typed array, subarray and DataView are copied with intrinsics: same prototype, same bytes, a new object over their own range', () => {
+    const base = new Uint8Array([1, 2, 3, 4, 5]);
+    const cases: ArrayBufferView[] = [Buffer.from([1, 2]), new Uint16Array([1, 2, 3]).subarray(1), new DataView(base.buffer, 1, 3), base.subarray(2)];
+    for (const v of cases) {
+      const copied = copyArgs([v]);
+      expect(copied.complete).toBe(true);
+      const out = copied.args[0] as ArrayBufferView;
+      expect(out).not.toBe(v); expect(Object.getPrototypeOf(out)).toBe(Object.getPrototypeOf(v));
+      expect(out.byteLength).toBe(v.byteLength);
+      expect(Buffer.from(out.buffer, out.byteOffset, out.byteLength).equals(Buffer.from(v.buffer, v.byteOffset, v.byteLength))).toBe(true);
+      expect(out.buffer).not.toBe(v.buffer);
+    }
+  });
+});
+
+describe('the child counts only the writes this build compares', () => {
+  test('a full sample of a write this build does not compare (an older build sampled softDeletePages) is capability_missing, never replayed or counted', async () => {
+    const dir = tmp();
+    const comparer = fakeComparer(dir);
+    const pre = { sources: [], pages: [], links: [] };
+    for (const op of ['softDeletePages', 'softDeletePage', 'stripStaleFrontmatterKeys']) expect(PILOT_WRITES.has(op)).toBe(false);
+    await settle(comparer, [
+      { t: 'write', op: 'softDeletePages', v: WRITE_SAMPLE_FORMAT, args: encodeArgs([['notes/a-example'], { sourceId: 'default' }]) as unknown[], pre, post: { pages: [null], links: [] } },
+      { t: 'write', op: 'stripStaleFrontmatterKeys', v: WRITE_SAMPLE_FORMAT, args: encodeArgs([['notes/a-example']]) as unknown[], pre, post: { pages: [null], links: [] } },
+    ]);
+    const counts = comparer.counts();
+    expect(counts).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 2 });
+    const families: Record<string, number> = {}; for (const op of ['softDeletePages', 'stripStaleFrontmatterKeys']) families[writeFamily(op)] = (families[writeFamily(op)] ?? 0) + 1;
+    expect(counts.capability_missing_by_family).toEqual(families);
   });
 });
