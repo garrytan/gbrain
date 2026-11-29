@@ -1,0 +1,6 @@
+# Held proofs and named exclusions for the served remote proof inventory (lane L3b); read by
+# scripts/served-remote-proof-inventory.ts. status: held (a proof waits on another lane's change) or excluded (the member
+# keeps no byte-compare row, for the named reason). Every row names its owner and the date it was set.
+# Keep rows sorted (LC_ALL=C) and unique.
+member	status	owner	date	reason
+readBeliefCoverageEvents	held	L3	2026-11-29	L3 has an unpushed g1 change on this member (red test 0db23853fa, then a grant filter); its proof is taken after that lands
