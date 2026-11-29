@@ -362,10 +362,10 @@ d('the seal change token on Postgres', () => {
       expect(await sealAt(basis)).toEqual({ refused: 'writes_since_verified' });
     }, 60_000);
 
-    // The comparison is stateless: a config write that lands after the second read's snapshot (while the child answers the
-    // digest) is not seen by that read, but the committed seal is then re-read by every later check, which compares the
-    // primary's config with the copy's again. The copy never applied the write, so the later check refuses.
-    test('a config write that lands while the second confirmation read waits on the child is refused at the next close and the next start', async () => {
+    // The copy is asked for its digest before the database's rows are read, so a config write that commits while the child
+    // answers is in the rows the read then takes. The copy never applied it, so the second confirmation read refuses and
+    // the seal is revoked instead of committed. Every later check also compares the two again, and refuses.
+    test('a config write that lands while the child answers the second confirmation digest revokes the seal instead of committing it', async () => {
       await engine.executeRaw(setting);
       const basis = (await readBasis())!;
       await copyNow();
@@ -382,8 +382,9 @@ d('the seal change token on Postgres', () => {
         }
         return inner(method, args);
       }) as never;
-      expect(await confirmSeal({ ...deps(), rpc })).toEqual({ doubt: null, basis });
-      expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'commitSeal']); // the write was not seen by that read
+      expect(await confirmSeal({ ...deps(), rpc })).toEqual({ doubt: null });
+      expect(calls.map((c) => c.method)).toEqual(['state', 'confirmSeal', 'revokeSeal']); // revoked, and never committed
+      expect(calls[2]!.args).toEqual({ reason: 'config_differs' });
       expect(digestCalls).toBe(2);
       expect(await configDigestNow()).not.toEqual(copy!); // the copy never applied it
       expect(await sealAt(basis)).toEqual({ refused: 'config_differs' });
