@@ -4,5 +4,6 @@
 - A shadow reconcile pass that read a slice of a table hanging off pages, while one of those pages was deleted and followed into the Rust copy, failed the whole pass with `page_not_found`. It now reads the slice again with a newer generation, up to three more times, and fails only if the store keeps refusing.
 - A full reconcile pass that failed (including a failed allocator check or probe, a watermark restore that failed or was refused, and a pass that skipped its restore because a write invalidated the watermark while it ran) waited for the hourly check before another try, and the copy stayed invalid meanwhile. It is now tried again after a minute, then two, four and eight, and at least every 15 minutes. The retry walks the whole brain again, and a full pass queued behind another no longer leaves the earlier pass's retry behind.
 - After a refused coverage restore, `gbrain engine shadow status` shows reconcile state error, and the pass does not count as clean.
-- A one-shot `gbrain engine shadow reconcile` that races a write now exits 1, not 0.
+- A one-shot `gbrain engine shadow reconcile` that races a write, or that has to move rows aside, now exits 1, not 0.
+- A full catch-up pass that had to move rows aside no longer counts as a clean pass; `gbrain engine shadow status` shows reconcile state error for it.
 - A full pass still skips rows whose sort key it cannot verify; they do not count against a clean pass. Owner: this lane; ruling or fix by 6 PM PST Fri Dec 4.
