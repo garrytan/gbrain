@@ -52,6 +52,29 @@ export function setLocalWriterRegistrationPending(brain: string, lane: 'cli' | '
   if (lanes.size > 0) pendingRegistrations.set(brain, lanes); else pendingRegistrations.delete(brain);
 }
 export function pendingLocalWriterLanes(brain: string): Array<'cli' | 'stdio'> { return [...(pendingRegistrations.get(brain) ?? [])].sort(); }
+/**
+ * Whether `lane`'s registration on this brain waits on an engine swap fence: in this process (the serve), or, for a
+ * CLI-side Rust engine that reaches the serve as its owner client, in the serve, which reports the waiting lanes on its
+ * persistence socket (`local_writers_pending`, persistence/ipc.ts). Read only when the file or row is missing, so a
+ * registered writer never pays for it. A socket that does not answer, or answers for another brain, means not pending:
+ * the caller keeps its old answer.
+ */
+async function registrationPending(engine: LocalWriterEngine, brain: () => Promise<string>, lane: 'cli' | 'stdio'): Promise<boolean> {
+  if (pendingRegistrations.size > 0 && pendingRegistrations.get(await brain())?.has(lane)) return true;
+  const client = engine as { kind?: unknown; ownerRole?: unknown; databasePath?: unknown };
+  if (client.kind !== 'rust' || client.ownerRole !== 'client' || typeof client.databasePath !== 'string') return false;
+  try {
+    // Loaded only on this missing-registration path, so a registered writer never loads the owner probe.
+    const { residentPersistenceSocketPath } = await import('./resident-owner.ts');
+    const { requestPersistenceCapabilities } = await import('./ipc.ts');
+    const socketPath = residentPersistenceSocketPath('rust', { engine: 'rust', database_path: client.databasePath });
+    if (!socketPath) return false;
+    const capability = await requestPersistenceCapabilities(socketPath, 1_000);
+    return capability.brain_id.toLowerCase() === (await brain()).toLowerCase() && capability.local_writers_pending?.includes(lane) === true;
+  } catch {
+    return false;
+  }
+}
 const defaultGrant = (): LocalGrant => ({ sourceIds: ['*'], operations: null, scopes: ['read', 'write'], slugPrefixes: null });
 export function persistenceHome(): string { return join(configDir(), 'persistence'); }
 
@@ -394,7 +417,7 @@ export async function readLocalWriter(engine: LocalWriterEngine, lane: 'cli' | '
   const brain = await brainIdentity(engine);
   const path = join(persistenceHome(), `${brain}.${lane}.json`);
   if (!existsSync(path)) {
-    if (pendingRegistrations.get(brain)?.has(lane)) throw localWriterRegistrationPending(lane);
+    if (await registrationPending(engine, () => Promise.resolve(brain), lane)) throw localWriterRegistrationPending(lane);
     throw new OperationError('writer_registration_required', 'This installation has no local writer registration.', 'Register it locally, or use authenticated HTTP access.');
   }
   const local = JSON.parse(readFileSync(path, 'utf8')) as LocalRegistration;
@@ -404,7 +427,7 @@ export async function readLocalWriter(engine: LocalWriterEngine, lane: 'cli' | '
 export async function verifyLocalWriter(engine: LocalWriterEngine, local: LocalRegistration, lock = false): Promise<{ principal: Principal; grant: LocalGrant; remote: boolean }> {
   const read = () => engine.readLocalWriterRow(local.id, { lock });
   const row = lock ? await read() : await requestMemo(engine, `writer:${local.id}`, read);
-  if (!row && pendingRegistrations.size > 0 && pendingRegistrations.get(await brainIdentity(engine))?.has(local.lane)) throw localWriterRegistrationPending(local.lane);
+  if (!row && await registrationPending(engine, () => brainIdentity(engine), local.lane)) throw localWriterRegistrationPending(local.lane);
   return verifiedFromRow(local, row);
 }
 function verifiedFromRow(local: LocalRegistration, row: LocalWriterRow | undefined): { principal: Principal; grant: LocalGrant; remote: boolean } {

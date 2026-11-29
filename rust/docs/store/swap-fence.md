@@ -78,7 +78,10 @@ retryable error after the fence lifts (a busy registration lock) keeps the lane 
 non-retryable one ends that lane with one line, and serve keeps running. While a
 lane waits, a caller of that lane is refused `writer_registration_pending` (retryable, nothing written): the serve
 reports the waiting lanes in its persistence capabilities, so a CLI with no credential file yet is told to retry, and
-the serve's own check refuses the same way. That refusal lasts up to about a second after the accept.
+the serve's own check refuses the same way. A CLI command that checks its own writer as the serve's owner client
+(`gbrain repair file-drift`, the keep_db admission; `src/core/persistence/identity.ts` `readLocalWriter`) reads the
+same capability when its file or row is missing, and refuses the same way. That refusal lasts up to about a second
+after the accept.
 
 ## Raw write handles that are not fenced
 
