@@ -184,9 +184,10 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * store-members/**, store-codec.ts, members.ts). It is an epoch input: bump it with any change to that mapping.
  * test/shadow-evidence.test.ts pins it to a digest of those files, so a change that forgets to bump it fails CI. It is also bumped when
  * the follower's coverage rules change, so evidence an older follower collected stops counting (45: a followed write is sent at once, and
- * a write that deletes rows names them by its selector, not by rows it read first).
+ * a write that deletes rows names them by its selector, not by rows it read first; 51: the same rules on top of master's adapter 46, and a
+ * followed write counts once, at its commit; other values from 47 to 53 are taken or held by other branches).
  */
-export const SHADOW_ADAPTER_VERSION = 45;
+export const SHADOW_ADAPTER_VERSION = 51;
 
 /** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
 export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {

@@ -74,7 +74,7 @@ export const WRITE_MEMBERS: ReadonlySet<string> = new Set([
   'removeLink', 'removeLinksByPagesAndSource', 'removeTag', 'replaceDerivedLinks', 'replaceDerivedLinksBatch',
   'resolveTake', 'restorePage', 'retireSegmentDerivations', 'revertToVersion', 'rewriteLinks', 'sealChunks',
   'sealSegmentedPage', 'setBodyStagingState', 'setConfig', 'setDecideCalibrationRetired', 'setEmotionalWeightBatch',
-  'setPageAliases', 'setPageEmbeddingSignature', 'softDeletePage', 'softDeletePages', 'stageManifestRows',
+  'setChunkerVersion', 'setPageAliases', 'setPageEmbeddingSignature', 'softDeletePage', 'softDeletePages', 'stageManifestRows',
   'stageSegmentChunks', 'stageSegmentTexts', 'storeDecideQualification', 'stripStaleFrontmatterKeys',
   'supersedeTake', 'sweepContradictionCache', 'sweepDreamVerdicts', 'transitionDecideProposal',
   'transitionDecideReviewProposal', 'unsetConfig', 'updatePageContextualRetrievalState', 'updateSlug',
