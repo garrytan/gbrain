@@ -14,10 +14,9 @@
  *  - Why existing coverage misses it: backlinks-type-exists-gbra449.test.ts checks which types a refusal names, and
  *    its unknown-type reads all target a readable page.
  *  - Seam: none. Real engines, through the operation handler and the MCP dispatcher. The target lookup is the typed
- *    member `listReferrerTargetSources(slug, sources, { excludePrivate })`, which every arm serves, Rust included. On
- *    the Rust arm the second case stops on `countPagesBy`'s `untrusted` option (an unknown type on a readable target
- *    names the visible types), pinned in test/rust-stop-pins/lane-5.tsv. The MCP case compares the hidden and missing
- *    answers byte for byte on every arm.
+ *    member `listReferrerTargetSources(slug, sources, { excludePrivate })`, which every arm serves, Rust included, as
+ *    it serves `countPagesBy`'s `untrusted` option (an unknown type on a readable target names the visible types).
+ *    The MCP case compares the hidden and missing answers byte for byte on every arm.
  */
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
