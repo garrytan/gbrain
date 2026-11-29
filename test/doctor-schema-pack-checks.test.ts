@@ -72,6 +72,9 @@ const throwingEngine = {
   countPagesByTypeAndOwner: async () => {
     throw new Error('boom-executeRaw');
   },
+  listSchemaPackSourceOverrides: async () => {
+    throw new Error('boom-executeRaw');
+  },
   executeRaw: async () => {
     throw new Error('boom-executeRaw');
   },

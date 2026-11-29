@@ -109,14 +109,12 @@ for (const backend of testBackends()) {
 
     test('a failing adopted-pack read exempts nothing and is a note, not a check error', async () => {
       await adoptPack('shared-skills', await addSource('shared-skills'));
+      // Doctor reads adopted packs through the typed member (not executeRaw), so the fake fails that member.
       const failing = new Proxy(engine, {
         get(target, prop, receiver) {
           const value = Reflect.get(target, prop, receiver);
-          if (prop !== 'executeRaw') return typeof value === 'function' ? value.bind(target) : value;
-          return async (sql: string, params?: unknown[]) => {
-            if (sql.includes('FROM shared_skill_packs')) throw Object.assign(new Error('permission denied for table shared_skill_packs'), { code: '42501' });
-            return (value as BrainEngine['executeRaw']).call(target, sql, params);
-          };
+          if (prop !== 'listAdoptedSkillPackSourceIds') return typeof value === 'function' ? value.bind(target) : value;
+          return async () => { throw Object.assign(new Error('permission denied for table shared_skill_packs'), { code: '42501' }); };
         },
       }) as BrainEngine;
       const result = await checkSyncFreshness(failing);

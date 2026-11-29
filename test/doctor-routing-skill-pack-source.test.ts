@@ -111,8 +111,9 @@ describe('checkSourceRoutingHealth on a schema without shared skills', () => {
   test('keeps the zero-page warning', async () => {
     const preSharedSkills = {
       ...stubSourceMembers([{ id: 'skills' }]),
+      // The adopted-pack lookup is a typed member; on a schema without shared skills it fails with 42P01.
+      listAdoptedSkillPackSourceIds: async () => { throw Object.assign(new Error('relation "shared_skill_packs" does not exist'), { code: '42P01' }); },
       executeRaw: async (sql: string) => {
-        if (/shared_skill_packs/.test(sql)) throw Object.assign(new Error('relation "shared_skill_packs" does not exist'), { code: '42P01' });
         if (/FROM pages/.test(sql)) return [{ n: '0' }];
         return [];
       },
