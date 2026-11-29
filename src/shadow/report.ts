@@ -8,7 +8,7 @@ import { mkdirSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { buildBenchStatus, renderBenchStatus, type BenchStatus } from './bench.ts';
 import { SHADOW_OUTCOMES, type ShadowOutcome } from './classify.ts';
-import { buildEvidenceStatus, renderEvidenceStatus, type EvidenceStatus } from './evidence.ts';
+import { buildEvidenceStatus, renderEvidenceStatus, swapReadinessMinimum, type EvidenceStatus } from './evidence.ts';
 import { readFaults, readShadowSummary, type ShadowFault, type ShadowSummary } from './ledger.ts';
 import { storageLine, storageReport, type StorageReport } from './managed-gate.ts';
 import type { ShadowState } from './state.ts';
@@ -121,7 +121,7 @@ export function buildProvisionalReport(dir: string, brain: string, state: Shadow
     children: summary.children,
     recent_faults: readFaults(dir, 10),
     seed,
-    evidence: buildEvidenceStatus({ dir, now }),
+    evidence: buildEvidenceStatus({ dir, now, ...swapReadinessMinimum(now, state?.storage?.managed) }),
     bench: buildBenchStatus({ dir, primaryEngine: state?.primary_engine ?? null }).bench,
   };
 }

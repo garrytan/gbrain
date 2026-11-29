@@ -1,5 +1,7 @@
 # Test suites
 
+> This map is not yet refreshed. It describes gbrain at `8bbfd0b5e8` (VERSION `0.60.733.0`, read on 2026-11-16), not current master `d97ddd139c`. The maps refreshed to `d97ddd139c` are listed in [README.md](README.md#reference-pins).
+
 Research map for the Rust port. Reference: [garrytan/gbrain](https://github.com/garrytan/gbrain) at `origin/master` commit `8bbfd0b5e8` (package version 0.60.733.0), read on 2026-11-16. All paths are relative to that repo root. Counts come from scripted scans (`rg`, `find`, `wc`) and are approximate where marked. Statements were checked in the repo unless marked "(unverified)" or "measured".
 
 Related maps: [background-jobs.md](./background-jobs.md) and [subsystems.md](./subsystems.md).
