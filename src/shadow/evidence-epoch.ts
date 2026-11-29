@@ -183,10 +183,10 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * The version of the TS adapter that turns the Rust store's answers into engine results (src/core/rust-engine/
  * store-members/**, store-codec.ts, members.ts). It is an epoch input: bump it with any change to that mapping.
  * test/shadow-evidence.test.ts pins it to a digest of those files, so a change that forgets to bump it fails CI. It is also bumped when
- * the follower's coverage rules change, so evidence an older follower collected stops counting (41: a followed write is sent at once, and
- * a write that deletes rows marks its relation for a pass instead of naming the rows it read first).
+ * the follower's coverage rules change, so evidence an older follower collected stops counting (45: a followed write is sent at once, and
+ * a write that deletes rows names them by its selector, not by rows it read first).
  */
-export const SHADOW_ADAPTER_VERSION = 41;
+export const SHADOW_ADAPTER_VERSION = 45;
 
 /** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
 export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {

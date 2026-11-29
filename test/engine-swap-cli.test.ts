@@ -102,12 +102,28 @@ describe('engine swap --plan', () => {
     expect(r.stdout).not.toContain('VALUECANARY');
   });
 
+  test('the human plan prints the minimum in force under criterion 1: the 5-day override until the end of Dec 8 PST, then 14 days', async () => {
+    const before = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-09T07:59:59Z') });
+    expect(before.stdout).toContain(' 1. [missing] shadow duration, follower lag and clean reconciles: ');
+    expect(before.stdout).toContain('\n       minimum in force: 5 days, from override c1-dec1-swap until 2026-12-09T08:00:00.000Z\n');
+    const after = await run(['--to', 'rust', '--dry-run'], { now: new Date('2026-12-09T08:00:00Z') });
+    expect(after.stdout).toContain('\n       minimum in force: 14 days, the default (override c1-dec1-swap does not apply: it has expired)\n');
+  });
+
   test('the plan hash ignores volatile readings and moves with the routes', async () => {
     const a = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date('2026-11-21T00:00:00Z') })).stdout);
     const b = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date('2026-11-22T00:00:00Z'), dataDir: tmpdir() })).stdout);
     expect(b.plan_hash).toBe(a.plan_hash);
-    const c = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { env: { HOME: home, DATABASE_URL: 'x' } })).stdout);
+    const c = JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date('2026-11-21T00:00:00Z'), env: { HOME: home, DATABASE_URL: 'x' } })).stdout);
     expect(c.plan_hash).not.toBe(a.plan_hash);
+  });
+
+  test('the plan hash moves when the minimum in force changes, even when every criterion state stays the same', async () => {
+    const plan = async (now: string) => JSON.parse((await run(['--to', 'rust', '--plan', '--json'], { now: new Date(now) })).stdout);
+    const before = await plan('2026-12-09T07:59:59Z');
+    const after = await plan('2026-12-09T08:00:00Z');
+    expect(after.criteria.map((c: { n: number; state: string }) => [c.n, c.state])).toEqual(before.criteria.map((c: { n: number; state: string }) => [c.n, c.state]));
+    expect(after.plan_hash).not.toBe(before.plan_hash);
   });
 
   test.each([
@@ -266,7 +282,7 @@ describe('the swap report names each write type criterion 5 does not compare', (
     ]);
   });
 
-  test('the JSON row only gains lines: the old keys and the old sentence are unchanged, and no other criterion has lines', async () => {
+  test('the JSON row only gains lines: the old keys and the old sentence are unchanged, and only criterion 1 also has lines', async () => {
     const doc = (await plan(sampled(MIXED), true)) as { criteria: Array<Record<string, unknown>> };
     const row = doc.criteria.find(c => c.n === 5)!;
     expect(Object.keys(row).sort()).toEqual(['detail', 'gating', 'lines', 'n', 'name', 'state']);
@@ -274,7 +290,8 @@ describe('the swap report names each write type criterion 5 does not compare', (
     expect(String(row.detail).endsWith(WRITE_COVERAGE_NAMED)).toBe(true);
     expect(String(row.detail)).toContain('sampled so far: content_chunks 3, tags 1, decide_state 2, decide_spend 1, pages:updateSlug 4, pages:softDeletePage 1, raw_sql 2, other 5, timeline_entries 2, wanted_links 3, page_retrievals 1, persistence_effects 4, no_row:declarePersistence 6, unmapped:insertFactPurge 1');
     expect(String(row.detail)).not.toContain('Named loss');
-    expect(doc.criteria.filter(c => c.n !== 5 && 'lines' in c)).toEqual([]);
+    expect(doc.criteria.filter(c => c.n !== 1 && c.n !== 5 && 'lines' in c)).toEqual([]);
+    expect(doc.criteria.find(c => c.n === 1)!.lines).toEqual([expect.stringMatching(/^minimum in force: /)]);
   });
 
   test('the sentence, the guide and the named loss are pinned', () => {
