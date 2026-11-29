@@ -12,11 +12,11 @@ import { join } from 'node:path';
 import postgres from '#postgres';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PostgresEngine } from '../../src/core/postgres-engine.ts';
-import { composablePostgresTransaction } from '../../src/core/page-state/transactions.ts';
+import { NestedTransactionUnsafeError, composablePostgresTransaction } from '../../src/core/page-state/transactions.ts';
 import { hasDatabase } from './helpers.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
-import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt } from '../helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent } from '../helpers/tx-sibling-savepoint.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
@@ -48,6 +48,39 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
   test('round 4: a transaction that returns with a nested transaction open commits all its work', async () => { await transactionReturningWithNestedOpenCommitsAllItsWork(engine); }, 60_000);
   test("round 4: a queued nested transaction runs its callback in its own caller's async context", async () => { await queuedNestedCallbackKeepsItsCallersContext(engine); }, 60_000);
   test('round 4: a write started before a nested transaction opens is visible inside it', async () => { await writeStartedBeforeNestedIsVisibleInIt(engine); }, 60_000);
+  test('round 5: a nested transaction\'s handle used after it ended is refused with NestedTransactionUnsafeError', async () => { await endedNestedHandleIsRefused(engine); }, 60_000);
+  test('round 5: a nested transaction opened through the captured outer engine inside a nested callback is refused', async () => { await nestedThroughOuterInsideNestedIsRefused(engine); }, 60_000);
+  test('round 5: a page lock taken through the captured outer engine inside a nested callback is refused', async () => { await pageLockThroughOuterInsideNestedIsRefused(engine); }, 60_000);
+  test('round 5 control: a statement aborted while it is held for a nested transaction is never sent (the driver drops a cancelled unsent query and fails its transaction)', async () => {
+    expect((await abortedHeldStatementIsNotSent(engine) as { code?: string } | null)?.code).toBe('57014');
+  }, 60_000);
+  test('round 5: a write made right after a nested transaction is opened waits for it', async () => {
+    await engine.setConfig('race.k', 'start');
+    await engine.transaction(async (tx) => {
+      const sql = (tx as unknown as { sql: postgres.TransactionSql }).sql;
+      const nested = sql.savepoint(async (n) => { await n`UPDATE config SET value = 'nested' WHERE key = 'race.k'`; });
+      const outer = (sql`UPDATE config SET value = 'outer' WHERE key = 'race.k'` as unknown as Query).execute();
+      await Promise.all([nested, outer]);
+    });
+    expect(await engine.getConfig('race.k')).toBe('outer'); // without the fix: the outer write is sent first and the nested one overwrites it
+  }, 60_000);
+  test('round 5: a SQL file query started on a nested transaction that ends before the file is read is refused with NestedTransactionUnsafeError', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'tx-file-'));
+    try {
+      const path = join(dir, 'late.sql');
+      await writeFile(path, "INSERT INTO config (key, value) VALUES ('file.k', 'x')");
+      let outcome: unknown;
+      await engine.transaction(async (tx) => {
+        let started: Promise<unknown> = Promise.resolve();
+        await tx.transaction(async (n) => {
+          started = ((n as unknown as { sql: ReturnType<typeof postgres> }).sql.file(path) as unknown as Query).execute();
+        });
+        outcome = await started.then(() => 'sent', (error: unknown) => error);
+      });
+      expect(outcome).toBeInstanceOf(NestedTransactionUnsafeError);
+      expect(await engine.getConfig('file.k')).toBeNull();
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }, 60_000);
   test('with no nested transaction open, statements are sent at once and pipeline on the connection', async () => {
     const sql = postgres(process.env.DATABASE_URL!, { max: 1 }); // the driver's default pipelining
     try {
@@ -135,12 +168,13 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
     await engine.setConfig('outer.k', 'before');
     let held: Promise<string> = Promise.resolve('unset');
     let finish!: () => void;
+    let waiting!: () => void; const grandchildWaiting = new Promise<void>((r) => { waiting = r; });
     await engine.withReservedConnection(async (conn) => {
       let child: Promise<unknown> = Promise.resolve();
       let settled = false;
       const outcome = (conn as unknown as { transaction(fn: (tx: BrainEngine) => Promise<unknown>): Promise<unknown> }).transaction(async (tx) => {
         child = tx.transaction(async (c) => {
-          const grandchild = c.transaction(async (g) => { await g.getConfig('grandchild.k'); await new Promise<void>((r) => { finish = r; }); });
+          const grandchild = c.transaction(async (g) => { await g.getConfig('grandchild.k'); await new Promise<void>((r) => { finish = r; waiting(); }); });
           await new Promise((r) => setTimeout(r, 20));
           held = c.unsetConfig('outer.k').then(() => 'sent', () => 'rejected'); // held for `grandchild`
           await held;
@@ -149,6 +183,7 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
         await new Promise((r) => setTimeout(r, 50));
         throw new Error('the top-level transaction fails');
       }).catch((error: Error) => error.message).finally(() => { settled = true; });
+      await grandchildWaiting; // `finish` is set however slow the database is
       await new Promise((r) => setTimeout(r, 120));
       expect(settled).toBe(false); // its ROLLBACK waits for the open nested transactions
       finish();
@@ -226,15 +261,15 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
     expect(await engine.getConfig('file.k')).toBeNull(); // sent after the rollback: it commits with the outer transaction
     expect(api).toBe('function'); // still the driver's query, with its API
   }, 60_000);
-  test('a native savepoint opened through the outer handle inside its own callback opens at once (no self-wait)', async () => {
+  test('a native savepoint opened through the outer handle inside its own callback is refused at once (no self-wait, no misplaced savepoint)', async () => {
     await engine.transaction(async (tx) => {
       type Sp = { savepoint(fn: (s: unknown) => unknown): Promise<unknown> };
       const sql = (tx as unknown as { sql: Sp & ((t: TemplateStringsArray) => Query) }).sql;
       const outcome = await Promise.race([
-        sql.savepoint(() => sql.savepoint(() => sql`SELECT 1 AS one`)).then(() => 'done'),
+        sql.savepoint(() => sql.savepoint(() => sql`SELECT 1 AS one`)).then(() => 'done', (error: unknown) => error),
         new Promise((r) => setTimeout(r, 2_000)).then(() => 'stuck'),
       ]);
-      expect(outcome).toBe('done');
+      expect(outcome).toBeInstanceOf(NestedTransactionUnsafeError);
     });
   }, 60_000);
   test('a tagged-template savepoint runs its statement in a savepoint', async () => {

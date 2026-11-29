@@ -6,9 +6,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { PGlite, Transaction } from '@electric-sql/pglite';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { composablePgliteTransaction, runTransaction, setHeldStatementWarningForTest } from '../src/core/page-state/transactions.ts';
+import { NestedTransactionUnsafeError, composablePgliteTransaction, runTransaction, setHeldStatementWarningForTest } from '../src/core/page-state/transactions.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt } from './helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt, endedNestedHandleIsRefused, nestedThroughOuterInsideNestedIsRefused, pageLockThroughOuterInsideNestedIsRefused, abortedHeldStatementIsNotSent } from './helpers/tx-sibling-savepoint.ts';
 
 let engine: PGLiteEngine;
 describe('a delete beside a nested transaction that rolls back (PGLite)', () => {
@@ -32,6 +32,35 @@ describe('a delete beside a nested transaction that rolls back (PGLite)', () => 
   test('round 4: a transaction that returns with a nested transaction open commits all its work', async () => { await transactionReturningWithNestedOpenCommitsAllItsWork(engine); }, 30_000);
   test("round 4: a queued nested transaction runs its callback in its own caller's async context", async () => { await queuedNestedCallbackKeepsItsCallersContext(engine); }, 30_000);
   test('round 4: a write started before a nested transaction opens is visible inside it', async () => { await writeStartedBeforeNestedIsVisibleInIt(engine); }, 30_000);
+  test('round 5: a nested transaction\'s handle used after it ended is refused with NestedTransactionUnsafeError', async () => { await endedNestedHandleIsRefused(engine); }, 30_000);
+  test('round 5: a nested transaction opened through the captured outer engine inside a nested callback is refused', async () => { await nestedThroughOuterInsideNestedIsRefused(engine); }, 30_000);
+  test('round 5: a page lock taken through the captured outer engine inside a nested callback is refused', async () => { await pageLockThroughOuterInsideNestedIsRefused(engine); }, 30_000);
+  test('round 5: a statement aborted while it is held for a nested transaction is never sent', async () => { expect(await abortedHeldStatementIsNotSent(engine)).toBeNull(); }, 30_000);
+  test('round 5: rollback() on a nested transaction\'s handle, open or ended, is refused and the outer work commits', async () => {
+    const outcomes: unknown[] = [];
+    await engine.transaction(async (tx) => {
+      await tx.setConfig('outer.k', 'kept');
+      let saved!: Transaction;
+      await tx.transaction(async (n) => {
+        saved = (n as unknown as { db: Transaction }).db;
+        outcomes.push(await saved.rollback().then(() => 'rolled back', (error: unknown) => error));
+      });
+      outcomes.push(await saved.rollback().then(() => 'rolled back', (error: unknown) => error));
+    });
+    expect(outcomes[0]).toBeInstanceOf(NestedTransactionUnsafeError);
+    expect(outcomes[1]).toBeInstanceOf(NestedTransactionUnsafeError);
+    expect(await engine.getConfig('outer.k')).toBe('kept'); // without the fix: the nested handle's rollback() undoes the whole transaction, which still reports success
+  }, 30_000);
+  test('round 5 control: a write made right after a nested transaction is opened waits for it (PGLite sends at once)', async () => {
+    await engine.setConfig('race.k', 'start');
+    await engine.transaction(async (tx) => {
+      const db = (tx as unknown as { db: PGlite }).db;
+      const nested = db.transaction(async (n) => { await n.query("UPDATE config SET value = 'nested' WHERE key = 'race.k'"); });
+      const outer = db.query("UPDATE config SET value = 'outer' WHERE key = 'race.k'");
+      await Promise.all([nested, outer]);
+    });
+    expect(await engine.getConfig('race.k')).toBe('outer');
+  }, 30_000);
 });
 
 /** A stand-in transaction handle that records each statement when it is sent. */
@@ -200,15 +229,15 @@ describe('the nested-transaction gate on a PGLite handle', () => {
     expect(sent).not.toContain('SECOND BODY');
   });
 
-  test('a nested transaction opened through the outer handle inside a nested callback opens at once (no self-wait)', async () => {
+  test('a nested transaction opened through the outer handle inside a nested callback is refused at once (no self-wait, no misplaced savepoint)', async () => {
     const { sent, handle } = recordingHandle();
     const tx = composablePgliteTransaction(handle);
     const outcome = await Promise.race([
-      tx.transaction(() => tx.transaction(async (inner) => { await inner.query('INNER'); return 'done'; })),
+      tx.transaction(() => tx.transaction(async (inner) => { await inner.query('INNER'); return 'done'; })).catch((error: Error) => error),
       new Promise((r) => setTimeout(r, 200)).then(() => 'stuck'),
     ]);
-    expect(outcome).toBe('done');
-    expect(sent).toEqual(['SAVEPOINT gbrain_nested_1', 'SAVEPOINT gbrain_nested_2', 'INNER', 'RELEASE SAVEPOINT gbrain_nested_2', 'RELEASE SAVEPOINT gbrain_nested_1']);
+    expect(outcome).toBeInstanceOf(NestedTransactionUnsafeError);
+    expect(sent).toEqual(['SAVEPOINT gbrain_nested_1', 'ROLLBACK TO SAVEPOINT gbrain_nested_1', 'RELEASE SAVEPOINT gbrain_nested_1']);
   });
 
   test('a top-level transaction whose callback returns with nested transactions open waits for them and sends what they hold', async () => {

@@ -8,6 +8,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { NestedTransactionUnsafeError } from '../../src/core/page-state/transactions.ts';
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 /** A nested transaction that writes, stays open for `ms`, then throws, so its savepoint rolls back. */
@@ -287,4 +288,69 @@ export async function writeStartedBeforeNestedIsVisibleInIt(engine: BrainEngine)
   });
   expect(seen).toBe('x'); // without the fix (Postgres): the nested transaction overtakes the write and reads null
   expect(await engine.getConfig('early.k')).toBe('x');
+}
+
+/** Round 5: a nested transaction's handle used after that nested transaction ended is refused with the named error, and its write never reaches the outer transaction. */
+export async function endedNestedHandleIsRefused(engine: BrainEngine): Promise<void> {
+  let saved!: BrainEngine;
+  let outcome: unknown;
+  await engine.transaction(async (tx) => {
+    await tx.transaction(async (n) => { saved = n; });
+    outcome = await saved.setConfig('late.k', 'x').then(() => 'sent', (error: unknown) => error);
+  });
+  expect(outcome).toBeInstanceOf(NestedTransactionUnsafeError);
+  expect(await engine.getConfig('late.k')).toBeNull();
+}
+
+/**
+ * Round 5: a nested transaction opened through the captured outer engine from inside a nested callback would run inside
+ * that nested transaction while its page locks count for the outer one, so a lock its parent's rollback releases would
+ * still pass as held. It is refused.
+ */
+export async function nestedThroughOuterInsideNestedIsRefused(engine: BrainEngine): Promise<void> {
+  let outcome: unknown;
+  await engine.transaction(async (tx) => {
+    await tx.transaction(async () => {
+      outcome = await tx.transaction(async (g) => { await g.setConfig('grandchild.k', 'x'); }).then(() => 'opened', (error: unknown) => error);
+    });
+  });
+  expect(outcome).toBeInstanceOf(NestedTransactionUnsafeError);
+  expect(await engine.getConfig('grandchild.k')).toBeNull();
+}
+
+/** Round 5: the same for a page lock taken through the captured outer engine from inside a nested callback. Taken through the outer engine's own callback, it still works. */
+export async function pageLockThroughOuterInsideNestedIsRefused(engine: BrainEngine): Promise<void> {
+  const key = { sourceId: 'default', slug: 'people/alice-example' };
+  let outcome: unknown;
+  await engine.transaction(async (tx) => {
+    await tx.transaction(async () => {
+      outcome = await tx.lockPageKeys([key]).then(() => 'locked', (error: unknown) => error);
+    });
+    await tx.lockPageKeys([key]);
+  });
+  expect(outcome).toBeInstanceOf(NestedTransactionUnsafeError);
+}
+
+/**
+ * Round 5: a statement aborted while it is held for an open nested transaction is never sent. Returns how the
+ * transaction ended (null when it committed): on Postgres the driver fails the transaction a cancelled statement was made
+ * on, which is loud, not a loss.
+ */
+export async function abortedHeldStatementIsNotSent(engine: BrainEngine): Promise<unknown> {
+  await engine.setConfig('outer.k', 'before');
+  let outcome: unknown;
+  const ended = await engine.transaction(async (tx) => {
+    const sibling = tx.transaction(async (s) => { await s.setConfig('sibling.k', 'x'); await wait(100); });
+    await wait(20);
+    const abort = new AbortController();
+    const deleted = tx.executeRaw("DELETE FROM config WHERE key = 'outer.k'", [], { signal: abort.signal }).then(() => 'sent', () => 'refused');
+    await wait(10);
+    abort.abort();
+    outcome = await deleted;
+    await sibling;
+    await wait(20);
+  }).then(() => null, (error: unknown) => error);
+  expect(outcome).toBe('refused');
+  expect(await engine.getConfig('outer.k')).toBe('before'); // without the fix (PGLite): the delete is sent when the sibling ends, and commits
+  return ended;
 }

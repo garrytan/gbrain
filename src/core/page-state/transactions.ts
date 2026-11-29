@@ -64,7 +64,7 @@ class Scope {
     while (!this.ended && !this.openChild && this.held.length > 0) {
       const entry = this.held.shift()!;
       clearTimeout(entry.slow);
-      const refused = this.refusal(entry.via);
+      const refused = this.refusal(entry.via) ?? (entry.signal?.aborted ? abortedHeldError() : null);
       if (refused) entry.reject(refused); else entry.start();
     }
     this.notifyIfQuiet();
@@ -99,9 +99,25 @@ class Scope {
 }
 
 /** A statement or nested transaction waiting in a scope. `start` sends it; `reject` refuses it. `via`: the ended scope it was sent from, when it was sent from one. */
-interface Held { start(): void; reject(error: Error): void; via?: Scope; slow?: ReturnType<typeof setTimeout> }
+interface Held { start(): void; reject(error: Error): void; via?: Scope; signal?: AbortSignal; slow?: ReturnType<typeof setTimeout> }
 
 const endedError = () => new Error('The transaction ended before this statement was sent.');
+
+/**
+ * A use of a transaction handle that would lose or misplace work without an error, so it is refused instead: a nested
+ * transaction's handle used after that nested transaction ended (`rollback()` included), a statement whose caller gave up
+ * on it while it waited for a nested transaction, and work that would be recorded on an enclosing transaction but run inside a
+ * nested transaction (a nested transaction opened, or a page lock taken, through the enclosing transaction's handle from
+ * inside a nested transaction's callback).
+ */
+export class NestedTransactionUnsafeError extends Error {
+  readonly code = 'nested_transaction_unsafe';
+  constructor(message: string) { super(message); this.name = 'NestedTransactionUnsafeError'; }
+}
+const endedNestedHandleError = () => new NestedTransactionUnsafeError('This nested transaction has ended, so its handle sends nothing more. Send the statement through the enclosing transaction\'s handle.');
+const nestedRollbackError = () => new NestedTransactionUnsafeError('rollback() on a nested transaction\'s handle would roll back its whole top-level transaction. Throw from the nested transaction\'s callback to roll back only that nested transaction.');
+const abortedHeldError = () => new NestedTransactionUnsafeError('The statement was aborted while it waited for a nested transaction to end, so it was not sent.');
+const throughEnclosingError = (what: string) => new NestedTransactionUnsafeError(`${what} through an enclosing transaction's handle from inside a nested transaction's callback would run inside that nested transaction but count for the enclosing one. Use the nested transaction's own handle.`);
 const rolledBackError = () => new Error('The nested transaction this statement was sent from rolled back.');
 
 /** The scope whose callback is running now. Only used to find the scope a call made through an enclosing handle belongs to. */
@@ -115,7 +131,7 @@ const callerScope = new AsyncLocalStorage<Scope>();
  * handle whose own scope ended, or a scope inside a failed one, refuses every call.
  */
 function routeOf(handle: Scope): { owner: Scope; via: Scope | undefined } {
-  if (handle.ended) throw endedError();
+  if (handle.ended) throw handle.parent ? endedNestedHandleError() : endedError();
   let caller = callerScope.getStore();
   while (caller && caller.root !== handle.root) caller = caller.caller;
   let owner = handle;
@@ -141,6 +157,9 @@ function warnHeldStatement(): void {
 /** Tests only: shorten the warning delay and re-arm the once-per-process warning. */
 export function setHeldStatementWarningForTest(ms: number): void { heldWarnMs = ms; heldWarned = false; }
 
+/** Nested transactions asked for on a postgres.js handle and not yet admitted (see `gated`). */
+let deferredOpens = 0;
+
 /**
  * Opens a nested transaction in the scope a call on `handle` belongs to, once that scope has nothing open or held before
  * it. `open` sends the SAVEPOINT and runs the callback; the child scope is open from the tick it is admitted, so a
@@ -152,9 +171,11 @@ function openNested<T>(handle: Scope, open: (child: Scope) => Promise<T>, deferr
   const caller = callerScope.getStore();
   return new Promise<T>((resolve, reject) => {
     const admit = () => {
+      if (deferred) deferredOpens--;
       let route: { owner: Scope; via: Scope | undefined };
       try { route = routeOf(handle); } catch (error) { reject(error); return; }
       const { owner, via } = route;
+      if (owner !== handle) { reject(throughEnclosingError('Opening a nested transaction')); return; }
       owner.submit({
         via,
         reject,
@@ -168,7 +189,7 @@ function openNested<T>(handle: Scope, open: (child: Scope) => Promise<T>, deferr
         },
       });
     };
-    if (deferred) void Promise.resolve().then(admit); else admit();
+    if (deferred) { deferredOpens++; void Promise.resolve().then(admit); } else admit();
   });
 }
 
@@ -203,12 +224,14 @@ const isPendingQuery = (v: unknown): v is PendingQuery =>
  * Holds a postgres.js query's send for its scope; the query object (and its API) is unchanged. The hold sits on
  * `handler`, which every way of sending reaches (also the shadow wrapper's, which replaces `handle`), and the scope check
  * and the send run in one tick. A query that `handle` finds its scope idle for is admitted at once and keeps its place
- * on the connection. `read`, for a file query, runs first and the check comes after it.
+ * on the connection, unless it was made after a nested transaction was asked for and before that one was admitted: its
+ * scope is checked once that one is in. `read`, for a file query, runs first and the check comes after it.
  */
 function gated<T>(scope: Scope, result: T, read?: (query: PendingQuery) => Promise<void>): T {
   if (!isPendingQuery(result)) return result;
   const handle = result.handle;
   const send = result.handler;
+  const behindOpen = deferredOpens > 0;
   let admitted = false;
   const submit = (query: PendingQuery) => {
     try {
@@ -224,6 +247,9 @@ function gated<T>(scope: Scope, result: T, read?: (query: PendingQuery) => Promi
   result.handle = function (this: PendingQuery) {
     if (this.executed) return Promise.resolve();
     if (!read) {
+      // A query made after a nested transaction was asked for, before that one is admitted, goes through the driver's own
+      // handle: it reaches the handler one microtask later, after the admission, and the scope is checked there.
+      if (behindOpen) { const sent = handle.call(this); this.catch(() => undefined); return sent; }
       let owner: Scope | null = null;
       try { owner = routeOf(scope).owner; } catch { /* refused below, through the handler */ }
       if (owner?.idle) { admitted = true; return handle.call(this); }
@@ -234,6 +260,28 @@ function gated<T>(scope: Scope, result: T, read?: (query: PendingQuery) => Promi
     return Promise.resolve();
   };
   return result;
+}
+
+/**
+ * The abort signal of the statement being made now (PGLite), read in the same synchronous call that makes it: a statement
+ * held for a nested transaction is not sent once it is aborted.
+ */
+let statementSignal: AbortSignal | undefined;
+/** Makes a statement on a PGLite transaction handle with its caller's abort signal; without a signal it just makes it. */
+export function withStatementSignal<T>(signal: AbortSignal | undefined, make: () => T): T {
+  if (!signal) return make();
+  const outer = statementSignal;
+  statementSignal = signal;
+  try { return make(); } finally { statementSignal = outer; }
+}
+
+/**
+ * Refuses work that would be recorded on `handle`'s transaction but, called now, run inside a nested transaction: a call
+ * through an enclosing transaction's handle from inside a nested transaction's callback. `what` names the work.
+ */
+export function refuseThroughEnclosing(handle: unknown, what: string): void {
+  const scope = scopeOf(handle);
+  if (scope && routeOf(scope).owner !== scope) throw throughEnclosingError(what);
 }
 
 const SCOPE = Symbol('transactionScope');
@@ -339,6 +387,7 @@ function scopedPglite(handle: Transaction, scope: Scope): PGlite {
           throw error;
         }
       });
+      if (key === 'rollback' && scope.parent) return () => Promise.reject(nestedRollbackError());
       const value = Reflect.get(target, key, target);
       if (typeof value !== 'function') return value;
       if (!PGLITE_STATEMENTS.has(key)) return value.bind(target);
@@ -347,7 +396,8 @@ function scopedPglite(handle: Transaction, scope: Scope): PGlite {
         try { route = routeOf(scope); } catch (error) { return Promise.reject(error); }
         const { owner, via } = route;
         if (owner.idle) return value.apply(target, args);
-        return new Promise((resolve, reject) => owner.submit({ via, reject, start: () => { try { resolve(value.apply(target, args)); } catch (error) { reject(error); } } }));
+        const signal = statementSignal;
+        return new Promise((resolve, reject) => owner.submit({ via, signal, reject, start: () => { try { resolve(value.apply(target, args)); } catch (error) { reject(error); } } }));
       };
     },
   }) as unknown as PGlite;
