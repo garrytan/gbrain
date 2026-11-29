@@ -114,7 +114,7 @@ export async function readDecideKeys(engine: DecideConfigReader | null | undefin
   if (!engine || typeof engine.getConfigValues !== 'function') return null;
   try {
     return Object.fromEntries((await engine.getConfigValues(DECIDE_READ_KEYS)).map(r => [r.key, r.value]));
-  } catch {
+  } catch { // silent-read-ok: a failed keyed read leaves every decide stage off, as the whole-table read's own catch does
     return null;
   }
 }
