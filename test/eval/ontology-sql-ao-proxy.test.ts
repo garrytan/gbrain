@@ -440,3 +440,66 @@ describe('thinking blocks across a tool loop', () => {
     expect(small.size().bytes).toBeLessThanOrEqual(300);
   });
 });
+
+describe('particle resend guard (ruling A on #674)', () => {
+  const ask = (text: string) => ({ model: 'openai/particle-1', messages: [{ role: 'user', content: text }] });
+  const errorType = async (res: Response) => ((await res.json()) as any).error?.type;
+
+  test.each([429, 503, 504])('an identical particle body after an upstream %i is refused with 409 and never sent again', async status => {
+    const c = await cell();
+    c.stub.respond('particle.chat', () => ({ status, body: { error: { message: 'upstream trouble' } } }));
+    const first = await post(c, '/chat/completions', ask('q1'));
+    expect(first.status).toBe(status);
+    const again = await post(c, '/chat/completions', ask('q1'));
+    expect(again.status).toBe(409);
+    expect(await errorType(again)).toBe('mpw_particle_resend_refused');
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(1);
+    const other = await post(c, '/chat/completions', ask('q2'));
+    expect(other.status).toBe(status);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(2);
+    expect(c.log().filter(l => l.status === 409)).toHaveLength(1);
+    expect(c.proxy.exhausted).toBe(false);
+  });
+
+  test('an identical body that is still in flight is refused; after it succeeds the same body may go again', async () => {
+    const c = await cell();
+    let release!: () => void;
+    const gate = new Promise<void>(r => { release = r; });
+    c.stub.respond('particle.chat', async () => { await gate; return undefined; });
+    const slow = post(c, '/chat/completions', ask('q3'));
+    await Bun.sleep(100);
+    const dup = await post(c, '/chat/completions', ask('q3'));
+    expect(dup.status).toBe(409);
+    release();
+    expect((await slow).status).toBe(200);
+    c.stub.respond('particle.chat', null);
+    expect((await post(c, '/chat/completions', ask('q3'))).status).toBe(200);
+    expect(c.stub.hits.byPath['/particle/v1/chat/completions']).toBe(2);
+  });
+
+  test('a send proven never to leave (unreachable upstream) releases the body, so it may go again', async () => {
+    const port = await deadPort();
+    const c = await cell({ stubbed: false, upstreams: { particle: 'http://127.0.0.1:' + port } });
+    const first = await post(c, '/chat/completions', ask('q4'));
+    const second = await post(c, '/chat/completions', ask('q4'));
+    expect(first.status).toBe(502);
+    expect(((await first.json()) as any).error.type).toBe('mpw_proxy_upstream_unreachable');
+    expect(second.status).toBe(502);
+  });
+
+  test('a budget refusal sends nothing and does not hold the body', async () => {
+    const c = await cell({ drained: true });
+    expect((await post(c, '/chat/completions', ask('q5'))).status).toBe(402);
+    expect((await post(c, '/chat/completions', ask('q5'))).status).toBe(402);
+    expect(c.stub.hits.total).toBe(0);
+  });
+
+  test('other providers are not held: an identical OpenAI body after a 503 is sent again', async () => {
+    const c = await cell();
+    c.stub.respond('openai.chat', () => ({ status: 503, body: { error: { message: 'busy' } } }));
+    const body = { model: 'openai/gpt-6.2-sol', messages: [{ role: 'user', content: 'q6' }] };
+    expect((await post(c, '/chat/completions', body)).status).toBe(503);
+    expect((await post(c, '/chat/completions', body)).status).toBe(503);
+    expect(c.stub.hits.byPath['/openai/v1/chat/completions']).toBe(2);
+  });
+});
