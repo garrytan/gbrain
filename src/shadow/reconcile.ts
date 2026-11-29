@@ -15,8 +15,9 @@
  * (the store moved a row off a natural key another row took) is marked dirty for another pass and is not restored by
  * this one. The `facts` rows an interval repairs (changed or missing in the store) are fingerprint-checked as the follower
  * checks the rows it applies, into the same epoch counts, before the interval is rewritten; a failed check leaves the
- * interval for the next pass and restores no coverage. Not done: reconcile cannot see drift that begins on the Rust
- * side after an import (the digests it compares are the ones the store was given).
+ * interval for the next pass (a resume point stays at or before it) and restores no coverage. Not done: reconcile
+ * cannot see drift that begins on the Rust side after an import (the digests it compares are the ones the store was
+ * given).
  *
  * A full pass saves its progress (`reconcile/progress.json`) after every interval. A process that closes in the middle
  * of one records no pass (closing is not a failed pass) and leaves the progress; the next process's first check resumes
@@ -345,6 +346,7 @@ export class Reconciler {
         if (sortKeyUnsupported(read.key)) { verified = false; done.add(rp.relation); save(null); continue; }
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
+        const factFailuresBefore = this.factCheckFailures;
         const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
         if (displaced > 0) { verified = false; this.markDirty(rp.relation); } else settled.push(rp.relation);
         const [k] = read.key;
@@ -352,6 +354,9 @@ export class Reconciler {
           const [row] = await this.read((_, query) => query(`SELECT max("id")::text AS m FROM ${quoteIdent(rp.relation)}`));
           if (typeof row?.m === 'string' && /^\d+$/.test(row.m)) maxima[rp.relation] = row.m;
         }
+        // A failed fact check leaves the relation not done, its resume point at or before the unrewritten interval
+        // (`relation` stops moving it), so a pass resumed by the next process repairs and checks those rows again.
+        if (this.factCheckFailures > factFailuresBefore) continue;
         done.add(rp.relation);
         save(null);
       }
@@ -465,6 +470,7 @@ export class Reconciler {
     let lo: string | null = from?.lo ?? null;
     let after: readonly string[] | null = from?.after ?? null;
     let displaced = from?.displaced ?? 0;
+    let checkFailed = false;
     for (;;) {
       const generation = nextGeneration();
       const from: readonly string[] | null = after;
@@ -473,7 +479,7 @@ export class Reconciler {
       const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
       const result = await this.interval(rp.relation, lo, hi, read, rows, generation);
       displaced += result.displaced;
-      if (result.fingerprintError) { rec.error ??= result.fingerprintError; this.factCheckFailures++; }
+      if (result.fingerprintError) { rec.error ??= result.fingerprintError; this.factCheckFailures++; checkFailed = true; }
       if (result.repaired) {
         rec.repaired_rows += result.repaired;
         rec.repaired_by_relation[rp.relation] = (rec.repaired_by_relation[rp.relation] ?? 0) + result.repaired;
@@ -483,7 +489,8 @@ export class Reconciler {
       if (hi === null) return displaced;
       lo = hi;
       after = rows[rows.length - 1]!.key;
-      onInterval?.(lo, [...after], displaced);
+      // Past a failed fact check the resume point stays where it was, so a resumed pass reads that interval again.
+      if (!checkFailed) onInterval?.(lo, [...after], displaced);
       await pause(this.o.reads.pauseMs);
     }
   }

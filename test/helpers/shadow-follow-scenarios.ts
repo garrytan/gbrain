@@ -285,6 +285,55 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
+    test('a full pass stopped after a failed fact check leaves the fact for the resumed pass, which repairs and checks it before coverage returns', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Erin audits invoices quarterly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Erin audits invoices quarterly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        // The scheduled pass repairs everything but the refused fact, so the full pass below has nothing else to repair
+        // (a stopped pass with a repair goes on record and is not resumed).
+        expect((await scheduledPass(r, dirtied)).error).toBe('fact_fingerprint:store_refused');
+        await tick();
+        // A full pass whose fact check fails again, then the process closes at its next read of the store.
+        let failed = false;
+        let small: Reconciler;
+        const stopping = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+          if (failed && (method === 'relationDigest' || method === 'allocatorCheck')) small.stop();
+          try { return await r.rpc<T>(method, args); } finally { if (method === 'factCheck') failed = true; }
+        };
+        small = new Reconciler({ dir: r.dir, reads: base, rpc: stopping, follower: r.follower, intervalRows: 2 });
+        const stopped = await small.run('full', undefined, { resume: true });
+        expect(stopped.error).toBe('stopped');
+        expect(asked.length).toBe(2);
+        expect(existsSync(join(r.dir, 'reconcile', 'progress.json'))).toBe(true);
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // The next process continues the same pass: it reads the fact's interval again, repairs and checks it.
+        refuse = false;
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.id).toBe(stopped.id);
+        expect(resumed.error).toBeUndefined();
+        expect(asked.length).toBe(3);
+        expect(resumed.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
     // Not tested here, by design (residual F4): a pass that repairs a table a transaction wrote counts as an unknown writer
     // path. Crediting that table-level recheck to the known writer also hid an unwrapped write to the same table in the
     // same window (the swap check passed falsely), so the credit was taken out. Until a writer source can tell those
