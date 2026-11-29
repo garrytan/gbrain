@@ -534,6 +534,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
    */
   const asRaw = (target: E, text: string, params: unknown[], send: () => unknown, freeze: () => void): unknown => {
     const lane = txWrites?.lane;
+    // silent-read-ok: not a read; a failed copy only leaves the statement as the caller sent it, and the shadow never fails a call
     try { if (txWrites?.scope?.gate || (lane && laneHeld(lane, laneCall.getStore()))) freeze(); } catch { /* the shadow never fails a call */ }
     return compose('executeRaw', function driverStatement() { return send(); }, target).call(target, text, params);
   };
