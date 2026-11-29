@@ -111,6 +111,8 @@ export interface PassRecord {
   follower_misses: number;
   nonterminal_refresh_rows?: number; // full passes: primary refresh rows a swap must drain first
   error?: string;
+  /** An exit step that reached its cap (error `exit_cap`): the relations it left dirty for a later pass. */
+  unreconciled?: string[];
   /** The evidence epoch current when the pass finished; the status counts only passes of the current epoch. */
   epoch_id?: string;
 }

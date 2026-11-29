@@ -350,6 +350,72 @@ describe('reconciler schedule', () => {
   });
 });
 
+describe('reconciler exit step (drainDirty)', () => {
+  const noReads = { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => undefined };
+  const passesOf = (dir: string): Array<Record<string, unknown>> => {
+    try { return readFileSync(join(dir, 'reconcile', 'passes.jsonl'), 'utf8').trim().split('\n').filter(Boolean).map((l) => JSON.parse(l)); } catch { return []; }
+  };
+
+  test('with nothing dirty it calls nothing, writes nothing and returns at once', async () => {
+    const calls: string[] = [];
+    const dir = tmp();
+    const reconciler = new Reconciler({ dir, rpc: (async (m: string) => { calls.push(m); return {}; }) as never, reads: noReads });
+    const t0 = Date.now();
+    expect(await reconciler.drainDirty(5_000)).toEqual({ relations: [], capped: false });
+    expect(Date.now() - t0).toBeLessThan(100);
+    expect(calls).toEqual([]);
+    expect(passesOf(dir)).toEqual([]);
+    reconciler.stop();
+  });
+
+  test('a relation marked dirty is passed for now, not after the debounce, and the debounce does not run it again', async () => {
+    jest.useFakeTimers();
+    try {
+      const calls: Array<[string, unknown]> = [];
+      const rpc = (async (method: string, args: unknown) => {
+        calls.push([method, args]);
+        if (method === 'state') return { valid: false, through: null, invalidated_reason: 'follower_session_start' };
+        throw Object.assign(new Error('stop here'), { code: 'stopped' });
+      }) as never;
+      const reconciler = new Reconciler({ dir: tmp(), rpc, reads: noReads });
+      reconciler.markDirty('links');
+      expect(await reconciler.drainDirty(5_000)).toEqual({ relations: ['links'], capped: false });
+      expect(calls.map(([m]) => m)).toEqual(['state', 'seedPlan']);
+      jest.advanceTimersByTime(10_000);
+      for (let i = 0; i < 20; i++) await Promise.resolve();
+      expect(calls.map(([m]) => m)).toEqual(['state', 'seedPlan']); // the cleared debounce never fires a second pass
+      expect(calls.some(([m]) => m === 'watermark')).toBe(false); // a failed pass restores nothing
+      reconciler.stop();
+    } finally { jest.useRealTimers(); }
+  });
+
+  test('at the cap the relations stay dirty: no coverage restore, an exit_cap record names them, the reconciler is stopped', async () => {
+    const calls: string[] = [];
+    const dir = tmp();
+    const rpc = ((method: string) => {
+      calls.push(method);
+      if (method === 'state') return Promise.resolve({ valid: false, through: null, invalidated_reason: 'follower_session_start' });
+      return new Promise(() => undefined); // seedPlan never answers: the pass outlives the cap
+    }) as never;
+    const reconciler = new Reconciler({ dir, rpc, reads: noReads });
+    reconciler.markDirty('pages');
+    reconciler.markDirty('tags');
+    const t0 = Date.now();
+    expect(await reconciler.drainDirty(50)).toEqual({ relations: ['pages', 'tags'], capped: true });
+    const took = Date.now() - t0;
+    expect(took).toBeGreaterThanOrEqual(45);
+    expect(took).toBeLessThan(1_000);
+    expect(calls).not.toContain('watermark');
+    const [rec, ...rest] = passesOf(dir);
+    expect(rest).toEqual([]);
+    expect(rec).toMatchObject({ kind: 'dirty', error: 'exit_cap', unreconciled: ['pages', 'tags'], repaired_rows: 0 });
+    // Stopped: a later exit step or mark runs nothing.
+    reconciler.markDirty('links');
+    expect(await reconciler.drainDirty(5_000)).toEqual({ relations: ['links'], capped: false });
+    expect(calls).toEqual(['state', 'seedPlan']);
+  });
+});
+
 describe('probe record', () => {
   test('passes when both sides agree and fails with the mismatch count', () => {
     const sql = PROBE_CORPUS.map((): [string, string] => ['a', 'b']);

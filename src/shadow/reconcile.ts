@@ -227,6 +227,33 @@ export class Reconciler {
     await this.run('full', undefined, { resume });
   }
 
+  /**
+   * The exit step of a closing process, run before `stop()`. A short command exits before the debounce above fires,
+   * so the relations the follower marked dirty would wait for the next full pass, and that pass would then find them
+   * repaired-not-clean: this runs their dirty pass now, after any pass already running, and gives up at `capMs`. At the
+   * cap it stops the reconciler (the pass ends at its next read) and appends an `exit_cap` record naming the relations
+   * it left. It never restores coverage by itself: a dirty pass settles only its relations and moves no verified point,
+   * so the close still refuses a seal over this process's writes (`writes_since_verified`, attach.ts) and the next
+   * session owes a full pass. With nothing dirty it does nothing and adds no time.
+   */
+  async drainDirty(capMs: number): Promise<{ relations: string[]; capped: boolean }> {
+    if (this.debounce) clearTimeout(this.debounce);
+    this.debounce = null;
+    const relations = [...this.dirty];
+    this.dirty.clear();
+    if (this.stopped || relations.length === 0) return { relations, capped: false };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const cap = new Promise<'cap'>((resolve) => { timer = setTimeout(() => resolve('cap'), capMs); });
+    const outcome = await Promise.race([this.run('dirty', relations), cap]);
+    clearTimeout(timer);
+    if (outcome !== 'cap') return { relations, capped: false };
+    this.stop();
+    const at = new Date().toISOString();
+    const rec: PassRecord = { id: `pass-${at.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind: 'dirty', started_at: at, finished_at: at, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0, error: 'exit_cap', unreconciled: relations };
+    try { appendPass(this.o.dir, rec); } catch { /* a full disk loses the record; the close still refuses the seal */ } // silent-read-ok: the record only names the relations; the refused seal is what makes the next session repair them
+    return { relations, capped: true };
+  }
+
   stop(): void {
     this.stopped = true; // a pass in flight ends at its next read, so it cannot reopen what the caller is closing
     if (this.nightly) clearInterval(this.nightly);

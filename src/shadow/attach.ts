@@ -35,6 +35,8 @@ import { VERSION } from '../version.ts';
 
 /** How often a long-running process appends its per-operation counts (and once more when its engine disconnects). */
 export const USAGE_FLUSH_MS = 60_000;
+/** The longest a closing process spends repairing dirty relations; what is left stays owed (the close refuses its seal). */
+export const EXIT_RECONCILE_CAP_MS = 2_000;
 
 export interface AttachShadowDeps {
   /** argv of the gbrain CLI to spawn; default the running gbrain, never a different one on PATH. */
@@ -172,6 +174,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
       // Let the follower finish reading what was just committed; a slow read is shed rather than waited on.
       if (follower) settled = await Promise.race([follower.settle().then(() => true), new Promise<boolean>((resolve) => { setTimeout(() => resolve(false), 2_000).unref?.(); })]);
       await writes?.settle(2_000); // a read-back still running then is recorded as lost (`readback_abandoned`), not dropped
+      // The exit step, only while shadow mode is still on: repair the relations still marked dirty, bounded (reconcile.ts drainDirty).
+      if (reconciler && readShadowState(dir)?.enabled === true) await reconciler.drainDirty(EXIT_RECONCILE_CAP_MS);
     } finally {
       clearInterval(usageTimer);
       flushUsage();

@@ -257,6 +257,10 @@ counters were read can still seal, but that seal carries the invalid watermark a
 session takes it over, still starts invalid, and continues the pass. A brain served only by short writing sessions
 therefore reaches valid only after a session completes a full pass, so waiting does not help. Keep one serving session open until a full pass finishes (status shows the
 watermark valid), or stop the serving processes and run `gbrain engine shadow reconcile`, then plan again.
+Before any shadowed process exits, it repairs the tables its writes left marked dirty in the Rust store, for at most 2
+seconds (`EXIT_RECONCILE_CAP_MS`). So a short `gbrain sync` or `gbrain extract` leaves no stale Rust rows for later reads
+to trip on, and the next full pass finds nothing to repair and can count as clean. This does not make the watermark
+valid or let the close seal: those still need a full pass.
 
 A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves none of its direct
 connections out of the seal. Until the driver proves each socket, they are checked as any other connection. One that
