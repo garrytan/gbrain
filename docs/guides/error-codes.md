@@ -9181,6 +9181,16 @@ More: [docs/architecture/topologies.md#transfer-manifest-scope](../../docs/archi
 |---|---|---|---|---|---|---|
 | Mirror recovery is waiting for publication capacity. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait briefly, then retry the same request (writes: reuse the same request_id). | agent | `repeat the read that failed` | 1 | yes |
 
+### writer_registration_pending
+
+<a id="writer_registration_pending"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The running gbrain serve has not registered this local writer yet, so this request ran nothing and saved nothing. | An engine swap fenced the brain's Rust store when the serve started, so the serve could not write its cli and stdio local writer registrations. It makes them about a second after the swap accepts the fence; until then it cannot check a local caller, and it refuses instead of guessing. | Run the same command again in a few seconds. If the swap still holds the fence, gbrain engine swap --status --json says so. Run: gbrain engine swap --status --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/engine-swap.md#write-fence](../../docs/guides/engine-swap.md#write-fence)
+
 ### writer_registration_required
 
 <a id="writer_registration_required"></a>
