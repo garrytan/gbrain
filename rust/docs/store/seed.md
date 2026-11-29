@@ -52,7 +52,14 @@ The store's own writers (`upsert_source` when it sets a config, `update_source_c
 `config` in its SET list) hold when they change a source row and its new config is owner-only, `insert_source` holds
 when it inserts an owner-only source (the trigger also runs `BEFORE INSERT`), an attach that takes another source's name
 refuses before it holds (the unique name index rolls the SQL UPDATE and its hold back), and deleting an owner-only source holds even when the source has no page, as
-the source-delete trigger does. A reconcile interval rewrite copies a snapshot, not a
+the source-delete trigger does. The released builds before these writers held stored owner-only sources without the
+record, so a store counts as theirs when it lacks the native-store marker `M owner_only_native`, which this build writes
+when it makes a store and on every open that can write (`owner_only_marks::mark_native_at_open`). That open holds the
+store when any source is owner-only, in the transaction that writes the marker, so a source an older build made
+owner-only keeps the brain held after this build turns it open. It fails closed: a store an older build seeded from a
+primary that never held for its owner-only source is held too, which hides more and shows nothing. It cannot see a
+source an older build made owner-only and turned open (or deleted) before this build opened the store, or an older
+build's owner-only write to a store that already has the marker. A read-only open writes nothing. A reconcile interval rewrite copies a snapshot, not a
 primary write, so like a seed batch it removes a held record its own rows wrote when the store was not held. A relation
 digest does not cover the comment, so every reconcile pass over `owner_only_marks` or `sources` reads it again and, when the primary holds and the store does not
 (the follower missed a source that was owner-only for a moment), holds the store and counts one repaired row of

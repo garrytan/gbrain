@@ -109,6 +109,42 @@ pub(crate) fn hold(tx: &mut dyn KvWrite) -> Result<bool> {
     Ok(true)
 }
 
+/// The native-store marker, `M owner_only_native` -> `1`: this build made the store or opened it for writing. Outside the
+/// mark prefix, so it never turns the guard on by itself. The released builds before it stored an owner-only source
+/// without the held record (their source writers did not hold, where the Postgres sources trigger holds on every
+/// owner-only insert or update), so a store without the marker counts as one of theirs: see [`mark_native_at_open`].
+const NATIVE: &str = "owner_only_native";
+
+/// The key of the native-store marker.
+pub(crate) fn native_key() -> Vec<u8> {
+    keys::meta(NATIVE)
+}
+
+/// Every open of this build that can write (`Store::open_kv_in` on an existing store; a new store gets the marker in the
+/// transaction that makes it): a store without the native-store marker is held when any source is owner-only, the hold
+/// an older build skipped, and the marker is written in the same transaction. It fails closed: a store an older build
+/// seeded from a primary that never held for its owner-only source is held too, which hides more and shows nothing.
+/// What it cannot see: a source an older build made owner-only and turned open again (or deleted) before this build
+/// opened the store, and an older build's owner-only write to a store that already has the marker. A read-only open
+/// writes nothing; the live owner-only source keeps the guard on for as long as that handle reads.
+pub(crate) fn mark_native_at_open(kv: &dyn crate::kv::Kv) -> Result<()> {
+    let key = native_key();
+    if kv.is_read_only() || kv.snapshot()?.get(&key)?.is_some() {
+        return Ok(());
+    }
+    let mut tx = kv.begin_write()?;
+    // Another handle may have marked the store between the read and this write.
+    if tx.get(&key)?.is_some() {
+        return Ok(());
+    }
+    if crate::owner_only::any_owner_only(&*tx)? {
+        hold(&mut *tx)?;
+    }
+    tx.put(&key, b"1")?;
+    tx.commit()?;
+    Ok(())
+}
+
 /// Whether the held record is stored.
 pub(crate) fn held(read: &dyn KvRead) -> Result<bool> {
     Ok(read.get(&keys::meta(HELD))?.is_some())
@@ -290,6 +326,83 @@ mod tests {
         let read = store.read().unwrap();
         let page = read_page(&*read, source, slug).unwrap().unwrap();
         is_marked(&*read, page.id).unwrap()
+    }
+
+    /// A native store an older build wrote: its owner-only source was stored without the held record (the released
+    /// builds' source writers did not hold), and the store has no native-store marker. The writes are made directly, as
+    /// such a build made them.
+    fn older_build_store(owner_only: bool) -> std::sync::Arc<dyn crate::kv::Kv> {
+        let kv = crate::test_support::mem_kv();
+        let store = crate::Store::open_kv(
+            kv.clone(),
+            std::sync::Arc::new(crate::env::SystemEnv),
+            crate::OpenOptions::default(),
+        )
+        .unwrap();
+        store
+            .write(|tx| {
+                let mut record =
+                    crate::sources::read_source(&*tx, crate::sources::DEFAULT_SOURCE)?.unwrap();
+                record.id = "vault".to_owned();
+                record.name = Some("Vault".to_owned());
+                record.config =
+                    serde_json::from_value(json!({ "owner_only": owner_only })).unwrap();
+                crate::put_json(tx, &crate::sources::source_key("vault"), &record)?;
+                tx.delete(&native_key())?;
+                Ok(())
+            })
+            .unwrap();
+        assert!(!held(&*store.read().unwrap()).unwrap());
+        drop(store);
+        kv
+    }
+
+    fn reopen(kv: &std::sync::Arc<dyn crate::kv::Kv>) -> crate::Store {
+        crate::Store::open_kv(
+            kv.clone(),
+            std::sync::Arc::new(crate::env::SystemEnv),
+            crate::OpenOptions::default(),
+        )
+        .unwrap()
+    }
+
+    /// A store with no native-store marker counts as an older build's: this build's open holds it when a source is
+    /// owner-only, as the Postgres sources trigger held when that source was written, so turning the source open later
+    /// keeps the brain held. A store with no owner-only source is not held, and a store this build made carries the
+    /// marker, so its owner-only sources are held only by this build's own writers.
+    #[test]
+    fn an_older_build_store_with_an_owner_only_source_is_held_when_this_build_opens_it() {
+        let open: serde_json::Map<String, Value> =
+            serde_json::from_value(json!({ "owner_only": false })).unwrap();
+        let kv = older_build_store(true);
+        let store = reopen(&kv);
+        assert!(store.update_source_config("vault", &open).unwrap());
+        assert!(
+            store.owner_only_mark_state().unwrap().held,
+            "an older build's owner-only source lost its hold once it turned open"
+        );
+        assert!(held(&*store.read().unwrap()).unwrap());
+        drop(store);
+
+        let kv = older_build_store(false);
+        let store = reopen(&kv);
+        assert!(
+            !store.owner_only_mark_state().unwrap().held,
+            "an older build's open store was held"
+        );
+        assert!(store.read().unwrap().get(&native_key()).unwrap().is_some());
+        drop(store);
+
+        // This build's store: the marker is written when it is made, so a reopen holds nothing by itself.
+        let kv = crate::test_support::mem_kv();
+        let store = reopen(&kv);
+        assert!(store.read().unwrap().get(&native_key()).unwrap().is_some());
+        drop(store);
+        let store = reopen(&kv);
+        assert!(
+            !store.owner_only_mark_state().unwrap().held,
+            "a new store was held"
+        );
     }
 
     /// The mark state: not held on a fresh store, held once a source is owner-only; never closed, no logins.

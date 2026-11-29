@@ -325,6 +325,8 @@ fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
         keys::meta("format"),
         // Written by the open that made the store, once its scan found no restricted page.
         keys::meta(crate::access_flag::SCAN_DONE),
+        // The native-store marker a new store is made with.
+        crate::owner_only_marks::native_key(),
         // The keyword index state: a new store starts with the index on.
         keys::keyword_index_state(),
         crate::shared_skill_members::state_key(),
