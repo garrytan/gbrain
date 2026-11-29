@@ -5,7 +5,7 @@
  * minions_migration` ran without the brain, so it reported "not applicable" while the full doctor warned.
  *
  * Protects: such a source owes no host work (the migration records no export stage for it, and a stored report from
- * before the fix no longer warns); once it holds a page, the recorded `no_pages` row warns again and a rerun asks for the
+ * before the fix no longer warns); once it holds a page or gains a root, the recorded `no_pages` row warns again and a rerun asks for the
  * export; and `--only
  * minions_migration` connects the brain like the full run. Seams: none; the real migration and doctor check on PGLite
  * always and Postgres with DATABASE_URL (test/postgres-unit-arms.txt).
@@ -80,6 +80,10 @@ for (const { backend, databaseUrl } of arms) {
       await engine.setConfig(REPORT_KEY, staleReport);
       expect((await sharedSkillsHostWork(engine)).sources).toEqual([]);
       expect(await hostWorkChecks(engine)).toEqual([]);
+      await stored(recorded);
+      await engine.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1', [SOURCE, join(work, 'archive-root')]);
+      expect((await sharedSkillsHostWork(engine)).sources).toEqual([SOURCE]);
+      await engine.executeRaw('UPDATE sources SET local_path=NULL WHERE id=$1', [SOURCE]);
     }, 120_000);
 
     test('once it holds a page it owes the export again, and doctor warns', async () => {

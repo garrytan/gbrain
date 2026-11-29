@@ -76,10 +76,10 @@ async function gmailState(engine: BrainEngine, id: string): Promise<GmailState |
   return row?.completed_keys[0]?.state;
 }
 
-async function sweep(engine: BrainEngine, f: { id: string; dir: string }, threads: Thread[], versions = new Map<string, string>()) {
+async function sweep(engine: BrainEngine, f: { id: string; dir: string }, threads: Thread[], versions = new Map<string, string>(), limit = PER_SWEEP) {
   const cfg = parseGoogleSourceConfig(config, f.dir);
   const abort = new AbortController();
-  const run = gmail(cfg.account, threads, PER_SWEEP, abort, versions);
+  const run = gmail(cfg.account, threads, limit, abort, versions);
   await runGoogleSync(engine, f.id, cfg, { ...options, signal: abort.signal }, run.fetcher).catch(() => undefined);
   await settleConnectorWrites(engine, f.id);
   return run.fetched;
@@ -115,5 +115,19 @@ test('#10630: a carried thread whose listed version changed is fetched again; un
     const changed = carried[0]!;
     const second = await sweep(engine, f, THREADS, new Map([[changed, '18f3f4a9b3d2ffff1']]));
     expect([...second].filter(tid => carried.includes(tid))).toEqual([changed]);
+  }
+}), 600_000);
+
+test('#10630: a crowded second still finishes when each sweep completes only one batch before its deadline', async () => withEnv(env, async () => {
+  for (const engine of engines) {
+    const f = await boundSource(engine, config);
+    const seen = new Set<string>();
+    let state: GmailState | undefined;
+    for (let run = 0; run < 12 && state?.gmail_backfill_done !== true; run++) {
+      for (const tid of await sweep(engine, f, THREADS, new Map(), 40)) seen.add(tid);
+      state = await gmailState(engine, f.id);
+    }
+    expect(`${engine.kind} done=${state?.gmail_backfill_done}`).toBe(`${engine.kind} done=true`);
+    expect(seen).toEqual(new Set(THREADS.map(t => t.tid)));
   }
 }), 600_000);

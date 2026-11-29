@@ -399,10 +399,8 @@ const MIN_WINDOW_MS = 60_000;
 const ABORT_PROOF_MS = 15_000;
 /** How many proof listings a managed walk spends trying to bank before its first batch ends (#10473). */
 const EARLY_BANK_TRIES = 3;
-/** The most landed threads one floor walk carries across sweeps (#10630, about 60 bytes each), so the saved cursor stays small. */
-const FLOOR_CARRY_MAX = 2_000;
-/** A walk saves its carry once this many threads joined it since the last save, so a crowded second costs few checkpoints. */
-const FLOOR_CARRY_SAVE_EVERY = 50;
+/** The most landed threads one floor walk carries across sweeps (#10630, about 60 bytes each), so the saved cursor stays bounded. */
+const FLOOR_CARRY_MAX = 5_000;
 
 /**
  * Drain `[lowerMs, state[floorKey])` newest→oldest, committing the floor per
@@ -443,6 +441,7 @@ async function walkGmailWindow(g: GmailSweep, floorKey: 'gmail_backfill_floor_ms
   // without a fetch; a changed or held thread is attempted. Managed saves publish only once the carried writes committed.
   const carry: Record<string, { v: string; ms: number }> = { ...state.gmail_floor_settled?.[floorKey] };
   let carryAdded = 0;
+  let carryFull = false;
   const keepCarry = (): void => {
     for (const [tid, entry] of Object.entries(carry)) if (!(entry?.ms < floorMs) || typeof entry.v !== 'string') delete carry[tid];
     const { [floorKey]: _replaced, ...others } = state.gmail_floor_settled ?? {};
@@ -503,9 +502,14 @@ async function walkGmailWindow(g: GmailSweep, floorKey: 'gmail_backfill_floor_ms
           settled.add(tid);
           // Keyed on the listed message's time: a thread with a later reply still lists in this window by its older message.
           const listedMs = outcome.listedMs ?? outcome.newestMs;
-          if (!carried && version !== null && listedMs > 0 && listedMs < floorMs && Object.keys(carry).length < FLOOR_CARRY_MAX) {
-            carry[tid] = { v: version, ms: listedMs };
-            carryAdded++;
+          if (!carried && version !== null && listedMs > 0 && listedMs < floorMs) {
+            if (Object.keys(carry).length < FLOOR_CARRY_MAX) {
+              carry[tid] = { v: version, ms: listedMs };
+              carryAdded++;
+            } else if (!carryFull) {
+              carryFull = true;
+              deps.log(`[google] ${floorKey} carry holds ${FLOOR_CARRY_MAX} threads below ${new Date(floorMs).toISOString()}; threads past it are fetched again each sweep until the floor moves`);
+            }
           }
           if (outcome.newestMs > 0 && outcome.newestMs < batchOldest) batchOldest = outcome.newestMs;
           // #10473: a managed sweep cannot write once its deadline aborts it, so it banks as soon as a proof holds after a
@@ -527,7 +531,7 @@ async function walkGmailWindow(g: GmailSweep, floorKey: 'gmail_backfill_floor_ms
       const oldestMs = batchFailed ? landedOldest : batchOldest;
       if (oldestMs < floorMs && (signal?.aborted || batchFailed || i + BACKFILL_BATCH_THREADS < threadIds.length)) await bank(oldestMs);
       // A batch the proof could not bank saves its landed threads; a window's last batch is saved by the window commit.
-      if (carryAdded >= FLOOR_CARRY_SAVE_EVERY && i + BACKFILL_BATCH_THREADS < threadIds.length) { keepCarry(); await saveGoogleState(deps, state); }
+      if (carryAdded > 0 && (batchFailed || i + BACKFILL_BATCH_THREADS < threadIds.length)) { keepCarry(); await saveGoogleState(deps, state); }
       if (batchFailed) break;
     }
     if (signal?.aborted) return 'aborted';
