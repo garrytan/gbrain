@@ -65,6 +65,8 @@ export interface TxScope {
   beforeCommit(tx: BrainEngine): Promise<void>;
   /** The transaction committed: the samples are judged against the writes it made, read back and sent. A rolled-back transaction never calls this. */
   commit(): void;
+  /** The transaction ended without committing: its samples are dropped and no longer waited for. */
+  release(): void;
   /** The transaction ends while calls it started are still running (the wrapper's drain gave up waiting): every sample whose write has not finished is uncomparable with `reason`. */
   unsettled(reason: string): void;
 }
@@ -236,7 +238,7 @@ const pageKey = (name: string, args: unknown[]): string => { const r = pageRefs(
 
 /** The target page as the transaction commits it (beforeCommit): its revision, and its compared fields as `readBackText` writes them. */
 interface Pin { revision: string; text: string }
-interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void }
+interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pin; read?: (then: unknown[][]) => void; held?: { abandoned: boolean }; free?: () => void }
 interface Scope extends TxScope { root: BrainEngine; followed: boolean; log: Array<{ name: string; key: string; args?: unknown[]; path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number }
 
 const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay']);
@@ -337,6 +339,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const inTransaction = (scope: Scope, tx: BrainEngine, name: string, args: unknown[], run: () => unknown): Promise<unknown> => {
     const s: TxSample = { at: scope.log.length, key: pageKey(name, args), op: name };
     scope.samples.push(s);
+    let free = (): void => {}; const held = { abandoned: false, done: new Promise<void>((resolve) => { free = resolve; }) }; // settle() waits for the commit or the rollback too
+    reading.add(held); s.held = held; s.free = () => { reading.delete(held); free(); };
     const ahead = [...scope.running];
     if (ahead.some((c) => c.callback)) { s.bad = 'in_transaction_busy'; return Promise.resolve(run()); }
     const before = o.generation?.();
@@ -444,7 +448,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         unsettled: (reason) => { for (const s of sc.samples) if (!s.read) s.bad ??= reason; },
         open: () => ++sc.nested,
         drop: (id) => { for (let i = sc.log.length - 1; i >= 0; i--) if (sc.log[i]!.path.includes(id)) { sc.log.splice(i, 1); for (const s of sc.samples) if (s.at > i) s.at--; } },
-        commit: () => { for (const s of sc.samples) { const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []); } },
+        release: () => { for (const s of sc.samples) s.free?.(); },
+        commit: () => { for (const s of sc.samples) { if (s.held?.abandoned) continue; const bad = s.bad ?? judge(sc, s); if (bad || !s.read) uncomparable(s.op, bad ?? 'in_transaction'); else s.read(s.op === 'putPage' ? sc.log.filter((w, i) => i > s.at && w.name === STAMP && w.key === s.key).map((w) => w.args!) : []); s.free?.(); } },
       };
       return sc;
     },

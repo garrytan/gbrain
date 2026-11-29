@@ -415,7 +415,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     if (!scope) return out;
     const done = (): void => { try { scope.commit(); } catch { /* the shadow never fails a call */ } };
     if (!isThenable(out)) { done(); return out; }
-    return out.then((value: unknown) => { done(); return value; });
+    return out.then((value: unknown) => { done(); return value; }, (error: unknown) => { try { scope.release(); } catch { /* the shadow never fails a call */ } throw error; });
   };
 
   /** Tells the sampler's scope each write member the transaction makes (before it runs); an ignored member (locks, logs, caches) changes nothing the comparison reads. */
