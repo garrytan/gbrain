@@ -111,7 +111,7 @@ export interface WaiterOnlyConsumerOpts {
   log?: (line: string) => void;
   /** The reason this process may not take over the owner's work right now (the operator's autopilot pause), or null. */
   held?: () => string | null;
-  /** Test seam: the clock the restart grace reads. */
+  /** Test seam: the monotonic clock (milliseconds) the restart grace reads. */
   now?: () => number;
 }
 
@@ -231,7 +231,7 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
       const was = this.owner;
       const stopped = was !== null && !rows.some(row => row.pid === was.pid && row.nonce === was.nonce);
       if (stopped) {
-        const now = this.opts.now?.() ?? Date.now();
+        const now = this.opts.now?.() ?? performance.now();
         if (this.ownerGoneAt === undefined) {
           this.ownerGoneAt = now;
           this.log(`phase=consumer_probe reason=owner_restarting message="${was.kind} pid ${was.pid} stopped; deferring up to ${OWNER_RESTART_GRACE_MS / 1000} s for a successor before consuming"`);

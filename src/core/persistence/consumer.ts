@@ -33,7 +33,7 @@ import { isWriteErrorCode } from './types.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ReservedTransactions } from '../postgres-engine/reserved-transactions.ts';
-import { INIT_SCHEMA_LOCK_KEY } from '../postgres-engine/init-schema-lock.ts';
+import { INIT_SCHEMA_LOCK_KEY, SCHEMA_MIGRATION_LOCK_APPLICATION_NAME } from '../postgres-engine/init-schema-lock.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { maybeRefreshPlannerStats } from '../planner-stats.ts';
@@ -148,9 +148,14 @@ function isLockWaitOutcome(error: unknown): boolean {
   const failure = error as { name?: unknown; code?: unknown } | null;
   return error instanceof PhaseDeadlineError || failure?.name === 'AbortError' || typeof failure?.code === 'string' && LOCK_WAIT_CODES.has(failure.code);
 }
-/** Another session of this database holds the schema migration lock (initSchema's replay and migrations, apply-migrations). */
-const SCHEMA_MIGRATION_RUNNING_SQL = `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=$1::oid AND objsubid=1 AND granted
-  AND pid<>pg_backend_pid() AND database=(SELECT oid FROM pg_database WHERE datname=current_database())) AS running`;
+/**
+ * Another session of this database holds the schema migration lock and is working under it (initSchema's replay and
+ * migrations, apply-migrations): the lock transaction names itself, and the session-lock form is not idle while it
+ * migrates. An idle session still holding a leaked session lock is no migration.
+ */
+const SCHEMA_MIGRATION_RUNNING_SQL = `SELECT EXISTS (SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid
+  WHERE l.locktype='advisory' AND l.classid=0 AND l.objid=$1::oid AND l.objsubid=1 AND l.granted AND l.pid<>pg_backend_pid()
+  AND l.database=(SELECT oid FROM pg_database WHERE datname=current_database()) AND (a.application_name=$2 OR a.state<>'idle')) AS running`;
 
 /** What `status()` always carries; the full consumer adds its sampled phases and preparations. */
 export interface ConsumerStatus extends Record<string, unknown> { accepting: boolean; active_preparations: number; active_worktrees: number; restart_required: boolean }
@@ -1014,7 +1019,7 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     if (this.stopping || typeof this.engine.holdSchemaMigrationLock !== 'function' || !isLockWaitOutcome(error)) return false;
     let running: boolean;
     try {
-      const [row] = await this.statements.executeRaw<{ running: boolean }>(SCHEMA_MIGRATION_RUNNING_SQL, [INIT_SCHEMA_LOCK_KEY], { signal: AbortSignal.timeout(this.opts.phaseMs ?? 5000) });
+      const [row] = await this.statements.executeRaw<{ running: boolean }>(SCHEMA_MIGRATION_RUNNING_SQL, [INIT_SCHEMA_LOCK_KEY, SCHEMA_MIGRATION_LOCK_APPLICATION_NAME], { signal: AbortSignal.timeout(this.opts.phaseMs ?? 5000) });
       running = row?.running === true;
       // silent-read-ok: an unanswered check keeps the original failure, which the caller reports as before
     } catch { // capability-refusal-ok: the caller reports the original failure whatever this check met

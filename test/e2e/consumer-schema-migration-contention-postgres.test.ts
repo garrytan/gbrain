@@ -66,7 +66,7 @@ describe.skipIf(!hasDatabase())('consumer statements against a running schema mi
   beforeAll(async () => {
     const pg = await isolatedPersistencePostgres(process.env.DATABASE_URL!, 'instance', 4);
     engine = pg.engine; close = pg.close; databaseUrl = pg.databaseUrl;
-    admin = postgres(databaseUrl, { max: 2, prepare: false, onnotice: () => {} });
+    admin = postgres(databaseUrl, { max: 3, prepare: false, onnotice: () => {} });
   }, 180_000);
   afterAll(async () => { await admin?.end(); await close?.(); rmSync(home, { recursive: true, force: true }); });
 
@@ -120,6 +120,26 @@ describe.skipIf(!hasDatabase())('consumer statements against a running schema mi
     expect(errors.map(error => (error as { code?: unknown }).code)).toEqual(['40P01']);
     expect(seam.fullTickRequested).toBe(true);
     expect(seam.status().last_error?.code).toBe('40P01');
+    await c.stop();
+  }), 90_000);
+
+  test('an idle session that still holds a leaked schema lock is no migration: the deadlock is still reported', () => withEnv({ GBRAIN_HOME: home }, async () => {
+    const errors: unknown[] = [];
+    const c = consumer(errors, 15_000);
+    await c.tick();
+    errors.length = 0;
+    const leaked = await admin!.reserve();
+    await leaked.unsafe(`SELECT pg_advisory_lock(${INIT_SCHEMA_LOCK_KEY})`);
+    const other = await holder(false);
+    try {
+      const tick = c.tick();
+      expect(await other.closeTheCycle()).toBe('locked');
+      await tick;
+    } finally {
+      await other.end();
+      await leaked.unsafe(`SELECT pg_advisory_unlock(${INIT_SCHEMA_LOCK_KEY})`); leaked.release();
+    }
+    expect(errors.map(error => (error as { code?: unknown }).code)).toEqual(['40P01']);
     await c.stop();
   }), 90_000);
 });
