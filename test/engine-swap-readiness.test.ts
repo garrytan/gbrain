@@ -233,3 +233,19 @@ describe('swap readiness', () => {
     });
   });
 });
+
+/** Zero fingerprint mismatches over zero checked rows proves nothing when the epoch's fact writes were rechecked only table-level. */
+describe('criterion 7 with relation-level fact writes', () => {
+  test('fact writes rechecked only table-level and no fingerprinted row: missing, not pass', () => {
+    const v = evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 3; }), NOW);
+    expect(v.verdict).toBe('NOT READY');
+    expect(row(v, 7).state).toBe('missing');
+    expect(row(v, 7).detail).toContain('3 fact writes this epoch were rechecked table-level');
+  });
+
+  test('an unreadable count is missing; fingerprinted rows, or no relation-level fact write, still pass', () => {
+    expect(row(evaluateReadiness(edit(d => { (d.fingerprints as Record<string, unknown>).relation_level_fact_writes = '3'; }), NOW), 7).state).toBe('missing');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.relation_level_fact_writes = 3; }), NOW), 7).state).toBe('pass');
+    expect(row(evaluateReadiness(edit(d => { d.fingerprints!.checked_rows = 0; d.fingerprints!.relation_level_fact_writes = 0; }), NOW), 7).state).toBe('pass');
+  });
+});

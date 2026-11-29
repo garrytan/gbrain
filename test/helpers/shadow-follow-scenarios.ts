@@ -186,6 +186,41 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
     }, 90_000);
   });
 
+  describe('writes inside a transaction (no pre-read)', () => {
+    /** Runs the dirty pass the supervisor schedules for the relations the follower and child marked dirty. */
+    async function scheduledPass(r: FollowRig, dirtied: string[]) {
+      await r.settle();
+      await tick();
+      const relations = [...new Set(dirtied.splice(0))];
+      return r.reconciler.run('dirty', relations);
+    }
+
+    test('a tag of a page the same transaction created reaches the store after the scheduled pass', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation) });
+      try {
+        await r.wrapped.transaction(async (tx) => {
+          const page = await tx.putPage('people/new-example', PERSON('New Example'));
+          await tx.deleteChunks('people/new-example');
+          await tx.addPageTagsById(page.id, ['probe-tag']);
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBeUndefined();
+        expect(await ctx.primary().getTags('people/new-example')).toEqual(['probe-tag']);
+        expect(await r.rust.getTags('people/new-example')).toEqual(['probe-tag']);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+        const full = await r.reconciler.run('full');
+        expect(full.repaired_by_relation).toEqual({});
+      } finally { await r.close(); }
+    }, 90_000);
+
+    // Not tested here, by design (residual F4): a pass that repairs a table a transaction wrote counts as an unknown writer
+    // path. Crediting that table-level recheck to the known writer also hid an unwrapped write to the same table in the
+    // same window (the swap check passed falsely), so the credit was taken out. Until a writer source can tell those
+    // apart, the pass counts as an unknown writer path until its record ages out of the writer window: up to 7 days,
+    // longer while tag writes keep coming. It errs closed. The PR that adds that writer source adds the test.
+  });
+
   describe('coverage watermark', () => {
     test('it goes invalid on an invalid item and on a sequence gap, and a full pass restores it', async () => {
       const r = await rig();
