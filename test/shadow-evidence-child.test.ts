@@ -228,6 +228,40 @@ describe('stale and inconclusive mismatches', () => {
     expect(ops(files[1]!)).toEqual(['getPage:00:00:30', 'getPage:00:00:40']); // arrival order within a day
   });
 
+  test('a mismatch on a read the serving process marked behind (its follower had not sent a committed write yet) is stale; a match stays a match', async () => {
+    const dir = seeded();
+    const behind = (op: string, args: unknown[], result: unknown): string => JSON.stringify({ ...JSON.parse(read(op, args, result)), behind: true }) + '\n';
+    await runChild(dir, [behind('getPage', ['a'], { slug: 'a' }), behind('getPage', ['b'], { slug: 'b' }), read('getPage', ['c'], { slug: 'c' })],
+      { openEngine: () => engineOf({ getPage: async (s: string) => ({ slug: s === 'b' ? 'b' : 'other' }) }) as never });
+    expect(ledgerRows(dir).map((r) => [r.op, r.outcome, r.reason, r.mismatch, r.rerun])).toEqual([
+      ['getPage', 'stale', undefined, 'diff', undefined],
+      ['getPage', 'match', undefined, undefined, undefined],
+      ['getPage', 'inconclusive', undefined, 'diff', 'skipped:closing'], // not behind, no lag: unexplained, as before
+    ]);
+  });
+
+  test('a mismatch while a relation is dirty is stale with reason relation_dirty: the store is known to differ until a pass repairs it', async () => {
+    // The writing process's own read, after a relation-level write and before its dirty pass: its stable rerun can never run
+    // in a session whose watermark is invalid, so without this it stays unexplained and holds swap check 3 closed for 7 days.
+    const dir = seeded();
+    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
+    const input = new PassThrough();
+    const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, openEngine: () => engineOf({ getPage: async (s: string) => ({ slug: s === 'c' ? 'c' : 'other' }) }) as never });
+    input.write(read('getPage', ['a'], { slug: 'a' }));
+    for (let i = 0; i < 200 && ledgerRows(dir).length === 0; i++) await tick(); // compared (and its unresolved row written) before the mark arrives
+    input.write(dirty);
+    input.write(read('getPage', ['b'], { slug: 'b' }));
+    input.write(read('getPage', ['c'], { slug: 'c' }));
+    input.end();
+    await done;
+    // Rows in the order they were settled: the unresolved row of the first read is completed only when the child closes.
+    expect(ledgerRows(dir).map((r) => [r.op, r.outcome, r.reason, r.mismatch, r.rerun])).toEqual([
+      ['getPage', 'stale', 'relation_dirty', 'diff', undefined],
+      ['getPage', 'match', undefined, undefined, undefined], // a dirty relation never turns a match into anything else
+      ['getPage', 'inconclusive', undefined, 'diff', 'skipped:closing'], // compared before the mark: unexplained, as before
+    ]);
+  });
+
   test('the same order-only trigram difference with no lag is inconclusive, never a match', async () => {
     const dir = seeded();
     await runChild(dir, [read('findByTitleFuzzy', ['t'], rows(['a', 'b']))], { openEngine: () => engineOf({ findByTitleFuzzy: async () => rows(['b', 'a']) }) as never });

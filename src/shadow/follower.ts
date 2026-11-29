@@ -110,6 +110,9 @@ export class ShadowFollower implements InvalidationSink {
     } catch { /* the follower never fails a write */ }
   }
 
+  /** Something published is still queued or being read and sent: the child may not have it yet (a read sampled now is marked `behind`, mirror.ts). */
+  inFlight(): boolean { return this.queue.length > 0 || this.draining !== null; }
+
   /** Nothing published is still queued or being read and sent, and no lost send waits to be reported as an invalidation. */
   idle(): boolean { return this.queue.length === 0 && this.draining === null && this.pendingInvalid === null; }
 

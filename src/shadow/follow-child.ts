@@ -287,6 +287,9 @@ export class FollowChild {
   /** True while the follower holds committed work, older than `ms`, that it has not applied (evidence for a `stale` comparison). */
   pendingBefore(ms: number): boolean { return this.waiting.some((committed) => committed < ms); }
 
+  /** True while a relation is dirty: the store differs from the primary on it until a pass repairs it (evidence for a `stale` comparison, reason `relation_dirty`). */
+  dirtyNow(): boolean { return this.dirty.size > 0; }
+
   /**
    * The barrier's answer, handed out by the `barrier` call: the child has applied every apply line before it and the
    * coverage watermark is valid. Returns the change count to hold the read to, or throws (`watermark_invalid`).

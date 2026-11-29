@@ -94,8 +94,9 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   let basis: string | null = null;
   const samples = new SampleRegistry();
   let generation: () => number | undefined = () => undefined; // the follower's write count, set once it exists
+  let behind: () => boolean = () => false; // the follower holds committed writes not yet sent to the child, set once it exists
   let watch: LsnWatch | undefined; // the primary's freshness token, set once the child's read source exists
-  const queue = new MirrorQueue({ bound: state.queue_bound, transport: supervisor, samples, generation: () => generation(), lsn: () => watch?.current() });
+  const queue = new MirrorQueue({ bound: state.queue_bound, transport: supervisor, samples, generation: () => generation(), lsn: () => watch?.current(), behind: () => behind() });
   const sink = {
     counters: queue.counters,
     offer: (capture: Parameters<MirrorQueue['offer']>[0], op?: string) => queue.offer(capture, op),
@@ -151,6 +152,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     onLost: (reason) => lost.note(reason),
   }) : undefined;
   generation = () => follower?.published;
+  behind = () => follower?.inFlight() ?? false;
   const reconciler = reads ? new Reconciler({
     dir, reads, rpc, follower, ready: askConfirm,
     basis: () => (sealDeps ? readBasis(sealDeps) : Promise.resolve(null)),

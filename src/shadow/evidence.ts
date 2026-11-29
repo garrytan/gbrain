@@ -18,6 +18,8 @@
  *   - every rust_error (error, timeout, addon_unavailable) in the epoch's last 7 days is unresolved; only a new epoch clears it.
  *   - until the stable rerun exists, every inconclusive mismatch on an exactness comparison (exactness.ts) counts as
  *     unexplained, as does a `diff` (which will mean "diverged after rerun"); stale does not.
+ *   - a mismatch while a relation was dirty (`stale`, reason `relation_dirty`) is not compared at all: not a match, not
+ *     unexplained, and it never makes a search arm's field present.
  *   - child.panics = `rust_internal_error` faults plus SIGABRT child exits; child.faults = child_exit + spawn_failed.
  */
 import { existsSync, readdirSync } from 'node:fs';
@@ -141,7 +143,9 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     const unexplained = arm !== null && ((r.outcome === 'diff' && diffCounts) || (r.outcome === 'inconclusive' && r.rerun !== 'matched'));
     const leak = r.outcome === 'privacy_diverged'; // a row the caller may not read is never explained: criterion 3 fails with criterion 6
     if (accepted) fold.ranking_differences[r.op] = (fold.ranking_differences[r.op] ?? 0) + 1;
-    if (COMPARED.has(r.outcome)) fold.compared++;
+    // A mismatch while a relation was dirty (stale, reason relation_dirty) is not a comparison: the store was known to differ.
+    const compared = COMPARED.has(r.outcome) && !(r.outcome === 'stale' && r.reason === 'relation_dirty');
+    if (compared) fold.compared++;
     if (r.outcome === 'privacy_diverged') fold.privacy_rows++;
     // The privacy question of a read made under excludePrivate is open by default, and only an ALLOWLIST settles it: a row of such a read settles it when a rerun completed
     // (matched or differed), or when its outcome is one that completed a comparison (PRIVACY_SETTLING_OUTCOMES) and no rerun is pending or skipped. Everything else is open,
@@ -154,7 +158,7 @@ function foldLedger(dir: string, epoch: EpochManifest, now: number): ReadFold | 
     if (recent && r.outcome === 'capability_missing') fold.capability_missing_7d++;
     if (recent && RUST_ERRORS.has(r.outcome)) fold.rust_error_unresolved_7d++;
     if (recent && (unexplained || leak)) fold.diverged_unexplained_7d++;
-    if ((arm === 'trigram' || arm === 'keyword_title') && COMPARED.has(r.outcome)) {
+    if ((arm === 'trigram' || arm === 'keyword_title') && compared) {
       fold.arms[arm].compared++;
       if (unexplained) fold.arms[arm].bad++;
     }

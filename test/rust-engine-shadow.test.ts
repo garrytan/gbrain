@@ -236,6 +236,21 @@ describe('wrapper', () => {
 describe('mirror queue', () => {
   const read = (op = 'getPage'): CapturedRead => ({ op, args: ['a'], result: { slug: 'a' }, primary_ms: 1, at: 1 });
 
+  test('a read started while the follower holds unsent writes carries behind: true, taken before the call; otherwise the field is absent', async () => {
+    const lines: string[] = [];
+    let behind = true;
+    const q = new MirrorQueue({ bound: 8, transport: { send: (l) => { lines.push(l); return true; } }, schedule: () => {}, behind: () => behind });
+    const primary = fakePrimary();
+    const getPage = (primary as unknown as { getPage: (slug: string) => Promise<unknown> }).getPage.bind(primary);
+    (primary as unknown as { getPage: (slug: string) => Promise<unknown> }).getPage = async (slug) => { behind = false; return getPage(slug); }; // sent while the read runs
+    const engine = wrapShadowEngine(primary, { counters: q.counters, offer: (c) => q.offer(c), token: () => q.token(), active: () => true }, { sampleRate: 1 });
+    await engine.getPage('a');
+    await engine.getPage('b');
+    q.stop();
+    expect(lines.map((l) => JSON.parse(l)).filter((e) => e.t === 'read').map((e) => [e.args[0], e.behind])).toEqual([['a', true], ['b', undefined]]);
+    expect(new MirrorQueue({ bound: 1, transport: { send: () => true }, behind: () => { throw new Error('x'); } }).token().behind).toBeUndefined(); // unknown is no lag evidence
+  });
+
   test('sheds once the bound is reached and never blocks', async () => {
     const lines: string[] = [];
     const q = new MirrorQueue({ bound: 2, transport: { send: (l) => { lines.push(l); return true; } } });

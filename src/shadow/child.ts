@@ -117,6 +117,8 @@ interface ReadEvent {
   result: unknown;
   /** The caller-access record the primary read ran under (mirror.ts); Rust runs under it. Absent on a line from an older serving process. */
   access?: CallerAccess;
+  /** The serving process's follower held committed writes it had not yet sent when the primary read started (mirror.ts): lag evidence. */
+  behind?: boolean;
 }
 
 /** A mismatch no one could explain, waiting for its stable rerun (plan decision 7); its ledger row is written when that ends. */
@@ -435,7 +437,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
    * Classifies one comparison, then asks the serving process about the Rust pages the primary's answer lacked (privacy). A
    * mismatch on an exactness comparison is qualified as stale or inconclusive (`lagged`); a rerun passes null and keeps the raw mismatch.
    */
-  const judge = async (op: string, encodedArgs: unknown[], primary: unknown, rust: unknown, sid: string | undefined, phase: 'sample' | 'rerun', at: number, lagged: boolean | null): Promise<Classification> => {
+  const judge = async (op: string, encodedArgs: unknown[], primary: unknown, rust: unknown, sid: string | undefined, phase: 'sample' | 'rerun', at: number, lagged: boolean | 'relation_dirty' | null): Promise<Classification> => {
     // A rerun holds the DIGESTS of the primary's answer (the serving process keeps the answer: nothing but digests crosses the control channel): the whole
     // answer, and for a ranked read its membership (rows without scores, in a fixed order). Only a leak, equality, or equal membership is decided here:
     // the same rows in another order or with other scores are an order_diff, as on a first read; anything else is a plain diff, and the privacy question compares rows there.
@@ -519,9 +521,9 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     if (stalled.size >= SHADOW_CHILD_STALL_LIMIT) { record(event, { outcome: 'timeout', reason: 'stalled' }, null, null); return; }
     const started = performance.now();
     // Stale needs evidence: committed work older than this read that the follower had not applied, when the read
-    // started or when it was compared.
+    // started or when it was compared, or that the serving process had not yet sent (`behind`).
     const capturedAt = event.at || now();
-    let lagged = follow.pendingBefore(capturedAt);
+    let lagged = event.behind === true || follow.pendingBefore(capturedAt);
     try {
       const args = decodeValue(event.args) as unknown[]; // inside the try: one malformed event is recorded, never a wedged loop
       let call!: Promise<unknown>;
@@ -534,7 +536,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       }
       const encoded = encodeValue(out.value);
       lagged ||= follow.pendingBefore(capturedAt);
-      const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, lagged);
+      // A relation dirty when the answers are compared: the store differs on it until a pass repairs it, so a mismatch is stale and never compared (a rerun could not settle it: its barrier refuses while the watermark is invalid).
+      const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, lagged || (follow.dirtyNow() ? 'relation_dirty' : false));
       scoreRecallLater(event, args, encoded);
       const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded) };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);

@@ -60,15 +60,17 @@ export function exactnessArm(op: string): ExactnessArm | null {
 
 /**
  * A mismatch on an exactness comparison is `stale` only when the child's follower held committed work older than the
- * read that it had not applied yet (`lagged`); otherwise it is `inconclusive`. The original mismatch stays in
+ * read that it had not applied yet (`lagged`), or held a dirty relation when it compared (`relation_dirty`: the store is
+ * known to differ until a pass repairs it; reason `relation_dirty`, never counted as compared); otherwise it is `inconclusive`. The original mismatch stays in
  * `mismatch`. Neither is successful coverage. An inconclusive sample gets one stable rerun (child.ts, checks.ts): a rerun
  * that still differs is `diff`, one that matches closes it as unsuccessful, and one that could not run stays unexplained
  * (evidence.ts). Matches, errors and comparisons outside the table pass through unchanged.
  */
-export function qualifyMismatch(op: string, c: Classification, lagged: boolean, sample?: ReadSample): Classification {
+export function qualifyMismatch(op: string, c: Classification, lagged: boolean | 'relation_dirty', sample?: ReadSample): Classification {
   const arm = exactnessArm(op);
   if ((c.outcome !== 'diff' && c.outcome !== 'order_diff') || arm === null || ((arm === 'membership' || arm === 'private_ranked') && c.outcome === 'order_diff')) return c;
   if (sample && isCollationOrder(op, sample.args, sample.primary, sample.rust)) return { outcome: 'collation_order', mismatch: c.outcome };
+  if (lagged === 'relation_dirty') return { outcome: 'stale', reason: 'relation_dirty', mismatch: c.outcome };
   return { outcome: lagged ? 'stale' : 'inconclusive', mismatch: c.outcome };
 }
 

@@ -707,6 +707,15 @@ describe('the follower\'s two write counts', () => {
     await f.settle();
   });
 
+  test('`inFlight` is true from a publish until everything published was read and sent, so a read sampled meanwhile is marked behind', async () => {
+    const f = follower();
+    expect(f.inFlight()).toBe(false);
+    f.publish(batch(1, [rows('pages')]));
+    expect(f.inFlight()).toBe(true);
+    await f.settle();
+    expect(f.inFlight()).toBe(false);
+  });
+
   test('a batch whose only unmapped writes are journal members that write nothing a comparison reads (the protocol declaration, the counter lock, an effect\'s locks and completion) does not move `pageLinkWrites`; any other unmapped write, or a page or link row beside them, still does', async () => {
     const f = follower();
     const unmapped = (member: string): Invalidation => ({ kind: 'invalid', reason: `unmapped_write:${member}` });

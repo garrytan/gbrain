@@ -261,6 +261,12 @@ Before any shadowed process exits, it repairs the tables its writes left marked 
 seconds (`EXIT_RECONCILE_CAP_MS`). So a short `gbrain sync` or `gbrain extract` leaves no stale Rust rows for later reads
 to trip on, and the next full pass finds nothing to repair and can count as clean. This does not make the watermark
 valid or let the close seal: those still need a full pass.
+A read that differs from the main engine while a table the follower marked dirty is still unrepaired is `stale` with
+reason `relation_dirty`: the Rust store is known to be behind there, so the read counts neither as a match nor against
+check 3, and it is not counted as compared. The mark is per process, not per table the read touched, so while any table
+is dirty every differing exact read in that process is set aside this way; a read that matches still counts as a match.
+A read that starts while the same process still holds a committed write it has not yet handed to the Rust copy is
+marked as behind, and a difference on it is `stale` (no reason), the same as other measured lag.
 
 A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves none of its direct
 connections out of the seal. Until the driver proves each socket, they are checked as any other connection. One that

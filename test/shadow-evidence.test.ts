@@ -234,6 +234,9 @@ describe('exactness table', () => {
     expect(qualifyMismatch('searchTakes', { outcome: 'diff' }, false)).toEqual({ outcome: 'inconclusive', mismatch: 'diff' });
     expect(qualifyMismatch('getPage', { outcome: 'match' }, true)).toEqual({ outcome: 'match' });
     expect(qualifyMismatch('getPage', { outcome: 'error', reason: 'x' }, true)).toEqual({ outcome: 'error', reason: 'x' });
+    expect(qualifyMismatch('getPage', { outcome: 'diff' }, 'relation_dirty')).toEqual({ outcome: 'stale', reason: 'relation_dirty', mismatch: 'diff' });
+    expect(qualifyMismatch('getPage', { outcome: 'match' }, 'relation_dirty')).toEqual({ outcome: 'match' }); // never turns a match into anything else
+    expect(qualifyMismatch('searchVector', { outcome: 'order_diff' }, 'relation_dirty')).toEqual({ outcome: 'order_diff' });
   });
 });
 
@@ -351,6 +354,18 @@ describe('search arms', () => {
     put(dir, [...rowsOf(epoch, 'findByTitleFuzzy', { inconclusive: 2, diff: 1 }), ...rowsOf(epoch, 'searchKeywordChunks', { match: 1 }), ...rowsOf(epoch, 'searchTitles', { inconclusive: 1, stale: 5 })]);
     expect(status(dir).search).toEqual({ trigram_exact_disagreements: 3, keyword_title: { ranker: 'ts_rank', exact_disagreements: 1 } });
     expect(JSON.stringify(status(dir))).not.toMatch(/vector_recall|primary_recall/); // no scored recall samples yet (test/shadow-recall.test.ts)
+  });
+
+  test('a mismatch while a relation was dirty (stale, reason relation_dirty) is not compared: not a match, not unexplained, no arm or privacy field', () => {
+    const { dir, epoch } = epochDir();
+    const dirty = (op: string): ShadowLedgerRow[] => rowsOf(epoch, op, { stale: 2 }).map((r) => ({ ...r, reason: 'relation_dirty', mismatch: 'diff' }));
+    put(dir, [...dirty('findByTitleFuzzy'), ...dirty('searchTitles'), ...dirty('getPage')]);
+    const s = status(dir);
+    expect(s.search).toBeUndefined(); // only known-stale rows: still no measured zero for either arm
+    expect(s.privacy_diverged).toBeUndefined(); // and no evidence that reads were compared
+    expect(s.reads).toMatchObject({ diverged_unexplained_7d: 0, ops: [{ op: 'findByTitleFuzzy', successful: 0 }, { op: 'getPage', successful: 0 }, { op: 'searchTitles', successful: 0 }] });
+    put(dir, rowsOf(epoch, 'findByTitleFuzzy', { stale: 1 })); // a lagged stale row (no reason) is still a comparison
+    expect(status(dir).search).toEqual({ trigram_exact_disagreements: 0 });
   });
 
   test('an arm whose rows are all errors has no comparisons', () => {
