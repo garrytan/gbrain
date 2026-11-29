@@ -355,6 +355,52 @@ for (const backend of testBackends()) {
       expect(preview.plan!.blocked?.reason).toBe('readers_widen');
     });
 
+    test('a world fact from a private conversation never puts a name on a page that is not private', async () => {
+      await buildChatBrain('world');
+      await engine.putPage('people/alice-example-design', { type: 'person' as never, title: 'Alice Example (design)', compiled_truth: '# Alice', timeline: '', frontmatter: {} }, { sourceId: SRC });
+      const opts = { sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), into: 'people/alice-example-design', aliases: ['Alice Example'] };
+      expect((await promote(ctx(), { ...opts, dryRun: true })).plan!.blocked).toBeNull();
+      await engine.executeRaw(`UPDATE pages SET frontmatter = frontmatter || '{"visibility":"private"}'::jsonb WHERE source_id = $1 AND slug = 'conversations/2026-03-04/chat-b'`, [SRC]);
+      expect((await promote(ctx(), { ...opts, dryRun: true })).plan!.blocked?.reason).toBe('readers_widen');
+    });
+
+    test('facts from a deleted conversation are neither counted nor listed', async () => {
+      await buildChatBrain();
+      expect((await listCandidates(engine, SRC)).candidates.find(c => c.key === 'alice-example')!.facts).toHaveLength(9);
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE source_id = $1 AND slug = 'conversations/2026-03-12/chat-d'`, [SRC]);
+      const alice = (await listCandidates(engine, SRC)).candidates.find(c => c.key === 'alice-example')!;
+      expect([alice.facts.length, alice.conversations.length]).toEqual([6, 3]);
+    });
+
+    test('undo keeps a created page that a later merge moved other facts onto', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      const done = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      const sister = { sourceId: SRC, candidate: candidateId(SRC, 'relationship/sister'), into: 'people/alice-example' };
+      const merge = await promote(ctx(), { ...sister, dryRun: true });
+      expect(merge.plan!.blocked).toBeNull();
+      expect((await quiet(() => promote(ctx(), { ...sister, expect: merge.digest }))).moved).toHaveLength(5);
+      const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+      expect([undone.restored.length, undone.page]).toEqual([9, 'kept_in_use']);
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example' AND deleted_at IS NULL`)).toHaveLength(1);
+      expect(await facts(`entity_slug = 'people/alice-example' AND expired_at IS NULL`)).toHaveLength(5);
+    });
+
+    test('a re-extracted conversation keeps the rows a promote linked', async () => {
+      await buildChatBrain();
+      const opts = { sourceId: SRC, candidate: candidateId(SRC, 'relationship/sister'), slug: 'people/erin-example', name: 'Erin Example' };
+      const preview = await promote(ctx(), { ...opts, dryRun: true });
+      await quiet(() => promote(ctx(), { ...opts, expect: preview.digest }));
+      const chat = CHATS[0]!;
+      await quiet(() => runExtractConversationFactsCore(engine, { sourceId: SRC, slugs: [chat.slug], sleepMs: 0, overrideDisabled: true, workers: 1, force: true,
+        extractor: async () => chat.facts.map(f => ({ ...f })) }));
+      const live = await facts(`fact = 'My sister moved to Porto.' AND expired_at IS NULL`);
+      expect(live).toHaveLength(1);
+      expect([live[0]!.entity_slug, live[0]!.context?.includes(`entity promoted from candidate ${opts.candidate}`)]).toEqual(['people/erin-example', true]);
+      expect((await listCandidates(engine, SRC)).candidates.map(c => c.key)).not.toContain('relationship/sister');
+    });
+
     test('a second promote of a candidate with an unsettled receipt is busy', async () => {
       await buildChatBrain();
       const id = candidateId(SRC, 'alice-example');

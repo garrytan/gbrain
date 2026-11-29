@@ -25,6 +25,7 @@ import { resolveModelDetailed } from '../model-config.ts';
 import { normalizeModelId, splitProviderModelId } from '../model-id.ts';
 import { stripReasoningBlocks } from '../llm-json.ts';
 import { chatCallUsd, dailyLedger, estimateChatCallUsd, meteredCall, type LedgerKey } from '../budget/daily-ledger.ts';
+import { isFactsExtractionEnabled } from '../facts/extract.ts';
 import { evidenceHash, listCandidates, readCandidateFacts, type PeopleCandidate } from './candidates.ts';
 
 export const PEOPLE_LABELS_ENABLED_KEY = 'cycle.synthesize_people.enabled';
@@ -96,7 +97,7 @@ async function stillConsented(engine: BrainEngine, consent: PeopleLabelConsent, 
 
 /** The consented sources still eligible now: present, same incarnation, not archived, not a guest source. */
 async function eligibleSources(engine: BrainEngine, consent: PeopleLabelConsent): Promise<string[]> {
-  if ((await engine.getConfig('facts.extraction_enabled')) === 'false') return [];
+  if (!(await isFactsExtractionEnabled(engine))) return [];
   const live = new Map((await sourceRows(engine)).map(s => [s.id, s]));
   return consent.sources.filter(c => { const s = live.get(c.id); return !!s && !s.archived && !s.guest && s.incarnation === c.incarnation; }).map(c => c.id);
 }

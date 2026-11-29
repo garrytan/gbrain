@@ -745,8 +745,8 @@ src/core/page-window/segmented.ts	execute_raw	5
 src/core/pages-upsert-arbiter.ts	execute_raw	6
 src/core/people/candidates.ts	execute_raw	6	#9906 people candidates: new tables (v346) with no typed engine methods yet; owner-only CLI
 src/core/people/moves.ts	execute_raw	5	#9906 people candidates: new tables (v346) with no typed engine methods yet; owner-only CLI
-src/core/people/plan.ts	execute_raw	8	#9906 people candidates: new tables (v346) with no typed engine methods yet; owner-only CLI
-src/core/people/promote.ts	execute_raw	12	#9906 people candidates: new tables (v346) with no typed engine methods yet; owner-only CLI; +4 the receipt lease (take, release), the outstanding-request read and the target row read at write time
+src/core/people/plan.ts	execute_raw	9	#9906 people candidates: new tables (v346) with no typed engine methods yet; owner-only CLI; +1 reads which contributing conversation pages are private
+src/core/people/promote.ts	execute_raw	13	#9906 people candidates: new tables (v346) with no typed engine methods yet; owner-only CLI; +5 the receipt lease (take, release), the outstanding-request read, the target row read at write time and undo reading whether live facts still link to a created page
 src/core/people/purge.ts	execute_raw	5	#9906 people candidates: new tables (v346) with no typed engine methods yet; owner-only CLI
 src/core/people/synthesize.ts	execute_raw	4	#9906 people candidates: new tables (v346) with no typed engine methods yet; owner-only CLI; +1 deletes a label whose evidence changed while it was stored
 src/core/persistence/activation.ts	execute_raw	9

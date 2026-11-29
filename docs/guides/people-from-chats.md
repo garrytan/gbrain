@@ -41,6 +41,8 @@ one step. A first name or a relationship needs `--slug` and `--name`, because th
 Aliases are added only when you pass `--alias`, and each must appear in one of the facts the promote moves; a model's
 suggested aliases are shown, never applied. Promote also refuses (`readers_widen`) while any token or OAuth client
 reads private pages in the source: no credential but the owner reads chat facts, so it would read names taken from them.
+A fact from a private conversation counts as private here, whatever its own visibility, and facts from a deleted
+conversation are not counted or listed at all.
 
 A page built from private chat facts is private and lives in the database only. Facts marked `world` never move onto
 a private page, and neither do lines the assistant or someone else said; they stay where they are and the preview says
@@ -63,8 +65,9 @@ gbrain people undo <receipt>
 ```
 
 Moves back the facts the promote moved, removes the aliases it added and deletes the page it created, if nothing
-changed them since; anything that changed is left alone and listed. After an undo the same candidate can be promoted
-again to the same page name. When a moved fact or the page was purged, the receipt is cleared with it and undo refuses
+changed them since; anything that changed is left alone and listed. A created page that other facts now link to (a
+later `--into` merge, or a conversation extracted again, whose new rows keep the promote's link) is kept
+(`kept_in_use`). After an undo the same candidate can be promoted again to the same page name. When a moved fact or the page was purged, the receipt is cleared with it and undo refuses
 with reason `purged`. While a write of the promote is still queued, undo refuses with reason `write_pending`: wait for it
 with `gbrain write-request <id>`, then undo again. A promote and an undo of the same receipt never run at the same
 time; the second one is refused as busy until the first finishes.

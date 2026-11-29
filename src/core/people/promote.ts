@@ -290,7 +290,7 @@ export interface UndoReport {
   target: string;
   restored: number[];
   skipped: MoveResult['skipped'];
-  page: 'deleted' | 'kept_changed' | 'aliases_removed' | 'unchanged' | 'absent';
+  page: 'deleted' | 'kept_changed' | 'kept_in_use' | 'aliases_removed' | 'unchanged' | 'absent';
 }
 
 /** `gbrain people undo <receipt>`: conditional, exact reversal of one promote (pending or committed). */
@@ -331,10 +331,14 @@ async function undoLeased(ctx: OperationContext, r: PromotionReceipt): Promise<U
   const requestId = stableRequestId(['people-undo-page-v1', r.id]);
   const { submitPageMutation } = await import('../persistence/page-mutations.ts');
   if (snapshot && !snapshot.page.deleted_at && plan.mode === 'create' && snapshot.page.frontmatter?.[PROMOTED_FROM] === plan.candidate_id) {
-    if (r.page_revision !== null ? snapshot.revision === r.page_revision : asCreated(snapshot, plan)) {
+    const [inUse] = await engine.executeRaw(`SELECT 1 FROM facts WHERE source_id = $1 AND entity_slug = $2 AND expired_at IS NULL
+        AND (valid_until IS NULL OR valid_until > now()) LIMIT 1`, [r.source_id, plan.target]);
+    if (!(r.page_revision !== null ? snapshot.revision === r.page_revision : asCreated(snapshot, plan))) page = 'kept_changed';
+    else if (inUse) page = 'kept_in_use';
+    else {
       await submitPageMutation(ctx, { operation: 'delete_page', params: { slug: plan.target, source_id: r.source_id, expected_revision: snapshot.revision, request_id: requestId } });
       page = 'deleted';
-    } else page = 'kept_changed';
+    }
   } else if (snapshot && !snapshot.page.deleted_at && plan.mode === 'into' && plan.aliases.length) {
     const existing = frontmatterAliases(snapshot.page.frontmatter);
     if (plan.aliases.some(a => existing.includes(a))) {

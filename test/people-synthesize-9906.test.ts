@@ -133,6 +133,29 @@ for (const backend of testBackends()) {
       expect([result.status, result.details?.stopped, result.details?.labelled]).toEqual(['ok', 'consent_changed', 1]);
     });
 
+    test('every spelling of the extraction off switch stops the phase before any call', async () => {
+      await seedPerson('default');
+      await engine.setConfig('cycle.synthesize_people.enabled', 'true');
+      await recordPeopleLabelConsent(engine);
+      for (const off of ['off', 'NO', '0', ' False ']) {
+        await engine.setConfig('facts.extraction_enabled', off);
+        expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ sources: 0, labelled: 0 });
+      }
+      expect(calls).toHaveLength(0);
+    });
+
+    test('facts from a deleted conversation page are never sent', async () => {
+      await seedPerson('default');
+      for (const n of [12, 8, 2]) {
+        await engine.putPage(`conversations/day-${n}/chat-example`, { type: 'conversation' as never, title: 'Conversation', compiled_truth: 'chat', timeline: '', frontmatter: {} }, { sourceId: 'default' });
+      }
+      await engine.executeRaw(`UPDATE pages SET deleted_at = now() WHERE slug LIKE 'conversations/day-%'`);
+      await engine.setConfig('cycle.synthesize_people.enabled', 'true');
+      await recordPeopleLabelConsent(engine);
+      expect((await synthesizePeopleCyclePhase(engine, false)).details).toMatchObject({ labelled: 0 });
+      expect(calls).toHaveLength(0);
+    });
+
     test('the cap prices a model that keeps reasoning with thinking off at its reasoning headroom', async () => {
       await seedPerson('default');
       await engine.setConfig('cycle.synthesize_people.model', 'google:gemini-3.5-flash-lite');

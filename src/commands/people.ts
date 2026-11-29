@@ -169,5 +169,5 @@ async function runUndo(engine: BrainEngine, rest: string[]): Promise<void> {
   const report = await undoPromote(contextFor(engine, sourceId ?? 'default'), positional[0]!, sourceId);
   print(on.has('--json'), report, () => report.status === 'already_undone' ? `Receipt ${report.receipt_id} was already undone; nothing changed.`
     : `Undid receipt ${report.receipt_id}: ${report.restored.length} fact(s) moved back${report.skipped.length ? `, ${report.skipped.length} left as they are (changed since)` : ''}; `
-      + `page ${report.target} ${{ deleted: 'deleted', kept_changed: 'kept (changed since the promote)', aliases_removed: 'aliases removed', unchanged: 'unchanged', absent: 'already gone' }[report.page]}.`);
+      + `page ${report.target} ${{ deleted: 'deleted', kept_changed: 'kept (changed since the promote)', kept_in_use: 'kept (other facts link to it now)', aliases_removed: 'aliases removed', unchanged: 'unchanged', absent: 'already gone' }[report.page]}.`);
 }

@@ -25,6 +25,8 @@ import { slugify } from '../entities/resolve.ts';
 import { normalizeAlias } from '../search/alias-normalize.ts';
 import { resolvePersonTypes } from '../schema-pack/entity-types.ts';
 import { appendContextNote } from '../facts/subject-infer.ts';
+import { PROMOTE_NOTE } from '../facts/conversation-relink-carry.ts';
+import { derivationPrivateSql } from '../search/private-visibility.ts';
 import { findCandidate, type CandidateFact, type DiscoveryPath, type PeopleCandidate } from './candidates.ts';
 import { PEOPLE_DOCS } from './access.ts';
 
@@ -76,7 +78,7 @@ export interface PromotePlan {
   blocked: { reason: string; message: string; suggestion: string } | null;
 }
 
-export const PROMOTE_NOTE = 'entity promoted from candidate';
+export { PROMOTE_NOTE };
 
 /** SQL: page `p` is the tombstone an undo of candidate $3 left at its target: soft-deleted, still empty, with an undone receipt for it. */
 export const UNDONE_TOMBSTONE_SQL = `p.deleted_at IS NOT NULL AND COALESCE(btrim(p.compiled_truth), '') = '' AND COALESCE(btrim(p.timeline), '') = ''
@@ -104,15 +106,18 @@ async function personType(engine: BrainEngine, sourceId: string): Promise<{ type
 }
 
 /**
- * Whether the page would be readable by someone who cannot read every contributing fact: a private fact on a page that
- * is not private; a credential that reads private pages in this source (a private-facts grant never reads chat facts:
+ * Whether the page would be readable by someone who cannot read every contributing fact: a private fact, or any fact
+ * from a conversation page fact reads treat as private (derivationPrivateSql, deleted rows included), on a page that is not private; a credential that reads private pages in this source (a private-facts grant never reads chat facts:
  * grantedPrivateFactSql leaves out transcript-lane rows, so no credential but the owner reads the evidence); a contributing conversation
  * page with its own readers (readable_by) or a folder rule the target page is not under.
  */
 export async function readersWiden(engine: BrainEngine, sourceId: string, target: string, targetPrivate: boolean, facts: ReadonlyArray<Pick<CandidateFact, 'visibility' | 'page'>>): Promise<string | null> {
   if (!facts.length) return null;
-  const anyPrivate = facts.some(f => f.visibility === 'private');
-  if (anyPrivate && !targetPrivate) return `${target} is not private, so readers who cannot read private facts would read names taken from them`;
+  const pages = [...new Set(facts.map(f => f.page))];
+  const privatePages = new Set((await engine.executeRaw<{ slug: string }>(`SELECT DISTINCT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[])
+      AND ${derivationPrivateSql('p')}`, [sourceId, pages])).map(r => r.slug));
+  const anyPrivate = facts.some(f => f.visibility === 'private' || privatePages.has(f.page));
+  if (anyPrivate && !targetPrivate) return `${target} is not private, so readers who cannot read private facts or private conversations would read names taken from them`;
   if (anyPrivate) {
     const [cred] = await engine.executeRaw<{ label: string }>(`SELECT 'token ' || name AS label FROM access_tokens WHERE revoked_at IS NULL
         AND private_pages = 'granted_sources'
@@ -123,7 +128,6 @@ export async function readersWiden(engine: BrainEngine, sourceId: string, target
       LIMIT 1`, [sourceId]);
     if (cred) return `${cred.label} reads private pages in source ${sourceId} but no credential reads chat facts, so it would read names taken from private facts`;
   }
-  const pages = [...new Set(facts.map(f => f.page))];
   const [narrow] = await engine.executeRaw<{ slug: string }>(`SELECT p.slug FROM pages p WHERE p.source_id = $1 AND p.slug = ANY($2::text[])
       AND (p.page_readers IS NOT NULL OR NOT COALESCE(gbrain_access_folder_rules(p.source_id, p.slug), '{}') <@ COALESCE(gbrain_access_folder_rules($1, $3), '{}'))
     ORDER BY p.slug LIMIT 1`, [sourceId, pages, target]);
