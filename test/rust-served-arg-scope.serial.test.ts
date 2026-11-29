@@ -14,16 +14,21 @@
  *      to a team page; the open page and the page whose readers name the caller still answer;
  *    - a link between two readable pages whose origin page is outside the grant does not count, and its context does
  *      not cross (as in process, where a remote entity card reads with originSameSource true);
+ *    - an inbound-link read of a page the caller may not read (notes/bob, whose readers leave alice-example out)
+ *      answers nothing, although a readable page links to it;
+ *    - a brief timeline read sent with no page policy does not return an entry projected from a private event page;
+ *    - a relationship note of a subject the caller may not read, or of a subject outside the grant, does not cross;
+ *    - an empty answer is the member's own empty value: a type probe still lists the types it found (none), the
+ *      exact scan answers no rows (not null, which means a phrase with no searchable word), and a record read with
+ *      no granted link source still answers the status of the readable pages;
  *    - a call with no member claim reads nothing (NO_CLAIM); a page-id member with no claim does not even look up the
  *      page refs of its ids (PAGE_ID_NO_CLAIM);
  *    - a local caller's call over the same served client still runs with the arguments it sent;
- *    - listRelationshipNoteRows (no store fixture: its rows come from timeline extraction) runs with subjects outside
- *      the grant left out and the caller's page policy on, and with no granted subject it does not run.
  * 2. Fails on: a server that runs any of these members with the privacy flag, fact visibility, brief page policy,
  *    sources, page ids, refs or link-origin rule the client sent; that reads every source, or any page ref, for a call
  *    with no claim; or that scopes a local caller's call.
  * 3. Seam: none below the engine for 1 to 3 (a real owner, a real v3 listener, a real served client, raw frames through
- *    the served client); the listRelationshipNoteRows case records the arguments remoteArgScope passes to the member.
+ *    the served client); PAGE_ID_NO_CLAIM records the reads remoteArgScope makes.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -44,6 +49,7 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { withMemberClaim, type MemberClaim } from '../src/core/member-claim.ts';
 import { drainProjections } from '../src/core/page-state/projections.ts';
+import { writeManualTransitions } from '../src/core/link-temporal-apply.ts';
 import { createRustSource, loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -102,6 +108,8 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['countInboundLinks: an origin outside the grant', 'countInboundLinks', ['notes/alice', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], undefined, 0],
     ['readEntityInboundEdges: an origin outside the grant', 'readEntityInboundEdges', ['notes/alice', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], field('from_slug', 'context'), []],
     ['readEntityInboundEdges: a private referrer', 'readEntityInboundEdges', ['notes/open', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], field('from_slug'), []],
+    ['countInboundLinks: a target the caller may not read', 'countInboundLinks', ['notes/bob', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], undefined, 0],
+    ['readEntityInboundEdges: a target the caller may not read', 'readEntityInboundEdges', ['notes/bob', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], field('from_slug'), []],
     ['readEntityInboundEdges: a source outside the grant', 'readEntityInboundEdges', ['people/eve', 'team', { ...NO_PAGE_POLICY, originSameSource: false }], field('from_slug'), []],
     ['countWorldFacts: a private fact', 'countWorldFacts', [{ sourceId: 'default', entitySlugs: ['people/eve'], worldOnly: false, excludePrivate: false }], undefined, 0],
     ['countWorldFacts: a source outside the grant', 'countWorldFacts', [{ sourceId: 'team', entitySlugs: ['people/eve'], worldOnly: true, excludePrivate: true }], undefined, 0],
@@ -119,8 +127,14 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['listReadablePageSlugs: a private page', 'listReadablePageSlugs', ['default', ['notes/secret', 'notes/open'], {}, 10], undefined, ['notes/open']],
     ['listReadablePageSlugs: a source outside the grant', 'listReadablePageSlugs', ['team', ['notes/team'], {}, 10], undefined, []],
     ['listRecordMetadataRows: unreadable page ids', 'listRecordMetadataRows', [[secret, team, open], { referrerSources: ['default', 'team'], excludePrivate: false }], v => (v as { status: Row[] }).status.map(r => r.id), [open]],
+    ['listRecordMetadataRows: no granted link source', 'listRecordMetadataRows', [[open], { referrerSources: ['team'], excludePrivate: false }], v => ({ status: (v as { status: Row[] }).status.map(r => r.id), links: (v as { links: Row[] }).links.length }), { status: [open], links: 0 }],
     ['listRecordMetadataRows: a link to a source outside the grant', 'listRecordMetadataRows', [[open], { referrerSources: ['default', 'team'], excludePrivate: false }], v => (v as { links: Row[] }).links.map(r => r.slug), []],
     ['probePageTypes: types of unreadable pages', 'probePageTypes', [[['secretkind'], ['teamkind']], {}], v => (v as { present: boolean[] }).present, [false, false]],
+    ['probePageTypes: a source outside the grant', 'probePageTypes', [[['teamkind'], []], { sourceIds: ['team'] }], undefined, { present: [false, false], available: [] }],
+    ['probePageTypes: only empty sets, a source outside the grant', 'probePageTypes', [[[]], { sourceIds: ['team'] }], undefined, { present: [false], available: null }],
+    ['listRelationshipNoteRows: a subject the caller may not read', 'listRelationshipNoteRows', [[ref('default', 'notes/bob')], NO_PAGE_POLICY], field('from_slug', 'to_slug'), []],
+    ['listRelationshipNoteRows: a readable subject', 'listRelationshipNoteRows', [[ref('default', 'notes/bob'), ref('default', 'notes/open')], NO_PAGE_POLICY], field('from_slug', 'to_slug'), ['notes/open:companies/acme-example']],
+    ['listRelationshipNoteRows: a subject outside the grant', 'listRelationshipNoteRows', [[ref('team', 'notes/team')], NO_PAGE_POLICY], field('from_slug', 'to_slug'), []],
     ['probeTargetRows: a private page', 'probeTargetRows', ['notes/secret', {}], field('source_id'), []],
     ['probeTargetRows: a source outside the grant', 'probeTargetRows', ['notes/team', { sourceIds: ['team'] }], field('source_id'), []],
     ['resolveChainAnchorRows: a private page', 'resolveChainAnchorRows', ['notes/secret', {}], field('id'), []],
@@ -132,6 +146,7 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['readBriefEntityPages: no page policy', 'readBriefEntityPages', ['default', ['notes/secret', 'notes/open'], { privacy: 'none' }], field('slug'), ['notes/open']],
     ['readBriefEntityPages: a source outside the grant', 'readBriefEntityPages', ['team', ['notes/team'], { privacy: 'caller' }], field('slug'), []],
     ['readBriefTimelineEntry: a private page', 'readBriefTimelineEntry', [secret, '2000-01-01T00:00:00Z', { privacy: 'caller' }], undefined, null],
+    ['readBriefTimelineEntry: no page policy, an entry from a private event page', 'readBriefTimelineEntry', [open, '2000-01-01T00:00:00Z', { privacy: 'none' }], v => (v as Row | null)?.summary ?? null, 'Open event'],
     ['readBriefTimelineEntry: a page outside the grant', 'readBriefTimelineEntry', [team, '2000-01-01T00:00:00Z', { privacy: 'none' }], undefined, null],
     ['readLongPageSizes: unreadable page ids', 'readLongPageSizes', [[longSecret, longTeam, open], {}, { includeTimeline: false }], field('id'), [String(open)]],
     ['readPageHiddenFromCaller: a source outside the grant', 'readPageHiddenFromCaller', ['team', 'notes/team', { policy: 'read' }], undefined, true],
@@ -140,13 +155,15 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['readReferrerGroupRows: a source outside the grant', 'readReferrerGroupRows', [{ sources: ['team'], slugs: ['people/eve'] }, { referrerSources: ['team'], ...REFERRER, perGroup: 10 }], field('slug'), []],
     ['readReferrerGroupRows: a target outside the grant', 'readReferrerGroupRows', [{ sources: ['team'], slugs: ['notes/team'] }, { referrerSources: ['default'], ...REFERRER, perGroup: 10 }], field('slug'), []],
     ['readReferrerRecordCandidates: a target outside the grant', 'readReferrerRecordCandidates', [{ sources: ['team'], slugs: ['notes/team'], indexes: [0] }, { referrerSources: ['default'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), []],
+    ['readReferrerRecordCandidates: a dropped target before a kept one', 'readReferrerRecordCandidates', [{ sources: ['team', 'default'], slugs: ['notes/team', 'companies/acme-example'], indexes: [0, 1] }, { referrerSources: ['default'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), ['1:notes/open']],
     ['readReferrerRecordCandidates: unreadable referrers', 'readReferrerRecordCandidates', [{ sources: ['default', 'team'], slugs: ['notes/open', 'people/eve'], indexes: [0, 1] }, { referrerSources: ['default', 'team'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), []],
     ['readSiblingGroupRows: a private page', 'readSiblingGroupRows', ['default', ['notes/secret', 'notes/open'], {}], field('slug'), ['notes/open']],
     ['readSiblingGroupRows: a source outside the grant', 'readSiblingGroupRows', ['team', ['notes/team'], {}], field('slug'), []],
     ['readSourcesNotReadable: sources the client named', 'readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: false }], undefined, false],
-    // A batch row names every page in scope, matched or not; the readable pages of `default` are these three.
-    ['scanExactBatch: no sources and no page policy', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false }, 0, 50, 5000], field('slug'), ['notes/open', 'notes/alice', 'people/eve']],
-    ['scanExactBatch: a source outside the grant', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false, sourceIds: ['team'] }, 0, 50, 5000], field('slug'), null],
+    // A batch row names every page in scope, matched or not; the readable pages of `default` are these four.
+    ['scanExactBatch: no sources and no page policy', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false }, 0, 50, 5000], field('slug'), ['notes/open', 'notes/alice', 'people/eve', 'companies/acme-example']],
+    ['scanExactBatch: a source outside the grant', 'scanExactBatch', [{ phrase: 'text', excludeSlugPrefixes: [], excludePrivate: false, remote: false, sourceIds: ['team'] }, 0, 50, 5000], field('slug'), []],
+    ['scanExactBatch: no searchable word, a source outside the grant', 'scanExactBatch', [{ phrase: '   ', excludeSlugPrefixes: [], excludePrivate: false, remote: false, sourceIds: ['team'] }, 0, 50, 5000], field('slug'), null],
   ];
 }
 
@@ -157,6 +174,7 @@ const NO_CLAIM: ReadonlyArray<[string, unknown[], unknown]> = [
   ['listReadablePageSlugs', ['default', ['notes/open'], { excludePrivate: true }, 10], []],
   ['readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: true }], false],
   ['readPageHiddenFromCaller', ['default', 'notes/open', { policy: 'read' }], true],
+  ['listRelationshipNoteRows', [[{ source_id: 'default', slug: 'notes/open' }], { excludePrivate: true }], []],
 ];
 
 /** The page-id members: with no member claim they answer empty and read nothing, not even the page refs of the ids. */
@@ -177,23 +195,6 @@ describe('a page-id member with no member claim reads nothing', () => {
       got[member] = await withMemberClaim(null, () => scoped!(...args));
     }
     expect({ got, reads }).toEqual({ got: Object.fromEntries(PAGE_ID_NO_CLAIM.map(([m, , want]) => [m, want])), reads: [] });
-  });
-});
-
-describe('listRelationshipNoteRows runs only on granted subjects under the caller\'s page policy', () => {
-  test('subjects outside the grant are left out, excludePrivate is true, and no granted subject runs nothing', async () => {
-    const sent: unknown[][] = [];
-    const plain = async (...args: unknown[]) => { sent.push(args); return ['row']; };
-    const scoped = remoteArgScope({}, 'listRelationshipNoteRows', plain, () => true);
-    expect(scoped).toBeDefined();
-    const subjects = [{ source_id: 'default', slug: 'people/eve' }, { source_id: 'team', slug: 'people/eve' }];
-    const got = await withMemberClaim(ALICE_CLAIM, () => scoped!(subjects, { excludePrivate: false }));
-    const none = await withMemberClaim(ALICE_CLAIM, () => scoped!([{ source_id: 'team', slug: 'people/eve' }], {}));
-    const unclaimed = await withMemberClaim(null, () => scoped!(subjects, {}));
-    expect({ got, none, unclaimed, sent }).toEqual({
-      got: ['row'], none: [], unclaimed: [],
-      sent: [[[{ source_id: 'default', slug: 'people/eve' }], { excludePrivate: true }]],
-    });
   });
 });
 
@@ -236,6 +237,18 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     await owner.addLink('notes/open', 'notes/alice', 'Team origin context', 'mentions', 'frontmatter', 'notes/team', 'related',
       { fromSourceId: 'default', toSourceId: 'default', originSourceId: 'team' });
     await owner.addTimelineEntry('notes/secret', { date: '2026-01-02', summary: 'Secret event' }, { sourceId: 'default' });
+    // A readable page's timeline: a visible entry, then a newer one projected from a private event page.
+    await owner.addTimelineEntry('notes/open', { date: '2026-01-03', summary: 'Open event' }, { sourceId: 'default' });
+    await put('events/secret-meeting', NOTE('Secret meeting', 'Secret meeting.', { visibility: 'private' }));
+    await owner.upsertEventProjection({ depthSlug: 'notes/open', eventSlug: 'events/secret-meeting', date: '2026-01-04', summary: 'Secret meeting' });
+    // A readable page links to notes/bob, whose readers leave alice-example out.
+    await link('notes/open', 'notes/bob', 'default');
+    // Relationship notes: a page alice-example may not read and a page she may read each left acme-example.
+    await put('companies/acme-example', NOTE('Acme', 'Acme text.', {}, 'company'));
+    for (const from of ['notes/bob', 'notes/open']) {
+      await owner.addLink(from, 'companies/acme-example', 'works at', 'works_at', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
+      await writeManualTransitions(owner, { from, to: 'companies/acme-example', linkType: 'works_at', sourceId: 'default' }, { validFrom: '2020-01-01', validUntil: '2022-06-30' });
+    }
     await owner.addTimelineEntry('notes/team', { date: '2026-01-02', summary: 'Team event' }, { sourceId: 'team' });
     await owner.insertFact({ fact: 'Eve private fact', entity_slug: 'people/eve', visibility: 'private', source: 'test', embedding: null } as never, { source_id: 'default' });
     await owner.insertFact({ fact: 'Eve team fact', entity_slug: 'people/eve', visibility: 'world', source: 'test', embedding: null } as never, { source_id: 'team' });
