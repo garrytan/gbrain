@@ -340,13 +340,15 @@ export class Reconciler {
         const read = await this.read((tx) => relationRead(tx, rp.relation, rp.key));
         if (sortKeyUnsupported(read.key)) { verified = false; done.add(rp.relation); save(null); continue; }
         // A login whose reads of the marks row-level security limits sees only some of them: a mark it cannot see would read
-        // as deleted and be erased from the store. The pass leaves the marks as they are, is not verified, and says why.
-        if (rp.relation === 'owner_only_marks' && await this.read((_, query) => ownerOnlyMarksUnreadable(query))) {
-          verified = false; rec.error ??= 'owner_only_marks_unreadable'; done.add(rp.relation); save(null); continue;
-        }
+        // as deleted and be erased from the store. The pass leaves the marks as they are, is not verified, and says why. The
+        // marks are not done: a resumed pass reads them again, and a later dirty pass takes them with what else is dirty.
+        const unreadable = (): void => { verified = false; rec.error ??= 'owner_only_marks_unreadable'; this.dirty.add(rp.relation); save(null); };
+        if (rp.relation === 'owner_only_marks' && await this.read((_, query) => ownerOnlyMarksUnreadable(query))) { unreadable(); continue; }
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
         const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
+        // The marks turned unreadable after the check above: the interval that saw it replaced nothing.
+        if (displaced === null) { unreadable(); continue; }
         // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
         // (a source made owner-only and open again in one transaction leaves only the flag) reads it too.
         if ((rp.relation === 'owner_only_marks' || rp.relation === 'sources') && await this.read((_, query) => primaryOwnerOnlyHeld(query)) && await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000)) {
@@ -463,20 +465,30 @@ export class Reconciler {
     await this.o.rpc('probe', { sql, ...meta }, 30_000);
   }
 
-  /** Walks one relation interval by interval; returns how many rows the store displaced while rewriting. */
+  /**
+   * Walks one relation interval by interval; returns how many rows the store displaced while rewriting, or null when the
+   * owner-only marks turned unreadable: each interval of the marks checks that in its own read, after its rows, so a
+   * policy that takes effect after the pass's check replaces nothing (the rows' read locks the table, so the policy the
+   * check reads is the one the rows were read under).
+   */
   private async relation(
     rp: SeedRelationPlan, read: DigestPlan, validAtStart: boolean, rec: PassRecord,
     from: { lo: string; after: string[]; displaced: number } | null = null, onInterval?: (lo: string, after: string[], displaced: number) => void,
     onRepaired?: () => void,
-  ): Promise<number> {
+  ): Promise<number | null> {
     const size = this.o.intervalRows ?? RECONCILE_INTERVAL_ROWS;
+    const marks = rp.relation === 'owner_only_marks';
     let lo: string | null = from?.lo ?? null;
     let after: readonly string[] | null = from?.after ?? null;
     let displaced = from?.displaced ?? 0;
     for (;;) {
       const generation = nextGeneration();
       const from: readonly string[] | null = after;
-      const rows: KeysetRow[] = await this.read((tx) => readKeysetRows(tx, read, from, size));
+      const rows: KeysetRow[] | null = await this.read(async (tx, query) => {
+        const got = await readKeysetRows(tx, read, from, size);
+        return marks && await ownerOnlyMarksUnreadable(query) ? null : got;
+      });
+      if (rows === null) return null;
       // A full interval ends just past its last key (the next possible sort key); a short one is the end of the relation.
       const hi = rows.length === size ? `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00` : null;
       const result = await this.interval(rp.relation, lo, hi, read, rows, generation);

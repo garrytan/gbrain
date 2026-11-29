@@ -318,6 +318,55 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       }
     }, 90_000);
 
+    test('marks that turn unreadable after the pass checked them are still left alone', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      // The first check of the marks finds them readable; every later one finds them denied, as when row-level security
+      // takes effect after the pass checked: the read of the interval itself must see it.
+      let checks = 0;
+      const reads$ = {
+        pauseMs: 0, close: () => base.close(),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) =>
+          /gbrain_owner_only_marks_denied\('r'\)/.test(sql) ? [{ denied: ++checks === 1 ? 'false' : 'true' }] : query(sql, params)) as typeof query)),
+      };
+      const state = async () => await (r.store as unknown as RustStore).brain.ownerOnlyMarkState();
+      try {
+        await ctx.primary().executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded')");
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
+        expect((await state()).closed).toBe(true);
+        await ctx.primary().executeRaw("DELETE FROM owner_only_marks WHERE row_table = '*'");
+        const racing = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const pass = await racing.run('dirty', ['owner_only_marks']);
+        expect(checks).toBeGreaterThan(1);
+        expect(pass.error).toBe('owner_only_marks_unreadable');
+        expect((await state()).closed).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    test('a stopped pass that could not read the marks leaves them for the resumed pass to read', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      let small: Reconciler;
+      // Row-level security limits this login's reads of the marks; the reconciler stops as soon as the pass has checked.
+      const reads$ = {
+        pauseMs: 0, close: () => base.close(),
+        read: <T>(fn: Parameters<typeof base.read<T>>[0]) => base.read((tx, query) => fn(tx, (async (sql: string, params?: unknown[]) => {
+          if (!/gbrain_owner_only_marks_denied\('r'\)/.test(sql)) return query(sql, params);
+          small.stop();
+          return [{ denied: 'true' }];
+        }) as typeof query)),
+      };
+      try {
+        small = new Reconciler({ dir: r.dir, reads: reads$, rpc: r.rpc, follower: r.follower });
+        const stopped = await small.run('full', undefined, { resume: true });
+        expect(stopped.error).toBe('stopped');
+        const progress = JSON.parse(readFileSync(join(r.dir, 'reconcile', 'progress.json'), 'utf8')) as { id: string; verified: boolean; done: string[] };
+        expect(progress.id).toBe(stopped.id);
+        expect(progress.verified).toBe(false);
+        expect(progress.done).not.toContain('owner_only_marks');
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
     test('each interval is its own short read, and nothing talks to the store while a read is open', async () => {
       const r = await rig();
       const base = openReadSource(ctx.primary(), { pauseMs: 0 });

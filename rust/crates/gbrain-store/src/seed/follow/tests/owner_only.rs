@@ -117,3 +117,43 @@ fn a_follow_batch_that_makes_a_source_owner_only_holds_the_brain() {
     }
     assert_eq!(flags(&s), (true, false, false));
 }
+
+/// A reconcile interval copies a snapshot, not a primary write: rewriting an owner-only source the primary never held for
+/// (a restore with triggers off) holds nothing, so the store is not held once the source turns open. The reconcile copies
+/// the primary's flag on its own (`holdOwnerOnly`).
+#[test]
+fn a_reconcile_interval_over_an_unflagged_owner_only_source_holds_nothing() {
+    let s = store();
+    s.import_relation_with_digests(SEED, "sources", vec![source(true)], &[dig(1)])
+        .unwrap();
+    let r = s
+        .replace_interval(SEED, "sources", 1, None, None, &[source(true)], &[dig(1)])
+        .unwrap();
+    assert_eq!(r.deleted, 0);
+    s.replace_relation_rows(
+        SEED,
+        "sources",
+        2,
+        &[key(1, &[("id", "vault")])],
+        &[source(false)],
+        &[digv(1, 2)],
+    )
+    .unwrap();
+    assert_eq!(flags(&s), (false, false, false));
+    // A store already held stays held through the same interval.
+    let s = store();
+    assert!(s.seed_owner_only_held(SEED).unwrap());
+    s.import_relation_with_digests(SEED, "sources", vec![source(true)], &[dig(1)])
+        .unwrap();
+    s.replace_interval(
+        SEED,
+        "sources",
+        1,
+        None,
+        None,
+        &[source(false)],
+        &[digv(1, 2)],
+    )
+    .unwrap();
+    assert_eq!(flags(&s), (true, false, false));
+}

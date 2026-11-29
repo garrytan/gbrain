@@ -153,6 +153,12 @@ export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolea
   return (await query("SELECT public.gbrain_owner_only_marks_denied('r')::text AS denied"))[0]?.denied === 'true';
 }
 
+/** Throws `owner_only_marks_unreadable` when this login cannot read every owner-only mark (`ownerOnlyMarksUnreadable`). */
+async function refuseUnreadableMarks(query: SeedQuery): Promise<void> {
+  if (!await ownerOnlyMarksUnreadable(query)) return;
+  throw Object.assign(new Error('shadow seed: row-level security limits what this login reads of owner_only_marks; seed with a login that reads every mark'), { code: 'owner_only_marks_unreadable' });
+}
+
 const TERMINAL_JOB_STATUSES = ['completed', 'failed', 'dead', 'cancelled'];
 
 /**
@@ -209,6 +215,10 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     await query(DIGEST_SESSION_SETTINGS);
     const tables = new Set(await primaryTables(query));
+    // A login whose reads of the marks row-level security limits would copy only some of them: a store seeded so reads
+    // rows the primary hides. The seed refuses, before any row and again after the last, so a policy that takes effect
+    // while it copies is seen too.
+    await refuseUnreadableMarks(query);
     // The held flag is a catalog comment no row shows: a mark or owner-only source that set it may be gone. Copied before
     // any row, so an addon that cannot hold refuses before the store is half seeded.
     if (await primaryOwnerOnlyHeld(query)) await target.holdOwnerOnly(seedId);
@@ -243,6 +253,7 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
       rec.unmapped_columns = [...unmapped].sort();
     }
 
+    await refuseUnreadableMarks(query);
     const gaps = await countSeedGaps(plan, query);
     const notCopied: SeedRecord['losses']['not_copied'] = [];
     for (const n of plan.not_copied) {

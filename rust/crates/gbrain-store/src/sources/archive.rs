@@ -262,6 +262,11 @@ impl Store {
             if expired_only && !expired(&record, now) {
                 return Ok(false);
             }
+            // The SQL source-delete trigger holds for an owner-only source even when it has no row to mark
+            // (`gbrain_owner_only_mark_derived` holds before it looks at the ids).
+            if crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             crate::jobs::remove_oauth_source_rows(tx, id)?;
             for page in source_pages(&*tx, id)? {
                 crate::pages::remove_page(tx, &page)?;

@@ -255,6 +255,8 @@ export interface SeedImportResult {
   losses: Record<string, number>;
 }
 
+const NO_HELD_RECORD = 'this addon has no seedOwnerOnlyHeld: install the addon built with this gbrain';
+
 /** Opens (or creates) the brain store at `databasePath`. A second open of the same directory rejects `rust_store_locked`. */
 export async function openRustStore(addon: object, databasePath: string): Promise<RustStore> {
   const { Pool, Brain } = addon as StoreAddon;
@@ -276,10 +278,14 @@ export async function openRustStore(addon: object, databasePath: string): Promis
   };
   return {
     brain,
-    importRelation: (seedId, relation, rows, digests) => call('importRelation', () => brain.importRelation(seedId, relation, rows, digests ?? null)),
+    // An addon built before the held record cannot keep it or the global marks: it refuses by name, whether or not this
+    // primary is held, rather than seed a store that a later hold or global mark would leave reading open.
+    importRelation: (seedId, relation, rows, digests) => call('importRelation', () => {
+      if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
+      return brain.importRelation(seedId, relation, rows, digests ?? null);
+    }),
     holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => {
-      // An addon built before the held record cannot copy it: refuse by name rather than seed a store that reads open.
-      if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error('this addon has no seedOwnerOnlyHeld: install the addon built with this gbrain');
+      if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error(NO_HELD_RECORD);
       return brain.seedOwnerOnlyHeld(seedId);
     }),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>

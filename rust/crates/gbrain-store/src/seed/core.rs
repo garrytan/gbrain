@@ -81,7 +81,7 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
     };
     let stored = read_source(&*tx, &record.id)?;
     // The sources trigger holds when the new config is owner-only, and only then: a source that turns open was held when
-    // it became owner-only (by the follow, or by the seed's copy of the primary's flag). A seed batch drops this hold.
+    // it became owner-only (by the follow, or by the seed's copy of the primary's flag). A seed batch or a reconcile interval drops this hold.
     if owner_only_config(&record.config) {
         crate::owner_only_marks::hold(tx)?;
     }

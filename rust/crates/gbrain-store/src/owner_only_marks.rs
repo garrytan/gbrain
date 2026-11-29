@@ -114,8 +114,8 @@ pub(crate) fn held(read: &dyn KvRead) -> Result<bool> {
     Ok(read.get(&keys::meta(HELD))?.is_some())
 }
 
-/// The shadow seed (`seed.rs`): removes a held record the rows of one seed batch wrote, given the store did not hold when
-/// the batch began. The seed copies the primary's flag from its catalog before any row (`Store::seed_owner_only_held`), and
+/// The shadow seed (`seed.rs`) and the reconcile's interval rewrite (`seed/follow.rs` `replace_interval`): removes a held
+/// record the rows of one seed batch or one interval wrote, given the store did not hold when it began. The seed copies the primary's flag from its catalog before any row (`Store::seed_owner_only_held`), and
 /// that flag alone says whether the primary held: a restore with triggers off can leave an owner-only source or a mark the
 /// primary never held for. This is the one removal, and it only undoes a write of the same transaction.
 pub(crate) fn drop_seed_row_hold(tx: &mut dyn KvWrite) -> Result<()> {
@@ -351,6 +351,21 @@ mod tests {
         assert!(store.owner_only_mark_state().unwrap().held);
     }
 
+    /// Deleting an owner-only source holds even when it has no page to mark, as the SQL source-delete trigger does: here a
+    /// restore left the source without the held record.
+    #[test]
+    fn deleting_an_empty_owner_only_source_holds() {
+        let store = crate::test_support::store();
+        let source: SourceInput =
+            serde_json::from_value(json!({ "id": "vault", "config": { "owner_only": true } }))
+                .unwrap();
+        store.upsert_source(&source).unwrap();
+        store.write(drop_seed_row_hold).unwrap();
+        assert!(!held(&*store.read().unwrap()).unwrap());
+        assert!(store.delete_source_record("vault", false).unwrap());
+        assert!(store.owner_only_mark_state().unwrap().held);
+    }
+
     /// A global mark reads lineage closed (`gbrain_owner_only_read_mode()`): every concept and question is owner-only under
     /// the function form, as SQL hides it, while an ordinary page still is not. The mark removed opens the concept again.
     #[test]
@@ -374,6 +389,40 @@ mod tests {
             store.write(|tx| remove_global_mark(tx, name)).unwrap();
             assert!(!hidden("concepts/open"), "{name}");
         }
+    }
+
+    /// A global mark closes lineage for reads only. SQL decides delete marks with `gbrain_owner_only_lineage_strict`, which
+    /// ignores it, so deleting an open concept while a global mark is stored marks neither it nor its dependants, and the
+    /// dependant reads open again once the global mark goes.
+    #[test]
+    fn global_read_closure_does_not_create_permanent_delete_marks() {
+        let store = crate::test_support::store();
+        put(&store, "default", "concepts/input", "concept", json!({}));
+        put(
+            &store,
+            "default",
+            "concepts/output",
+            "concept",
+            json!({ "synthesized_by": "dream" }),
+        );
+        link(&store, "concepts/output", "concepts/input", "default");
+        store.write(|tx| seed_global_mark(tx, "unguarded")).unwrap();
+        store.delete_page("concepts/input", None).unwrap();
+        assert!(!has_page_mark(&store));
+        store
+            .write(|tx| remove_global_mark(tx, "unguarded"))
+            .unwrap();
+        assert!(!marked(&store, "default", "concepts/output"));
+        let read = store.read().unwrap();
+        let page = read_page(&*read, "default", "concepts/output")
+            .unwrap()
+            .unwrap();
+        assert!(
+            !OwnerOnlySources::read(&*read)
+                .unwrap()
+                .page_hidden(&*read, &page, crate::owner_only::OwnerOnlyForm::Fn)
+                .unwrap()
+        );
     }
 
     /// A hard delete of an owner-only page marks the page and the concepts that name it, and only those; a brain that holds

@@ -100,7 +100,9 @@ read guard is on.
 
 Any global mark (`unguarded`, `row_security` or a name this build does not know), or a seeded store without the
 `M owner_only_mirror` record, closes lineage for every read, as SQL's `gbrain_owner_only_read_mode()` returns `closed`
-for any `'*'` mark: every concept and question counts as owner-only lineage, whatever its provenance. The
+for any `'*'` mark: every concept and question counts as owner-only lineage, whatever its provenance. The closure
+is for reads only: a delete decides its marks by the strict lineage, which ignores global marks as SQL's
+`gbrain_owner_only_lineage_strict` does, so a global mark never writes a permanent page mark. The
 store has no database logins and no row-level security, so no login reads lineage closed (`closedLogins`) or cannot
 add marks (`deniedLogins`), and its marks need no held flag a data copy could drop (`unflagged` is false). `role` is
 `postgres`, the role PGLite reports, which only the fix line of a missing trigger prints.
