@@ -22,6 +22,7 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { createBackup, restoreBackup } from '../src/core/backup/rust-snapshot.ts';
+import { assertSafeE2eDatabaseUrl } from './helpers/db-guard.ts';
 import { brainDir, makeHome, seedBrain } from './helpers/rust-backup-fixture.ts';
 
 const TARGET = detectAddonTarget();
@@ -59,7 +60,7 @@ describe('a new-brain restore makes a fresh brain id', () => {
     // With DATABASE_URL (GBRAIN_TEST_ALLOW_DATABASE_URL=1, the elig-pg container) the step runs inside a real Postgres transaction.
     const engine = new PostgresEngine();
     const url = process.env.DATABASE_URL;
-    if (url) await engine.connect({ engine: 'postgres', database_url: url });
+    if (url) { assertSafeE2eDatabaseUrl(url); await engine.connect({ engine: 'postgres', database_url: url }); }
     try {
       await expect(url ? engine.transaction(tx => quarantineSharedSkillRestore(tx, 'restore-id')) : quarantineSharedSkillRestore(engine, 'restore-id'))
         .rejects.toMatchObject({ code: 'pglite_required' });
