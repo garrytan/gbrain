@@ -455,7 +455,8 @@ for f in "${files[@]}"; do
     # large-pages-export: five 20 MiB imports per engine on the string path (~240 s on 4 cores, ~340 s on a loaded gate VM).
     # source-retire-batched-postgres: a 60,000-page fixture and three retires of it (~120 s on 4 cores; a loaded runner
     # passed 180 s with its third test in flight).
-    */source-retire-batched-postgres.test.ts|*/large-pages-export.test.ts|*/skills.test.ts|*/serve-http-multi-agent.test.ts|*/graduation-cli*.test.ts|*/graduation-crash-*.test.ts|*/graduation-faults.test.ts|*/graduation-copy.test.ts|*/graduation-legacy-copy.test.ts) file_timeout=$((file_timeout * 4)) ;;
+    # shadow-seed-pieces: two arms (direct and pgbouncer) of 2-30 s deadline stalls (~140 s on 8 cores).
+    */shadow-seed-pieces.test.ts|*/source-retire-batched-postgres.test.ts|*/large-pages-export.test.ts|*/skills.test.ts|*/serve-http-multi-agent.test.ts|*/graduation-cli*.test.ts|*/graduation-crash-*.test.ts|*/graduation-faults.test.ts|*/graduation-copy.test.ts|*/graduation-legacy-copy.test.ts) file_timeout=$((file_timeout * 4)) ;;
   esac
   if command -v gtimeout >/dev/null 2>&1; then
     TIMEOUT_CMD="gtimeout $file_timeout"

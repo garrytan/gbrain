@@ -14,6 +14,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, writeF
 import { join } from 'node:path';
 import { PENDING_MARKER_STEP, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_PGLITE_LIMIT } from '../core/engine-swap/readiness.ts';
 import { readEpoch } from './evidence-epoch.ts';
+import { safePassError } from './pass-error.ts';
 import { readSeedRecord, RESEED_STEPS } from './seed.ts';
 import { writeSampleRate, type ShadowState } from './state.ts';
 import { readFaults } from './ledger.ts';
@@ -109,7 +110,9 @@ export function writeFollowerFile(dir: string, file: FollowerFile): void {
   renameSync(tmp, followerPath(dir));
 }
 
+/** Appends one pass. Its `error` is made safe first, in place, so the stored line and the caller's copy carry no raw exception text (`pass-error.ts`). */
 export function appendPass(dir: string, pass: PassRecord): void {
+  if (pass.error) pass.error = safePassError(dir, pass.error);
   mkdirSync(join(dir, 'reconcile'), { recursive: true, mode: 0o700 });
   const epoch_id = pass.epoch_id ?? readEpoch(dir)?.epoch_id;
   appendFileSync(passesPath(dir), JSON.stringify(epoch_id ? { ...pass, epoch_id } : pass) + '\n', { mode: 0o600 });

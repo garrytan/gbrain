@@ -1,0 +1,615 @@
+/**
+ * `gbrain engine shadow seed`: copies the brain into the shadow's Rust store in short, capped, resumable pieces
+ * (src/shadow/seed-pieces.ts). This file is the command: flags, the lifecycle lock, the disk check that runs before
+ * anything is opened or deleted, `--restart` (a partial generation), `--reseed` (a finished one, moved aside, never
+ * deleted), Ctrl-C, and the rendering of a finished seed or a typed stop (stderr ends with the fix; `--json` prints one
+ * value). Nothing here writes to the brain database.
+ */
+import { appendFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
+import { configDir } from '../core/config.ts';
+import type { BrainEngine } from '../core/engine.ts';
+import { exitCodeForCode } from '../core/error-catalogue.ts';
+import type { RegistryCode } from '../core/error-registry.ts';
+import type { RustEngineAddonLoad } from '../core/rust-engine/addon-loader.ts';
+import { quoteIdent } from '../core/persistence/graduation-digest.ts';
+import { LIFECYCLE_BUSY_FIX, lifecycleBusyMessage, takeLifecycleLock } from '../shadow/lifecycle-lock.ts';
+import { readManagedStorage, storageLine } from '../shadow/managed-gate.ts';
+import {
+  checkRuntimeFloor, checkSeedDisk, diskFailureObject, diskRefusalLines, estimateLine, estimateSeedBytes, freeBytesFor, sqlstateOf,
+  SKIP_DISK_CHECK_FLAG, type FreeBytesResult, type SeedCountFailure, type SeedEstimate, type SeedRelationSizing,
+} from '../shadow/seed-disk.ts';
+import {
+  partialSeedStatus, PGLITE_NO_CAP_WARNING, PGLITE_WARN_ROWS, runPieceSeed, SEED_IMPORT_CALL_ROWS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_BYTES,
+  SeedStop, type PieceSeedRecord, type PieceTarget,
+} from '../shadow/seed-pieces.ts';
+import { readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedPartialView } from '../shadow/seed-progress.ts';
+import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
+import { finishedSeedState } from '../shadow/status-document.ts';
+import { readShadowState } from '../shadow/state.ts';
+
+export type SeedStore = PieceTarget & { close(): Promise<void> };
+
+export interface SeedCommandDeps {
+  openPrimary: () => Promise<BrainEngine>;
+  loadAddon: () => Promise<RustEngineAddonLoad>;
+  openStore: (addon: object, storePath: string) => Promise<SeedStore>;
+  out: (line: string) => void;
+  err: (line: string) => void;
+  now: () => Date;
+  /** The free space of a path (default statfs); a test seam for the disk check and the floor between pieces. */
+  freeBytes?: (path: string) => FreeBytesResult;
+  /** Subscribes to Ctrl-C and SIGTERM (default `process`); returns the unsubscribe. */
+  onSignal?: (handler: () => void) => () => void;
+  /** Ends the process at once (default `process.exit`): the second Ctrl-C, or the 30-second grace. */
+  exit?: (code: number) => void;
+  /** Test seam: the piece deadline, the faults and the default import call size of the piece seed. */
+  pieceOptions?: Partial<Pick<Parameters<typeof runPieceSeed>[2], 'pieceDeadlineMs' | 'faults' | 'clock' | 'importCallRows'>>;
+}
+
+export class SeedUsageError extends Error {}
+
+export interface SeedArgs {
+  json: boolean;
+  reseed: boolean;
+  yes: boolean;
+  restart: boolean;
+  skipDiskCheck: boolean;
+  budgetMs: number | null;
+  budgetSource: 'flag' | typeof SEED_BUDGET_ENV | 'default';
+  /** Rows per import call from `--batch-rows`; null means the piece seed's default calls (up to 10000 rows or 16 MiB). */
+  batchRows: number | null;
+}
+
+/** Flags of other shadow commands, named back when given to `seed`; any other unknown token is reported by position only. */
+const KNOWN_FLAGS = new Set(['--plan', '--expect', '--sample-rate', '--write-sample-rate', '--queue-bound', '--delete', '--full', '--import', '--backup', '--evals', '--brain']);
+const SEED_FLAGS = '--json, --restart, --reseed [--yes], --skip-disk-check, --budget-minutes <n|none>, --batch-rows <n>';
+const BUDGET_USAGE = 'must be a number of minutes (decimals allowed), or 0 or none for no limit';
+/** After the first Ctrl-C, the import call in flight gets this long to finish before the process exits. */
+export const SEED_INTERRUPT_GRACE_MS = 30_000;
+
+/** `seed`'s flags. `--budget-minutes` wins over GBRAIN_SHADOW_SEED_BUDGET_MINUTES. No raw value is ever echoed. */
+export function parseSeedArgs(args: string[], env: Record<string, string | undefined>): SeedArgs {
+  const o: SeedArgs = { json: false, reseed: false, yes: false, restart: false, skipDiskCheck: false, budgetMs: DEFAULT_SEED_BUDGET_MS, budgetSource: 'default', batchRows: null };
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i]!;
+    const value = (): string => {
+      const v = args[++i];
+      if (v === undefined || v.startsWith('--')) throw new SeedUsageError(`${a} needs a value`);
+      return v;
+    };
+    if (a === '--json') o.json = true;
+    else if (a === '--reseed') o.reseed = true;
+    else if (a === '--yes') o.yes = true;
+    else if (a === '--restart') o.restart = true;
+    else if (a === SKIP_DISK_CHECK_FLAG) o.skipDiskCheck = true;
+    else if (a === '--budget-minutes') {
+      const ms = parseSeedBudgetMs(value());
+      if (ms === undefined) throw new SeedUsageError(`--budget-minutes ${BUDGET_USAGE}`);
+      o.budgetMs = ms;
+      o.budgetSource = 'flag';
+    } else if (a === '--batch-rows') {
+      const raw = value();
+      const n = Number(raw);
+      if (!/^\d+$/.test(raw) || n < 1 || n > MAX_SEED_BATCH_ROWS) throw new SeedUsageError(`--batch-rows must be a whole number from 1 to ${MAX_SEED_BATCH_ROWS}`);
+      o.batchRows = n;
+    } else {
+      const named = KNOWN_FLAGS.has(a) ? ` (${a})` : '';
+      throw new SeedUsageError(`argument ${i + 1}${named} is not a flag of engine shadow seed; its flags are ${SEED_FLAGS}`);
+    }
+  }
+  if (o.yes && !o.reseed) throw new SeedUsageError('--yes goes with --reseed only');
+  if (o.reseed && o.restart) throw new SeedUsageError('--reseed and --restart do not go together: --restart clears a partial seed, --reseed replaces a finished one');
+  const envBudget = env[SEED_BUDGET_ENV];
+  if (o.budgetSource === 'default' && envBudget !== undefined && envBudget.trim() !== '') {
+    const ms = parseSeedBudgetMs(envBudget);
+    if (ms === undefined) throw new SeedUsageError(`${SEED_BUDGET_ENV} ${BUDGET_USAGE}; its value was not used`);
+    o.budgetMs = ms;
+    o.budgetSource = SEED_BUDGET_ENV;
+  }
+  return o;
+}
+
+interface Brain { key: string; dir: string; engine: string }
+
+/** One typed refusal of the seed: stderr text ending with the fix, or with --json one envelope carrying the `seed` failure. */
+interface Failure {
+  code: RegistryCode;
+  reason: string | null;
+  message: string;
+  fix: string;
+  facts?: string[];
+  detail?: Record<string, unknown>;
+  effects: { confirmed: string[]; unknown: string[] };
+}
+
+class SeedRun {
+  readonly warnings: string[] = [];
+  serverVersion: string | null = null;
+  addonBuild: string | null = null;
+
+  constructor(private readonly brain: Brain, private readonly a: SeedArgs, private readonly deps: SeedCommandDeps) {}
+
+  private get storePath(): string { return join(this.brain.dir, 'store'); }
+  private free(path: string): FreeBytesResult { return (this.deps.freeBytes ?? freeBytesFor)(path); }
+
+  warn(line: string): void {
+    this.warnings.push(line);
+    // stderr in both modes: --json keeps stdout for the one envelope, and the warning also rides in `warnings`.
+    this.deps.err(`engine shadow: warning: ${line}`);
+  }
+
+  /** Prints a refusal and returns its exit code (the registered code's). */
+  fail(f: Failure): number {
+    const exitCode = f.code === 'seed_interrupted' ? 130 : exitCodeForCode(f.code, f.reason ?? undefined);
+    const partial = partialSeedStatus(this.brain.dir);
+    const seed = {
+      code: f.code, reason: f.reason, message: f.message, fix: f.fix,
+      phase: null, relation: null, read_rows: null, attempts: null, ...f.detail,
+      import_batch_rows: this.a.batchRows ?? SEED_IMPORT_CALL_ROWS, byte_cap: SEED_PIECE_MAX_BYTES, time_cap_ms: SEED_PIECE_DEADLINE_MS,
+      last_checkpoint: partial.kind === 'partial' ? partial.summary.last_progress : null,
+      progress: partial.kind === 'partial' ? partial.summary : null,
+      engine: this.brain.engine, server_version: this.serverVersion, addon_build: this.addonBuild,
+      budget_ms: this.a.budgetMs, budget_source: this.a.budgetSource, effects: f.effects, warnings: this.warnings,
+    };
+    if (this.a.json) {
+      this.deps.out(JSON.stringify({ ok: false, error: { code: f.code, reason: f.reason, message: f.message, suggestion: f.fix }, seed }, null, 2));
+    }
+    this.deps.err(`engine shadow: ${f.code}${f.reason ? ` (${f.reason})` : ''}: ${f.message}.`);
+    if (partial.kind === 'partial') {
+      const s = partial.summary;
+      this.deps.err(`  progress: ${s.tables_done}/${s.tables} tables, ${s.rows_copied} rows copied, last checkpoint ${s.last_progress}`);
+    }
+    for (const line of f.facts ?? []) this.deps.err(`  ${line}`);
+    this.deps.err(`Fix: ${f.fix}`);
+    return exitCode;
+  }
+
+  stopFailure(e: SeedStop): number {
+    const unknown = e.code === 'seed_piece_timeout' && e.reason === 'cancel_unconfirmed' ? ['the last piece transaction may still be open on the brain server'] : [];
+    return this.fail({
+      code: e.code as RegistryCode, reason: e.reason ?? null, message: e.message, fix: e.fix,
+      detail: { ...e.detail }, effects: { confirmed: ['nothing in the brain changed', 'the progress file holds every committed import call'], unknown },
+    });
+  }
+
+  /** An unexpected error: its raw text goes to a private trace file, never to a terminal or --json. */
+  unexpected(e: unknown): number {
+    const trace = randomBytes(6).toString('hex');
+    let kept = false;
+    try {
+      mkdirSync(this.brain.dir, { recursive: true, mode: 0o700 });
+      appendFileSync(join(this.brain.dir, 'seed-error-traces.jsonl'), JSON.stringify({ trace, at: this.deps.now().toISOString(), raw: String(e instanceof Error ? e.stack ?? e.message : e).slice(0, 4000) }) + '\n', { mode: 0o600 });
+      kept = true;
+    } catch { /* the code and trace id still stand */ }
+    const c = (e as { code?: unknown } | null)?.code;
+    const code = typeof c === 'string' && /^[a-z0-9_]{1,64}$/i.test(c) ? c : 'error';
+    return this.fail({
+      code: 'seed_checkpoint_failed', reason: null, message: `the seed stopped on an unexpected error (${code})${kept ? `; its text is kept as trace ${trace} in seed-error-traces.jsonl in the shadow directory` : ''}`,
+      fix: 'Run gbrain engine shadow seed again: it resumes from the last checkpoint. If it stops the same way, report it with the trace id.',
+      detail: { error_code: code, trace: kept ? trace : null }, effects: { confirmed: ['nothing in the brain changed'], unknown: ['whether the last import call committed (the next run settles it)'] },
+    });
+  }
+
+  async run(): Promise<number> {
+    const lock = takeLifecycleLock(this.brain.dir, this.a.reseed ? 'reseed' : this.a.restart ? 'restart' : 'seed', this.deps.now());
+    if (!lock.ok) {
+      return this.fail({ code: 'seed_busy', reason: 'held', message: lifecycleBusyMessage(lock.holder), fix: LIFECYCLE_BUSY_FIX, effects: { confirmed: ['nothing was changed'], unknown: [] } });
+    }
+    try {
+      return await this.locked();
+    } catch (e) {
+      // estimate, retire, restart and store-open errors land here: same typed or traced exit as the copy.
+      return e instanceof SeedStop ? this.stopFailure(e) : this.unexpected(e);
+    } finally {
+      lock.release();
+    }
+  }
+
+  private async locked(): Promise<number> {
+    const { dir } = this.brain;
+    const finished = existsSync(seedRecordPath(dir));
+    const record = readSeedRecord(dir);
+    if (readShadowState(dir)?.enabled) {
+      this.deps.err('engine shadow: stop shadow mode first (gbrain engine shadow stop): its child holds the Rust store. Nothing was written.');
+      return 1;
+    }
+    if (this.a.restart && finished) {
+      this.deps.err(`engine shadow: --restart only clears a partial store that a stopped seed left; this seed finished (seed.json exists). To replace it, run gbrain engine shadow seed --reseed (a preview).`);
+      return 1;
+    }
+    if (finished && !this.a.reseed) {
+      this.deps.err(`engine shadow: already seeded${record ? ` (${record.seed_id}, finished ${record.finished_at})` : ''}. To replace this seed, run gbrain engine shadow seed --reseed (a preview; it moves the old store aside and deletes nothing). Nothing was written.`);
+      return 1;
+    }
+    if (this.a.reseed && !finished) {
+      this.deps.err('engine shadow: --reseed replaces a finished seed, and there is none. Run gbrain engine shadow seed (it resumes a partial seed). Nothing was written.');
+      return 1;
+    }
+    if (this.a.reseed && !this.a.yes) return this.reseedPreview();
+    let primary: BrainEngine;
+    try {
+      primary = await this.deps.openPrimary();
+    } catch (e) {
+      const code = (e as { code?: unknown } | null)?.code;
+      this.deps.err(`engine shadow: could not open the brain (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed'}). ${code === 'pglite_busy' ? 'Stop `gbrain serve` and any other process holding this brain, then run the command again. ' : ''}Nothing was written.`);
+      return 1;
+    }
+    try {
+      return await this.withPrimary(primary);
+    } finally {
+      await primary.disconnect().catch(() => undefined);
+    }
+  }
+
+  private reseedPreview(): number {
+    const plan = {
+      moves: ['store', 'seed.json'].map(f => join(this.brain.dir, f)),
+      to: join(this.brain.dir, 'retired', '<timestamp>'),
+      keeps: 'the ledger, reconcile records, reports and drills',
+      then: 'seeds a fresh generation; the disk check covers the whole new store, because the retired one stays on disk',
+    };
+    if (this.a.json) this.deps.out(JSON.stringify({ reseed_plan: plan, confirm: 'gbrain engine shadow seed --reseed --yes' }, null, 2));
+    else {
+      this.deps.out(`Reseed plan for brain ${this.brain.key}:`);
+      this.deps.out(`  moves ${plan.moves.join(' and ')} to ${plan.to}/ (nothing is deleted; ${plan.keeps} stay where they are)`);
+      this.deps.out(`  then ${plan.then}`);
+      this.deps.out('To go ahead: gbrain engine shadow seed --reseed --yes');
+    }
+    return 3;
+  }
+
+  private async withPrimary(primary: BrainEngine): Promise<number> {
+    const load = await this.deps.loadAddon();
+    if (!load.ok) {
+      this.deps.err(`engine shadow: ${load.code} (${load.reason}): ${addonRefusalText(load.reason)} Nothing was written.`);
+      return 1;
+    }
+    this.addonBuild = typeof (load.addon as { engineBuild?: unknown }).engineBuild === 'string' ? (load.addon as { engineBuild: string }).engineBuild : 'unknown';
+    mkdirSync(this.brain.dir, { recursive: true, mode: 0o700 });
+    if (primary.kind === 'postgres') {
+      try {
+        const [row] = await primary.executeRaw<{ v: string }>(`SELECT current_setting('server_version_num') AS v`);
+        this.serverVersion = row?.v ?? null;
+      } catch { /* the preflight reads it again */ }
+    }
+    // The disk check runs before anything is opened or deleted.
+    const sized = await this.estimate(primary, load.addon);
+    if (sized.rows > PGLITE_WARN_ROWS && primary.kind !== 'postgres') this.warn(PGLITE_NO_CAP_WARNING);
+    if (!this.a.json) this.deps.err(`engine shadow: ${estimateLine(sized.estimate)}`);
+    const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: this.a.skipDiskCheck });
+    if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
+    if (check.skipped) this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
+    if (this.a.reseed && !(await this.retireFinished(load.addon))) return 1;
+    if (this.a.restart) {
+      if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, this.deps.err))) return 1;
+      removeSeedProgress(this.brain.dir);
+      removeSeedIncomplete(this.brain.dir);
+    }
+    let store: SeedStore;
+    try {
+      store = await this.deps.openStore(load.addon, this.storePath);
+    } catch (e) {
+      if ((e as { code?: unknown }).code === 'rust_store_locked') {
+        this.deps.err('engine shadow: stop shadow mode first (gbrain engine shadow stop, then wait 30 seconds): another process holds the Rust store. Nothing was written.');
+        return 1;
+      }
+      throw e;
+    }
+    try {
+      return await this.copy(primary, store, load.addon);
+    } finally {
+      await store.close().catch(() => undefined);
+    }
+  }
+
+  private async copy(primary: BrainEngine, store: SeedStore, addon: object): Promise<number> {
+    const storage = await readManagedStorage(primary, this.deps.now());
+    const abort = new AbortController();
+    let signals = 0;
+    let grace: ReturnType<typeof setTimeout> | null = null;
+    const exit = this.deps.exit ?? ((code: number) => process.exit(code));
+    const unsubscribe = (this.deps.onSignal ?? defaultOnSignal)(() => {
+      signals += 1;
+      if (signals > 1) { exit(130); return; }
+      this.deps.err(`engine shadow: stopping at the next checkpoint (Ctrl-C again to quit at once; the next run settles an unfinished import call).`);
+      abort.abort();
+      grace = setTimeout(() => exit(130), SEED_INTERRUPT_GRACE_MS);
+      (grace as { unref?: () => void }).unref?.();
+    });
+    if (!this.a.json) {
+      const budget = this.a.budgetMs === null ? 'no time limit' : `a ${Number((this.a.budgetMs / 60_000).toFixed(2))}-minute budget`;
+      const cap = primary.kind === 'postgres' ? 'each read capped under 60 s' : 'each read sized to about 15 s (PGLite has no hard cap)';
+      this.deps.err(`engine shadow: seeding in short pieces (${cap}) with ${budget}; a stop resumes from its last checkpoint.`);
+    }
+    const shown = new Map<string, number>();
+    let lastLine = 0;
+    try {
+      const { record, path, resumed } = await runPieceSeed(primary, store, {
+        dir: this.brain.dir, storePath: this.storePath, brain: this.brain.key, primaryEngine: this.brain.engine, storage,
+        addonBuild: this.addonBuild ?? 'unknown', ...(this.a.batchRows === null ? {} : { batchRows: this.a.batchRows }), budgetMs: this.a.budgetMs, now: this.deps.now, signal: abort.signal,
+        diskFloor: () => this.floor(),
+        scratchStore: () => this.scratch(addon),
+        ...this.deps.pieceOptions,
+        onEvent: ev => {
+          if (ev.kind === 'gap_probe') {
+            const held = ev.detail ? ev.detail.split(',') : [];
+            const unknown = ev.unknown ?? [];
+            if (held.length || unknown.length) {
+              const named = [...held.map(t => `${t} (has rows)`), ...unknown.map(t => `${t} (unknown)`)].join(', ');
+              this.warn(`gap tables the store cannot copy yet: ${named}. This brain can be shadowed, but not swapped while those rows exist; the seed goes on.`);
+            }
+          }
+          if (this.a.json) return;
+          if (ev.kind === 'resume') this.deps.err(`engine shadow: resuming a partial seed (${ev.detail} tables done).`);
+          if (ev.kind === 'settled') this.deps.err(`  settled an unfinished import call of ${ev.relation} (${ev.detail})`);
+          if (ev.kind === 'piece' && ev.relation) {
+            const n = (shown.get(ev.relation) ?? 0) + (ev.rows ?? 0);
+            shown.set(ev.relation, n);
+            const t = Date.now();
+            if (t - lastLine >= 10_000) { lastLine = t; this.deps.err(`  seeding ${ev.relation}: ${n} rows this run`); }
+          }
+        },
+      });
+      if (this.a.json) this.deps.out(JSON.stringify({ ...record, resumed, warnings: this.warnings }, null, 2));
+      else renderPieceSeed(record, path, resumed, this.deps.out);
+      return 0;
+    } catch (e) {
+      if (e instanceof SeedStop) return this.stopFailure(e);
+      return this.unexpected(e);
+    } finally {
+      unsubscribe();
+      if (grace) clearTimeout(grace);
+    }
+  }
+
+  private floor(): void {
+    const c = checkRuntimeFloor(this.free(this.storePath));
+    if (c.status === 'ok') return;
+    const lines = diskRefusalLines(c, { path: this.storePath, gbrainHome: configDir() });
+    throw new SeedStop(c.status === 'short' ? 'seed_disk_short' : 'seed_disk_unknown', lines[2] ?? 'the free space fell below the 1 GiB floor',
+      `${lines[0]} ${lines[1]}`, { phase: 'copying' }, c.status === 'short' ? 'runtime_floor' : c.cause);
+  }
+
+  private async scratch(addon: object): Promise<SeedStore> {
+    const tmp = mkdtempSync(join(this.brain.dir, '.seed-scratch-'));
+    const s = await this.deps.openStore(addon, join(tmp, 'store'));
+    return { ...s, close: async () => { try { await s.close(); } finally { rmSync(tmp, { recursive: true, force: true }); } } };
+  }
+
+  private diskFailure(check: Exclude<ReturnType<typeof checkSeedDisk>, { status: 'ok' }>, estimate: SeedEstimate): number {
+    const ctx = { path: this.storePath, gbrainHome: configDir(), estimate };
+    const lines = diskRefusalLines(check, ctx);
+    const obj = diskFailureObject(check, ctx)!;
+    return this.fail({
+      code: obj.code as RegistryCode, reason: String(obj.reason), message: check.status === 'short' ? 'the volume that holds the shadow store has too little free space for the estimated store' : 'the seed could not tell whether the disk is big enough',
+      fix: `${lines[0]} ${lines[1]}`, facts: lines.slice(2), detail: { phase: 'admission', disk: obj },
+      effects: { confirmed: ['nothing was opened, moved or deleted'], unknown: [] },
+    });
+  }
+
+  /** The row counts and embedding size the disk check needs, read from the brain; the plan comes from a throwaway store. */
+  private async estimate(primary: BrainEngine, addon: object): Promise<{ estimate: SeedEstimate; rows: number }> {
+    const tmp = mkdtempSync(join(this.brain.dir, '.seed-plan-'));
+    let tables: string[];
+    try {
+      const probe = await this.deps.openStore(addon, join(tmp, 'store'));
+      try { tables = (await probe.seedPlan()).relations.map(r => r.relation); } finally { await probe.close().catch(() => undefined); }
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+    const copied = this.a.restart || this.a.reseed ? null : copiedRows(this.brain.dir);
+    const relations: SeedRelationSizing[] = [];
+    let countFailure: SeedCountFailure | null = null;
+    const pg = primary.kind === 'postgres';
+    const present = new Map<string, number>();
+    try {
+      const rows = await primary.executeRaw<{ relname: string; n: number | string }>(pg
+        ? `SELECT c.relname, c.reltuples::float8 AS n FROM pg_class c WHERE c.relkind IN ('r', 'p') AND c.relnamespace = current_schema()::regnamespace AND c.relname = ANY($1::text[])`
+        : `SELECT c.relname, -1::float8 AS n FROM pg_class c WHERE c.relkind IN ('r', 'p') AND c.relnamespace = current_schema()::regnamespace AND c.relname = ANY($1::text[])`, [tables]);
+      for (const r of rows) present.set(r.relname, Number(r.n));
+    } catch (e) {
+      countFailure = { cause: 'count_sqlstate', detail: sqlstateOf(e) ?? undefined };
+    }
+    for (const relation of tables) {
+      if (countFailure) break;
+      if (!present.has(relation)) continue;
+      const done = copied?.get(relation);
+      const reltuples = present.get(relation)!;
+      if (pg && reltuples >= 0) {
+        const left = rowsLeft(reltuples, done);
+        relations.push({ relation, reltuples, ...(left !== undefined ? { remainingRows: left } : {}) });
+        continue;
+      }
+      try {
+        const n = await countRows(primary, relation);
+        const left = rowsLeft(n, done);
+        relations.push({ relation, cappedCount: n, ...(left !== undefined ? { remainingRows: left } : {}) });
+      } catch (e) {
+        const state = sqlstateOf(e);
+        countFailure = state === '57014' ? { cause: 'count_timeout', relation } : { cause: 'count_sqlstate', relation, detail: state ?? undefined };
+      }
+    }
+    let dims: number | null = null;
+    try {
+      const [row] = await primary.executeRaw<{ value: string }>(`SELECT value FROM config WHERE key = 'embedding_dimensions'`);
+      const n = row ? Number(String(row.value).replace(/"/g, '')) : Number.NaN;
+      dims = Number.isInteger(n) && n >= 0 ? n : null;
+    } catch { dims = null; }
+    const estimate = estimateSeedBytes({ relations, embeddingDimensions: dims, countFailure });
+    return { estimate, rows: estimate.relations.reduce((a, r) => a + r.remaining_rows, 0) };
+  }
+
+  /** `--reseed --yes`: the finished store and seed.json move to `retired/<timestamp>/`, holding the store's lock; nothing is deleted. */
+  private async retireFinished(addon: object): Promise<boolean> {
+    const { dir } = this.brain;
+    const stamp = this.deps.now().toISOString().replace(/[:.]/g, '-');
+    const to = join(dir, 'retired', stamp);
+    mkdirSync(to, { recursive: true, mode: 0o700 });
+    if (existsSync(this.storePath)) {
+      if (lstatSync(this.storePath).isSymbolicLink()) {
+        this.deps.err('engine shadow: --reseed moved nothing: the Rust store path is a symbolic link. Move the link aside yourself, then run --reseed --yes again.');
+        return false;
+      }
+      let probe: SeedStore;
+      try {
+        probe = await this.deps.openStore(addon, this.storePath);
+      } catch (e) {
+        const code = (e as { code?: unknown } | null)?.code;
+        this.deps.err(code === 'rust_store_locked'
+          ? 'engine shadow: --reseed moved nothing: another process holds the Rust store (stop shadow mode and wait 30 seconds, or let a reconcile or drill finish, then run it again).'
+          : `engine shadow: --reseed moved nothing: the Rust store did not open (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed'}).`);
+        return false;
+      }
+      try {
+        if (readShadowState(dir)?.enabled) {
+          this.deps.err('engine shadow: --reseed moved nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
+          return false;
+        }
+        renameSync(this.storePath, join(to, 'store'));
+      } finally {
+        await probe.close().catch(() => undefined);
+      }
+    }
+    if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
+    this.deps.err(`engine shadow: --reseed moved the finished store and seed.json to ${to}/ and deleted nothing. To free that space later: rm -r ${to}`);
+    return true;
+  }
+}
+
+/** The addon refusal by reason, never the loader's text (it can carry an override path or a loader message). */
+const ADDON_REFUSALS: Record<string, string> = {
+  override_not_found: 'GBRAIN_RUST_ENGINE_ADDON does not name an existing absolute path to an addon file (its value is not shown). Unset it, or point it at a build from bun run rust:build.',
+  not_installed: 'no Rust engine addon is installed for this gbrain version. Run gbrain engine install rust.',
+  unsupported_target: 'no Rust engine addon is published for this platform.',
+  digest: 'the installed addon does not match the SHA-256 its release names. Run gbrain engine install rust again.',
+  load_failed: 'the addon file did not load (an incompatible binary). Run gbrain engine install rust, or rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
+  target: 'the addon was built for another platform. Run gbrain engine install rust, or rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
+  engine_abi: 'the addon speaks another engine interface version than this gbrain. Run gbrain engine install rust, or rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
+  engine_build: 'the addon is a stale build for this gbrain version. Run gbrain engine install rust, or rebuild the GBRAIN_RUST_ENGINE_ADDON build.',
+};
+export function addonRefusalText(reason: string): string {
+  return ADDON_REFUSALS[reason] ?? 'the Rust engine addon did not load. Run gbrain doctor.';
+}
+
+function defaultOnSignal(handler: () => void): () => void {
+  process.on('SIGINT', handler);
+  process.on('SIGTERM', handler);
+  return () => { process.off('SIGINT', handler); process.off('SIGTERM', handler); };
+}
+
+/** On resume, the rows each relation already copied, from the progress file (read-only); done relations read as Infinity. */
+function copiedRows(dir: string): Map<string, number> | null {
+  const read = readSeedProgress(dir, null, { keep: false });
+  if (read.kind !== 'ok') return null;
+  const m = new Map<string, number>();
+  for (const [relation, r] of Object.entries(read.progress.relations)) {
+    m.set(relation, r.state === 'done' || r.state === 'absent' ? Number.POSITIVE_INFINITY : r.rows_read);
+  }
+  return m;
+}
+
+/** The rows a relation still has to copy: its total less what the progress file says is copied. */
+function rowsLeft(total: number, copied: number | undefined): number | undefined {
+  if (copied === undefined) return undefined;
+  return copied === Number.POSITIVE_INFINITY ? 0 : Math.max(0, total - copied);
+}
+
+/** A row count for the disk estimate: on Postgres under a 30-second statement timeout, read-only. */
+async function countRows(primary: BrainEngine, relation: string): Promise<number> {
+  return primary.transaction(async tx => {
+    if (primary.kind === 'postgres') await tx.executeRaw(`SELECT set_config('statement_timeout', '30000', true)`);
+    const [row] = await tx.executeRaw<{ n: number | string }>(`SELECT count(*)::bigint AS n FROM ${quoteIdent(relation)}`);
+    return Number(row?.n ?? 0);
+  }, { readOnly: true });
+}
+
+export function renderPieceSeed(r: PieceSeedRecord, path: string, resumed: boolean, out: (l: string) => void): void {
+  const rows = Object.values(r.relations).reduce((a, x) => a + x.imported, 0);
+  out(`Seeded the Rust store from brain ${r.primary_engine} (${r.seed_id}${resumed ? ', resumed' : ''}): ${rows} rows in ${Object.keys(r.relations).length} relations.`);
+  out(`  finished ${r.finished_at}; wrote ${path}`);
+  out(`  ${r.copy.pieces} pieces in ${r.copy.runs.length} run${r.copy.runs.length === 1 ? '' : 's'}; longest piece ${r.copy.longest_piece_ms} ms (${r.copy.cap_mechanism})`);
+  const storage = storageLine(r.storage);
+  if (storage) out(`  storage: ${storage}`);
+  const values = Object.entries(r.losses.values);
+  if (values.length) out(`  values not kept: ${values.map(([k, n]) => `${k} ${n}`).join(', ')}`);
+  for (const [rel, x] of Object.entries(r.relations)) if (x.unmapped_columns.length) out(`  ${rel}: columns not kept: ${x.unmapped_columns.join(', ')}`);
+  for (const n of r.losses.not_copied.filter(x => x.rows > 0)) out(`  not copied (${n.kind}): ${n.table} ${n.rows} rows; ${n.read}`);
+  const deferred = Object.entries(r.deferred).flatMap(([rel, by]) => Object.entries(by).map(([why, n]) => `${rel} ${why} ${n}`));
+  if (deferred.length) out(`  deferred to catch-up: ${deferred.join(', ')}`);
+  out(`  unfinished jobs not copied: ${r.non_terminal_jobs}; segmented pages read as shells: ${r.segmented_pages}`);
+  const gaps = Object.entries(r.unseeded_gap_rows).filter(([, n]) => n > 0);
+  out(gaps.length
+    ? `  unseeded gap rows: ${r.unseeded_gap_rows_total} (${gaps.map(([g, n]) => `${g} ${n}`).join(', ')}); a swap is refused while any remain`
+    : '  unseeded gap rows: 0');
+  const behind = r.convergence.not_caught_up;
+  out(`  convergence: the pieces are not one snapshot; shadow mode's follower and its first full reconcile catch up${behind.length ? `, except ${behind.length} famil${behind.length === 1 ? 'y' : 'ies'} of change (seed.json convergence.not_caught_up)` : ''}`);
+}
+
+export async function runSeedCommand(brain: Brain, a: SeedArgs, deps: SeedCommandDeps): Promise<number> {
+  return new SeedRun(brain, a, deps).run();
+}
+
+/**
+ * Deletes the partial Rust store a stopped seed left (`--restart`). It opens the store first, so it holds the store's
+ * lock: a store another process holds, or one this build cannot read, is refused and left alone. Holding the lock it
+ * checks again that no seed.json exists and that shadow mode is off, then renames the store away (the lock moves with it)
+ * and deletes the renamed copy. Returns false after printing a refusal; nothing is deleted then.
+ */
+export async function clearPartialStore(
+  dir: string, addon: object, openStore: (addon: object, storePath: string) => Promise<{ close(): Promise<void> }>, err: (l: string) => void,
+): Promise<boolean> {
+  const storePath = join(dir, 'store');
+  if (!existsSync(storePath)) return true;
+  if (lstatSync(storePath).isSymbolicLink()) {
+    err('engine shadow: --restart deleted nothing: the Rust store path is a symbolic link, and a restart would leave the data it points to. Move the link aside yourself, then run --restart again.');
+    return false;
+  }
+  let probe: { close(): Promise<void> };
+  try {
+    probe = await openStore(addon, storePath);
+  } catch (e) {
+    const code = (e as { code?: unknown } | null)?.code;
+    err(code === 'rust_store_locked'
+      ? 'engine shadow: --restart deleted nothing: another process holds the Rust store (stop shadow mode with gbrain engine shadow stop and wait 30 seconds, or let a running seed, reconcile or drill finish, then run --restart again).'
+      : `engine shadow: --restart deleted nothing: the Rust store did not open (${typeof code === 'string' && /^[a-z0-9_]{1,64}$/i.test(code) ? code : 'open_failed'}). To delete every shadow file instead, run gbrain engine shadow stop --delete.`);
+    return false;
+  }
+  let removed: string | null = null;
+  try {
+    if (existsSync(seedRecordPath(dir))) {
+      err('engine shadow: --restart deleted nothing: a seed finished while it waited (seed.json exists). To replace it, run gbrain engine shadow seed --reseed (a preview).');
+      return false;
+    }
+    if (readShadowState(dir)?.enabled) {
+      err('engine shadow: --restart deleted nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
+      return false;
+    }
+    removed = `${storePath}.deleting-${process.pid}-${Date.now()}`;
+    renameSync(storePath, removed);
+  } finally {
+    await probe.close().catch(() => undefined);
+  }
+  if (removed) rmSync(removed, { recursive: true, force: true });
+  err('engine shadow: --restart deleted the partial Rust store that a stopped seed left; the seed starts again from the beginning.');
+  return true;
+}
+
+/** `start`'s check: a seed that did not finish refuses, with the reason and the next step. Null when start may go on. */
+export function partialSeedRefusal(dir: string): { reason: string; message: string; fix: string } | null {
+  const view = seedPartialView(dir, finishedSeedState(dir));
+  if (!view) {
+    // A generation marker beside a finished seed.json: the publish was interrupted after seed.json; that seed is whole.
+    return null;
+  }
+  const s = view.summary;
+  const what = s ? `a seed that did not finish (${s.tables_done}/${s.tables} tables, ${s.rows_copied} rows copied, last progress ${s.last_progress})` : `a seed that did not finish (${view.reason})`;
+  const fix = view.state === 'damaged_final'
+    ? 'seed.json cannot be read: to replace that seed, run gbrain engine shadow seed --reseed (a preview).'
+    : view.state === 'partial'
+      ? 'Run gbrain engine shadow seed to finish it (it resumes), then start again.'
+      : 'Run gbrain engine shadow seed: it says what it needs (a --restart of the partial generation, at the owner\'s choice).';
+  return { reason: view.state, message: `the shadow store holds ${what}, so shadow mode was not started on it`, fix };
+}
+

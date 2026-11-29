@@ -1,0 +1,138 @@
+/**
+ * Reconcile pass errors carry no raw exception text.
+ *
+ * Protects: the pass record (`reconcile/passes.jsonl`), the record `Reconciler.run` returns, and
+ * `gbrain engine shadow reconcile` stderr, stdout and `--json` hold only a phase, a vetted code, an identifier-shaped
+ * relation and a trace id; the raw text goes to the private 0600 trace file. The CLI's lock-error hint still fires on
+ * the safe code.
+ * Regression it catches: a primary-read, digest or store exception whose message (row values, key text, driver detail)
+ * was saved and printed verbatim, including the raw shape a stopped pass's repair error uses.
+ */
+import { afterEach, describe, expect, test } from 'bun:test';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { runEngineShadow } from '../src/commands/engine-shadow.ts';
+import { appendPass, passesPath, readPasses } from '../src/shadow/follow-status.ts';
+import { classifyPassError, isSafePassError, passTracesPath, safePass, safePassError } from '../src/shadow/pass-error.ts';
+import { Reconciler } from '../src/shadow/reconcile.ts';
+import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
+import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
+import { withEnv } from './helpers/with-env.ts';
+
+const SENTINEL = 'SENTINEL-row-value-7f3a9c "alice-example" secret';
+const dirs: string[] = [];
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+const tmp = (): string => { const d = mkdtempSync(join(tmpdir(), 'gbrain-pass-error-')); dirs.push(d); return d; };
+const SEED = { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as unknown as SeedRecord;
+const PLAN = { relations: [{ relation: 'pages', key: ['id'] }] };
+const VALID = { valid: true, through: null, invalidated_reason: null };
+const readTraces = (dir: string): Array<{ trace_id: string; raw: string }> => readFileSync(passTracesPath(dir), 'utf8').trim().split('\n').map((l) => JSON.parse(l));
+const noReads = { pauseMs: 0, read: async () => { throw Object.assign(new Error(`duplicate key value violates unique constraint: relation "pages" Key (slug)=(${SENTINEL})`), { code: '23505' }); }, close: async () => undefined };
+
+describe('safePassError', () => {
+  test('keeps the safe shapes unchanged and is a no-op on its own output', () => {
+    for (const s of ['probe:57014', 'allocator_check:failed', 'refresh_count:42P01', 'repair:not_owner trace=0123456789ab']) {
+      expect(isSafePassError(s)).toBe(true);
+      expect(safePassError(tmp(), s)).toBe(s);
+    }
+    const dir = tmp();
+    const once = safePassError(dir, `23505: ${SENTINEL}`);
+    expect(safePassError(dir, once)).toBe(once);
+  });
+
+  test('a raw repair error keeps code, phase and an identifier relation; the raw text goes to a 0600 trace file only', () => {
+    const dir = tmp();
+    const safe = safePassError(dir, `23505: duplicate key value violates unique constraint: relation "pages" Key (slug)=(${SENTINEL})`);
+    expect(safe).toMatch(/^repair:23505 relation=pages trace=[0-9a-f]{12}$/);
+    expect(safe).not.toContain('SENTINEL');
+    const [trace] = readTraces(dir);
+    expect(trace!.raw).toContain(SENTINEL);
+    expect(trace!.trace_id).toBe(safe.slice(-12));
+    expect(statSync(passTracesPath(dir)).mode & 0o777).toBe(0o600);
+  });
+
+  test('an unvetted code, an Error name and a non-identifier relation become safe placeholders', () => {
+    expect(classifyPassError(`${SENTINEL}: x`)).toEqual({ phase: 'repair', code: 'failed' });
+    expect(classifyPassError(`Error: ${SENTINEL}`)).toEqual({ phase: 'repair', code: 'failed' });
+    expect(classifyPassError(`57014: relation "${SENTINEL}" x`)).toEqual({ phase: 'repair', code: '57014' });
+    expect(classifyPassError(`probe:${SENTINEL.replace(/\s/g, '')}`)).toEqual({ phase: 'probe', code: 'failed' });
+    // With no writable trace file, the raw text is dropped, never kept in the result.
+    expect(safePassError(null, `not_owner: ${SENTINEL}`)).toBe('repair:not_owner');
+  });
+
+  test('a stopped pass repair error in the raw 120-character shape is sanitized at the append boundary', () => {
+    const dir = tmp();
+    appendPass(dir, {
+      id: 'p-1', kind: 'dirty', started_at: 'a', finished_at: 'a', repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0,
+      error: `pending_repair_unrecorded: ${`stopped pass could not record its repair: ${SENTINEL}`.slice(0, 120)}`,
+    });
+    const raw = readFileSync(passesPath(dir), 'utf8');
+    expect(raw).not.toContain('SENTINEL');
+    expect(readPasses(dir)[0]!.error).toMatch(/^repair:pending_repair_unrecorded trace=[0-9a-f]{12}$/);
+  });
+
+  test('safePass copies; it never mutates the pass it prints', () => {
+    const pass = { id: 'x', error: `57014: ${SENTINEL}` };
+    const out = safePass(null, pass);
+    expect(out.error).toBe('repair:57014');
+    expect(pass.error).toContain('SENTINEL');
+  });
+});
+
+describe('reconcile pass records', () => {
+  test('a primary read that throws row text: the stored line and the returned record carry only the safe error', async () => {
+    const dir = tmp();
+    const rpc = (async (method: string) => (method === 'state' ? VALID : method === 'seedPlan' ? PLAN : {})) as never;
+    const pass = await new Reconciler({ dir, rpc, reads: noReads }).run('full');
+    expect(pass.error).toMatch(/^repair:23505 relation=pages trace=[0-9a-f]{12}$/);
+    expect(readFileSync(passesPath(dir), 'utf8')).not.toContain('SENTINEL');
+    expect(readTraces(dir)[0]!.raw).toContain(SENTINEL);
+  });
+
+  test('a store call of a stopped pass that throws the sentinel (pending_repair_unrecorded) is sanitized too', async () => {
+    const dir = tmp();
+    const rpc = (async (method: string) => {
+      if (method === 'state') return VALID;
+      throw Object.assign(new Error(`stopped pass could not record its repair: ${SENTINEL}`.slice(0, 120)), { code: 'pending_repair_unrecorded' });
+    }) as never;
+    const pass = await new Reconciler({ dir, rpc, reads: noReads }).run('dirty', ['pages']);
+    expect(pass.error).toMatch(/^repair:pending_repair_unrecorded trace=[0-9a-f]{12}$/);
+    expect(JSON.stringify(readPasses(dir))).not.toContain('SENTINEL');
+  });
+});
+
+describe('gbrain engine shadow reconcile output', () => {
+  // A stand-in child that answers every request with a lock error whose message is the sentinel.
+  const CHILD = `const rl = require('node:readline').createInterface({ input: process.stdin });
+rl.on('line', (l) => { let m; try { m = JSON.parse(l); } catch { return; }
+  if (m.t === 'rpc') process.stdout.write(JSON.stringify({ t: 'resp', id: m.id, ok: false, error: { code: 'not_owner', message: process.argv[2] } }) + '\\n'); });`;
+
+  for (const json of [false, true]) {
+    test(`${json ? '--json' : 'text'}: no sentinel on stdout, stderr or disk, and the lock hint still fires on the safe code`, async () => {
+      const home = tmp();
+      const child = join(home, 'child.cjs');
+      writeFileSync(child, CHILD);
+      await withEnv({ GBRAIN_HOME: home }, async () => {
+        const config = { engine: 'pglite' as const, database_path: join(home, 'brain.pglite') };
+        const dir = shadowDirFor(shadowBrainKey(config)!);
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        writeSeedRecord(dir, SEED);
+        const out: string[] = [];
+        const err: string[] = [];
+        const code = await runEngineShadow(['reconcile', ...(json ? ['--json'] : [])], {
+          config: () => config, openPrimary: async () => ({ capabilities: new Set(), disconnect: async () => {} }) as never,
+          out: (l) => out.push(l), err: (l) => err.push(l),
+          reconcileSupervisor: { argv: [process.execPath, child, SENTINEL] },
+        });
+        expect(code).toBe(1);
+        const all = [...out, ...err].join('\n');
+        expect(all).not.toContain('SENTINEL');
+        expect(err.join('\n')).toContain('another process holds the Rust store');
+        if (json) expect(JSON.parse(out.join('\n')).error).toMatch(/^repair:not_owner trace=[0-9a-f]{12}$/);
+        else expect(out.join('\n')).toMatch(/failed \(repair:not_owner trace=[0-9a-f]{12}\)/);
+        expect(readFileSync(passesPath(dir), 'utf8')).not.toContain('SENTINEL');
+      });
+    }, 30_000);
+  }
+});

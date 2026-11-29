@@ -6078,7 +6078,7 @@ config table or the brain repo, and all other shadow state lives in
 **Say to your agent:** *"Turn on Rust engine shadow mode for my brain and show me the report."*
 
 ```bash
-gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--restart]   # copy the brain into the Rust store once (shadow mode off)
+gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--skip-disk-check] [--restart | --reseed [--yes]]   # copy the brain into the Rust store in resumable pieces (shadow mode off)
 gbrain engine shadow start --plan                  # preview the plan and its plan_hash, writes nothing to the shadow directory or the brain's tables (also reports whether the brain can swap)
 gbrain engine shadow start --yes --expect <hash>   # turn it on (loads the Rust addon first; refuses without it)
 gbrain engine shadow reconcile [--full] [--json]   # compare the whole brain with the Rust store and repair differences
@@ -6219,25 +6219,76 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   reset between fixtures (`rust_benchmark_unsupported`), so until the benchmark can reset a Rust store without raw SQL (the Rust engine never reports `raw_sql`) the flag
   stops before any work. A longmemeval run records the engine in its resume hash, and the memory-trust brainbench
   suites refuse `--engine rust` because they always build PGLite brains.
-- **Seed.** `seed` copies the brain into the Rust store once, from one read-only snapshot, and writes
-  `seed.json`: what it copied, the values the store could not keep, the unfinished jobs and segmented pages it left
-  behind, and the unseeded gap rows (tables the Rust store cannot serve yet; a swap is refused while any remain).
-  It refuses while shadow mode is on. To seed again, `stop --delete` and seed into the new directory.
-  **Budget and restart.** A seed stops after 30 minutes by default and exits 1 with a partial store and no
-  `seed.json`; a plain rerun then refuses that store. `--budget-minutes <n>` (or `GBRAIN_SHADOW_SEED_BUDGET_MINUTES`; the
-  flag wins; `0` or `none` means no limit) sets the limit, and `--batch-rows <n>` (default 500, 1 to 10000) the rows
-  read per batch. `seed --restart` deletes the partial store a stopped seed left and seeds again from the start, so after
-  a budget stop run `gbrain engine shadow seed --restart --budget-minutes <n>`. It refuses a finished seed (`seed.json`
-  exists; use `stop --delete` for that), a store another process holds and a `store` path that is a symbolic link, and
-  then leaves the store where it was. It deletes the store by renaming it away while it holds the store's lock, so a
-  racing seed never opens a store at the path that is being deleted. With no store it just seeds. A seed never resumes into a partial store, because every row it copies must come from one snapshot.
-  **A long seed holds one snapshot open on the brain database for its whole run.** On Postgres that holds back vacuum
-  for every table for that time, and the seed's connection must stay up: a dropped connection or a server that ends
-  an idle transaction (`idle_in_transaction_session_timeout`) stops the seed, and `--restart` starts it over. Through a
-  transaction-mode pooler the server connection stays assigned from the snapshot's start to its end, and gbrain's
-  connection lifetime (`GBRAIN_POOL_MAX_LIFETIME_S`) closes a connection only after its transaction ends; the pooler
-  drops gbrain's own `idle_in_transaction_session_timeout`, so the database role's value applies. Seed a large brain
-  when it is quiet, or over a direct or session-mode connection.
+- **Seed.** `seed` copies the brain into the Rust store in short pieces and writes `seed.json`: what it copied, the
+  values the store could not keep, the unfinished jobs and segmented pages it left behind, the unseeded gap rows
+  (tables the Rust store cannot serve yet; a swap is refused while any remain), and the convergence record below. It
+  refuses while shadow mode is on. Seed writes no row to the brain.
+  **Pieces and the cap.** Each table is copied in keyset ranges of its primary key. A piece is one short read-only
+  transaction: `BEGIN`, its settings, one bounded read, `COMMIT`. No transaction stays open between pieces or while the
+  store writes. The read size adapts (it starts at 2,000 rows, stays between 100 and 10,000, aims at about 15 s and
+  stops before 64 MiB). The cap is `SEED_PIECE_MAX_MS` (60 s, `BEGIN` to end), enforced per engine:
+  - **PostgreSQL 17 and newer:** a server `transaction_timeout` (58 s) and `statement_timeout`, plus the client deadline.
+  - **PostgreSQL 16 and older:** the client deadline only (55 s), with `statement_timeout`. When it passes, the seed
+    cancels the read and closes its own connection; the server, or a transaction-mode pooler that drops a server
+    connection whose client left mid-transaction, then ends the transaction. The next piece starts only when that
+    backend no longer shows the transaction (checked for up to 5 s); otherwise the seed stops with
+    `seed_piece_timeout` reason `cancel_unconfirmed`.
+  - **PGLite:** a cooperative deadline between statements and no hard 60 s cap, because PGLite runs in process and
+    cannot interrupt a read. When the estimate for a PGLite brain is over 1M rows, the first stderr line (and the JSON
+    `warnings` field) says `PGLite has no hard 60 s piece cap; run large brains on Postgres`. It does not stop the seed.
+  A piece that times out drops to 100 rows, then halves down to 1 row; a 1-row timeout or 8 timeouts in one piece stop
+  the seed with `seed_piece_timeout`, even with no budget. `seed.json` records `copy.piece_cap_ms`,
+  `copy.longest_piece_ms` and `copy.cap_mechanism`.
+  **Resume and the crash receipt.** Each committed piece is recorded in `seed-progress.json` (0600, written through a
+  staged file, fsync and rename), with the import call's intent written first. A stopped seed (its budget, Ctrl-C, a
+  dropped connection, a crash) resumes from the last checkpoint when you run `gbrain engine shadow seed` again. A call
+  that committed before a crash and was not checkpointed is settled from the store's own receipt and replayed through
+  the interval, and each one is its own entry in `copy.uncertain`. A resume checks that the progress file belongs to
+  this brain (brain id, database oid, schema, and the system identifier and timeline when readable), this addon build
+  and these table shapes, and that the store holds nothing past the saved cursor; anything else stops with a typed
+  `seed_progress_*` reason and its fix. Two runs in a row that copy no row stop with `seed_budget` reason
+  `no_progress` and ask for a larger budget. Ctrl-C stops at the next checkpoint and exits 130 (a second Ctrl-C, or 30
+  s with a native import call still running, exits at once; the next run settles that call).
+  **Budget.** A seed stops after 30 minutes by default and exits 1 with a partial store; run it again to go on.
+  `--budget-minutes <n>` (or `GBRAIN_SHADOW_SEED_BUDGET_MINUTES`; the flag wins; `0` or `none` means no limit) sets
+  the limit, and `--batch-rows <n>` (default 500, 1 to 10000) the rows per import call, which is separate from the
+  piece's read size. **Do not use `--budget-minutes none` on a large brain**: run it with a budget and rerun it, so
+  each run ends at a checkpoint you chose and the store, the lifecycle lock and the disk floor are checked again.
+  **Restart and reseed.** `seed --restart` deletes the partial store and its progress and seeds from the start. It
+  refuses a finished seed, a store another process holds and a `store` path that is a symbolic link. It deletes the
+  store by renaming it away while it holds the store's lock. `seed --reseed` previews replacing a finished seed;
+  `seed --reseed --yes` needs shadow mode stopped, moves the store and `seed.json` to `retired/<timestamp>/` (nothing is
+  deleted; the ledger, reconcile records, reports and drills stay where they are) and seeds a fresh generation.
+  `stop --delete` still removes the whole shadow directory.
+  **A partial seed in `status` and `start`.** A marker, `seed-incomplete.json`, is written before the store is first
+  created and removed only after `seed.json` is durable. `status` prints the partial state (`partial`, `quarantined`,
+  `orphaned`, `legacy_partial` for a store an older build left, `damaged_final`) and the next command; `status --json`
+  carries it as `seed.partial`. `start --plan` and `start --yes` refuse it with `seed_partial` and the fix.
+  `seed`, `--restart`, `--reseed`, `start` and both `stop` forms take one lifecycle lock per brain
+  (`<shadow dir>.lifecycle.lock`); a busy lock returns `seed_busy` at once with the holder and changes nothing.
+  **Disk.** Before it opens or deletes anything, `seed` estimates the store's size from the row counts and the addon's
+  own seed plan (read from a disposable store in a private temp directory) and refuses with `seed_disk_short` when the
+  volume has less than the estimate times 1.25 plus 1 GiB free. An estimate it cannot make is `seed_disk_unknown`,
+  with the cause. `--skip-disk-check` skips both and warns; it never skips the 1 GiB floor checked between pieces. A
+  separate line gives the space the readiness restore drill needs at swap time.
+  **Preflight.** Before the first import, the seed checks that every copied table has a key the store can sort, and
+  runs one bounded `EXISTS` per gap table, belief_* first. A gap table with rows is printed with the note that the
+  brain can be shadowed but not swapped while those rows exist; the seed goes on. Known loss:
+  a seeded brain with belief_* gap rows still cannot swap.
+  **Convergence.** The pieces are not one snapshot. Nothing records writes between the seed and `start --yes`; that
+  is safe for the copied tables because the follower and the full reconcile after `start --yes` read the brain
+  directly. A row inserted, changed or deleted behind the cursor is left to that catch-up, and a row the store
+  refused for a known race (a missing parent page, a duplicate natural key) is counted in `deferred` per relation and
+  reason. `seed.json` names the convergence point (`coverage_valid_no_obligations`), sets `catch_up: required`, and
+  lists in `convergence.not_caught_up` every family of change catch-up cannot repair, each with a row count and its
+  `observed_at` time: gap tables and gap rows, unmapped columns, dropped rows, value losses, unverified import calls,
+  and a source deleted after the seed copied it (sources cannot be removed; the full reconcile stops on it, and the
+  recovery is `stop`, `seed --reseed --yes`, `start --plan`, `start --yes`).
+  **Activation.** Run `gbrain engine shadow start --plan`, then the `start --yes --expect <plan_hash>` command it
+  prints. The serving process then attaches as the store's owner and the first full reconcile runs about a minute
+  later. Until `status` shows the coverage watermark `valid` in the current epoch, the follower not `behind`, and no
+  relation left dirty, the shadow is still catching up: one full pass can be enough on a quiet brain, and a live
+  brain may need more than one.
   Rust store layout: [rust/docs/store/seed.md](../rust/docs/store/seed.md).
 - **Managed storage: seeded, not refused.** Shadow mode gathers evidence on managed brains too; only the swap
   refuses them (`engine_swap_refused`, reason `managed_storage`, which `gbrain engine swap` still returns and shadow mode

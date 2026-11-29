@@ -1,0 +1,314 @@
+/**
+ * The piece seed (src/shadow/seed-pieces.ts) from a real PGLite primary into a real Rust store.
+ *
+ * Protects: a seed copied in bounded pieces holds the same store digests as the one-snapshot seed; a seed stopped
+ * at any point resumes from its durable progress and ends identical to a one-shot seed; a crash after an import call
+ * committed but before its checkpoint is settled through the store receipt and replays through `replaceInterval`
+ * with exact counters; the byte budget cuts a piece in SQL; a progress file that is damaged, a symlink or bound to
+ * another store is refused with its own reason; the partial marker stays until seed.json is durable.
+ * Regression it catches: a resume that re-imports or skips rows, counters that drift after a crash, a piece that
+ * reads the whole relation, a progress file trusted from another store.
+ *
+ * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes that an
+ * error). Postgres (the hard cap, pgbouncer): test/e2e/shadow-seed-pieces.test.ts.
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { existsSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
+import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
+import { openRustStore } from '../src/core/rust-engine/store.ts';
+import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
+import { readPiece, runPieceSeed, SeedStop, type PieceSeedOptions, type PieceTarget } from '../src/shadow/seed-pieces.ts';
+import { readSeedIncomplete, readSeedProgress, seedProgressPath } from '../src/shadow/seed-progress.ts';
+import { readSeedRecord } from '../src/shadow/seed.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { fillSeedFixture, primaryDigests } from './helpers/shadow-seed-fixture.ts';
+
+const TARGET = detectAddonTarget();
+const BUILT = join(import.meta.dir, '..', 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? 'unsupported'}.node`);
+const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
+if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
+  throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+const withAddon = test.skipIf(!HAVE_ADDON);
+
+let primary: PGLiteEngine;
+let addon: RustAddon | undefined;
+const dirs: string[] = [];
+
+beforeAll(async () => {
+  primary = new PGLiteEngine();
+  await primary.connect({});
+  await primary.initSchema();
+});
+afterAll(async () => { await primary.disconnect(); });
+beforeEach(async () => { await resetPgliteState(primary); });
+afterEach(() => { for (const d of dirs.splice(0)) rmSync(d, { recursive: true, force: true }); });
+
+function tempDir(): string {
+  const d = mkdtempSync(join(tmpdir(), 'gbrain-seed-pieces-'));
+  dirs.push(d);
+  return d;
+}
+
+async function rustAddon(): Promise<RustAddon> {
+  addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+  return addon;
+}
+
+/** More rows than one import call, across pages, links, tags, timeline, facts and chunks. */
+async function fillMany(n = 30): Promise<void> {
+  await fillSeedFixture(primary);
+  for (let i = 0; i < n; i++) {
+    const slug = `notes/note-${String(i).padStart(3, '0')}`;
+    await primary.putPage(slug, { type: 'note', title: `Note ${i}`, compiled_truth: `Body ${i} about widgets ${'x'.repeat(i * 40)}`, timeline: '' });
+    await primary.addTag(slug, `tag-${i % 4}`);
+    if (i > 0) await primary.addLink(slug, `notes/note-${String(i - 1).padStart(3, '0')}`, 'follows', 'mentions');
+    await primary.addTimelineEntry(slug, { date: '2026-03-01', source: 'note', summary: `entry ${i}` });
+  }
+}
+
+type Store = PieceTarget & { close(): Promise<void> };
+
+async function open(dir: string): Promise<Store> {
+  return await openRustStore(await rustAddon(), join(dir, 'store')) as unknown as Store;
+}
+
+function opts(dir: string, extra: Partial<PieceSeedOptions> = {}): PieceSeedOptions {
+  return { dir, storePath: join(dir, 'store'), brain: 'host', primaryEngine: 'pglite', addonBuild: 'test-build', batchRows: 3, budgetMs: null, pieceMaxBytes: 2_000, ...extra };
+}
+
+/** Per relation, the store's digest over every entry: two stores with equal maps hold the same rows. */
+async function storeDigests(store: Store, seedId: string, relations: string[]): Promise<Record<string, string>> {
+  const out: Record<string, string> = {};
+  for (const r of relations) {
+    const d = await store.relationDigest(seedId, r, null, null);
+    out[r] = `${d.rows}:${d.digest}`;
+  }
+  return out;
+}
+
+async function seedOnce(dir: string, extra: Partial<PieceSeedOptions> = {}) {
+  const store = await open(dir);
+  try {
+    const res = await runPieceSeed(primary, store, opts(dir, extra));
+    const relations = Object.keys(res.record.relations).filter(r => !res.record.relations[r]!.absent);
+    return { ...res, digests: await storeDigests(store, res.record.seed_id, relations) };
+  } finally {
+    await store.close();
+  }
+}
+
+/** Counters that must agree between a one-shot seed and any resumed or crash-settled one. */
+function counters(r: Awaited<ReturnType<typeof seedOnce>>['record']) {
+  return Object.fromEntries(Object.entries(r.relations).map(([k, v]) => [k, { rows_read: v.rows_read, imported: v.imported, skipped: v.skipped, dropped: v.dropped, unmapped: v.unmapped_columns }]));
+}
+
+describe('piece seed', () => {
+  withAddon('a piece seed finishes, writes nothing to the primary and removes its progress and marker', async () => {
+    await fillMany();
+    const before = await primaryDigests(primary);
+    const dir = tempDir();
+    const { record, resumed } = await seedOnce(dir);
+    expect(await primaryDigests(primary)).toEqual(before);
+    expect(resumed).toBe(false);
+    expect(record.copy.mode).toBe('pieces');
+    expect(record.copy.pieces).toBeGreaterThan(Object.keys(record.relations).length);
+    expect(record.relations.pages!.rows_read).toBe(32);
+    expect(record.relations.pages!.imported).toBe(32);
+    expect(existsSync(seedProgressPath(dir))).toBe(false);
+    expect(readSeedIncomplete(dir)).toBeNull();
+    expect(readSeedRecord(dir)?.seed_id).toBe(record.seed_id);
+    expect(record.convergence.catch_up).toBe('required');
+    expect(record.restore_detection).toBe(false);
+  });
+
+  withAddon('a seed stopped after every few calls resumes to the same store as a one-shot seed', async () => {
+    await fillMany();
+    const one = await seedOnce(tempDir(), { seedId: 'seed-fixed' });
+    const dir = tempDir();
+    let runs = 0;
+    for (;;) {
+      runs++;
+      const ac = new AbortController();
+      let calls = 0;
+      try {
+        const res = await seedOnce(dir, { seedId: 'seed-fixed', signal: ac.signal, faults: { afterImport: () => { if (++calls === 2) ac.abort(); } } });
+        expect(res.digests).toEqual(one.digests);
+        expect(counters(res.record)).toEqual(counters(one.record));
+        expect(res.resumed).toBe(true);
+        break;
+      } catch (e) {
+        expect(e).toBeInstanceOf(SeedStop);
+        expect((e as SeedStop).code).toBe('seed_interrupted');
+        expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('ok');
+        expect(readSeedIncomplete(dir)).not.toBeNull();
+      }
+      expect(runs).toBeLessThan(200);
+    }
+    expect(runs).toBeGreaterThan(3);
+  });
+
+  withAddon('a crash after a committed call and before its checkpoint replays it with exact counters', async () => {
+    await fillMany();
+    const one = await seedOnce(tempDir(), { seedId: 'seed-crash' });
+    const dir = tempDir();
+    // The process "dies" right after the 3rd import call commits: the intent is on disk, the checkpoint is not.
+    class Crash extends Error {}
+    let calls = 0;
+    await expect(seedOnce(dir, { seedId: 'seed-crash', faults: { afterImport: () => { if (++calls === 3) throw new Crash('kill'); } } })).rejects.toBeInstanceOf(Crash);
+    const read = readSeedProgress(dir, null, { keep: true });
+    expect(read.kind === 'ok' && read.progress.intent !== null).toBe(true);
+    const res = await seedOnce(dir, { seedId: 'seed-crash' });
+    expect(res.digests).toEqual(one.digests);
+    expect(counters(res.record)).toEqual(counters(one.record));
+    expect(res.record.copy.uncertain.length).toBe(1);
+    expect(['replayed', 'witness']).toContain(res.record.copy.uncertain[0]!.outcome);
+  });
+
+  withAddon('two crashes on separate runs each leave their own uncertain record and the counters stay exact', async () => {
+    await fillMany();
+    const one = await seedOnce(tempDir(), { seedId: 'seed-two' });
+    const dir = tempDir();
+    class Crash extends Error {}
+    for (const at of [2, 4]) {
+      let calls = 0;
+      await expect(seedOnce(dir, { seedId: 'seed-two', faults: { afterImport: () => { if (++calls === at) throw new Crash('kill'); } } })).rejects.toBeInstanceOf(Crash);
+    }
+    const res = await seedOnce(dir, { seedId: 'seed-two' });
+    expect(res.digests).toEqual(one.digests);
+    expect(counters(res.record)).toEqual(counters(one.record));
+    expect(res.record.copy.uncertain.length).toBe(2);
+  });
+
+  withAddon('a crash before the call commits re-reads the piece and imports it once', async () => {
+    await fillMany();
+    const one = await seedOnce(tempDir(), { seedId: 'seed-pre' });
+    const dir = tempDir();
+    class Crash extends Error {}
+    let calls = 0;
+    await expect(seedOnce(dir, { seedId: 'seed-pre', faults: { beforeImport: () => { if (++calls === 3) throw new Crash('kill'); } } })).rejects.toBeInstanceOf(Crash);
+    const res = await seedOnce(dir, { seedId: 'seed-pre' });
+    expect(res.digests).toEqual(one.digests);
+    expect(counters(res.record)).toEqual(counters(one.record));
+    expect(res.record.copy.uncertain.length).toBe(0);
+  });
+
+  withAddon('a progress file that is a symlink, damaged or bound to another store is refused with its own reason', async () => {
+    await fillMany(4);
+    const dir = tempDir();
+    const ac = new AbortController();
+    await expect(seedOnce(dir, { signal: ac.signal, faults: { afterImport: () => ac.abort() } })).rejects.toBeInstanceOf(SeedStop);
+    const path = seedProgressPath(dir);
+    const good = readFileSync(path, 'utf8');
+
+    writeFileSync(path, '{not json');
+    const damaged = await seedOnce(dir).catch(e => e);
+    expect(damaged).toBeInstanceOf(SeedStop);
+    expect((damaged as SeedStop).code).toBe('seed_progress_corrupt');
+    expect((damaged as SeedStop).reason).toBe('damaged');
+    expect(readSeedIncomplete(dir)).not.toBeNull();
+
+    const other = tempDir();
+    writeFileSync(join(other, 'p.json'), good);
+    rmSync(path, { force: true });
+    symlinkSync(join(other, 'p.json'), path);
+    const linked = await seedOnce(dir).catch(e => e);
+    expect((linked as SeedStop).code).toBe('seed_progress_corrupt');
+    expect((linked as SeedStop).reason).toBe('symlink');
+
+    // A new store directory under the same progress: the store it was bound to is gone.
+    rmSync(path, { force: true });
+    writeFileSync(path, good, { mode: 0o600 });
+    rmSync(join(dir, 'store'), { recursive: true, force: true });
+    const detached = await seedOnce(dir).catch(e => e);
+    expect((detached as SeedStop).code).toBe('seed_progress_mismatch');
+    expect((detached as SeedStop).reason).toBe('detached_store');
+  });
+});
+
+/** Rows that make the store skip (config equal to its defaults), drop (a retired chunk, a different config version) and lose a value (an undated fact). */
+async function fillLossy(): Promise<void> {
+  await fillMany(12);
+  // A fresh brain's config: the store already holds this schema version, so that row is skipped.
+  await primary.executeRaw(`INSERT INTO config (key, value) VALUES ('chunk_strategy', 'semantic'), ('embedding_dimensions', '1536'),
+    ('embedding_model', 'openai:text-embedding-3-large'), ('engine', 'pglite'), ('version', $1) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value`,
+    [String(LATEST_SCHEMA_VERSION)]);
+  for (let i = 0; i < 6; i++) {
+    await primary.insertFact({ fact: `undated fact ${i}`, entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+  }
+  await primary.executeRaw(`UPDATE facts SET valid_from = NULL`);
+  for (const n of [0, 1, 2]) {
+    await primary.upsertChunks(`notes/note-00${n}`, [
+      { chunk_index: 0, chunk_text: `chunk a ${n}`, chunk_source: 'compiled_truth' },
+      { chunk_index: 1, chunk_text: `chunk b ${n}`, chunk_source: 'compiled_truth' },
+    ]);
+  }
+  await primary.executeRaw(`UPDATE content_chunks SET retired_generation = 1 WHERE chunk_index = 1`);
+}
+
+async function scratch() {
+  const d = tempDir();
+  const s = await openRustStore(await rustAddon(), join(d, 'store'));
+  return { importRelation: s.importRelation.bind(s), close: async () => { await s.close(); rmSync(d, { recursive: true, force: true }); } };
+}
+
+describe('crash accounting', () => {
+  withAddon('kills inside calls with a skip, a drop and a value loss, with the primary changed between runs, keep every counter exact', async () => {
+    await fillLossy();
+    const dir = tempDir();
+    class Crash extends Error {}
+    const kills: Array<[string, () => Promise<void>]> = [
+      ['config', async () => {}],
+      ['content_chunks', async () => { await primary.executeRaw(`UPDATE content_chunks SET chunk_text = chunk_text || ' (edited)' WHERE chunk_index = 0`); }],
+      ['facts', async () => { await primary.executeRaw(`UPDATE facts SET fact = fact || ' (edited)' WHERE fact LIKE 'undated fact 1%'`); }],
+    ];
+    for (const [relation, change] of kills) {
+      const run = seedOnce(dir, { seedId: 'seed-lossy', scratchStore: scratch, faults: { afterImport: r => { if (r === relation) throw new Crash(relation); } } });
+      const got = await run.then(r => `resolved:${relation}:${JSON.stringify(r.record.copy.uncertain)}`, e => e);
+      expect(got).toBeInstanceOf(Crash);
+      await change();
+    }
+    const res = await seedOnce(dir, { seedId: 'seed-lossy', scratchStore: scratch });
+    // The reference: one uninterrupted seed of the primary as it is now.
+    const one = await seedOnce(tempDir(), { seedId: 'seed-lossy', scratchStore: scratch });
+    expect(one.record.relations.config!.skipped).toBeGreaterThan(0);
+    expect(one.record.relations.content_chunks!.dropped).toBeGreaterThan(0);
+    expect(one.record.losses.values.fact_unknown_event_date).toBeGreaterThan(0);
+    expect(counters(res.record)).toEqual(counters(one.record));
+    expect(res.record.losses.values).toEqual(one.record.losses.values);
+    expect(res.digests).toEqual(one.digests);
+    expect(res.record.copy.uncertain.map(u => [u.relation, u.outcome])).toEqual([['config', 'witness'], ['content_chunks', 'replayed'], ['facts', 'replayed']]);
+  });
+});
+
+describe('readPiece', () => {
+  test('the byte budget keeps the first row, stops before the budget and says it cut the read', async () => {
+    await fillMany(10);
+    const { relationRead } = await import('../src/shadow/seed.ts');
+    void relationRead;
+    const plan = {
+      relation: 'pages',
+      key: [{ name: 'id', type: 'integer' }],
+      columns: [{ name: 'slug', type: 'text' }, { name: 'compiled_truth', type: 'text' }],
+      select: 'SELECT t.id::text AS k0, t.slug::text AS c0, t.compiled_truth::text AS c1 FROM pages AS t',
+      filter: null,
+    } as never;
+    const all = await readPiece(primary, plan, null, ['999999'], 1000, 1 << 30);
+    expect(all.truncated).toBe(false);
+    expect(all.rows.length).toBe(12);
+    const one = await readPiece(primary, plan, null, ['999999'], 1000, 1);
+    expect(one.rows.length).toBe(1);
+    expect(one.truncated).toBe(true);
+    const some = await readPiece(primary, plan, null, ['999999'], 1000, 300);
+    expect(some.rows.length).toBeGreaterThan(1);
+    expect(some.rows.length).toBeLessThan(12);
+    expect(some.truncated).toBe(true);
+    const limited = await readPiece(primary, plan, null, ['999999'], 5, 1 << 30);
+    expect(limited.rows.length).toBe(5);
+    expect(limited.truncated).toBe(false);
+  });
+});

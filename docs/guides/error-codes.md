@@ -6183,6 +6183,140 @@ More: [docs/guides/secret-store.md#keys](../../docs/guides/secret-store.md#keys)
 
 More: [docs/guides/secret-store.md#when-an-original-cannot-be-kept](../../docs/guides/secret-store.md#when-an-original-cannot-be-kept)
 
+### seed_budget
+
+<a id="seed_budget"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed reached its time budget (`--budget-minutes`, GBRAIN_SHADOW_SEED_BUDGET_MINUTES, default 30) and stopped at its last checkpoint; nothing copied is lost. | The seed copies the brain in short pieces and records every import call, so a stop costs nothing and the next run continues. `no_progress` means this run and the one before both stopped at the budget without copying a row: the budget is shorter than one step. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `no_progress`.
+
+### seed_busy
+
+<a id="seed_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another shadow lifecycle command (seed, start or stop) holds this brain's lifecycle lock, so nothing was changed. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait for it to finish (gbrain engine shadow status shows a running seed), then run the command again. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `held`.
+
+### seed_checkpoint_failed
+
+<a id="seed_checkpoint_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed could not write its progress, its generation marker or seed.json, or could not read the store receipt, so it stopped; the next run checks the progress file and the receipt before it moves on. | The server failed; this is not a caller mistake. | Check that the shadow directory's volume is writable and not full, then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
+
+Reasons: `checkpoint`, `intent`, `final_record`, `receipt_read`, `marker`.
+
+### seed_connection_lost
+
+<a id="seed_connection_lost"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed lost its brain database connection three times in a row and stopped at its last checkpoint. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Check that the brain database is reachable, then run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 1 | yes |
+
+### seed_count_unknown
+
+<a id="seed_count_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A count the shadow seed records in seed.json did not finish inside the piece cap, or did not return one valid number, so seed.json was not written; the counts already taken are kept. | A capability this request needs is not configured or not reachable on this brain. | Ask the database owner to check the query plan of the count on that table (an index range scan on its primary key), then run gbrain engine shadow seed again. A larger transaction limit is not an option. | user | `gbrain doctor --json` | 1 | no |
+
+### seed_disk_short
+
+<a id="seed_disk_short"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The volume that holds the shadow store has too little free space for the estimated store, so the seed did not start (or, below the 1 GiB floor during the copy, stopped at its last checkpoint). | The estimate is the row count per table times measured bytes per row, plus embeddings, times 1.25 plus a 1 GiB reserve. Nothing is opened or deleted before the check. | Free or add the shortfall the message names, then run the same command again; --skip-disk-check is an informed override of the start check (the 1 GiB floor between pieces still applies). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `insufficient_free_space`, `runtime_floor`.
+
+### seed_disk_unknown
+
+<a id="seed_disk_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed could not tell whether the disk is big enough (the free space or the size estimate could not be read), so it did not start; that is never treated as enough space. | A capability this request needs is not configured or not reachable on this brain. | Fix the cause the message names, or rerun with --skip-disk-check as an informed override. | user | `gbrain doctor --json` | 1 | no |
+
+Reasons: `statfs`, `permissions`, `count_timeout`, `count_sqlstate`, `missing_sizing_inputs`.
+
+### seed_import_failed
+
+<a id="seed_import_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The Rust store refused an import call of the shadow seed, so the seed stopped with its cursor unmoved. | Only two live-brain races (a missing parent page, a natural-key collision) are split out and deferred to catch-up; any other store error stops the seed. `missing_parent_source` means a source was created after the seed copied sources; `split_limit` means split calls that found no single failing row used up the effort of an import call while a large part of it still failed; the next run resumes from the last committed part. | For missing_parent_source, ask the owner whether to start over with gbrain engine shadow seed --restart. Otherwise check the Rust store's disk and health (gbrain doctor), then run gbrain engine shadow seed again. | host_admin | `gbrain doctor --json` | 1 | no |
+
+Reasons: `store_error`, `missing_parent_source`, `split_limit`.
+
+### seed_interrupted
+
+<a id="seed_interrupted"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed was interrupted (Ctrl-C or SIGTERM) and stopped at its last checkpoint; an import call in flight was given 30 seconds to finish. | A second Ctrl-C, or the grace running out, exits at once; the next run settles that import call through the store receipt, so nothing is stored twice. | Run gbrain engine shadow seed again: it resumes from the last checkpoint. | agent | `repeat the read that failed` | 130 | yes |
+
+### seed_partial
+
+<a id="seed_partial"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow store holds a seed that did not finish, so shadow mode was not started on it. | Starting on a partial store would compare reads against missing rows. `quarantined` means a damaged progress file was set aside; `damaged_final` means seed.json cannot be read. | Run gbrain engine shadow seed to finish the seed (it resumes), then start again. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `partial`, `quarantined`, `orphaned`, `legacy_partial`, `damaged_final`.
+
+### seed_piece_timeout
+
+<a id="seed_piece_timeout"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A shadow seed read did not finish inside the 60-second piece cap even after the piece shrank, so the seed stopped at its last checkpoint. | Every seed read runs in its own short read-only transaction so the brain database can keep vacuuming; a read that cannot finish quickly (`one_row`, `attempts`) points at the table's key index or load. `cancel_unconfirmed` means the server still showed the timed-out transaction 5 seconds after the cancel, so the seed did not start another one. | Ask the database owner to check that table's primary-key index and load (for cancel_unconfirmed: that the seed's last backend has ended in pg_stat_activity), then run gbrain engine shadow seed again. Raising the cap is not an option. | user | `gbrain doctor --json` | 1 | no |
+
+Reasons: `one_row`, `attempts`, `cancel_unconfirmed`, `preflight`, `replay`.
+
+### seed_progress_corrupt
+
+<a id="seed_progress_corrupt"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed's progress file (seed-progress.json) could not be used, so the partial seed was not resumed; a damaged file is kept as evidence under a .corrupt- name. | The request itself was wrong or no longer matches the brain; nothing was changed. | Fix the file's access (access_denied), or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `access_denied`, `damaged`, `oversized`, `symlink`.
+
+### seed_progress_mismatch
+
+<a id="seed_progress_mismatch"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The partial shadow seed does not match this brain, store or gbrain build, so it was not resumed and nothing was changed. | A resume is safe only against the same store directory, the same brain database (system identifier, database, schema, timeline), the same copy plan and addon build, and a store that holds exactly what the progress file says. `legacy_partial` is a partial store an older gbrain left with no progress file. | Supply the matching store, brain or gbrain build, or ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store). | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `detached_store`, `identity_changed`, `identity_unavailable`, `incompatible_build`, `inventory`, `legacy_partial`, `store_ahead`.
+
+### seed_progress_orphan
+
+<a id="seed_progress_orphan"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The shadow seed found a progress file without its Rust store, or a partial-seed marker without its progress file, so it could not resume; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Ask the owner whether to start over with gbrain engine shadow seed --restart. | user | `repeat the read that failed` | 1 | no |
+
+Reasons: `orphan`.
+
 ### segmented_mirror_writer_gate
 
 <a id="segmented_mirror_writer_gate"></a>
