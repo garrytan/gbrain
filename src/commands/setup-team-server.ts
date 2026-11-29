@@ -24,6 +24,9 @@ export interface TeamServerRun {
   dryRun: boolean;
   /** The gbrain plugin that serves this host's entry, if any; it binds no member. */
   plugin: string | null;
+  /** setup's own consent: hooks unless --no-hooks or GBRAIN_HOOKS=0, transcript capture only with --capture. */
+  hooks: boolean;
+  capture: boolean;
 }
 type Step = { step: string; action: string; detail: string };
 type Verify = { ok: boolean; reason: string; message: string };
@@ -45,7 +48,7 @@ export async function runTeamServerSetup(r: TeamServerRun, d: TeamServerDeps): P
     return d.refuse(opError('setup_team_unbound', `The team template sets this brain to serve several people, but a gbrain plugin serves this host's ${r.harness} connection and binds it to no member; the owner's own agent would then not read as the owner. Nothing was written.`,
       'Disable the gbrain plugin for this host, then run setup again.'));
   }
-  const wire = [r.launcher, 'bootstrap', 'harness', '--harness', r.harness, '--name', r.name, ...(r.source ? ['--source', r.source] : [])];
+  const wire = [r.launcher, 'bootstrap', 'harness', '--harness', r.harness, '--name', r.name, ...(r.source ? ['--source', r.source] : []), ...(r.hooks ? [] : ['--no-hooks']), ...(r.capture ? [] : ['--no-capture'])];
   const shown = (keyPath: string) => ['gbrain', ...wire.slice(1), '--token-file', keyPath, '--yes'].join(' ');
   const notes = [
     `A team brain runs as one always-on server on this computer: start and keep \`gbrain serve --http\` running (or \`gbrain mcp expose\`); ${r.label} connects to it at http://127.0.0.1:3131/mcp with the owner's own key.`,
@@ -53,7 +56,8 @@ export async function runTeamServerSetup(r: TeamServerRun, d: TeamServerDeps): P
   ];
   const steps: Step[] = r.fresh ? [{ step: 'brain', action: 'create', detail: 'gbrain init --pglite --no-embedding' }] : [];
   if (r.dryRun) {
-    steps.push({ step: 'mcp', action: 'write', detail: `${r.label} connects over HTTP with the owner's own key (${shown('<owner key>')})` });
+    steps.push({ step: 'mcp', action: 'write', detail: `${r.label} connects over HTTP with the owner's own key (${shown('<owner key>')})` },
+      { step: 'hooks', action: r.hooks ? 'write' : 'skip', detail: !r.hooks ? 'no hooks (--no-hooks)' : r.capture ? 'per-turn and transcript capture hooks' : 'per-turn hooks; no transcript capture (accept with --capture)' });
     const layout = await d.layout();
     return d.finish({ dryRun: true, steps, states: [], verify: null, notices: layout.notices([]), notes, layout: layout.outcome });
   }

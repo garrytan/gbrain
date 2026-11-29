@@ -61,6 +61,9 @@ describe('setup --template team', () => {
     expect(team.fresh.ok).toBe(true);
     expect(r.doc.history ?? null).toBeNull();
     expect(r.doc.verify.reason).toBe('pending_verify');
+    expect(preview.doc.steps.find((s: any) => s.step === 'hooks').detail).toContain('no transcript capture');
+    const hooks = join(b.home, '.codex', 'hooks.json');
+    expect(existsSync(hooks) ? readFileSync(hooks, 'utf8') : '').not.toContain('SessionEnd');
     expect(r.doc.notes.join('\n')).toContain('gbrain serve --http');
     expect(r.doc.notes.join('\n')).toContain('gbrain migrate --to postgres');
     const wired = readFileSync(entry(b), 'utf8');

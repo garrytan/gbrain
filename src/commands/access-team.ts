@@ -46,6 +46,8 @@ import { normalizeRule, type FolderRule } from '../core/access/folder-rules.ts';
 import { addFolderRules, currentFolderRules } from './access-rules.ts';
 import { appliedRules } from '../core/access/policy.ts';
 import { mintToken } from './auth-mint.ts';
+import { readSharedFromColumns } from '../core/grants/model.ts';
+import { DEFAULT_SHARED_PACK_ID, packagedSharedSkills } from '../core/shared-skills/setup-bundle.ts';
 import { gitRootAbove, memberKeyDir, memberKeyName, writeKeyFile } from './access-serves.ts';
 
 export const TEMPLATE = 'team';
@@ -56,7 +58,6 @@ export const groupFolder = (name: string): string => `groups/${name}/`;
 export const teamGroupId = (name: string): string => `team-${name}`;
 const KEY_SCOPES = ['read', 'write'];
 /** The skillpack provenance gbrain init writes for the skill bundle it seeds into a new brain's folder. */
-const SETUP_BUNDLE_SOURCE = 'src/core/shared-skills/setup-bundle.ts';
 /** Tables whose rows mean the brain already holds notes or their history. */
 const HISTORY_TABLES = ['facts', 'page_versions', 'files', 'raw_data', 'ingest_log'] as const;
 
@@ -127,21 +128,21 @@ export interface TeamResult {
 export interface TeamOpts { source?: string; owner?: string; members?: string; groups?: string; apply: boolean; keyDir?: string; ownerKey?: boolean }
 
 const sameSet = (a: string[], b: string[]) => a.length === b.length && [...a].sort().every((v, i) => v === [...b].sort()[i]);
+const sameRule = (a: Pick<FolderRule, 'prefix' | 'readable_by' | 'covers_derived'>, b: Pick<FolderRule, 'prefix' | 'readable_by' | 'covers_derived'>) =>
+  a.prefix === b.prefix && sameSet(a.readable_by, b.readable_by) && (a.covers_derived ?? true) === (b.covers_derived ?? true);
 const readerArg = (readers: string[]) => readers.map(r => r.replace(/^member:/, '')).join(',');
 const srcFlag = (s: string) => (s === 'default' ? '' : ` --source ${s}`);
 
-/** The files gbrain init seeds into a new brain's folder (the setup skill bundle), by path and sha256, while unchanged. */
-function seededFiles(root: string): Map<string, string> {
-  try {
-    const pack = JSON.parse(readFileSync(join(root, 'skillpack.json'), 'utf8')) as { provenance?: { source?: unknown; sha256?: Record<string, unknown> } };
-    if (pack.provenance?.source !== SETUP_BUNDLE_SOURCE || typeof pack.provenance.sha256 !== 'object' || !pack.provenance.sha256) return new Map();
-    return new Map(Object.entries(pack.provenance.sha256).map(([k, v]) => [k, String(v)]));
-  } catch { return new Map(); } // silent-read-ok: no readable skillpack.json means nothing counts as seeded, so every note is checked
-}
+/** The files gbrain init seeds into a new brain's folder, by path and sha256: this release's packaged setup bundle, never the folder's own manifest. */
+const seededFiles = (): Map<string, string> => new Map(Object.entries(packagedSharedSkills()).map(([path, body]) => [path, createHash('sha256').update(body).digest('hex')]));
+const SEED_MAX_BYTES = 1 << 20;
+const defaultPackManifest = (path: string): boolean => {
+  try { return (JSON.parse(readFileSync(path, 'utf8')) as { name?: unknown }).name === DEFAULT_SHARED_PACK_ID; } catch { return false; } // silent-read-ok: an unreadable manifest is checked as a note (fails closed)
+};
 
-/** The first file under `root` a sync would import as a page and gbrain did not seed itself, or null. */
-function firstNote(root: string, mode: MetafilePagesMode): string | null {
-  const seeded = seededFiles(root);
+/** The first file under `root` a sync would import as a page (dot folders too when sync.include_hidden admits them) and gbrain did not seed itself, or null. */
+function firstNote(root: string, mode: MetafilePagesMode, includeHidden: string[]): string | null {
+  const seeded = seededFiles();
   const metafilePage = metafilePagePredicate(mode, diskMetafileHeads(root));
   const walk = (dir: string): string | null => {
     let names: string[];
@@ -152,10 +153,12 @@ function firstNote(root: string, mode: MetafilePagesMode): string | null {
       try { st = lstatSync(p); } catch { return p; } // silent-read-ok: a file it cannot stat counts as a note (fails closed)
       if (st.isSymbolicLink()) continue;
       const rel = relative(root, p);
-      if (st.isDirectory()) { if (!name.startsWith('.')) { const f = walk(p); if (f) return f; } continue; }
-      if (!SYNC_STRATEGIES.some(strategy => isSyncable(rel, { strategy, metafilePage }))) continue;
-      if (rel === 'skillpack.json' && seeded.size) continue;
-      if (seeded.get(rel) === createHash('sha256').update(readFileSync(p)).digest('hex')) continue;
+      if (st.isDirectory()) { if (name !== '.git' && (includeHidden.length || !name.startsWith('.'))) { const f = walk(p); if (f) return f; } continue; }
+      if (!SYNC_STRATEGIES.some(strategy => isSyncable(rel, { strategy, metafilePage, includeHidden }))) continue;
+      const want = seeded.get(rel);
+      if (!want || !st.isFile() || st.size > SEED_MAX_BYTES) return p;
+      if (rel === 'skillpack.json' && defaultPackManifest(p)) continue; // init's catalog rewrites it; its hashes vouch for nothing here
+      if (createHash('sha256').update(readFileSync(p)).digest('hex') === want) continue;
       return p;
     }
     return null;
@@ -171,6 +174,7 @@ async function rowCount(engine: BrainEngine, table: string): Promise<number> {
 async function contentProblems(engine: BrainEngine): Promise<FreshProblem[]> {
   const out: FreshProblem[] = [];
   const mode = await readMetafilePagesMode(engine);
+  const includeHidden = ((await engine.getConfig('sync.include_hidden')) ?? '').split(/[\n,]/).map(p => p.trim()).filter(Boolean).map(p => (p.endsWith('/') ? `${p}**` : p));
   const pages = await rowCount(engine, 'pages');
   if (pages) out.push({ what: 'pages', detail: `the brain holds ${pages} page(s), soft-deleted ones included`, remedy: 'The team template sets up brand-new brains only; create a new brain for the team (a new GBRAIN_HOME), or share this one by hand with gbrain setup and --members instead' });
   for (const t of HISTORY_TABLES) {
@@ -180,7 +184,7 @@ async function contentProblems(engine: BrainEngine): Promise<FreshProblem[]> {
   for (const s of await engine.executeRaw<{ id: string; local_path: string | null; config: { remote_url?: unknown } | null }>('SELECT id, local_path, config FROM sources ORDER BY id')) {
     if (s.config?.remote_url) out.push({ what: `source ${s.id}`, detail: `it syncs from a remote (${String(s.config.remote_url)}), whose notes this host cannot check`, remedy: 'Use a new brain whose sources are empty local folders' });
     else if (s.local_path && !(existsSync(s.local_path) && lstatSync(s.local_path).isDirectory())) out.push({ what: `source ${s.id}`, detail: `its folder ${s.local_path} is missing on this host, so its notes cannot be checked`, remedy: `Create the folder empty, or point the source at an empty folder (gbrain sources list)` });
-    const file = s.local_path && existsSync(s.local_path) && lstatSync(s.local_path).isDirectory() ? firstNote(s.local_path, mode) : null;
+    const file = s.local_path && existsSync(s.local_path) && lstatSync(s.local_path).isDirectory() ? firstNote(s.local_path, mode, includeHidden) : null;
     if (file) out.push({ what: `source ${s.id}`, detail: `its folder ${s.local_path} already holds notes a sync would import (first: ${file})`, remedy: `Point the team brain at an empty folder, or move those files out of ${s.local_path}` });
   }
   return out;
@@ -207,7 +211,7 @@ async function accessProblems(engine: BrainEngine, roster: TeamRoster, source: s
   }
   for (const s of await engine.executeRaw<{ id: string }>('SELECT id FROM sources ORDER BY id')) {
     for (const rule of await currentFolderRules(engine, s.id)) {
-      const mine = s.id === source && rules.some(w => w.id === rule.id && w.prefix === rule.prefix && sameSet(w.readable_by, rule.readable_by));
+      const mine = s.id === source && rules.some(w => w.id === rule.id && sameRule(w, rule));
       if (!mine) out.push({ what: `rule ${s.id}:${rule.id}`, detail: `source ${s.id} already has folder rule "${rule.id}" on ${rule.prefix} (readable by ${readerArg(rule.readable_by)})`, remedy: 'The team template writes its own rules on a brand-new brain only; use a new brain' });
     }
   }
@@ -282,14 +286,14 @@ async function plan(engine: BrainEngine, opts: TeamOpts): Promise<TeamResult> {
     const name = memberKeyName(m);
     const path = join(keyDir, `${m}.key`);
     const k = (action: TeamKey['action'], detail?: string): TeamKey => ({ member: m, token_name: name, path, action, ...(detail ? { detail } : {}) });
-    const [token] = await engine.executeRaw<{ member_id: string | null; token_hash: string; scopes: string[] | null; source_grant: string | null; source_id: string | null }>(
-      'SELECT member_id, token_hash, scopes, source_grant, source_id FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [name]);
+    const [token] = await engine.executeRaw<{ member_id: string | null; token_hash: string; scopes: string[] | null; source_grant: string | null; source_id: string | null; read_shared_revision: unknown; grant_revision: unknown }>(
+      'SELECT member_id, token_hash, scopes, source_grant, source_id, read_shared_revision, grant_revision FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [name]);
     if (!token && existsSync(path)) keys.push(k('blocked', `a key file is already at ${path} but no live key is named ${name}; move or delete the file, then run this again`));
     else if (!token) keys.push(k('mint'));
     else if (token.member_id !== m) keys.push(k('blocked', `a token named ${name} exists but is not bound to ${m}; revoke it (gbrain auth revoke ${name}), then run this again`));
     else if (!existsSync(path)) keys.push(k('blocked', `the key ${name} exists but its file is gone, and a key is shown only once; revoke it (gbrain auth revoke ${name}) and run this again to issue a new one`));
     else if (hashToken(readFileSync(path, 'utf8').trim()) !== token.token_hash) keys.push(k('blocked', `the file does not hold the live key ${name}; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
-    else if (token.source_grant !== 'scalar' || token.source_id !== source || !token.scopes || !sameSet(token.scopes, KEY_SCOPES)) keys.push(k('blocked', `the key ${name} has another grant than read+write on source ${source} only; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
+    else if (token.source_grant !== 'scalar' || token.source_id !== source || !token.scopes || !sameSet(token.scopes, KEY_SCOPES) || readSharedFromColumns(token.read_shared_revision, token.grant_revision)) keys.push(k('blocked', `the key ${name} has another grant than read+write on source ${source} only; revoke it (gbrain auth revoke ${name}), delete ${path} and run this again`));
     else keys.push(k('keep'));
   }
   steps.push({ id: 'keys', actions: keys.map(x => ({ what: x.member, action: x.action, command: `gbrain auth create ${x.token_name} --member ${x.member} --scopes ${KEY_SCOPES.join(',')} --sources ${source}`, ...(x.detail ? { detail: x.detail } : {}) })) });
@@ -314,9 +318,9 @@ export const teamBlocked = (r: TeamResult): boolean => !r.fresh.ok || r.keys.som
  * O1 v1: on a brain that already exists, setup runs the team template's preview before it writes anything, so a brain
  * that is not fresh (pages, history, access state of its own) refuses there with nothing written.
  */
-export function teamPreflight(launcher: string, t: { members: string; groups?: string; owner?: string | null; source?: string | null; ownerKey?: boolean }) {
+export function teamPreflight(launcher: string, t: { members: string; groups?: string; owner?: string | null; source?: string | null; ownerKey?: boolean }, env: Record<string, string | undefined> = process.env) {
   const argv = [launcher, 'access', 'team', '--members', t.members, ...(t.groups ? ['--groups', t.groups] : []), ...(t.owner ? ['--owner', t.owner] : []), ...(t.source ? ['--source', t.source] : []), ...(t.ownerKey ? ['--owner-key'] : []), '--json'];
-  const child = bunSpawnSync(argv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env: process.env });
+  const child = bunSpawnSync(argv, { stdin: 'ignore', stdout: 'pipe', stderr: 'pipe', env });
   const said = `${child.stdout?.toString() ?? ''}\n${child.stderr?.toString() ?? ''}`;
   let r: TeamResult | null = null;
   try { const doc = JSON.parse(child.stdout?.toString() ?? ''); if (doc?.template === 'team') r = doc as TeamResult; } catch { r = null; }
@@ -359,7 +363,7 @@ export async function teamTemplate(engine: BrainEngine, opts: TeamOpts): Promise
     }
     await engine.setConfig(SERVES_KEY, 'several');
     const applied = await appliedRules(engine, source);
-    const missing = teamRules(roster).filter(r => !applied.some(x => x.prefix === r.prefix && sameSet(x.readable_by, r.readable_by)));
+    const missing = teamRules(roster).filter(r => !applied.some(x => sameRule(x, r)));
     if (missing.length) throw opError('team_template_rules_pending', `The team rules for ${missing.map(r => r.prefix).join(', ')} are not in force yet, so no member key was issued.`, `Finish with gbrain access resume --source ${source}, then run this again.`);
     // Fix 2 (GST-3989): one transaction that blocks page writes and every other template run re-checks the brain and issues the keys, so two runs, or a run and an import, never both pass.
     const minting = result.keys.filter(x => x.action === 'mint');
@@ -367,8 +371,8 @@ export async function teamTemplate(engine: BrainEngine, opts: TeamOpts): Promise
     try {
       await engine.transaction(async tx => {
         await tx.executeRaw('LOCK TABLE pages IN SHARE ROW EXCLUSIVE MODE');
-        const late = [...await contentProblems(tx), ...await delegationProblems(tx)];
-        if (late.length) throw opError('team_template_not_fresh', `Pages or delegated credentials arrived while the team template ran (${late.map(p => p.detail).join('; ')}), so no member key was issued.`, 'Check who wrote the new pages (gbrain access who-can-read on each) before you run this again.');
+        const late = [...await contentProblems(tx), ...await accessProblems(tx, roster, source, teamRules(roster))];
+        if (late.length) throw opError('team_template_not_fresh', `Pages, members, groups, rules or credentials changed while the team template ran (${late.map(p => p.detail).join('; ')}), so no member key was issued.`, 'Check who changed the brain (gbrain access who-can-read on new pages, gbrain access group list) before you run this again.');
         for (const k of minting) {
           const [live] = await tx.executeRaw<{ id: string }>('SELECT id FROM access_tokens WHERE name = $1 AND revoked_at IS NULL', [k.token_name]);
           if (live) throw opError('team_template_not_fresh', `Another run issued the key ${k.token_name} while this one ran, so this run issued no key.`, 'Run gbrain access team again to see the brain as it is now.');

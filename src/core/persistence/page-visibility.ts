@@ -152,11 +152,15 @@ export async function assertLabelledOnlyCreate(engine: MemberEngine, authority: 
   const identities = await writerIdentities(engine, authority);
   if (!await writerLabelledOnly(engine, authority, identities)) return;
   const named = new Set(identities.flat());
-  if ((normalizeReaders(frontmatter) ?? []).some(r => named.has(r))) return;
   const folder = await folderAccessForAll(engine, identities);
-  const [row] = await engine.executeRaw<{ named: boolean }>('SELECT COALESCE(gbrain_access_folder_rules($1, $2) && $3::text[], false) AS named',
+  // GST-3989: under folder rules a page is read only by whom every covering rule lists, so naming the writer in readable_by cannot let it read the page back.
+  const [row] = await engine.executeRaw<{ covered: boolean; held: boolean }>('SELECT cardinality(r) > 0 AS covered, r <@ $3::text[] AS held FROM (SELECT COALESCE(gbrain_access_folder_rules($1, $2), ARRAY[]::text[]) AS r) x',
     [authority.sourceId, slug, folder.satisfiedRuleIds]);
-  if (row?.named === true) return;
+  if (row?.covered === true ? row.held === true : (normalizeReaders(frontmatter) ?? []).some(r => named.has(r))) return;
+  if (row?.covered === true) {
+    throw opError('access_labelled_only_unnamed', `This connection is labelled-only, and a folder rule over ${slug} leaves it out, so it could never read a page it creates there; nothing was written.`,
+      'Write the page under a folder this connection reads, or ask the user to add it to that folder rule on the brain host.');
+  }
   const reader = [...named].sort().find(p => p.startsWith('member:'))?.slice('member:'.length) ?? [...named].sort()[0] ?? 'alice-example';
   const [owner] = await engine.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', [OWNER_MEMBER_KEY]).catch(() => []);
   const ownerId = owner?.value?.trim();

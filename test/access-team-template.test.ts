@@ -5,6 +5,7 @@
  */
 import { describe, expect, test, beforeAll, afterAll, beforeEach, afterEach, spyOn } from 'bun:test';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -16,7 +17,7 @@ import { dispatchToolCall } from '../src/mcp/dispatch.ts';
 import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
-import { addMember, getMember, listGroups, listMembers } from '../src/core/access/members.ts';
+import { addGroup, addMember, getMember, listGroups, listMembers } from '../src/core/access/members.ts';
 import { ownerMemberId } from '../src/core/access/owner.ts';
 import { addFolderRules, currentFolderRules } from '../src/commands/access-rules.ts';
 import { mintToken } from '../src/commands/auth-mint.ts';
@@ -138,13 +139,14 @@ describe('team template on a repo-less brain', () => {
     expect(row!.frontmatter.readable_by).toBeUndefined();
   });
 
-  test('a member writing under a folder rule that leaves it out keeps the page to itself', async () => {
+  test('a member writing under a folder rule that leaves it out is refused, since it could never read the page back', async () => {
     const tokens = await seedAfterApply(await run());
     const put = await remote(tokens[BOB]!, 'put_page', { slug: 'groups/eng/bob-aside', content: page('aside') });
-    expect(put.isError).toBe(false);
-    const [row] = await engine.executeRaw<{ frontmatter: Record<string, unknown> }>("SELECT frontmatter FROM pages WHERE slug = 'groups/eng/bob-aside'");
-    expect(row!.frontmatter.readable_by).toEqual([`member:${BOB}`]);
-    expect(await reads(tokens[ALICE]!, 'groups/eng/bob-aside')).toBe(false);
+    expect(put.isError).toBe(true);
+    expect(put.text).toContain('access_labelled_only_unnamed');
+    const named = await remote(tokens[BOB]!, 'put_page', { slug: 'groups/eng/bob-named', content: `---\ntitle: named\nreadable_by: [${BOB}]\n---\n# named\n` });
+    expect(named.isError).toBe(true);
+    expect((await engine.executeRaw("SELECT slug FROM pages WHERE slug LIKE 'groups/eng/bob-%'")).length).toBe(0);
   });
 
   test('--owner-key also issues the owner a key of its own, which reads as the owner', async () => {
@@ -215,6 +217,34 @@ describe('team template refuses a brain that is not fresh, before any write', ()
     const r = await run();
     expect(r.fresh.problems.map(p => p.what)).toEqual(['stdio member']);
     await expectNothingWritten();
+  });
+
+  test('a rule with the template id that leaves derived pages uncovered is not the template rule', async () => {
+    const want = teamRules(parseTeamRoster(`${ALICE},${BOB}`, `eng:${ALICE}`, OWNER)).find(r => r.prefix === `people/${ALICE}/`)!;
+    await addFolderRules(engine, 'default', [{ ...want, covers_derived: false }], { apply: true, json: true });
+    const r = await run({ apply: false });
+    expect(r.fresh.problems.map(p => p.what)).toEqual([`rule default:${want.id}`]);
+  });
+
+  test('a kept member key that also reads shared sources is blocked, not handed out again', async () => {
+    expect((await run()).error).toBeUndefined();
+    await engine.executeRaw("UPDATE access_tokens SET read_shared_revision = grant_revision WHERE name = 'member-alice-example'");
+    const r = await run({ apply: false });
+    expect(r.keys.find(k => k.member === ALICE)!.action).toBe('blocked');
+  });
+
+  test('a group changed while it runs stops it before any member key is issued', async () => {
+    const original = engine.setConfig.bind(engine);
+    const spy = spyOn(engine, 'setConfig').mockImplementation(async (k: string, v: string) => {
+      await original(k, v);
+      if (k === 'access.serves') await addGroup(engine, 'team-eng', [BOB]);
+    });
+    try {
+      const r = await run();
+      expect(r.error?.code).toBe('team_template_not_fresh');
+      expect(await liveTokens()).toEqual([]);
+      expect(readdirSync(keyDir)).toEqual([]);
+    } finally { spy.mockRestore(); }
   });
 
   test('two runs at once issue each key once, and the second run is refused', async () => {
@@ -301,6 +331,29 @@ describe('team template on a repo-backed brain', () => {
     await engine.executeRaw("UPDATE sources SET local_path = $1, config = jsonb_build_object('remote_url', 'https://example.com/notes.git') WHERE id = 'default'", [root]);
     expect((await run()).fresh.problems.map(p => p.detail).join(' ')).toContain('syncs from a remote');
     await expectNothingWritten();
+  });
+
+  test("seed files are exempt only when they match this release's packaged bundle, whatever the folder's skillpack.json claims", async () => {
+    const note = page('team plan');
+    mkdirSync(join(root, 'team'), { recursive: true });
+    writeFileSync(join(root, 'team', 'plan.md'), note);
+    writeFileSync(join(root, 'skillpack.json'), JSON.stringify({ name: 'gbrain-memory', provenance: { source: 'src/core/shared-skills/setup-bundle.ts', sha256: { 'team/plan.md': createHash('sha256').update(note).digest('hex') } } }));
+    const r = await run({ apply: false });
+    expect(r.fresh.problems.map(p => p.what)).toEqual(['source default']);
+    expect(r.fresh.problems[0]!.detail).toContain('plan.md');
+    await expectNothingWritten();
+  });
+
+  test('a note in a dot folder that sync.include_hidden admits is refused, and a pipe is refused without being read', async () => {
+    mkdirSync(join(root, '.notes'), { recursive: true });
+    writeFileSync(join(root, '.notes', 'hidden.md'), page('hidden'));
+    expect((await run({ apply: false })).fresh.ok).toBe(true);
+    await engine.setConfig('sync.include_hidden', '.notes/');
+    expect((await run({ apply: false })).fresh.problems[0]!.detail).toContain('hidden.md');
+    await engine.setConfig('sync.include_hidden', '');
+    rmSync(join(root, '.notes'), { recursive: true, force: true });
+    execFileSync('mkfifo', [join(root, 'pipe.md')]);
+    expect((await run({ apply: false })).fresh.problems[0]!.detail).toContain('pipe.md');
   });
 
   test('a repo folder holding files another sync strategy imports (code) is refused too', async () => {

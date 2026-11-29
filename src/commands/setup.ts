@@ -531,14 +531,16 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
       `Drop --source ${teamSource} (and unset GBRAIN_SOURCE), or create the brain and add that source first (gbrain sources add ${teamSource} ...).`), out);
   }
   if (flags.teamRun && cfg) {
-    const refusal = teamPreflight(launcher, { ...flags.teamRun, owner: flags.owner ?? loginOwnerId(), source: teamSource, ownerKey: teamOnOneServer(flags, cfg) });
+    const refusal = teamPreflight(launcher, { ...flags.teamRun, owner: flags.owner ?? loginOwnerId(), source: teamSource, ownerKey: teamOnOneServer(flags, cfg) }, { ...process.env, ...chosenBrainEnv() });
     if (refusal) return refuse(refusal, out);
   }
   if (teamOnOneServer(flags, cfg)) {
     const harness = flags.harness as SetupHarnessId;
     const plugin = harness === 'codex' ? codexPluginProvidesName(codexSetupPaths(flags.name).configPath, flags.name) : flags.name === 'gbrain' ? claudePluginProvidesName(claudeUserSettingsPath(), 'gbrain') : null;
     const withKey: SetupFlags = { ...flags, teamRun: { ...flags.teamRun!, ownerKey: true } };
-    return runTeamServerSetup({ harness, label: HARNESS_LABEL[harness], name: flags.name, scope: flags.scope ?? 'user', launcher, source: teamSource, fresh: !cfg, dryRun: flags.dryRun, plugin }, {
+    const consent = resolveConsent(flags, null, cfg, 'user', []);
+    return runTeamServerSetup({ harness, label: HARNESS_LABEL[harness], name: flags.name, scope: flags.scope ?? 'user', launcher, source: teamSource, fresh: !cfg, dryRun: flags.dryRun, plugin,
+      hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted' }, {
       layout: () => layoutFor(harness, withKey, launcher, null, !cfg, teamSource),
       init: () => runBrainInit([launcher, 'init', '--pglite', '--no-embedding', '--json'], out, harness),
       finish: (doc) => finish(out, { ...doc, harness, launcher }),
@@ -1028,7 +1030,7 @@ function pluginBindingRefusal(plugin: string, harness: SetupHarnessId, member: s
 }
 
 /** GST-4069: this run labels people (--serves several, --shape household) or binds the entry to a member, so its registration pins the brain they are on. */
-const labelsPeople = (flags: SetupFlags, entry: EntryBinding): boolean => flags.serves === 'several' || !!flags.householdRun || !!entry.member;
+const labelsPeople = (flags: SetupFlags, entry: EntryBinding): boolean => flags.serves === 'several' || !!flags.householdRun || !!flags.teamRun || !!entry.member;
 
 /** GST-363: the --stdio-member the harness entry will carry: the one named, none for --no-stdio-member, else the one setup's own entry carries now. */
 function entryBinding(flags: SetupFlags, previous: string | undefined): EntryBinding {

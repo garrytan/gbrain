@@ -306,8 +306,10 @@ Claude Code or Codex as the owner (below), and issues one key per member last:
 | anything else | the owner, plus the members a page names in `readable_by` |
 
 A page a member writes into a folder whose rule lists them (`team/`, their group's
-folder, their own) is read by everyone that rule names. Anywhere else the page is
-labelled for its writer, so it stays theirs until they name more readers. The brain
+folder, their own) is read by everyone that rule names, and keeps no label of its own:
+if you later remove or narrow that rule, those pages follow what is left. A labelled-only
+member cannot create a page under a rule that leaves them out. Anywhere else the page
+is labelled for its writer, so it stays theirs until they name more readers. The brain
 host's own CLI still reads every page. The run ends with who reads what and the next
 steps: hand each key over (below), and check a key with
 `gbrain access check --token member-<id>`.
