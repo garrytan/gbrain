@@ -266,7 +266,7 @@ describe('persistence-journal bookkeeping', () => {
     // multi-user trunk, the typed journal members whose statements write no compared table (write-capture.ts noComparedWrites): the follower maps them or
     // publishes them unmapped, and an unmapped one still moves no compared row. This literal is the only other place that second list is written.
     const SAMPLER_ONLY = ['advanceSyncCheckpoint', 'deleteStalePageWriteGateReceipts', 'deleteTakeRows', 'lockWriteRequest', 'publicationJournalStore', 'removeTimelineRows',
-      'replaceWantedLinkRows', 'updateTimelineDetails', 'writeOpCheckpointRecords', 'writeSyncPassRow'];
+      'replaceWantedLinkRows', 'trueUpReservations', 'updateTimelineDetails', 'writeOpCheckpointRecords', 'writeSyncPassRow'];
     expect([...candidates].filter((name) => bookkeepingMember(name)).sort()).toEqual([...LISTED, ...SAMPLER_ONLY].sort());
     for (const name of UNMAPPED_WRITE_MEMBERS) {
       const items = await call(name);

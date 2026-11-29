@@ -27,6 +27,7 @@ import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL 
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
 import { EFFECT_CLAIM_ROW_LOCK_SQL } from '../core/engine-sql/embedding-install.ts';
 import { REPLACE_WANTED_LINKS_DELETE_SQL, REPLACE_WANTED_LINKS_INSERT_SQL } from '../core/engine-sql/wanted-links.ts';
+import { TRUE_UP_RESERVATIONS_SQL } from '../core/engine-sql/persistence-housekeeping.ts';
 import { renderFragment } from '../core/engine-sql/fragment.ts';
 import { sealImportedPageStatement } from '../core/engine-sql/write-guards.ts';
 
@@ -248,6 +249,10 @@ export const JOURNAL_MEMBER_STATEMENTS: ReadonlyMap<string, readonly string[]> =
   // replacement's): wanted_links only. Two raw statements the rule above judged bookkeeping by their table; as a typed member it was an ordinary later write,
   // so every links effect whose brain records wanted pages (on by default) made its addLinksBatch `in_transaction_later_write`.
   ['replaceWantedLinkRows', [REPLACE_WANTED_LINKS_DELETE_SQL, REPLACE_WANTED_LINKS_INSERT_SQL]],
+  // A receipt true-up's reservation shrink (persistence/receipt-true-up.ts trueUpRequests, after the counter lock): persistence_requests, persistence_counters
+  // and the config clamp row only. A raw statement the rule above judged bookkeeping by its tables; as a typed member it was an ordinary write, so the
+  // effect worker's true-up after a links effect marked that effect's addLinksBatch sample moved.
+  ['trueUpReservations', [TRUE_UP_RESERVATIONS_SQL]],
 ]);
 /** The closing text seal of an imported page (engine-sql/write-guards.ts sealImportedPage): the statement AFTER_PAGE_WRITE matched by text while it was raw, pinned by test/shadow-follow-producer.test.ts. */
 const SEAL_MEMBER = 'sealImportedPage';
