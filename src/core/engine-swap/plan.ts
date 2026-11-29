@@ -158,12 +158,11 @@ export async function assertNotManaged(engine: BrainEngine): Promise<boolean> {
  * What a managed brain loses on a Rust destination today, named in the plan instead of refused. This build's Rust engine
  * serves managed_persistence on one host (rust-engine/store-capabilities.ts HELD_FOR_CALLERS is empty), so each raw read a
  * managed write still runs is reachable and is named here, with its RUST_ENGINE.md conflict row. An entry leaves this list
- * in the same commit that closes its row, with its pin in test/engine-swap-managed-storage.test.ts. A managed plan carries
- * the field; an unmanaged plan does not.
+ * in the same commit that closes its row, with its pin in test/engine-swap-managed-storage.test.ts, which also checks this
+ * list against the open managed-mode rows of the RUST_ENGINE.md conflict table. The list is empty since row 64 closed. A
+ * managed plan carries the field, empty too; an unmanaged plan does not.
  */
-export const MANAGED_RUST_LOSSES: readonly string[] = [
-  'A managed write on a rooted source that no writer has claimed yet stops before it claims the source (RUST_ENGINE.md conflict row 64): its preparation checks whether the page is a read-only mirror copy through raw SQL (persistence/mirror-read-only.ts isMirrorOnlyPage), so on a Rust brain the write refuses raw_sql, and nothing is claimed or written. PGLite and Postgres read the page and finish or refuse the write. Owner: lane LM, due 2026-12-10.',
-];
+export const MANAGED_RUST_LOSSES: readonly string[] = [];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */
 function planHash(p: Omit<SwapPlan, 'plan_hash'>): string {
