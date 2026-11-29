@@ -206,7 +206,7 @@ export class RustEngine implements BrainEngine {
   private _writerOpened: { promise: Promise<void>; resolve: () => void } | null = null;
   /** Root `transaction()` calls so far, counted at the call (`served`): `disconnect` bounds the ones made before it began. */
   _transactionsCalled = 0;
-  /** Root writes and transactions now waiting at the gate for an open transaction to end. */
+  /** Root writes and transactions now waiting at the gate for an open transaction to end, or behind one waiting to open. */
   private _gateWaiters = 0;
   /** The transaction executor's pool, made on the first transaction and shut down by `disconnect`. */
   private _txPool: { shutdown(waitMs: number): Promise<unknown> } | null = null;
@@ -223,6 +223,14 @@ export class RustEngine implements BrainEngine {
    */
   private _writesInFlight = 0;
   private _writesDrained: { promise: Promise<void>; resolve: () => void } | null = null;
+  /**
+   * Root transactions waiting for the admitted writes to drain before they take the writer. While one waits, a new root
+   * write waits behind it (`_admit`, `_writeWouldWait`): otherwise a steady stream of overlapping writes keeps
+   * `_writesInFlight` above zero and the transaction waits forever. A write made inside a write that is still counted is
+   * not held back, since the waiting transaction waits for that outer write to end.
+   */
+  private _reservations = 0;
+  private _reservationChanged: { promise: Promise<void>; resolve: () => void } | null = null;
 
   constructor(opts: OpenRustEngineOptions) {
     this.addon = opts.addon;
@@ -421,7 +429,7 @@ export class RustEngine implements BrainEngine {
   /**
    * Admits one served call. On the engine itself (not a transaction-bound clone) a call made from inside one of its own
    * open transactions throws `internal_error` with reason `transaction_reentry` (it would wait for the writer that
-   * transaction holds), and a write waits while a transaction is open. Reads never wait.
+   * transaction holds), and a write waits while a transaction is open or waiting to open. Reads never wait.
    */
   async _admit(member: string): Promise<AdmittedWrite | null> {
     if (this._txScope) return null;
@@ -430,11 +438,11 @@ export class RustEngine implements BrainEngine {
         'Make every call inside transaction(fn) on the engine passed to fn, not on the outer engine.', { reason: 'transaction_reentry', detail: `member=${member}` });
     }
     if (SELF_ADMITTED.has(member) || isReadMember(member)) return null;
-    if (this._writer) {
+    if (this._writeHeld()) {
       this._gateWaiters++;
       try {
-        while (this._writer) {
-          await this._writer.done;
+        while (this._writeHeld()) {
+          await (this._writer ? this._writer.done : this._whenReservationChanges());
           this._throwIfGateClosed(member);
         }
       } finally {
@@ -461,6 +469,29 @@ export class RustEngine implements BrainEngine {
       admitted.live = false;
       this._uncount(admitted);
     }
+  }
+
+  /** Whether a new root write in this context waits now: for the open transaction, or behind a waiting one. */
+  private _writeHeld(): boolean {
+    if (this._writer) return true;
+    if (this._reservations <= 0) return false;
+    return !(engineContext.getStore()?.writes ?? []).some((admitted) => admitted.engine === this && admitted.counted);
+  }
+
+  /** Settles when a waiting transaction takes the writer or stops waiting, or `disconnect` closes the gate. */
+  private _whenReservationChanges(): Promise<void> {
+    if (!this._reservationChanged) {
+      let resolve!: () => void;
+      const promise = new Promise<void>((r) => { resolve = r; });
+      this._reservationChanged = { promise, resolve };
+    }
+    return this._reservationChanged.promise;
+  }
+
+  private _wakeReservationWaiters(): void {
+    const changed = this._reservationChanged;
+    this._reservationChanged = null;
+    changed?.resolve();
   }
 
   /** Takes one admitted write's count off (once) and wakes a transaction waiting for the writes to drain. */
@@ -568,16 +599,23 @@ export class RustEngine implements BrainEngine {
     // Every await can let another transaction take the writer, so the check that the writer is free and the claim of
     // it run with no await between them. Otherwise two transactions pass the gate together, and the second one's
     // begin blocks the one-thread transaction pool that the first one needs to commit: both wait forever.
+    // The reservation holds new root writes back while this waits; it ends with no await before the writer is taken.
     let rootBrain: StoreBrain;
-    for (;;) {
-      await this._awaitWriter(signal);
-      this._throwIfGateClosed('transaction');
-      rootBrain = (await this.storeFor('transaction')).brain;
-      this._throwIfGateClosed('transaction');
-      if (!this._writer && this._writesInFlight <= 0) break;
+    this._reservations++;
+    try {
+      for (;;) {
+        await this._awaitWriter(signal);
+        this._throwIfGateClosed('transaction');
+        rootBrain = (await this.storeFor('transaction')).brain;
+        this._throwIfGateClosed('transaction');
+        if (!this._writer && this._writesInFlight <= 0) break;
+      }
+      // The waits above can end after an abort with no writer left to wait for; nothing has opened yet, so it rejects here.
+      if (signal?.aborted) throw transactionCancelledWhileWaiting();
+    } finally {
+      this._reservations--;
+      this._wakeReservationWaiters();
     }
-    // The waits above can end after an abort with no writer left to wait for; nothing has opened yet, so it rejects here.
-    if (signal?.aborted) throw transactionCancelledWhileWaiting();
     let resolveDone!: () => void;
     const done = new Promise<void>((resolve) => { resolveDone = resolve; });
     const { Pool, Brain } = this.addon as { Pool: new (threads: number) => { shutdown(waitMs: number): Promise<unknown> }; Brain: new (pool: unknown) => StoreBrain };
@@ -651,6 +689,7 @@ export class RustEngine implements BrainEngine {
     // Closed before the wait: a transaction queued behind the open one must not take the writer when the open one ends
     // during the wait, since nothing would then end it before the pool and the store shut down.
     this._gateClosed = true;
+    this._wakeReservationWaiters();
     const open = this._writer;
     if (!open) return;
     if (await settleWithin(open.done, TRANSACTION_SHUTDOWN_WAIT_MS) !== 'timeout') return;
@@ -712,13 +751,14 @@ export class RustEngine implements BrainEngine {
 
   /**
    * For the owner socket (owner-ipc/server.ts `writerGate`): null when a call of `member` (null: a whole operation)
-   * would run now, or the promise that settles when the open transaction it would wait for ends. The owner then keeps
-   * the call queued instead of giving it a permit to wait with.
+   * would run now, or a promise that settles when the open transaction it would wait for ends (or, with none open, when
+   * a transaction waiting to open takes the writer or stops waiting). The owner then keeps the call queued instead of
+   * giving it a permit to wait with.
    */
   _writeWouldWait(member: string | null): Promise<void> | null {
-    if (!this._writer) return null;
     if (member !== null && (SELF_ADMITTED.has(member) || isReadMember(member))) return null;
-    return this._writer.done;
+    if (this._writer) return this._writer.done;
+    return this._reservations > 0 ? this._whenReservationChanges() : null;
   }
   async reconnect(_ctx?: { error?: unknown }): Promise<void> {
     if (!this._savedConfig) return; // never connected; nothing to restore

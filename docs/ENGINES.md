@@ -1929,8 +1929,10 @@ runs on PGLite alone without the flag.
   refuses a write with the Postgres read-only error (`25006`) and writes nothing. `lockPageKeys` holds exact page keys
   until the transaction or savepoint ends, and throws outside a transaction, as on PGLite.
 - **The writer gate** (`RustEngine._admit`, `src/core/rust-engine.ts`). One transaction holds the writer at a time. A
-  write waits while a transaction is open, and a transaction waits for the writes already admitted; reads (the member
-  list in `src/core/rust-engine/member-access.ts`) and the snapshot operations never wait. A call on the engine itself
+  write waits while a transaction is open, and a transaction waits for the writes already admitted. While it waits, new
+  writes wait behind it (a write made inside one it waits for does not), so a steady stream of writes cannot keep it
+  waiting forever. Reads (the member list in `src/core/rust-engine/member-access.ts`) and the snapshot operations never
+  wait. A call on the engine itself
   from inside its own `transaction(fn)` refuses `internal_error` reason `transaction_reentry` instead of waiting forever:
   call the engine `fn` is given. A transaction that returns while a nested one is still running, or whose nested
   rollback or release the store refused, rolls back whole. `disconnect` waits up to 5 seconds for the open transaction,
