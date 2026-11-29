@@ -3,3 +3,148 @@
 # test/rust-served-a1-lock.test.ts enforces it. Classes: store-guarded, server-pinned, denied, a1 row.
 # Keep rows sorted (LC_ALL=C) and unique.
 member	class	evidence
+aliasCanonicalRefs	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+batchLoadEmotionalInputs	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+cosinesByChunkIds	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countChunklessPagesWithContent	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countEmbeddingHeldPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countKeywordPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countOnboardSignal	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countPagesBy	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countPendingProjectionPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countStaleChunks	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countStaleFrontmatterKeyPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countStalePagesForExtraction	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countStaleTakes	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+countUnconsolidatedFacts	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+discoverOntologyDimensions	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findAnomalies	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findByTitleFuzzy	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findCandidateDuplicates	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findDuplicatePage	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findDuplicatePages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findOntologyConflicts	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findOrphanPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findPagesByTitles	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+findTrajectory	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+generatedPagesIn	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getAdjacencyBoosts	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getAllConfig	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+getAllSlugs	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getBacklinkCounts	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getBacklinks	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getCalibrationCurve	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getCalleesOf	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getCallersOf	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getChunkPage	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getChunkReuseRows	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+getChunkWindows	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getChunks	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getChunksWithEmbeddings	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getConfig	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getConfigValues	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getContentFlagsByPageIds	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getContradictionCacheEntry	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+getDreamVerdict	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+getEdgesByChunk	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getEffectiveDates	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getEmbeddingsByChunkIds	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getFactsHealth	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getFile	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+getHealth	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getIngestLog	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getLastSeen	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getLinks	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getOnThisDay	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getOntology	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getPage	server-pinned	src/core/rust-engine/served/remote-arg-scope.ts sets excludePrivate from the server's flag and narrows sources to the grant; test/rust-served-hand-reads.serial.test.ts
+getPageSealState	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getPageTimestamps	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getRawData	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getRecentSalience	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getSalienceScores	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getScorecard	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getSince	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getSource	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getSourceStrictness	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getStats	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getTags	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getTakeEmbeddings	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getTimeline	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getTimelineForDate	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getUnverifiedExtractionPageIds	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+getVersions	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+hasNotifierCoverage	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+hasSupersedeEdges	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+hasUnsealedPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+isFolderRestricted	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listActiveTakesForPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listAllPageRefs	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listAllSources	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listChunklessPagesWithContent	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listConfigKeys	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listCorpusSample	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listEmbeddingStateRows	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listEnrichCandidates	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listEntityKeyRows	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listEvalCandidates	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+listEvalCaptureFailures	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listFactsByEntity	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listFactsBySession	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listFactsKeyset	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listFactsSince	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listFilesForPage	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listIdentityDecisions	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listLinkSources	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listPrefixSampledPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listRestrictedIdentityMembers	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listSourceLocalPaths	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listStaleChunks	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listStaleFrontmatterKeyPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listStalePagesForExtraction	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+listStaleTakes	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+listSupersessions	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+listTakes	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+livePageIdsAt	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+loadContradictionsTrend	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+pageCollapseFacts	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+pagesLinkingTo	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+projectionRebuildProgress	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readCycleLocks	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readEmbeddingStateCounts	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readHeldCoverageRows	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readLedgerSource	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readLocalWriterRow	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readManagedModeRows	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readManifest	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readPageSnapshot	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readPageSnapshotsBatch	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readPersistenceBrainId	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readProjectionReadiness	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readProjectionReadinessGeneration	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readSegmentDerivations	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readSegmentTexts	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+readTransactionSettings	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+relationalChainHop	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+relationalFanout	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+resolveAliases	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+resolveCaseSensitiveAliases	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+resolveSlugWithAlias	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+resolveSlugWithAliasDetailed	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+resolveSlugs	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+resolveSlugsByPaths	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+searchKeyword	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+searchKeywordChunks	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+searchKeywordPages	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+searchTakes	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+searchTakesVector	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+searchTitles	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+searchVector	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+slugsEndingIn	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+sumStaleChunkChars	denied	test/rust-served-hand-reads.serial.test.ts (refused engine_capability_missing on a call frame and in a held transaction)
+supersedingPageSlugs	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+traverseGraph	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+traversePaths	a1 row	a row of a1-arg-guards.tsv: no server guard yet
+traversePathsDetailed	a1 row	a row of a1-arg-guards.tsv: no server guard yet
