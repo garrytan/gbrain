@@ -137,6 +137,13 @@ export interface GoogleSourceState {
    * re-listed window skips threads that did not change.
    */
   gmail_window_seen?: Record<string, { v: string; ms: number }>;
+  /**
+   * #10630: per floor walk (backfill or gap), the threads it landed below its floor, each with the newest listed message
+   * id it landed at and that message's time. A walk listed again at that version counts the thread as settled without
+   * fetching it, so a second holding more threads than one sweep reaches still passes. Threads the floor passes are
+   * dropped, at most 5,000 are kept, and the walk's entry is removed once it is done.
+   */
+  gmail_floor_settled?: Partial<Record<'gmail_backfill_floor_ms' | 'gmail_gap_floor_ms', Record<string, { v: string; ms: number }>>>;
   /** Short hashes of the private-senders entries the pages were last tiered against. */
   private_senders_hashes?: string[];
   /**
