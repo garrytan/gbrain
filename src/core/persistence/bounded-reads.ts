@@ -125,8 +125,10 @@ export const TYPED_PREPARATION_READS: ReadonlySet<string> = new Set(['getSource'
 /**
  * Engine members that return a store over the engine. The view binds them to itself, so the store's raw statements go
  * through the view's `executeRaw` and end at the deadline, as the raw statements they replaced did.
+ * groupPublishStore: a managed sync's import checkpoints (persistence/import-mutations.ts) read and write op_checkpoints
+ * through it, statements the engineReads view bounded when they were raw.
  */
-export const VIEW_BOUND_STORES: ReadonlySet<string> = new Set(['publicationJournalStore']);
+export const VIEW_BOUND_STORES: ReadonlySet<string> = new Set(['publicationJournalStore', 'groupPublishStore']);
 
 /** Test seam (test/e2e/typed-preparation-reads-guard-postgres.test.ts): told of every engine method a bounded view hands out. */
 type PreparationMemberObserver = (member: string, typed: boolean, engineReads: boolean) => void;
