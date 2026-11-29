@@ -1,6 +1,6 @@
 {
   "golden": {
-    "count": 339,
+    "count": 340,
     "gaps": [
       17,
       18,
@@ -31,6 +31,8 @@
       "LINKS_SUPERSEDES_INDEX": "a1353995111ef65c1347f295081cf8336dd5da955db7e0e330558d34fd21a4c6",
       "LINK_TRANSITIONS_IDENTITY_INDEX": "2d5e1c6cc9cf17721591e55a364017be841c85022d300e8dbc3e4109353ebf96",
       "LINK_TRANSITIONS_IDENTITY_NEXT_INDEX": "d83de92fbee21a623b16f8ba4cfb35d4f51478717265323962920133ea029139",
+      "MANAGED_ATOM_PAGE_CHECKPOINT_INDEX": "645f231e3c07ee5dbb0deec6d26b2eb879d05a9d39debe82a57d5037311e2b12",
+      "MANAGED_READ_INDEXES": "f086786701bc5a52d11f176d71b52553fe0a2d6745c99ffab3994e9f56629bde",
       "OPEN_LOOPS_COUNTERPARTY_SOURCE_INDEX": "e9b472d9db37733e908ea40512ad3f9520d7a6729ce207b0d279d43d3beb5b2f",
       "PAGES_FOLDER_RULE_IDS_INDEX": "f0929fed2e69d1045a1e3a6e8b4267e4323d658c6305e5ae1f568fc71195f684",
       "PAGES_NAME_LOOKUP_INDEXES": "6095ac01105dc3f441ba85d6a3f8fd4fdf5b224b963e38fb1de9bfd98edb2866",
@@ -47,8 +49,10 @@
       "PERSISTENCE_EFFECT_PARKED_INDEX_SQL": "0107863883415378d7c0dce7a0cbd5311c2c5a59fc0f81917cc8b767fd235cf2",
       "PERSISTENCE_FOREGROUND_COMMITTED_INDEX": "cb6bb9f8e9bcfd2524a04d05e5da865e92c69442bbcd438d8191d311f76d0663",
       "PERSISTENCE_OPEN_INDEX": "7760f2e16960b587e041b19e2eb0b2688831f4a7ca509968a1acc0ca710fcc9c",
+      "PERSISTENCE_REQUEST_ATOM_RUN_INDEX": "0095f43f94e0a8ae7047ced3708caad2a31a647d92481df3527723bf400e11f5",
       "PERSISTENCE_REQUEST_CREATED_INDEX": "248a56f257819c710d999f84eb9d0a53d1886de3f326ce43e1238303023b118e",
       "PERSISTENCE_REQUEST_ID_INDEX": "2c5325e86cf395f617d93a39a45593931639cd8b14fd513b6d9e7d125f16c78f",
+      "PERSISTENCE_REQUEST_PASS_INDEX": "2315bcb26d9ed809a7d7f6de31d292cfa5dc6da1bfc81d9fcb0dddee3b5f2fae",
       "PERSISTENCE_REQUEST_REPLAY_ID_INDEX": "b9ee7e914c0a8370a9aee053c68d78cdd83a20ffe30c5513d81acf04a3a91761",
       "PERSISTENCE_REQUEST_SLUG_INTENT_INDEX": "5f2e4a3dde452e610fe7eaae949642c00d7c61a363b1cd344d7f0917db233aa5",
       "PERSISTENCE_REQUEST_SLUG_SEQUENCE_INDEX": "4759eaf319a6ad8d99aae7648acb6556745ed7cba051175273e2f46927c77d52",
@@ -68,6 +72,7 @@
       "backfillPageVectors": "a325a5eee3bab49723af311f21b38a1ee4a0eaff1fb3c7e1539aa4dcb287ed66",
       "buildHashIndex": "c34dfce66c3ac9d323ba298220dcad7c507a9481c663053f4833dbe158dfabe5",
       "buildIndexOnline": "aea86be06da261a76f6fad15def8f417cb5318c7991d2ded3cd86aeed82fb2cc",
+      "buildIndexesOnlineOrStop": "eb8eac4e5ba3265ee09d2945c46787e02c45e2919b7b145a62495efd6b68cae2",
       "buildOriginIndexIfClean": "cc6d16f50a4b5e303b87338700b9cded9784fc9cc9391c795bdd755e32385e6c",
       "buildSpellingIndex": "5dc1389b1e2a6992bd0474c93830d6aad6a4155a534b20e211570a4c8185e9f7",
       "checkpointKey": "337ef776b18f428542093e27c4d570249d6a5856e5a17e4499d26a22877af34b",
@@ -114,7 +119,7 @@
       "widenIdentityIndex": "86a6176bd7637d964dbc1d3cd3b1bdfa3ca0161e1ee248c37d7380a1471282e6",
       "withSchemaLockTimeout": "95605bd3004955e11e936c7a4aa6889319b401098abf9db18ef3e48da2c3fc59"
     },
-    "latest": 344,
+    "latest": 345,
     "records": [
       {
         "handler": {
@@ -5601,13 +5606,14 @@
             "analyzeDeferred",
             "analyzeYieldingToVacuum",
             "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
             "dropInvalidConcurrentIndex",
             "lockTableForAnalyze",
             "migrationNotice",
             "quietMigrationNotices",
             "tableRows"
           ],
-          "sha256": "68968ce68037a45408f03bd78a1c4c799a5facb9e7d43ea707184b1bb28bfc7e"
+          "sha256": "22742017a97994efe9de44d78e60e2feeaeb46e6ed6c6ecd26c27eed0990b8c9"
         },
         "idempotent": true,
         "name": "persistence_request_window_indexes",
@@ -5619,6 +5625,39 @@
         "transaction": false,
         "verify": "absent",
         "version": 344
+      },
+      {
+        "handler": {
+          "form": "arrow",
+          "helpers": [
+            "MANAGED_ATOM_PAGE_CHECKPOINT_INDEX",
+            "MANAGED_READ_INDEXES",
+            "PERSISTENCE_REQUEST_ATOM_RUN_INDEX",
+            "PERSISTENCE_REQUEST_PASS_INDEX",
+            "PLANNER_REPAIR_TABLES",
+            "analyzeAfterIndexBuild",
+            "analyzeDeferred",
+            "analyzeYieldingToVacuum",
+            "buildIndexOnline",
+            "buildIndexesOnlineOrStop",
+            "dropInvalidConcurrentIndex",
+            "lockTableForAnalyze",
+            "migrationNotice",
+            "quietMigrationNotices",
+            "tableRows"
+          ],
+          "sha256": "26556cdc8ad4313f84c200cf4d16224395c7bea6e6e4973ce34ec0dcb7d2eebe"
+        },
+        "idempotent": true,
+        "name": "managed_read_indexes",
+        "sql": {
+          "length": 0,
+          "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+        },
+        "sqlFor": "absent",
+        "transaction": false,
+        "verify": "absent",
+        "version": 345
       }
     ],
     "versions": [
@@ -5960,7 +5999,8 @@
       341,
       342,
       343,
-      344
+      344,
+      345
     ]
   },
   "normalizer": "migrations-record-v1"

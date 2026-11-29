@@ -55,7 +55,23 @@ export interface CjkKeywordVariant {
 }
 
 /** Bound for the matched-term count inside the OR score, above any realistic per-chunk TF sum. */
-const MATCHED_TERM_WEIGHT = 1000;
+export const MATCHED_TERM_WEIGHT = 1000;
+
+/**
+ * GST-4141: the match tier of a row a tiered statement returned (the any-term retry, or a strict pass of several
+ * alternatives), whose score is `MATCHED_TERM_WEIGHT * tier` plus a term-frequency part below one tier. Kept off the
+ * enumerable fields, so it never reaches a response and a copy of the row (a fused row with a fused score) drops it.
+ */
+const KEYWORD_TIER = Symbol('cjk keyword tier');
+type Tiered = { [KEYWORD_TIER]?: number };
+export function markKeywordTier<T extends object>(row: T, tier: unknown): T {
+  const n = Number(tier);
+  if (Number.isInteger(n) && n > 0) Object.defineProperty(row, KEYWORD_TIER, { value: n, enumerable: false });
+  return row;
+}
+export function keywordTier(row: object): number | undefined {
+  return (row as Tiered)[KEYWORD_TIER];
+}
 
 export function buildCJKKeywordSql(query: string, ctx: CjkKeywordCtx, variant: CjkKeywordVariant = {}): CjkKeywordSql | null {
   const { limit, offset, sourceFactorCase, hardExcludeClause, visibilityClause, detailFilter, opts, dedup } = ctx;
@@ -292,7 +308,7 @@ function assemble(a: {
            ORDER BY ${order}
            LIMIT $${limitIndex} OFFSET $${offsetIndex}
          )
-         SELECT ${DISPLAY_COLUMNS}, w.score, ${STALE_COLUMN}
+         SELECT ${DISPLAY_COLUMNS}, w.score, w.match_tier, ${STALE_COLUMN}
          FROM page_window w
          JOIN content_chunks cc ON cc.id = w.chunk_id
          JOIN pages p ON p.id = w.page_id

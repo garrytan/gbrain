@@ -1666,6 +1666,14 @@
               {
                 "name": "persistence_requests_committed_seen",
                 "state": "valid"
+              },
+              {
+                "name": "persistence_requests_pass",
+                "state": "valid"
+              },
+              {
+                "name": "persistence_requests_atom_run",
+                "state": "valid"
               }
             ],
             "repair": "request-indexes"
