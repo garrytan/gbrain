@@ -34,11 +34,13 @@ export async function recordDerivationInputs(tx: BrainEngine, row: DerivationRef
   inputs: readonly DerivationRef[]): Promise<void> {
   if (!inputs.length) return;
   const derived = refKey(row);
-  if (inputs.length > DERIVATION_EDGE_LIMIT) throw new RangeError(`A derivation records at most ${DERIVATION_EDGE_LIMIT} inputs.`);
   const edges = inputs.map(refKey);
-  await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
+  // A re-collecting pass can name more inputs than one statement should carry: record them in batches.
+  for (let i = 0; i < edges.length; i += DERIVATION_EDGE_LIMIT) {
+    await tx.executeRaw(`INSERT INTO derivation_inputs(derived_table,derived_id,input_table,input_id,source_id)
     SELECT $1,$2,e.input_table,e.input_id,$3 FROM jsonb_to_recordset($4::text::jsonb) AS e(input_table text,input_id text)
-    ON CONFLICT DO NOTHING`, [derived.table, derived.id, row.sourceId ?? null, JSON.stringify(edges.map(e => ({ input_table: e.table, input_id: e.id })))]);
+    ON CONFLICT DO NOTHING`, [derived.table, derived.id, row.sourceId ?? null, JSON.stringify(edges.slice(i, i + DERIVATION_EDGE_LIMIT).map(e => ({ input_table: e.table, input_id: e.id })))]);
+  }
 }
 
 export interface DerivedRow { table: string; id: string; depth: number }
