@@ -150,9 +150,23 @@ for (const kind of testBackends()) describe('correct on a one-user brain applies
     }
   });
 
+  test('a member added before activation stops the rule from being made active as the host', async () => {
+    const wrong = await seedFact('Alice Example bikes to work.');
+    let slug = '';
+    __correctFaults.before = async (step, r) => {
+      if (step !== 'activate') return;
+      slug = r.rule.slug;
+      await addMember(engine, 'frank-example', { remote: false });
+      __resetPrivateVisibilityCacheForTests();
+    };
+    const r = await stdio('correct', { rule: 'Alice Example walks to work.', fact_id: wrong, corrected_fact: 'Alice Example walks to work.', scope: 'team' });
+    __correctFaults.before = undefined;
+    expect({ state: r.json.state, step: r.json.step, code: r.json.error?.code, rule: r.json.effect?.rule }).toEqual({ state: 'conflicted', step: 'activate', code: 'rule_transition', rule: 'proposed' });
+    expect((await engine.getPage(slug, { sourceId: 'default' }))?.frontmatter?.status).toBe('proposed');
+  });
+
   test('once the brain has a member, an unbound stdio agent only proposes, and the fact stays', async () => {
     const wrong = await seedFact('Alice Example lives by the sea.');
-    await addMember(engine, 'dana-example', { remote: false });
     __resetPrivateVisibilityCacheForTests();
     const r = await stdio('correct', { rule: 'Alice Example lives by the lake.', fact_id: wrong, corrected_fact: 'Alice Example lives by the lake.', scope: 'team' });
     expect({ isError: r.isError, state: r.json.state, fact: r.json.effect?.fact }).toEqual({ isError: false, state: 'proposed', fact: 'unchanged' });

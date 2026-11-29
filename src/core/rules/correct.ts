@@ -191,7 +191,7 @@ const factLine = (f: ApprovedFact) => `Fact ${f.id}: ${f.action === 'replace' ? 
  */
 async function soloLocalAgent(ctx: OperationContext): Promise<boolean> {
   const access = currentCallerAccess();
-  if (ctx.remote === false || ctx.transport !== 'stdio' || ctx.viaSubagent === true || ctx.allowedSlugPrefixes?.length || ctx.auth?.boundSlugPrefixes
+  if (ctx.remote === false || ctx.transport !== 'stdio' || ctx.viaSubagent === true || ctx.allowedSlugPrefixes?.length || ctx.auth?.boundSlugPrefixes || ctx.auth?.fenceProjectionDegraded
     || access.actor || access.audience !== null || callerMember()) return false;
   if ((await ownerMemberId(ctx.engine)) !== null || (await listMembers(ctx.engine)).length) return false;
   return (await brainServes(ctx.engine)).serves === 'one';
@@ -438,8 +438,8 @@ async function advance(ctx: OperationContext, r: CorrectReceipt, owner: boolean,
           else {
             const snap = await engine.readPageSnapshot(r.rule.slug, { sourceId: r.source_id });
             const live = snap && !snap.page.deleted_at ? readRule({ ...snap.page, source_id: r.source_id }) : null;
-            if (!isRuleSlug(r.rule.slug) || !live || live.status !== 'proposed' || live.receipt !== r.receipt_id || String(snap!.revision) !== r.steps.rule?.revision) {
-              throw new OperationError('rule_transition', 'The rule page changed or was retired before it was made active, so it was left as it is.', `Run gbrain rules show ${ruleIdOf(r.rule.slug)}.`);
+            if (!isRuleSlug(r.rule.slug) || !live || live.status !== 'proposed' || live.receipt !== r.receipt_id || String(snap!.revision) !== r.steps.rule?.revision || !(await soloLocalAgent(ctx))) {
+              throw new OperationError('rule_transition', 'The rule page changed, was retired, or the brain gained an owner or member before the rule was made active, so it was left as it is.', `Run gbrain rules show ${ruleIdOf(r.rule.slug)}.`);
             }
             await asOwner(engine, () => activate(localRulesCtx(engine, r.source_id)));
           }
