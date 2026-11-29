@@ -210,6 +210,7 @@ import * as appliedWatermarkReadsImpl from './engine-sql/applied-watermark-reads
 import * as syncDispatchImpl from './engine-sql/sync-dispatch.ts';
 import type { GitHoldRecordsQuery } from './engine-sql/sync-hold-reads.ts';
 import * as writeGuardsImpl from './engine-sql/write-guards.ts';
+import * as fileClaimsImpl from './engine-sql/file-claims.ts';
 import * as pageVisibilityImpl from './engine-sql/page-visibility.ts';
 import * as remoteLinksImpl from './engine-sql/remote-links.ts';
 import * as factsBackstopImpl from './engine-sql/facts-backstop.ts';
@@ -5275,6 +5276,8 @@ export class PGLiteEngine implements BrainEngine {
   bindPageOrigin(target: writeGuardsImpl.PageOriginTarget & { sourcePath: string; onlyIfUnset?: boolean; liveOnly?: boolean }) { return writeGuardsImpl.bindPageOrigin(this.engineSql, target); }
   detachPageOrigin(pageId: number, reason: string) { return writeGuardsImpl.detachPageOrigin(this.engineSql, pageId, reason); }
   readPageDatabaseOnlyReason(sourceId: string, slug: string) { return writeGuardsImpl.readPageDatabaseOnlyReason(unscopedExecutor(this.engineSql, 'repair: database-only marker read ran unscoped through executeRaw'), sourceId, slug); }
+  readSourceMaxPageId(sourceId: string) { return fileClaimsImpl.readSourceMaxPageId(unscopedExecutor(this.engineSql, 'reconcile: the recorded-origin census ran unscoped through executeRaw'), sourceId); }
+  listFileClaimCandidates(read: fileClaimsImpl.FileClaimCandidatesRead) { return fileClaimsImpl.listFileClaimCandidates(unscopedExecutor(this.engineSql, 'reconcile: the recorded-origin census ran unscoped through executeRaw'), read); }
   bumpPageKnowledgeRevision(pageId: number) { return writeGuardsImpl.bumpPageKnowledgeRevision(this.engineSql, pageId); }
   removePageFrontmatterKeys(sourceId: string, pageId: number, keys: readonly string[]) { return writeGuardsImpl.removePageFrontmatterKeys(this.engineSql, sourceId, pageId, keys); }
   setPageType(sourceId: string, slug: string, type: string) { return writeGuardsImpl.setPageType(this.engineSql, sourceId, slug, type); }

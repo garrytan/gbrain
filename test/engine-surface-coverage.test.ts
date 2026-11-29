@@ -191,6 +191,8 @@ const INTERFACE_METHODS: readonly string[] = [
   // The page writes a repair apply runs (engine-sql/write-guards.ts; covered by test/engine-parity/page-repair-writes.test.ts)
   'detachPageOrigin',
   'readPageDatabaseOnlyReason',
+  'readSourceMaxPageId',
+  'listFileClaimCandidates',
   'bumpPageKnowledgeRevision',
   'removePageFrontmatterKeys',
   'setPageType',
