@@ -37,7 +37,8 @@ import { readManagedMode } from './managed-mode.ts';
 import { hostIdFor } from './identity.ts';
 import { MANAGED_SYNC_PASS_OP } from './sync-pass-row.ts';
 import { BACKOFF_ELAPSED } from './transient-retry.ts';
-import { segmentWriteScope } from '../page-body/ingest.ts';
+import { maintenanceAttribution } from './attribution.ts';
+import { withCoordinatedWrite } from './context.ts';
 import { sameAttestedActor } from '../access/member-facts.ts';
 import {
   isTerminal, principalKey, requestPrincipal, recoveryFiles,
@@ -1193,11 +1194,13 @@ export async function sweepSegmentStorage(engine: BrainEngine): Promise<void> {
   if (!await readManagedMode(engine)) { await engine.sweepSegments({ expireStagings: true }); return; }
   const owned = await engine.executeRaw<{ source_id: string }>(`SELECT s.source_id FROM persistence_source_bindings s
     JOIN persistence_worktrees w ON w.id=s.worktree_id WHERE w.owner_host_id=$1::uuid AND w.state='active'`, [hostIdFor(engine)]);
-  if (!owned.length) return;
-  const writes = await segmentWriteScope(engine, owned.map(row => row.source_id));
-  for (let at = 0; at < owned.length; at += SEGMENT_SWEEP_SOURCES_PER_WRITE) {
-    const sourceIds = owned.slice(at, at + SEGMENT_SWEEP_SOURCES_PER_WRITE).map(row => row.source_id);
-    await writes(exec => exec.sweepSegments({ sourceIds, expireStagings: true }));
+  // Each write declares only its own sources; the native page_body sweep scopes one source, so a Rust brain goes per source.
+  const per = engine.kind === 'rust' ? 1 : SEGMENT_SWEEP_SOURCES_PER_WRITE;
+  const attribution = await maintenanceAttribution(engine);
+  for (let at = 0; at < owned.length; at += per) {
+    const sourceIds = owned.slice(at, at + per).map(row => row.source_id);
+    await engine.transaction(tx => withCoordinatedWrite(tx, sourceIds,
+      () => tx.sweepSegments(per === 1 ? { sourceId: sourceIds[0], expireStagings: true } : { sourceIds, expireStagings: true }), attribution));
   }
 }
 

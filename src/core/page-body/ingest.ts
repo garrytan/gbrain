@@ -107,18 +107,17 @@ export interface PreparedSegmentedBody {
 
 /**
  * Runs writes to the guarded segment tables (texts, manifest rows, sweeps) of
- * `sourceId` (one source, or several) outside a publication transaction. On a managed brain they run in
- * a coordinated write for those sources, as the writer guard requires
+ * `sourceId` outside a publication transaction. On a managed brain they run in
+ * a coordinated write for that source, as the writer guard requires
  * (writer-guard-schema.ts); the caller is the source's owner preparing or
  * collecting its own write (`principal`, else the local maintenance writer).
  * On any other brain they run directly.
  */
-export async function segmentWriteScope(engine: BrainEngine, sourceId: string | readonly string[], principal?: Principal):
+export async function segmentWriteScope(engine: BrainEngine, sourceId: string, principal?: Principal):
   Promise<<T>(fn: (exec: BrainEngine) => Promise<T>) => Promise<T>> {
   if (!await readManagedMode(engine)) return fn => fn(engine);
   const attribution = principal ? principalAttribution(principal) : await maintenanceAttribution(engine);
-  const sourceIds = typeof sourceId === 'string' ? [sourceId] : [...sourceId];
-  return fn => engine.transaction(tx => withCoordinatedWrite(tx, sourceIds, () => fn(tx), attribution));
+  return fn => engine.transaction(tx => withCoordinatedWrite(tx, [sourceId], () => fn(tx), attribution));
 }
 
 /** A region of a string as a byte stream, sliced on code-point boundaries. */

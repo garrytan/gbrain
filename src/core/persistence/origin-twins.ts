@@ -87,7 +87,7 @@ export interface OriginConflict { canonical: string; claimants: OriginClaimant[]
  */
 export function slugPathOccupied(context: { root: string; gitRoot: string; slugMode: 'git-root' | 'source-root' }): (slug: string, origin: string) => boolean {
   const base = context.slugMode === 'source-root' ? context.root : context.gitRoot;
-  const stat = (path: string) => { try { return statSync(path, { throwIfNoEntry: false }); } catch { return undefined; } };
+  const stat = (path: string) => { try { return statSync(path, { bigint: true, throwIfNoEntry: false }); } catch { return undefined; } };
   return (slug, origin) => {
     const file = stat(join(base, origin));
     return ['.md', '.mdx'].some(ext => {

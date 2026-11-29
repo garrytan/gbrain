@@ -428,7 +428,8 @@ async function validateSourceRepoState(engine: BrainEngine, opts: SyncOpts, repo
     // `if (opts.sourceId)`, and replacing the object discards that narrowing,
     // so three downstream call sites stop compiling.
     if (opts.strategy === undefined) opts.strategy = persisted;
-    opts.persistedStrategy = persisted !== undefined && opts.strategy !== persisted ? persisted : undefined;
+    // An unset stored strategy selects as 'markdown' (classifySync).
+    opts.persistedStrategy = opts.strategy !== undefined && opts.strategy !== (persisted ?? 'markdown') ? persisted ?? 'markdown' : undefined;
     const remoteUrl = typeof cfg.remote_url === 'string' ? cfg.remote_url : null;
     if (remoteUrl) {
       const ownSrc = {
@@ -1087,11 +1088,11 @@ async function computeFilteredDelta(
   // metafile is left untouched (matching the #1433 metafile-skip invariant).
   // #774: a rename whose destination LEFT the scope is the same class — the
   // old page's backing file is gone from this source's slice of the repo.
-  // #10649: under a one-off --strategy, the stored strategy still decides which pages the source keeps or retires.
+  // #10649: under a one-off --strategy, the stored strategy still decides which pages the source keeps; a file removed from Git still retires its page.
   const kept = (p: string) => opts.persistedStrategy !== undefined && isSelectedForRun(p, { ...syncOpts, strategy: opts.persistedStrategy });
   const renamedToUnsyncable = manifest.renamed
     .filter(r => inScope(r.from) && isSelectedForRun(r.from, syncOpts) &&
-      !(inScope(r.to) && (isSelectedForRun(r.to, syncOpts) || kept(r.to))) &&
+      !(inScope(r.to) && isSelectedForRun(r.to, syncOpts)) &&
       // A rename onto a NON-poison malformed destination (`foo.md` →
       // `notes [draft].md`) keeps the old row: the content still exists on
       // disk under the new name, it just can't re-import until renamed —

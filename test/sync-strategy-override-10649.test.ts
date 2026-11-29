@@ -72,6 +72,14 @@ for (const backend of testBackends()) {
       expect(await live(DOC)).toBe(true);
     }, 120_000);
 
+    test('a source with no stored strategy keeps an edited Markdown page under a code-only override', async () => {
+      await engine.executeRaw("UPDATE sources SET config = '{}'::jsonb WHERE id=$1", [sourceId]);
+      write(`${DOC}.md`, '---\ntitle: Example\n---\nSecond body.\n');
+      commit('edit doc');
+      await sync({ strategy: 'code' });
+      expect(await live(DOC)).toBe(true);
+    }, 120_000);
+
     test('a file deleted from Git is still retired under a narrower override', async () => {
       git('rm', '-q', `${DOC}.md`);
       commit('remove doc');
