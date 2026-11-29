@@ -12,13 +12,16 @@
  *      notes/secret, the team source (outside alice-example's grant `default`) and their links, facts, chunks,
  *      synopses, timeline entries, identities and purge withdrawals do not cross, nor does a readable page's link
  *      to a team page; the open page and the page whose readers name the caller still answer;
- *    - a call with no member claim reads nothing (NO_CLAIM);
+ *    - a link between two readable pages whose origin page is outside the grant does not count, and its context does
+ *      not cross (as in process, where a remote entity card reads with originSameSource true);
+ *    - a call with no member claim reads nothing (NO_CLAIM); a page-id member with no claim does not even look up the
+ *      page refs of its ids (PAGE_ID_NO_CLAIM);
  *    - a local caller's call over the same served client still runs with the arguments it sent;
  *    - listRelationshipNoteRows (no store fixture: its rows come from timeline extraction) runs with subjects outside
  *      the grant left out and the caller's page policy on, and with no granted subject it does not run.
  * 2. Fails on: a server that runs any of these members with the privacy flag, fact visibility, brief page policy,
- *    sources, page ids or refs the client sent; that reads every source for a call with no claim; or that scopes a
- *    local caller's call.
+ *    sources, page ids, refs or link-origin rule the client sent; that reads every source, or any page ref, for a call
+ *    with no claim; or that scopes a local caller's call.
  * 3. Seam: none below the engine for 1 to 3 (a real owner, a real v3 listener, a real served client, raw frames through
  *    the served client); the listRelationshipNoteRows case records the arguments remoteArgScope passes to the member.
  */
@@ -96,6 +99,8 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
   return [
     ['countInboundLinks: a private referrer', 'countInboundLinks', ['notes/open', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], undefined, 0],
     ['countInboundLinks: a source outside the grant', 'countInboundLinks', ['people/eve', 'team', { ...NO_PAGE_POLICY, originSameSource: false }], undefined, 0],
+    ['countInboundLinks: an origin outside the grant', 'countInboundLinks', ['notes/alice', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], undefined, 0],
+    ['readEntityInboundEdges: an origin outside the grant', 'readEntityInboundEdges', ['notes/alice', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], field('from_slug', 'context'), []],
     ['readEntityInboundEdges: a private referrer', 'readEntityInboundEdges', ['notes/open', 'default', { ...NO_PAGE_POLICY, originSameSource: false }], field('from_slug'), []],
     ['readEntityInboundEdges: a source outside the grant', 'readEntityInboundEdges', ['people/eve', 'team', { ...NO_PAGE_POLICY, originSameSource: false }], field('from_slug'), []],
     ['countWorldFacts: a private fact', 'countWorldFacts', [{ sourceId: 'default', entitySlugs: ['people/eve'], worldOnly: false, excludePrivate: false }], undefined, 0],
@@ -154,6 +159,27 @@ const NO_CLAIM: ReadonlyArray<[string, unknown[], unknown]> = [
   ['readPageHiddenFromCaller', ['default', 'notes/open', { policy: 'read' }], true],
 ];
 
+/** The page-id members: with no member claim they answer empty and read nothing, not even the page refs of the ids. */
+const PAGE_ID_NO_CLAIM: ReadonlyArray<[string, unknown[], unknown]> = [
+  ['listExactRescanChunks', [[1, 2], { excludePrivate: true }], []],
+  ['readExactSnippetChunks', [[{ pageId: 1, chunkIndex: 0, snippet: 'x' }], { excludePrivate: true }], []],
+  ['listRecordMetadataRows', [[1], { referrerSources: ['default'], excludePrivate: true }], { status: [], links: [] }],
+  ['readBriefTimelineEntry', [1, '2000-01-01T00:00:00Z', { privacy: 'caller' }], null],
+];
+
+describe('a page-id member with no member claim reads nothing', () => {
+  test('no page-ref lookup and no member read, and the empty answer', async () => {
+    const reads: string[] = [];
+    const engine = { listPageRefsByIds: async () => { reads.push('listPageRefsByIds'); return [{ id: 1, source_id: 'default', slug: 'notes/open' }]; } };
+    const got: Record<string, unknown> = {};
+    for (const [member, args] of PAGE_ID_NO_CLAIM) {
+      const scoped = remoteArgScope(engine, member, async () => { reads.push(member); return ['row']; }, () => true);
+      got[member] = await withMemberClaim(null, () => scoped!(...args));
+    }
+    expect({ got, reads }).toEqual({ got: Object.fromEntries(PAGE_ID_NO_CLAIM.map(([m, , want]) => [m, want])), reads: [] });
+  });
+});
+
 describe('listRelationshipNoteRows runs only on granted subjects under the caller\'s page policy', () => {
   test('subjects outside the grant are left out, excludePrivate is true, and no granted subject runs nothing', async () => {
     const sent: unknown[][] = [];
@@ -206,6 +232,9 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     await link('notes/team', 'people/eve', 'team');
     // A readable page that links across sources to a page outside alice-example's grant.
     await owner.addLink('notes/open', 'notes/team', 'ctx', 'supersedes', 'markdown', undefined, undefined, { fromSourceId: 'default', toSourceId: 'team' });
+    // A link between two readable pages whose origin page sits outside alice-example's grant.
+    await owner.addLink('notes/open', 'notes/alice', 'Team origin context', 'mentions', 'frontmatter', 'notes/team', 'related',
+      { fromSourceId: 'default', toSourceId: 'default', originSourceId: 'team' });
     await owner.addTimelineEntry('notes/secret', { date: '2026-01-02', summary: 'Secret event' }, { sourceId: 'default' });
     await owner.addTimelineEntry('notes/team', { date: '2026-01-02', summary: 'Team event' }, { sourceId: 'team' });
     await owner.insertFact({ fact: 'Eve private fact', entity_slug: 'people/eve', visibility: 'private', source: 'test', embedding: null } as never, { source_id: 'default' });
