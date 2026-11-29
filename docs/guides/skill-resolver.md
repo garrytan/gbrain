@@ -400,7 +400,7 @@ class. Each line also says where the class came from (`audience`: `host`
 when OpenClaw sent a memory audience, `sender` when the plugin verified the
 owner by sender id without one, else `unknown`) and, from plugin code 10 on,
 `owner_sender`: `true` only when the turn passed every owner-sender check
-(a user turn from an external user, a sender id in `--owner-sender` that the
+(a user turn OpenClaw does not mark as relayed or internal, a sender id in `--owner-sender` that the
 channel context does not contradict, and no `senderIsOwner: false`), else
 `false`. The line never names the sender. A line with `brief: true` delivered the session-start
 brief. `gbrain doctor --only
@@ -412,7 +412,8 @@ p99 turn durations. It also counts turns by `owner_sender` (`unrecorded` for
 lines from older plugin code), the group turns from a verified owner sender,
 and `owner_skills_outside_owner`: owner-only skills (by the catalog's
 `audience` and `--owner-skill`) suggested on a turn that was neither the
-owner's session nor a verified owner sender's group turn. It should be 0. An agent with
+owner's session nor a verified owner sender's group turn. It should be 0;
+anything else warns ([skill_resolver_owner_skill_outside_owner](#skill_resolver_owner_skill_outside_owner)). An agent with
 OpenClaw's listing off reads `listing off, resolver live` while the plugin
 suggests for it; a load cut then does not warn when its `read` may open any
 path (`path_reads: any`). Above 5% over at least 20 turns
@@ -468,7 +469,7 @@ when others message the agent.
 ### Shared group sessions
 
 With `--owner-sender` set, a turn in a `group` session whose sender passes
-every owner-sender check (a user turn from an external user, a sender id in
+every owner-sender check (a user turn OpenClaw does not mark as relayed or internal, a sender id in
 `--owner-sender` that the channel context does not contradict, and no
 `senderIsOwner: false` from OpenClaw) may get owner-only skill suggestions,
 so the owner can ask for a mail or calendar skill from a group chat. The
@@ -1379,6 +1380,20 @@ only once a turn logged in the last 24 hours shows the gateway running plugin
 code that enforces it (version 6 or later). A `dmScope` of `per-peer`, `per-channel-peer` or
 `per-account-channel-peer` gives each DM its own session, which never counts
 as the owner's without `--owner-sender`.
+
+### skill_resolver_owner_skill_outside_owner
+
+Doctor found, in the last 24 hours of turn lines, an owner-only skill (one
+whose `SKILL.md` says `audience: owner`, or one in `--owner-skill`) suggested
+on a turn that was neither the owner's session nor a verified owner sender's
+group turn ([shared group sessions](#shared-group-sessions)). The plugin never
+does this on purpose, so check two things. First, that the gateway runs the
+current plugin code (doctor reports `skill_resolver_plugin_outdated`
+otherwise). Second, whether the named skill was marked owner-only after it
+was suggested: doctor reads audiences from today's catalog, so such a line
+counts until it is a day old. If neither explains it, report it with the
+matching lines from `skill-index/logs/openclaw-<date>.jsonl` (they name no
+sender).
 
 ### skill_resolver_host_hidden
 

@@ -316,7 +316,7 @@ function sessionClassOf(event, ctx, a, sessionKey) {
   return of(keyed);
 }
 
-// The turn's sender is a verified owner sender only when every check holds: a user trigger from an external user, a
+// The turn's sender is a verified owner sender only when every check holds: a user trigger with no relayed or internal provenance, a
 // sender id in owner_sender_ids that the channel context does not contradict, and no senderIsOwner false from the host.
 // A missing, unmatched or contradicted sender fails closed. Turn lines log the result as owner_sender, never the id.
 function ownerSenderOf(owners, event, ctx) {
@@ -412,6 +412,13 @@ function isOwnerSender(owners, sender, event, ctx) {
   if (sender === null) return false;
   const provider = String((ctx && (ctx.messageProvider || ctx.channel)) || (event && (event.messageProvider || event.channel)) || '').toLowerCase();
   return owners.some((o) => o === sender || (!!provider && o.toLowerCase() === provider + ':' + sender.toLowerCase()));
+}
+
+// A compaction or a timed-out reset asks the session's next resolve to reset its dedupe; the oldest request goes past SESSIONS_MAX.
+function resetSoon(key) {
+  resetNext.delete(key);
+  resetNext.add(key);
+  if (resetNext.size > SESSIONS_MAX) resetNext.delete(resetNext.values().next().value);
 }
 
 function remember(map, key, value, max) {
@@ -609,7 +616,7 @@ async function resolveTurn(event, ctx, opts) {
   const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
     audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
   if (reply.late) {
-    if (reset) resetNext.add(resolverSession);
+    if (reset) resetSoon(resolverSession);
     timeouts += 1;
     if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); backoff(); }
     return finish({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: deadline });
@@ -679,8 +686,8 @@ function onCompaction(event, ctx) {
     const s = state;
     const agentId = String((ctx && ctx.agentId) || (event && event.agentId) || 'main');
     const key = sessionOf(event, ctx, agentId);
-    resetNext.add(key);
-    resetNext.add(ownerSessionOf(key));
+    resetSoon(key);
+    resetSoon(ownerSessionOf(key));
     rebrief.add(key);
     markBriefed(briefKeyOf(event, ctx, agentId, key), true);
     if (s && s.agents[agentId]) log({ agent: agentId, outcome: 'compaction' });

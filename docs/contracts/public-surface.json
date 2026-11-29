@@ -3314,6 +3314,7 @@
     "skill_resolver_library_mismatch": 1,
     "skill_resolver_library_missing": 1,
     "skill_resolver_library_skew": 1,
+    "skill_resolver_owner_skill_outside_owner": 1,
     "skill_resolver_owner_unverified": 1,
     "skill_resolver_pin_unknown": 1,
     "skill_resolver_plugin_not_installed": 3,

@@ -2206,9 +2206,10 @@ describe.skipIf(!NODE)('owner senders in shared group sessions (plugin code 10)'
     const d = await doctor(b);
     expect(d.details.openclaw.recent).toMatchObject({ group_owner_turns: 2, owner_skills_outside_owner: 0, by_owner_sender: { owner: 2, other: 3, unrecorded: 0 } });
     expect(d.message).toContain('2 group turns from a verified owner sender');
+    expect(d.details.code).not.toBe('skill_resolver_owner_skill_outside_owner');
   });
 
-  test('plugin code 10: a version 9 install reads as outdated until setup rewrites it, and doctor reads lines without owner_sender as unrecorded and counts owner-only suggestions outside the owner\'s turns', async () => {
+  test('plugin code 10: a version 9 install reads as outdated until setup rewrites it, and doctor reads lines without owner_sender as unrecorded and warns on owner-only suggestions outside the owner\'s turns', async () => {
     expect(OPENCLAW_SKILL_PLUGIN_CODE_VERSION).toBeGreaterThan(9); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=9 the installed code from before owner_sender turn lines
     const b = box();
     ownerSkills(b);
@@ -2236,8 +2237,9 @@ describe.skipIf(!NODE)('owner senders in shared group sessions (plugin code 10)'
     row(v, { outcome: 'suggested', session_class: 'channel', owner_sender: true, suggested: ['private-ledger'] });
     row(v, { outcome: 'suggested', session_class: 'group', owner_sender: false, suggested: ['contacts-book', 'email-triage'] });
     const d = await doctor(b);
-    expect(d.details.code).not.toBe('skill_resolver_plugin_outdated');
-    expect(d.details.openclaw.recent).toMatchObject({ by_owner_sender: { owner: 2, other: 3, unrecorded: 1 }, group_owner_turns: 1, owner_skills_outside_owner: 2 });
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_owner_skill_outside_owner' }, fix: { actor: 'user' } });
+    expect(d.fix.docs).toEndWith('docs/guides/skill-resolver.md#skill_resolver_owner_skill_outside_owner');
+    expect(d.details.openclaw.recent).toMatchObject({ by_owner_sender: { owner: 2, other: 3, unrecorded: 1 }, group_owner_turns: 1, owner_skills_outside_owner: 2, owner_skills_outside_owner_ids: ['private-ledger', 'contacts-book'] });
     expect(d.message).toContain('2 owner-only suggestions outside the owner\'s turns');
   });
 });
