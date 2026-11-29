@@ -1,7 +1,8 @@
 /**
  * Standing rules on a keyless solo brain (GST-4031): with no owner configured and no access members, the brain has one
- * user, so an unbound caller (a stdio MCP server or a token bound to no member) saves a scope me correction as a
- * private proposal the host approves, as it did before #10497. A brain with members keeps refusing a member-less me rule
+ * user, so an unbound caller (a stdio MCP server or a token bound to no member) saves a scope me correction private to
+ * that user. A token's stays proposed for the host to approve, as it did before #10497; a local stdio agent's is active
+ * at once and loads at session start once the host approves it (GST-4067). A brain with members keeps refusing a member-less me rule
  * (test/correct-rules-trust-hardening.test.ts).
  *
  * Keyless repo-less PGLite brain, no model calls (tripwire). Synthetic names only.
@@ -58,9 +59,11 @@ afterAll(async () => {
 });
 
 describe('correct on a keyless solo brain with no owner (GST-4031)', () => {
-  test('an unbound stdio caller saves a private me proposal that loads on the host once approved', async () => {
+  test('an unbound stdio caller saves a private me rule, active at once (GST-4067), that loads on the host once approved', async () => {
     const r = await stdio({ rule: 'Keep status notes to three lines.' });
-    expect({ isError: r.isError, state: r.json.state, scope: r.json.scope }).toEqual({ isError: false, state: 'proposed', scope: 'me' });
+    expect({ isError: r.isError, state: r.json.state, scope: r.json.scope, rule: r.json.effect?.rule, standing: r.json.effect?.standing })
+      .toEqual({ isError: false, state: 'committed', scope: 'me', rule: 'active', standing: false });
+    expect((await rulesSectionFor(engine, { remote: false, sourceId: 'default' }))?.text ?? '').not.toContain('Keep status notes to three lines.');
     const fm = await frontmatter('rules/' + r.json.rule_id);
     expect({ visibility: fm?.visibility, readable_by: fm?.readable_by }).toEqual({ visibility: 'private', readable_by: undefined });
     expect((await quiet(() => approveRule(engine, r.json.rule_id + '@' + r.json.revision, { probe: ownerTty() }))).approved).toBe(true);
