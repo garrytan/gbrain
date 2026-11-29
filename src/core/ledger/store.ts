@@ -563,7 +563,7 @@ export async function getLedgerAction(ctx: OperationContext, q: { action_id?: st
   if (!slug && q.request_id) {
     if (reader.kind === 'none') throw actionNotFound(`for request_id ${q.request_id}`);
     const id = writeRequestId(actorFor(remote), q.request_id);
-    const prior = await withoutCallerAccess(async () => getWriteRequest(ctx.engine as never, await requestPrincipalForContext(trustedCtx(ctx)), id))
+    const prior = await withoutCallerAccess(async () => { const principal = await requestPrincipalForContext(trustedCtx(ctx)); return ctx.engine.readWriteRequest(principal.kind, principal.id, id); })
       .catch((error: unknown) => { if (error instanceof OperationError && error.code === 'writer_registration_required') return null; throw error; }); // silent-read-ok: only "no local writer registered yet" means no write of this request; a storage error propagates
     if (prior && !isTerminal(prior)) throw stillWriting(q.request_id);
     if (!prior || prior.state !== 'committed') throw actionNotFound(`for request_id ${q.request_id}`);
@@ -605,6 +605,13 @@ export function decodeEntriesCursor(raw: string): { at: string; action_id: strin
 /** ledger_entries: the caller's readable actions in a window, newest first, filtered, a page at a time. */
 export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReader, query: EntriesQuery): Promise<EntriesReport> {
   const pinned = query.cursor ? decodeEntriesCursor(query.cursor) : null;
+  const key = filterKey(query);
+  if (query.cursor && pinned?.key !== key) {
+    throw opError('invalid_params', 'This cursor belongs to a list with other filters (verb, status, counterparty or harness), so no page was read.', 'Send the cursor with the same filters as the call that returned it, or call again without a cursor.');
+  }
+  if (pinned && !(Date.parse(pinned.since) >= Date.now() - MAX_SINCE_DAYS * 86_400_000 && Date.parse(pinned.since) <= query.until.getTime())) {
+    throw opError('invalid_params', `This cursor's window starts outside the last ${MAX_SINCE_DAYS} days, so no page was read.`, 'Send the next_cursor a previous ledger_entries call returned, or call again without a cursor.');
+  }
   const q = pinned ? { ...query, since: new Date(pinned.since) } : query;
   const scope = reader.kind === 'brain' ? 'brain' : reader.kind === 'member' ? 'yours' : 'none';
   const window = { since: q.since.toISOString(), until: q.until.toISOString() };
@@ -623,11 +630,7 @@ export async function listLedgerEntries(engine: BrainEngine, reader: LedgerReade
       && (!party || a.counterparty?.trim().toLowerCase() === party) && (!harness || a.harness?.trim().toLowerCase() === harness))
     .map(r => ledgerEntry(r.slug, r.record))
     .sort((x, y) => Date.parse(y.at) - Date.parse(x.at) || (x.action_id < y.action_id ? 1 : -1));
-  const key = filterKey(q);
   const after = pinned;
-  if (q.cursor && after?.key !== key) {
-    throw opError('invalid_params', 'This cursor belongs to a list with other filters (verb, status, counterparty or harness), so no page was read.', 'Send the cursor with the same filters as the call that returned it, or call again without a cursor.');
-  }
   const before = (e: LedgerEntry) => !after || Date.parse(e.at) < Date.parse(after.at) || (Date.parse(e.at) === Date.parse(after.at) && e.action_id < after.action_id);
   const rest = matched.filter(before);
   const entries = rest.slice(0, q.limit);

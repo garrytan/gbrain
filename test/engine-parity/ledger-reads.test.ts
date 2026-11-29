@@ -10,12 +10,14 @@
  *    an action on read-back.
  *  - Why existing coverage misses it: test/action-ledger.test.ts and test/ledger-minutes-readback.test.ts run PGLite
  *    and Postgres only; no case compares the Rust engine.
- *  - Seam: none. Real engines, typed methods only; the ledger code adds no SQL.
+ *  - Seam: none. Real engines, typed methods only; the ledger code adds no SQL. get_action's request_id read-back goes
+ *    through the typed readWriteRequest member, so the Rust arm stops on that member's persistence_journal refusal.
  */
 import { describe, expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { OperationContext } from '../../src/core/ops/contract.ts';
-import { getLedgerAction, ledgerReader, ledgerReport, listLedgerEntries } from '../../src/core/ledger/store.ts';
+import { getLedgerAction, ledgerReader, ledgerReport, listLedgerEntries, logAction } from '../../src/core/ledger/store.ts';
+import { initializeLocalPersistence } from '../../src/core/persistence/page-mutations.ts';
 import { actionTimeKey } from '../../src/core/ledger/action.ts';
 import { parityArms } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
@@ -55,6 +57,20 @@ describe('engine parity: value ledger reads', () => {
       expect(totals.state).toBe('complete');
       expect(page1.state === 'complete' && page2?.state === 'complete' ? [page1.entries.length, page2.entries.length, page1.matched] : null).toEqual([2, 2, 4]);
       return { page1, page2, filtered, minutes: totals.state === 'complete' ? totals.totals.minutes : null, one, missing };
+    },
+  );
+
+  parityTest(
+    'get_action reads an action back by request_id through the typed write-request read on every engine',
+    { methods: ['readWriteRequest'] },
+    async (engine: BrainEngine) => {
+      const ctx = { engine, config: { engine: 'pglite' }, remote: false, dryRun: false, sourceId: 'default', logger: { info: () => {}, warn: () => {}, error: () => {} } } as unknown as OperationContext;
+      await initializeLocalPersistence(ctx);
+      const missing = await getLedgerAction(ctx, { request_id: '7f1e9d34-5a2b-4c6e-8d07-1b3a5c9e2f48' }).then(() => null, (e: { code?: string }) => { if (e.code !== 'ledger_action_not_found') throw e; return e.code; });
+      const request_id = '0b6c2a52-3c1e-4d7f-9a41-6f2d8e5b7c10';
+      await logAction(ctx, { verb: 'cancel', summary: 'Cancelled a trial', counterparty: 'acme-example', minutes_saved: 20, estimated: true, request_id });
+      const back = await getLedgerAction(ctx, { request_id });
+      return { verb: back.verb, status: back.status, summary: back.summary, minutes: back.minutes_saved, confirmed: back.minutes_confirmed, request_id: back.request_id, missing };
     },
   );
 });

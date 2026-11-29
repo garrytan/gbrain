@@ -28,6 +28,7 @@ import { MINUTES_CAP_PER_ACTION, ledgerTotals, valueLine } from '../src/core/led
 import { runLedger } from '../src/commands/ledger.ts';
 import { ownerWriteAgentMarker } from '../src/core/interaction.ts';
 import { caught } from './helpers/agent-envelope.ts';
+import { drainEffects } from './helpers/label-repair.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { _resetCliExitVerdictForTests, currentExitCode } from '../src/core/cli-force-exit.ts';
 import { testBackends } from './helpers/test-backends.ts';
@@ -115,12 +116,14 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     const ctx = ctxFor(engine, false);
     const request_id = randomUUID();
     await logAction(ctx, { verb: 'book', summary: 'Booked a desk', estimated: true, request_id });
-    const original = engine.executeRaw.bind(engine);
-    const spy = spyOn(engine, 'executeRaw').mockImplementation(((sql: string, params?: unknown[]) => /FROM persistence_requests WHERE principal_kind/.test(sql) ? Promise.reject(new Error('connection reset')) : original(sql, params as never)) as never);
+    await drainEffects(engine);
+    const spy = spyOn(engine, 'readWriteRequest').mockRejectedValueOnce(new Error('connection reset'));
     try {
       const err = await caught(() => getLedgerAction(ctx, { request_id }));
       expect((err as { code?: string }).code).not.toBe('ledger_action_not_found');
+      expect(spy).toHaveBeenCalledTimes(1);
     } finally { spy.mockRestore(); }
+    expect((await getLedgerAction(ctx, { request_id })).summary).toBe('Booked a desk');
   });
 
   test('confirm --minutes refuses a number the action does not record, and an action with no minutes; nothing is written', async () => {
@@ -234,6 +237,14 @@ for (const kind of testBackends()) describe(`value ledger: minutes and read-back
     const narrowed = await list({ limit: 2, cursor: page1.next_cursor!, since: new Date(Date.now() - 1000) });
     if (narrowed.state !== 'complete') throw new Error('partial');
     expect(narrowed.entries.map(e => e.action_id)).toEqual([a1.action_id]);
+    const forge = (since: string) => { const c = JSON.parse(Buffer.from(page1.next_cursor!, 'base64url').toString('utf8')); c[3] = since; return Buffer.from(JSON.stringify(c)).toString('base64url'); };
+    const scans = spyOn(engine, 'listPages');
+    try {
+      for (const since of ['-200000-01-01T00:00:00.000Z', new Date(Date.now() + 86_400_000).toISOString()]) {
+        expect(await caught(() => list({ limit: 2, cursor: forge(since) }))).toMatchObject({ code: 'invalid_params' });
+      }
+      expect(scans).toHaveBeenCalledTimes(0);
+    } finally { scans.mockRestore(); }
     const otherFilters = await caught(() => list({ limit: 2, cursor: page1.next_cursor!, verb: 'book' }));
     expect(otherFilters).toMatchObject({ code: 'invalid_params' });
     for (const bad of [{ limit: 0 }, { limit: 201 }, { cursor: 'not-a-cursor' }, { status: 'pending' }]) {
