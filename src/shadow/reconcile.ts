@@ -56,18 +56,22 @@ export const REPLACE_RETRIES = 3;
  */
 export const FULL_RETRY_MS = { first: 60_000, max: 900_000 };
 
-/** What the pass's last step, the watermark restore, came to: not asked, the call failed, the child answered invalid, or valid. */
-export type RestoreOutcome = 'skipped' | 'failed' | 'invalid' | 'valid';
+/**
+ * What the pass's last step, the watermark restore, came to: not asked for, not asked for because a write invalidated the
+ * whole watermark during the pass (`invalidated`), the call failed, the child answered invalid, or valid.
+ */
+export type RestoreOutcome = 'skipped' | 'invalidated' | 'failed' | 'invalid' | 'valid';
 
 /**
  * Whether a full pass that has ended should be tried again soon. Decided from its outcome: an error in its record (a
- * failed repair, allocator check, probe or refresh count), a restore that failed, or a restore the child acknowledged
- * as invalid. A stopped pass is not a failed one, and a restore that was never asked for (an unverifiable key, or an
- * invalidation during the pass) is left to the hourly check. Which errors block the restore is not decided here.
+ * failed repair, allocator check, probe or refresh count), a restore that failed, a restore the child acknowledged as
+ * invalid, or a write that invalidated the whole watermark during the pass (a retry cannot be refused for that cause
+ * forever, only while writes keep arriving). A stopped pass is not a failed one, and a restore that was never asked for
+ * because a key cannot be verified is left to the hourly check. Which errors block the restore is not decided here.
  */
 export function retryEligible(rec: Pick<PassRecord, 'kind' | 'error'>, restored: RestoreOutcome): boolean {
   if (rec.kind !== 'full' || rec.error === 'stopped') return false;
-  return rec.error !== undefined || restored === 'failed' || restored === 'invalid';
+  return rec.error !== undefined || restored === 'failed' || restored === 'invalid' || restored === 'invalidated';
 }
 
 /**
@@ -173,6 +177,8 @@ export class Reconciler {
   /** The one pending retry of a full pass that did not end clean, and the run of failures it follows. */
   private fullRetry: ReturnType<typeof setTimeout> | null = null;
   private fullFailures = 0;
+  /** Whole full passes queued or running (not counting a pass for named relations): a retry is set only by the last of them. */
+  private fullQueued = 0;
   private stopped = false;
   /** A seal confirmation the child may hold that no revoke was acknowledged for (seal.ts), until a check withdraws it. */
   private doubt: string | null = null;
@@ -186,8 +192,9 @@ export class Reconciler {
    * full pass continue the one a closed process left half done (same continuity, seed and evidence epoch).
    */
   run(kind: 'full' | 'dirty', relations?: string[], o: { resume?: boolean } = {}): Promise<PassRecord> {
-    if (kind === 'full' && !relations) this.clearFullRetry(); // a full pass queued for any reason takes the pending retry over
-    const next = this.chain.then(() => this.pass(kind, relations, o.resume === true));
+    const whole = kind === 'full' && !relations;
+    if (whole) { this.fullQueued++; this.clearFullRetry(); } // a full pass queued for any reason takes the pending retry over
+    const next = this.chain.then(() => this.pass(kind, relations, o.resume === true)).finally(() => { if (whole) this.fullQueued--; });
     this.chain = next.catch(() => undefined);
     return next;
   }
@@ -273,13 +280,14 @@ export class Reconciler {
   /**
    * After a full pass: a clean one ends the run of failures; one that is `retryEligible` sets the one retry timer. Only a
    * process that serves for a long time (`startNightly`) has a timer; a one-shot caller never does. Queuing any full pass
-   * (`run`) clears the timer, so the timer never fires over a full pass that is queued or running: that pass sets the next
-   * retry from its own outcome.
+   * (`run`) clears the timer, and a pass that ends while another full pass is queued behind it (`fullQueued` counts the
+   * pass itself) sets none, so the timer never fires over a full pass that is queued or running: the last pass sets the
+   * next retry from its own outcome.
    */
   private planFullRetry(eligible: boolean): void {
     if (!eligible) { this.fullFailures = 0; return; }
     this.fullFailures++;
-    if (this.stopped || !this.nightly) return;
+    if (this.stopped || !this.nightly || this.fullQueued > 1) return;
     this.clearFullRetry();
     const delay = Math.min(FULL_RETRY_MS.max, FULL_RETRY_MS.first * 2 ** (this.fullFailures - 1));
     this.fullRetry = setTimeout(() => {
@@ -485,9 +493,9 @@ export class Reconciler {
     });
   }
 
-  /** Asks the child to restore the watermark: `valid` or `invalid` when it acknowledged (and what its answer says), `failed` when it did not, `skipped` when no restore was asked for. */
+  /** Asks the child to restore the watermark: `valid` or `invalid` when it acknowledged (and what its answer says), `failed` when it did not, `invalidated` or `skipped` when no restore was asked for. */
   private async restore(kind: 'full' | 'dirty', passStart: number, verified: boolean, relations: string[]): Promise<RestoreOutcome> {
-    if ((this.o.follower?.lastInvalidatedAt ?? 0) >= passStart) return 'skipped';
+    if ((this.o.follower?.lastInvalidatedAt ?? 0) >= passStart) return 'invalidated';
     if (kind === 'full' ? !verified : relations.length === 0) return 'skipped';
     try {
       const answer = await this.o.rpc<Partial<Watermark> | undefined>('watermark', { valid: true, since: passStart, ...(kind === 'dirty' ? { relations } : {}) }, 30_000);
