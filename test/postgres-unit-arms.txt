@@ -581,6 +581,7 @@ test/engine-parity/served-remote-feedback-record.test.ts
 test/engine-parity/served-remote-g1-belief-links.test.ts
 test/engine-parity/served-remote-g1-body.test.ts
 test/engine-parity/served-remote-g1-brief.test.ts
+test/engine-parity/served-remote-g1-core-block.test.ts
 test/engine-parity/served-remote-g1-exact-scan.test.ts
 test/engine-parity/served-remote-g1-facts-recall.test.ts
 test/engine-parity/served-remote-g1-household-members.test.ts
