@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeAll, beforeEach, afterAll } from 'bun:test';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { TRUST_SCAN_CHECKPOINT } from '../src/core/engine-sql/trust-scan.ts';
 import {
   loadOpCheckpoint,
   recordCompleted,
@@ -335,5 +336,18 @@ describe('purgeStaleCheckpoints', () => {
     const purged = await purgeStaleCheckpoints(engine, 7);
     expect(purged).toBe(1);
     expect(await loadOpCheckpoint(engine, { op: 'embed', fingerprint: 'old' })).toEqual([]);
+  });
+
+  test('does not purge long-lived trust_scan checkpoints (#10650)', async () => {
+    await engine.executeRaw(
+      `INSERT INTO op_checkpoints (op, fingerprint, completed_keys, updated_at)
+       VALUES ('${TRUST_SCAN_CHECKPOINT.op}', '${TRUST_SCAN_CHECKPOINT.fingerprint}', '[{"detector_version":2,"ids":{}}]'::jsonb, now() - interval '30 days')`,
+    );
+    const purged = await purgeStaleCheckpoints(engine, 7);
+    expect(purged).toBe(0);
+    const [row] = await engine.executeRaw<{ keys: unknown }>(
+      `SELECT completed_keys AS keys FROM op_checkpoints WHERE op = '${TRUST_SCAN_CHECKPOINT.op}' AND fingerprint = '${TRUST_SCAN_CHECKPOINT.fingerprint}'`,
+    );
+    expect(row).toBeDefined();
   });
 });

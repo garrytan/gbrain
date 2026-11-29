@@ -6,6 +6,7 @@ import { FENCE_CANDIDATE_OP, FENCE_SCAN_OP } from './fence-repair/census-store.t
 import { FENCE_UNCOMMITTED_OP } from './fence-repair/uncommitted.ts';
 import { SYNC_PASS_ROW_OPS } from './persistence/sync-pass-row.ts';
 import { SYNC_DELETE_TOMBSTONE_OP } from './persistence/sync-delete-tombstones.ts';
+import { TRUST_SCAN_CHECKPOINT } from './engine-sql/trust-scan.ts';
 
 /** Max paths per append-INSERT round-trip; bounds the param-array size. */
 const APPEND_CHUNK = 1000;
@@ -501,7 +502,8 @@ export function syncFingerprint(p: { sourceId?: string; lastCommit: string }): s
  * tombstone failure records and parks (#6741, purge-parks.ts) leave only with
  * their tombstone, its purge or a rearm; an open #6729 rename-identity downgrade
  * record stays until its pair is settled or its old page is restored or purged, and a #7130 managed sync
- * deletion record while its tombstone (same page id and deleted_at) exists.
+ * deletion record while its tombstone (same page id and deleted_at) exists; the completed trust scan
+ * cursor row (`${TRUST_SCAN_CHECKPOINT.op}`, #10650) is exempt so doctor does not lose its ok state 7 days after a completed scan.
  */
 export async function purgeStaleCheckpoints(
   engine: BrainEngine,
@@ -520,6 +522,7 @@ export async function purgeStaleCheckpoints(
            AND op<>'connector-db-cursor'
            AND op<>'stuck-recovery-resolution'
            AND op<>'sync-admission'
+           AND op<>'${TRUST_SCAN_CHECKPOINT.op}'
            AND NOT (op='${SYNC_DELETE_TOMBSTONE_OP}' AND EXISTS (
              SELECT 1 FROM pages p WHERE p.id::text=op_checkpoints.fingerprint AND p.deleted_at=(op_checkpoints.completed_keys->0->>'deleted_at')::timestamptz))
            AND op<>'purge-deleted-park'
