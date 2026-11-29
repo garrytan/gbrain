@@ -4,7 +4,7 @@
  * promise that the pilot never changes what a primary write does. Everything here talks to a real primary.
  */
 import { describe, expect, spyOn, test } from 'bun:test';
-import { chmodSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { evaluateReadiness, WRITE_CLIENT_LIMIT, WRITE_COVERAGE_LIMIT, WRITE_COVERAGE_NAMED, WRITE_PGLITE_LIMIT, type ShadowStatus } from '../../src/core/engine-swap/readiness.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -66,7 +66,7 @@ export async function until(check: () => boolean, ms = 30_000): Promise<void> {
   const end = Date.now() + ms;
   while (!check()) { if (Date.now() > end) throw new Error('timed out waiting'); await new Promise((r) => setTimeout(r, 25)); }
 }
-export const row5 = (doc: Partial<ShadowStatus>) => evaluateReadiness(doc as ShadowStatus, NOW).criteria.find((c) => c.n === 5)!;
+export const row5 = (doc: Partial<ShadowStatus>, at: Date = NOW) => evaluateReadiness(doc as ShadowStatus, at).criteria.find((c) => c.n === 5)!;
 
 /** A real tally on `dir` under a fixed epoch, and what it holds (zero counts before its first write). `pid` is the child it stands for. */
 export function tallyOn(dir: string, pid: number = process.pid) {
@@ -286,23 +286,25 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); // a direct pilot write, sampled at 1
           pid = attached.supervisor.childPid ?? 0;
           if (ctx.kind === 'postgres') {
-            await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable > 0 && w.capability_missing > 0; }, 90_000); // the sample is read back off the request path, then replayed by the child
+            await until(() => { const w = buildFollowStatus(home, state as never, new Date()).write_comparisons; return w.comparable + w.uncomparable > 0 && w.capability_missing > 0; }, 90_000); // the sample is read back off the request path, then replayed by the child
             // The call history is on disk before the sample is sent (60 s before the flush timer, with the process still running): criterion 5's bar never trails the comparisons.
             const offered = Object.values(readQualifyingWrites(home)?.by_day ?? {}).reduce((a, b) => a + b, 0);
-            expect(offered).toBeGreaterThanOrEqual(buildFollowStatus(home, state as never, NOW).write_comparisons.comparable);
+            expect(offered).toBeGreaterThanOrEqual(buildFollowStatus(home, state as never, new Date()).write_comparisons.comparable);
             expect(offered).toBeGreaterThan(0);
           } else await new Promise((r) => setTimeout(r, 500)); // PGLite: a sample would have been sent by now
         } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
       });
       if (pid) await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 60_000); // the child drained what it was sent and exited
-      const status = buildFollowStatus(home, state as never, NOW);
+      // The call history is stamped with the real clock, so status and readiness are read at the real time too: W's window ends now.
+      const at = new Date();
+      const status = buildFollowStatus(home, state as never, at);
       if (ctx.kind === 'pglite') { // the sampler is not built, so the child saw no sample and recorded nothing
         expect(status.write_comparisons).toMatchObject({ state: 'capability_missing', comparable: 0, unexplained_difference: 0, uncomparable: 0, capability_missing: 0 });
         expect(readdirSync(home).filter((f) => f.startsWith('write-comparisons'))).toEqual([]);
         return;
       }
       expect(status.write_comparisons).toMatchObject({ state: 'measured', sample_rate: 1, comparable: 1, unexplained_difference: 0, capability_missing: 1, capability_missing_by_family: { tags: 1 } });
-      const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] });
+      const row = row5({ write_comparisons: status.write_comparisons as ShadowStatus['write_comparisons'] }, at);
       expect(row.state).toBe('fail'); // 1 of the brain's bar (the 100 floor: one qualifying call in its history): the pass rule is unchanged
       expect(row.detail).toContain('1 of 100 compared writes');
       expect(row.detail).toContain('W = 1 calls of putPage, deletePage, addLink, addLinksBatch, removeLink');
@@ -321,26 +323,62 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
       writeSeedRecord(home, record);
       const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
-      let pid = 0;
+      let pid = 0; let faultHeld = false; let before = -1;
+      const aside = join(ctx.tempDir(), 'write-usage-aside');
       await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
         const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true });
         try {
           await attached.engine.addTag('people/alice-example', 'team'); // not a qualifying write: starts the child
           await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000);
-          // Every append of the call history now fails (EACCES), while the history stays readable.
-          mkdirSync(writeUsageDir(home), { recursive: true });
-          for (const f of readdirSync(writeUsageDir(home))) chmodSync(join(writeUsageDir(home), f), 0o400);
-          chmodSync(writeUsageDir(home), 0o500);
+          // Every append of the call history now fails, also for root (permission bits do not stop UID 0): the history
+          // directory is moved aside and a plain file takes its path, so each mkdir and append there fails with ENOTDIR or EEXIST.
+          const history = writeUsageDir(home);
+          mkdirSync(history, { recursive: true });
+          before = Object.values(readQualifyingWrites(home)?.by_day ?? {}).reduce((a, b) => a + b, 0);
+          rmSync(aside, { recursive: true, force: true });
+          renameSync(history, aside);
+          writeFileSync(history, 'not a directory');
           await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in'); // sampled at 1
           pid = attached.supervisor.childPid ?? 0;
           await until(() => { const w = buildFollowStatus(home, state as never, NOW).write_comparisons; return w.comparable + w.uncomparable > 0; }, 90_000); // the sample is settled one way or the other
-        } finally { attached.supervisor.stop(); attached.reconciler?.stop(); chmodSync(writeUsageDir(home), 0o700); }
+        } finally {
+          attached.supervisor.stop(); attached.reconciler?.stop();
+          // The fault held to the end: the plain file is still there (nothing replaced it with a history that took the count).
+          faultHeld = existsSync(writeUsageDir(home)) && !statSync(writeUsageDir(home)).isDirectory();
+          if (existsSync(aside)) { rmSync(writeUsageDir(home), { force: true }); renameSync(aside, writeUsageDir(home)); }
+        }
       });
+      expect(faultHeld).toBe(true);
+      // The addLink count never reached the history: only what was there before the fault is on disk.
+      expect(Object.values(readQualifyingWrites(home)?.by_day ?? {}).reduce((a, b) => a + b, 0)).toBe(before);
       if (pid) await until(() => { try { process.kill(pid, 0); return false; } catch { return true; } }, 60_000);
       const w = buildFollowStatus(home, state as never, NOW).write_comparisons;
       expect(w.comparable).toBe(0);
       expect(w.unexplained_difference).toBe(0);
       expect(w.uncomparable).toBeGreaterThan(0);
+    }, 180_000);
+
+    test('a sampled-out qualifying write is on disk at once: criterion 5\'s bar never waits for the flush timer or dies with the process', async () => {
+      if (ctx.kind !== 'postgres') return; // PGLite samples no write
+      const home = ctx.tempDir();
+      await ctx.reset();
+      await fillSeedFixture(primary());
+      const { record } = await seedInto(primary(), addonOf(), home, ctx.kind);
+      writeSeedRecord(home, record);
+      const state = { version: 1, enabled: true, started_at: 'x', sample_rate: 1, write_sample_rate: 0.05, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: ctx.kind };
+      const sum = (): number => Object.values(readQualifyingWrites(home)?.by_day ?? {}).reduce((a, b) => a + b, 0);
+      await withEnv({ GBRAIN_HOME: ctx.tempDir(), GBRAIN_RUST_ENGINE_ADDON: ctx.addonPath! }, async () => {
+        // 0.9 is above the 0.05 write rate: no write is sampled, so no send flushes the counts.
+        const attached = attachShadowParts(primary(), home, state as never, { gbrainArgv: [process.execPath, join(import.meta.dir, '..', '..', 'src', 'cli.ts')], recordsWriteComparisons: true, random: () => 0.9 });
+        try {
+          await attached.engine.addTag('people/alice-example', 'team'); // not a qualifying write: starts the child, whose epoch the count is noted under
+          await until(() => (readFollowerFile(home)?.applied_rows ?? 0) > 0 && attached.supervisor.childPid !== null, 90_000);
+          const before = sum();
+          await attached.engine.addLink('people/alice-example', 'companies/acme-example', 'again', 'invests_in');
+          expect(sum()).toBe(before + 1); // read at once, well inside the 60-second flush timer, as status in another process reads it
+          expect(buildFollowStatus(home, state as never, new Date()).write_comparisons.comparable).toBe(0);
+        } finally { attached.supervisor.stop(); attached.reconciler?.stop(); }
+      });
     }, 180_000);
 
     test('every write the sampler selects ends in the tally, also the one in flight when mirroring stops (it is never lost uncounted)', async () => {

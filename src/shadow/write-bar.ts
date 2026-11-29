@@ -14,8 +14,9 @@
  * read usage is (usage.ts), but in a directory of its own so read coverage (criterion 2) never sees a write operation.
  * Content-free: operation names and counts only.
  */
-import { appendFileSync, existsSync, mkdirSync, readdirSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
+import { flushDirectory } from '../core/fs-durable.ts';
 import { readJsonlStrict } from './ledger.ts';
 import type { UsageLine } from './usage.ts';
 
@@ -38,6 +39,25 @@ export function appendWriteUsage(shadowDir: string, line: UsageLine): void {
   appendFileSync(join(writeUsageDir(shadowDir), `${line.ts.slice(0, 10)}.jsonl`), JSON.stringify(line) + '\n', { mode: 0o600 });
 }
 
+/**
+ * Makes the call history survive power loss: flushes the day files of the last two UTC days (an append near midnight
+ * lands in the earlier one), then the history directory and the shadow directory, whose entries a first append
+ * created. Throws when a flush fails. A sample is sent only after this, so a compared write is never durable while the
+ * calls that set its bar are not.
+ */
+export function syncWriteUsage(shadowDir: string, now: Date = new Date()): void {
+  const dir = writeUsageDir(shadowDir);
+  if (!existsSync(dir)) return;
+  for (const at of [now.getTime() - DAY_MS, now.getTime()]) {
+    const file = join(dir, `${new Date(at).toISOString().slice(0, 10)}.jsonl`);
+    if (!existsSync(file)) continue;
+    const fd = openSync(file, 'r');
+    try { fsyncSync(fd); } finally { closeSync(fd); }
+  }
+  flushDirectory(dir);
+  flushDirectory(shadowDir);
+}
+
 /** The brain's qualifying write calls by UTC day, over every epoch. */
 export interface QualifyingWrites {
   /** `YYYY-MM-DD` -> calls of a qualifying write member that day (offered: sampled-out calls included). */
@@ -47,15 +67,17 @@ export interface QualifyingWrites {
 }
 
 /**
- * The last WRITE_HISTORY_DAYS days of qualifying write calls; null when a write-usage file cannot be read whole (the
- * bar is then missing evidence, never zero).
+ * The last WRITE_HISTORY_DAYS days of qualifying write calls; null when the history directory or one of its files
+ * cannot be read whole (the bar is then missing evidence, never zero).
  */
 export function readQualifyingWrites(shadowDir: string, now: Date = new Date()): QualifyingWrites | null {
   const dir = writeUsageDir(shadowDir);
   const out: QualifyingWrites = { by_day: {}, first_seen: null };
   if (!existsSync(dir)) return out;
   const oldest = new Date(now.getTime() - (WRITE_HISTORY_DAYS - 1) * DAY_MS).toISOString().slice(0, 10);
-  for (const name of readdirSync(dir).sort()) {
+  let names: string[];
+  try { names = readdirSync(dir); } catch { return null; }
+  for (const name of names.sort()) {
     if (!name.endsWith('.jsonl')) continue;
     const lines = readJsonlStrict<UsageLine>(join(dir, name));
     if (lines === null) return null;

@@ -55,8 +55,8 @@ async function run(args: string[], extra: Partial<EngineSwapCliDeps> = {}) {
     readShadowStatus: async () => readinessReadyFor(READY_AT),
     out: t => { stdout += t; }, err: () => undefined,
     writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
-    run: { brainInUse: () => false, addonCheck: async () => null, minAdapterVersion: 1, ...extra.run },
     ...extra,
+    run: { brainInUse: () => false, addonCheck: async () => null, minAdapterVersion: 1, ...extra.run },
   }));
   return { code, stdout, error, json: () => JSON.parse(error) };
 }

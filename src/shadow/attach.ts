@@ -24,7 +24,7 @@ import { SampleRegistry } from './samples.ts';
 import { readShadowState, writeSampleRate, type ShadowState } from './state.ts';
 import { ShadowSupervisor, type ShadowSupervisorOptions } from './supervisor.ts';
 import { appendUsage } from './usage.ts';
-import { appendWriteUsage } from './write-bar.ts';
+import { appendWriteUsage, syncWriteUsage } from './write-bar.ts';
 import { wrapShadowEngine } from './wrapper.ts';
 import { createWriteSampler } from './write-capture.ts';
 import { recordLost } from './write-compare.ts';
@@ -100,7 +100,10 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     offer: (capture: Parameters<MirrorQueue['offer']>[0], op?: string) => queue.offer(capture, op),
     token: () => queue.token(),
     use: (op: string, field: Parameters<MirrorQueue['meter']['note']>[1]) => queue.meter.note(op, field),
-    noteWrite: (op: string) => writeMeter.note(op, 'offered'),
+    // Each qualifying call reaches disk at once, sampled or not: criterion 5's bar is read by another process (status,
+    // the swap plan), and a count held for the flush timer would lower it, or be lost with the process. An append that
+    // fails keeps the count in memory for the timer to retry, and refuses every sample send meanwhile (below).
+    noteWrite: (op: string) => { writeMeter.note(op, 'offered'); flushMeter(writeMeter, appendWriteUsage); },
     active: () => supervisor.active(),
   };
   // Qualifying write calls (criterion 5's bar, write-bar.ts), kept apart from read usage so read coverage never lists a write.
@@ -121,6 +124,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     }
     return true;
   };
+  /** True when the call history on disk is flushed to stable storage (write-bar.ts `syncWriteUsage`). */
+  const syncedWriteUsage = (): boolean => { try { syncWriteUsage(dir); return true; } catch { return false; } };
   const flushUsage = (): void => { flushMeter(queue.meter, appendUsage); flushMeter(writeMeter, appendWriteUsage); };
   const usageTimer = setInterval(flushUsage, USAGE_FLUSH_MS);
   usageTimer.unref();
@@ -227,10 +232,11 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
   // Each sample goes out only after the qualifying-write counts noted before it are on disk: a compared write is never ahead of the call
-  // history that sets criterion 5's bar (write-bar.ts), so neither the 60-second flush timer nor a crash can lower the bar under the comparisons.
-  // The write's own count is noted before it runs (wrapper.ts countWrite), so it is in the flushed batch. When the counts cannot be written,
+  // history that sets criterion 5's bar (write-bar.ts). Every count is appended when it is noted (noteWrite above); this flush retries any a
+  // failed append kept, and the history is flushed to stable storage before the send (the tally is). The write's own count is noted
+  // before it runs (wrapper.ts countWrite). When the counts cannot be written or flushed,
   // the sample is not sent: the sampler treats it as a refused send (counted uncomparable, never comparable), so the bar fails closed.
-  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => flushMeter(writeMeter, appendWriteUsage) && supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpoch(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpoch(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
+  const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => flushMeter(writeMeter, appendWriteUsage) && syncedWriteUsage() && supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpoch(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpoch(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
   return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
 }
 

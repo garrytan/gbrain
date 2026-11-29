@@ -12,13 +12,13 @@
  * the real evaluator, policy, write-usage files in a temp directory and the real shadow wrapper over a stub engine.
  */
 import { afterAll, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { policyInForce, READINESS_POLICY } from '../src/core/engine-swap/policy.ts';
 import { evaluateReadiness, type ShadowStatus } from '../src/core/engine-swap/readiness.ts';
-import { appendWriteUsage, QUALIFYING_WRITE_OPS, readQualifyingWrites, writeBar } from '../src/shadow/write-bar.ts';
+import { appendWriteUsage, QUALIFYING_WRITE_OPS, readQualifyingWrites, syncWriteUsage, writeBar, writeUsageDir } from '../src/shadow/write-bar.ts';
 import { wrapShadowEngine, type ShadowSink } from '../src/shadow/wrapper.ts';
 
 const DAY = 86_400_000;
@@ -190,5 +190,20 @@ describe('qualifying writes are counted from the brain\'s own call counts, sampl
     expect(await run(false, true)).toEqual({ noted: ['putPage', 'addLinksBatch'], compared: [] });
     // A stopped shadow counts nothing on the lane either.
     expect((await run(false, false)).noted).toEqual([]);
+  });
+});
+
+describe('syncWriteUsage: the call history is flushed to stable storage before a sample is sent', () => {
+  test('flushes a written history, does nothing without one, and throws when the history cannot be flushed', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-write-sync-'));
+    try {
+      expect(() => syncWriteUsage(dir)).not.toThrow(); // no history yet: nothing to flush
+      appendWriteUsage(dir, { ts: new Date().toISOString(), epoch_id: 'e1', ops: { putPage: { offered: 1 } } as never });
+      expect(() => syncWriteUsage(dir)).not.toThrow();
+      rmSync(writeUsageDir(dir), { recursive: true });
+      writeFileSync(writeUsageDir(dir), 'not a directory'); // the history path is no directory: its flush fails, so the send is refused
+      expect(() => syncWriteUsage(dir)).toThrow();
+      expect(readQualifyingWrites(dir)).toBeNull(); // an unreadable history is missing evidence, never zero calls
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   });
 });
