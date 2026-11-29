@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import type { ChildProcess } from 'node:child_process';
 import type { BrainEngine } from '../../src/core/engine.ts';
+import { runInEngineScope } from '../../src/core/engine-scope.ts';
 import { withoutCallerAccess } from '../../src/core/search/private-visibility.ts';
 import { attachShadowParts, type AttachedShadow, type AttachShadowDeps } from '../../src/shadow/attach.ts';
 import { runShadowChild, type ShadowChildDeps } from '../../src/shadow/child.ts';
@@ -65,6 +66,11 @@ export interface RigOptions {
   attach?: Partial<AttachShadowDeps>;
   /** Shadow state the rig attaches with (default: a PGLite primary, started_at 'x'). */
   state?: Record<string, unknown>;
+  /**
+   * Run the child outside every engine scope, as a real child process is. The rig spawns its in-process child lazily, from
+   * the first sampled read, so without this the child keeps that read's engine scope for its whole life.
+   */
+  isolatedChild?: boolean;
 }
 
 export async function startRig(opts: RigOptions): Promise<Rig> {
@@ -93,12 +99,13 @@ export async function startRig(opts: RigOptions): Promise<Rig> {
     procs.push(proc);
     const write = stdin.write.bind(stdin) as (chunk: unknown, ...rest: unknown[]) => boolean;
     (stdin as unknown as { write: typeof write }).write = (chunk: unknown, ...rest: unknown[]) => { if (String(chunk).startsWith('{"t":"answer"')) control.answers.push(String(chunk)); return write(chunk, ...rest); };
-    childDone = withoutCallerAccess(() => runShadowChild(dir, {
+    const isolate = <T,>(fn: () => T): T => (o.isolatedChild ? runInEngineScope(undefined, fn) : fn());
+    childDone = isolate(() => withoutCallerAccess(() => runShadowChild(dir, {
       input: stdin, writeControl: (line) => { control.fromChild.push(line); stdout.write(line); }, heartbeatMs: 60_000, childId: 'rig',
       loadAddon: async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never }),
       addonSha256: () => 'a'.repeat(64), capabilities: () => ['pages'], readinessPolicyHash: () => 'p1',
       openEngine: () => engine as never, session: options.env?.GBRAIN_SHADOW_SESSION, onRow: (row) => { (row.rerun === 'pending' ? waiting : seen).push({ ...row }); }, ...o.child,
-    })); // a real child is another process: it inherits no caller record from the writer's async context
+    }))); // a real child is another process: it inherits no caller record from the writer's async context
     return proc as unknown as ChildProcess;
   }) as never;
   const state = o.state ?? { version: 1, enabled: true, started_at: 'x', sample_rate: 1, queue_bound: 64, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' };
