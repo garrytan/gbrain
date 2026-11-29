@@ -19,7 +19,8 @@
  * - A failed allocator check is on disk, durably, before it is acknowledged, and later writes stay durable.
  * - The write that consumes a seal is durable while the file holds a mismatch, a failed probe or a failed allocator check.
  * - A client promoted to store owner holds a full obligation, as a new owner session does: coverage is invalid until a
- *   full pass that started after the promotion.
+ *   full pass that started after the promotion. That invalid coverage is on disk, durably, the moment the promotion is
+ *   seen (before the store opens); a failed write is retried, durably and unthrottled, by every later write.
  * Regression it catches: an acknowledged mismatch lost to the one-second write throttle, erased by a promoted owner's
  * first write, or hidden by a row committed before its mismatch was recorded. Existing seal tests cover only the lag
  * evidence across a promotion.
@@ -523,5 +524,52 @@ describe('a client promoted to store owner holds a full obligation, as a new own
     // A full pass that started after it does.
     await b.ask('watermark', { valid: true, since: 1_500 });
     expect(readFollowerFile(dir)!.watermark.valid).toBe(true);
+  });
+
+  /** An owner whose valid coverage is on disk, and a client started then whose store never opens (it is opening when killed). */
+  async function promotedWhileOpening(): Promise<{ dir: string; child: FollowChild; promote: () => void }> {
+    const dir = brain();
+    const a = session(dir);
+    await a.ask('watermark', { valid: true, since: 1_500 });
+    expect(readFollowerFile(dir)!.watermark.valid).toBe(true);
+    let promoted = false;
+    const child = new FollowChild({ dir, store: () => new Promise<FollowStore | null>(() => {}), owner: () => promoted, writeControl: () => {}, now: () => 1_000 });
+    return { dir, child, promote: () => { promoted = true; } };
+  }
+  const coverage = (dir: string) => buildFollowStatus(dir, STATE, new Date(5_000)).follower.coverage_watermark;
+
+  test('writes its invalid coverage to disk, durably, the moment it is promoted: killed while its store opens, follower.json and status both say not valid', async () => {
+    const { dir, child, promote } = await promotedWhileOpening();
+    const real = followStatus.writeFollowerFile;
+    const calls: boolean[] = [];
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { calls.push(o?.durable === true); real(d, f, o); });
+    try {
+      promote();
+      child.handle({ t: 'rpc', id: 1, method: 'factCheck', args: factCheck(SAME) });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      // Killed here: the store never opened, no answer, no tick, no close.
+      expect(calls[0]).toBe(true);
+      expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, invalidated_reason: 'owner_promoted' });
+      expect(coverage(dir).valid).toBe(false);
+    } finally { spy.mockRestore(); }
+  });
+
+  test('when that write fails it never reports valid, and every later write is durable and unthrottled until one lands', async () => {
+    const { dir, child, promote } = await promotedWhileOpening();
+    const real = followStatus.writeFollowerFile;
+    const calls: boolean[] = [];
+    const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation(ENOSPC);
+    try {
+      promote();
+      child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages', committed_at: 900 } as never);
+      await child.pending();
+      spy.mockImplementation((d, f, o) => { calls.push(o?.durable === true); real(d, f, o); });
+      // The next write is an unforced one inside the one-second throttle (the clock stands still): it still goes out, flushed.
+      child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 } as never);
+      await child.pending();
+      expect(calls).toEqual([true]);
+      expect(readFollowerFile(dir)!.watermark).toMatchObject({ valid: false, invalidated_reason: 'owner_promoted' });
+      expect(coverage(dir).valid).toBe(false);
+    } finally { spy.mockRestore(); }
   });
 });
