@@ -348,7 +348,7 @@ readReferrerGroupRows	link_temporal	yes	5	no	yes	yes	serves
 readReferrerPageDetails	link_temporal	yes	4	no	yes	yes	serves
 readPageReferenceDate	link_temporal	yes	2	no	yes	yes	serves
 readReferrerTargetCounts	link_temporal	yes	4	no	yes	yes	serves
-listReferrerTargetSources	link_temporal	yes	4	no	yes	yes	serves
+listReferrerTargetSources	link_temporal	yes	7	no	yes	yes	serves
 countReferrerRows	link_temporal	yes	7	no	yes	yes	serves
 readReferrerRows	link_temporal	yes	7	no	yes	yes	serves
 readReferrerRecordCandidates	link_temporal	yes	3	no	yes	yes	serves

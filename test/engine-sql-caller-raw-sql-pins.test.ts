@@ -901,6 +901,12 @@ const PINS: Pin[] = [
     case: { method: 'listReferrerTargetSources', variant: 'default', run: e => e.listReferrerTargetSources('companies/acme-example', ['default', 'other']) },
     texts: ['SELECT source_id FROM pages WHERE slug = $1 AND source_id = ANY($2::text[]) AND deleted_at IS NULL'],
   },
+  {
+    // The caller-filtered lookup that ops/backlinks-paged.ts ran through executeRaw at c98d7f8f80 (PR 10558), now this member.
+    from: 'src/core/ops/backlinks-paged.ts:57 targetSource excludePrivate (at c98d7f8f80)',
+    case: { method: 'listReferrerTargetSources', variant: 'excludePrivate', run: e => e.listReferrerTargetSources('companies/acme-example', ['default', 'other'], { excludePrivate: true }) },
+    texts: () => [`SELECT p.source_id FROM pages p WHERE p.slug = $1 AND p.source_id = ANY($2::text[]) AND p.deleted_at IS NULL AND ${privatePagesFilterForCaller('p')}`],
+  },
   ...([[false, false], [true, true]] as const).map(([excludePrivate, floored]): Pin => ({
     from: 'src/core/mentions/referrers.ts:143 readReferrerPage count (with referrersCte at mentions/referrers-sql.ts:43; lines at 97bf5544dd)',
     case: {
