@@ -84,6 +84,9 @@ export const CONNECTOR_SYNC_STATEMENTS = {
   // A held item's failed receipt with no recovery record (writeHeldRetryPointer).
   held_failed_receipt: { kind: 'read', sql: `SELECT request_id::text AS request_id,source_id,principal_id,principal_kind,intent
       FROM persistence_requests WHERE request_id=$1::uuid AND source_id=$2 AND state IN ('failed','conflict') AND recovery IS NULL` },
+  // Slice 5: the connector retry approval (connector-sync.ts). The bound worktree row is held shared while the failed
+  // write is re-approved; worktree_lock is the exclusive form.
+  worktree_shared: { kind: 'read', sql: 'SELECT id FROM persistence_worktrees WHERE id=$1::uuid FOR SHARE' },
   // Whether the source is strict (canonical: git); the shared form holds the row inside a publication (git-door.ts).
   source_canonical_git: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1` },
   source_canonical_git_shared: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1 FOR SHARE` },

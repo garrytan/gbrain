@@ -488,3 +488,16 @@ describe('the connector item holds statements on a Rust brain', () => {
     return out;
   });
 });
+
+describe('the connector retry approval statements on a Rust brain', () => {
+  parityTest('the shared hold on the bound worktree answers an existing worktree only, inside the approval transaction', {
+    methods: ['runSyncStatement', 'transaction'],
+    timeout: 180_000,
+  }, async (engine, backend) => withManagedBrain(engine, backend, async worktree => {
+    const held = (id: string) => engine.transaction(tx => tx.runSyncStatement<{ id: string }>('worktree_shared', [id]))
+      .then(rows => rows.map(r => r.id === worktree ? 'the worktree' : r.id));
+    const out = { bound: await held(worktree), upper: await held(worktree.toUpperCase()), unknown: await held(NO_WORKTREE) };
+    expect(out).toEqual({ bound: ['the worktree'], upper: ['the worktree'], unknown: [] });
+    return out;
+  }));
+});
