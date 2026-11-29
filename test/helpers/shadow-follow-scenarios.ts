@@ -1104,6 +1104,25 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(pass.repaired_rows).toBe(0);
       } finally { await r.close(); }
     }, 90_000);
+
+    // Readiness asks for three consecutive clean full passes. A full pass whose rewrite moved rows aside restored nothing, so it
+    // must not count, and the one after it that moves none is the first clean one.
+    test('a full pass whose rewrite displaced rows is not a clean pass: it ends with restore_displaced, and the next one is the first clean pass', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        const out = await r.rpc<T>(method, args);
+        return method === 'replaceInterval' && args?.relation === 'tags' ? { ...(out as object), displaced: 1 } as T : out;
+      };
+      try {
+        const pass = await new Reconciler({ dir: r.dir, reads: base, rpc, follower: r.follower }).run('full');
+        expect(status(r).reconcile).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+        expect(pass.error).toBe('restore_displaced');
+        await tick();
+        expect((await r.reconciler.run('full')).error).toBeUndefined();
+        expect(status(r).reconcile).toMatchObject({ state: 'ok', consecutive_clean_full_passes: 1 });
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
   });
 
   describe('managed brain', () => {
