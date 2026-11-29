@@ -146,6 +146,7 @@ impl KvWrite for Spy {
 /// Every wrapper of the write handle chain forwards the four special primitives to the inner
 /// handle, with no read and no put of its own. This runs on the chain `Store::write` builds, so a
 /// wrapper added inside it later (`IndexingWriter(FlaggingWriter(inner))`) must forward them too.
+/// The one read is the chain's own engine swap fence check, which runs once before any wrapper.
 #[test]
 fn the_write_chain_forwards_the_special_primitives() {
     let mut spy = Spy::default();
@@ -161,7 +162,10 @@ fn the_write_chain_forwards_the_special_primitives() {
         spy.calls,
         ["allocate", "raise_counter", "add_i64", "counter_below"]
     );
-    assert!(spy.reads.borrow().is_empty());
+    assert_eq!(
+        *spy.reads.borrow(),
+        vec![keys::meta(crate::swap_fence::SWAP_FENCE_RECORD)]
+    );
 }
 
 /// The four counter calls reach the inner handle's own method, not the trait default: a
