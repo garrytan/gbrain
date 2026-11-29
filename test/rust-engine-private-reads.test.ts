@@ -23,12 +23,19 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import type { TimelineOpts } from '../src/core/types.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { loadRustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { remoteCallerAccess } from '../src/core/access/caller.ts';
+import { addMember } from '../src/core/access/members.ts';
+import { dispatchToolCall } from '../src/mcp/dispatch.ts';
+import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
+import { withEngineScope } from '../src/core/engine-scope.ts';
 import { chunk, seedPage } from './engine-parity/chunk-fixtures.ts';
+import { renderFactsTable } from '../src/core/facts-fence.ts';
 import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { ALICE } from './helpers/shadow-checks-scenarios.ts';
 import { seedInto } from './helpers/shadow-seed-fixture.ts';
@@ -49,6 +56,9 @@ const ATOM = 'atoms/derived';
 const HUB = 'notes/hub';
 const QUARANTINED = 'notes/quarantined';
 const GONE = 'notes/gone';
+/** A page only alice-example reads (readable_by); its text skips the keyword, so the keyword counts stay as they were. */
+const ALICE_ONLY = 'notes/alice-only';
+const ALICE_TEXT = 'Alice only plan canaryalicepage';
 /** The values a production read sends beside excludePrivate (readPolicyOpts); none of these members reads them. */
 const UNREAD = { requireSafeChunks: true, takesHoldersAllowList: [] as string[] };
 
@@ -79,6 +89,8 @@ beforeAll(async () => {
     await primary.addTimelineEntry(slug, { date: '2026-03-02', source: 'meeting', summary: `second event of ${slug}` });
   }
   await primary.softDeletePage(GONE);
+  await seedPage(primary, { slug: ALICE_ONLY, input: { type: 'note', title: 'Alice only', compiled_truth: ALICE_TEXT, timeline: '', frontmatter: { readable_by: ['member:alice-example'] } }, chunks: [chunk(0, ALICE_TEXT)] });
+  await primary.addTimelineEntry(ALICE_ONLY, { date: '2026-03-03', source: 'meeting', summary: 'alice only event canaryaliceevent' });
   const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
   const { storePath } = await seedInto(primary, addon, dir, 'pglite');
   rust = openRustEngine({ addon, databasePath: storePath });
@@ -139,9 +151,15 @@ describe('the page, link, timeline and keyword-count reads under excludePrivate 
       const error = await (async () => run())().then(() => null, (e: unknown) => e as { code?: string; message?: string });
       return { code: error?.code, message: error?.message };
     };
+    // A record the store does not model (an owner read, a lineage grant, a labelled-only grant) refuses.
+    const WIDER: Array<[string, Record<string, unknown>]> = [
+      ['owner', { ...ALICE, owner: true }], ['lineage', { ...ALICE, lineage: true }], ['labelledOnly', { ...ALICE, labelledOnly: true }],
+    ];
     for (const read of READS) {
-      const got = await withCallerAccess(ALICE as never, () => refusal(() => read.run(rust as unknown as BrainEngine, { excludePrivate: true })));
-      expect({ op: read.op, code: got.code }).toEqual({ op: read.op, code: 'engine_capability_missing' });
+      for (const [kind, record] of WIDER) {
+        const got = await withCallerAccess(record as never, () => refusal(() => read.run(rust as unknown as BrainEngine, { excludePrivate: true })));
+        expect({ op: read.op, kind, code: got.code }).toEqual({ op: read.op, kind, code: 'engine_capability_missing' });
+      }
     }
     const refused: Array<[string, () => Promise<unknown>, string]> = [
       ['getTimeline', () => rust.getTimeline(OPEN, { minTrust: 'unknown' } as never), 'minTrust'],
@@ -193,11 +211,23 @@ describe('the timeline eligibility policy on a Rust brain', () => {
     };
     // Receipts are not seeded into the store (seed/not_copied.rs), so each engine records its own.
     await primary.upsertWriteGateReceipt(receipt);
-    await (rust.openStore('test').brain as unknown as { upsertWriteGateReceipt(input: unknown): Promise<number> }).upsertWriteGateReceipt(receipt);
     expect(await both(HUB, {})).toEqual(two(HUB));
     expect(await both(HUB, { eligibility: {} })).toEqual(two(HUB)); // a flag alone hides nothing
-    expect(await both(HUB, { eligibility: { suppressFlagged: true } })).toEqual([`second event of ${HUB}`]);
-    expect(await both(HUB, { eligibility: { suppressFlagged: true, floor: 'unknown' }, excludePrivate: true })).toEqual([`second event of ${HUB}`]);
+    // A seeded store holds none of the primary's receipts (seed/not_copied.rs), so it would serve the flagged entry the
+    // primary hides: the member refuses suppressFlagged rather than answer wrong, and the shadow records the refusal.
+    expect((await primary.getTimeline(HUB, { eligibility: { suppressFlagged: true } })).map((e) => e.summary)).toEqual([`second event of ${HUB}`]);
+    for (const opts of [{ eligibility: { suppressFlagged: true } }, { eligibility: { suppressFlagged: true, floor: 'unknown' }, excludePrivate: true }] as TimelineOpts[]) {
+      const error = await rust.getTimeline(HUB, opts).then(() => null, (e: unknown) => e as { code?: string; message?: string });
+      expect({ code: error?.code, message: error?.message }).toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('eligibility.suppressFlagged') });
+    }
+    // The shadow records the refusal under its own name, so the swap report counts it apart (evidence.ts uncomparable_by_reason).
+    const rig = await startRig({ primary, isolatedChild: true });
+    try {
+      rig.rust.getTimeline = (...args: unknown[]) => (rust.getTimeline as (...a: unknown[]) => unknown)(...args);
+      await rig.engine.getTimeline(HUB, { eligibility: { suppressFlagged: true } });
+      const [row] = await rig.finish(1);
+      expect(row).toMatchObject({ op: 'getTimeline', outcome: 'capability_missing', reason: expect.stringMatching(/:suppress_flagged_unseeded$/) });
+    } finally { rig.cleanup(); }
   });
 });
 
@@ -208,6 +238,27 @@ describe('a shadow sample of each read under excludePrivate', () => {
       try {
         rig.rust[read.op] = (...args: unknown[]) => (rust as unknown as Record<string, (...a: unknown[]) => unknown>)[read.op]!(...args);
         await read.run(rig.engine, { excludePrivate: true, ...UNREAD });
+        const [row] = await rig.finish(1);
+        expect(row).toMatchObject({ op: read.op, outcome: 'match', private_read: true });
+        expect(rig.stoppedBy).toBeNull();
+      } finally { rig.cleanup(); }
+    });
+  }
+});
+
+describe('a shadow sample of each read by a remote caller', () => {
+  // A remote read (MCP) runs inside the caller record remoteCallerAccess builds, under the primary's engine scope, and
+  // the child replays the Rust read under that same record. An unbound credential's record (no member, no grant) must
+  // compare like a read with no record.
+  for (const read of READS) {
+    withAddon(`${read.op}: an unbound remote caller's sample is a match with the private-read marker`, async () => {
+      const rig = await startRig({ primary, isolatedChild: true });
+      try {
+        rig.rust[read.op] = (...args: unknown[]) => (rust as unknown as Record<string, (...a: unknown[]) => unknown>)[read.op]!(...args);
+        await withEngineScope(primary, async () => {
+          const access = await remoteCallerAccess(primary, undefined, undefined, 'http', null, undefined, true);
+          await withCallerAccess(access, () => read.run(rig.engine, { excludePrivate: true, ...UNREAD }));
+        });
         const [row] = await rig.finish(1);
         expect(row).toMatchObject({ op: read.op, outcome: 'match', private_read: true });
         expect(rig.stoppedBy).toBeNull();
@@ -256,4 +307,221 @@ describe('a read with no private-page policy sends the store what it sent before
     expect(local.calls).toEqual(bare.calls);
     expect(bare.calls.length).toBeGreaterThan(0);
   });
+});
+
+describe('a remote MCP read on a brain with members: the shadow compares it, and a non-owner caller sees no page it may not read', () => {
+  // Runs last: adding members makes the brain restricted for every later remote record. Each call goes through the real
+  // MCP dispatch (remoteCallerAccess, withCallerAccess), on the shadow-wrapped primary; the child replays each read on the
+  // Rust brain under the caller's record, schema version included.
+  const call = async (rig: Awaited<ReturnType<typeof startRig>>, tool: string, params: Record<string, unknown>, member?: string) => {
+    const out = await dispatchToolCall(rig.engine, tool, params, { remote: true, transport: 'stdio', sourceId: 'default', ...(member ? { stdioMember: member } : {}) });
+    return out.content.map((c) => c.text).join('\n');
+  };
+  const rigFor = async () => {
+    const rig = await startRig({ primary, isolatedChild: true });
+    for (const read of READS) rig.rust[read.op] = (...args: unknown[]) => (rust as unknown as Record<string, (...a: unknown[]) => unknown>)[read.op]!(...args);
+    return rig;
+  };
+  beforeAll(async () => {
+    if (!HAVE_ADDON) return;
+    await addMember(primary, 'alice-example');
+    await addMember(primary, 'bob-example');
+    __resetPrivateVisibilityCacheForTests();
+  });
+
+  withAddon('bob-example reads neither alice-example\'s page nor a private page, and the Rust brain hides them too (match)', async () => {
+    const rig = await rigFor();
+    try {
+      expect(await call(rig, 'get_page', { slug: ALICE_ONLY }, 'bob-example')).not.toContain('canaryalicepage');
+      expect(await call(rig, 'get_page', { slug: SECRET }, 'bob-example')).not.toContain('Secret note');
+      expect(await call(rig, 'get_timeline', { slug: ALICE_ONLY }, 'bob-example')).not.toContain('canaryaliceevent');
+      const listed = await call(rig, 'list_pages', { limit: 100 }, 'bob-example');
+      for (const slug of [ALICE_ONLY, SECRET, ATOM]) expect({ slug, listed: listed.includes(slug) }).toEqual({ slug, listed: false });
+      expect(listed).toContain(OPEN);
+      const rows = await rig.finish(4);
+      expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, private_read: r.private_read }))).toEqual([
+        { op: 'getPage', outcome: 'match', private_read: true }, { op: 'getPage', outcome: 'match', private_read: true },
+        { op: 'getTimeline', outcome: 'match', private_read: true },
+        // list_pages asks for list columns only (listColumnsOnly), which the store does not build yet: refused, not served.
+        { op: 'listPages', outcome: 'capability_missing', private_read: true },
+      ]);
+      expect(rig.stoppedBy).toBeNull();
+    } finally { rig.cleanup(); }
+  });
+
+  withAddon('under bob-example\'s record the Rust brain itself returns no page bob may not read', async () => {
+    const access = await withEngineScope(primary, () => remoteCallerAccess(primary, undefined, undefined, 'stdio', null, 'bob-example', true));
+    expect(access.identity).toContain('member:bob-example');
+    expect(access.owner).toBe(false);
+    for (const slug of [ALICE_ONLY, SECRET, ATOM]) {
+      const got = await withCallerAccess(access, () => rust.getPage(slug, { excludePrivate: true }));
+      expect({ slug, got }).toEqual({ slug, got: null });
+    }
+    const listed = await withCallerAccess(access, () => rust.listPages({ limit: 100, sort: 'slug', excludePrivate: true }));
+    expect(listed.map((p) => p.slug)).not.toEqual(expect.arrayContaining([ALICE_ONLY]));
+    expect(bytes(listed)).toBe(bytes(await withEngineScope(primary, () => withCallerAccess(access, () => primary.listPages({ limit: 100, sort: 'slug', excludePrivate: true })))));
+  });
+
+  withAddon('alice-example reads her own page\'s timeline on both engines (match), and no private page\'s', async () => {
+    const rig = await rigFor();
+    try {
+      expect(await call(rig, 'get_timeline', { slug: ALICE_ONLY }, 'alice-example')).toContain('canaryaliceevent');
+      expect(await call(rig, 'get_timeline', { slug: SECRET }, 'alice-example')).not.toContain('first event of');
+      const rows = await rig.finish(2);
+      expect(rows.map((r) => ({ op: r.op, outcome: r.outcome, private_read: r.private_read }))).toEqual([
+        { op: 'getTimeline', outcome: 'match', private_read: true }, { op: 'getTimeline', outcome: 'match', private_read: true },
+      ]);
+    } finally { rig.cleanup(); }
+  });
+});
+
+describe('a brain with an owner-only source: the child renders the caller\'s owner-only form, never the closed one', () => {
+  // The owner-only form a read renders depends on the brain's schema version (owner-only.ts): `lineage` hides only a
+  // page of an owner-only source (or synthesized from one), `closed` hides every page once the brain has one. A remote
+  // record carries its version (remotePolicy.schemaVersion); the child has no engine scope, so a record without it would
+  // render `closed` there and the Rust brain would hide a public page the primary serves.
+  const VAULT = 'notes/vault-only';
+  const PUBLIC = 'notes/public';
+  let dir2 = '';
+  let primary2: PGLiteEngine;
+  let rust2: RustEngine;
+  beforeAll(async () => {
+    if (!HAVE_ADDON) return;
+    dir2 = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-vault-'));
+    primary2 = new PGLiteEngine();
+    await primary2.connect({ engine: 'pglite', database_path: join(dir2, 'primary') } as never);
+    await primary2.initSchema();
+    await primary2.executeRaw(`INSERT INTO sources (id, name, config) VALUES ('vault', 'vault', $1::text::jsonb) ON CONFLICT (id) DO NOTHING`, [JSON.stringify({ owner_only: true })]);
+    const put = (slug: string, sourceId: string) => seedPage(primary2, { slug, input: { type: 'note', title: slug, compiled_truth: `${slug} ${Q} ledger`, timeline: '', frontmatter: {} }, chunks: [chunk(0, `${slug} ${Q} ledger`)] }, { sourceId });
+    await put(PUBLIC, 'default');
+    await put(VAULT, 'vault');
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const { storePath } = await seedInto(primary2, addon, dir2, 'pglite');
+    rust2 = openRustEngine({ addon, databasePath: storePath });
+    await rust2.connect({ engine: 'pglite', database_path: storePath } as never);
+  }, 180_000);
+  afterAll(async () => {
+    if (!HAVE_ADDON) return;
+    await rust2?.disconnect().catch(() => undefined);
+    await primary2?.disconnect().catch(() => undefined);
+    rmSync(dir2, { recursive: true, force: true });
+  });
+
+  const VAULT_READS: Read[] = [
+    { op: 'getPage', run: (e, x) => e.getPage(PUBLIC, { ...x }), slugs: (r) => (r ? [(r as { slug: string }).slug] : []) },
+    { op: 'listPages', run: (e, x) => e.listPages({ limit: 100, sort: 'slug', ...x }), slugs: pages },
+    { op: 'countKeywordPages', run: (e, x) => e.countKeywordPages(Q, { ...x }), slugs: (r) => Array.from({ length: Number(r) }, () => '?') },
+  ];
+  for (const read of VAULT_READS) {
+    withAddon(`${read.op}: a remote caller's sample keeps the public page and hides the owner-only one on both engines (match)`, async () => {
+      const rig = await startRig({ primary: primary2, isolatedChild: true });
+      try {
+        rig.rust[read.op] = (...args: unknown[]) => (rust2 as unknown as Record<string, (...a: unknown[]) => unknown>)[read.op]!(...args);
+        const served = await withEngineScope(primary2, async () => {
+          const access = await remoteCallerAccess(primary2, undefined, undefined, 'http', null, undefined, true);
+          expect(typeof access.remotePolicy?.schemaVersion).toBe('number');
+          return withCallerAccess(access, () => read.run(rig.engine, { excludePrivate: true }));
+        });
+        expect(read.slugs(served).length).toBeGreaterThan(0); // the public page reads: the primary rendered the lineage form
+        if (read.op !== 'countKeywordPages') expect(read.slugs(served)).not.toContain(VAULT);
+        const [row] = await rig.finish(1);
+        expect(row).toMatchObject({ op: read.op, outcome: 'match', private_read: true });
+        expect(row!.rust_rows).toBe(row!.primary_rows); // a match: the Rust brain served the public page too
+      } finally { rig.cleanup(); }
+    });
+  }
+
+  withAddon('getTimeline: a callerless sample refuses under its own name, as the store keeps no timeline-row lineage (owner_only_lineage)', async () => {
+    const rig = await startRig({ primary: primary2, isolatedChild: true });
+    try {
+      rig.rust.getTimeline = (...args: unknown[]) => (rust2.getTimeline as (...a: unknown[]) => unknown)(...args);
+      await withEngineScope(primary2, () => rig.engine.getTimeline(PUBLIC, { excludePrivate: true }));
+      const [row] = await rig.finish(1);
+      expect(row).toMatchObject({ op: 'getTimeline', outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:owner_only_lineage$/) });
+    } finally { rig.cleanup(); }
+  });
+
+  for (const read of VAULT_READS) {
+    withAddon(`${read.op}: a callerless sample in the primary's engine scope compares under the same owner-only form (match)`, async () => {
+      const rig = await startRig({ primary: primary2, isolatedChild: true });
+      try {
+        rig.rust[read.op] = (...args: unknown[]) => (rust2 as unknown as Record<string, (...a: unknown[]) => unknown>)[read.op]!(...args);
+        const served = await withEngineScope(primary2, () => read.run(rig.engine, { excludePrivate: true }));
+        const [row] = await rig.finish(1);
+        expect(read.slugs(served).length).toBeGreaterThan(0); // the public page reads: the primary rendered the lineage form
+        expect(row).toMatchObject({ op: read.op, outcome: 'match', private_read: true });
+        expect(row!.rust_rows).toBe(row!.primary_rows);
+      } finally { rig.cleanup(); }
+    });
+  }
+});
+
+describe('a page with a withdrawal or a purge: the Rust brain does not overlay them, so a private read refuses', () => {
+  // PGLite overlays a page's withdrawals and the source's `*` purges on the text getPage returns (page-state/snapshot.ts);
+  // the store reports them in the snapshot but returns the stored text.
+  const WITHDRAWN = 'people/dana-example';
+  const PURGED = 'people/erin-example';
+  const body = (gone: string, kept: string) => `Prose.\n\n${renderFactsTable([
+    { rowNum: 1, claim: gone, kind: 'fact', confidence: 1, visibility: 'world', notability: 'high', active: true },
+    { rowNum: 2, claim: kept, kind: 'fact', confidence: 1, visibility: 'world', notability: 'high', active: true },
+  ] as never)}\n\nMore prose.`;
+  let dir3 = '';
+  let primary3: PGLiteEngine;
+  let rust3: RustEngine;
+  beforeAll(async () => {
+    if (!HAVE_ADDON) return;
+    dir3 = mkdtempSync(join(tmpdir(), 'gbrain-rust-private-reads-withdrawn-'));
+    primary3 = new PGLiteEngine();
+    await primary3.connect({ engine: 'pglite', database_path: join(dir3, 'primary') } as never);
+    await primary3.initSchema();
+    await primary3.putPage(WITHDRAWN, { type: 'person', title: 'Dana', compiled_truth: body('Withdrawn world claim', 'Kept world claim') });
+    await primary3.putPage(PURGED, { type: 'person', title: 'Erin', compiled_truth: body('Globally purged claim', 'Kept claim two') });
+    await primary3.executeRaw("INSERT INTO fact_withdrawals(source_id, visibility, subject, fact_hash) VALUES ('default', 'world', $2, gbrain_fact_fingerprint($1))", ['Withdrawn world claim', WITHDRAWN]);
+    await primary3.executeRaw("INSERT INTO fact_purges(source_id, visibility, subject, fact_hash, request_id, actor, reason) VALUES ('default', 'world', '*', gbrain_fact_fingerprint($1), gen_random_uuid(), 'test', 'test')", ['Globally purged claim']);
+    const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const { storePath } = await seedInto(primary3, addon, dir3, 'pglite');
+    rust3 = openRustEngine({ addon, databasePath: storePath });
+    await rust3.connect({ engine: 'pglite', database_path: storePath } as never);
+  }, 180_000);
+  afterAll(async () => {
+    if (!HAVE_ADDON) return;
+    await rust3?.disconnect().catch(() => undefined);
+    await primary3?.disconnect().catch(() => undefined);
+    rmSync(dir3, { recursive: true, force: true });
+  });
+
+  withAddon('getPage under excludePrivate refuses a page with a withdrawal and a source with a purge; without it, the stored page reads as before', async () => {
+    for (const slug of [WITHDRAWN, PURGED]) {
+      const error = await rust3.getPage(slug, { excludePrivate: true }).then(() => null, (e: unknown) => e as { code?: string; message?: string });
+      expect({ code: error?.code, message: error?.message }).toMatchObject({ code: 'engine_capability_missing', message: expect.stringContaining('withdrawals or purges') });
+      expect((await rust3.getPage(slug))?.slug).toBe(slug);
+    }
+  });
+
+  withAddon('a private sample of such a page is recorded under its own name (withdrawal_overlay)', async () => {
+    const rig = await startRig({ primary: primary3, isolatedChild: true });
+    try {
+      rig.rust.getPage = (...args: unknown[]) => (rust3.getPage as (...a: unknown[]) => unknown)(...args);
+      await rig.engine.getPage(PURGED, { excludePrivate: true });
+      const [row] = await rig.finish(1);
+      expect(row).toMatchObject({ op: 'getPage', outcome: 'capability_missing', private_read: true, reason: expect.stringMatching(/:withdrawal_overlay$/) });
+    } finally { rig.cleanup(); }
+  });
+
+  // The probe for the read without excludePrivate (served on master too): the overlay changes the primary's text and not
+  // the store's, so the two answers differ and the sample is never a match. The gap shows as a difference, never as a
+  // false match.
+  for (const slug of [WITHDRAWN, PURGED]) {
+    withAddon(`a sample without excludePrivate of ${slug} differs, never a match`, async () => {
+      expect((await primary3.getPage(slug))!.compiled_truth).not.toBe((await rust3.getPage(slug))!.compiled_truth);
+      const rig = await startRig({ primary: primary3, isolatedChild: true });
+      try {
+        rig.rust.getPage = (...args: unknown[]) => (rust3.getPage as (...a: unknown[]) => unknown)(...args);
+        await rig.engine.getPage(slug);
+        const [row] = await rig.finish(1);
+        expect(row).toMatchObject({ op: 'getPage', mismatch: 'diff' });
+        expect(row!.outcome).not.toBe('match');
+      } finally { rig.cleanup(); }
+    });
+  }
 });

@@ -24,6 +24,7 @@
 import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { PageInput } from '../../src/core/types.ts';
+import { namedRefusalOf } from '../../src/core/rust-engine/errors.ts';
 import { withEngineScope } from '../../src/core/engine-scope.ts';
 import { noteSchemaVersion } from '../../src/core/migrate-pending.ts';
 import { LATEST_SCHEMA_VERSION } from '../../src/core/schema-migrations/latest.generated.ts';
@@ -522,8 +523,12 @@ describe('the Rust arm serves each member and returns exactly the pages PGLite l
     const engine = rust.engine;
     const seeded = await seedBrain(engine, 'rust');
     for (const r of READERS) {
-      const served = await inBrainScope('rust', () => r.run(engine, seeded, { excludePrivate: true }));
-      expect({ member: r.member, served }).toEqual({ member: r.member, served: visibleView(r) });
+      const served = await inBrainScope('rust', () => r.run(engine, seeded, { excludePrivate: true }))
+        .catch((e: unknown) => ({ refused: namedRefusalOf(e) ?? (e as Error).message }));
+      // This brain holds an owner-only source, so the lineage form of getTimeline needs the timeline-row lineage the store
+      // does not keep: the member refuses under its own name rather than serve a row the SQL would hide.
+      const expected = r.member === 'getTimeline' ? { refused: 'owner_only_lineage' } : visibleView(r);
+      expect({ member: r.member, served }).toEqual({ member: r.member, served: expected });
       const closed = await r.run(engine, seeded, { excludePrivate: true });
       expect({ member: r.member, closed }).toEqual({ member: r.member, closed: [] });
     }

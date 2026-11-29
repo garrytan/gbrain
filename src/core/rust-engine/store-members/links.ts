@@ -43,7 +43,7 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
  */
 function linkScope(member: 'getLinks' | 'getBacklinks', opts: LinkReadScope | undefined): Record<string, unknown> {
   const scope = takeOptions(member, opts, ['sourceId', 'sourceIds'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
-  const excludePrivate = storePagePolicy(member, opts?.excludePrivate);
+  const excludePrivate = storePagePolicy(member, opts?.excludePrivate, { callerReaders: true, callerRecord: true });
   return { ...scope, ...(excludePrivate ? { excludePrivate } : {}) };
 }
 

@@ -58,6 +58,14 @@ export interface StorePrivacyPolicy {
   ownerOnly: StoreOwnerOnly;
   /** The remote floor (`remoteProvenanceFloorSql`): the provenance page only, with no entity or holding-page gate. */
   provenanceOnly?: boolean;
+  /** A caller record's short member-access form (`CallerAccess.restricted` false); privacy.rs `open`. */
+  open?: boolean;
+  /** The folder rules the caller record satisfies (`CallerAccess.satisfiedRuleIds`). */
+  satisfiedRuleIds?: string[];
+  /** The prefixes the caller record reads as nobody (`CallerAccess.folderCoverage`). */
+  folderCoverage?: Array<{ source_id: string; prefix: string }>;
+  /** The policy is a caller record's rendering: its own coverage replaces the store's live pending prefixes. */
+  callerRecord?: boolean;
 }
 
 /**
@@ -177,7 +185,7 @@ function factPolicyFlags(member: string, sql: string): StorePrivacyPolicy {
 export function storePagePolicy(
   member: string,
   excludePrivate: unknown,
-  opts: { callerReaders?: boolean } = {},
+  opts: { callerReaders?: boolean; callerRecord?: boolean } = {},
 ): StorePrivacyPolicy | undefined {
   if (!excludePrivate) return undefined;
   return storePageTextPolicy(member, () => privatePagesFilterForCaller('p'), opts);
@@ -192,7 +200,7 @@ export function storePagePolicy(
 export function storePageTextPolicy(
   member: string,
   rendered: () => string,
-  opts: { callerReaders?: boolean } = {},
+  opts: { callerReaders?: boolean; callerRecord?: boolean } = {},
 ): StorePrivacyPolicy {
   const text = normalizeConceptInputs(rendered());
   const baseline = withoutCallerAccess(() => privatePagesFilterForCaller('p'));
@@ -203,8 +211,39 @@ export function storePageTextPolicy(
     const canonical = withoutCallerAccess(() =>
       withCallerAccess({ ...readers, hidePrivate: true }, () => privatePagesFilterForCaller('p')));
     if (text === normalizeConceptInputs(canonical)) return { ...pagePolicyFlags(member, canonical), ...readers };
+    if (opts.callerRecord && callerStoreRecord(access)) {
+      // A remote caller's record (remoteCallerAccess): its reader identity, grant, folder rules and pending prefixes, in the
+      // short member-access form when the brain is unrestricted. The reference keeps the record's remote policy, whose
+      // schema version picks the owner-only and concept-input forms (readSchemaVersion), so a shadow child with no engine
+      // scope renders the same forms as the request did.
+      const open = access.restricted === false;
+      const folders = {
+        satisfiedRuleIds: [...access.satisfiedRuleIds],
+        folderCoverage: access.folderCoverage.map(c => ({ source_id: c.source_id, prefix: c.prefix })),
+      };
+      const record = withoutCallerAccess(() => withCallerAccess(
+        { ...readers, ...folders, hidePrivate: true, restricted: !open, ...(access.remotePolicy ? { remotePolicy: access.remotePolicy } : {}) },
+        () => privatePagesFilterForCaller('p')));
+      if (text === normalizeConceptInputs(record)) {
+        return {
+          ...pagePolicyFlags(member, record), ...readers, callerRecord: true,
+          ...(folders.satisfiedRuleIds.length ? { satisfiedRuleIds: folders.satisfiedRuleIds } : {}),
+          ...(folders.folderCoverage.length ? { folderCoverage: folders.folderCoverage } : {}),
+          ...(open ? { open: true } : {}),
+        };
+      }
+    }
   }
   refuseMember(member, 'excludePrivate for a caller whose member pages, grants or lineage widen the policy');
+}
+
+/**
+ * Whether `access` is a plain non-owner caller record the store models (privacy.rs `caller_record`): no owner read, no
+ * audience, no actor, no lineage or labelled-only grant, privacy not relaxed. Any other record refuses.
+ */
+function callerStoreRecord(access: ReturnType<typeof currentCallerAccess>): boolean {
+  return !access.owner && !access.lineage && !access.labelledOnly && !access.ownerReadsRestricted && access.hidePrivate
+    && access.audience === null && access.audienceIdentities.length === 0 && access.audienceKindMembers.length === 0 && access.actor === null;
 }
 
 /** The process-setting and owner-only flags of a rendered page policy over `p`. */

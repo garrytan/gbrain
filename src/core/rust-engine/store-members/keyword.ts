@@ -104,7 +104,7 @@ function keywordOptions(member: Member, query: string, opts: (SearchOpts & { tim
   if (PRIVATE_PAGES_MEMBERS.includes(member) && o.excludePrivate) {
     // `buildVisibilityClause`: the page policy, and the safe-chunks rule unless `requireSafeChunks` says otherwise. A caller
     // whose policy is wider than the store's refuses (private-provenance.ts).
-    out.excludePrivate = storePagePolicy(member, o.excludePrivate);
+    out.excludePrivate = storePagePolicy(member, o.excludePrivate, member === 'countKeywordPages' ? { callerReaders: true, callerRecord: true } : {});
     out.requireSafeChunks = o.requireSafeChunks ?? true;
   }
   if (o.detail === 'low') out.detailLow = true;

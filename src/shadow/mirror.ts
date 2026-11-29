@@ -17,6 +17,8 @@ import type { SampleRegistry } from './samples.ts';
 export interface CapturedRead {
   /** The caller-access record the primary read ran under (private-visibility.ts, frozen), absent when there was none; the child runs Rust under it and the policy check judges rows by it. Never written to the ledger. */
   access?: CallerAccess;
+  /** With no `access`: the schema version the primary read rendered its page policy by (its engine scope's); the child replays under it. */
+  schema_version?: number;
   op: string;
   /** Encoded call arguments (plain JSON). */
   args: unknown;
@@ -232,7 +234,7 @@ export class MirrorQueue {
         sid = this.samples?.add({ op: read.op, args: read.args, result: read.result, access: read.access, at: read.at, gen: read.gen, lsn: read.lsn }, 1024);
         line = JSON.stringify({
           t: 'read', id: nextId++, sid, at: read.at, op: read.op, primary_ms: read.primary_ms,
-          args: read.args, result: read.result, access: read.access,
+          args: read.args, result: read.result, access: read.access, ...(read.schema_version !== undefined ? { schema_version: read.schema_version } : {}),
         }) + '\n';
       } catch {
         if (sid) this.samples?.drop(sid);

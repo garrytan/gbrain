@@ -154,6 +154,12 @@ never a pass. With no shadow running, every criterion is `missing`.
    the 10,000 reads and the 100 per operation of criterion 2 start again from zero in the new epoch. Restart every
    gbrain process after upgrading, or shadow counts restart. `get_links` and `get_backlinks` from the tool surface pass
    a page and temporal policy the Rust store does not serve yet, so their remote rows stay `capability_missing`.
+   Some private reads still refuse by name: `getTimeline` with `suppressFlagged` (`suppress_flagged_unseeded`), or on
+   a brain that holds owner-only data (`owner_only_lineage`), and `getPage` on a page with a withdrawal or a source `*`
+   purge (`withdrawal_overlay`). On a brain with an owner-only source, `get_timeline` stays `capability_missing` until
+   the lineage port. Status counts each refusal under `reads.uncomparable_by_reason` (`<capability>:<name>`, or the
+   capability alone), and criterion 2 prints the counts beside `capability_missing_7d`. A callerless read records the
+   schema version it was rendered under, so the shadow child renders the same owner-only form.
 7. Zero fingerprint mismatches, a passed fingerprint probe and a passed allocator verification. When the epoch's fact writes were rechecked only table by table and no fact row was fingerprinted (`fingerprints.relation_level_fact_writes` above zero, `checked_rows` 0), a pass on zero mismatches would prove nothing, so the criterion is `missing` (no evidence) until a fact row is fingerprinted.
 8. Speed: paired bench samples. **Reported, not gating.** D23 (the maintainer's C1 ruling of 2026-11-19) makes the
    speed bar gate only turning Rust on by default, not this opt-in swap. The plan shows the numbers and any loss. The

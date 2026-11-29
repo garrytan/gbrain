@@ -22,13 +22,18 @@ export const readPageSnapshot: StoreMember<[slug: string, opts?: PageSnapshotOpt
 /**
  * `getPage` reads the snapshot (pglite-engine.ts `getPage` → page-state/snapshot.ts). `excludePrivate` is the page
  * policy the snapshot SQL adds (`privatePagesFilterForCaller('p')`); a caller whose policy is wider than the store's
- * refuses (private-provenance.ts).
+ * refuses (private-provenance.ts). PGLite overlays the page's withdrawals and the source's `*` purges on the text it
+ * returns; this member does not, so a read under `excludePrivate` refuses when the snapshot names either, rather than
+ * return text a withdrawal hides. A read without `excludePrivate` still returns the stored text, as before.
  */
 export const getPage: StoreMember<[slug: string, opts?: GetPageOpts], Page | null> = async (brain, slug, opts) => {
   const scope = takeOptions('getPage', opts, READ_SCOPE, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
-  const excludePrivate = storePagePolicy('getPage', opts?.excludePrivate);
+  const excludePrivate = storePagePolicy('getPage', opts?.excludePrivate, { callerReaders: true, callerRecord: true });
   if (excludePrivate) scope.excludePrivate = excludePrivate;
   const snapshot: PageSnapshot | null = await storeCall({ member: 'getPage', slug }, () => brain.readPageSnapshot(slug, scope));
+  if (excludePrivate && snapshot !== null && (snapshot.withdrawals.length > 0 || (snapshot.globalPurges?.count ?? 0) > 0)) {
+    refuseMember('getPage', 'excludePrivate on a page with withdrawals or purges: the store does not overlay them', 'withdrawal_overlay');
+  }
   return snapshot === null ? null : toGetPage(snapshot.page);
 };
 
@@ -80,7 +85,7 @@ export const listPages: StoreMember<[filters?: PageFilters], Page[]> = async (br
   // `excludePrivate` is the page policy of engine-sql/pages.ts (`privatePagesFilterForCaller('p')`); a caller whose
   // policy is wider than the store's refuses (private-provenance.ts).
   const options = takeOptions('listPages', filters, LIST_FILTERS, ['excludePrivate', ...UNREAD_POLICY_KEYS]);
-  const excludePrivate = storePagePolicy('listPages', filters?.excludePrivate === true);
+  const excludePrivate = storePagePolicy('listPages', filters?.excludePrivate === true, { callerReaders: true, callerRecord: true });
   if (excludePrivate) options.excludePrivate = excludePrivate;
   const pages: Page[] = await storeCall({ member: 'listPages' }, () => brain.listPages(options));
   return pages.map((page) => toListPage(page));
