@@ -11,6 +11,8 @@
  * `engine shadow reconcile` that finishes quickly seals too, though its own pool connection was used moments ago.
  * Needs DATABASE_URL and the addon `bun run rust:build` writes; skips without either
  * (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes a missing addon an error).
+ * GBRAIN_TEST_REQUIRE_RUST_ADDON=1, set by the Rust engine workflow's shadow-follow-pg lane that runs this file, makes a
+ * missing addon or database an error too.
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawnSync } from 'node:child_process';
@@ -33,6 +35,14 @@ const BUILT = join(ROOT, 'rust', 'target', 'addon', `gbrain_engine.${TARGET ?? '
 const HAVE_ADDON = TARGET !== null && existsSync(BUILT);
 if (!HAVE_ADDON && process.env.GBRAIN_TEST_RUST_ADDON_REQUIRED === '1') {
   throw new Error(`GBRAIN_TEST_RUST_ADDON_REQUIRED=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+// The Rust engine workflow's shadow-follow-pg lane owns this file (the stress gate leaves it to that lane) and sets
+// GBRAIN_TEST_REQUIRE_RUST_ADDON=1 there: a missing addon or database fails the file at load instead of skipping it.
+if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !HAVE_ADDON) {
+  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !hasDatabase()) {
+  throw new Error('GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but no test database is set; set DATABASE_URL (and GBRAIN_TEST_ALLOW_DATABASE_URL=1)');
 }
 const SESSION_MS = 10_000;
 
@@ -260,18 +270,22 @@ describeIf('short MCP serve sessions on Postgres', () => {
 describeIf('short MCP serve sessions on a Postgres brain with a separate direct pool', () => {
   // An explicit direct URL to the same server, as a Supabase brain derives one: the serving process opens a second pool,
   // and its persistence heartbeat renews on that lane every 10 s, so a direct connection always wrote moments before the
-  // close. It is the process's own: the close must still seal.
-  beforeAll(() => setUp({ GBRAIN_DIRECT_DATABASE_URL: '$BRAIN_URL' }), 120_000);
+  // close. Until the driver proves every direct connection, only the one the pool's probe proved is the process's own
+  // (the lane owner's ruling readiness-10635:1356-PST). The direct pool is pinned at 3 connections (readiness-10635:1503-PST).
+  // The test shows the close refuses the seal while the pool holds unproven connections, and the next session reaches
+  // valid only through its own full pass; it does not prove which backend caused the refusal.
+  beforeAll(() => setUp({ GBRAIN_DIRECT_DATABASE_URL: '$BRAIN_URL', GBRAIN_DIRECT_POOL_SIZE: '3' }), 120_000);
   afterAll(tearDown, 60_000);
 
-  test('a quiet session with a full pass seals at close, and the next quiet session carries it without a pass', async () => {
+  test('a quiet session with a full pass does not seal at close while its direct pool holds connections the probe did not prove, so the next quiet session runs its own pass', async () => {
     const s1 = await serve('dual-one');
     const a = snapshot();
     expect(fullPassesIn(a, s1.from, s1.to).filter((p) => !p.error).length).toBeGreaterThanOrEqual(1);
-    expect(a.seal).toEqual({ outcome: 'sealed', reason: null });
+    expect(a.seal?.outcome).toBe('not_sealed');
+    expect(['other_writer_live', 'other_backend_recent']).toContain(a.seal?.reason ?? '');
     const s2 = await serve('dual-two');
     const b = snapshot();
     expect({ valid: b.valid, reason: b.reason }).toEqual({ valid: true, reason: null });
-    expect(fullPassesIn(b, s2.from, s2.to)).toEqual([]);
+    expect(fullPassesIn(b, s2.from, s2.to).filter((p) => !p.error).length).toBeGreaterThanOrEqual(1);
   }, 90_000);
 });

@@ -2161,12 +2161,15 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   it can switch to with SET ROLE: a NOINHERIT login that writes after `SET ROLE` counts) that is not idle, went idle
   under 61 s ago, or cannot be seen by the reading role (without superuser or `pg_read_all_stats` another role's
   `pg_stat_activity` row has NULL state, transaction id and backend type), because counters show only what the server
-  has flushed. A connection of a read-only role, such as a monitoring agent, is never waited on. The sealing process's
-  own connections are left out only when proven its own: the backend pid of a connection its database driver holds
-  (in its ordinary pool, and in its direct pool on a dual-pool brain when that pool is already open, where the
-  persistence heartbeat renews every 10 s), read before and after the check (the vendored driver's read-only `backend_pids`); its application name alone
-  exempts nothing, and a pool that cannot be proven refuses (`own_backends_unproven`). No seal is written under the same conditions, and not while a
-  connection the writer hooks recorded is still connected, whatever the age of its row: such a writer stays refused while
+  has flushed. A connection of a read-only role, such as a monitoring agent, is not waited on by
+  these checks, but it still refuses the seal while it has a write transaction open or the writer hooks recorded it as
+  a writer. The sealing process's own connections are left out only when proven its own, which takes the backend pid
+  of a connection its database driver holds in its ordinary pool, read before and after the check (the vendored driver's
+  read-only `backend_pids`); its application name alone exempts nothing, and a pool that cannot be proven refuses
+  (`own_backends_unproven`). The direct pool adds no pid. Until the driver proves each socket, its connections count
+  as any other connection's, so a dual-pool brain whose direct pool was used recently does not seal.
+  No seal is written under the same conditions, and not while a
+  connection the writer hooks recorded, other than the proven own ones, is still connected, whatever the age of its row: such a writer stays refused while
   it is connected, even after it commits (`other_writer_live`), until it disconnects. After the child took a confirmation the check reads once
   more: the child stays invalid (`seal_confirm_pending`) until that second read is quiet and the serving process sends
   `commitSeal`, and a failure withdraws it (`revokeSeal`: invalid again, full obligation). A commit that was sent but
@@ -2212,7 +2215,10 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   repair is on record even if the next pass starts fresh, and the next full pass is then due. If that record cannot be
   written, the progress keeps the counts: status and writer coverage count them as that stopped pass, and the next full
   pass that does not continue it records them before removing the progress, or fails with `pending_repair_unrecorded`
-  and keeps it. Otherwise only a finished
+  and keeps it. Only a missing or torn resume point owes nothing: one that cannot be read (for example EIO or EACCES)
+  counts the same way (status shows `reconcile.state` `error` with a full pass as `last_pass`, which ends the clean-pass streak at 0, unless the clock reads before the epoch's start: that pass is then dropped and earlier clean passes still count;
+  writer coverage counts one in `eligibility.unknown_writer_paths` either way, so criterion 11 fails as `writer_coverage_unknown`) and the next full
+  pass fails with `pending_repair_unrecorded`. Otherwise only a finished
   full pass is recorded, and only a clean one counts. A seal or a resumed half never counts as a pass of its own. Swap readiness (criterion 1)
   also needs the newest clean full pass to have finished under 24 hours ago (`reconcile.last_clean_full_pass_at`), so a
   brain that ran its three clean passes and then stopped reconciling is not ready. A pass that

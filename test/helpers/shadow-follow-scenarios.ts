@@ -5,6 +5,7 @@
  */
 import { describe, expect, spyOn, test } from 'bun:test';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { lstatSync, rmSync, symlinkSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -500,6 +501,57 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
           expect(status(r).reconcile.consecutive_clean_full_passes).toBe(1);
           expect(status(r).reconcile.last_clean_full_pass_at).toBe(next.finished_at);
         } finally { await base.close(); await r.close(); }
+      }, 90_000);
+    }
+
+    // The stopped pass's record could not be appended once, so its repair is held only in the resume point, and then that
+    // resume point cannot be read (an I/O error, or no read permission). Only a missing or torn resume point owes
+    // nothing: an unreadable one may hold the repair. Until it can be read, status and writer coverage count it, and a
+    // full pass fails, named, and keeps it; once it can be read again, a pass puts the repair on record.
+    for (const fault of ['EIO', 'EACCES'] as const) {
+      test.skipIf(fault === 'EIO' ? process.platform !== 'linux' : process.getuid?.() === 0)(`a stopped repair whose record could not be appended stays counted and kept while its resume point cannot be read (${fault})`, async () => {
+        const r = await rig();
+        const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+        const path = join(r.dir, 'reconcile', 'progress.json');
+        try {
+          expect(status(r).reconcile.consecutive_clean_full_passes).toBeGreaterThanOrEqual(1);
+          const since = new Date(Date.now() - 1_000);
+          const unknownBefore = planAsWrittenSource(r.dir).unknownPaths(since);
+          const original = followStatus.appendPass;
+          let failed = false;
+          const failing = spyOn(followStatus, 'appendPass').mockImplementation((d, p) => {
+            if (p.error === 'stopped' && !failed) { failed = true; throw Object.assign(new Error('EROFS: read-only file system'), { code: 'EROFS' }); }
+            return original(d, p);
+          });
+          let out: Awaited<ReturnType<typeof stopAfterTailRepair>>;
+          try { out = await stopAfterTailRepair(r, base); } finally { failing.mockRestore(); }
+          const { stopped, size } = out;
+          expect(failed).toBe(true);
+          const saved = readFileSync(path, 'utf8');
+          expect((JSON.parse(saved) as { id: string }).id).toBe(stopped.id);
+          // The resume point cannot be read: a link to a file whose read fails with EIO, or no read permission.
+          if (fault === 'EIO') { rmSync(path); symlinkSync('/proc/self/mem', path); } else chmodSync(path, 0o000);
+          let readError: unknown = null;
+          try { readFileSync(path, 'utf8'); } catch (error) { readError = error; }
+          expect((readError as { code?: string } | null)?.code).toBe(fault);
+          const present = () => { try { lstatSync(path); return true; } catch { return false; } };
+          let statusError: unknown = null;
+          let clean: number | null = null;
+          try { clean = status(r).reconcile.consecutive_clean_full_passes; } catch (error) { statusError = error; }
+          const unknown = planAsWrittenSource(r.dir).unknownPaths(since) - unknownBefore;
+          const fresh = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: size }).run('full');
+          expect({ statusError, clean, unknown, failedNamed: (fresh.error ?? '').includes('pending_repair_unrecorded'), kept: present() })
+            .toEqual({ statusError: null, clean: 0, unknown: 1, failedNamed: true, kept: true });
+          expect(readPasses(r.dir).filter((p) => p.id === stopped.id)).toHaveLength(0);
+          // Readable again: the next full pass puts the repair on record.
+          if (fault === 'EIO') { rmSync(path); writeFileSync(path, saved, { mode: 0o600 }); } else chmodSync(path, 0o600);
+          const next = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: size }).run('full');
+          expect(next.error).toBeUndefined();
+          expectRepairOnRecord(r, stopped.id, since, unknownBefore);
+        } finally {
+          try { if (lstatSync(path).isSymbolicLink()) rmSync(path); else chmodSync(path, 0o600); } catch { /* already removed */ }
+          await base.close(); await r.close();
+        }
       }, 90_000);
     }
 

@@ -625,6 +625,8 @@ The shadow is an eventual-state copy, not a commit-log replica. Three mechanisms
 - Every full pass rewrites rows that were already correct, so that each interval's generation fence stands; this costs time on a large brain.
 - A seed written before follow existed has no digest entries and is not followed: `status` says the brain needs a reseed and gives the commands.
 - The write map names what each member writes, including trigger and cleanup effects (owner marks, slug-keyed stores, the restriction flag); a member added later without an entry is reported as unmapped and invalidates the watermark.
+- Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL refuses the seal while any of its direct connections is active or was used in the last 61 seconds, so a session that used its direct pool late reaches valid only after a full reconcile pass.
+- A pooler or proxy on the primary URL that reports a pid equal to another writer's pid stays trusted as the sealing process's own until the driver proves each socket.
 
 The shadow lives on one host, the **shadow host**: the machine that would own the brain after a swap. On Postgres brains with several hosts, the others keep writing to Postgres as today and reconcile picks their writes up.
 

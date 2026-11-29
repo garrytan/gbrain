@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import postgres from '#postgres';
 import { randomUUID } from 'node:crypto';
+import { createServer, connect as netConnect, type AddressInfo, type Socket } from 'node:net';
 import { PostgresEngine } from '../../src/core/postgres-engine.ts';
 import { startConsumerHeartbeat } from '../../src/core/persistence/consumer-heartbeat.ts';
 import { hasDatabase } from './helpers.ts';
@@ -630,7 +631,9 @@ d('the seal change token on Postgres', () => {
   }
   const directOpen = (e: PostgresEngine): boolean => (e.connectionManager as unknown as { _directPool: unknown })._directPool != null;
 
-  test('a dual-pool close whose heartbeat renewed on the direct lane moments ago still seals: the direct pool\'s connections are its own', async () => {
+  // The lane owner's ruling readiness-10635:1503-PST (fallback): until the driver proves each socket, the direct pool adds
+  // no pid of its own, so a dual-pool brain refuses the seal while its direct pool has a recent or recorded connection.
+  test('a dual-pool close whose heartbeat renewed on the direct lane moments ago refuses the seal: the direct pool adds no own pid (other_writer_live)', async () => {
     const dual = await useDualPool();
     const errors: unknown[] = [];
     const heartbeat = startConsumerHeartbeat(dual, randomUUID(), { kind: 'serve', mode: 'full', report: () => ({ restart_required: false, root_barrier_age_ms: null }), everyMs: 60_000, onError: (e) => errors.push(e) });
@@ -640,24 +643,15 @@ d('the seal change token on Postgres', () => {
       expect(directOpen(dual)).toBe(true); // the renewal ran on the direct pool, and its connection is still open
       const [{ n }] = await dual.executeRawDirect<{ n: number }>(`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND state = 'idle' AND state_change > clock_timestamp() - interval '61 seconds'`);
       expect(n).toBeGreaterThan(0);
-      expect(await markNow(deps())).toEqual({ token: expect.any(String) });
+      expect(await markNow(deps())).toEqual({ refused: 'other_writer_live' }); // the renewal wrote, and its connection is still open
     } finally { await heartbeat.stop(); await dual.disconnect(); }
   }, 60_000);
 
-  test('a dual-pool close still refuses a foreign client that was active moments ago, under its own name or the sealing process\'s (other_backend_recent)', async () => {
+  test('a dual-pool close refuses the seal while its own direct connection was active moments ago: the direct pool adds no own pid (other_backend_recent)', async () => {
     const dual = await useDualPool();
     try {
       await dual.executeRawDirect('SELECT 1');
-      const mark = await markNow(deps());
-      expect(mark).toEqual({ token: expect.any(String) }); // its own direct connection, used moments ago, does not refuse it
-      const app = (JSON.parse((mark as { token: string }).token) as { app: string }).app;
-      const other = connection('psql');
-      await other`SELECT 1`;
-      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
-      await finish(other, 'psql');
-      const sameName = connection(app);
-      await sameName`SELECT 1`;
-      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
+      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' }); // its own direct connection, used moments ago
     } finally { await dual.disconnect(); }
   }, 60_000);
 
@@ -750,4 +744,551 @@ p('the seal change token with prepared transactions (GBRAIN_TEST_PREPARED_DATABA
       expect(await markNow(deps())).toEqual({ refused: 'prepared_transaction' });
     } finally { await engine.executeRaw(`ROLLBACK PREPARED 'seal_token_probe'`).catch(() => undefined); }
   }, 60_000);
+});
+
+/**
+ * A dual-pool brain whose direct connections are not proven the primary's own (seal.ts `poolPids`): its direct URL
+ * reaches another PostgreSQL server, or a proxy that sends the driver a backend pid that is not the server's. A
+ * backend pid is a number only its own server can vouch for, so a foreign connection on the primary that carries the
+ * sealing process's name and happens to share a pid with a direct connection must still be refused.
+ *
+ * The two-server cases need GBRAIN_TEST_SECOND_SERVER_URL: a superuser URL to a throwaway `test` database on a second
+ * server (it advances that server's pids with COPY FROM PROGRAM until its next backend gets the foreign pid on the
+ * primary); they are listed as skipped without it. The proxy case needs only DATABASE_URL: an in-process TCP proxy
+ * rewrites the pid in BackendKeyData to the foreign connection's pid, as a pooler that hands out its own pids could.
+ */
+const secondUrl = process.env.GBRAIN_TEST_SECOND_SERVER_URL ?? '';
+const x = hasDatabase() ? describe : describe.skip;
+x('the seal on a dual-pool brain whose direct connections are not proven its own', () => {
+  beforeAll(async () => { assertSafeE2eDatabaseUrl(process.env.DATABASE_URL!); template = await persistencePostgresTemplate(process.env.DATABASE_URL!); }, 120_000);
+  afterAll(async () => { await template.dispose(); });
+  beforeEach(async () => { ({ engine, close } = await template.clone()); await prepare(); }, 60_000);
+  afterEach(teardown, 60_000);
+
+  /**
+   * The clone reopened as a dual-pool engine whose direct connections (`size`, default one) go to `directUrl(cloneUrl)`,
+   * its primary to `primary` (default the clone's own URL); the direct pool is not opened yet.
+   */
+  async function dualTo(was: string, db: string, directUrl: (cloneUrl: string) => string, o: { size?: number; primary?: string } = {}): Promise<PostgresEngine> {
+    for (const r of sources.splice(0)) await r.close();
+    await engine.disconnect(); // the clone's engine (or the previous attempt's) goes away; teardown still drops the database
+    const admin = postgres(was, { max: 1, onnotice: () => undefined });
+    try {
+      for (let i = 0; i < 100 && (await admin`SELECT count(*)::int AS n FROM pg_stat_activity WHERE datname = ${db} AND pid <> pg_backend_pid()`)[0]!.n > 0; i++) await new Promise((r) => setTimeout(r, 100));
+    } finally { await admin.end({ timeout: 5 }); }
+    const saved = { url: process.env.GBRAIN_DIRECT_DATABASE_URL, size: process.env.GBRAIN_DIRECT_POOL_SIZE };
+    process.env.GBRAIN_DIRECT_DATABASE_URL = directUrl(was);
+    process.env.GBRAIN_DIRECT_POOL_SIZE = String(o.size ?? 1);
+    const dual = new PostgresEngine();
+    try { await dual.connect({ database_url: o.primary ?? was, poolSize: 2 }); } finally {
+      if (saved.url === undefined) delete process.env.GBRAIN_DIRECT_DATABASE_URL; else process.env.GBRAIN_DIRECT_DATABASE_URL = saved.url;
+      if (saved.size === undefined) delete process.env.GBRAIN_DIRECT_POOL_SIZE; else process.env.GBRAIN_DIRECT_POOL_SIZE = saved.size;
+    }
+    expect(dual.connectionManager?.isDualPoolActive()).toBe(true);
+    engine = dual;
+    reads = openReadSource(dual);
+    sources.push(reads);
+    return dual;
+  }
+  const directPids = (e: PostgresEngine): unknown => (e.connectionManager?.peekDirectPool() as unknown as { backend_pids?: unknown } | null)?.backend_pids;
+
+  /**
+   * A Postgres-protocol proxy in front of the direct URL. Per accepted connection `i` (1-based): `to(i)` is the server it
+   * forwards to (default the clone's), `keyPid(i)` a pid written into the BackendKeyData the driver records (null: passed
+   * through), `status(i)` a status byte written into its next ReadyForQuery (null: passed through), `hold(i, chunk)` a delay
+   * in ms before a client chunk is forwarded. A TLS session (SSLRequest answered 'S') is passed through untouched, so the
+   * rewrites need a plaintext URL (`plaintext` below).
+   */
+  async function pgProxy(o: { to?: (i: number) => URL; keyPid?: (i: number) => number | null; status?: (i: number) => number | null; hold?: (i: number, chunk: Buffer) => number }): Promise<{ port: number; via: (was: string, role?: { role: string }) => string; close: () => Promise<void> }> {
+    const accepted: Socket[] = [];
+    let n = 0;
+    const server = createServer((client) => {
+      const i = ++n;
+      const target = o.to?.(i) ?? new URL(url());
+      const up = netConnect({ host: target.hostname, port: Number(target.port || 5432) });
+      accepted.push(client, up);
+      let queue = Promise.resolve();
+      let sslAsked = false;
+      let first = true;
+      let through = false;
+      let buf = Buffer.alloc(0);
+      client.on('data', (c: Buffer) => {
+        if (first && c.length === 8 && c.readInt32BE(4) === 80877103) sslAsked = true; // SSLRequest: one byte comes back
+        first = false;
+        queue = queue.then(async () => { const ms = o.hold?.(i, c) ?? 0; if (ms > 0) await new Promise((r) => setTimeout(r, ms)); up.write(c); });
+      });
+      up.on('data', (c: Buffer) => {
+        if (through) { client.write(c); return; }
+        if (sslAsked) {
+          sslAsked = false;
+          client.write(c.subarray(0, 1));
+          if (c[0] === 0x53) { through = true; if (c.length > 1) client.write(c.subarray(1)); return; } // 'S': a TLS stream from here on
+          c = c.subarray(1);
+        }
+        buf = Buffer.concat([buf, c]);
+        let at = 0;
+        while (buf.length - at >= 5) {
+          const len = buf.readInt32BE(at + 1);
+          if (buf.length - at < 1 + len) break;
+          if (buf[at] === 0x4b) { const pid = o.keyPid?.(i) ?? null; if (pid !== null) buf.writeInt32BE(pid, at + 5); } // BackendKeyData: the pid the driver records
+          if (buf[at] === 0x5a) { const st = o.status?.(i) ?? null; if (st !== null) buf[at + 5] = st; } // ReadyForQuery
+          at += 1 + len;
+        }
+        if (at > 0) { client.write(buf.subarray(0, at)); buf = buf.subarray(at); }
+      });
+      client.on('close', () => up.destroy());
+      up.on('close', () => client.destroy());
+      client.on('error', () => undefined);
+      up.on('error', () => undefined);
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    return {
+      port,
+      /** `was` (the clone's URL) through this proxy, as `role` (a throwawayRole) when given. */
+      via: (was, role) => {
+        const u = new URL(was);
+        u.hostname = '127.0.0.1';
+        u.port = String(port);
+        if (role) { u.username = role.role; Object.assign(u, { password: ['gbtest', role.role].join('_') }); }
+        return u.toString();
+      },
+      close: async () => { for (const sk of accepted) sk.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); },
+    };
+  }
+  /** The proxy can read and rewrite the startup only on a plaintext URL; with sslmode set those tests are skipped, saying so. */
+  const plaintext = !/[?&]sslmode=/.test(process.env.DATABASE_URL ?? '');
+  const rewriting = plaintext ? test : test.skip;
+  const tlsSkip = plaintext ? '' : ' [skipped: DATABASE_URL sets sslmode, so the proxy cannot read or rewrite the encrypted startup]';
+
+  /** The sealing process's own name, read the way the seal reads it (a quiet seal now, before anything else connects). */
+  async function sealingName(): Promise<{ app: string; basis: string }> {
+    const basis = await readBasisNow(deps());
+    expect(typeof basis).toBe('string');
+    return { app: (JSON.parse(basis!) as { app: string }).app, basis: basis! };
+  }
+
+  /** A foreign client on the primary under `app`, connected and idle: its pid, and a way to open a write it holds. */
+  async function foreign(app: string): Promise<{ pid: number; hold: () => Promise<() => Promise<void>> }> {
+    const sql = connection(app);
+    const [{ pid }] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    return {
+      pid,
+      hold: async () => {
+        let release!: () => void;
+        const held = new Promise<void>((r) => { release = r; });
+        let started!: () => void;
+        const open = new Promise<void>((r) => { started = r; });
+        const tx = sql.begin(async (t) => { await t`INSERT INTO config (key, value) VALUES ('seal-foreign-open', '1') ON CONFLICT (key) DO NOTHING`; started(); await held; }).catch(() => undefined);
+        await open;
+        return async () => { release(); await tx; };
+      },
+    };
+  }
+
+  /** On the second server, forks until its last pid is `pid - 1`, so its next backend gets `pid`. Returns the last pid reached. */
+  async function advanceSecondTo(admin: ReturnType<typeof postgres>, pid: number): Promise<number> {
+    await admin.unsafe('CREATE TEMP TABLE IF NOT EXISTS seal_pid_advance (x text)');
+    await admin.unsafe('TRUNCATE seal_pid_advance');
+    await admin.unsafe(`COPY seal_pid_advance FROM PROGRAM 'T=${pid - 1}; L=0; while [ "$L" -lt "$T" ]; do : & L=$!; wait; done; echo $L'`);
+    const [row] = await admin.unsafe<{ x: string }[]>('SELECT x FROM seal_pid_advance');
+    return Number(row?.x);
+  }
+
+  const two = secondUrl ? test : test.skip;
+  for (const collide of [true, false]) {
+    two(`a direct pool on another server ${collide ? 'whose connection has the pid' : 'whose connection does not have the pid'} of a foreign writer on the primary under the sealing process's name: the seal is refused (other_writer_open)`, async () => {
+      assertSafeE2eDatabaseUrl(secondUrl);
+      const admin = postgres(secondUrl, { max: 1, onnotice: () => undefined });
+      const was = url();
+      const db = await databaseName();
+      try {
+        for (let attempt = 0; ; attempt++) {
+          const dual = await dualTo(was, db, () => secondUrl);
+          try {
+            const { app, basis } = await sealingName();
+            const f = await foreign(app);
+            if (collide) {
+              const [{ last }] = await admin<{ last: number }[]>`SELECT pg_backend_pid() AS last`;
+              if (last >= f.pid - 1) throw new Error(`the second server's pids (${last}) are already past the foreign pid ${f.pid}: use a fresh second server`);
+              await advanceSecondTo(admin, f.pid);
+            }
+            await dual.executeRawDirect('SELECT 1'); // the direct pool opens on the second server
+            const pids = directPids(dual);
+            expect(Array.isArray(pids)).toBe(true);
+            if (collide && !(pids as number[]).includes(f.pid)) {
+              if (attempt < 3) continue; // another process on the second server took the pid first
+              throw new Error(`no pid collision after ${attempt + 1} attempts (direct ${JSON.stringify(pids)}, foreign ${f.pid})`);
+            }
+            if (!collide) expect(pids).not.toContain(f.pid);
+            const release = await f.hold();
+            try {
+              expect(await sealMark(deps(), basis)).toEqual({ refused: 'other_writer_open' });
+            } finally { await release(); }
+            return;
+          } finally {
+            for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
+            await dual.disconnect();
+          }
+        }
+      } finally { await admin.end({ timeout: 5 }); }
+    }, 180_000);
+  }
+
+  test('the direct pool\'s open probe records its backend pid, the pid the driver held and the server it reached; nothing before the pool opens or after it closes', async () => {
+    const dual = await dualTo(url(), await databaseName(), (was) => was);
+    try {
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+      await dual.executeRawDirect('SELECT 1');
+      const probe = dual.connectionManager!.peekDirectProbe()!;
+      const [server] = await dual.executeRaw<{ pid: number; sysid: string; started: string; db: string }>(`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started, current_database()::text AS db`);
+      expect(probe).toEqual({ pid: expect.any(Number), driverPids: [probe.pid], database: server!.db, systemIdentifier: server!.sysid, postmasterStart: server!.started });
+      expect(directPids(dual)).toEqual([probe.pid]);
+    } finally { await dual.disconnect(); }
+    expect(dual.connectionManager?.peekDirectProbe() ?? null).toBeNull();
+  }, 60_000);
+
+  test('a direct login that may not read the server identity still opens the direct pool, which is left unproven', async () => {
+    await engine.executeRaw('REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC'); // this database only
+    const r = await throwawayRole([]);
+    const dual = await dualTo(url(), await databaseName(), (was) => {
+      const u = new URL(was);
+      u.username = r.role;
+      Object.assign(u, { password: ['gbtest', r.role].join('_') });
+      return u.toString();
+    });
+    try {
+      const [{ pid }] = await dual.executeRawDirect<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      expect(dual.connectionManager!.peekDirectProbe()).toEqual({ pid, driverPids: [pid], database: expect.any(String), systemIdentifier: null, postmasterStart: null });
+      expect(await markNow(deps())).toHaveProperty('token'); // the primary's own read is not affected
+    } finally {
+      await r.drop();
+      await dual.disconnect();
+    }
+  }, 60_000);
+
+  rewriting(`a direct URL through a proxy that sends the driver another backend pid gets no exemption: a foreign writer with that pid under the sealing process's name is refused (other_writer_open)${tlsSkip}`, async () => {
+    const r = await throwawayRole([]); // a direct login that cannot write a copied relation, so its own backend is never waited on
+    let pid = 0;
+    const proxy = await pgProxy({ keyPid: () => pid });
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was, r));
+    try {
+      const { app, basis } = await sealingName();
+      const f = await foreign(app);
+      pid = f.pid;
+      await dual.executeRawDirect('SELECT 1'); // the direct pool opens through the proxy
+      expect(directPids(dual)).toEqual([f.pid]); // the driver holds the pid the proxy sent, not its server's
+      const release = await f.hold();
+      try {
+        expect(await sealMark(deps(), basis)).toEqual({ refused: 'other_writer_open' });
+      } finally { await release(); }
+    } finally {
+      for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
+      await r.drop(); // through the dual engine's primary pool, before it closes
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  rewriting(`a proxy that passes the probe's connection through and sends a second direct connection a foreign writer's pid: only the probed pid is trusted, so the foreign writer is refused at the seal (other_writer_open) and at the check${tlsSkip}`, async () => {
+    const r = await throwawayRole([]);
+    let pid: number | null = null;
+    const proxy = await pgProxy({ keyPid: (i) => (i >= 2 ? pid : null) });
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was, r), { size: 2 });
+    try {
+      const { app, basis } = await sealingName();
+      const sql = connection(app);
+      const [{ pid: fpid }] = await sql<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+      pid = fpid;
+      await dual.executeRawDirect('SELECT 1'); // the probe's connection, passed through
+      expect(dual.connectionManager!.peekDirectProbe()).not.toBeNull();
+      await Promise.all([1, 2].map(() => dual.executeRawDirect('SELECT pg_sleep(0.4)'))); // a second direct connection
+      expect(directPids(dual)).toContain(fpid);
+      let release!: () => void;
+      const held = new Promise<void>((res) => { release = res; });
+      let started!: () => void;
+      const open = new Promise<void>((res) => { started = res; });
+      const tx = sql.begin(async (t) => { await t`INSERT INTO config (key, value) VALUES ('seal-two-direct-open', '1')`; started(); await held; });
+      await open;
+      let mark: unknown;
+      try { mark = await sealMark(deps(), basis); } finally { release(); await tx; }
+      for (let i = 0; i < 30 && !((await quietSince(deps(), basis)) as { reason?: string }).reason?.startsWith('writes'); i++) await new Promise((res) => setTimeout(res, 1000));
+      const basis2 = (await readBasisNow(deps()))!;
+      await sql`SELECT count(*) FROM seal_probe_rel`; // its statistics flush at idle; the write right after stays pending a while
+      await sql`INSERT INTO config (key, value) VALUES ('seal-two-direct-committed', '1')`;
+      const { calls, rpc } = fakeRpc(basis2);
+      await confirmSeal({ ...deps(), rpc, revokeRetryMs: [] });
+      // both verdicts at once, so a failure shows each: the seal and the check
+      expect({ mark, check: calls.map((c) => (c.method === 'confirmSeal' ? `confirmSeal ok=${c.args.ok}` : c.method)) }).toEqual({ mark: { refused: 'other_writer_open' }, check: ['state', 'confirmSeal ok=false'] });
+    } finally {
+      for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
+      await r.drop();
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  rewriting(`a probed direct connection that closes is not trusted again, even when a new connection comes back with the same pid${tlsSkip}`, async () => {
+    const r = await throwawayRole([]);
+    let pid: number | null = null;
+    const proxy = await pgProxy({ keyPid: (i) => (i >= 2 ? pid : null) });
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was, r));
+    try {
+      await dual.executeRawDirect('SELECT 1');
+      const probe = dual.connectionManager!.peekDirectProbe()!;
+      expect(directPids(dual)).toEqual([probe.pid]);
+      pid = probe.pid;
+      await engine.executeRaw('SELECT pg_terminate_backend($1)', [probe.pid]);
+      for (let i = 0; i < 100 && (directPids(dual) as number[]).includes(probe.pid); i++) await new Promise((res) => setTimeout(res, 50));
+      expect(directPids(dual)).toEqual([]);
+      await dual.executeRawDirect('SELECT 1').catch(() => dual.executeRawDirect('SELECT 1')); // a new connection; the proxy sends it the probed pid
+      expect(directPids(dual)).toEqual([probe.pid]);
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+    } finally {
+      await r.drop();
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  const twoPlain = secondUrl && plaintext ? test : test.skip;
+  twoPlain(`a proxy whose probe connection goes to another server and is retired before the identity read, which then reaches the primary: the direct pool is not proven, and a foreign writer whose pid a later direct connection holds is refused (other_writer_open)${tlsSkip}${secondUrl ? '' : ' [skipped: needs GBRAIN_TEST_SECOND_SERVER_URL]'}`, async () => {
+    assertSafeE2eDatabaseUrl(secondUrl);
+    const admin = postgres(secondUrl, { max: 1, onnotice: () => undefined });
+    const db = await databaseName();
+    await admin.unsafe(`CREATE DATABASE "${db}"`); // the same database name on the other server
+    let armed = false;
+    const other = new URL(secondUrl);
+    const proxy = await pgProxy({
+      to: (i) => (i === 2 ? new URL(url()) : other),
+      hold: (i, c) => { if (i === 1 && c.toString('latin1').includes('pg_backend_pid()')) armed = true; return 0; },
+      status: (i) => (i === 1 && armed ? (armed = false, 0x54) : null), // 'T': the driver retires the probe's first connection
+    });
+    const dual = await dualTo(url(), db, (was) => proxy.via(was), { size: 3 });
+    try {
+      const { app, basis } = await sealingName();
+      const f = await foreign(app);
+      await dual.executeRawDirect('SELECT 1').catch(() => undefined);
+      const [{ last }] = await admin<{ last: number }[]>`SELECT pg_backend_pid() AS last`;
+      if (last >= f.pid - 1) throw new Error(`the second server's pids (${last}) are already past the foreign pid ${f.pid}: use a fresh second server`);
+      await advanceSecondTo(admin, f.pid);
+      await Promise.all([1, 2].map(() => dual.executeRawDirect('SELECT pg_sleep(0.3)').catch(() => undefined))); // a direct connection to the other server
+      expect(directPids(dual)).toContain(f.pid);
+      const release = await f.hold();
+      try {
+        expect(await sealMark(deps(), basis)).toEqual({ refused: 'other_writer_open' });
+      } finally { await release(); }
+    } finally {
+      for (const s of sockets.splice(0)) await s.end({ timeout: 5 }).catch(() => undefined);
+      await dual.disconnect();
+      await proxy.close();
+      await admin.unsafe(`DROP DATABASE IF EXISTS "${db}" WITH (FORCE)`).catch(() => undefined);
+      await admin.end({ timeout: 5 });
+    }
+  }, 180_000);
+
+  test('a direct-pool open that finishes after the manager was closed and reopened does not hide the new pool\'s probe; the seal still does not trust it (other_backend_recent)', async () => {
+    let holding = false;
+    const proxy = await pgProxy({ hold: (i) => (i === 1 && !holding ? (holding = true, 3000) : 0) }); // holds the first open's startup 3 s
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was));
+    try {
+      const cm = dual.connectionManager!;
+      const first = dual.executeRawDirect('SELECT 1').then(() => 'opened', (e: { code?: string }) => e.code ?? 'failed');
+      for (let i = 0; i < 100 && !holding; i++) await new Promise((res) => setTimeout(res, 20));
+      await cm.disconnect();
+      await dual.executeRawDirect('SELECT 1'); // the second open is adopted first
+      expect(await first).toBe('CONNECTION_ENDED');
+      expect(cm.peekDirectProbe()).not.toBeNull();
+      await dual.executeRawDirect('SELECT 1');
+      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' }); // the direct pool adds no own pid, proven or not
+    } finally {
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  test('a writer login that may not run pg_control_system() never proves its direct pool, so a quiet brain with both pools refuses the seal (other_backend_recent)', async () => {
+    const r = await throwawayRole(['GRANT ALL ON ALL TABLES IN SCHEMA public TO $ROLE', 'GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $ROLE', 'GRANT USAGE, CREATE ON SCHEMA public TO $ROLE'], true);
+    await engine.executeRaw('REVOKE EXECUTE ON FUNCTION pg_catalog.pg_control_system() FROM PUBLIC'); // this database only
+    const ownerUrl = url();
+    const u = new URL(ownerUrl);
+    u.username = r.role;
+    Object.assign(u, { password: ['gbtest', r.role].join('_') });
+    const as = u.toString();
+    const dual = await dualTo(ownerUrl, await databaseName(), () => as, { primary: as });
+    try {
+      await dual.executeRawDirect('SELECT 1');
+      expect(dual.connectionManager!.peekDirectProbe()).toMatchObject({ systemIdentifier: null });
+      await dual.executeRaw(`INSERT INTO config (key, value) VALUES ('seal-no-sysid', '1')`); // the login writes
+      await dual.executeRawDirect('SELECT 1'); // a heartbeat-like direct statement
+      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
+    } finally {
+      await dual.disconnect();
+      const admin = postgres(ownerUrl, { max: 1, onnotice: () => undefined }); // the role's own engine cannot drop it
+      try { await admin.unsafe(`DROP OWNED BY ${r.role}`).catch(() => undefined); await admin.unsafe(`DROP ROLE IF EXISTS ${r.role}`).catch(() => undefined); } finally { await admin.end({ timeout: 5 }); }
+    }
+  }, 120_000);
+  rewriting(`a second direct connection that reports the probed connection's pid does not keep the probe once the probed connection closes${tlsSkip}`, async () => {
+    let pid: number | null = null;
+    const proxy = await pgProxy({ keyPid: (i) => (i >= 2 ? pid : null) });
+    const dual = await dualTo(url(), await databaseName(), (was) => proxy.via(was), { size: 2 });
+    try {
+      await dual.executeRawDirect('SELECT 1'); // the probe's connection, passed through
+      const probe = dual.connectionManager!.peekDirectProbe()!;
+      expect(probe.driverPids).toEqual([probe.pid]);
+      pid = probe.pid;
+      await Promise.all([1, 2].map(() => dual.executeRawDirect('SELECT pg_sleep(0.4)'))); // a second direct connection; the proxy sends it the probed pid
+      expect(directPids(dual)).toEqual([probe.pid, probe.pid]);
+      await engine.executeRaw('SELECT pg_terminate_backend($1)', [probe.pid]);
+      for (let i = 0; i < 100 && (directPids(dual) as number[]).length > 1; i++) await new Promise((res) => setTimeout(res, 50));
+      expect(directPids(dual)).toEqual([probe.pid]); // the second connection still reports the closed one's pid
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+    } finally {
+      await dual.disconnect();
+      await proxy.close();
+    }
+  }, 120_000);
+
+  test('a probed direct connection under the sealing process\'s name refuses the seal, whether one or two direct connections report its pid (other_backend_recent)', async () => {
+    const { app, basis } = await sealingName();
+    const own = connection(app); // stands in for the probed direct connection: a writer login under the sealing process's name
+    const [{ pid }] = await own<{ pid: number }[]>`SELECT pg_backend_pid() AS pid`;
+    const [server] = await engine.executeRaw<{ sysid: string; started: string; db: string }>(`SELECT (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started, current_database()::text AS db`);
+    // The engine's own pool, and a direct pool whose driver reports `pids` and whose probe proved `pid` on this server.
+    const primary = (pids: number[]) => ({
+      sql: engine.sql,
+      connectionManager: { peekDirectPool: () => ({ backend_pids: pids }), peekDirectProbe: () => ({ pid, driverPids: [pid], database: server!.db, systemIdentifier: server!.sysid, postmasterStart: server!.started }) },
+    }) as unknown as PostgresEngine;
+    expect(await sealMark({ ...deps(), primary: primary([pid]) }, basis)).toEqual({ refused: 'other_backend_recent' }); // a proven probe adds no own pid
+    expect(await sealMark({ ...deps(), primary: primary([pid, pid]) }, basis)).toEqual({ refused: 'other_backend_recent' });
+  }, 60_000);
+
+  test('a direct login that may not run has_function_privilege() still opens the direct pool, left unproven: its recent direct connection refuses the seal (other_backend_recent)', async () => {
+    const r = await throwawayRole(['GRANT ALL ON ALL TABLES IN SCHEMA public TO $ROLE', 'GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $ROLE', 'GRANT USAGE, CREATE ON SCHEMA public TO $ROLE'], true);
+    await engine.executeRaw('REVOKE EXECUTE ON FUNCTION pg_catalog.has_function_privilege(text, text) FROM PUBLIC'); // this database only
+    const ownerUrl = url();
+    const dual = await dualTo(ownerUrl, await databaseName(), (was) => {
+      const u = new URL(was);
+      u.username = r.role;
+      Object.assign(u, { password: ['gbtest', r.role].join('_') });
+      return u.toString();
+    });
+    try {
+      const [{ pid }] = await dual.executeRawDirect<{ pid: number }>('SELECT pg_backend_pid() AS pid');
+      expect(dual.connectionManager!.peekDirectProbe()).toEqual({ pid, driverPids: [pid], database: expect.any(String), systemIdentifier: null, postmasterStart: null });
+      expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
+    } finally {
+      await dual.disconnect();
+      const admin = postgres(ownerUrl, { max: 1, onnotice: () => undefined });
+      try { await admin.unsafe(`DROP OWNED BY ${r.role}`).catch(() => undefined); await admin.unsafe(`DROP ROLE IF EXISTS ${r.role}`).catch(() => undefined); } finally { await admin.end({ timeout: 5 }); }
+    }
+  }, 120_000);
+
+  for (const fn of ['pg_backend_pid()', 'current_database()']) {
+    test(`a direct login that may not run ${fn} still opens the direct pool, with no probe recorded: its recent direct connection refuses the seal (other_backend_recent)`, async () => {
+      const r = await throwawayRole(['GRANT ALL ON ALL TABLES IN SCHEMA public TO $ROLE', 'GRANT ALL ON ALL SEQUENCES IN SCHEMA public TO $ROLE', 'GRANT USAGE, CREATE ON SCHEMA public TO $ROLE'], true);
+      const ownerUrl = url();
+      const dual = await dualTo(ownerUrl, await databaseName(), (was) => {
+        const u = new URL(was);
+        u.username = r.role;
+        Object.assign(u, { password: ['gbtest', r.role].join('_') });
+        return u.toString();
+      });
+      await engine.executeRaw(`REVOKE EXECUTE ON FUNCTION pg_catalog.${fn.replace('()', '')}() FROM PUBLIC`); // this database only
+      try {
+        expect(await dual.executeRawDirect<{ one: number }>('SELECT 1 AS one')).toEqual([{ one: 1 }]); // the direct statement runs
+        expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+        expect(Array.isArray(directPids(dual)) && (directPids(dual) as number[]).length).toBe(1);
+        await expect(dual.executeRawDirect(`SELECT ${fn}`)).rejects.toThrow(/permission denied/); // the revoke holds for this login
+        await dual.executeRawDirect('SELECT 1');
+        expect(await markNow(deps())).toEqual({ refused: 'other_backend_recent' });
+      } finally {
+        await dual.disconnect();
+        const admin = postgres(ownerUrl, { max: 1, onnotice: () => undefined });
+        try { await admin.unsafe(`GRANT EXECUTE ON FUNCTION pg_catalog.${fn.replace('()', '')}() TO PUBLIC`).catch(() => undefined); await admin.unsafe(`DROP OWNED BY ${r.role}`).catch(() => undefined); await admin.unsafe(`DROP ROLE IF EXISTS ${r.role}`).catch(() => undefined); } finally { await admin.end({ timeout: 5 }); }
+      }
+    }, 120_000);
+  }
+
+  /**
+   * A gateway in front of the direct URL that refuses its first login with a startup FATAL 42501 (`refuseFirst`) and
+   * forwards every later one, or forwards every login but drops the connection when the client sends a message that holds
+   * `dropOn`. Plaintext only (`rewriting`): it reads the client's messages.
+   */
+  async function directGateway(o: { refuseFirst?: boolean; dropOn?: string }): Promise<{ via: (was: string) => string; logins: () => number; dropped: () => number; close: () => Promise<void> }> {
+    const target = new URL(url());
+    const open: Socket[] = [];
+    let logins = 0, dropped = 0;
+    const server = createServer((client) => {
+      const i = ++logins;
+      open.push(client);
+      client.on('error', () => undefined);
+      if (o.refuseFirst && i === 1) {
+        client.once('data', () => { // the startup message: answer it as a server refusing the login
+          const body = Buffer.from('SFATAL\0VFATAL\0C42501\0Mpermission denied for database\0\0');
+          const length = Buffer.alloc(4);
+          length.writeUInt32BE(body.length + 4);
+          client.end(Buffer.concat([Buffer.from('E'), length, body]));
+        });
+        return;
+      }
+      const up = netConnect({ host: target.hostname, port: Number(target.port || 5432) });
+      open.push(up);
+      up.on('error', () => undefined);
+      client.on('data', (c: Buffer) => {
+        if (o.dropOn && c.includes(o.dropOn)) { dropped++; client.destroy(); up.destroy(); return; }
+        up.write(c);
+      });
+      up.on('data', (c: Buffer) => client.write(c));
+      client.on('close', () => up.destroy());
+      up.on('close', () => client.destroy());
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    return {
+      via: (was) => { const u = new URL(was); u.hostname = '127.0.0.1'; u.port = String(port); return u.toString(); },
+      logins: () => logins,
+      dropped: () => dropped,
+      close: async () => { for (const sk of open) sk.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); },
+    };
+  }
+
+  rewriting(`a direct login the server refuses at startup with 42501 fails the open, even when a second login would get through${tlsSkip}`, async () => {
+    const gateway = await directGateway({ refuseFirst: true });
+    const dual = await dualTo(url(), await databaseName(), (was) => gateway.via(was));
+    try {
+      await expect(dual.executeRawDirect('SELECT 1')).rejects.toMatchObject({ code: '42501' });
+      expect(gateway.logins()).toBe(1); // no second login hid the refusal
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+    } finally {
+      await dual.disconnect();
+      await gateway.close();
+    }
+  }, 120_000);
+
+  rewriting(`a direct connection lost during the open's identity read fails the open${tlsSkip}`, async () => {
+    const gateway = await directGateway({ dropOn: 'system_identifier' });
+    const dual = await dualTo(url(), await databaseName(), (was) => gateway.via(was));
+    try {
+      await expect(dual.executeRawDirect('SELECT 1')).rejects.toThrow();
+      expect(gateway.dropped()).toBe(1); // the identity read was sent, and its connection was lost
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+    } finally {
+      await dual.disconnect();
+      await gateway.close();
+    }
+  }, 120_000);
+
+  rewriting(`a direct open where nothing is refused still opens through the same gateway and records its probe${tlsSkip}`, async () => {
+    const gateway = await directGateway({});
+    const dual = await dualTo(url(), await databaseName(), (was) => gateway.via(was));
+    try {
+      expect(await dual.executeRawDirect<{ one: number }>('SELECT 1 AS one')).toEqual([{ one: 1 }]);
+      expect(gateway.logins()).toBe(1);
+      expect(dual.connectionManager!.peekDirectProbe()).toMatchObject({ pid: expect.any(Number), systemIdentifier: expect.any(String) });
+    } finally {
+      await dual.disconnect();
+      await gateway.close();
+    }
+  }, 120_000);
 });

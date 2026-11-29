@@ -71,7 +71,7 @@ export function planAsWrittenSource(dir: string): WriterCoverageSource {
         if ((p.follower_misses ?? 0) > 0 || (p.repaired_rows ?? 0) > (p.follower_misses ?? 0)) n++;
       }
       // A stopped pass's repair that only its resume point holds counts whatever `since` is: once on record, it is stamped then.
-      if (unrecordedStoppedPass(dir, passes.rows)) n++;
+      try { if (unrecordedStoppedPass(dir, passes.rows)) n++; } catch { n++; } // silent-read-ok: a resume point that cannot be read may hold a repair, so it counts
       for (const f of faults.rows) if (f.kind === 'writer_observation_failed' && after(f.ts, t)) n++;
       return n;
     },

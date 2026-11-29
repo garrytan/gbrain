@@ -238,16 +238,26 @@ shadow status; then report.
 
 When criterion 1's other checks pass, its detail names why the watermark is invalid and the last seal decision, as
 `engine shadow status` does (`coverage watermark: invalid (<reason>)`, `seal: <outcome> (<reason>)`). On Postgres a
-serving session seals over its own writes, so the next session confirms the seal and starts valid. Another client's
-write since the last full reconcile pass leaves `seal: not_sealed (writes_since_verified)`. A session that closed with
-no verified point leaves `not_sealed (no_verified_mark)`: no full pass restored the watermark, no carried seal was
-committed, and no full pass had read its starting counters (or they could not be read). Either way the next session
-starts invalid and needs a full pass of its own. A session that closes during a full pass whose starting counters were
-read can still seal, but that seal carries the invalid watermark and the pass's obligation: the next session takes it
-over, still starts invalid, and continues the pass. A page save the follower cannot map (`invalid:unmapped_write:...`)
-and the session's own background table updates also need a full pass, so a brain served only by short writing
-sessions can stay invalid until a session completes a full pass, and waiting does not help. Keep one serving session open until a full pass finishes (status shows the
+serving session seals over its own counted writes, so the next session confirms the seal and starts valid. Another
+client's write since the last full reconcile pass leaves `seal: not_sealed (writes_since_verified)`, unless a writer the
+hooks recorded, other than the session's own proven connections, is still connected at the close: that refuses first,
+as `not_sealed (other_writer_live)`.
+A session that closed with no verified point leaves `not_sealed (no_verified_mark)`: no full pass restored the
+watermark, no carried seal was committed, and no resumable full pass in progress or stopped at close retains readable
+starting counters. Either way the next session starts invalid and needs a full pass of its own. A session that closes
+during a full pass whose starting counters were read can still seal, but that seal carries the invalid watermark and
+the pass's obligation: the next session takes it over, still starts invalid, and continues the pass. A page save the
+follower cannot map (`invalid:unmapped_write:...`) and the session's own background table updates also need a full
+pass, so a brain served only by short writing sessions can stay invalid until a session completes a full pass, and
+waiting does not help. Keep one serving session open until a full pass finishes (status shows the
 watermark valid), or stop the serving processes and run `gbrain engine shadow reconcile`, then plan again.
+
+A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves none of its direct
+connections out of the seal. Until the driver proves each socket, they are checked as any other connection. One that
+was recently active refuses the seal (`other_backend_recent`). A connection whose login may not write a copied relation
+is not waited on by that check, but it still refuses the seal while it has a write transaction open (`other_writer_open`)
+or while the writer hooks recorded it as a writer (`other_writer_live`).
+Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL refuses the seal while any of its direct connections is active or was used in the last 61 seconds, so a session that used its direct pool late reaches valid only after a full reconcile pass.
 
 <a id="digest_mismatch"></a>
 ### `digest_mismatch`
