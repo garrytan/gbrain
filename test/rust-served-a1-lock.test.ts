@@ -65,7 +65,7 @@ describe('while the A1 pin file has rows, only the owner is admitted', () => {
   const OWNER = 'owner-token-id';
   const ownerInfo = { principal: { kind: 'legacy_token', id: OWNER }, scopes: ['read', 'write', 'admin'], sourceId: 'default', hasSourceGrant: false };
   const admit = (info: Record<string, unknown>) => authenticateToken({} as never, 'presented-token', {
-    verify: async () => info, ownerIds: async () => new Set([OWNER]),
+    verify: async () => info, ownerIds: async () => new Set([OWNER]), ownerExpiries: async () => new Map(),
   });
   const codeOf = (p: Promise<unknown>) => p.then(() => 'admitted', (e: unknown) => String((e as { reason?: string; code?: string }).reason ?? (e as { code?: string }).code));
 
