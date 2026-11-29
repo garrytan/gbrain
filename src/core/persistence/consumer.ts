@@ -33,6 +33,7 @@ import { isWriteErrorCode } from './types.ts';
 import { redactConnectionInfo } from '../audit/redact-connection-info.ts';
 import { OperationError } from '../ops/contract.ts';
 import type { ReservedTransactions } from '../postgres-engine/reserved-transactions.ts';
+import { INIT_SCHEMA_LOCK_KEY } from '../postgres-engine/init-schema-lock.ts';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { monitorEventLoopDelay, type IntervalHistogram } from 'node:perf_hooks';
 import { maybeRefreshPlannerStats } from '../planner-stats.ts';
@@ -141,6 +142,15 @@ const PHASE_DEADLINE_CODES = new Set(['CONNECTION_DESTROYED', 'CONNECTION_CLOSED
 function isPhaseDeadlineOutcome(error: { name?: unknown; code?: unknown } | null): boolean {
   return !!error && typeof error.code === 'string' && PHASE_DEADLINE_CODES.has(error.code);
 }
+/** GST-4230: how a statement that waited on another session's table lock ends: a deadlock, a lock timeout, a cancel, or the phase deadline. */
+const LOCK_WAIT_CODES = new Set(['40P01', '55P03', '57014']);
+function isLockWaitOutcome(error: unknown): boolean {
+  const failure = error as { name?: unknown; code?: unknown } | null;
+  return error instanceof PhaseDeadlineError || failure?.name === 'AbortError' || typeof failure?.code === 'string' && LOCK_WAIT_CODES.has(failure.code);
+}
+/** Another session of this database holds the schema migration lock (initSchema's replay and migrations, apply-migrations). */
+const SCHEMA_MIGRATION_RUNNING_SQL = `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=$1::oid AND objsubid=1 AND granted
+  AND pid<>pg_backend_pid() AND database=(SELECT oid FROM pg_database WHERE datname=current_database())) AS running`;
 
 /** What `status()` always carries; the full consumer adds its sampled phases and preparations. */
 export interface ConsumerStatus extends Record<string, unknown> { accepting: boolean; active_preparations: number; active_worktrees: number; restart_required: boolean }
@@ -229,6 +239,8 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
   /** Phase 4.3: this process admitted a write since the last tick; that tick claims before any scan. */
   private ownAdmission = false;
   private lastError: { code: string; at: string; phase?: string } | undefined;
+  /** GST-4230: the schema_migration line was written for the migration running now; cleared by the next answered probe. */
+  private schemaMigrationLogged = false;
   private abort = new AbortController();
   private phaseObservation: PhaseObservation | undefined;
   private phaseStartedAt = 0;
@@ -593,7 +605,10 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
    */
   async tick(afterProgress = false): Promise<void> {
     if (this.tickPromise) return this.tickPromise;
-    this.tickPromise = this.doTick(afterProgress).then(() => this.settleTurn(), error => { this.turnClaimed = false; this.report(error); }).finally(() => {
+    this.tickPromise = this.doTick(afterProgress).then(() => this.settleTurn(), async error => {
+      this.turnClaimed = false;
+      if (!await this.waitingOnSchemaMigration(error)) this.report(error);
+    }).finally(() => {
       this.tickPromise = undefined;
       if (this.wakeRequested) { this.wakeRequested = false; this.schedule(0); }
     });
@@ -606,9 +621,11 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
     this.fullTickRequested = false;
     if (!requested) {
       let work: boolean;
-      try { work = await this.hasWork(); }
+      try { work = await this.hasWork(); this.schemaMigrationLogged = false; }
       catch (error) {
         if (this.stopping) throw error;
+        // GST-4230: the probe waited on a running schema migration's DDL locks: a full fan-out would only queue behind them too.
+        if (await this.waitingOnSchemaMigration(error)) { this.nextDelayMs = this.backoff(); return; }
         // One failure per tick: an unknown answer runs the full fan-out on the next tick.
         this.report(error);
         this.fullTickRequested = true;
@@ -985,6 +1002,32 @@ export class PersistenceConsumer implements PersistenceConsumerLike {
       throw error;
     }
     finally { clearTimeout(timer); this.abort.signal.removeEventListener('abort', stop); this.phaseObservation = undefined; }
+  }
+  /**
+   * GST-4230: a tick statement that deadlocked or ran out its deadline while another session holds the schema migration
+   * lock waited on that migration's DDL (an upgraded process replaying the schema takes strong table locks in schema
+   * order; a probe that reads those tables in its own order is the deadlock victim). That is not a consumer fault: one
+   * line names it, no error is recorded and no full fan-out is forced, and the ticks back off until the migration ends.
+   */
+  private async waitingOnSchemaMigration(error: unknown): Promise<boolean> {
+    // Only an engine with a cross-process schema migration lock can wait on another session's migration.
+    if (this.stopping || typeof this.engine.holdSchemaMigrationLock !== 'function' || !isLockWaitOutcome(error)) return false;
+    let running: boolean;
+    try {
+      const [row] = await this.statements.executeRaw<{ running: boolean }>(SCHEMA_MIGRATION_RUNNING_SQL, [INIT_SCHEMA_LOCK_KEY], { signal: AbortSignal.timeout(this.opts.phaseMs ?? 5000) });
+      running = row?.running === true;
+      // silent-read-ok: an unanswered check keeps the original failure, which the caller reports as before
+    } catch { // capability-refusal-ok: the caller reports the original failure whatever this check met
+      return false;
+    }
+    if (!running || this.stopping) return false;
+    const phase = this.lastPhaseError ?? 'execution';
+    this.lastPhaseError = undefined; this.lastPhaseTiming = undefined;
+    if (!this.schemaMigrationLogged) {
+      this.schemaMigrationLogged = true;
+      this.log(phase, 'schema_migration', 'another gbrain process is migrating the schema; this consumer waits on its table locks and backs off until it ends');
+    }
+    return true;
   }
   private report(error: unknown, row?: WriteRequest): void {
     if (this.stopping && error === this.abort.signal.reason) return;

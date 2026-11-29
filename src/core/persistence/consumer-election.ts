@@ -19,7 +19,7 @@
  *            │ probing ├──────────────────────────────────────────────────────────────┐
  *            └────┬────┘                                                              │
  *                 │ live full resident owner (not this process, not wedged)           │
- *          ┌──────▼──────┐  owner lapsed 60 s · wedged · not full · gone          ┌───▼───┐
+ *          ┌──────▼──────┐  owner lapsed 60 s · wedged · not full · stopped 30 s  ┌───▼───┐
  *     ┌───►│ waiter_only ├────────────────────────────────────────────────────►┐  │ full  │  (never demoted)
  *     │    └──────▲──────┘                                                     │  └───▲───┘
  *     │           │ promote() (forced: --no-delegate, skew fallback) ─────────────────┘
@@ -38,6 +38,11 @@
  * consumers that both started full stay full until one exits (doctor names
  * them). PGLite admits one process, so the probe is inert there and the
  * consumer goes full on its first tick.
+ *
+ * GST-4230: an owner whose row is gone stopped cleanly (its `stop()` deletes the row; a crash leaves it to lapse),
+ * which is usually a restart, so the waiter keeps deferring for `OWNER_RESTART_GRACE_MS` and adopts a successor that
+ * registers inside it with no promotion. A process the operator's autopilot pause holds (`held`: autopilot and the
+ * jobs worker) never promotes at all; it keeps deferring until the pause clears.
  */
 import type { BrainEngine } from '../engine.ts';
 import type { GBrainConfig } from '../config.ts';
@@ -55,6 +60,8 @@ export type ConsumerMode = 'probing' | 'full' | 'waiter_only' | 'promoted';
 export const DRAIN_BACK_HEALTHY_TICKS = 3;
 /** Consecutive probe timeouts before the consumer stops waiting for an answer and starts full. */
 export const PROBE_TIMEOUT_MISSES = 3;
+/** How long a waiter keeps deferring to an owner that stopped cleanly (its row removed) before it promotes. */
+export const OWNER_RESTART_GRACE_MS = CONSUMER_LIVE_MS;
 
 let ownConsumerForced: string | null = null;
 /**
@@ -102,6 +109,10 @@ export interface WaiterOnlyConsumerOpts {
   heartbeatEveryMs?: number;
   pool?: () => ConsumerPool | null;
   log?: (line: string) => void;
+  /** The reason this process may not take over the owner's work right now (the operator's autopilot pause), or null. */
+  held?: () => string | null;
+  /** Test seam: the clock the restart grace reads. */
+  now?: () => number;
 }
 
 export class WaiterOnlyConsumer implements PersistenceConsumerLike {
@@ -111,6 +122,9 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
   private owner: ListedConsumer | null = null;
   private healthyOwnerTicks = 0;
   private probeTimeouts = 0;
+  /** When this waiter first saw its owner's row gone (a clean stop); undefined while an owner is elected. */
+  private ownerGoneAt: number | undefined;
+  private heldLogged = false;
   private stopping = false;
   private timer: ReturnType<typeof setTimeout> | undefined;
   private tickPromise: Promise<void> | undefined;
@@ -207,9 +221,36 @@ export class WaiterOnlyConsumer implements PersistenceConsumerLike {
       return;
     }
     if (this._mode === 'waiter_only') {
-      if (owner) { this.owner = owner; this.backoff(); return; }
+      if (owner) {
+        const was = this.owner;
+        if (this.ownerGoneAt !== undefined && was && !(owner.pid === was.pid && owner.nonce === was.nonce)) {
+          this.log(`phase=consumer_probe reason=owner_replaced message="deferring to ${owner.kind} pid ${owner.pid}, which registered after ${was.kind} pid ${was.pid} stopped; this process claims nothing"`);
+        }
+        this.owner = owner; this.ownerGoneAt = undefined; this.heldLogged = false; this.backoff(); return;
+      }
       const was = this.owner;
-      this.log(`phase=consumer_probe reason=owner_lapsed promoted_to_consumer message="${was ? `${was.kind} pid ${was.pid} is ${was.renewed_age_ms >= CONSUMER_LAPSED_MS ? 'lapsed' : was.restart_required ? 'restart_required' : 'wedged or gone'}` : 'no live owner'}"`);
+      const stopped = was !== null && !rows.some(row => row.pid === was.pid && row.nonce === was.nonce);
+      if (stopped) {
+        const now = this.opts.now?.() ?? Date.now();
+        if (this.ownerGoneAt === undefined) {
+          this.ownerGoneAt = now;
+          this.log(`phase=consumer_probe reason=owner_restarting message="${was.kind} pid ${was.pid} stopped; deferring up to ${OWNER_RESTART_GRACE_MS / 1000} s for a successor before consuming"`);
+        }
+        if (now - this.ownerGoneAt < OWNER_RESTART_GRACE_MS) { this.backoff(); return; }
+      }
+      const hold = this.opts.held?.() ?? null;
+      if (hold !== null) {
+        if (!this.heldLogged) {
+          this.heldLogged = true;
+          this.log(`phase=consumer_probe reason=held_by_pause message="${was ? `${was.kind} pid ${was.pid} is gone` : 'no live owner'}, but this ${this.opts.kind} process is paused (${hold.replace(/\s+/g, ' ').slice(0, 160)}); it claims nothing until the pause clears"`);
+        }
+        this.backoff();
+        return;
+      }
+      const state = !was ? 'no live owner' : stopped ? `${was.kind} pid ${was.pid} stopped and no successor registered within ${OWNER_RESTART_GRACE_MS / 1000} s`
+        : `${was.kind} pid ${was.pid} is ${was.renewed_age_ms >= CONSUMER_LAPSED_MS ? 'lapsed' : was.restart_required ? 'restart_required' : 'wedged or gone'}`;
+      this.log(`phase=consumer_probe reason=owner_lapsed promoted_to_consumer message="${state}"`);
+      this.ownerGoneAt = undefined; this.heldLogged = false;
       await this.becomeFull('promoted', 'owner_lapsed');
       return;
     }

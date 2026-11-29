@@ -18,7 +18,7 @@
 import { afterEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { LANE_BUSY, type PersistenceConsumer } from '../src/core/persistence/consumer.ts';
-import { DRAIN_BACK_HEALTHY_TICKS, electOwner, forceOwnConsumer, PROBE_TIMEOUT_MISSES, resetOwnConsumerForTest, WaiterOnlyConsumer } from '../src/core/persistence/consumer-election.ts';
+import { DRAIN_BACK_HEALTHY_TICKS, electOwner, forceOwnConsumer, OWNER_RESTART_GRACE_MS, PROBE_TIMEOUT_MISSES, resetOwnConsumerForTest, WaiterOnlyConsumer } from '../src/core/persistence/consumer-election.ts';
 import { CONSUMER_LAPSED_MS, CONSUMER_LIVE_MS, consumerIdentity, type ListedConsumer } from '../src/core/persistence/consumer-heartbeat.ts';
 
 const CEILING = 600_000;
@@ -48,13 +48,13 @@ function row(over: Partial<ListedConsumer> = {}): ListedConsumer {
     version: '0.60.200.0', renewed_age_ms: 1_000, age_ms: 600_000, liveness: 'live', self: false, ...over };
 }
 
-function harness(opts: { rows?: () => ListedConsumer[] | Promise<ListedConsumer[]>; switchOn?: boolean; kind?: string; engineKind?: 'postgres' | 'pglite' } = {}) {
+function harness(opts: { rows?: () => ListedConsumer[] | Promise<ListedConsumer[]>; switchOn?: boolean; kind?: string; engineKind?: 'postgres' | 'pglite'; held?: () => string | null; now?: () => number } = {}) {
   const fake = fakeEngine(opts.engineKind);
   const made: ReturnType<typeof stubConsumer>[] = [];
   const logs: string[] = [];
   const consumer = new WaiterOnlyConsumer(fake.engine, { engine: 'postgres' }, () => { const stub = stubConsumer(); made.push(stub); return stub.consumer; },
     { kind: opts.kind ?? 'jobs', hostId: 'h', pollMs: 1_000_000, idleMaxMs: 1_000_000, phaseMs: 200, readConsumers: async () => opts.rows ? opts.rows() : [],
-      singleConsumer: async () => opts.switchOn ?? true, ceilingMs: async () => CEILING, heartbeatEveryMs: 1_000_000, log: line => logs.push(line) });
+      singleConsumer: async () => opts.switchOn ?? true, ceilingMs: async () => CEILING, heartbeatEveryMs: 1_000_000, log: line => logs.push(line), held: opts.held, now: opts.now });
   return { consumer, made, logs, fake };
 }
 
@@ -133,7 +133,6 @@ describe('WaiterOnlyConsumer mode machine', () => {
     ['lapsed 60 s', () => [row({ renewed_age_ms: CONSUMER_LAPSED_MS })]],
     ['restart_required while its heartbeat is live', () => [row({ restart_required: true })]],
     ['a root barrier past the ceiling while its heartbeat is live', () => [row({ root_barrier_age_ms: CEILING + 1 })]],
-    ['gone', () => []],
     ['no longer full', () => [row({ mode: 'waiter_only' })]],
   ] as const) {
     test(`a waiter promotes on its next tick when the owner is ${label}; the heartbeat row says promoted`, async () => {
@@ -152,6 +151,75 @@ describe('WaiterOnlyConsumer mode machine', () => {
       await h.consumer.stop();
     });
   }
+  test('GST-4230: an owner that stopped cleanly (row removed) is waited for; a successor registered inside the grace is adopted with no promotion', async () => {
+    let clock = 1_000_000;
+    let rows: ListedConsumer[] = [row()];
+    const h = harness({ rows: () => rows, now: () => clock });
+    h.consumer.start();
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    // The serve stops for a restart: its stop() deleted the row.
+    rows = [];
+    await h.consumer.probeTick();
+    clock += OWNER_RESTART_GRACE_MS - 1;
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    expect(h.made).toHaveLength(0);
+    expect(h.logs.filter(line => line.includes('reason=owner_restarting'))).toHaveLength(1);
+    // The restarted serve registers with a new pid: adopted, nothing promoted, no row written by this process.
+    rows = [row({ pid: 5151, nonce: 'restarted-serve' })];
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    expect(h.consumer.electedOwner()?.pid).toBe(5151);
+    expect(h.made).toHaveLength(0);
+    expect(h.fake.heartbeatModes()).toEqual([]);
+    expect(h.logs.some(line => line.includes('reason=owner_replaced') && line.includes('pid 5151'))).toBe(true);
+    expect(h.logs.some(line => line.includes('promoted_to_consumer'))).toBe(false);
+    await h.consumer.stop();
+  });
+  test('GST-4230: with no successor, a waiter promotes once the restart grace has passed', async () => {
+    let clock = 1_000_000;
+    let rows: ListedConsumer[] = [row()];
+    const h = harness({ rows: () => rows, now: () => clock });
+    h.consumer.start();
+    await h.consumer.probeTick();
+    rows = [];
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    clock += OWNER_RESTART_GRACE_MS;
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    expect(h.made).toHaveLength(1);
+    expect(h.fake.heartbeatModes()).toEqual(['promoted']);
+    expect(h.logs.some(line => line.includes('owner_lapsed promoted_to_consumer') && line.includes('stopped and no successor registered within 30 s'))).toBe(true);
+    await h.consumer.stop();
+  });
+  test('GST-4230: a process held by the operator pause never promotes, whatever happened to its owner; it promotes once the pause clears', async () => {
+    let clock = 1_000_000;
+    let rows: ListedConsumer[] = [row()];
+    let pause: string | null = 'Paused by the operator: upgrading';
+    const h = harness({ rows: () => rows, now: () => clock, held: () => pause, kind: 'autopilot' });
+    h.consumer.start();
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    // A clean stop past its grace, then a lapsed row: still deferring, one log line for the whole hold.
+    rows = [];
+    await h.consumer.probeTick();
+    clock += OWNER_RESTART_GRACE_MS;
+    await h.consumer.probeTick();
+    rows = [row({ renewed_age_ms: CONSUMER_LAPSED_MS })];
+    await h.consumer.probeTick(); await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('waiter_only');
+    expect(h.made).toHaveLength(0);
+    expect(h.fake.heartbeatModes()).toEqual([]);
+    expect(h.logs.filter(line => line.includes('reason=held_by_pause'))).toHaveLength(1);
+    expect(h.logs.find(line => line.includes('reason=held_by_pause'))).toContain('upgrading');
+    pause = null;
+    await h.consumer.probeTick();
+    expect(h.consumer.mode).toBe('promoted');
+    expect(h.made).toHaveLength(1);
+    await h.consumer.stop();
+  });
   test('a stale owner (30-60 s) keeps its waiter; a live replacement owner is adopted without a promotion', async () => {
     let rows: ListedConsumer[] = [row()];
     const h = harness({ rows: () => rows });
@@ -175,7 +243,7 @@ describe('WaiterOnlyConsumer mode machine', () => {
     const h = harness({ rows: () => rows });
     h.consumer.start();
     await h.consumer.probeTick();
-    rows = [];
+    rows = [row({ renewed_age_ms: CONSUMER_LAPSED_MS })];
     await h.consumer.probeTick();
     expect(h.consumer.mode).toBe('promoted');
     // Another waiter that promoted at the same time is not an elected owner: both stay promoted (doctor names the overlap).
@@ -192,7 +260,7 @@ describe('WaiterOnlyConsumer mode machine', () => {
     expect(h.made[0]!.calls).toContain('stop');
     expect(h.consumer.electedOwner()?.pid).toBe(4242);
     // A heartbeat outage resets the count: healthy, unhealthy, healthy ticks do not add up.
-    rows = [];
+    rows = [row({ renewed_age_ms: CONSUMER_LAPSED_MS })];
     await h.consumer.probeTick();
     expect(h.consumer.mode).toBe('promoted');
     expect(h.made).toHaveLength(2);
