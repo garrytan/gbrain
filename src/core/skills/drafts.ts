@@ -134,7 +134,7 @@ export async function activateDraft(draftArg: string, opts: { skillsDir: string;
   const exists = existsSync(dest) || (() => { try { lstatSync(dest); return true; } catch { return false; } })();
   if (exists) {
     if (lstatSync(dest).isSymbolicLink()) {
-      if (!opts.writeThrough) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not replace it by default.', 'Pass --write-through to write the new files into the folder it points to, or save under another name.');
+      if (!opts.writeThrough) throw new SkillCheckError('skill_activate_conflict', dest + ' is a symlink (often a skill another tool installed); gbrain does not replace it by default.', 'Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release.');
       linked = true; target = realpathSync(dest); assertWritableSkillsDir(dirname(target));
     }
     if (!statSync(target).isDirectory()) throw new SkillCheckError('skill_activate_conflict', dest + ' exists and is not a skill folder.', 'Move it aside, then activate again.');

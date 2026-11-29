@@ -6559,7 +6559,7 @@ More: [docs/guides/shared-brain-skills.md#migrate-an-existing-brain](../../docs/
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The destination already holds that skill, or the live skill changed after the draft was made, so nothing was replaced. | The request itself was wrong or no longer matches the brain; nothing was changed. | Compare with gbrain skills diff <name>, then re-draft from the live copy (gbrain skills evolve <name>), or rename the draft. | agent | `repeat the read that failed` | 1 | no |
+| The destination already holds that skill, or the live skill changed after the draft was made, so nothing was replaced. | The request itself was wrong or no longer matches the brain; nothing was changed. | Save the draft under another name (change name: in its SKILL.md); replacing a live skill comes with gbrain skills evolve in a later release. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-development.md#skill_activate_conflict](../../docs/guides/skill-development.md#skill_activate_conflict)
 
