@@ -12,10 +12,13 @@
  *  - Writes admitted before a transaction finish before it takes the writer: test/rust-engine-write-drain.test.ts.
  *  - A nested transaction that fails while its own nested transaction is still open cannot be rolled back alone, and
  *    one that returns while its nested one is open cannot be released; the whole transaction then rolls back instead of
- *    committing. Before the fixes their writes were committed.
+ *    committing. The same holds when the nested one has been started and has not yet opened. Before the fixes their
+ *    writes were committed.
  *  - A transaction that waits for the open one rejects `cancelled` as soon as its signal aborts, even when the abort
  *    came before its wait began. When an abort comes while it waits and no transaction is left, it still opens nothing
  *    and its callback never runs.
+ *  - A write inside a read-only transaction rejects with SQLSTATE 25006 and the member's name, as on Postgres, and
+ *    writes nothing. Before the fix it rejected with the store's own code, which callers that look for 25006 missed.
  *
  * The test needs the addon `bun run rust:build` writes and skips without it. GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a
  * missing addon an error: the rust-store lane in .github/workflows/rust-engine.yml sets it and fails when no test ran,
@@ -228,4 +231,40 @@ describe('Rust engine writer gate', () => {
     for (const slug of ['rel/outer', 'rel/child', 'rel/grand']) expect(await brain.engine.getPage(slug)).toBeNull();
     expect(await within(brain.engine.putPage('rel/after', NOTE), 5_000)).toBe('resolved');
   }, 60_000);
+
+  withAddon('a nested transaction that fails before its own nested one opens rolls back the whole transaction', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    let grandchild: Promise<unknown> | null = null;
+    let caught: unknown = null;
+    const outer = brain.engine.transaction(async (tx) => {
+      await tx.putPage('race/outer', NOTE);
+      try {
+        await tx.transaction(async (child) => {
+          await child.putPage('race/child', NOTE);
+          // Started and not awaited: the child fails before the grandchild has opened its savepoint.
+          grandchild = child.transaction(async (g) => { await g.putPage('race/grand', NOTE); });
+          grandchild.catch(() => undefined);
+          throw new Error('child fails');
+        });
+      } catch (error) { caught = error; /* the caller believes the failed nested transaction wrote nothing */ }
+      await grandchild?.catch(() => undefined);
+    });
+    outer.catch(() => undefined);
+    expect(await within(outer, 10_000)).toBe('rejected:internal_error');
+    expect((caught as Error | null)?.message).toBe('child fails');
+    for (const slug of ['race/outer', 'race/child', 'race/grand']) expect(await brain.engine.getPage(slug)).toBeNull();
+    expect(await within(brain.engine.putPage('race/after', NOTE), 5_000)).toBe('resolved');
+  }, 60_000);
+
+  withAddon('a write inside a read-only transaction rejects with the read-only refusal and writes nothing', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    const error = await brain.engine.transaction(async (tx) => { await tx.putPage('readonly/probe', NOTE); }, { readOnly: true })
+      .then(() => null, (e: unknown) => e);
+    expect(error).toMatchObject({ code: '25006', message: 'cannot execute putPage in a read-only transaction' });
+    expect(await brain.engine.getPage('readonly/probe')).toBeNull();
+    // The writer is free again: a write after the refused transaction commits.
+    expect(await within(brain.engine.putPage('readonly/after', NOTE), 5_000)).toBe('resolved');
+  }, 30_000);
 });
