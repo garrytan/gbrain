@@ -21,6 +21,8 @@ import { createHash, randomBytes } from 'node:crypto';
 import type { BrainEngine } from '../../engine.ts';
 import { batchLaneEligibility, chatOnBatchLane, type ChatOpts, type ChatResult } from '../gateway.ts';
 import { invokeAI, isAIInvocationPolicyError } from '../invocation-guard.ts';
+import { recordChatUsage } from '../chat-usage.ts';
+import { settle as settleSpendHold } from '../../minions/budget-meter.ts';
 import { resolveChatContextTokens } from '../model-resolver.ts';
 import { priceFor, type PricingOverrides } from '../../budget/reservation-cost.ts';
 import { BudgetExhausted, type BudgetTracker } from '../../budget/budget-tracker.ts';
@@ -28,7 +30,7 @@ import { priceAtPromptSize, pricingForRoute } from '../../model-pricing.ts';
 import { AnthropicBatches, BatchProviderError, BatchScopeRefused, scopeFingerprint, type ProviderResultLine } from './anthropic-batches.ts';
 import { BatchLaneUnsupported, BatchQueued, batchSignalOf } from './errors.ts';
 import * as ledger from './ledger.ts';
-import type { BatchOrigin, BatchPhase, BatchRow, ItemRow } from './ledger.ts';
+import type { BatchOrigin, BatchPhase, BatchRow, BatchState, ItemRow } from './ledger.ts';
 
 /** A request returns to the normal route after this many batch attempts without an answer. */
 export const MAX_BATCH_ATTEMPTS = 2;
@@ -40,6 +42,8 @@ export const DEFAULT_MAX_REQUESTS = 10_000;
 export const UNCONFIRMED_RELEASE_MS = 25 * 60 * 60 * 1000;
 /** Reconciliation reads at most this many pages (100 batches each) back to the send's time before it waits for the next pickup. */
 const MAX_LIST_PAGES = 50;
+/** Reconciliation reads the listing this far back past the send's time, so a clock that differs from Anthropic's by up to this much still finds the batch. */
+const LIST_SKEW_MS = 10 * 60 * 1000;
 /** Bumped when the private-upload warning text changes; a grant records the version the owner saw. */
 export const RETENTION_WARNING_VERSION = 1;
 export const RETENTION_WARNING =
@@ -71,6 +75,8 @@ export interface SubmitReport {
 export interface PickupReport {
   batches_checked: number; collected: number; deleted: number; quarantined: number; held_scope: number; unknown_adopted: number; unknown_released: number;
   answers_stored: number; requeued: number; config_errors: number; discarded: number; settled_usd: number; expired_answers: number;
+  /** Batches Anthropic no longer holds (404 under the key that sent them): their requests return to the queue, counted as spent at their hold. */
+  gone_released: number;
   errors: string[];
 }
 
@@ -128,6 +134,11 @@ export interface OpenLaneOpts {
   pricingOverrides?: PricingOverrides;
   /** Apply stored answers only: a request with no answer is skipped, nothing is captured or sent. */
   replayOnly?: boolean;
+  /**
+   * The route is off but this source still has stored answers or requests in a batch: replay an answer, keep a request
+   * in a batch waiting, and send every other request on the normal route. Nothing is captured.
+   */
+  captureOff?: boolean;
   deps?: BatchLaneDeps;
 }
 
@@ -176,6 +187,7 @@ export class BatchLane {
       }
       if (this.opts.replayOnly) throw new BatchLaneUnsupported('replay_only_miss');
       if (row?.state === 'in_batch') throw new BatchQueued(hash);
+      if (this.opts.captureOff) throw new BatchLaneUnsupported('route_not_batch');
       if (row && (row.state === 'failed_config' || (row.state === 'queued' && row.batch_attempts >= MAX_BATCH_ATTEMPTS))) {
         throw new BatchLaneUnsupported('item_returns_to_normal_route');
       }
@@ -225,13 +237,14 @@ export class BatchLane {
   /**
    * Send what this run captured. Order (review round 2): recheck every item
    * (`recheck` returns false for an item that opted out, lost permission or
-   * became private without a grant), then bound the survivors, then hold each
-   * one's worst case against the run's cap, then write the ledger and POST once.
-   * Nothing leaves the machine for an item the recheck dropped.
+   * became private without a grant), then bound the survivors, then recheck
+   * each again as it joins a batch, hold its worst case against the run's cap,
+   * then write the ledger and POST once. Nothing leaves the machine for an item
+   * a recheck dropped.
    */
   async submit(recheck: (origin: BatchOrigin) => Promise<boolean>, signal?: AbortSignal): Promise<SubmitReport> {
     const report: SubmitReport = { captured: this.captured.size, dropped_recheck: 0, unbounded: 0, budget_stopped: 0, submitted: 0, batches: [], reserved_usd: 0, unknown_submission: 0, refused: null, waiting: 0 };
-    if (this.opts.replayOnly || this.captured.size === 0) return report;
+    if (this.opts.replayOnly || this.opts.captureOff || this.captured.size === 0) return report;
     if (this.submitDisabled) { report.refused = this.submitDisabled; return report; }
     const kept: Captured[] = [];
     for (const c of this.captured.values()) {
@@ -252,6 +265,7 @@ export class BatchLane {
       let bytes = 0;
       while (cursor < bounded.length && chunk.length < maxRequests && bytes + bounded[cursor]!.bytes <= MAX_BATCH_BYTES) {
         const c = bounded[cursor]!;
+        if (!await recheck(c.origin)) { report.dropped_recheck++; cursor++; continue; }
         try { this.opts.tracker?.holdUsd(c.worst, this.opts.model, 'model_batch.hold'); }
         catch (err) { if (err instanceof BudgetExhausted) { report.budget_stopped = bounded.length - cursor; cursor = bounded.length; break; } throw err; }
         chunk.push(c); bytes += c.bytes; cursor++;
@@ -286,23 +300,25 @@ export class BatchLane {
     });
     const sumBound = chunk.reduce((s, c) => s + c.bound, 0);
     const sumOut = chunk.reduce((s, c) => s + Number(c.params.max_tokens ?? 0), 0);
+    let reservations: readonly string[] = [];
     try {
       const created = await invokeAI(
-        { operation: 'model_batch.submit', kind: 'chat', model: this.opts.model, maxInputTokens: sumBound, maxOutputTokens: sumOut, estimatedInputTokens: sumBound, route: 'batch' },
+        { operation: 'model_batch.submit', kind: 'chat', model: this.opts.model, maxInputTokens: sumBound, maxOutputTokens: sumOut, estimatedInputTokens: sumBound, route: 'batch',
+          onAdmitted: ids => { reservations = ids; }, deferSettle: true },
         () => this.transport().create(requests, signal),
         () => ({ inputTokens: sumBound, outputTokens: sumOut }),
         err => (err instanceof BatchProviderError && err.definitive) || err instanceof BatchScopeRefused ? { inputTokens: 0, outputTokens: 0 } : null,
       );
-      await ledger.setBatchState(this.engine, id, 'in_progress', { provider_batch_id: created.id, expires_at: created.expires_at ?? null });
+      await ledger.setBatchState(this.engine, id, 'in_progress', { provider_batch_id: created.id, expires_at: created.expires_at ?? null, spend_reservations: reservations }, ['unknown_submission']);
       return { id, state: 'in_progress', submitted: chunk.length };
     } catch (err) {
       const definitive = isAIInvocationPolicyError(err) || (err instanceof BatchProviderError && err.definitive) || err instanceof BatchScopeRefused;
       if (!definitive) {
-        await ledger.setBatchState(this.engine, id, 'unknown_submission', { last_error: (err as Error).message });
+        await ledger.setBatchState(this.engine, id, 'unknown_submission', { last_error: (err as Error).message, spend_reservations: reservations });
         return { id, state: 'unknown_submission', submitted: 0, refused: 'the batch submission did not confirm; it is held until reconciled (gbrain batch status)' };
       }
       const reason = isAIInvocationPolicyError(err) ? `refused by the spend policy: ${(err as Error).message}` : (err as Error).message;
-      await releaseToQueue(this.engine, id, reason, 0);
+      await releaseToQueue(this.engine, { id, spend_reservations: null }, reason, 0, ['unknown_submission']);
       this.submitDisabled = reason;
       return { id, state: 'failed', submitted: 0, refused: reason };
     }
@@ -316,7 +332,7 @@ export class BatchLane {
  * provider. Spends nothing new.
  */
 export async function pickupBatches(engine: BrainEngine, scope: { phase?: BatchPhase; sourceId?: string; deps?: BatchLaneDeps; pricingOverrides?: PricingOverrides; signal?: AbortSignal }): Promise<PickupReport> {
-  const report: PickupReport = { batches_checked: 0, collected: 0, deleted: 0, quarantined: 0, held_scope: 0, unknown_adopted: 0, unknown_released: 0, answers_stored: 0, requeued: 0, config_errors: 0, discarded: 0, settled_usd: 0, expired_answers: 0, errors: [] };
+  const report: PickupReport = { batches_checked: 0, collected: 0, deleted: 0, quarantined: 0, held_scope: 0, unknown_adopted: 0, unknown_released: 0, answers_stored: 0, requeued: 0, config_errors: 0, discarded: 0, settled_usd: 0, expired_answers: 0, gone_released: 0, errors: [] };
   if (!await ledger.ledgerPresent(engine)) return report;
   for (const batch of await ledger.openBatches(engine, scope.phase ?? null, scope.sourceId ?? null)) {
     report.batches_checked++;
@@ -356,24 +372,31 @@ async function pickupOne(engine: BrainEngine, batch: BatchRow, scope: { deps?: B
     report.unknown_adopted++;
     state = 'in_progress';
   }
-  if (state === 'in_progress') {
-    const remote = await transport.retrieve(providerId!, scope.signal);
-    if (remote.processing_status !== 'ended') return;
-    await ledger.setBatchState(engine, batch.id, 'ended', { ended_at: remote.ended_at ?? null });
-    state = 'ended';
-  }
-  if (state === 'ended') {
-    const collected = await collectResults(engine, batch, transport, providerId!, scope, report);
-    if (!collected) return;
-    state = 'collected';
-    report.collected++;
+  try {
+    if (state === 'in_progress') {
+      const remote = await transport.retrieve(providerId!, scope.signal);
+      if (remote.processing_status !== 'ended') return;
+      if (!await ledger.setBatchState(engine, batch.id, 'ended', { ended_at: remote.ended_at ?? null }, ['in_progress'])) return;
+      state = 'ended';
+    }
+    if (state === 'ended') {
+      if (!await collectResults(engine, batch, transport, providerId!, scope, report)) return;
+      state = 'collected';
+      report.collected++;
+    }
+  } catch (err) {
+    if (!gone(err)) throw err;
+    if (await releaseToQueue(engine, batch, 'Anthropic no longer holds this batch (404 under the key that sent it); its requests return to the queue', batch.reserved_usd, [state])) report.gone_released++;
+    return;
   }
   if (state === 'collected') {
-    await transport.delete(providerId!, scope.signal);
-    await ledger.setBatchState(engine, batch.id, 'deleted');
-    report.deleted++;
+    try { await transport.delete(providerId!, scope.signal); } catch (err) { if (!gone(err)) throw err; }
+    if (await ledger.setBatchState(engine, batch.id, 'deleted', {}, ['collected'])) report.deleted++;
   }
 }
+
+/** A 404 under the key that sent the batch (transportFor checked it): Anthropic no longer holds the batch. */
+const gone = (err: unknown) => err instanceof BatchScopeRefused && err.status === 404;
 
 /**
  * A submission that never confirmed. Pages back through this key's batches to
@@ -394,29 +417,45 @@ async function reconcileUnknown(engine: BrainEngine, batch: BatchRow, transport:
   for (let n = 0; n < MAX_LIST_PAGES && !complete; n++) {
     const page = await transport.listPage(afterId, signal);
     for (const remote of page.data) {
-      if (remote.created_at && Date.parse(remote.created_at) < createdMs - 60_000) { complete = true; break; }
+      if (remote.created_at && Date.parse(remote.created_at) < createdMs - LIST_SKEW_MS) { complete = true; break; }
       const counts = remote.request_counts;
       if (counts.processing + counts.succeeded + counts.errored + counts.canceled + counts.expired !== batch.request_count) continue;
       if (remote.processing_status !== 'ended') { unended = true; continue; }
       const ids = (await transport.results(remote.id, signal)).map(l => l.custom_id);
       if (ids.length !== expected.size || ids.some(id => !expected.has(id))) continue;
-      await ledger.setBatchState(engine, batch.id, 'in_progress', { provider_batch_id: remote.id, last_error: null, expires_at: remote.expires_at ?? null });
+      if (!await ledger.setBatchState(engine, batch.id, 'in_progress', { provider_batch_id: remote.id, last_error: null, expires_at: remote.expires_at ?? null }, ['unknown_submission'])) return null;
       return remote.id;
     }
     if (!page.has_more || !page.last_id) complete = true;
     afterId = page.last_id ?? undefined;
   }
   if (!complete || unended || Date.now() - createdMs < UNCONFIRMED_RELEASE_MS) return null;
-  await releaseToQueue(engine, batch.id, 'Anthropic holds no batch for this send after the 24-hour window; its requests return to the queue', 0);
-  return 'released';
+  return await releaseToQueue(engine, batch, 'Anthropic holds no batch for this send after the 24-hour window; its requests return to the queue', 0, ['unknown_submission']) ? 'released' : null;
 }
 
-/** A batch that will never answer: mark it failed (freeing its hold) and return its requests to the queue, attempt counted. */
-async function releaseToQueue(engine: BrainEngine, id: string, reason: string, settledUsd: number): Promise<void> {
+/**
+ * A batch that will never answer: mark it failed (freeing its hold) and return its requests to the queue, attempt
+ * counted. Only from a state in `from`, so a batch another pickup adopted or collected meanwhile is left alone. Its
+ * spend-meter holds settle at `settledUsd`. Returns whether it released.
+ */
+async function releaseToQueue(engine: BrainEngine, batch: Pick<BatchRow, 'id' | 'spend_reservations'>, reason: string, settledUsd: number, from: readonly BatchState[]): Promise<boolean> {
+  let released = false;
   await engine.transaction(async tx => {
-    await ledger.setBatchState(tx, id, 'failed', { last_error: reason, settled_usd: settledUsd });
-    await ledger.requeueItemsOfBatch(tx, id);
+    released = await ledger.setBatchState(tx, batch.id, 'failed', { last_error: reason, settled_usd: settledUsd }, from);
+    if (released) await ledger.requeueItemsOfBatch(tx, batch.id);
   });
+  if (released) await settleSpendHolds(engine, batch, settledUsd);
+  return released;
+}
+
+/** Close the spend-meter holds of a batch's send at what the batch actually cost (the meters held its worst case). */
+async function settleSpendHolds(engine: BrainEngine, batch: Pick<BatchRow, 'id' | 'spend_reservations'>, usd: number): Promise<void> {
+  let ids: unknown = [];
+  try { ids = JSON.parse(batch.spend_reservations ?? '[]'); } catch { ids = []; } // silent-read-ok: an unreadable list settles nothing; the holds stay at their worst case
+  for (const id of Array.isArray(ids) ? ids : []) {
+    await settleSpendHold(engine, String(id), Math.round(usd * 1_000_000) / 10_000, 'model_batch.settle')
+      .catch(err => console.error(`[model_batch] ${batch.id}: spend hold ${String(id)} stays at its worst case: ${(err as Error).message}`));
+  }
 }
 
 async function collectResults(engine: BrainEngine, batch: BatchRow, transport: AnthropicBatches, providerId: string, scope: { pricingOverrides?: PricingOverrides; signal?: AbortSignal }, report: PickupReport): Promise<boolean> {
@@ -435,7 +474,11 @@ async function collectResults(engine: BrainEngine, batch: BatchRow, transport: A
   const missing = [...attempts.keys()].filter(id => !seen.has(id));
   if (missing.length) { await quarantine(engine, batch, `${missing.length} request id(s) missing from the ended batch's results`, report); return false; }
   let settled = 0;
+  let owned = false;
+  const usageRecords: Array<{ usage: Record<string, unknown>; usd: number }> = [];
   await engine.transaction(async tx => {
+    owned = await ledger.setBatchState(tx, batch.id, 'collected', { last_error: null }, ['ended']);
+    if (!owned) return;
     for (const line of lines) {
       const attempt = attempts.get(line.custom_id)!;
       const kind = resultClass(line);
@@ -443,24 +486,35 @@ async function collectResults(engine: BrainEngine, batch: BatchRow, transport: A
       const usd = kind === 'succeeded' ? settledBatchUsd(batch.model, usage, scope.pricingOverrides) : 0;
       if (!await ledger.settleAttempt(tx, batch.id, line.custom_id, kind === 'succeeded' ? 'succeeded' : kind === 'config' ? 'errored_config' : kind === 'retry' ? 'errored_retry' : line.result.type, usage ?? null, usd)) continue;
       settled += usd;
+      if (usage) usageRecords.push({ usage, usd });
       if (kind === 'succeeded') {
+        if (attempt.item_id === null) { report.discarded++; continue; }
         const stored = await ledger.applyAttemptResult(tx, attempt.item_id, attempt.request_hash, { state: 'succeeded', resultBody: JSON.stringify((line.result as { message: unknown }).message) });
         if (stored) report.answers_stored++; else report.discarded++;
+      } else if (attempt.item_id === null) {
+        continue;
       } else if (kind === 'config') {
         if (await ledger.applyAttemptResult(tx, attempt.item_id, attempt.request_hash, { state: 'failed_config' })) report.config_errors++;
       } else if (await ledger.applyAttemptResult(tx, attempt.item_id, attempt.request_hash, { state: 'queued' })) {
         report.requeued++;
       }
     }
-    await ledger.setBatchState(tx, batch.id, 'collected', { settled_usd: batch.settled_usd + settled, last_error: null });
+    await ledger.setBatchState(tx, batch.id, null, { settled_from_attempts: true });
   });
+  if (!owned) return false;
   report.settled_usd += settled;
+  for (const { usage, usd } of usageRecords) {
+    const n = (k: string) => { const v = Number(usage[k] ?? 0); return Number.isFinite(v) && v > 0 ? v : 0; };
+    const read = n('cache_read_input_tokens'), write = n('cache_creation_input_tokens');
+    recordChatUsage({ model: batch.model, provider: 'anthropic', phase: batch.phase, cost_usd: usd,
+      usage: { input_tokens: n('input_tokens') + read + write, output_tokens: n('output_tokens'), cache_read_tokens: read, cache_write_tokens: write } });
+  }
+  await settleSpendHolds(engine, batch, settled);
   return true;
 }
 
 async function quarantine(engine: BrainEngine, batch: BatchRow, reason: string, report: PickupReport): Promise<void> {
-  report.quarantined++;
-  await ledger.setBatchState(engine, batch.id, 'quarantined', { last_error: reason });
+  if (await ledger.setBatchState(engine, batch.id, 'quarantined', { last_error: reason }, ['ended'])) report.quarantined++;
 }
 
 /** Ask the provider to cancel a batch. Requests it confirms unbilled settle at zero when the batch is next collected. */
@@ -493,6 +547,8 @@ export async function releaseBatch(engine: BrainEngine, id: string, opts: { appl
       if (!(err instanceof BatchScopeRefused && err.status === 404)) return { ok: false, reason: `Anthropic did not delete ${batch.provider_batch_id}: ${(err as Error).message}` };
     }
   }
-  await releaseToQueue(engine, batch.id, `released by the owner from ${batch.state}`, batch.provider_batch_id ? batch.reserved_usd : 0);
+  if (!await releaseToQueue(engine, batch, `released by the owner from ${batch.state}`, batch.provider_batch_id ? batch.reserved_usd : 0, [batch.state])) {
+    return { ok: false, reason: `batch ${batch.id} changed state while it was being released; run gbrain batch status` };
+  }
   return { ok: true, applied: true, batch, requests: batch.request_count };
 }

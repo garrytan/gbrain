@@ -25,6 +25,9 @@ import { FakeBatches, anthropicMessage } from '../helpers/fake-anthropic-batches
 import { MAX_BATCH_ATTEMPTS, openBatchLane, pickupBatches, releaseBatch, worstCaseBatchUsd, settledBatchUsd, type BatchLane } from '../../src/core/ai/batch/lane.ts';
 import { BatchProviderError, BatchScopeRefused } from '../../src/core/ai/batch/anthropic-batches.ts';
 import * as ledger from '../../src/core/ai/batch/ledger.ts';
+import { registerChatUsageSink, type ChatUsageRecord } from '../../src/core/ai/chat-usage.ts';
+import { withAIInvocationGuard, type AIInvocationGuard } from '../../src/core/ai/invocation-guard.ts';
+import { reserve, settle as settleSpendHold } from '../../src/core/minions/budget-meter.ts';
 
 const MODEL = 'anthropic:claude-haiku-5-5';
 let engine: PGLiteEngine;
@@ -367,5 +370,98 @@ describe('the normal route is untouched', () => {
     } finally {
       globalThis.fetch = realFetch;
     }
+  });
+});
+
+describe('second-model review fixes (round 3)', () => {
+  const deps = () => ({ transport: () => fake });
+  const pickup = () => pickupBatches(engine, { phase: 'extract_atoms', sourceId: 'default', deps: deps() });
+  const sendTwo = async () => {
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    await l.chat(page('2'), opts('b'), { private: false });
+    await l.submit(allow);
+  };
+
+  test('a pickup that overlaps another settles nothing twice: the spend stays the sum of the attempts and the batch is deleted once', async () => {
+    await sendTwo();
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    const results = fake.results.bind(fake);
+    let overlapped = false;
+    fake.results = async (id: string) => { if (!overlapped) { overlapped = true; await pickup(); } return results(id); };
+    await pickup();
+    const [b] = await ledger.listBatches(engine);
+    expect(b!.state).toBe('deleted');
+    expect(b!.settled_usd).toBeCloseTo(2 * settledBatchUsd(MODEL, message('[]').usage));
+    expect(fake.deleted).toEqual(['msgbatch_0']);
+  });
+
+  test('a batch Anthropic no longer holds (404) is released: its requests are asked again and it counts as spent at its hold', async () => {
+    await sendTwo();
+    fake.retrieveError = new BatchScopeRefused(404);
+    expect(await pickup()).toMatchObject({ gone_released: 1, held_scope: 0 });
+    const [b] = await ledger.listBatches(engine);
+    expect(b!.state).toBe('failed');
+    expect(b!.settled_usd).toBeCloseTo(b!.reserved_usd);
+    expect(await ledger.heldUsd(engine, 'default')).toBe(0);
+    expect((await ledger.itemsInState(engine, 'extract_atoms', 'default', ['queued'])).length).toBe(2);
+  });
+
+  test('a delete Anthropic answers with 404 (already gone) marks the collected batch deleted', async () => {
+    await sendTwo();
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    fake.deleteError = new BatchScopeRefused(404);
+    expect(await pickup()).toMatchObject({ collected: 1, deleted: 1, held_scope: 0 });
+    expect((await ledger.listBatches(engine))[0]!.state).toBe('deleted');
+  });
+
+  test('an open batch outlives its source: a later pickup collects it, applies nothing and deletes it at Anthropic', async () => {
+    await engine.executeRaw(`INSERT INTO sources (id, name) VALUES ('source-a', 'source-a')`);
+    const opened = await openBatchLane(engine, { phase: 'extract_atoms', sourceId: 'source-a', model: MODEL, tracker: tracker(), deps: deps() });
+    if ('unavailable' in opened) throw new Error(opened.unavailable);
+    await opened.chat(page('1'), opts('a'), { private: false });
+    await opened.submit(allow);
+    await engine.executeRaw(`DELETE FROM sources WHERE id = 'source-a'`);
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    expect(await pickup()).toMatchObject({ collected: 1, deleted: 1, answers_stored: 0, discarded: 1 });
+    expect(fake.deleted).toEqual(['msgbatch_0']);
+  });
+
+  test('an item the recheck drops as it joins a batch is never sent', async () => {
+    const l = await lane();
+    await l.chat(page('1'), opts('a'), { private: false });
+    let checks = 0;
+    const report = await l.submit(async () => ++checks === 1);
+    expect(report).toMatchObject({ submitted: 0, dropped_recheck: 1 });
+    expect(fake.calls).toEqual(['count']);
+  });
+
+  test('settlement writes one usage row per answered request at the batch price', async () => {
+    const rows: ChatUsageRecord[] = [];
+    const off = registerChatUsageSink(record => { rows.push(record); });
+    try {
+      await sendTwo();
+      expect(rows).toEqual([]);
+      fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+      await pickup();
+    } finally { off(); }
+    expect(rows.length).toBe(2);
+    expect(rows[0]).toMatchObject({ model: MODEL, phase: 'extract_atoms', input_tokens: 50, output_tokens: 5 });
+    expect(rows[0]!.cost_usd).toBeCloseTo(settledBatchUsd(MODEL, message('[]').usage));
+  });
+
+  test('a spend-meter hold taken for the send is settled at the batch\'s actual cost when it is collected, not at its worst case', async () => {
+    const guard: AIInvocationGuard = async call => {
+      const hold = await reserve(engine, { clientId: 'client-a', capCents: null, estimatedCents: 500, estimateKnown: true, model: call.model, provider: 'anthropic' });
+      return { reservationIds: [hold.reservationId], settle: usage => settleSpendHold(engine, hold.reservationId, usage ? 500 : 0, call.operation), async defer() {} };
+    };
+    await withAIInvocationGuard(guard, sendTwo);
+    const holds = () => engine.executeRaw<{ status: string; actual_cents: number | null }>(`SELECT status, actual_cents FROM mcp_spend_reservations`);
+    expect((await holds()).map(h => h.status)).toEqual(['pending']);
+    fake.end('msgbatch_0', () => ({ type: 'succeeded', message: message('[]') }));
+    await pickup();
+    const [h] = await holds();
+    expect(h!.status).toBe('settled');
+    expect(Number(h!.actual_cents)).toBeCloseTo(Math.round(2 * settledBatchUsd(MODEL, message('[]').usage) * 1_000_000) / 10_000);
   });
 });

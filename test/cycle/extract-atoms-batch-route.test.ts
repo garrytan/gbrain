@@ -9,8 +9,13 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import { PGLiteEngine } from '../../src/core/pglite-engine.ts';
 import { runPhaseExtractAtoms } from '../../src/core/cycle/extract-atoms.ts';
-import { configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../../src/core/ai/gateway.ts';
-import { EXTRACT_ATOMS_ROUTE_KEY } from '../../src/core/cycle/extract-atoms-batch-route.ts';
+import { __setEmbedTransportForTests, configureGateway, resetGateway, type ChatOpts, type ChatResult } from '../../src/core/ai/gateway.ts';
+import { EXTRACT_ATOMS_ROUTE_KEY, atomBatchRecheck, type AtomBatchRun } from '../../src/core/cycle/extract-atoms-batch-route.ts';
+import { pickupPass } from '../../src/commands/batch.ts';
+import { ensureCorpusSpoolDir, sessionCorpusFileName } from '../../src/core/context/corpus-segments.ts';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import * as ledger from '../../src/core/ai/batch/ledger.ts';
 import { runExtractAtomsDrain } from '../../src/core/cycle/extract-atoms-drain.ts';
 import { resetPgliteState } from '../helpers/reset-pglite.ts';
@@ -130,5 +135,80 @@ describe('extract_atoms batch route (#9820)', () => {
     }, { windowMs: 1_000_000, maxBatches: 10 });
     expect(result).toMatchObject({ stopped: 'batch_pending' });
     expect(batches).toBe(1);
+  });
+});
+
+describe('second-model review fixes (round 3)', () => {
+  const ownerOnly = () => engine.executeRaw(`UPDATE sources SET config = COALESCE(config, '{}'::jsonb) || '{"owner_only": true}'::jsonb WHERE id = 'default'`);
+  const pageId = async (slug: string) => String((await engine.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = $1`, [slug]))[0]!.id);
+  let normalCalls = 0;
+  const countedReply = async (o: ChatOpts) => { normalCalls++; return syncReply(o); };
+  beforeEach(() => { normalCalls = 0; });
+
+  test('a page of an owner-only source never batches without the owner\'s grant: it takes the normal route', async () => {
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await ownerOnly();
+    await seed('notes/one');
+    const res = await run({ _chat: countedReply });
+    expect(fake.calls).toEqual([]);
+    expect(normalCalls).toBe(1);
+    expect((res.details.model_batch as { normal_route: Record<string, number> }).normal_route).toEqual({ private_source_without_grant: 1 });
+  });
+
+  test('the recheck drops a page whose source turned owner-only, or that opted out with extract_atoms: false, since it was captured', async () => {
+    await seed('notes/one');
+    await engine.putPage('notes/two', { type: 'note', title: 'two', compiled_truth: BODY, timeline: '', frontmatter: { extract_atoms: false } } as never, { sourceId: 'default' });
+    const one = await pageId('notes/one'), two = await pageId('notes/two');
+    const recheck = atomBatchRecheck(engine, 'default', { slugs: new Map([[one, 'notes/one'], [two, 'notes/two']]) } as AtomBatchRun);
+    expect(await recheck({ kind: 'page', key: one })).toBe(true);
+    expect(await recheck({ kind: 'page', key: two })).toBe(false);
+    await ownerOnly();
+    expect(await recheck({ kind: 'page', key: one })).toBe(false);
+  });
+
+  test('turning the route off keeps a page in a batch waiting and applies its paid answer, instead of asking the normal route again', async () => {
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await seed('notes/one');
+    await run();
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'sync');
+    const waiting = await run({ _chat: countedReply });
+    expect(normalCalls).toBe(0);
+    expect(waiting.details.model_batch_pending).toBe(1);
+    answerAll('msgbatch_0');
+    const applied = await run({ _chat: countedReply });
+    expect(normalCalls).toBe(0);
+    expect(applied.details.model_batch).toMatchObject({ applied: 1 });
+    expect(await stamped('notes/one')).toBe(true);
+    expect(fake.created.length).toBe(1);
+  });
+
+  test('gbrain batch pickup applies a stored transcript answer', async () => {
+    const corpus = mkdtempSync(join(tmpdir(), 'batch-corpus-'));
+    await engine.setConfig('dream.synthesize.session_corpus_dir', corpus);
+    writeFileSync(join(ensureCorpusSpoolDir(corpus), sessionCorpusFileName('sess-a', 'default')), 'A careful session transcript about measured progress. '.repeat(40));
+    await ledger.setSourceGrant(engine, 'default', (await ledger.sourceIncarnation(engine, 'default'))!, 1);
+    await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+    await run({ _transcripts: undefined, _pages: [], brainDir: corpus });
+    expect(fake.created.length).toBe(1);
+    answerAll('msgbatch_0');
+    const picked = await pickupPass(engine, 'default', { transport: () => fake });
+    expect(picked.applied).toEqual({ default: 1 });
+    expect((await ledger.itemsInState(engine, 'extract_atoms', 'default', ['applied'])).length).toBe(1);
+  });
+
+  test('gbrain batch pickup publishes atoms without embedding them (it spends nothing new; the embedding backfill embeds them)', async () => {
+    let embedCalls = 0;
+    configureGateway({ chat_model: MODEL, embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: { ANTHROPIC_API_KEY: 'sk-test', OPENAI_API_KEY: 'sk-test' } } as never);
+    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => { embedCalls++; return { embeddings: values.map(() => new Array<number>(1536).fill(0.01)) }; }) as never);
+    try {
+      await engine.setConfig(EXTRACT_ATOMS_ROUTE_KEY, 'batch');
+      await seed('notes/one');
+      await run();
+      answerAll('msgbatch_0');
+      embedCalls = 0;
+      const replay = await run({ batchReplayOnly: true });
+      expect(replay.details.model_batch).toMatchObject({ applied: 1 });
+      expect(embedCalls).toBe(0);
+    } finally { __setEmbedTransportForTests(null); }
   });
 });

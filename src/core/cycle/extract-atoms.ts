@@ -735,9 +735,10 @@ export async function runPhaseExtractAtoms(
   // Configured transcript paths are brain-global: every source walks the session
   // corpus and keeps only the files #6268 resolves to it (#7846); the meeting
   // transcripts dir stays default's.
+  // #9820: a pickup (replay-only) run reads the corpus when this source holds stored transcript answers.
   if (
     transcripts.length === 0
-    && opts.brainDir !== undefined
+    && (opts.brainDir !== undefined || batchRun.readyTranscriptKeys.size > 0)
     && opts._transcripts === undefined
   ) {
     try {
@@ -782,6 +783,9 @@ export async function runPhaseExtractAtoms(
   //    instead of N per-hash round trips. Page-side idempotency lives in
   //    the discovery SQL's NOT EXISTS subquery (already batched).
   const transcriptKeys = await resolveTranscriptKeys(engine, sourceId, transcripts, opts.dryRun === true);
+  if (batchRun.replayOnly) { // #9820: a pickup applies stored answers only, so it skips every transcript without one
+    transcripts = transcripts.filter(t => batchRun.readyTranscriptKeys.has(atomBatchOrigin({ kind: 'transcript', filePath: t.filePath, transcriptKey: transcriptKeys.get(t.filePath) }).key));
+  }
   const transcriptsLive: typeof transcripts = [];
   let duplicatesSkipped = 0;
   const allHashes16 = transcripts.map(t => t.contentHash.slice(0, 16));
@@ -1138,7 +1142,7 @@ export async function runPhaseExtractAtoms(
       const cutLine = truncated ? inputTruncatedLine(originLabel, input, maxInputChars) : null; // A7: a complete appended-tail read prints nothing
       if (cutLine) { inputTruncated++; console.error(cutLine); } // counted only for a model call
       if (await sourceAtomPolicySkip(engine, sourceId)) { stoppedEarly = true; break; } // #9888: read at dispatch, so an opt-out sends nothing more
-      const result = await atomBatchChat(batchRun, item, {
+      const result = await atomBatchChat(engine, sourceId, batchRun, item, {
         model: extractModel,
         ...atomsPrompt(dateGrounding, originLabel, promptContent),
         maxTokens: maxOutputTokens, responseSchema: ATOMS_RESPONSE_SCHEMA,
@@ -1341,7 +1345,7 @@ export async function runPhaseExtractAtoms(
         } else {
         throwIfAborted(opts.signal, 'extract_atoms');
         const renamed = item.kind === 'page' && !truncated ? await retireRenamedOriginAtoms(engine, sourceId, item, { runId, originLabel, signal: opts.signal }) : [];
-        const outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel });
+        const outcome = await publishUnmanagedAtoms(engine, sourceId, item, unmanagedAtoms, provenanceLinks, { partial: truncated, runId, originLabel, embed: !batchRun.replayOnly });
         if (outcome.state === 'held') { if (renamed.length) await atomFiles?.write([], renamed); continue; }
         await atomFiles?.write(unmanagedAtoms.map(atom => atom.slug), [...outcome.retired, ...renamed]);
         if (truncated) await recordPartialDisposition(engine, sourceId, item, maxInputChars);

@@ -1313,7 +1313,7 @@
         {
           "category": "meta",
           "elapsed_ms": "<volatile>",
-          "message": "1468 column(s) verified against live schema",
+          "message": "1469 column(s) verified against live schema",
           "name": "schema_columns",
           "status": "ok"
         },

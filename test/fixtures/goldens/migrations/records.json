@@ -5664,8 +5664,8 @@
         "idempotent": true,
         "name": "model_batches",
         "sql": {
-          "length": 2938,
-          "sha256": "579b9410df3f4abf7a9f7d9cc1ddac01499669b10e3e6af7438af67b545b053b"
+          "length": 2916,
+          "sha256": "20b143c88d06c262fc6b46ca15dabab50f9c7a4324fa482e081a1050d5b7ae11"
         },
         "sqlFor": "absent",
         "transaction": "absent",

@@ -10,6 +10,7 @@ export class FakeBatches extends AnthropicBatches {
   countError = false;
   countRefused = false;
   deleteError: Error | null = null;
+  retrieveError: Error | null = null;
   pageSize = 100;
   deleted: string[] = [];
   constructor() { super('sk-test'); }
@@ -23,7 +24,7 @@ export class FakeBatches extends AnthropicBatches {
     if (this.createError) throw this.createError;
     return batch;
   }
-  override async retrieve(id: string): Promise<ProviderBatch> { this.calls.push('retrieve'); return this.status.get(id)!; }
+  override async retrieve(id: string): Promise<ProviderBatch> { this.calls.push('retrieve'); if (this.retrieveError) throw this.retrieveError; return this.status.get(id)!; }
   override async listPage(afterId?: string): Promise<{ data: ProviderBatch[]; has_more: boolean; last_id: string | null }> {
     this.calls.push('list');
     const all = [...this.status.values()].reverse();

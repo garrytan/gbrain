@@ -192,6 +192,8 @@ export function recordChatUsage(input: {
   provider?: string | null;
   /** An operation's own phase (`expansion`), over the ambient one. */
   phase?: string;
+  /** The call's known cost (a batch answer, billed at the batch rate), over the table price. */
+  cost_usd?: number;
   usage: {
     input_tokens: number;
     output_tokens: number;
@@ -207,10 +209,10 @@ export function recordChatUsage(input: {
   try {
     const { input_tokens, output_tokens, cache_read_tokens = 0, cache_write_tokens = 0 } = input.usage;
     const uncached = Math.max(0, input_tokens - cache_read_tokens - cache_write_tokens);
-    const cost_usd = estimateChatCostUsd(input.model, { ...input.usage, input_tokens: uncached });
+    const cost_usd = input.cost_usd ?? estimateChatCostUsd(input.model, { ...input.usage, input_tokens: uncached });
     if (pricedMeter) {
       const price = priceFor(input.model, 'chat', pricedMeter.pricing_overrides);
-      const meterCost = price === null ? null
+      const meterCost = input.cost_usd !== undefined ? input.cost_usd : price === null ? null
         : price.source === 'table' && cost_usd !== null ? cost_usd
         : (input_tokens * price.pricing.input + output_tokens * price.pricing.output) / 1_000_000;
       if (meterCost === null) pricedMeter.unpriced_calls = (pricedMeter.unpriced_calls ?? 0) + 1;

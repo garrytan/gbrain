@@ -35,7 +35,9 @@ gbrain config set cycle.extract_atoms.route batch
 ```
 
 Turn it off with `gbrain config set cycle.extract_atoms.route sync`. Batches
-already sent are still collected and applied after you turn it off.
+already sent are still collected and applied after you turn it off, and a page
+still in a batch waits for its answer instead of being asked again at the
+normal price.
 
 ## What a run does
 
@@ -58,9 +60,11 @@ gbrain batch pickup               # collect ended batches and apply their answer
 gbrain batch pickup --wait 600    # keep checking every 30 seconds for up to ten minutes
 ```
 
-`pickup` calls no model and sends nothing new. It runs even when the route is
-off. With `--wait` it holds no lock between checks, so other commands can use
-the brain meanwhile.
+`pickup` calls no model and sends nothing new. It also leaves embedding the new
+atoms to the embedding backfill, so it spends nothing. It runs even when the
+route is off, and applies stored answers for chat transcripts as well as pages.
+With `--wait` it holds no lock between checks, so other commands can use the
+brain meanwhile.
 
 A request Anthropic rejects as malformed, or one that fails twice, goes back to
 the normal route on the next run.
@@ -72,7 +76,10 @@ batch price against the phase budget (`cycle.extract_atoms.budget_usd`). The
 worst case is the request's counted input tokens (or the model's input limit
 when counting fails) plus the full output cap. Requests that don't fit under
 the budget stay unsent and are tried on a later run. When the results arrive,
-gbrain records what Anthropic actually billed, at the batch price.
+gbrain records what Anthropic actually billed, at the batch price, in the same
+usage log the normal route writes to. When the phase runs under an agent's
+daily spending cap, that cap holds the worst case until the results arrive and
+then counts what was actually billed.
 
 The hold counts against that run's phase budget only. There is no separate
 brain-wide or daily cap for batches; `gbrain batch status` shows the money
@@ -81,8 +88,8 @@ held by open batches and the money spent.
 ## Privacy
 
 Only pages everyone in the brain can read go into batches by default. Private
-or owner-only pages, pages in restricted folders, and every chat transcript
-stay on the normal route until you allow their source:
+pages, pages in restricted folders, everything in an owner-only source, and
+every chat transcript stay on the normal route until you allow their source:
 
 ```bash
 gbrain batch allow <source-id>        # prints the warning below and changes nothing
@@ -97,9 +104,11 @@ held there.
 
 A grant covers the source as it exists now. If the source is deleted and
 recreated under the same id, it needs a new grant. Each page is checked again
-just before the batch is sent: a page that became private, was deleted, or
-whose source turned atom extraction off is not sent. Purging a page also clears
-any stored answer for it.
+just before the batch is sent: a page that became private, was deleted, set
+`extract_atoms: false`, or whose source turned owner-only or turned atom
+extraction off is not sent. Purging a page also clears any stored answer for
+it. Deleting a source clears its stored answers, and the next pickup still
+collects and deletes its open batches at Anthropic.
 
 ## Commands
 
@@ -133,6 +142,10 @@ These are local commands for the brain owner. There is no MCP tool for them.
   between writing the record and sending. Its hold stays until reviewed.
 - **A batch past its expiry** that no pickup collected, and **stored answers
   unapplied for more than 3 days**: run `gbrain batch pickup`.
+
+A batch Anthropic no longer has (it answers 404 under the key that sent it) is
+released on the next pickup: its pages are asked again later and its hold
+counts as spent.
 
 A drain (`gbrain dream --phase extract_atoms --drain`) whose remaining pages
 are all waiting on a batch stops with reason `batch_pending` instead of

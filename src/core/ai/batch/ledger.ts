@@ -23,12 +23,14 @@ export interface BatchRow {
   id: string; provider_batch_id: string | null; phase: BatchPhase; source_id: string; source_incarnation: string | null; model: string;
   scope_fingerprint: string; state: BatchState; request_count: number; manifest_hash: string; reserved_usd: number; settled_usd: number;
   last_error: string | null; created_at: string; expires_at: string | null; ended_at: string | null; collected_at: string | null; deleted_at: string | null;
+  /** JSON array of the spend-meter holds (mcp_spend_reservations) taken for the send, settled at the batch's actual cost when it settles. */
+  spend_reservations: string | null;
 }
 export interface ItemRow {
   id: number; phase: BatchPhase; source_id: string; origin_kind: OriginKind; origin_key: string; request_hash: string; generation: number;
   state: ItemState; batch_attempts: number; result_body: string | null; publication_ref: string | null; updated_at: string;
 }
-export interface AttemptRow { batch_id: string; custom_id: string; item_id: number; request_hash: string; reserved_usd: number; outcome: string | null; settled_usd: number | null }
+export interface AttemptRow { batch_id: string; custom_id: string; item_id: number | null; request_hash: string; reserved_usd: number; outcome: string | null; settled_usd: number | null }
 
 const num = (v: unknown): number => (v == null ? 0 : Number(v));
 const batchRow = (r: Record<string, unknown>): BatchRow => ({ ...(r as unknown as BatchRow), request_count: num(r.request_count), reserved_usd: num(r.reserved_usd), settled_usd: num(r.settled_usd) });
@@ -83,19 +85,30 @@ export async function insertAttempt(db: Raw, a: Pick<AttemptRow, 'batch_id' | 'c
     [a.batch_id, a.custom_id, a.item_id, a.request_hash, a.reserved_usd]);
 }
 
-/** Move a batch to `state` and apply `patch`; a null state keeps the current one (recording why a batch is held). */
-export async function setBatchState(db: Raw, id: string, state: BatchState | null, patch: { provider_batch_id?: string; last_error?: string | null; expires_at?: string | null; ended_at?: string | null; settled_usd?: number } = {}): Promise<void> {
-  await db.executeRaw(
+/**
+ * Move a batch to `state` and apply `patch`; a null state keeps the current one (recording why a batch is held).
+ * With `from`, only a batch still in one of those states changes (another pickup that moved it first wins); returns
+ * whether the row changed. `settled_from_attempts` sets settled_usd to the sum of its settled attempts, read in the
+ * same statement, so two overlapping collections cannot overwrite each other's total.
+ */
+export async function setBatchState(db: Raw, id: string, state: BatchState | null,
+  patch: { provider_batch_id?: string; last_error?: string | null; expires_at?: string | null; ended_at?: string | null; settled_usd?: number; settled_from_attempts?: boolean; spend_reservations?: readonly string[] } = {},
+  from?: readonly BatchState[]): Promise<boolean> {
+  const rows = await db.executeRaw(
     `UPDATE model_batches SET state=COALESCE($2::text, state),
         provider_batch_id = COALESCE($3, provider_batch_id),
         last_error = CASE WHEN $4::boolean THEN $5 ELSE last_error END,
         expires_at = COALESCE($6::timestamptz, expires_at),
         ended_at = COALESCE($7::timestamptz, ended_at),
-        settled_usd = COALESCE($8::double precision, settled_usd),
+        settled_usd = CASE WHEN $9::boolean THEN (SELECT COALESCE(sum(a.settled_usd), 0) FROM model_batch_attempts a WHERE a.batch_id = $1)
+          ELSE COALESCE($8::double precision, settled_usd) END,
+        spend_reservations = COALESCE($10::text, spend_reservations),
         collected_at = CASE WHEN $2::text='collected' THEN now() ELSE collected_at END,
         deleted_at = CASE WHEN $2::text='deleted' THEN now() ELSE deleted_at END
-      WHERE id=$1`,
-    [id, state, patch.provider_batch_id ?? null, 'last_error' in patch, patch.last_error ?? null, patch.expires_at ?? null, patch.ended_at ?? null, patch.settled_usd ?? null]);
+      WHERE id=$1 AND ($11::text[] IS NULL OR state = ANY($11::text[])) RETURNING 1`,
+    [id, state, patch.provider_batch_id ?? null, 'last_error' in patch, patch.last_error ?? null, patch.expires_at ?? null, patch.ended_at ?? null, patch.settled_usd ?? null,
+      patch.settled_from_attempts === true, patch.spend_reservations?.length ? JSON.stringify(patch.spend_reservations) : null, from ? [...from] : null]);
+  return rows.length > 0;
 }
 
 /** Items of a batch move to in_batch when it is prepared (so no later run sends them again while it is unconfirmed); each counts one more batch attempt. */
@@ -115,9 +128,11 @@ export async function requeueItemsOfBatch(db: Raw, batchId: string): Promise<voi
        FROM model_batch_attempts a WHERE a.batch_id=$1 AND a.item_id=i.id AND i.state IN ('queued','in_batch') AND i.request_hash=a.request_hash`, [batchId]);
 }
 
+/** Open batches of a phase and source, plus those of a source since deleted (nothing else collects them, and Anthropic still holds their text). */
 export async function openBatches(db: Raw, phase: BatchPhase | null, sourceId: string | null): Promise<BatchRow[]> {
   const rows = await db.executeRaw<Record<string, unknown>>(
-    `SELECT * FROM model_batches WHERE state = ANY($1::text[]) AND ($2::text IS NULL OR phase=$2) AND ($3::text IS NULL OR source_id=$3) ORDER BY created_at`,
+    `SELECT * FROM model_batches b WHERE state = ANY($1::text[]) AND ($2::text IS NULL OR phase=$2)
+        AND ($3::text IS NULL OR source_id=$3 OR NOT EXISTS (SELECT 1 FROM sources s WHERE s.id = b.source_id)) ORDER BY created_at`,
     [[...OPEN_BATCH_STATES], phase, sourceId]);
   return rows.map(batchRow);
 }
@@ -135,7 +150,7 @@ export async function listBatches(db: Raw, opts: { sourceId?: string; limit?: nu
 
 export async function attemptsOf(db: Raw, batchId: string): Promise<AttemptRow[]> {
   const rows = await db.executeRaw<Record<string, unknown>>(`SELECT * FROM model_batch_attempts WHERE batch_id=$1 ORDER BY custom_id`, [batchId]);
-  return rows.map(r => ({ ...(r as unknown as AttemptRow), item_id: num(r.item_id), reserved_usd: num(r.reserved_usd), settled_usd: r.settled_usd == null ? null : num(r.settled_usd) }));
+  return rows.map(r => ({ ...(r as unknown as AttemptRow), item_id: r.item_id == null ? null : num(r.item_id), reserved_usd: num(r.reserved_usd), settled_usd: r.settled_usd == null ? null : num(r.settled_usd) }));
 }
 
 /** Per-batch request outcome counts for status output. */

@@ -14,6 +14,7 @@ import type { BatchOrigin } from '../ai/batch/ledger.ts';
 import type { WriteReceipt } from '../persistence/types.ts';
 import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
 import { sourceAtomPolicySkip } from './source-atom-policy.ts';
+import { sourceIsOwnerOnly } from '../access/owner-only.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
 
 export const EXTRACT_ATOMS_ROUTE_KEY = 'cycle.extract_atoms.route';
@@ -35,6 +36,8 @@ export function atomBatchOrigin(item: { kind: 'page'; slug: string; identity?: {
 export interface AtomBatchRun {
   route: 'sync' | 'batch';
   replayOnly: boolean;
+  /** The route is off, but this source has stored answers or requests in a batch: the lane opens to replay and wait on them, capturing nothing. */
+  drain: boolean;
   lane: BatchLane | null;
   unavailable: string | null;
   pickup: PickupReport | null;
@@ -56,24 +59,30 @@ export interface AtomBatchRun {
 /**
  * Before discovery: collect ended batches of this source (spends nothing),
  * then list the pages whose answers are ready and those still in flight.
- * Runs whenever the ledger has open batches, whatever the route is now.
+ * Runs whatever the route is now: an answer already paid for is applied, and a
+ * request still in a batch is not asked again on the normal route.
  */
 export async function startAtomBatchRun(engine: BrainEngine, sourceId: string, opts: { dryRun?: boolean; replayOnly?: boolean; deps?: BatchLaneDeps; signal?: AbortSignal }): Promise<AtomBatchRun> {
-  const run: AtomBatchRun = { route: opts.replayOnly ? 'batch' : await extractAtomsRoute(engine), replayOnly: opts.replayOnly === true, lane: null, unavailable: null,
+  const run: AtomBatchRun = { route: opts.replayOnly ? 'batch' : await extractAtomsRoute(engine), replayOnly: opts.replayOnly === true, drain: false, lane: null, unavailable: null,
     pickup: null, submit: null, readySlugs: [], inFlightPageIds: new Set(), readyTranscriptKeys: new Set(), pending: 0, applied: 0, syncReasons: {}, slugs: new Map(), answered: new Map() };
   if (opts.dryRun) return { ...run, route: 'sync' };
   run.pickup = await pickupBatches(engine, { phase: 'extract_atoms', sourceId, deps: opts.deps, signal: opts.signal }).catch(err => {
     console.error(`[extract_atoms] batch pickup failed (answers stay at the provider until the next run): ${err instanceof Error ? err.message : String(err)}`);
     return null;
   });
-  if (run.route !== 'batch' || !run.pickup) return run;
+  if (!run.pickup || (run.route !== 'batch' && !await ledger.ledgerPresent(engine))) return run;
   const ready = await ledger.itemsInState(engine, 'extract_atoms', sourceId, ['succeeded', 'publishing']);
+  const inFlight = await ledger.itemsInState(engine, 'extract_atoms', sourceId, ['in_batch']);
+  if (run.route !== 'batch') {
+    if (ready.length === 0 && inFlight.length === 0) return run;
+    run.drain = true;
+  }
   const readyPageIds = ready.filter(i => i.origin_kind === 'page' && /^\d+$/.test(i.origin_key)).map(i => Number(i.origin_key));
   for (const i of ready) if (i.origin_kind === 'transcript') run.readyTranscriptKeys.add(i.origin_key);
   if (readyPageIds.length) {
     run.readySlugs = await ledger.livePageSlugs(engine, sourceId, readyPageIds);
   }
-  for (const i of await ledger.itemsInState(engine, 'extract_atoms', sourceId, ['in_batch'])) {
+  for (const i of inFlight) {
     if (i.origin_kind === 'page' && /^\d+$/.test(i.origin_key)) run.inFlightPageIds.add(Number(i.origin_key));
   }
   return run;
@@ -95,11 +104,11 @@ export async function discoverAroundAtomBatches<P extends { slug: string; identi
 
 /** After the run's tracker exists: open the lane, or record why this run keeps the normal route. */
 export async function openAtomBatchLane(engine: BrainEngine, run: AtomBatchRun, opts: { sourceId: string; model: string; tracker: BudgetTracker | null; pricingOverrides?: PricingOverrides; deps?: BatchLaneDeps }): Promise<void> {
-  if (run.route !== 'batch') return;
+  if (run.route !== 'batch' && !run.drain) return;
   // silent-read-ok: a config read that fails uses the default request cap
   const configured = Number(await engine.getConfig(BATCH_MAX_REQUESTS_KEY).catch(err => { rethrowCapabilityRefusal(err); return null; }));
   const opened = await openBatchLane(engine, { phase: 'extract_atoms', sourceId: opts.sourceId, model: opts.model, tracker: opts.tracker, pricingOverrides: opts.pricingOverrides,
-    maxRequests: Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_MAX_REQUESTS, replayOnly: run.replayOnly, deps: opts.deps });
+    maxRequests: Number.isSafeInteger(configured) && configured > 0 ? configured : DEFAULT_MAX_REQUESTS, replayOnly: run.replayOnly, captureOff: run.drain, deps: opts.deps });
   if ('unavailable' in opened) {
     run.unavailable = opened.unavailable;
     console.error(`[extract_atoms] model_batch_route_unavailable: ${opened.unavailable}; this run uses the normal route`);
@@ -114,12 +123,13 @@ type AtomBatchItem = Parameters<typeof atomBatchOrigin>[0];
  * One item's model call: a stored answer, the lane, or the normal route.
  * Null means no answer this run: the request waits on a batch (the item is
  * not stamped, so it comes back), or a replay-only run has nothing stored.
+ * Input from an owner-only source counts as private, like a private page.
  */
-export async function atomBatchChat(run: AtomBatchRun, item: AtomBatchItem, chatOpts: ChatOpts, isPrivate: boolean, normal: (o: ChatOpts) => Promise<ChatResult>): Promise<ChatResult | null> {
+export async function atomBatchChat(engine: BrainEngine, sourceId: string, run: AtomBatchRun, item: AtomBatchItem, chatOpts: ChatOpts, isPrivate: boolean, normal: (o: ChatOpts) => Promise<ChatResult>): Promise<ChatResult | null> {
   if (!run.lane) return run.replayOnly ? null : normal(chatOpts);
   const origin = atomBatchOrigin(item);
   if (item.kind === 'page') run.slugs.set(origin.key, item.slug);
-  const outcome = await run.lane.chat(origin, chatOpts, { private: isPrivate });
+  const outcome = await run.lane.chat(origin, chatOpts, { private: isPrivate || await sourceIsOwnerOnly(engine, sourceId) });
   if (outcome.kind === 'pending') { run.pending++; return null; }
   if (outcome.kind === 'skip') return null;
   if (outcome.kind === 'answer') { run.applied++; run.answered.set(origin.key, outcome.itemId); return outcome.result; }
@@ -148,10 +158,12 @@ export function atomBatchSummary(run: AtomBatchRun): string {
 }
 
 /**
- * The submit-time recheck (review round 2, d7): the source's atom opt-out, the
- * page still live, and its effective privacy now. Private input (every
- * transcript, and private or folder-restricted pages) needs the owner's grant
- * for this source incarnation. Nothing is sent for an item that fails.
+ * The submit-time recheck (review round 2, d7), run before counting and again as
+ * each item joins a batch: the source's atom opt-out, the page still live, its
+ * own `extract_atoms: false`, and its effective privacy now. Private input
+ * (every transcript, private or folder-restricted pages, and everything in an
+ * owner-only source) needs the owner's grant for this source incarnation.
+ * Nothing is sent for an item that fails.
  */
 export function atomBatchRecheck(engine: BrainEngine, sourceId: string, run: AtomBatchRun): (origin: BatchOrigin) => Promise<boolean> {
   return async origin => {
@@ -161,8 +173,9 @@ export function atomBatchRecheck(engine: BrainEngine, sourceId: string, run: Ato
     if (!slug) return false;
     const page = await engine.getPage(slug, { sourceId });
     if (!page || (page as { deleted_at?: unknown }).deleted_at) return false;
+    if (String((page.frontmatter as Record<string, unknown> | null | undefined)?.extract_atoms) === 'false') return false;
     const visibility = effectiveVisibility({ kind: 'page', page: { ...page, folder_restricted: await folderRestricted(engine, sourceId, slug) } });
-    return visibility === 'world' || ledger.hasSourceGrant(engine, sourceId);
+    return (visibility === 'world' && !await sourceIsOwnerOnly(engine, sourceId)) || ledger.hasSourceGrant(engine, sourceId);
   };
 }
 
