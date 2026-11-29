@@ -249,7 +249,7 @@ export function storePrivacyPolicy(
         // only its entity gate reads the owner's lineage, so it is served as `ownerRead` with `provenanceLineage` false
         // (the provenance page judged with no identity), never `ownerLineage`.
         const ownerLineageFlags = record.lineage === true && record.owner === true
-          ? (form.memberCase ? { ownerRead: true, ownerLineage: true } : { ownerRead: true, provenanceLineage: false })
+          ? (form.memberCase ? { ownerRead: true, ownerLineage: true, callerRecord: true } : { ownerRead: true, provenanceLineage: false, callerRecord: true })
           : {};
         return { ...factPolicyFlags(canonical), ...readers, ...(withFolders ? stored : {}), ...(judged ? { memberPage } : {}), ...(provenancePrivacyOff ? { provenancePrivacyOff: true } : {}), ...reference.flags, ...lineageFlags, ...ownerLineageFlags };
       }
