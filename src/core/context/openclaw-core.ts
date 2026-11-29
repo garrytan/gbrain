@@ -74,11 +74,11 @@ export async function atRiskLineFromEngine(engine: BrainEngine, sourceId: string
 }
 
 /** The direct-engine refresh: identity first, then assembly only when it changed. The serve's coreOnly arm follows the same order. */
-export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: string, memoIdentity: string | null): Promise<CoreRefresh> {
+export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: string, memoIdentity: string | null, wantAtRisk = false): Promise<CoreRefresh> {
   const identity = await coreTrustIdentity(engine);
   const pressure = await readPressureGate(engine, true).catch(() => null);
   const learned = await learnedLineFromEngine(engine, sourceId);
-  const atRisk = await atRiskLineFromEngine(engine, sourceId);
+  const atRisk = wantAtRisk ? await atRiskLineFromEngine(engine, sourceId) : null;
   if (identity !== null && identity === memoIdentity) return { kind: 'unchanged', identity, pressure, learned, atRisk };
   const { loadCoreBlock } = await loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts'));
   return { kind: 'fresh', value: { text: (await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true })).text, pressure, learned, atRisk }, identity };
@@ -121,6 +121,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
   const lastTokens = new Map<string, number>();
 
   async function fetchCore(sessionId: string | null, memoIdentity: string | null): Promise<CoreRefresh> {
+    const wantAtRisk = !atRiskShown.has(sessionId ?? 'default');
     const work = opts.fetcher ? opts.fetcher(sessionId, memoIdentity).catch(() => null) : (async (): Promise<CoreRefresh> => {
       try {
         const { loadConfig } = await loadContextModule('src/core/config.ts', () => import('../config.ts'));
@@ -132,7 +133,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
           // bankOnly rides along for version skew: an older serve without the
           // coreOnly arm takes the no-op banking arm instead of assembling.
           const res = await ipc.requestContextPack(ipc.resolveSocketPath(cfg.database_path), {
-            secret, coreOnly: true, bankOnly: true,
+            secret, coreOnly: true, bankOnly: true, ...(wantAtRisk ? { atRisk: true } : {}),
             ...(memoIdentity ? { coreIdentity: memoIdentity } : {}),
             ...(sessionId ? { sessionId } : {}),
             ...(process.env.GBRAIN_SOURCE ? { sourceId: process.env.GBRAIN_SOURCE } : {}),
@@ -149,7 +150,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
         const pg = await getDirectPostgresEngine(cfg);
         if (!pg) return null;
         const { resolveSourceId } = await loadContextModule('src/core/source-resolver.ts', () => import('../source-resolver.ts'));
-        return await refreshCoreFromEngine(pg, await resolveSourceId(pg, null, opts.workspaceDir), memoIdentity);
+        return await refreshCoreFromEngine(pg, await resolveSourceId(pg, null, opts.workspaceDir), memoIdentity, wantAtRisk);
       } catch {
         return null;
       }

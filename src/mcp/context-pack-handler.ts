@@ -115,7 +115,7 @@ export function makeContextPackIpcHandler(
       // The OpenClaw lane reads the pressure gate on the same fetch; it checks remember's availability itself.
       const pressure = await readPressureGate(engine, true).catch(() => null);
       const learned = await learnedLineFromEngine(engine, sessionSource);
-      const atRisk = await atRiskLineFromEngine(engine, sessionSource);
+      const atRisk = req.atRisk === true && opts.firstSessionLane === 'owner' ? await atRiskLineFromEngine(engine, sessionSource) : null;
       const base = { text: '', pointers: [], factsCount: 0, mode: 'pack' as const, ...(pressure ? { pressure } : {}), ...(learned ? { learned } : {}), ...(atRisk ? { atRisk } : {}) };
       if (identity !== null && identity === req.coreIdentity) return { ...base, coreTrust: { identity, unchanged: true } };
       const core = await coreForSession(engine, sessionSource);
@@ -284,10 +284,11 @@ export function makeContextPackIpcHandler(
     }
     if (wantsSections) {
       if (first?.section) sections.push(first.section);
-      // Three-features PR 1: what needs the user this week (on unless context.at_risk is off). The local hook speaks for the
-      // brain owner; the push path is world-only (no private pages), reads only the session's source and the proactive
-      // trust floor, and every counted item is read again before it is shown.
-      if (req.sections!.includes('at_risk')) {
+      // Three-features PR 1: what needs the user this week (on unless context.at_risk is off). Only the owner's lane gets it
+      // (a member-bound, read-only or HTTP binding gets nothing pushed, as with first_session); the push path is world-only
+      // (no private pages), reads only the session's source and the proactive trust floor, and every counted item is read
+      // again before it is shown.
+      if (req.sections!.includes('at_risk') && opts.firstSessionLane === 'owner') {
         const atRisk = await atRiskSessionSection(engine, sessionSource).catch(() => null);
         if (atRisk) sections.push(atRisk);
       }

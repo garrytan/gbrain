@@ -195,10 +195,9 @@ export function readHouseholdRecord(page: { slug: string; source_id: string; tit
   const doneThrough = optionalDate('done_through');
   const renewsOn = optionalDate('renews_on');
   let team: string | null = null;
-  if (fm.audience === 'team' || (fm.team !== undefined && fm.team !== null)) {
+  if (fm.audience === 'team') {
     team = typeof fm.team === 'string' && TEAM_ID_RE.test(fm.team.trim().toLowerCase()) ? fm.team.trim().toLowerCase() : null;
     if (!team) issue('team', 'not_a_team', 'Set team to the access group id of the team (gbrain access group list), with audience: team.');
-    else if (fm.audience !== 'team') issue('audience', 'team_needs_audience', 'Set audience: team on a record that names a team.');
   }
   const recurs = (fm.recurs ?? 'none') as Recurs;
   if (!RECURS.includes(recurs)) issue('recurs', 'unknown_recurs', `Set recurs to one of ${RECURS.join(', ')}.`);

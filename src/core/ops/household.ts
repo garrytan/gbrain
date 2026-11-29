@@ -269,7 +269,6 @@ const at_risk: Operation = {
       return { ...a, audience: t ? 'team' as const : 'home' as const, team: t };
     });
     const empty = records.size === 0 && !invalid.length && audience === 'all' && team === null && p.kinds === undefined;
-    await refreshAtRiskCandidates(ctx.engine);
     return { state: 'complete', items, counts, invalid, truncated: ranked.length > limit, as_of: day, timezone, text: renderAtRisk(items, counts, day, empty) };
   },
 };

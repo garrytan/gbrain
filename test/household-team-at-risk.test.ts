@@ -90,6 +90,9 @@ describe('renewals', () => {
 
   test('a renewal needs its cancel-by date, and the next cancel-by date follows recurs once it is renewed', () => {
     expect(readHouseholdRecord({ slug: 'x', source_id: 'default', title: 'x', frontmatter: { kind: 'renewal' } }).issues.map(i => i.field)).toContain('due');
+    const sportsTeam = readHouseholdRecord({ slug: 'household/kids/deadline/kit', source_id: 'default', title: 'Kit form', frontmatter: { household_schema: 1, kind: 'deadline', due: '2026-12-03', team: 'U10 Tigers' } });
+    expect(sportsTeam.issues).toEqual([]);
+    expect(sportsTeam.record!.team).toBeNull();
     const renewed = rec({ kind: 'renewal', due: '2026-12-05', recurs: 'yearly', done_through: '2026-12-05' });
     expect(assessHouseholdRecord(renewed, AS_OF).next_due).toBe('2027-12-05');
   });
@@ -247,7 +250,7 @@ describe('teams on a shared brain', () => {
   });
 
   test('the session-start section (local owner hook): present, capped at 5 lines with the rest counted, and off with context.at_risk off', async () => {
-    const handler = makeContextPackIpcHandler(engine, 'default');
+    const handler = makeContextPackIpcHandler(engine, 'default', { firstSessionLane: 'owner' });
     const pack = await handler({ trigger: 'session-start', sections: ['at_risk'], sourceId: 'default' } as never, undefined as never) as any;
     const section = pack.sections.find((s: any) => s.name === 'at_risk');
     expect(section).toBeDefined();
@@ -260,13 +263,20 @@ describe('teams on a shared brain', () => {
     expect(rendered.text.split('\n').filter(l => l.startsWith('- [')).length).toBe(5);
     expect(rendered.text).toContain('- and ' + ((digest as any).items.length - 5) + ' more: call at_risk.');
     expect(rendered.fallback).toBe('at_risk: ' + (digest as any).items.length + ' items need you; call at_risk.');
-    const core = await handler({ coreOnly: true, bankOnly: true, sourceId: 'default' } as never, undefined as never) as any;
+    const core = await handler({ coreOnly: true, bankOnly: true, atRisk: true, sourceId: 'default' } as never, undefined as never) as any;
     expect(core.atRisk).toBe(section.text);
+    expect((await handler({ coreOnly: true, bankOnly: true, sourceId: 'default' } as never, undefined as never) as any).atRisk).toBeUndefined();
+    for (const lane of ['member', 'read_only', 'http'] as const) {
+      const other = makeContextPackIpcHandler(engine, 'default', { firstSessionLane: lane });
+      const pushed = await other({ trigger: 'session-start', sections: ['at_risk'], sourceId: 'default' } as never, undefined as never) as any;
+      expect((pushed.sections ?? []).some((s: any) => s.name === 'at_risk')).toBe(false);
+      expect((await other({ coreOnly: true, bankOnly: true, atRisk: true, sourceId: 'default' } as never, undefined as never) as any).atRisk).toBeUndefined();
+    }
     await engine.setConfig('context.at_risk', 'off');
     try {
       const off = await handler({ trigger: 'session-start', sections: ['at_risk'], sourceId: 'default' } as never, undefined as never) as any;
       expect((off.sections ?? []).some((s: any) => s.name === 'at_risk')).toBe(false);
-      expect((await handler({ coreOnly: true, bankOnly: true, sourceId: 'default' } as never, undefined as never) as any).atRisk).toBeUndefined();
+      expect((await handler({ coreOnly: true, bankOnly: true, atRisk: true, sourceId: 'default' } as never, undefined as never) as any).atRisk).toBeUndefined();
     } finally {
       await engine.unsetConfig('context.at_risk');
     }
