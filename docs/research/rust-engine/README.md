@@ -15,7 +15,8 @@ re-check a citation after gbrain moves.
 | Repo | Commit | Notes |
 |---|---|---|
 | `garrytan/gbrain` (reference) | `master` `8bbfd0b5e8` | VERSION `0.60.733.0`, read on 2026-11-16 |
-| `garrytan/gbrain` (refresh) | `master` `116d737413` | VERSION `0.60.769.0`, read on 2026-11-24. agent-contract.md, brain-engine.md, cli.md, background-jobs.md, brain-format.md and data/ were refreshed to this commit. Line numbers on facts that did not change stay at `8bbfd0b5e8`. The other maps still describe `8bbfd0b5e8`. |
+| `garrytan/gbrain` (first refresh) | `master` `116d737413` | VERSION `0.60.769.0`, read on 2026-11-24. Some line numbers in the refreshed maps still cite this commit. |
+| `garrytan/gbrain` (current refresh) | `master` `d97ddd139c` | VERSION `0.60.786.0`, read on 2026-11-29. agent-contract.md, brain-engine.md, cli.md, background-jobs.md, brain-format.md and data/ describe this commit. New or changed facts cite it. Line numbers on facts that did not change stay at `8bbfd0b5e8` or `116d737413`, as each map's header says. The other maps still describe `8bbfd0b5e8` (or gbrain-evals `cd447b3ae`). Each says so at its top, except `mcp.md` and `schema.md`, which this refresh did not touch. |
 | `garrytan/gbrain-evals` (parity oracle) | `main` `cd447b3ae` ("Release v0.10.237") | pins gbrain at `6ce7195b44a0` |
 
 ## Maps

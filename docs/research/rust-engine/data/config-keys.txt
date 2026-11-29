@@ -7,6 +7,7 @@ access.serves
 agent.max_output_tokens
 agent.search_snippet_chars
 agent.use_gateway_loop
+ai.batch.max_requests
 ai.chat.per_turn_timeout_ms
 anthropic_api_key
 apple.helper.port
@@ -62,6 +63,7 @@ cycle.extract_atoms.max_output_tokens
 cycle.extract_atoms.max_source_chars
 cycle.extract_atoms.pacing_ms
 cycle.extract_atoms.page_discovery_budget
+cycle.extract_atoms.route
 cycle.grade_takes.auto_resolve.enabled
 cycle.grade_takes.budget_usd
 cycle.grade_takes.write_gstack_learnings
@@ -111,6 +113,7 @@ dream.synthesize.mode
 dream.synthesize.output_root
 dream.synthesize.quote_verify
 dream.synthesize.session_corpus_dir
+dream.synthesize.since
 dream.synthesize.subagent_timeout_ms
 dream.synthesize.subagent_wait_timeout_ms
 dream.synthesize.verdict_model
@@ -192,6 +195,7 @@ generations.shrink_floor
 generations.synthesis.retire_previous
 generations.valve.max_per_run
 generations.valve.max_ratio
+google.gmail.redact_credentials
 google_api_key
 google_contacts.identity_links
 health.cache_ttl_ms
@@ -200,6 +204,7 @@ identity.phone_country_code
 import.analyze_every_pages
 import.require_configured_root
 integrations.memorable.enabled
+learning.note.push
 line_grammar.allow_undeclared_types
 line_grammar.effective_ranges
 line_grammar.enabled
@@ -210,10 +215,14 @@ litellm_api_key
 loops.extraction_enabled
 loops.extraction_exclude_labels
 loops.extraction_max_usd_per_day
+loops.owner_addresses
 loops.updates_require_reciprocity
 maintenance.auto
 maintenance.embed_daily_usd
 mcp.allow_session_widen
+mcp.default_surface_claude_code
+mcp.default_surface_codex
+mcp.default_surface_hermes
 mcp.instructions_governing_rule
 mcp.publish_advisor
 mcp.publish_memory_settings
@@ -278,6 +287,9 @@ orphans.exclude_slugs
 pages.flip_retire_max_rows
 pages.max_bytes
 pages.segmented_storage
+people.candidates.min_conversations
+people.candidates.min_facts
+people.candidates.min_span_days
 persistence.adopt_quiet_ms
 persistence.capacity.background_pause_pct
 persistence.capacity.fail_days
@@ -336,6 +348,7 @@ recall.confidence_weighting
 recall.group_by_entity
 recall.question_admission
 remote_mcp
+rules.session_start
 schema.type_warnings
 schema_pack
 search.adaptive_return
@@ -433,6 +446,7 @@ search.unified_multimodal_only
 search.vector_legacy_guard
 search_embedding_column
 secrets.on_push
+secrets.on_write
 self_upgrade.attempting_version
 self_upgrade.autopilot_launcher
 self_upgrade.channel
@@ -443,6 +457,7 @@ self_upgrade.mode
 self_upgrade.mode_prompted
 self_upgrade.quiet_hours
 self_upgrade.serve_launcher
+self_upgrade.worker_launcher
 serve.cli_socket
 serve.vector_prewarm
 shared_skills.inventory.max_entries
@@ -524,4 +539,5 @@ wanted_pages.enabled
 wanted_pages.remote
 write_gate.agent_mode
 write_gate.external_mode
+write_gate.orphan_sweep
 writer.lint_on_put_page
