@@ -584,3 +584,12 @@ fn the_public_channel_days_are_the_distinct_dates_of_live_pages_not_private_yet(
     );
     assert!(rows(&s, "slack_public_channel_days", json!(["other", "C1"])).is_empty());
 }
+
+#[test]
+fn a_source_is_bound_to_no_member_because_the_store_keeps_no_member_source_bindings() {
+    let s = store();
+    put_fm_page(&s, "imessage/k1/2026-06-14", json!({}));
+    assert!(rows(&s, "source_bound_members", json!(["default"])).is_empty());
+    assert!(rows(&s, "source_bound_members", json!(["other"])).is_empty());
+    assert!(s.sync_store_rows("source_bound_members", &[]).is_err());
+}

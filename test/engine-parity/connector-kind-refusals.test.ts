@@ -32,8 +32,6 @@ import { syncRows } from '../../src/core/engine-sql/managed-sync-store.ts';
 import { readManagedConnectorState } from '../../src/core/persistence/connector-state.ts';
 import { runGoogleSync } from '../../src/core/google/google-source.ts';
 import { parseGoogleSourceConfig } from '../../src/core/google/source-config.ts';
-import { runIMessageSync } from '../../src/core/imessage/imessage-source.ts';
-import { parseIMessageSourceConfig } from '../../src/core/imessage/source-config.ts';
 import { runAppleContactsSync } from '../../src/core/apple-contacts/apple-contacts-source.ts';
 import { parseAppleContactsSourceConfig } from '../../src/core/apple-contacts/source-config.ts';
 
@@ -41,12 +39,11 @@ const { parityTest } = parityArms(testBackends());
 
 const SOURCE = 'kind';
 
-type UnservedKind = Exclude<ConnectorKind, 'github' | 'meetings' | 'slack'>;
+type UnservedKind = Exclude<ConnectorKind, 'github' | 'meetings' | 'slack' | 'imessage'>;
 
 /** Each unserved kind's registered config (`home` holds the Apple Contacts token file). */
 const CONFIGS: Record<UnservedKind, (home: string) => Record<string, unknown>> = {
   google: () => googleConfig,
-  imessage: () => ({ kind: 'imessage', federated: false }),
   'apple-contacts': (home) => ({ kind: 'apple-contacts', ac_helper_host: '127.0.0.1', ac_helper_port: 1, ac_token_file: join(home, 'helper-token'),
     owner_only: true, federated: false }),
 };
@@ -64,7 +61,6 @@ function syncOf(kind: UnservedKind, engine: BrainEngine, home: string, dir: stri
   switch (kind) {
     case 'google': return runGoogleSync(engine, SOURCE, parseGoogleSourceConfig(cfg, dir), options,
       (async (url: string) => { calls.push(new URL(url).host); throw new Error('stand-in fetch'); }) as never);
-    case 'imessage': return runIMessageSync(engine, SOURCE, parseIMessageSourceConfig(cfg), options, { helper: recordingProvider(calls) });
     case 'apple-contacts': return runAppleContactsSync(engine, SOURCE, parseAppleContactsSourceConfig(cfg), options, { helper: recordingProvider(calls) });
   }
 }

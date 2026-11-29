@@ -421,6 +421,13 @@ pub(super) fn read(
                 .collect();
             rows(days.into_iter().map(|day| json!({ "day": day })).collect())
         }
+        // The members the source is bound to (`access_member_sources`). The store keeps no member-source bindings
+        // (the same answer as `read_shared.rs` `owners` and `handover_reads.rs`), so the list is empty and the
+        // speaker-owner stamp falls through to the owner member.
+        "source_bound_members" => {
+            text(p, 0)?;
+            rows(vec![])
+        }
         _ => return Ok(None),
     }))
 }
