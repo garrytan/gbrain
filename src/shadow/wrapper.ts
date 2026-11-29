@@ -28,8 +28,9 @@ import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
-import { copyArgs, type TxScope, type WriteSampler } from './write-capture.ts';
-import { LATE_READERS } from './write-compare.ts';
+import { type TxScope, type WriteSampler } from './write-capture.ts';
+import { holdFacade, holdIdle, rootHoldOf, whenIdle } from './statement-hold.ts';
+import { types } from 'node:util';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
 
 export interface ShadowSink {
@@ -84,13 +85,21 @@ function enqueue(queue: Array<() => void>, order: number, start: () => void, ent
   if (at < 0) queue.push(item); else queue.splice(at, 0, item);
 }
 
+/** True when an argument is a function or an object with a function-valued property (a callback). Reads own data properties only: a getter is never run, and a Proxy counts as a callback (its traps are caller code). */
 function hasFunctionArg(args: unknown[]): boolean {
-  for (const arg of args) {
-    if (typeof arg === 'function') return true;
-    if (arg && typeof arg === 'object' && !Array.isArray(arg) && !ArrayBuffer.isView(arg)) {
-      for (const [key, value] of Object.entries(arg)) if (key !== 'signal' && typeof value === 'function') return true;
+  try {
+    for (const arg of args) {
+      if (typeof arg === 'function') return true;
+      if (arg && typeof arg === 'object' && !Array.isArray(arg) && !ArrayBuffer.isView(arg)) {
+        if (types.isProxy(arg)) return true;
+        for (const key of Object.keys(arg)) {
+          if (key === 'signal') continue;
+          const d = Object.getOwnPropertyDescriptor(arg, key);
+          if (d && 'value' in d && typeof d.value === 'function') return true;
+        }
+      }
     }
-  }
+  } catch { return true; }
   return false;
 }
 
@@ -199,12 +208,9 @@ function renderValue(before: string, value: unknown, state: RenderState, options
   const kind = value && typeof value === 'object' ? (value as object).constructor?.name : undefined;
   if (kind === 'Identifier' && typeof (value as { value?: unknown }).value === 'string') return (value as { value: string }).value;
   if (kind === 'Parameter') { state.params.push((value as { value?: unknown }).value); return `$${state.params.length}`; }
+  // A column builder (`sql({...})`, `sql(rows)`) is never built here: building runs it, and postgres.js builds it again when it sends the statement. The follower
+  // and the sampler read the statement as unparsable (an invalidation, a write), never as a read.
   if (kind === 'Builder' || (value && typeof value === 'object' && typeof (value as { build?: unknown }).build === 'function')) {
-    try {
-      const built = (value as { build: (...a: unknown[]) => unknown }).build(before, state.params, [], options);
-      if (typeof built === 'string') return built;
-      if (Array.isArray(built)) return built.join(',');
-    } catch { /* falls through to unreadable */ }
     state.unreadable = true;
     return '';
   }
@@ -235,17 +241,12 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       query.executed = true;
       const done = settledOf(query);
       let sent = false;
-      let values: unknown[] | undefined; // the query's values as postgres.js reads them, kept for a send the hold point delays
       const send = (): Promise<unknown> => {
-        if (!sent) { sent = true; if (values) query.args = values; void Promise.resolve().then(() => query.handler(query)); }
+        if (!sent) { sent = true; void Promise.resolve().then(() => query.handler(query)); }
         return done;
       };
       try {
         const routed = query.onlyDescribe ? asRaw(DESCRIBED_SQL, [], send) : asRaw(text, params, send);
-        // Held (not sent yet): postgres.js reads the values one microtask after the query is sent, so they are copied then; a caller that changes them while the
-        // statement waits changes nothing it sends. A value the copy cannot take exactly (a fragment of another query, a class instance, an object with getters) alone
-        // is sent as the caller's own, read by the driver when it is sent, as with sampling off; the copy never runs a getter.
-        if (!sent) void Promise.resolve().then(() => { if (sent || !Array.isArray(query.args)) return; values = copyArgs(query.args).args; });
         // The wrapping's own outcome is the query's, which its caller holds; a wrapping that failed before the statement went out still sends it.
         if (isThenable(routed)) routed.then(undefined, () => { send(); }); else send();
       } catch { send(); }
@@ -261,8 +262,8 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
       return asRaw(rendered.query, rendered.params, () => fn.call(raw, strings, ...values));
     };
     if (prop === 'unsafe') return function driverUnsafe(text: unknown, params?: unknown, ...rest: unknown[]) { const out = fn.call(raw, text, params, ...rest); return typeof text === 'string' ? lazy(out, text, Array.isArray(params) ? params : []) : out; };
-    // PGLite sends at the call: the statement goes through the wrapping before it is made, and is made with the values the hold point passes on (copied when the
-    // call was made, if the hold point delays it), so a caller that changes its values array while the statement waits changes nothing it sends.
+    // PGLite sends at the call: the statement goes through the wrapping before it is made, with the caller's own values array. A statement a sampled write holds
+    // (statement-hold.ts) is serialized when it is sent: a caller that changes the array while it waits changes what is sent (the named residual).
     return function driverStatement(text: unknown, ...rest: unknown[]) {
       if (typeof text !== 'string') return fn.call(raw, text, ...rest);
       const given = Array.isArray(rest[0]) ? rest[0] : undefined;
@@ -298,26 +299,32 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   const sampleRate = Math.min(1, Math.max(0, opts.sampleRate));
   // Bound functions cached per member, re-bound when the primary replaces a member (the factory wraps disconnect).
   const cache = new Map<PropertyKey, { original: Function; wrapped: Function }>();
+  /**
+   * The engine every member runs on. With write sampling on, a facade of `engine` whose driver handle is held (statement-hold.ts): inside a transaction by the
+   * transaction's hold, outside one by the hold of the sampled write whose call this is. The sampler's own reads (preimage, read-back) and its scopes use `engine`
+   * itself, which nothing holds. With sampling off, `engine` itself: nothing changes.
+   */
+  const self: E = opts.writes?.samples() ? holdFacade(engine, inTransaction ? () => txWrites?.scope?.hold : rootHoldOf(engine), !inTransaction) : engine;
 
   const use = (op: string, field: UsageField): void => { try { sink.use?.(op, field); } catch { /* fail open */ } };
 
   const wrapRead = (op: string, fn: Function): Function => function shadowRead(this: unknown, ...args: unknown[]) {
-    if (!sink.active()) return fn.apply(engine, args);
+    if (!sink.active()) return fn.apply(self, args);
     use(op, 'offered');
     if (inTransaction) {
       sink.counters.skipped_in_transaction++;
       use(op, 'skipped_in_transaction');
-      return fn.apply(engine, args);
+      return fn.apply(self, args);
     }
     if (sampleRate < 1 && random() >= sampleRate) {
       sink.counters.sampled_out++;
       use(op, 'sampled_out');
-      return fn.apply(engine, args);
+      return fn.apply(self, args);
     }
     if (hasFunctionArg(args)) {
       sink.counters.shed_unmirrorable++;
       use(op, 'unmirrorable');
-      return fn.apply(engine, args);
+      return fn.apply(self, args);
     }
     let encodedArgs: unknown;
     try {
@@ -326,13 +333,13 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
       const tooLarge = error instanceof CaptureTooLargeError;
       try { sink.counters[tooLarge ? 'shed_too_large' : 'encode_error']++; } catch { /* fail open */ }
       use(op, tooLarge ? 'shed' : 'unmirrorable');
-      return fn.apply(engine, args);
+      return fn.apply(self, args);
     }
     const access = callerAccessRecord() ?? undefined; // frozen; none outside a caller's record, and then Rust runs under none (a record changes the page policy text Rust serves)
     let token: { gen?: number; lsn?: string } = {};
     try { token = sink.token?.() ?? {}; } catch { /* no token: the sample is never proven unchanged */ } // taken BEFORE the call: never newer than the snapshot the answer is read from
     const started = now();
-    const out = fn.apply(engine, args);
+    const out = fn.apply(self, args);
     if (!isThenable(out)) return out;
     return out.then((result: unknown) => {
       const primaryMs = now() - started;
@@ -351,17 +358,17 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     ({ follow: follow!, shadowActive: () => sink.active(), engine: target, frame: at, inTransaction: inTx, lane: inTx ? txWrites?.lane : undefined });
 
   const wrapTransaction = (fn: Function): Function => function shadowTransaction(this: unknown, callback: unknown, ...rest: unknown[]) {
-    if (typeof callback !== 'function') return fn.apply(engine, [callback, ...rest]);
+    if (typeof callback !== 'function') return fn.apply(self, [callback, ...rest]);
     // A nested transaction (a savepoint) keeps its own mark and hands it to the enclosing one only when it succeeds, so a write
     // that a caught inner rollback undid does not make the outer transaction look like it wrote.
     const outer = txWrites;
     const scope = outer ? outer.scope : opts.writes?.scope(engine);
     const writes: TxWrites = { wrote: false, scope, nested: !!outer, path: outer && scope ? [...outer.path, scope.open()] : [], lane: outer ? outer.lane : follow ? newTxLane() : undefined };
-    const call = (scope: Frame | null) => fn.apply(engine, [
+    const call = (scope: Frame | null) => fn.apply(self, [
       (tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, scope, writes) : tx), writes.scope, writes.lane, !outer), tx, outer ? undefined : writes.scope),
       ...rest,
     ]);
-    const out = follow ? followScope(followCtx(engine, frame, inTransaction), false, call) : call(null);
+    const out = follow ? followScope(followCtx(self, frame, inTransaction), false, call) : call(null);
     if (!outer) return committed(afterCommit(out, () => writes.wrote), writes.scope);
     const merge = (value: unknown): unknown => { if (writes.wrote) outer.wrote = true; return value; };
     const dropped = (error: unknown): never => { try { if (scope) scope.drop(writes.path.at(-1)!); } catch { /* the shadow never fails a call */ } throw error; }; // a rolled-back savepoint's writes are not in the final state
@@ -378,11 +385,11 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   };
 
   /**
-   * Runs a transaction callback and holds its outcome, resolved, rejected or thrown at once, until no sampled write holds the sampler's gate (write-capture.ts
-   * `holdGate`), no follow pre-read holds the call lane (follow.ts `holdLane`), and every call the callback started and did not await has been sent: a call
-   * that takes no callback is waited for until it settles (at most DRAIN_MS; a followed write sends its statement only after its own pre-read, a held call
-   * only once its gate opens). So a held write, and a write still on its way, reach the connection before the transaction's COMMIT or ROLLBACK (or its
-   * savepoint's), as they would without the shadow, never after it.
+   * Runs a transaction callback and holds its outcome, resolved, rejected or thrown at once, until the transaction's statement hold is idle (statement-hold.ts:
+   * every held statement sent; not bounded, since every hold is bounded by the preimage timeout), no follow pre-read holds the call lane (follow.ts `holdLane`),
+   * and every call the callback started and did not await has been sent: a call that takes no callback is waited for until it settles (at most DRAIN_MS; a
+   * followed write sends its statement only after its own pre-read, a held call only once the lane opens). So a held statement, and a write still on its way,
+   * reach the connection before the transaction's COMMIT or ROLLBACK (or its savepoint's), as they would without the shadow, never after it.
    */
   const drained = (callback: () => unknown, scope: TxScope | undefined, lane: TxLane | undefined, outermost: boolean): unknown => {
     if (!scope && !lane) return callback();
@@ -399,7 +406,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const drain = async (): Promise<void> => {
       const until = Date.now() + DRAIN_MS;
       for (;;) {
-        if (scope?.gate) { await scope.gate; continue; }
+        if (scope && !holdIdle(scope.hold)) { await whenIdle(scope.hold); continue; } // the held statements go out before the COMMIT or ROLLBACK
         if (lane?.gate && laneHeld(lane, mine)) { await lane.gate; continue; } // a hold that lets this nested transaction's calls through lets it end too
         const open = [...sampled(), ...laneCalls()];
         if (!open.length) return;
@@ -431,31 +438,19 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   };
 
   /**
-   * Every member call of a transaction passes one hold point. While a sampled write waits for the calls ahead of it and reads its preimage (the sampler's gate,
-   * write-capture.ts `holdGate`), or a follow pre-read holds the call lane (follow.ts `holdLane`), the call waits, so the statements keep their order on the connection;
-   * held calls queue in call order across both gates and start one by one when the gate holding them opens. A call joins `lane.running` and `scope.running` only once it
-   * passes both gates: a call one gate holds is never counted as running by the other, so a sampled write and a pre-read never wait for a call that waits for them
-   * (a pipelined version row, edit and chunk delete). A member that returns a plain value (never a statement) is never held: held, it would return a promise.
+   * Every member call of a transaction passes one hold point. While a follow pre-read holds the call lane (follow.ts `holdLane`) the call waits, so the statements keep
+   * their order on the connection; held calls queue in call order and start one by one when the lane opens. A call joins `lane.running` and `scope.running` only once it
+   * passes the lane, so a pre-read never waits for a call that waits for it. A sampled write never holds a call: it holds statements (statement-hold.ts), and every call
+   * runs when it is made. A member that returns a plain value (never a statement) is never held: held, it would return a promise.
    */
   const held = (name: PropertyKey, fn: Function, scope: TxScope | undefined, lane: TxLane | undefined): Function => SYNC_MEMBERS.has(name) ? fn : function heldMember(this: unknown, ...args: unknown[]) {
     const order = ++callOrder;
     const callback = hasFunctionArg(args);
     const caller = lane ? laneCall.getStore() : undefined; // the lane call this one is made from: a hold may let a nested transaction's own calls through
-    // A call either gate holds runs later than it was made: it runs with its arguments as they were when it was made, copied now, so a caller that changes its objects
-    // meanwhile changes nothing it writes. Arguments that cannot be copied (a class instance, a getter) do not wait behind a sampled write's gate: that write gives up
-    // its sample and opens the gate (TxScope.abandon) before this call queues. When the gate cannot open yet (its read is running, until the statement ends) or a
-    // follow pre-read holds the call, the value the copy cannot take exactly (a class instance, an object with getters) alone stays the caller's own and its other
-    // arguments wait as copied (the named residual: a change made to that value during the wait reaches it). A late reader (LATE_READERS) reads its arguments
-    // after its own first await even with no shadow: it waits with the caller's own, so it writes what it would write with sampling off, the wait aside.
-    let uncopyable = false; let copiedAround = false;
-    if (!LATE_READERS.has(name as string) && (scope?.gate || (lane && laneHeld(lane, caller)))) { const copied = copyArgs(args); if (copied.complete) args = copied.args; else uncopyable = true; }
     if (scope) scope.inflight++; // counted from the call to the settling of its promise, queued ones included (beforeCommit pins nothing while one is open)
     const start = (): unknown => {
-      for (let gate = scope?.gate; uncopyable && gate && scope!.abandon; gate = scope!.gate) { scope!.abandon(); if (scope!.gate === gate) break; } // a gate abandoned mid-read opens after its next statement
-      // A held call starts later from whichever call opens its gate: bound to its own caller's async context, so request-scoped state (a stored slug spelling, a caller record) stays its own.
-      const queue = scope?.gate ? scope.waiters : lane && laneHeld(lane, caller) ? lane.waiters : undefined;
-      if (queue && uncopyable && !copiedAround) { copiedAround = true; const copied = copyArgs(args); args = copied.args; uncopyable = !copied.complete; }
-      if (queue) return new Promise((resolve, reject) => { enqueue(queue, order, AsyncResource.bind(() => { try { resolve(start()); } catch (error) { reject(error); } }), caller); });
+      // A held call starts later from whichever call opens the lane: bound to its own caller's async context, so request-scoped state (a stored slug spelling, a caller record) stays its own.
+      if (lane && laneHeld(lane, caller)) return new Promise((resolve, reject) => { enqueue(lane.waiters, order, AsyncResource.bind(() => { try { resolve(start()); } catch (error) { reject(error); } }), caller); });
       // In the lane from before the member is entered (a callback member can run its callback at once), until it settles; its own pre-read finds this entry and does not wait for it.
       let settle!: () => void;
       const entry: LaneEntry | undefined = lane ? { callback, done: new Promise<void>((r) => { settle = r; }), parent: laneCall.getStore() } : undefined;
@@ -465,7 +460,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
       try { sent = entry ? laneCall.run(entry, () => fn.apply(this, args)) : fn.apply(this, args); } catch (error) { if (entry) leaveLane(); throw error; }
       if (!isThenable(sent)) { if (entry) leaveLane(); return sent; }
       if (entry) sent.then(leaveLane, leaveLane); // registered before the caller's own await, so a call that settled is gone when the caller goes on
-      // In the sampler's set only after the member is entered: a sampled write's own wait (taken as it is entered) never counts itself.
+      // In the sampler's set only after the member is entered: a sampled write's own check (made as it is entered) never counts itself.
       if (scope) { const call = { name: String(name), callback, done: Promise.resolve() }; const leave = (): void => { scope.running.delete(call); }; call.done = sent.then(leave, leave); scope.running.add(call); }
       return sent;
     };
@@ -484,8 +479,8 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
 
   /** `withReservedConnection`: the callback's connection gets a raw-SQL wrapper whose writes publish when the callback ends. */
   const wrapReserved = (fn: Function): Function => function shadowReserved(this: unknown, callback: unknown, ...rest: unknown[]) {
-    if (typeof callback !== 'function') return fn.apply(engine, [callback, ...rest]);
-    return followScope(followCtx(engine, frame, inTransaction), true, (scope) => fn.apply(engine, [
+    if (typeof callback !== 'function') return fn.apply(self, [callback, ...rest]);
+    return followScope(followCtx(self, frame, inTransaction), true, (scope) => fn.apply(self, [
       (conn: any) => (callback as (conn: unknown) => unknown)(
         scope && conn && typeof conn.executeRaw === 'function'
           ? new Proxy(conn, { get: (target, prop) => (prop === 'executeRaw' ? followRaw(followCtx(target, scope, false), target.executeRaw) : Reflect.get(target, prop, target)) })
@@ -539,7 +534,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
 
   /**
    * Sends one driver statement (`send`) as if it were `executeRaw(text, params)`: the follower publishes its raw-SQL items, the sampler notes it, the writer observer
-   * marks the transaction, and the hold point keeps its place behind a running shadow pre-read. `send` gets the values as the hold point passes them on (copied when the call was made, if it delays it).
+   * marks the transaction, and the hold point keeps its place behind a running shadow pre-read. `send` gets the caller's own values.
    */
   const asRaw = (target: E, text: string, params: unknown[], send: (params: unknown) => unknown): unknown =>
     compose('executeRaw', function driverStatement(_text: unknown, passed: unknown) { return send(passed); }, target).call(target, text, params);
@@ -554,11 +549,11 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   const proxy = new Proxy(engine, {
     get(target, prop) {
       const value = Reflect.get(target, prop, target);
-      if (inTransaction && txWrites && DRIVER_HANDLES.has(prop) && value && (typeof value === 'object' || typeof value === 'function') && !isMethod(target, prop)) return driverView(value, target);
+      if (inTransaction && txWrites && DRIVER_HANDLES.has(prop) && value && (typeof value === 'object' || typeof value === 'function') && !isMethod(target, prop)) return driverView(self === target ? value : Reflect.get(self, prop) as object, self);
       if (typeof value !== 'function' || !isMethod(target, prop)) return value;
       const hit = cache.get(prop);
       if (hit && hit.original === value) return hit.wrapped;
-      const wrapped = compose(prop, value, target);
+      const wrapped = compose(prop, value, self);
       cache.set(prop, { original: value, wrapped });
       return wrapped;
     },

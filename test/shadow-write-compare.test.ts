@@ -28,7 +28,8 @@ import { encodeArgs } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
 import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { copyArgs, createWriteSampler, VIEW_EXACT_MAX } from '../src/shadow/write-capture.ts';
+import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { plainArgs } from '../src/shadow/statement-hold.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
@@ -2020,136 +2021,36 @@ describe('every compared write has an explicit way to name its pages', () => {
   });
 });
 
-describe('the argument copy a held call waits with', () => {
-  class Payload { note = 'x'; }
-  test('an argument list with one value the copy cannot take is still copied around it: same length, that value the caller\'s own, every other value a copy', () => {
-    {
-      const plain = { slug: 'people/alice-example' }; const list = ['a', 'b']; const payload = new Payload();
-      const args: unknown[] = [plain, payload, list, 7];
-      const copied = copyArgs(args);
-      expect(copied.complete).toBe(false);
-      expect(copied.args.length).toBe(args.length);
-      expect(copied.args[1]).toBe(payload); // the uncopyable value: the identical reference
-      expect(copied.args[0]).not.toBe(plain); expect(copied.args[0]).toEqual(plain);
-      expect(copied.args[2]).not.toBe(list); expect(copied.args[2]).toEqual(list);
-      expect(copied.args[3]).toBe(7);
-      plain.slug = 'companies/acme-example'; list.push('c');
-      expect(copied.args[0]).toEqual({ slug: 'people/alice-example' }); expect(copied.args[2]).toEqual(['a', 'b']);
+describe('the shadow side reads a write\'s arguments only as plain data (plainArgs)', () => {
+  test('plain values, arrays, null-prototype objects, dates, buffers, typed arrays and their subarrays are plain data', () => {
+    const bytes = Uint8Array.of(1, 2, 3, 4);
+    for (const [i, v] of ['a', 1, 1n, true, null, undefined, [1, 'x'], { a: { b: [1] } }, Object.assign(Object.create(null), { a: 1 }), new Date(0), Buffer.from([1]), bytes, bytes.subarray(1, 3), new Float32Array(2), new ArrayBuffer(2), new Map([['k', { v: 1 }]]), new Set([1])].entries()) {
+      expect({ i, plain: plainArgs([v]) }).toEqual({ i, plain: true });
     }
   });
-  test('when the copy throws, the call keeps the original list, unchanged', () => {
-    const plain = { slug: 'people/alice-example' };
-    const hostile = new Proxy({}, { ownKeys() { throw new Error('no keys'); } });
-    const args: unknown[] = [plain, hostile];
-    {
-      const copied = copyArgs(args);
-      expect(copied.complete).toBe(false);
-      expect(copied.args).toBe(args);
-      expect(copied.args[0]).toBe(plain); expect(copied.args[1]).toBe(hostile); expect(args.length).toBe(2);
-    }
-  });
-  test('a typed array with its own slice is not copied: the call writes the bytes the driver reads from it, never what its slice returns', () => {
-    const v = new Uint8Array([1]); (v as unknown as { slice: () => Uint8Array }).slice = () => new Uint8Array([2]);
-    const copied = copyArgs(['a', v]);
-    expect(copied.complete).toBe(false);
-    expect(copied.args[1]).toBe(v);
-    expect(Buffer.from(copied.args[1] as Uint8Array).toString('hex')).toBe(Buffer.from(v).toString('hex')); // 01, as with sampling off
-  });
-  test('a buffer or typed array with its own toJSON is not copied, so a JSON write of it reads as with sampling off', () => {
-    for (const v of [new Uint8Array([7]), Buffer.from([7])]) {
-      (v as unknown as { toJSON: () => string }).toJSON = () => 'own';
-      const arg = { meta: { blob: v } };
-      const copied = copyArgs([arg]);
-      expect(copied.complete).toBe(false);
-      expect(JSON.stringify(copied.args[0])).toBe(JSON.stringify(arg)); // {"meta":{"blob":"own"}}
-      expect((copied.args[0] as typeof arg).meta.blob).toBe(v);
-    }
-  });
-  test('an object with a getter is never copied and the copy never runs the getter: it stays the caller\'s own, the values around it are copied', () => {
+  test('a getter is never run: an object with one is not plain data and the getter runs zero times', () => {
     let reads = 0;
-    const live = { get n() { reads += 1; return reads; } };
-    const plain = { slug: 'people/alice-example' };
-    const copied = copyArgs([plain, { payload: live }]);
-    expect(copied.complete).toBe(false);
-    expect((copied.args[1] as { payload: unknown }).payload).toBe(live);
-    expect(copied.args[0]).not.toBe(plain); expect(copied.args[0]).toEqual(plain);
+    const arg = { a: 1, get live() { reads++; return reads; } };
+    expect(plainArgs(['x', arg])).toBe(false);
+    expect(plainArgs([[arg]])).toBe(false);
     expect(reads).toBe(0);
   });
-  test('a buffer or typed array with any own non-index key (a plain data field included) is not copied, so nothing it carries is dropped', () => {
-    for (const v of [Uint8Array.of(7), Buffer.from([7]), new Float32Array([1.5])]) {
-      (v as unknown as { unit: string }).unit = 'ms';
-      const copied = copyArgs([{ blob: v }]);
-      expect(copied.complete).toBe(false);
-      expect((copied.args[0] as { blob: unknown }).blob).toBe(v);
-    }
-    const hidden = Uint8Array.of(7); Object.defineProperty(hidden, 'unit', { value: 'ms', enumerable: false });
-    expect(copyArgs([hidden]).complete).toBe(false);
+  test('a Proxy, a function, a callable options object, a class instance, a symbol and a symbol key are not plain data', () => {
+    let traps = 0;
+    const proxy = new Proxy({ a: 1 }, { get: (t, p) => { traps++; return Reflect.get(t, p); }, ownKeys: (t) => { traps++; return Reflect.ownKeys(t); } });
+    class Row { constructor(public slug: string) {} }
+    const callable = Object.assign(() => 1, { sourceId: 'default' });
+    for (const v of [proxy, { inner: proxy }, () => 1, callable, new Row('a'), Symbol('s'), { [Symbol('k')]: 1 }, { build() { return 'x'; } }]) expect(plainArgs([v])).toBe(false);
+    expect(traps).toBe(0);
   });
-  test(`a view of at most VIEW_EXACT_MAX elements with no own named key is copied; a longer one is not counted and stays the caller's own`, () => {
-    for (const v of [new Uint8Array(VIEW_EXACT_MAX), new Float32Array(VIEW_EXACT_MAX), Buffer.alloc(VIEW_EXACT_MAX)]) {
-      const copied = copyArgs([v]);
-      expect(copied.complete).toBe(true); expect(copied.args[0]).not.toBe(v);
-    }
-    for (const v of [new Uint8Array(VIEW_EXACT_MAX + 1), new Float32Array(VIEW_EXACT_MAX + 1), Buffer.alloc(VIEW_EXACT_MAX + 1)]) {
-      const copied = copyArgs([v]);
-      expect(copied.complete).toBe(false); expect(copied.args[0]).toBe(v);
-    }
+  test('a typed array or buffer with an own constructor, length or iterator is not plain data; a date or map with any own key is not either', () => {
+    const own = (v: object, key: PropertyKey) => { Object.defineProperty(v, key, { value: 1, enumerable: false }); return v; };
+    for (const v of [own(Uint8Array.of(1), 'length'), own(Uint8Array.of(1), 'constructor'), own(Buffer.from([1]), Symbol.iterator), own(new Date(0), 'x'), own(new Map(), 'x')]) expect(plainArgs([v])).toBe(false);
   });
-  test('a typed array with an own symbol (Symbol.toPrimitive) or any name of the closed list is not copied', () => {
-    const sym = new Uint8Array([1]); (sym as unknown as Record<symbol, unknown>)[Symbol.toPrimitive] = () => 9;
-    expect(copyArgs([sym]).complete).toBe(false); expect(copyArgs([sym]).args[0]).toBe(sym);
-    for (const name of ['toJSON', 'toString', 'valueOf', 'slice', 'subarray', 'buffer', 'byteOffset', 'byteLength', 'length', 'constructor']) {
-      for (const v of [new Uint16Array([1, 2]), Buffer.from([1, 2]), new DataView(new ArrayBuffer(2))]) {
-        Object.defineProperty(v, name, { value: () => 0, configurable: true });
-        expect({ name, complete: copyArgs([v]).complete }).toEqual({ name, complete: false });
-      }
-    }
-  });
-  test('a plain buffer, typed array and subarray are copied with intrinsics: same prototype, same bytes, a new object over their own range', () => {
-    const base = new Uint8Array([1, 2, 3, 4, 5]);
-    const cases: ArrayBufferView[] = [Buffer.from([1, 2]), new Uint16Array([1, 2, 3]).subarray(1), base.subarray(2)];
-    for (const v of cases) {
-      const copied = copyArgs([v]);
-      expect(copied.complete).toBe(true);
-      const out = copied.args[0] as ArrayBufferView;
-      expect(out).not.toBe(v); expect(Object.getPrototypeOf(out)).toBe(Object.getPrototypeOf(v));
-      expect(out.byteLength).toBe(v.byteLength);
-      expect(Buffer.from(out.buffer, out.byteOffset, out.byteLength).equals(Buffer.from(v.buffer, v.byteOffset, v.byteLength))).toBe(true);
-      expect(out.buffer).not.toBe(v.buffer);
-    }
-  });
-});
-
-describe('a DataView argument is never copied: it stays the caller\'s own, and the values around it are copied', () => {
-  test('a DataView with an own data property arrives unchanged, so a JSON write of it keeps that property', () => {
-    const v = new DataView(new ArrayBuffer(1)); (v as unknown as { note: string }).note = 'kept';
-    const arg = { meta: { blob: v } };
-    const copied = copyArgs(['a', arg]);
-    expect(copied.complete).toBe(false);
-    expect(JSON.stringify(copied.args[1])).toBe(JSON.stringify(arg)); // {"meta":{"blob":{"note":"kept"}}}
-    expect((copied.args[1] as typeof arg).meta.blob).toBe(v);
-  });
-  test('copying the arguments never runs a DataView buffer\'s species constructor', () => {
-    let calls = 0;
-    const own = new ArrayBuffer(4);
-    Object.defineProperty(own, 'constructor', { value: { [Symbol.species]: function (n: number) { calls++; return new ArrayBuffer(n); } } });
-    class Species extends ArrayBuffer { static get [Symbol.species]() { calls++; return ArrayBuffer; } }
-    for (const v of [new DataView(own, 1, 2), new DataView(new Species(4), 1, 2)]) {
-      const copied = copyArgs([v]);
-      expect(copied.complete).toBe(false);
-      expect(copied.args[0]).toBe(v);
-    }
-    expect(calls).toBe(0);
-  });
-  test('a DataView over shared memory does not throw and does not fall back to the whole original list: the values around it are copied', () => {
-    const shared = new SharedArrayBuffer(2);
-    const plain = { slug: 'people/alice-example' }; const v = new DataView(shared);
-    const args: unknown[] = [plain, v];
-    const copied = copyArgs(args);
-    expect(copied.complete).toBe(false);
-    expect(copied.args).not.toBe(args);
-    expect(copied.args[0]).not.toBe(plain); expect(copied.args[0]).toEqual(plain);
-    expect(copied.args[1]).toBe(v);
+  test('a detached typed array never throws: it reads as plain data of length 0', () => {
+    const u = new Uint8Array(new ArrayBuffer(8));
+    structuredClone(u.buffer, { transfer: [u.buffer] });
+    expect(() => plainArgs([u])).not.toThrow();
   });
 });
 

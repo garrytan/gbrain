@@ -201,11 +201,11 @@ const ACME = 'companies/acme-example';
 
   test('#6 a write whose affected-row count differs from the replay\'s is an unexplained difference, never comparable', async () => {
     const other = postgres(await cloneUrl(), { max: 1, prepare: false }); // another writer: its own backend, never through the wrapper
-    const real = primary().transaction.bind(primary()) as (fn: unknown, opts?: { readOnly?: boolean }) => Promise<unknown>;
+    const raw = primary().transaction as (this: unknown, fn: unknown, opts?: { readOnly?: boolean }) => Promise<unknown>;
     let once = true; let otherRemoved = -1;
-    // Right after the preimage read (the first read-only transaction) and before the sampled delete runs, another writer removes the link.
-    const hook = spyOn(primary(), 'transaction').mockImplementation((async (fn: unknown, opts?: { readOnly?: boolean }) => {
-      const out = await real(fn, opts);
+    // Right after the preimage read (the first read-only transaction) and before the sampled delete runs, another writer removes the link. Called with the caller's own `this`.
+    const hook = spyOn(primary(), 'transaction').mockImplementation((async function (this: unknown, fn: unknown, opts?: { readOnly?: boolean }) {
+      const out = await raw.call(this, fn, opts);
       if (once && opts?.readOnly) { once = false; otherRemoved = (await other.unsafe("DELETE FROM links WHERE link_type = 'member_of' RETURNING id")).length; }
       return out;
     }) as never);
@@ -251,9 +251,10 @@ const ACME = 'companies/acme-example';
 
   test('#9 another session soft-deleting the written page after a setPageEmbeddingSignature marks the sample moved, never a difference', async () => {
     const url = await cloneUrl();
-    const realWrite = primary().setPageEmbeddingSignature.bind(primary()) as (...a: unknown[]) => Promise<unknown>;
-    const hook = spyOn(primary(), 'setPageEmbeddingSignature').mockImplementation((async (...a: unknown[]) => {
-      const out = await realWrite(...a);
+    const realWrite = primary().setPageEmbeddingSignature as (this: unknown, ...a: unknown[]) => Promise<unknown>;
+    // The write runs on the caller's own `this` (the sampler's facade, which holds its statements).
+    const hook = spyOn(primary(), 'setPageEmbeddingSignature').mockImplementation((async function (this: unknown, ...a: unknown[]) {
+      const out = await realWrite.apply(this, a);
       const other = postgres(url, { max: 1, prepare: false });
       try { await other.unsafe(`UPDATE pages SET deleted_at = now() WHERE slug = '${ALICE}' AND source_id = 'default'`); } finally { await other.end(); }
       return out;
@@ -302,9 +303,10 @@ const ACME = 'companies/acme-example';
     const lockGranted = "SELECT count(*)::text AS n FROM pg_locks l JOIN pg_class c ON c.oid = l.relation WHERE l.database = (SELECT oid FROM pg_database WHERE datname = current_database()) AND c.relname = 'pages' AND l.mode = 'AccessExclusiveLock' AND l.granted";
     const lockWaiters = "SELECT count(*)::text AS n FROM pg_stat_activity WHERE datname = current_database() AND pid <> pg_backend_pid() AND wait_event_type = 'Lock'";
     // After the primary write returns and before its read-back: another process takes ACCESS EXCLUSIVE on pages, as a migration would.
-    const realWrite = primary().setEmotionalWeightBatch.bind(primary()) as (...a: unknown[]) => Promise<unknown>;
-    const hook = spyOn(primary(), 'setEmotionalWeightBatch').mockImplementation((async (...a: unknown[]) => {
-      const out = await realWrite(...a);
+    const realWrite = primary().setEmotionalWeightBatch as (this: unknown, ...a: unknown[]) => Promise<unknown>;
+    // The write runs on the caller's own `this` (the sampler's facade, which holds its statements).
+    const hook = spyOn(primary(), 'setEmotionalWeightBatch').mockImplementation((async function (this: unknown, ...a: unknown[]) {
+      const out = await realWrite.apply(this, a);
       holder = Bun.spawn([process.execPath, '-e', `import postgres from '#postgres'; const s = postgres(process.env.OTHER_URL, { max: 1, prepare: false }); await s.begin(async (t) => { await t.unsafe('LOCK TABLE pages IN ACCESS EXCLUSIVE MODE'); await t.unsafe('SELECT pg_sleep(${HOLD_S})'); }); await s.end();`], {
         cwd: ROOT, env: { PATH: process.env.PATH ?? '', HOME: process.env.HOME ?? '', OTHER_URL: url }, stdout: 'ignore', stderr: 'pipe',
       });
@@ -397,20 +399,20 @@ const ACME = 'companies/acme-example';
     { op: 'markPagesAttendanceBlocked', make: async (e) => { const revision = (await e.getPage(ALICE))!.knowledge_revision!; return (tx, change) => { const ref = { slug: ALICE, source_id: 'default', revision }; const call = tx.markPagesAttendanceBlocked([ref]); if (change) ref.slug = ACME; return call; }; } },
     { op: 'setPageEmbeddingSignature', make: async () => (tx, change) => { const o = { sourceId: 'default', signature: 'model-a:1536' }; const call = tx.setPageEmbeddingSignature(ALICE, o as never); if (change) o.signature = 'model-b:768'; return call; } },
   ];
-  // Since ruling C2 the two soft deletes and stripStaleFrontmatterKeys are not pilot writes (never sampled), but a call of one still queues behind a sampled write
-  // of its transaction and waits with its arguments copied as they were at the call. Two of them hand an array to the driver, which reads it one microtask after
-  // the call with sampling off: an array changed in that same tick reaches the primary with sampling off, never with sampling on (the named residual, pinned below).
-  const COPIED_AT_CALL = new Set(['softDeletePages', 'stripStaleFrontmatterKeys']);
+  // Since ruling C2 the two soft deletes and stripStaleFrontmatterKeys are not pilot writes (never sampled), but a call of one made behind a sampled write of its
+  // transaction still runs at its call with its statements held. Two of them hand an array to the driver, which reads it one microtask after the call: the change
+  // made in that same tick reaches the primary with sampling on as with sampling off (the arguments are never copied).
+  const DRIVER_READS_LATER = new Set(['softDeletePages', 'stripStaleFrontmatterKeys']);
   test('(b) the pipelined cases cover every pilot write and the three writes ruling C2 took out of the pilot', async () => {
     const { PILOT_WRITES } = await import('../../src/shadow/write-compare.ts');
     expect(PIPELINED.map((c) => c.op).sort()).toEqual([...PILOT_WRITES, 'softDeletePage', 'softDeletePages', 'stripStaleFrontmatterKeys'].sort());
-    expect([...PILOT_WRITES].filter((op) => COPIED_AT_CALL.has(op) || op === 'softDeletePage')).toEqual([]);
+    expect([...PILOT_WRITES].filter((op) => DRIVER_READS_LATER.has(op) || op === 'softDeletePage')).toEqual([]);
   });
   for (const c of PIPELINED) {
-    const residual = COPIED_AT_CALL.has(c.op);
-    test(residual
-      ? `(b) ${c.op} queued behind a sampled write, its array changed in the same tick after the call: the primary writes the array as it was at the call (named residual: sampling off, the driver reads the change)`
-      : `(b) ${c.op} queued behind a sampled write, its arguments changed after the call: the primary writes what sampling off writes`, async () => {
+    const late = DRIVER_READS_LATER.has(c.op);
+    test(late
+      ? `(b) ${c.op} called behind a sampled write, its array changed in the same tick after the call: the primary writes the changed array, as sampling off does`
+      : `(b) ${c.op} called behind a sampled write, its arguments changed after the call: the primary writes what sampling off writes`, async () => {
       const since = Date.now() - 1_000;
       const run = async (rate: 0 | 1, change = true) => {
         const f = await fresh();
@@ -425,47 +427,12 @@ const ACME = 'companies/acme-example';
       };
       const off = await run(0); const on = await run(1);
       expect(off.failed).toBe('');
-      if (!residual) { expect(on).toEqual(off); return; }
-      const atCall = await run(0, false);
-      expect(on).toEqual(atCall); // the call-time array, as copied when the call queued
-      expect(off).not.toEqual(atCall); // sampling off, the driver read the array after the change
+      expect(on).toEqual(off);
+      if (late) expect(off).not.toEqual(await run(0, false)); // the driver read the array after the change, with sampling on and off alike
     }, 120_000);
   }
-  test('(b) copy cost: the hold point copies a 50,000-row batch in well under a second', async () => {
-    const { copyArgs } = await import('../../src/shadow/write-capture.ts') as { copyArgs?: (a: unknown[]) => { args: unknown[]; complete: boolean } };
-    expect(typeof copyArgs).toBe('function');
-    const rows = Array.from({ length: 50_000 }, (_, i) => ({ slug: `people/p${i}-example`, source_id: 'default', weight: i / 50_000 }));
-    copyArgs!([rows.slice(0, 100)]); // warm
-    const t0 = performance.now(); const out = copyArgs!([rows]); const ms = performance.now() - t0;
-    console.log(`COPY_COST rows=50000 ms=${ms.toFixed(1)}`);
-    expect(out.complete).toBe(true);
-    expect((out.args[0] as unknown[])[49_999]).toEqual(rows[49_999]);
-    expect((out.args[0] as unknown[])[49_999]).not.toBe(rows[49_999]);
-  });
-  test('(b) copy cost: a 1 MiB Buffer and a 1 MiB Uint8Array are longer than VIEW_EXACT_MAX, so they are neither counted nor copied: each stays the caller\'s own; a view at the limit is counted and copied', async () => {
-    const { copyArgs, VIEW_EXACT_MAX } = await import('../../src/shadow/write-capture.ts');
-    for (const [kind, make] of [['Buffer', (n: number) => Buffer.alloc(n, 7)], ['Uint8Array', (n: number) => new Uint8Array(n).fill(7)], ['Float32Array', (n: number) => new Float32Array(n).fill(7)]] as const) {
-      const big = make(1 << 20);
-      copyArgs([make(16)]); // warm
-      Bun.gc(true);
-      const rss0 = process.memoryUsage().rss;
-      const t0 = performance.now(); const out = copyArgs([big]); const ms = performance.now() - t0;
-      const rssMiB = (process.memoryUsage().rss - rss0) / (1 << 20);
-      const edge = make(VIEW_EXACT_MAX);
-      const t1 = performance.now(); const atLimit = copyArgs([edge]); const edgeMs = performance.now() - t1;
-      console.log(`COPY_COST ${kind} elements=${1 << 20} live ms=${ms.toFixed(3)} rss_delta_mib=${rssMiB.toFixed(1)} | elements=${VIEW_EXACT_MAX} counted+copied ms=${edgeMs.toFixed(3)}`);
-      expect(out.complete).toBe(false);
-      expect(out.args[0]).toBe(big);
-      expect(rssMiB).toBeLessThan(32);
-      expect(atLimit.complete).toBe(true);
-      expect(atLimit.args[0]).not.toBe(edge);
-      expect(Buffer.compare(Buffer.from((atLimit.args[0] as ArrayBufferView).buffer), Buffer.from(edge.buffer))).toBe(0);
-      expect(Object.getPrototypeOf(atLimit.args[0])).toBe(Object.getPrototypeOf(edge));
-    }
-  });
-
   class WeightRow { constructor(public slug: string, public source_id: string, public weight: number) {} }
-  test('(c) a write whose arguments hold a class instance is never sampled (uncopyable_args) and never waits behind a sampler gate: the primary writes what the caller passed, called directly or queued', async () => {
+  test('(c) a write whose arguments hold a class instance is never sampled (unreadable_args) and runs at its call: the primary writes what the caller passed, called directly or behind a sampled write', async () => {
     const run = async (rate: 0 | 1, queued: boolean) => {
       const f = await fresh();
       try {
@@ -482,14 +449,14 @@ const ACME = 'companies/acme-example';
       const off = await run(0, queued); const on = await run(1, queued);
       expect(off.weights).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
       expect({ queued, weights: on.weights }).toEqual({ queued, weights: off.weights });
-      // Queued: the sampled write holding the gate gives up its sample so the call runs at once, as with sampling off.
+      // Behind a sampled write: the call runs at once and only its statements wait; the sampled write's page is written again later in the transaction, so it is not compared.
       expect(on.samples).toEqual(queued
-        ? [['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args'], ['setPageEmbeddingSignature', 'uncomparable', 'in_transaction_busy']]
-        : [['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args']]);
+        ? [['setEmotionalWeightBatch', 'uncomparable', 'unreadable_args'], ['setPageEmbeddingSignature', 'uncomparable', 'in_transaction_later_write']]
+        : [['setEmotionalWeightBatch', 'uncomparable', 'unreadable_args']]);
     }
   }, 120_000);
 
-  test('(c4) a write whose arguments hold a DataView is never sampled (uncopyable_args): the primary writes the DataView the caller passed, own data included', async () => {
+  test('(c4) a write whose arguments hold a DataView is never sampled (unreadable_args): the primary writes the DataView the caller passed, own data included', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -505,13 +472,12 @@ const ACME = 'companies/acme-example';
     const off = await run(0); const on = await run(1);
     expect(off.blob).toEqual({ note: 'kept' });
     expect(on.blob).toEqual(off.blob);
-    expect(on.samples).toEqual([['uncomparable', 'uncopyable_args']]);
+    expect(on.samples).toEqual([['uncomparable', 'unreadable_args']]);
   }, 120_000);
 
-  // The named residual (ruling EMBER-lane12:1457-PST, census: no production call passes a class instance to an engine member in a transaction): a class instance is
-  // never copied, so a call made while the sampled write ahead of it reads its preimage waits with the caller's own object, and a change made before that read ends
-  // reaches the primary. The window is the running read, at most its 2-second limit (measured by p7s-3).
-  test('(c2) a write whose arguments hold a class instance, made while the sampled write ahead of it is already reading its preimage, waits with the caller\'s own object: a change made before the read ends reaches it (the named residual)', async () => {
+  // A call made while the sampled write ahead of it reads its preimage runs at its call (ruling EMBER-lane12:1850-PST): setEmotionalWeightBatch reads the class
+  // instance's fields then, so a change made before that read ends does not reach the primary, as with sampling off.
+  test('(c2) a write whose arguments hold a class instance, made while the sampled write ahead of it is already reading its preimage, runs at its call: a change made before the read ends does not reach it, as with sampling off', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -538,13 +504,13 @@ const ACME = 'companies/acme-example';
     };
     const off = await run(0); const on = await run(1);
     expect(off.weights).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
-    expect(on.weights).toEqual({ [ACME]: '0.75', [ALICE]: '0' }); // the residual: the change made during the read reached the primary
-    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args']);
+    expect(on.weights).toEqual(off.weights); // the member read the row at its call
+    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'unreadable_args']);
     expect(on.samples.find((s) => s[0] === 'setPageEmbeddingSignature')?.[1]).toBe('uncomparable'); // the read was abandoned: never compared
   }, 120_000);
 
-  // The residual is the class instance alone: the call's other arguments still wait as copied (ruling EMBER-lane12:1545-PST, A2).
-  test('(c3) a write holding a class instance and a plain row, made while a preimage read runs: a change to the plain row during the wait changes nothing it writes; only the class instance stays the caller\'s own', async () => {
+  // The call runs at its call, so neither the plain row nor the class instance changed during the wait reaches the primary.
+  test('(c3) a write holding a class instance and a plain row, made while a preimage read runs: a change to either during the wait changes nothing it writes, as with sampling off', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -565,8 +531,8 @@ const ACME = 'companies/acme-example';
     };
     const off = await run(0); const on = await run(1);
     expect(off.weights).toEqual({ [ACME]: '0.75', [ALICE]: '0.25' });
-    expect(on.weights).toEqual({ [ACME]: '0.5', [ALICE]: '0.25' }); // the plain row waited as copied; the class instance is the named residual
-    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'uncopyable_args']);
+    expect(on.weights).toEqual(off.weights); // both rows were read at the call
+    expect(on.samples.find((s) => s[0] === 'setEmotionalWeightBatch')).toEqual(['setEmotionalWeightBatch', 'uncomparable', 'unreadable_args']);
   }, 120_000);
 
   /** Holds the links table from another connection, so a sampled write's preimage read is still running while the test acts; `release` lets it go. */
@@ -626,7 +592,9 @@ const ACME = 'companies/acme-example';
     }
   }, 120_000);
 
-  test('(r3) a driver statement queued while the sampled write ahead of it reads its preimage, its values array changed during the wait, sends what sampling off sends', async () => {
+  // The named residual (ruling EMBER-lane12:1850-PST): a held statement's parameter values are serialized when it is sent. A caller that changes a passed object while
+  // it waits (at most the 2-second preimage limit, with a concurrent caller only) changes what is sent, the same as the A2 residual. r3 and r4 pin it.
+  test('(r3) named residual: a driver statement held while the sampled write ahead of it reads its preimage, its values array changed during the wait, sends the changed values', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -649,10 +617,10 @@ const ACME = 'companies/acme-example';
     };
     const off = await run(0); const on = await run(1);
     expect(off).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
-    expect(on).toEqual(off);
+    expect(on).toEqual({ [ACME]: '0.75', [ALICE]: '0' }); // the residual: the values array was read when the held statement was sent, after the change
   }, 120_000);
 
-  test('(r4) a driver statement queued while the sampled write ahead of it reads its preimage, with a buffer the copy cannot take beside its row selector, changed during the wait, sends what sampling off sends', async () => {
+  test('(r4) named residual: a driver statement held while the sampled write ahead of it reads its preimage, with a buffer beside its row selector, its values array changed during the wait, sends the changed values', async () => {
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -661,7 +629,7 @@ const ACME = 'companies/acme-example';
         await wrapped.transaction(async (tx: BrainEngine) => {
           const gate = closeGate(tx);
           if (rate) await untilAsync(lock.reading);
-          const blob = Buffer.from([1]); Object.defineProperty(blob, 'slice', { value: Buffer.prototype.slice, configurable: true }); // an own slice: never copied
+          const blob = Buffer.from([1]); Object.defineProperty(blob, 'slice', { value: Buffer.prototype.slice, configurable: true }); // a buffer with an own property
           const params: unknown[] = [ALICE, '0.75', blob];
           const sent = (tx as unknown as { sql: { unsafe: (t: string, p: unknown[]) => Promise<unknown> } }).sql.unsafe('UPDATE pages SET emotional_weight = $2 WHERE slug = $1 AND $3::bytea IS NOT NULL', params);
           const done = Promise.resolve(sent); // sent now: postgres.js reads the values one microtask later
@@ -676,7 +644,7 @@ const ACME = 'companies/acme-example';
     };
     const off = await run(0); const on = await run(1);
     expect(off).toEqual({ [ACME]: '0', [ALICE]: '0.75' });
-    expect(on).toEqual(off);
+    expect(on).toEqual({ [ACME]: '0.75', [ALICE]: '0' }); // the residual: the values array was read when the held statement was sent, after the change
   }, 120_000);
 
   // (p7s) A member that reads one option at call time, and a class instance whose toJSON reads a private field.
@@ -795,13 +763,8 @@ const ACME = 'companies/acme-example';
     expect(on).toEqual(off);
   }, 120_000);
 
-  test('(p11-4) a held driver statement whose JSONB parameter holds a typed array with an own named key saves that key, as with sampling off; the copy never drops it', async () => {
-    const { copyArgs } = await import('../../src/shadow/write-capture.ts');
+  test('(p11-4) a held driver statement whose JSONB parameter holds a typed array with an own named key saves that key, as with sampling off; nothing the shadow side does drops it', async () => {
     const tagged = () => { const u = Uint8Array.of(7); (u as unknown as { unit: string }).unit = 'ms'; const b = Buffer.from([7]); (b as unknown as { unit: string }).unit = 'ms'; return { u, b }; };
-    const probe = tagged();
-    expect(copyArgs([probe.u]).complete).toBe(false);
-    expect(copyArgs([probe.u]).args[0]).toBe(probe.u);
-    expect(copyArgs([probe.b]).args[0]).toBe(probe.b);
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
       try {
@@ -872,7 +835,7 @@ const ACME = 'companies/acme-example';
     expect(on).toEqual(off);
   }, 120_000);
 
-  test('(r4) a frontmatter date of a Date subclass is stored as the caller\'s own class writes it, and the sample is uncopyable_args', async () => {
+  test('(r4) a frontmatter date of a Date subclass is stored as the caller\'s own class writes it, and the sample is unreadable_args', async () => {
     class DayDate extends Date { override toJSON(): string { return this.toISOString().slice(0, 10); } }
     const run = async (rate: 0 | 1) => {
       const f = await fresh();
@@ -886,7 +849,7 @@ const ACME = 'companies/acme-example';
     const off = await run(0); const on = await run(1);
     expect(off.met).toBe('2026-11-28');
     expect(on.met).toEqual(off.met);
-    expect(on.samples).toEqual([['uncomparable', 'uncopyable_args']]);
+    expect(on.samples).toEqual([['uncomparable', 'unreadable_args']]);
   }, 120_000);
 
   test('(r5) a setPageEmbeddingSignature that stamps the signature the page already has changes nothing and is never comparable (nothing_to_compare)', async () => {

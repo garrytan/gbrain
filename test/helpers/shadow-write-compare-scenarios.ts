@@ -95,6 +95,18 @@ export function fakeComparer(dir: string, over: { imported?: (rows: number) => R
   });
   return Object.assign(comparer, { counts: on.counts });
 }
+/**
+ * Replaces `member` of `engine` once, for the shadow's own call only: the sampler's preimage read calls it on the engine itself, the sampled write calls it on its
+ * facade (statement-hold.ts), and the write now runs first, at its call. Every other call reaches the real member.
+ */
+export const onlyShadowRead = (engine: BrainEngine, member: 'transaction', replacement: () => Promise<unknown>) => {
+  const real = engine[member] as (...a: unknown[]) => unknown;
+  let used = false;
+  return spyOn(engine, member).mockImplementation(function (this: unknown, ...a: unknown[]) {
+    if (!used && this === engine) { used = true; return replacement(); }
+    return real.apply(this, a);
+  } as never);
+};
 export const settle = async (c: { handle(e: WriteEvent): void; idle(): Promise<unknown> }, events: WriteEvent[]) => { for (const e of events) c.handle(e); await c.idle(); };
 
 /** Counts the preimage reads an engine is asked for: they run inside a transaction, so this watches the SQL its transactions run. */
@@ -115,10 +127,11 @@ function onReadBack(engine: BrainEngine, act: () => Promise<unknown>): { restore
 
 export function watchPreimage(engine: BrainEngine): { count: () => number; restore: () => void } {
   let n = 0;
-  const real = engine.transaction.bind(engine) as (fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => Promise<unknown>;
-  const spy = spyOn(engine, 'transaction').mockImplementation(((fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => {
+  // Called with the caller's own `this`: a sampled write calls it on the sampler's facade, whose driver holds the write's statements (statement-hold.ts).
+  const real = engine.transaction as (this: unknown, fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) => Promise<unknown>;
+  const spy = spyOn(engine, 'transaction').mockImplementation((function (this: unknown, fn: (tx: BrainEngine) => Promise<unknown>, opts?: unknown) {
     let counted = false; // one preimage read is a few statements in one transaction
-    return real((tx) => fn(new Proxy(tx, {
+    return real.call(this, (tx) => fn(new Proxy(tx, {
       get: (target, prop) => {
         const value = Reflect.get(target, prop, target);
         if (prop !== 'executeRaw' || typeof value !== 'function') return typeof value === 'function' ? value.bind(target) : value;
@@ -203,13 +216,34 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a read that does not finish in time counts uncomparable (preimage_timeout) and the write still goes through', async () => {
       await ctx.reset();
-      const hang = spyOn(primary(), 'transaction').mockImplementationOnce(() => new Promise(() => {}) as never);
+      const hang = onlyShadowRead(primary(), 'transaction', () => new Promise(() => {}));
       const { inbox, wrapped } = rig({ preimageTimeoutMs: 50 });
       await wrapped.putPage('people/slow-example', page('Slow Example'));
       hang.mockRestore();
       expect(await primary().getPage('people/slow-example')).not.toBeNull();
+      await until(() => inbox.length >= 1); // booked once the write's own outcome is in: the write runs at its call, before the read
       expect(inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'preimage_timeout']]);
       expect((await tallyOf(inbox)).comparable).toBe(0);
+    }, 60_000);
+
+    test('a sampled write whose statements reach the engine past the hold (it settles before its preimage is read) is never compared (hold_bypassed), and the write goes through', async () => {
+      await ctx.reset();
+      const engine = primary();
+      // The member calls the raw engine, not the sampler's facade: its statements are not held, so it ends while the shadow's (slowed) preimage read still runs.
+      const realPut = engine.putPage;
+      const put = spyOn(engine, 'putPage').mockImplementation(function (this: unknown, ...a: unknown[]) { return (realPut as Function).apply(engine, a); } as never);
+      const realTx = engine.transaction;
+      const tx = spyOn(engine, 'transaction').mockImplementation(async function (this: unknown, ...a: unknown[]) {
+        if (String(new Error().stack).includes('readPreimage')) await new Promise((r) => setTimeout(r, 300));
+        return (realTx as Function).apply(this, a);
+      } as never);
+      try {
+        const { inbox, wrapped } = rig({ preimageTimeoutMs: 5_000 });
+        await wrapped.putPage('people/bypass-example', page('Bypass Example'));
+        expect(await engine.getPage('people/bypass-example')).not.toBeNull();
+        await until(() => inbox.length >= 1);
+        expect(inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'hold_bypassed']]);
+      } finally { put.mockRestore(); tx.mockRestore(); }
     }, 60_000);
 
     // Postgres only, and registered only there: a skipped test fails the rust-store lane's every-test-ran check.
@@ -674,7 +708,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
     // The primary write failed (the link names no page), the write ran inside a transaction, and the preimage could not be read (the write still goes through).
     const failed = await sample((e) => e.addLink('people/nobody-example', 'people/ghost-example'));
     const inTx = await sample((e) => e.transaction((tx) => tx.transaction((nested) => nested.addLink('people/alice-example', 'companies/acme-example', 'in a transaction', 'invests_in')))); // a write in a nested transaction (a savepoint) is not compared
-    const snapshot = spyOn(primary(), 'transaction').mockRejectedValueOnce(new Error('no snapshot'));
+    const snapshot = onlyShadowRead(primary(), 'transaction', () => Promise.reject(new Error('no snapshot')));
     const unreadable = await sample((e) => e.putPage('people/hank-example', page('Hank Example')));
     snapshot.mockRestore();
     expect(await primary().getPage('people/hank-example')).not.toBeNull();
@@ -792,10 +826,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const lost = (reason: string): boolean => { const ok = ++tries > 1; calls.push([reason, ok]); return ok; };
       const { wrapped, sampler } = rig({ send: () => true, lost });
       await ctx.reset();
-      const real = primary().transaction.bind(primary()) as (fn: unknown, opts?: unknown) => Promise<unknown>;
+      const raw = primary().transaction as (this: unknown, fn: unknown, opts?: unknown) => Promise<unknown>;
       let armed = false; let release = (): void => {};
       const stuck = new Promise<void>((resolve) => { release = resolve; });
-      const spy = spyOn(primary(), 'transaction').mockImplementation(((fn: unknown, opts?: unknown) => (armed ? stuck.then(() => real(fn, opts)) : real(fn, opts))) as never);
+      // Called with the caller's own `this`: the sampled write calls it on the sampler's facade, whose driver holds its statements (statement-hold.ts).
+      const spy = spyOn(primary(), 'transaction').mockImplementation((function (this: unknown, fn: unknown, opts?: unknown) { return armed ? stuck.then(() => raw.call(this, fn, opts)) : raw.call(this, fn, opts); }) as never);
       try {
         await wrapped.putPage('people/abandon-retry-example', page('Abandon Retry Example'));
         armed = true;
@@ -841,11 +876,11 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       const lost: string[] = []; const lines: string[] = [];
       const { wrapped, sampler } = rig({ send: (line) => { lines.push(line); return true; }, lost: (reason) => { lost.push(reason); return true; } });
       await ctx.reset();
-      const real = primary().transaction.bind(primary()) as (fn: unknown, opts?: unknown) => Promise<unknown>;
+      const raw = primary().transaction as (this: unknown, fn: unknown, opts?: unknown) => Promise<unknown>;
       let calls = 0; let armed = false; let release = (): void => {};
       const stuck = new Promise<void>((resolve) => { release = resolve; });
-      // Once the write itself is done, the data fence after the read-back (a transaction) waits until released.
-      const spy = spyOn(primary(), 'transaction').mockImplementation(((fn: unknown, opts?: unknown) => (armed ? (calls++, stuck.then(() => real(fn, opts))) : real(fn, opts))) as never);
+      // Once the write itself is done, the data fence after the read-back (a transaction) waits until released. Called with the caller's own `this` (the facade).
+      const spy = spyOn(primary(), 'transaction').mockImplementation((function (this: unknown, fn: unknown, opts?: unknown) { return armed ? (calls++, stuck.then(() => raw.call(this, fn, opts))) : raw.call(this, fn, opts); }) as never);
       try {
         await wrapped.putPage('people/abandon-example', page('Abandon Example'));
         armed = true;
@@ -935,8 +970,9 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       await ctx.reset();
       await fillSeedFixture(primary());
       await primary().putPage('people/bob-example', page('Bob Example'));
-      const real = primary().addLink.bind(primary());
-      const link = spyOn(primary(), 'addLink').mockImplementation((async (...a: Parameters<typeof real>) => { await real(...a); await primary().putPage('people/bob-example', page('Bob Edited Elsewhere')); }) as never);
+      const real = primary().addLink;
+      // The write runs on the caller's own `this` (the sampler's facade, which holds its statements); the edit "elsewhere" goes to the raw engine after it.
+      const link = spyOn(primary(), 'addLink').mockImplementation((async function (this: unknown, ...a: Parameters<typeof real>) { await real.apply(this as never, a); await primary().putPage('people/bob-example', page('Bob Edited Elsewhere')); }) as never);
       try {
         const { inbox, wrapped } = rig();
         await wrapped.addLink('people/alice-example', 'people/bob-example', 'knows', 'knows');
@@ -947,8 +983,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
 
     test('a putPage whose read-back revision is not the revision the write returned is uncomparable (moved) on a brain others can write', async () => {
       await ctx.reset();
-      const real = primary().putPage.bind(primary());
-      const put = spyOn(primary(), 'putPage').mockImplementation((async (...a: Parameters<typeof real>) => ({ ...(await real(...a)), knowledge_revision: 'a-revision-from-somewhere-else' })) as never);
+      const real = primary().putPage;
+      const put = spyOn(primary(), 'putPage').mockImplementation((async function (this: unknown, ...a: Parameters<typeof real>) { return { ...(await real.apply(this as never, a)), knowledge_revision: 'a-revision-from-somewhere-else' }; }) as never);
       try {
         const { inbox, wrapped } = rig();
         await wrapped.putPage('people/rev-example', page('Rev Example'));
@@ -1034,6 +1070,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await new Promise((r) => setTimeout(r, 200)); // the read is queued behind the holder and its deadline has passed
         release();
         await holder; await write;
+        await until(() => inbox.length >= 1); // booked once the write's own outcome is in
         expect(watch.count()).toBe(0); // the abandoned read never ran a statement
         expect(inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'preimage_timeout']]);
         expect(await primary().getPage('people/held-example')).not.toBeNull();
@@ -1267,7 +1304,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
           if (inTransaction) await wrapped.transaction(async (tx) => { await tx.putPage('people/opt-example', page('Opt Example'), opts as never); });
           else await wrapped.putPage('people/opt-example', page('Opt Example'), opts as never);
           await sampleOf(inbox);
-          expect(verdicts(inbox)).toEqual([['uncomparable', 'unknown_option']]);
+          // A function value is never read by the shadow side: the write is booked before its options are looked at.
+          expect(verdicts(inbox)).toEqual([['uncomparable', 'prepare' in opts ? 'unreadable_args' : 'unknown_option']]);
         }
       }
       const { inbox, wrapped } = rig();
@@ -1924,21 +1962,20 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect(verdictsOf(inbox, 'putPage')).toEqual([['uncomparable', 'in_transaction_busy']]);
     }, 60_000);
 
-    test('many writes queued behind sampled writes are each woken once, in call order, and all commit', async () => {
+    test('many concurrent writes in one transaction all run at their call and all commit; the sampled one is compared, the rest are uncomparable (in_transaction_busy), never queued', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
-      const { inbox, wrapped, sampler } = rig();
-      let queued = 0;
-      const realScope = sampler.scope.bind(sampler);
-      sampler.scope = (e, o) => { const sc = realScope(e, o); const push = sc.waiters.push.bind(sc.waiters); sc.waiters.push = (...w: Array<() => void>) => { queued += w.length; return push(...w); }; return sc; };
+      const { inbox, wrapped } = rig();
       const N = 40;
       await wrapped.transaction(async (tx) => { await Promise.all(Array.from({ length: N }, (_, i) => tx.putPage(`people/q${i}-example`, page(`Q${i} Example`), { sourceId: 'default', inline: true }))); });
-      for (let i = 0; i < N; i += 13) expect(await primary().getPage(`people/q${i}-example`)).not.toBeNull();
+      for (let i = 0; i < N; i++) expect(await primary().getPage(`people/q${i}-example`)).not.toBeNull();
       await sampleOf(inbox, 'putPage', N);
-      expect(queued).toBeLessThanOrEqual(N); // master: every release woke every waiter again (quadratic)
-      expect(verdictsOf(inbox, 'putPage').every(([v]) => v === 'sample')).toBe(true);
+      const verdicts = verdictsOf(inbox, 'putPage');
+      expect(verdicts.length).toBe(N);
+      expect(verdicts.every(([v, r]) => v === 'sample' || (v === 'uncomparable' && r === 'in_transaction_busy'))).toBe(true);
+      expect(verdicts.some(([v]) => v === 'sample')).toBe(true);
     }, 120_000);
 
-    test('a sampled write never waits for a nested transaction that is still running, nor past its bound for a slow call: it is uncomparable (in_transaction_busy) and every write commits', async () => {
+    test('a sampled write is uncomparable (in_transaction_busy) while a nested transaction is still running; beside a slow call it runs at once and is compared, the slow call\'s statements going out after its preimage read; every write commits', async () => {
       await ctx.reset(); await fillSeedFixture(primary());
       let { inbox, wrapped } = rig();
       await wrapped.transaction(async (tx) => {
@@ -1958,7 +1995,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect((await primary().getPage('companies/acme-example'))?.title).toBe('Acme Slow');
       expect(await primary().getVersions('companies/acme-example')).toHaveLength(1);
       await sampleOf(inbox, 'putPage');
-      expect(verdictsOf(inbox, 'putPage')).toEqual([['uncomparable', 'in_transaction_busy']]);
+      expect(verdictsOf(inbox, 'putPage')).toEqual([['sample', undefined]]); // master held the call for its 50 ms bound, then booked it in_transaction_busy
     }, 60_000);
   });
 
@@ -2050,8 +2087,8 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         expect(await runStandalone(primary(), jump())).toBe(true);
         // A fence that cannot finish (its read fails) never passes: moved even though the counter never moved.
         // The first read-only transaction is the read-back; the fence's reads come after it, and only those fail.
-        const real = primary().transaction.bind(primary()) as (fn: unknown, o?: { readOnly?: boolean }) => Promise<unknown>;
-        const sabotage = () => { let reads = 0; const spy = spyOn(primary(), 'transaction').mockImplementation(((fn: unknown, o?: { readOnly?: boolean }) => (o?.readOnly && reads++ > 0 ? Promise.reject(new Error('fence read failed')) : real(fn, o))) as never); return { restore: () => spy.mockRestore() }; };
+        const raw = primary().transaction as (this: unknown, fn: unknown, o?: { readOnly?: boolean }) => Promise<unknown>;
+        const sabotage = () => { let reads = 0; const spy = spyOn(primary(), 'transaction').mockImplementation((function (this: unknown, fn: unknown, o?: { readOnly?: boolean }) { return o?.readOnly && reads++ > 0 ? Promise.reject(new Error('fence read failed')) : raw.call(this, fn, o); }) as never); return { restore: () => spy.mockRestore() }; };
         const quiet = jump(); quiet.bump = () => {};
         expect(await run(primary(), quiet, sabotage)).toBe(true);
       }

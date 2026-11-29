@@ -110,8 +110,8 @@ describe('wrapper', () => {
     expect(s.counters.sampled_out).toBe(1);
     const sampled = wrapShadowEngine(primary, s, { sampleRate: 1 });
     await (sampled.getPage as unknown as (arg: unknown) => Promise<unknown>)(probe);
-    // A sampled read reads the probe three times: the function-argument check, the argument encode and the result encode.
-    expect(touched).toBe(3);
+    // A sampled read reads the probe twice: the argument encode and the result encode. The function-argument check reads property descriptors only, never a getter.
+    expect(touched).toBe(2);
     expect(s.offered).toHaveLength(1);
   });
 
