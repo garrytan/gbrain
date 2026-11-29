@@ -16,6 +16,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { FollowChild } from '../src/shadow/follow-child.ts';
 import { readFollowerFile, readPasses } from '../src/shadow/follow-status.ts';
 import { writeSeedRecord } from '../src/shadow/seed.ts';
 import { SHADOW_STATE_VERSION, writeShadowState, type ShadowState } from '../src/shadow/state.ts';
@@ -235,10 +236,28 @@ describe('a raw write just before close reaches the shadow store (PGLite, in-pro
     await until(() => s.dirtied.includes('timeline_entries'));
     await s.primary.disconnect();
     expect(s.held('timeline_entries', 'raw-timeline-write')).toBe(false);
+    // The child is held at the store, so its own close (the write that makes the file invalid for the owed relation) lands only
+    // once the store answers; a write it made earlier in the session can leave the file valid until then.
+    never.open();
+    await until(() => readFollowerFile(s.dir)?.watermark.valid === false);
     const file = readFollowerFile(s.dir)!;
     expect(file.seal).toBeUndefined();
     expect(file.watermark.valid).toBe(false);
     expect(dirtyPassesFor(s.dir, 'timeline_entries')).toHaveLength(0);
+    // The next session on this directory owes a full pass: a pass for one relation does not settle it, a full pass that
+    // started after the session does.
+    const lines: Array<Record<string, unknown>> = [];
+    const nextChild = new FollowChild({ dir: s.dir, store: async () => recordingStore().store as never, owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: () => 5_000 });
+    let id = 0;
+    const ask = async (method: string, args: Record<string, unknown> = {}): Promise<Record<string, unknown>> => {
+      const n = ++id;
+      nextChild.handle({ t: 'rpc', id: n, method, args });
+      await nextChild.close();
+      return (lines.find((l) => l.id === n) as { value: Record<string, unknown> }).value;
+    };
+    expect(await ask('state')).toMatchObject({ valid: false, pending_seal: null });
+    expect(await ask('watermark', { valid: true, since: 6_000, relations: ['timeline_entries'] })).toMatchObject({ valid: false });
+    expect(await ask('watermark', { valid: true, since: 6_000 })).toMatchObject({ valid: true });
   }, 60_000);
 
   // The cost line: a close with unrepaired relations takes up to 2 s longer. A pass blocked on the held store cannot end by
