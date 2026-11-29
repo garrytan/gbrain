@@ -10,8 +10,8 @@
  * 1. Protects (hostile client, both served routes: an ordinary call frame and a call in a transaction the caller holds):
  *    - each group-A member of a1-arg-guards.tsv answers only what the caller may read (CASES): the private page
  *      notes/secret, the team source (outside alice-example's grant `default`) and their links, facts, chunks,
- *      synopses, timeline entries, identities and purge withdrawals do not cross; the open page and the page whose
- *      readers name the caller still answer;
+ *      synopses, timeline entries, identities and purge withdrawals do not cross, nor does a readable page's link
+ *      to a team page; the open page and the page whose readers name the caller still answer;
  *    - a call with no member claim reads nothing (NO_CLAIM);
  *    - a local caller's call over the same served client still runs with the arguments it sent;
  *    - listRelationshipNoteRows (no store fixture: its rows come from timeline extraction) runs with subjects outside
@@ -104,7 +104,7 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['readEntityNewestFacts: a source outside the grant', 'readEntityNewestFacts', [{ sourceId: 'team', slugs: ['people/eve'], remote: true, worldOnly: true }], field('fact'), []],
     ['listCorePageRows: no sources', 'listCorePageRows', [{ limit: 10 }], field('slug'), []],
     ['listCorePageRows: a source outside the grant', 'listCorePageRows', [{ limit: 10, sourceIds: ['team'] }], field('slug'), []],
-    ['listEntityIdentityRows: no sources', 'listEntityIdentityRows', [{}], field('entity_id'), []],
+    ['listEntityIdentityRows: no sources', 'listEntityIdentityRows', [{}], field('entity_id', 'source_id'), ['ent-3:default']],
     ['listEntityIdentityRows: a source outside the grant', 'listEntityIdentityRows', [{ allowedSources: ['team'] }], field('entity_id'), []],
     ['listExactRescanChunks: unreadable page ids', 'listExactRescanChunks', [[secret, team, longSecret, longTeam, open, alice], NO_PAGE_POLICY], field('page_id'), [String(open), String(alice)]],
     ['readExactSnippetChunks: an unreadable key before a readable one', 'readExactSnippetChunks', [[{ pageId: secret, chunkIndex: 0, snippet: 'Private' }, { pageId: open, chunkIndex: 0, snippet: 'Open' }], NO_PAGE_POLICY], field('i', 'chunk_text'), ['2:Open text.']],
@@ -114,6 +114,7 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['listReadablePageSlugs: a private page', 'listReadablePageSlugs', ['default', ['notes/secret', 'notes/open'], {}, 10], undefined, ['notes/open']],
     ['listReadablePageSlugs: a source outside the grant', 'listReadablePageSlugs', ['team', ['notes/team'], {}, 10], undefined, []],
     ['listRecordMetadataRows: unreadable page ids', 'listRecordMetadataRows', [[secret, team, open], { referrerSources: ['default', 'team'], excludePrivate: false }], v => (v as { status: Row[] }).status.map(r => r.id), [open]],
+    ['listRecordMetadataRows: a link to a source outside the grant', 'listRecordMetadataRows', [[open], { referrerSources: ['default', 'team'], excludePrivate: false }], v => (v as { links: Row[] }).links.map(r => r.slug), []],
     ['probePageTypes: types of unreadable pages', 'probePageTypes', [[['secretkind'], ['teamkind']], {}], v => (v as { present: boolean[] }).present, [false, false]],
     ['probeTargetRows: a private page', 'probeTargetRows', ['notes/secret', {}], field('source_id'), []],
     ['probeTargetRows: a source outside the grant', 'probeTargetRows', ['notes/team', { sourceIds: ['team'] }], field('source_id'), []],
@@ -132,6 +133,8 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
     ['readPageHiddenFromCaller: an open page', 'readPageHiddenFromCaller', ['default', 'notes/open', { policy: 'read' }], undefined, false],
     ['readReferrerGroupRows: a private referrer', 'readReferrerGroupRows', [{ sources: ['default'], slugs: ['notes/open'] }, { referrerSources: ['default'], ...REFERRER, perGroup: 10 }], field('slug'), []],
     ['readReferrerGroupRows: a source outside the grant', 'readReferrerGroupRows', [{ sources: ['team'], slugs: ['people/eve'] }, { referrerSources: ['team'], ...REFERRER, perGroup: 10 }], field('slug'), []],
+    ['readReferrerGroupRows: a target outside the grant', 'readReferrerGroupRows', [{ sources: ['team'], slugs: ['notes/team'] }, { referrerSources: ['default'], ...REFERRER, perGroup: 10 }], field('slug'), []],
+    ['readReferrerRecordCandidates: a target outside the grant', 'readReferrerRecordCandidates', [{ sources: ['team'], slugs: ['notes/team'], indexes: [0] }, { referrerSources: ['default'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), []],
     ['readReferrerRecordCandidates: unreadable referrers', 'readReferrerRecordCandidates', [{ sources: ['default', 'team'], slugs: ['notes/open', 'people/eve'], indexes: [0, 1] }, { referrerSources: ['default', 'team'], ...REFERRER, perTarget: 10, recordTypes: ['note'] }], field('i', 'slug'), []],
     ['readSiblingGroupRows: a private page', 'readSiblingGroupRows', ['default', ['notes/secret', 'notes/open'], {}], field('slug'), ['notes/open']],
     ['readSiblingGroupRows: a source outside the grant', 'readSiblingGroupRows', ['team', ['notes/team'], {}], field('slug'), []],
@@ -201,12 +204,17 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     await link('notes/secret', 'notes/open', 'default');
     await link('notes/secret', 'people/eve', 'default');
     await link('notes/team', 'people/eve', 'team');
+    // A readable page that links across sources to a page outside alice-example's grant.
+    await owner.addLink('notes/open', 'notes/team', 'ctx', 'supersedes', 'markdown', undefined, undefined, { fromSourceId: 'default', toSourceId: 'team' });
     await owner.addTimelineEntry('notes/secret', { date: '2026-01-02', summary: 'Secret event' }, { sourceId: 'default' });
     await owner.addTimelineEntry('notes/team', { date: '2026-01-02', summary: 'Team event' }, { sourceId: 'team' });
     await owner.insertFact({ fact: 'Eve private fact', entity_slug: 'people/eve', visibility: 'private', source: 'test', embedding: null } as never, { source_id: 'default' });
     await owner.insertFact({ fact: 'Eve team fact', entity_slug: 'people/eve', visibility: 'world', source: 'test', embedding: null } as never, { source_id: 'team' });
     await owner.linkEntityIdentityRow({ entityId: 'ent-1', slug: 'notes/team', sourceId: 'team', confidence: 1, establishedBy: 'test', canonical: true });
     await owner.linkEntityIdentityRow({ entityId: 'ent-2', slug: 'notes/secret', sourceId: 'default', confidence: 1, establishedBy: 'test', canonical: true });
+    // One identity group with a member in each source: its team page is a seed outside alice-example's grant.
+    await owner.linkEntityIdentityRow({ entityId: 'ent-3', slug: 'people/eve', sourceId: 'team', confidence: 1, establishedBy: 'test', canonical: true });
+    await owner.linkEntityIdentityRow({ entityId: 'ent-3', slug: 'people/eve', sourceId: 'default', confidence: 1, establishedBy: 'test', canonical: false });
     for (const [visibility, sourceId] of [['private', 'default'], ['world', 'default'], ['world', 'team']] as const) {
       await owner.insertFactPurge({ sourceId, visibility, subject: '*', factHash: 'h1', requestId: null, actor: null, reason: null });
     }
