@@ -3,4 +3,3 @@
 # Columns (tab separated): parity file, case name, member that refused, owner, due date (YYYY-MM-DD, UTC), what Rust declines.
 # A row lets the case stop on that member's typed refusal (GBRAIN_TEST_RUST_ARM=1). The run fails when the case stops on another member, when the
 # due date has passed (the row goes red at 00:00 UTC on the day after the due date), or when the case no longer stops (remove the row).
-test/engine-parity/backlinks-hidden-target.test.ts	a hidden page does not shadow a readable page with the same slug in another source	countPagesBy	Rust lane 5	2026-12-06	countPagesBy with option untrusted (the remote read policy on page counts): get_backlinks names the visible page types from it when a type filter is unknown on a readable target
