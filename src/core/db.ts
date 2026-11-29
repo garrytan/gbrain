@@ -474,11 +474,6 @@ export async function setSessionDefaults(_sql: ReturnType<typeof postgres>): Pro
   // No-op: timeouts are now applied as startup parameters in resolveSessionTimeouts().
 }
 
-/** The module pool, or null when `connect()` has not been called. Never throws (the shadow asks whether an engine shares this pool, statement-hold.ts `sharedPool`). */
-export function moduleConnectionOrNull(): ReturnType<typeof postgres> | null {
-  return sql ?? null;
-}
-
 export function getConnection(): ReturnType<typeof postgres> {
   if (!sql) {
     throw new GBrainError(

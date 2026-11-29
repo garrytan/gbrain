@@ -6,11 +6,15 @@
  * 1. Protects: with sampling on, a sampled setPageEmbeddingSignature followed by an unawaited statement from another caller saves what sampling off saves,
  *    on every statement path of the engine: executeRaw, a tagged sql UPDATE, sql.unsafe, sql.begin, a reserved connection's executeRaw and a transaction.
  *    Two sampled root writes save in call order too: the second, called while the first one's hold is closed, is not held and overtakes that hold. A wrapped
- *    caller that is not sampled overtakes the hold as well. A write on the module pool, which engines the shadow does not wrap also reach, is never held.
+ *    caller that is not sampled overtakes the hold as well, and so does a statement that reaches the same postgres.js pool past the wrapped engine (the pool
+ *    gate, ruling EMBER-lane12:0511-PST): an engine the shadow does not wrap on the module pool, the connection manager's read() handle, a transaction or a
+ *    reserved connection taken from it.
  * 2. Regression it catches: the root hold reordering a saved write behind a statement from another caller (red at c644fe07be for every path: the five
  *    one-connection paths saved 'one', the reserved path booked no hold_overtaken); and a second sampled write's own hold sending before the first one's opened
  *    (outside-voice p14 finding 2, red at 44d14d068a: sampling off saved 0.75, sampling on 0.25); a bare engine on the module pool saving before a sampled
- *    write called first (outside-voice p16 finding 1, red at 235ac42e35: 0.75 off, 0.25 on); a wrapped unsampled caller saving first (red on master fc6e317c7d).
+ *    write called first (outside-voice p16 finding 1, red at 235ac42e35: 0.75 off, 0.25 on; at 55e559e08e the write is never held, booked shared_pool); a
+ *    wrapped unsampled caller saving first (red on master fc6e317c7d); the connection manager's read() handle saving first (outside-voice p17 finding 1, red
+ *    at 235ac42e35: 'two' off, 'one' on).
  * 3. Existing coverage: test/e2e/shadow-statement-hold.test.ts covers holds inside a transaction; none drives a root hold on a one-connection pool.
  * 4. No production seam: the real wrapShadowEngine + createWriteSampler at rate 1 on a real Postgres clone whose pool has one connection (three for the
  *    reserved-connection path: a reserved connection needs two ordinary ones, so a one-connection pool refuses it with sampling off too; on two connections
@@ -45,8 +49,8 @@ const SET_TWO = `UPDATE pages SET embedding_signature = 'two' WHERE slug = '${AC
  * its preimage over the network.
  */
 /** Paths that run on a three-connection pool (a reserved connection is refused on a one-connection pool with sampling off too). */
-const MULTI_CONNECTION: ReadonlySet<string> = new Set(['reserved executeRaw']);
-const OPENS_CONNECTION: ReadonlySet<string> = new Set(['sql.begin', 'reserved executeRaw', 'transaction']);
+const MULTI_CONNECTION: ReadonlySet<string> = new Set(['reserved executeRaw', 'connection manager read().reserve']);
+const OPENS_CONNECTION: ReadonlySet<string> = new Set(['sql.begin', 'reserved executeRaw', 'transaction', 'connection manager read().begin', 'connection manager read().reserve']);
 const turns = async (n: number): Promise<void> => { for (let i = 0; i < n; i++) await new Promise((r) => setImmediate(r)); };
 const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
   executeRaw: (e) => e.executeRaw(SET_TWO),
@@ -55,7 +59,12 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
   'sql.begin': (e) => sqlOf(e).begin((tx) => tx.unsafe(SET_TWO)),
   'reserved executeRaw': (e) => e.withReservedConnection((conn) => conn.executeRaw(SET_TWO)),
   transaction: (e) => e.transaction((tx) => tx.executeRaw(SET_TWO)),
+  // Past the wrapped engine, to the same pool (outside-voice p17 finding 1): the connection manager's handle is the engine's own pool, never wrapped.
+  'connection manager read()': (e) => managerPool(e).unsafe(SET_TWO),
+  'connection manager read().begin': (e) => managerPool(e).begin((tx) => tx.unsafe(SET_TWO)),
+  'connection manager read().reserve': async (e) => { const r = await (managerPool(e) as unknown as { reserve: () => Promise<Sql & { release: () => void }> }).reserve(); try { return await r.unsafe(SET_TWO); } finally { r.release(); } },
 };
+const managerPool = (e: BrainEngine): Sql => (e as unknown as { connectionManager: { read: () => Sql } }).connectionManager.read();
 
 (hasDatabase() ? describe : describe.skip)('overtake opens the root hold (one-connection pool)', () => {
   let tpl: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
@@ -149,22 +158,23 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
     }
   }
 
-  test('two wrapped engines on the module pool save in call order, as with sampling off, and neither write is held or compared (outside-voice p15 finding 2)', async () => {
-    // Red at 530a99bcb8 (root holds keyed by the engine object): sampling off saved 0.75, sampling on 0.25.
+  test('two wrapped engines on the module pool save in call order, as with sampling off, and neither sample is compared (outside-voice p15 finding 2)', async () => {
+    // Red at 530a99bcb8 (root holds keyed by the engine object): sampling off saved 0.75, sampling on 0.25. At 55e559e08e neither write is held (shared_pool).
     const off = await twoEngines(0, true);
     const on = await twoEngines(1, true);
     expect(off.saved).toBe(0.75);
     expect(on.saved).toBe(off.saved);
-    expect(on.events).toEqual(['uncomparable:shared_pool', 'uncomparable:shared_pool']);
+    expect(on.events).toEqual(['uncomparable:hold_overtaken', 'uncomparable:hold_overtaken']);
   }, 60_000);
 
   test('a bare engine on the module pool saves after a sampled write called before it, as with sampling off (outside-voice p16 finding 1)', async () => {
-    // Red at 235ac42e35 (a root hold on the module pool, overtaken only through a wrapped engine): sampling off saved 0.75, sampling on 0.25.
+    // Red at 235ac42e35 (a root hold on the module pool, overtaken only through a wrapped engine): sampling off saved 0.75, sampling on 0.25. At 55e559e08e
+    // the write is not held at all (shared_pool). The pool gate holds it and the bare engine's statement overtakes the hold.
     const off = await twoEngines(0, false);
     const on = await twoEngines(1, false);
     expect(off.saved).toBe(0.75);
     expect(on.saved).toBe(off.saved);
-    expect(on.events).toEqual(['uncomparable:shared_pool']);
+    expect(on.events).toEqual(['uncomparable:hold_overtaken']);
   }, 60_000);
 
   test('a wrapped caller that is not sampled saves after a sampled putPage called before it, as with sampling off (ruling EMBER-lane12:0438-PST)', async () => {
@@ -191,6 +201,23 @@ const paths: Record<string, (e: BrainEngine) => Promise<unknown>> = {
     expect(off.saved).toBe('two');
     expect(on.saved).toBe(off.saved);
     expect(on.events).toEqual(['uncomparable:hold_overtaken']);
+  }, 60_000);
+
+  test('a transaction and a reserved connection of a pool carry the pool\'s canceller, which the pool gate keys on', async () => {
+    const c = await tpl3.clone();
+    try {
+      const sql = sqlOf(c.engine as unknown as BrainEngine) as unknown as Sql & { reserve: () => Promise<Sql & { release: () => void }> };
+      const PROBE = Object.assign(['select 1'], { raw: ['select 1'] }) as unknown as TemplateStringsArray;
+      const pool = (sql as unknown as (s: TemplateStringsArray) => { canceller: unknown })(PROBE);
+      let inTx: unknown;
+      await sql.begin(async (tx) => { const q = (tx as unknown as (s: TemplateStringsArray) => Promise<unknown> & { canceller: unknown })(PROBE); inTx = q.canceller; await q; });
+      const r = await sql.reserve();
+      let reserved: unknown;
+      try { const q = (r as unknown as (s: TemplateStringsArray) => Promise<unknown> & { canceller: unknown })(PROBE); reserved = q.canceller; await q; } finally { r.release(); }
+      expect(typeof pool.canceller).toBe('function');
+      expect(inTx).toBe(pool.canceller);
+      expect(reserved).toBe(pool.canceller);
+    } finally { await c.close(); }
   }, 60_000);
 
   for (const path of Object.keys(paths)) test(`a sampled root write followed by another caller's ${path} saves what sampling off saves, and the sample is hold_overtaken`, async () => {
