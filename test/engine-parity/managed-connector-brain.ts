@@ -7,7 +7,9 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createSource, type ParityBackend } from './harness.ts';
+import { expect } from 'bun:test';
+import { createSource, rustArmMultiuser, type ParityBackend } from './harness.ts';
+import { rustServedRequested, servedOwnerOf } from './rust-arm.ts';
 import { liftManagedHold } from './rust-managed.ts';
 import { withEnv } from '../helpers/with-env.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -17,6 +19,15 @@ import { disposePersistenceConsumer } from '../../src/core/persistence/service.t
 import { ensureProcessRegistration } from '../../src/core/persistence/managed-registration.ts';
 
 const GIT_ID = ['-c', 'user.name=Example', '-c', 'user.email=example@example.invalid'];
+
+/**
+ * Asserts the arm is the one named: multi-user exactly on a multi-user Rust arm. A served client has no store of its own
+ * (GBRAIN_TEST_RUST_SERVED=1), so on the served Rust arm the owner behind it is the engine checked.
+ */
+export function expectArmMultiuser(engine: BrainEngine, backend: ParityBackend | string): void {
+  const named = backend === 'rust' && rustServedRequested() ? servedOwnerOf(engine) : engine;
+  expect((named as { multiuser?: boolean } | undefined)?.multiuser === true).toBe(backend === 'rust' && rustArmMultiuser() !== 'off');
+}
 
 /**
  * Runs `run(home, dir)` on a managed brain whose connector source `sourceId` has the config `config(home)` and the

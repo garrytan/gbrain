@@ -21,10 +21,12 @@
  *    on PGLite only; connector-kind-refusals.test.ts pinned the refusal, not a sync.
  *  - Seam: the Fireflies transport (a scripted fetch over a mutable list of synthetic meetings). Real engines, real
  *    managed mode, the real write consumer.
+ *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it
+ *    (expectArmMultiuser); the receipts, pages, state and checkpoint compared are what the client reads back.
  */
 import { describe, expect, setSystemTime } from 'bun:test';
-import { parityArms, rustArmMultiuser } from './harness.ts';
-import { withManagedConnectorBrain } from './managed-connector-brain.ts';
+import { parityArms } from './harness.ts';
+import { expectArmMultiuser, withManagedConnectorBrain } from './managed-connector-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { json, options } from '../helpers/connector-fixture.ts';
 import type { BrainEngine } from '../../src/core/engine.ts';
@@ -144,8 +146,7 @@ describe('engine parity: a managed meetings connector sync end to end', () => {
     Object.assign(meetings[1]!, { title: 'Retro, revised', summary: 'Summary of retro, revised.' });
     meetings.splice(0, 1);
     const third = await sync();
-    const multiuser = (engine as { multiuser?: boolean }).multiuser === true;
-    expect(multiuser).toBe(backend === 'rust' && rustArmMultiuser() !== 'off');
+    expectArmMultiuser(engine, backend);
     const out = labelRuns([first, second, third]);
     const page = (id: string, slug: string, title: string, summary: string) => ({ slug: `meetings/${slug}`, title, meetingId: id, summary });
     const planning = page('m-1', '2026-06-14-planning-a461b472cb', 'Planning', 'Summary of planning.');

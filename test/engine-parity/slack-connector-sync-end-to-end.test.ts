@@ -21,10 +21,12 @@
  *    on PGLite only; connector-kind-refusals.test.ts pinned the refusal, not a sync.
  *  - Seam: the Slack Web API transport (test/helpers/slack-fixture.ts over a mutable synthetic workspace). Real
  *    engines, real managed mode, the real write consumer.
+ *  - Served Rust arm (GBRAIN_TEST_RUST_SERVED=1): the client has no store, so the arm check reads the owner behind it
+ *    (expectArmMultiuser); the receipts, pages, state and checkpoint compared are what the client reads back.
  */
 import { describe, expect, setSystemTime } from 'bun:test';
-import { parityArms, rustArmMultiuser } from './harness.ts';
-import { withManagedConnectorBrain } from './managed-connector-brain.ts';
+import { parityArms } from './harness.ts';
+import { expectArmMultiuser, withManagedConnectorBrain } from './managed-connector-brain.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { json, options } from '../helpers/connector-fixture.ts';
 import { slackFetch, slackTestToken, slackTs, type FakeSlack } from '../helpers/slack-fixture.ts';
@@ -118,8 +120,6 @@ function labelRuns<T extends { checkpoint: Array<{ run: string }> | null }>(step
   return steps.map(step => ({ ...step, checkpoint: step.checkpoint?.map(key => ({ ...key, run: label(key.run) })) ?? null }));
 }
 
-const multiuserMatches = (engine: BrainEngine, backend: string) =>
-  expect((engine as { multiuser?: boolean }).multiuser === true).toBe(backend === 'rust' && rustArmMultiuser() !== 'off');
 
 describe('engine parity: a managed Slack connector sync end to end', () => {
   parityTest('three syncs publish, edit, remove, add, skip and re-stamp private Slack days; the pages, state and checkpoint match', {
@@ -137,7 +137,7 @@ describe('engine parity: a managed Slack connector sync end to end', () => {
     const second = await syncOnce(engine, cfg, fake, T0 + DAY);
     random.isPrivate = true;
     const third = await syncOnce(engine, cfg, fake, T0 + 2 * DAY);
-    multiuserMatches(engine, backend);
+    expectArmMultiuser(engine, backend);
     const out = labelRuns([first, second, third]);
     expect(summarize(out) as unknown[]).toEqual(EXPECTED_SYNCS);
     return out;
@@ -167,7 +167,7 @@ describe('engine parity: a managed Slack connector sync end to end', () => {
     general.messages.splice(1, 1);
     setSystemTime(new Date(Date.now() + 2 * HOUR));
     try { steps.push(await syncOnce(engine, cfg, fake, T0 + 4 * DAY)); } finally { setSystemTime(); }
-    multiuserMatches(engine, backend);
+    expectArmMultiuser(engine, backend);
     const out = labelRuns(steps);
     expect(summarize(out) as unknown[]).toEqual(EXPECTED_HOLDS);
     return out;
