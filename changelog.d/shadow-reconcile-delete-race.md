@@ -1,0 +1,5 @@
+**A page deleted while the shadow copy is being checked no longer fails the whole check, and a failed full check is tried again within minutes.**
+
+### Fixed
+- A shadow reconcile pass that read a slice of a table hanging off pages, while one of those pages was deleted and followed into the Rust copy, failed the whole pass with `page_not_found`. It now reads the slice again with a newer generation, up to three more times, and fails only if the store keeps refusing.
+- A full reconcile pass that failed (including a failed allocator check or probe, and a watermark restore that failed or was refused) waited for the hourly check before another try, and the copy stayed invalid meanwhile. It is now tried again after a minute, then two, four and eight, and at least every 15 minutes. The retry walks the whole brain again.
