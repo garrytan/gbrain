@@ -32,7 +32,11 @@ import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.t
 import { importFromContent } from '../src/core/import-file.ts';
 import { withCoordinatedWrite, withTrustBackfill } from '../src/core/persistence/context.ts';
 import { TEST_WRITE_ATTRIBUTION } from './helpers/write-attribution.ts';
-import { existsSync } from 'node:fs';
+import { isolatedSharedSkillsEngine } from './helpers/shared-skills-engine.ts';
+import { withEnv } from './helpers/with-env.ts';
+import { _resetWriteThroughCacheForTest } from '../src/core/write-through.ts';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
@@ -551,4 +555,57 @@ describe('managed brain with a repository', () => {
       await seedOwnerPage();
     } });
   }, 180_000);
+});
+
+describe('brain without managed persistence whose owner page has a file in a checkout', () => {
+  const FILE = '---\ntype: person\ntitle: Alice Example (design)\naliases:\n  - A. E.\ntags: [vip]\n---\n# Alice\nLeads design at Acme Example.\n';
+  /** World facts and a page that is not private, so the alias write takes the file branch: the page's file sits in the source's checkout. */
+  async function checkoutBrain(fn: (path: string) => Promise<void>) {
+    const home = mkdtempSync(join(tmpdir(), 'gbrain-people-checkout-'));
+    try {
+      await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+        const { engine: db, close } = await isolatedSharedSkillsEngine();
+        engine = db;
+        try {
+          await buildChatBrain('world');
+          const checkout = join(home, 'checkout'), path = join(checkout, OWNER_PAGE + '.md');
+          mkdirSync(join(checkout, 'people'), { recursive: true });
+          writeFileSync(path, FILE);
+          await engine.executeRaw('UPDATE sources SET local_path = $1 WHERE id = $2', [checkout, SRC]);
+          expect((await importFromContent(engine, OWNER_PAGE, FILE, { noEmbed: true, sourceId: SRC })).status).toBe('imported');
+          await engine.transaction(tx => withCoordinatedWrite(tx, [SRC], () => withTrustBackfill(tx, () =>
+            tx.executeRaw("UPDATE pages SET trust_tier = 'operator_curated', source_path = $3 WHERE source_id = $1 AND slug = $2", [SRC, OWNER_PAGE, OWNER_PAGE + '.md'])), TEST_WRITE_ATTRIBUTION));
+          await fn(path);
+        } finally { _resetWriteThroughCacheForTest(); await disposePersistenceConsumer(engine); await close(); }
+      });
+    } finally { rmSync(home, { recursive: true, force: true }); }
+  }
+  const opts = () => ({ sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), into: OWNER_PAGE, aliases: ['Alice Example'] });
+
+  test('merge and undo rewrite the page file with the aliases and keep the tier, body and tag sources', () => checkoutBrain(async (path) => {
+    const before = await ownerPageState();
+    expect(before.tier).toBe('operator_curated');
+    const preview = await promote(ctx(), { ...opts(), dryRun: true });
+    expect(preview.plan!.blocked).toBeNull();
+    const done = await quiet(() => promote(ctx(), { ...opts(), expect: preview.digest }));
+    expect([done.page, done.moved.length]).toEqual(['aliases_added', 9]);
+    expect(await ownerPageState()).toEqual({ ...before, frontmatter: { ...before.frontmatter, aliases: ['A. E.', 'Alice Example'] } });
+    expect(readFileSync(path, 'utf8')).toMatch(/- Alice Example/);
+    const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+    expect([undone.page, undone.restored.length]).toEqual(['aliases_removed', 9]);
+    expect(await ownerPageState()).toEqual(before);
+    const file = readFileSync(path, 'utf8');
+    expect(file).not.toMatch(/Alice Example\n/);
+    expect(file).toMatch(/- A\. E\./);
+  }), 180_000);
+
+  test('a page file edited by hand after the preview refuses preview_changed, and neither the file nor the page changes', () => checkoutBrain(async (path) => {
+    const before = await ownerPageState();
+    const preview = await promote(ctx(), { ...opts(), dryRun: true });
+    const edited = FILE.replace('Leads design', 'Leads design, edited by hand,');
+    writeFileSync(path, edited);
+    await expect(quiet(() => promote(ctx(), { ...opts(), expect: preview.digest }))).rejects.toMatchObject({ code: 'preview_changed' });
+    expect(readFileSync(path, 'utf8')).toBe(edited);
+    expect(await ownerPageState()).toEqual(before);
+  }), 180_000);
 });
