@@ -206,8 +206,8 @@ readiness criterion. Fix: `gbrain sources refresh <source> --resume` for each li
 
 A new shadow evidence epoch opened while the plan was read. The plan reads the shadow status, checks the storage mode
 again, then reads the epoch id from the shadow's epoch file: the status is a file and the storage mode is a database
-row, so no single snapshot covers both. That last read does not wait, so this process reads nothing else between the
-check and the verdict. Another process is not locked out. Another Postgres session can turn on managed storage between
+row, so no single snapshot covers both. That last read is synchronous, so the plan awaits nothing between the check
+and the verdict. Another process is not locked out. Another Postgres session can turn on managed storage between
 the final storage-mode check and the verdict, and the plan does not see it (a known gap, recorded as a ruled note on
 this release). A follow-up due Dec 4, 2026 closes it with a lock shared with storage activation. A different epoch id means the evidence the plan read no longer counts, so the plan refuses
 instead of judging the old epoch. Retryable: read the plan again right away, up to 3 times; if the epoch keeps
