@@ -665,6 +665,36 @@ More: [docs/guides/conversation-archive.md#privacy](../../docs/guides/conversati
 
 More: [docs/guides/conversation-archive.md#openclaw](../../docs/guides/conversation-archive.md#openclaw)
 
+### at_risk_digest_stale
+
+<a id="at_risk_digest_stale"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The at_risk candidate cache is older than the newest household write and could not be rebuilt in this read, so the section said it was incomplete instead of showing a count. | A count from a cache that missed a write could hide a new record or show a changed one, so a stale cache is rebuilt before it is read, and never shown when that fails. | Call at_risk (gbrain at-risk), which reads every record in scope. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at-risk-digest](../../docs/guides/household.md#at-risk-digest)
+
+### at_risk_digest_unverifiable
+
+<a id="at_risk_digest_unverifiable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| More records need the user than the at_risk section checks against their pages in one read, so it said it was incomplete instead of showing a count. | Every item the section counts is read again under the caller's own access first; a count it could not check is not shown. | Call at_risk (gbrain at-risk), which ranks every record in scope. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at-risk-digest](../../docs/guides/household.md#at-risk-digest)
+
+### at_risk_read_failed
+
+<a id="at_risk_read_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| at_risk could not read every record in scope, so it returned state partial with no items and no counts instead of an all-clear. | An empty answer after a failed read would read as nothing needing the user; the answer says it is partial and names the call that reads again. | Call at_risk again (gbrain at-risk), or narrow it with kinds, team or source_id. Run: gbrain at-risk --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/household.md#at_risk_read_failed](../../docs/guides/household.md#at_risk_read_failed)
+
 ### atom_drain_incomplete
 
 <a id="atom_drain_incomplete"></a>
@@ -3488,6 +3518,36 @@ More: [docs/guides/household.md#household_reclassify](../../docs/guides/househol
 | household_due found more household records in scope than it ranks in one call (2,000), so it returned state partial with no items and no counts. | A partial ranking presented as whole would hide the records it skipped; the answer names the filters that narrow the read instead. | Call household_due again with kinds, about, handled_by or source_id so fewer records are in scope. Run: gbrain household due --kinds bill --json | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/household.md#household_scale](../../docs/guides/household.md#household_scale)
+
+### household_team_needs_members
+
+<a id="household_team_needs_members"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record was refused because the brain serves one person, so no team group can read it; nothing was written. | A team record is read by the owner and one access group; on a brain that serves one person there are no other readers, and an explicit access.serves one stays one person whatever members exist. | Run the read-only diagnosis (gbrain access serves), then ask the brain owner to take the step the refusal names: gbrain access serves several --members <id,...> when the brain is set to one person, or gbrain access member add <id> --groups <team> when it has fewer than two members. Run: gbrain access serves | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_needs_members](../../docs/guides/household.md#household_team_needs_members)
+
+### household_team_not_member
+
+<a id="household_team_not_member"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record write was refused because the connection is not in the team's group and is not the brain owner; nothing was written. | Only a team's members and the brain owner write its records, so one team cannot place records in another team's folder or readers. | Ask the brain owner to add you to the team (gbrain access group add <team> --members <your member id>), or write a home record instead. Run: gbrain whoami --json | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_not_member](../../docs/guides/household.md#household_team_not_member)
+
+### household_team_unknown
+
+<a id="household_team_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A team record was refused because it names no team, or a team that is not an access group on this brain; nothing was written. | A team record's readers are the owner and the team's group; a group that does not exist would leave the record readable by the owner alone, or by a group created later for someone else. | Name an existing group (gbrain access group list), or ask the brain owner to create it with gbrain access group add <team> --members <id,...>. Run: gbrain access group list --json | host_admin | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/household.md#household_team_unknown](../../docs/guides/household.md#household_team_unknown)
 
 ### household_transition
 

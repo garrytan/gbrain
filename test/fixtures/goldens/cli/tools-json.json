@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 336173,
-    "stdoutSha256": "16b97302f64d2b48eaba0eb5b2909720a5549e3acd315dd7ae560f39be62939d",
+    "stdoutBytes": 339383,
+    "stdoutSha256": "cd4364e37f93a85767cc55e2b2182c501c3e7775e1af23cf7495ce7481c7a1b2",
     "toolNames": [
       "remember",
       "entity",
@@ -216,6 +216,7 @@
       "household_add",
       "household_mark",
       "household_replace",
+      "at_risk",
       "questions_pin",
       "questions_list",
       "questions_status",
@@ -8093,6 +8094,7 @@
         "mutating": false,
         "name": "context_pack",
         "parameters": {
+          "at_risk": "boolean?",
           "budget_tokens": "number?",
           "counterparty": "string?",
           "entities": "string?",
@@ -8111,6 +8113,10 @@
         "required_scopes": [],
         "schema": {
           "properties": {
+            "at_risk": {
+              "description": "true: add what needs you this week at home and on your teams (at_risk field).",
+              "type": "boolean"
+            },
             "budget_tokens": {
               "description": "Token budget; cards pack first.",
               "type": "number"
@@ -9790,7 +9796,8 @@
                   "deadline",
                   "appointment",
                   "return",
-                  "credit"
+                  "credit",
+                  "renewal"
                 ],
                 "type": "string"
               },
@@ -9815,7 +9822,7 @@
         "scope": "read"
       },
       {
-        "description": "Add one household record (supply, birthday, bill, deadline, appointment, return or credit). The placement table picks its folder and who may read it; a record about a child is adults only. Refuses full account or card numbers.",
+        "description": "Add one household or team record (supply, birthday, bill, deadline, appointment, return, credit or renewal). The placement table picks its folder and who may read it; a record about a child is adults only, and a team record (team) is read by that team. Refuses full account or card numbers.",
         "idempotent": false,
         "local_only": false,
         "mutating": true,
@@ -9826,6 +9833,7 @@
           "amount": "number?",
           "audience": "string?",
           "cadence": "string?",
+          "cancel_by": "string?",
           "child": "boolean?",
           "currency": "string?",
           "due": "string?",
@@ -9839,10 +9847,12 @@
           "proposed_note": "string?",
           "proposed_verb": "string?",
           "recurs": "string?",
+          "renews_on": "string?",
           "request_id": "string?",
           "school": "boolean?",
           "slug": "string?",
           "source_id": "string?",
+          "team": "string?",
           "title": "string"
         },
         "required_scopes": [],
@@ -9872,14 +9882,19 @@
               "type": "number"
             },
             "audience": {
-              "description": "Keep this record to adults even when its kind is shared.",
+              "description": "adults: keep it to adults even when its kind is shared; team: a team record (needs team).",
               "enum": [
-                "adults"
+                "adults",
+                "team"
               ],
               "type": "string"
             },
             "cadence": {
               "description": "Supply or appointment cadence, e.g. 30d, 6m.",
+              "type": "string"
+            },
+            "cancel_by": {
+              "description": "Renewal: the last day to cancel (YYYY-MM-DD); same as due.",
               "type": "string"
             },
             "child": {
@@ -9891,7 +9906,7 @@
               "type": "string"
             },
             "due": {
-              "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment).",
+              "description": "Due date YYYY-MM-DD (bill, deadline, return, credit; a booked appointment; a renewal's cancel-by date).",
               "type": "string"
             },
             "gift": {
@@ -9917,7 +9932,8 @@
                 "deadline",
                 "appointment",
                 "return",
-                "credit"
+                "credit",
+                "renewal"
               ],
               "type": "string"
             },
@@ -9956,6 +9972,10 @@
               ],
               "type": "string"
             },
+            "renews_on": {
+              "description": "Renewal: the day it renews (YYYY-MM-DD).",
+              "type": "string"
+            },
             "request_id": {
               "description": "Idempotency key for a retry.",
               "type": "string"
@@ -9970,6 +9990,10 @@
             },
             "source_id": {
               "description": "Write source.",
+              "type": "string"
+            },
+            "team": {
+              "description": "Team record: the team's access group id (implies audience team).",
               "type": "string"
             },
             "title": {
@@ -10020,6 +10044,8 @@
                 "gift_ideas",
                 "gift_bought",
                 "given",
+                "renewed",
+                "cancelled",
                 "skip",
                 "pause",
                 "resume",
@@ -10098,6 +10124,86 @@
           "type": "object"
         },
         "scope": "write"
+      },
+      {
+        "description": "What needs you this week at home and on your teams: bills, renewals (cancel-by dates), deadlines, invoices, supplies, birthdays, returns and credits, overdue or at risk first, each with a reason, its slug, its audience (home or team) and a proposed action. Every action needs the user's yes: never buy, pay, renew, cancel, book or send without it.",
+        "idempotent": true,
+        "local_only": false,
+        "mutating": false,
+        "name": "at_risk",
+        "parameters": {
+          "as_of": "string?",
+          "audience": "string?",
+          "include": "string?",
+          "kinds": "array?",
+          "limit": "number?",
+          "source_id": "string?",
+          "team": "string?",
+          "window_days": "number?"
+        },
+        "required_scopes": [],
+        "schema": {
+          "properties": {
+            "as_of": {
+              "description": "YYYY-MM-DD (default today).",
+              "type": "string"
+            },
+            "audience": {
+              "description": "home, team or all (default all).",
+              "enum": [
+                "home",
+                "team",
+                "all"
+              ],
+              "type": "string"
+            },
+            "include": {
+              "description": "at_risk, due or all (default due).",
+              "enum": [
+                "at_risk",
+                "due",
+                "all"
+              ],
+              "type": "string"
+            },
+            "kinds": {
+              "description": "Only these kinds.",
+              "items": {
+                "enum": [
+                  "supply",
+                  "birthday",
+                  "bill",
+                  "deadline",
+                  "appointment",
+                  "return",
+                  "credit",
+                  "renewal"
+                ],
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "limit": {
+              "description": "Max items (default 20, max 100).",
+              "type": "number"
+            },
+            "source_id": {
+              "description": "One source.",
+              "type": "string"
+            },
+            "team": {
+              "description": "Only this team (an access group id).",
+              "type": "string"
+            },
+            "window_days": {
+              "description": "Days ahead (default 7).",
+              "type": "number"
+            }
+          },
+          "required": [],
+          "type": "object"
+        },
+        "scope": "read"
       },
       {
         "description": "Pin a question: gbrain keeps a cited answer current from your notes and flags sentences whose evidence changed. Idempotent. Pins made over MCP stay inactive (paid refresh) until the owner activates them; returns the first answer when a key and consent exist, else awaiting_refresh with next_action.",

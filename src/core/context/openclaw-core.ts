@@ -6,7 +6,8 @@
  * accepted. The pressure notice fires once per session until its next
  * compaction (at the warn ratio, or earlier when the context grows fast),
  * only when a remember tool is available. Nightly learning's count line (learning/push.ts) rides the same fetch and is
- * added once per session for each run that recorded unseen items.
+ * added once per session for each run that recorded unseen items. The at_risk block (household/at-risk.ts: what
+ * needs the owner this week) rides the same fetch and is added once per session.
  *
  * #5575 ENG-11: the memo's identity is the brain's trust policy generation
  * plus the core_delivery eligibility (eligibility/generation.ts). Every
@@ -26,7 +27,7 @@ export const CORE_MEMO_TTL_MS = 60_000;
 
 /** Nightly learning's count line (learning/push.ts), with the run that recorded the newest unseen item. */
 export interface LearnedLine { text: string; run_id: string }
-interface CoreFetch { text: string; pressure: PressureGate | null; learned?: LearnedLine | null }
+interface CoreFetch { text: string; pressure: PressureGate | null; learned?: LearnedLine | null; atRisk?: string | null }
 
 /**
  * One refresh: a fresh core with its trust identity (null: do not memoize),
@@ -35,7 +36,7 @@ interface CoreFetch { text: string; pressure: PressureGate | null; learned?: Lea
  */
 export type CoreRefresh =
   | { kind: 'fresh'; value: CoreFetch; identity: string | null }
-  | { kind: 'unchanged'; identity: string; pressure: PressureGate | null; learned?: LearnedLine | null }
+  | { kind: 'unchanged'; identity: string; pressure: PressureGate | null; learned?: LearnedLine | null; atRisk?: string | null }
   | null;
 
 /** A core fetch given the memo's identity (when one is still inside the TTL window). */
@@ -62,14 +63,25 @@ export async function learnedLineFromEngine(engine: BrainEngine, sourceId: strin
   }
 }
 
+/** The owner's at_risk block for a source, or null (off, nothing due, or unreadable). Read on every refresh, never memoized. */
+export async function atRiskLineFromEngine(engine: BrainEngine, sourceId: string): Promise<string | null> {
+  try {
+    const { atRiskOwnerSection } = await loadContextModule('src/core/household/at-risk.ts', () => import('../household/at-risk.ts'));
+    return (await atRiskOwnerSection(engine, sourceId))?.text ?? null;
+  } catch { // silent-read-ok: the at_risk block is optional; a failed read must never drop core memory, and the next session reads it again
+    return null;
+  }
+}
+
 /** The direct-engine refresh: identity first, then assembly only when it changed. The serve's coreOnly arm follows the same order. */
 export async function refreshCoreFromEngine(engine: BrainEngine, sourceId: string, memoIdentity: string | null): Promise<CoreRefresh> {
   const identity = await coreTrustIdentity(engine);
   const pressure = await readPressureGate(engine, true).catch(() => null);
   const learned = await learnedLineFromEngine(engine, sourceId);
-  if (identity !== null && identity === memoIdentity) return { kind: 'unchanged', identity, pressure, learned };
+  const atRisk = await atRiskLineFromEngine(engine, sourceId);
+  if (identity !== null && identity === memoIdentity) return { kind: 'unchanged', identity, pressure, learned, atRisk };
   const { loadCoreBlock } = await loadContextModule('src/core/core-memory.ts', () => import('../core-memory.ts'));
-  return { kind: 'fresh', value: { text: (await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true })).text, pressure, learned }, identity };
+  return { kind: 'fresh', value: { text: (await loadCoreBlock(engine, { sessionSourceId: sourceId, excludePrivate: true })).text, pressure, learned, atRisk }, identity };
 }
 
 /** The engine's token estimate for a message list (chars / 4 per message; content-less messages count 0, #2880). */
@@ -105,6 +117,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
   const warned = new Set<string>();
   /** The run whose learned line each session already got: one line per run per session, compactions included. */
   const learnedRun = new Map<string, string>();
+  const atRiskShown = new Set<string>();
   const lastTokens = new Map<string, number>();
 
   async function fetchCore(sessionId: string | null, memoIdentity: string | null): Promise<CoreRefresh> {
@@ -128,8 +141,9 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
           const trust = res.block.coreTrust;
           const pressure = res.block.pressure ?? null;
           const learned = res.block.learned ?? null;
-          if (trust?.unchanged) return memoIdentity && trust.identity === memoIdentity ? { kind: 'unchanged', identity: trust.identity, pressure, learned } : null;
-          return { kind: 'fresh', value: { text: res.block.core?.text ?? '', pressure, learned }, identity: trust?.identity ?? null };
+          const atRisk = res.block.atRisk ?? null;
+          if (trust?.unchanged) return memoIdentity && trust.identity === memoIdentity ? { kind: 'unchanged', identity: trust.identity, pressure, learned, atRisk } : null;
+          return { kind: 'fresh', value: { text: res.block.core?.text ?? '', pressure, learned, atRisk }, identity: trust?.identity ?? null };
         }
         const { getDirectPostgresEngine } = await loadContextModule('src/core/context/reflex.ts', () => import('./reflex.ts'));
         const pg = await getDirectPostgresEngine(cfg);
@@ -150,7 +164,7 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
       memo = null;
       return { text: '', pressure: null };
     }
-    if (refresh.kind === 'unchanged') return { text: live!.value.text, pressure: refresh.pressure, learned: refresh.learned ?? null };
+    if (refresh.kind === 'unchanged') return { text: live!.value.text, pressure: refresh.pressure, learned: refresh.learned ?? null, atRisk: refresh.atRisk ?? null };
     memo = refresh.identity === null ? null : { at: Date.now(), identity: refresh.identity, value: refresh.value };
     return refresh.value;
   }
@@ -168,6 +182,10 @@ export function createOpenClawCoreLane(opts: OpenClawCoreLaneOptions): OpenClawC
       if (core.learned && learnedRun.get(key) !== core.learned.run_id) {
         learnedRun.set(key, core.learned.run_id);
         out.push(core.learned.text);
+      }
+      if (core.atRisk && !atRiskShown.has(key)) {
+        atRiskShown.add(key);
+        out.push(core.atRisk);
       }
       const rememberTool = [...(availableTools ?? [])].some((t) => /(^|[_.:-])remember$/.test(t));
       const growth = Math.max(0, estimatedTokens - (lastTokens.get(key) ?? estimatedTokens));
