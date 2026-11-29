@@ -262,6 +262,18 @@ describe('stale and inconclusive mismatches', () => {
     ]);
   });
 
+  test('a dirty relation wins over lag: a read both behind and taken while a relation is dirty is stale with reason relation_dirty, so it is never counted as compared', async () => {
+    // Without the precedence a behind read on a dirty relation was plain stale, which counts as compared and settles the
+    // privacy question of a read under excludePrivate that no completed comparison ever settled.
+    const dir = seeded();
+    const dirty = JSON.stringify({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'pages' }) + '\n';
+    const behind = JSON.stringify({ ...JSON.parse(read('getPage', ['b'], { slug: 'b' })), behind: true }) + '\n';
+    await runChild(dir, [dirty, behind], { openEngine: () => engineOf({ getPage: async () => ({ slug: 'other' }) }) as never });
+    expect(ledgerRows(dir).map((r) => [r.op, r.outcome, r.reason, r.mismatch, r.rerun])).toEqual([
+      ['getPage', 'stale', 'relation_dirty', 'diff', undefined],
+    ]);
+  });
+
   test('the same order-only trigram difference with no lag is inconclusive, never a match', async () => {
     const dir = seeded();
     await runChild(dir, [read('findByTitleFuzzy', ['t'], rows(['a', 'b']))], { openEngine: () => engineOf({ findByTitleFuzzy: async () => rows(['b', 'a']) }) as never });

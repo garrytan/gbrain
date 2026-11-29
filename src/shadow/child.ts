@@ -536,8 +536,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
       }
       const encoded = encodeValue(out.value);
       lagged ||= follow.pendingBefore(capturedAt);
-      // A relation dirty when the answers are compared: the store differs on it until a pass repairs it, so a mismatch is stale and never compared (a rerun could not settle it: its barrier refuses while the watermark is invalid).
-      const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, lagged || (follow.dirtyNow() ? 'relation_dirty' : false));
+      // A relation dirty when the answers are compared: the store differs on it until a pass repairs it, so a mismatch is stale and never compared (a rerun could not settle it: its barrier refuses while the watermark is invalid). It wins over lag: a lagged stale row counts as compared.
+      const c = await judge(event.op, event.args, event.result, encoded, event.sid, 'sample', capturedAt, follow.dirtyNow() ? 'relation_dirty' : lagged);
       scoreRecallLater(event, args, encoded);
       const task: RerunTask = { event, args, c, rustMs, rows: rowCount(encoded) };
       if (c.outcome !== 'inconclusive') record(event, c, rustMs, task.rows);
