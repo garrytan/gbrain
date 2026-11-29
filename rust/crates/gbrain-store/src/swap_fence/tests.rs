@@ -191,7 +191,9 @@ fn a_call_made_as_the_run_writes_past_its_fence_only_and_nested_scopes_restore_t
     store.install_swap_fence("run-w").unwrap();
     fenced(put(&store, "notes/outside"));
     with_run(Some("run-w"), || put(&store, "notes/as-the-run")).unwrap();
-    fenced(with_run(Some("run-other"), || put(&store, "notes/other-run")));
+    fenced(with_run(Some("run-other"), || {
+        put(&store, "notes/other-run")
+    }));
     with_run(Some("run-w"), || {
         fenced(with_run(None, || put(&store, "notes/inner-no-run")));
         // The inner scope ended: this thread is the run again.
