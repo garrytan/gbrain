@@ -173,6 +173,9 @@ function cases(): ReadonlyArray<[string, string, unknown[], ((v: unknown) => unk
 const NO_CLAIM: ReadonlyArray<[string, unknown[], unknown]> = [
   ['countInboundLinks', ['people/eve', 'team', { excludePrivate: true, originSameSource: false }], 0],
   ['listCorePageRows', [{ limit: 10, sourceIds: ['team'], excludePrivate: true }], []],
+  // The default core block is added only for a caller with a claim: no claim, no sources or `default` alone reads nothing.
+  ['listCorePageRows', [{ limit: 10, excludePrivate: true }], []],
+  ['listCorePageRows', [{ limit: 10, sourceIds: ['default'], excludePrivate: true }], []],
   ['listReadablePageSlugs', ['default', ['notes/open'], { excludePrivate: true }, 10], []],
   ['readSourcesNotReadable', [['nowhere'], { facts: false, excludePrivate: true }], false],
   ['readPageHiddenFromCaller', ['default', 'notes/open', { policy: 'read' }], true],
@@ -319,11 +322,11 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
 
   test('a call with no member claim reads nothing, on both routes', async () => {
     const got: Record<string, unknown> = {};
-    for (const [member, args] of NO_CLAIM) {
+    for (const [i, [member, args]] of NO_CLAIM.entries()) {
       const { plain, held } = await sendMember(member, args, null);
-      got[member] = { frame: view(plain), txn: view(held) };
+      got[`${i}:${member}`] = { frame: view(plain), txn: view(held) };
     }
-    expect(got).toEqual(Object.fromEntries(NO_CLAIM.map(([m, , answer]) => [m, { frame: answer, txn: answer }])));
+    expect(got).toEqual(Object.fromEntries(NO_CLAIM.map(([m, , answer], i) => [`${i}:${m}`, { frame: answer, txn: answer }])));
   });
 
   test('a local caller\'s call over the served client runs with the arguments it sent', async () => {
