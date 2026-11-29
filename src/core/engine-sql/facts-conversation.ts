@@ -21,8 +21,11 @@ export type { EngineRawRead } from './cli-reads-ops.ts';
 export type { ConversationPageEntry } from '../facts/conversation-publication.ts';
 export type { SourceWindow } from '../page-body/derivations.ts';
 
-/** The SQL predicate (on alias `f`) of a derived row the free conversation relink linked. */
-export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND COALESCE(f.context, '') LIKE '%entity relinked from %'`;
+/** The context note `gbrain people promote` puts on each row it links, followed by the candidate id (#9906). */
+export const PROMOTE_NOTE = 'entity promoted from candidate';
+/** The SQL predicate (on alias `f`) of a derived row the free conversation relink or a people promote linked. */
+export const RELINKED_DERIVED_ROW = `f.entity_slug IS NOT NULL AND (COALESCE(f.context, '') LIKE '%entity relinked from %'
+  OR COALESCE(f.context, '') LIKE '%${PROMOTE_NOTE} %')`;
 /** Context marker `gbrain repair conversation-labels` appends to the rows it retires. */
 export const LABEL_RETIRED_MARKER = 'retired: conversation-labels';
 

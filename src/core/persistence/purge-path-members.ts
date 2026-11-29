@@ -108,6 +108,7 @@ const GUARDED_SITES: PurgePathSite[] = [
   ['originCommitted (persistence/sync-markers.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['writeOriginDeletedMarker (persistence/sync-markers.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
   ['readSyncImportProvenance (persistence/sync-holds.ts)', 'a worktree file target: a brain without managed_persistence binds no worktree'],
+  ['sweepPeopleStores (people/purge.ts)', 'no people stores on Rust (#9906): scrubPurgedSlugStores sweeps them only when lacksRawSql is false'],
 ].map(([site, guarded]) => ({ site: site!, owner: ours, guarded: guarded! }));
 
 /**

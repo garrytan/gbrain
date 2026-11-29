@@ -51,8 +51,10 @@ use crate::trust::WriteTrust;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-/// `RELINKED_DERIVED_ROW`'s context marker.
+/// `RELINKED_DERIVED_ROW`'s context markers: the free conversation relink's, and `gbrain people promote`'s
+/// (`PROMOTE_NOTE` and a space, master #9906).
 const RELINKED_MARKER: &str = "entity relinked from ";
+const PROMOTE_MARKER: &str = "entity promoted from candidate ";
 
 /// A page of a source: the arguments of most page members.
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -176,12 +178,9 @@ pub(crate) fn derived_row(row: &FactRecord) -> bool {
 
 /// `RELINKED_DERIVED_ROW`.
 pub(crate) fn relinked(row: &FactRecord) -> bool {
+    let context = row.context.as_deref().unwrap_or("");
     row.entity_slug.is_some()
-        && row
-            .context
-            .as_deref()
-            .unwrap_or("")
-            .contains(RELINKED_MARKER)
+        && (context.contains(RELINKED_MARKER) || context.contains(PROMOTE_MARKER))
 }
 
 /// `UNSLOT_SQL`: the row gives up its slot.
@@ -769,5 +768,18 @@ mod tests {
                 .unwrap(),
             Vec::<Value>::new()
         );
+    }
+
+    #[test]
+    fn a_row_a_people_promote_linked_is_relinked_like_a_free_relink() {
+        let row = |entity: Option<&str>, context: &str| FactRecord {
+            entity_slug: entity.map(str::to_owned),
+            context: Some(context.to_owned()),
+            ..FactRecord::default()
+        };
+        assert!(relinked(&row(Some("people/a"), "entity relinked from bob")));
+        assert!(relinked(&row(Some("people/a"), "x; entity promoted from candidate 0a1b")));
+        assert!(!relinked(&row(None, "entity promoted from candidate 0a1b")));
+        assert!(!relinked(&row(Some("people/a"), "entity promoted from candidates")));
     }
 }

@@ -1,12 +1,11 @@
 {
   "golden": {
-    "count": 345,
+    "count": 346,
     "gaps": [
       17,
       18,
       19,
       100,
-      347,
       348,
       349
     ],
@@ -5680,6 +5679,19 @@
         "version": 346
       },
       {
+        "handler": "absent",
+        "idempotent": true,
+        "name": "people_candidates",
+        "sql": {
+          "length": 2299,
+          "sha256": "ab1c4559e9412aab8f1dce28e769b469ced1f974d175357b142fbc1e27967e8c"
+        },
+        "sqlFor": "absent",
+        "transaction": "absent",
+        "verify": "absent",
+        "version": 347
+      },
+      {
         "handler": {
           "form": "arrow",
           "helpers": [
@@ -6124,6 +6136,7 @@
       344,
       345,
       346,
+      347,
       350,
       351,
       352,

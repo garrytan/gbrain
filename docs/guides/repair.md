@@ -1946,8 +1946,10 @@ canonical owner host (`not_owner_host` elsewhere), and refuses a remote caller.
 The preview lists each group with its pages, ids, revisions and verdict, using the same rule as sync:
 
 - **Verified duplicates** (no reason): exactly one page is the page the path names, every page holds the same inline
-  body, the file is readable, no two explicit frontmatter `id`s differ, the pages share one visibility and one trust
-  tier, no other page has slug-keyed fact withdrawals or purges or a file at its own slug path, and no other page holds a
+  body, the file is readable, no two explicit frontmatter `id`s differ, no page is restricted (no `readable_by`, folder
+  rule, private visibility or restricted origin), the pages share one visibility and one trust tier, no other page has
+  slug-keyed fact withdrawals or purges or a file other than this one at its own slug path (a raw-stem twin such as
+  `notes/example-` names this very file, #10648), and no other page holds a
   manual link, relationship date, timeline entry or raw payload that differs from the canonical page's. The apply
   merges each other page into the canonical one. Links in every role, link transitions, timeline rows, raw data,
   attachments, user-added tags, free-text aliases and facts other pages assert move to it; an exact duplicate, or a link
