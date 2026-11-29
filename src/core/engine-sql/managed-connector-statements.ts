@@ -1,0 +1,59 @@
+import type { BrainEngine } from '../engine.ts';
+
+/**
+ * The managed connector sync's statements (row 74): the reads and writes a GitHub connector sync sends while it starts and
+ * loads (connector-sync.ts `beginConnectorSync` / `load`, connector-state.ts, git-door.ts `sourceCanonicalGit`). They join
+ * `SYNC_STATEMENTS` (managed-sync-store.ts), so callers send them with `syncRows` and the Rust member `runSyncStatement`
+ * answers them by name (rust/crates/gbrain-store/src/persistence/managed_connector_store.rs).
+ *
+ * Each text is the text its caller sent before it moved here, byte for byte: PGLite and Postgres run it unchanged, and the
+ * connector's per-call memo (connector-sync.ts `CALL_STABLE_READS`, #9990) is built from these texts.
+ */
+
+/** The connector's own lease check: the cycle lock is still this run's (token and acquire epoch) and has not expired. */
+const CONNECTOR_LEASE_SQL = `SELECT id FROM gbrain_cycle_locks
+      WHERE id=$1 AND acquisition_token=$2::uuid AND extract(epoch from acquired_at)::text=$3
+        AND ttl_expires_at>now() FOR SHARE`;
+
+export const CONNECTOR_SYNC_STATEMENTS = {
+  // The connector state row (connector-state.ts readManagedConnectorState): the `checkpoint_keys` text under its own name, so
+  // connector-state.ts (in the schema-migration import closure, v181) sends it without importing the whole statement table.
+  connector_state_row: { kind: 'read', sql: 'SELECT completed_keys FROM op_checkpoints WHERE op=$1 AND fingerprint=$2' },
+  // The connector source row (connector-sync.ts beginConnectorSync and validate).
+  connector_source_row: { kind: 'read', sql: 'SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1' },
+  // The connector lease (connector-sync.ts assertLease).
+  connector_lease: { kind: 'read', sql: CONNECTOR_LEASE_SQL },
+  // Whether the source has any page purge tombstone (connector-sync.ts load).
+  source_has_page_purges: { kind: 'read', sql: 'SELECT 1 FROM page_purges WHERE source_id=$1 LIMIT 1' },
+  // The managed-connector checkpoint rows of the run's keys, with their update time in epoch seconds (connector-sync.ts load).
+  connector_checkpoints: { kind: 'read', sql: `SELECT fingerprint,completed_keys,extract(epoch from updated_at)::float8 AS at
+      FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=ANY($1::text[])` },
+  // The retry approvals this writer recorded for the run's keys (connector-sync.ts load).
+  connector_retry_pointers: { kind: 'read', sql: `SELECT completed_keys FROM op_checkpoints
+      WHERE op='managed-connector-retry' AND completed_keys->0->>'checkpointKey'=ANY($1::text[])
+      AND completed_keys->0->>'principalId'=$2 AND completed_keys->0->>'principalKind'=$3` },
+  // A pending ledger entry's request, by request id within the source incarnation (connector-sync.ts resolvePendingSet).
+  request_by_request_source: { kind: 'read', sql: 'SELECT * FROM persistence_requests WHERE request_id=$1::uuid AND source_id=$2 AND source_incarnation=$3::uuid' },
+  // The connector state upsert, written only while the run's lease is held when one is given (connector-state.ts).
+  connector_state_put: { kind: 'write', sql: `WITH lease AS (SELECT id FROM gbrain_cycle_locks
+      WHERE id=$4 AND acquisition_token=$5::uuid AND extract(epoch from acquired_at)::text=$6 AND ttl_expires_at>now() FOR SHARE)
+    INSERT INTO op_checkpoints(op,fingerprint,completed_keys)
+    SELECT $1,$2,$3::text::jsonb WHERE $4::text IS NULL OR EXISTS (SELECT 1 FROM lease)
+    ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now() RETURNING op` },
+  // Whether the source is strict (canonical: git); the shared form holds the row inside a publication (git-door.ts).
+  source_canonical_git: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1` },
+  source_canonical_git_shared: { kind: 'read', sql: `SELECT COALESCE(config->>'canonical','')='git' AS strict FROM sources WHERE id=$1 FOR SHARE` },
+} as const;
+
+export type ConnectorStatementName = keyof typeof CONNECTOR_SYNC_STATEMENTS;
+export type ConnectorExec = Pick<BrainEngine, 'executeRaw'> & Partial<Pick<BrainEngine, 'kind' | 'runSyncStatement'>>;
+
+/**
+ * `syncRows` (managed-sync-store.ts) for a connector statement, kept here so a module in the schema-migration import closure
+ * (connector-state.ts) reaches it without the whole statement table: a Rust brain answers it by name, every other engine and
+ * every `executeRaw`-only view runs its text.
+ */
+export function connectorRows<R = Record<string, unknown>>(exec: ConnectorExec, name: ConnectorStatementName, params: readonly unknown[]): Promise<R[]> {
+  return exec.kind === 'rust' && typeof exec.runSyncStatement === 'function'
+    ? exec.runSyncStatement<R>(name, params) : exec.executeRaw<R>(CONNECTOR_SYNC_STATEMENTS[name].sql, [...params]);
+}
