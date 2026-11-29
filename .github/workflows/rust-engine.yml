@@ -360,6 +360,31 @@ jobs:
           GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
           GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
         run: bash scripts/run-with-receipt.sh rust-store write-compare -- bun test --timeout=60000 test/shadow-write-compare.test.ts
+      # The Rust engine's writer gate (rust-engine.ts `_admit`): writes wait for an open transaction, reads never do.
+      # Same ownership rule as above: a missing addon is an error here, and the next step fails the lane when no test ran.
+      - name: A transaction holds the Rust writer, so queued writes wait and reads do not
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-store transaction-gate -- bun test --timeout=60000 test/rust-engine-transaction-gate.test.ts
+      # A transaction opens only after the writes admitted before it finish. Same ownership rule as above: a missing addon is an error
+      # here, and the next step fails the lane when no test ran.
+      - name: A transaction waits for the Rust writes already admitted
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-store write-drain -- bun test --timeout=60000 test/rust-engine-write-drain.test.ts
+      # Transaction lifetime: a pending nested transaction rolls back its parent, and disconnect ends a stuck
+      # transaction. Same ownership rule as above: a missing addon is an error
+      # here, and the next step fails the lane when no test ran.
+      - name: A Rust transaction never commits a pending nested one, and disconnect always ends
+        shell: bash
+        env:
+          GBRAIN_TEST_REQUIRE_RUST_ADDON: '1'
+          GBRAIN_TEST_RECEIPT_DIR: ${{ runner.temp }}/receipts
+        run: bash scripts/run-with-receipt.sh rust-store transaction-lifetime -- bun test --timeout=60000 test/rust-engine-transaction-lifetime.test.ts
       - name: Fail the withdrawn-lead lane when no test ran
         shell: bash
         run: bun scripts/require-executed-tests.ts "$RUNNER_TEMP/receipts" rust-store
