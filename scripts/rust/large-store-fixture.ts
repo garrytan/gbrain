@@ -5,7 +5,7 @@
  * brains on the Rust engine"). Not part of CI and never run against a real brain: it builds its own brain under a scratch
  * directory and deletes it at the end.
  *
- *   GBRAIN_RUST_ENGINE_ADDON=<addon> bun scripts/rust/large-store-fixture.ts --receipt <file.md> [--target-gib 9] [--scratch <dir>] [--keep]
+ *   GBRAIN_RUST_ENGINE_ADDON=<addon> bun scripts/rust/large-store-fixture.ts --receipt <file.md> [--target-gib 9] [--scratch <parent dir, default /var/tmp>] [--keep]
  *
  * Steps (each timed): build the brain through the addon (small pages with 1,536-dimension embeddings, then pages with
  * multi-MiB bodies until records.redb passes the target) -> close it -> `backup create` refuses `backup_too_large` at the
@@ -15,7 +15,7 @@
  * actual bytes, the durations and the verdict; a failed step stops the run and the receipt says which.
  */
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readSync, readFileSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readSync, readFileSync, rmSync, statSync, statfsSync, writeFileSync } from 'node:fs';
 import { cpus, totalmem } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -31,10 +31,12 @@ const targetBytes = Number(arg('--target-gib', '9')) * GIB;
 /** `--smoke` runs the same steps on a small brain (a script check): it skips the two over-cap assertions. */
 const smoke = process.argv.includes('--smoke');
 const receiptPath = arg('--receipt');
-const scratch = resolve(arg('--scratch', `/var/tmp/gbrain-large-store-${process.pid}`)!);
+const scratchParent = resolve(arg('--scratch', '/var/tmp')!);
 if (!receiptPath) throw new Error('--receipt <file.md> is required');
 const addonPath = process.env.GBRAIN_RUST_ENGINE_ADDON;
 if (!addonPath) throw new Error('set GBRAIN_RUST_ENGINE_ADDON to the addon bun run rust:build wrote');
+/** The drill builds in a directory it creates and owns, under `--scratch`, and deletes only that one: a directory the caller named is never removed. */
+const scratch = mkdtempSync(join(scratchParent, 'gbrain-large-store-'));
 
 const steps: Array<{ step: string; seconds: number; note: string }> = [];
 async function timed<T>(step: string, run: () => Promise<T> | T, note: (value: T) => string = () => ''): Promise<T> {
@@ -64,7 +66,7 @@ let verdict = 'not finished';
 const facts: Record<string, string | number> = {};
 
 try {
-  const free = statfsSync(resolve(scratch, '..')).bavail * statfsSync(resolve(scratch, '..')).bsize;
+  const free = statfsSync(scratchParent).bavail * statfsSync(scratchParent).bsize;
   if (free < 2.5 * targetBytes + 5 * GIB) throw new Error(`not enough free space for the drill: ${free} bytes free, needs ${Math.round(2.5 * targetBytes + 5 * GIB)}`);
   facts.free_bytes_before = free;
   mkdirSync(join(root, '.gbrain'), { recursive: true, mode: 0o700 });

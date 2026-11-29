@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
 import { privateWrite } from '../src/core/agent-install/state.ts';
 import { BACKUP_ARCHIVE_MAX_BYTES, hashFile } from '../src/core/backup/archive.ts';
 import { managedLayout, rustBackupPreflight, rustPhysicalCopyFix } from '../src/core/backup/preflight.ts';
@@ -139,5 +140,18 @@ describe('the large-brain proof script', () => {
     expect(local).toEqual(expect.arrayContaining(['../../src/core/backup/rust-snapshot.ts', '../../src/core/rust-engine.ts']));
     for (const path of local) expect(existsSync(join(file, '..', path))).toBe(true);
     expect(source).toContain('--smoke');
+  });
+  test('a --scratch directory the caller names is never deleted: the drill works in a child it created, and removes only that', () => {
+    const parent = mkdtempSync(join(tmpdir(), 'gbrain-scratch-parent-'));
+    try {
+      writeFileSync(join(parent, 'keep.txt'), 'caller data');
+      // A file that is not an addon stops the drill inside its run, after its child directory exists: the clean-up path runs.
+      writeFileSync(join(parent, 'not-an-addon.node'), 'not an addon');
+      const run = spawnSync(process.execPath, [join(import.meta.dir, '..', 'scripts', 'rust', 'large-store-fixture.ts'), '--smoke', '--target-gib', '0.01',
+        '--receipt', join(parent, 'receipt.md'), '--scratch', parent], { env: { ...process.env, GBRAIN_RUST_ENGINE_ADDON: join(parent, 'not-an-addon.node') }, encoding: 'utf8' });
+      expect(run.status).not.toBe(0);
+      expect(readFileSync(join(parent, 'keep.txt'), 'utf8')).toBe('caller data');
+      expect(readdirSync(parent).filter(name => name.startsWith('gbrain-large-store-'))).toEqual([]);
+    } finally { rmSync(parent, { recursive: true, force: true }); }
   });
 });
