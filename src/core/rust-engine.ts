@@ -678,10 +678,13 @@ export class RustEngine implements BrainEngine {
    * a write queued behind an open transaction would wait as long as that transaction does, and `disconnect` would never
    * reach the forced rollback that ends it (nor release the owner lock). So while the hooks run, a transaction that is
    * still open after the shutdown wait, with a write or transaction queued behind it (here or on the owner socket), is
-   * rolled back as `disconnect` would roll it back after the hooks; the queued writes then run. Hooks that wait on
-   * nothing a transaction holds are not bounded, as on PGLite and Postgres.
+   * rolled back as `disconnect` would roll it back after the hooks; the queued writes then run. The transaction that
+   * was already open when `disconnect` began gets the same bound with nothing queued, since a hook may wait for it
+   * itself; a transaction a hook opens is bounded only by the writes queued behind it. Hooks that wait on nothing a
+   * transaction holds are not bounded, as on PGLite and Postgres.
    */
   private async _endStuckWritersDuring(hooks: Promise<void>): Promise<void> {
+    const openAtStart = this._writer;
     let finished = false;
     const hooksDone = hooks.then(() => { finished = true; return 'hooks' as const; });
     while (!finished) {
@@ -691,7 +694,7 @@ export class RustEngine implements BrainEngine {
         continue;
       }
       const outcome = await settleWithin(Promise.race([hooksDone, open.done.then(() => 'done' as const)]), TRANSACTION_SHUTDOWN_WAIT_MS);
-      if (outcome === 'timeout' && this._writer === open && this._waitersOnWriter() > 0) await this._forceEnd(open);
+      if (outcome === 'timeout' && this._writer === open && (open === openAtStart || this._waitersOnWriter() > 0)) await this._forceEnd(open);
     }
   }
 
