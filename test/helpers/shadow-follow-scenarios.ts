@@ -1123,6 +1123,55 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(status(r).reconcile).toMatchObject({ state: 'ok', consecutive_clean_full_passes: 1 });
       } finally { await base.close(); await r.close(); }
     }, 90_000);
+
+    // The same rule across a restart: rows displaced in a relation that was already checkpointed are not seen again by the
+    // process that finishes the pass, so the resume point must carry that they were displaced.
+    async function stoppedAfterDisplacing(r: FollowRig, base: ReturnType<typeof openReadSource>) {
+      let displaced = false;
+      let small!: Reconciler;
+      const rpc = async <T>(method: string, args?: Record<string, unknown>): Promise<T> => {
+        if (displaced && method === 'relationDigest' && args?.relation !== 'tags') small.stop(); // the tags relation is done and checkpointed
+        const out = await r.rpc<T>(method, args);
+        if (method === 'replaceInterval' && args?.relation === 'tags') { displaced = true; return { ...(out as object), displaced: 1 } as T; }
+        return out;
+      };
+      small = new Reconciler({ dir: r.dir, reads: base, rpc, follower: r.follower, intervalRows: 2 });
+      const stopped = await small.run('full', undefined, { resume: true });
+      const file = join(r.dir, 'reconcile', 'progress.json');
+      return { stopped, file, progress: JSON.parse(readFileSync(file, 'utf8')) as { done: string[]; verified: boolean; displaced?: boolean } & Record<string, unknown> };
+    }
+
+    test('a full pass that displaced rows, was stopped after that relation was checkpointed and then resumed, is not a clean pass', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const { stopped, progress } = await stoppedAfterDisplacing(r, base);
+        expect(stopped.error).toBe('stopped');
+        expect(progress.done).toContain('tags');
+        expect(progress.verified).toBe(false);
+        const resumed = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(resumed.id).toBe(stopped.id);
+        expect(status(r).reconcile).toMatchObject({ state: 'error', consecutive_clean_full_passes: 0 });
+        expect(resumed.error).toBe('restore_displaced');
+        expect(progress.displaced).toBe(true);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    // A resume point written before the field existed cannot say whether rows were displaced, so it is not continued: the
+    // pass starts again from the beginning and is counted only for what it verifies itself.
+    test('a resume point written without the displaced field is not continued: the pass walks the whole brain again', async () => {
+      const r = await rig();
+      const base = openReadSource(ctx.primary(), { pauseMs: 0 });
+      try {
+        const { stopped, file, progress } = await stoppedAfterDisplacing(r, base);
+        const { displaced: _dropped, ...older } = progress;
+        writeFileSync(file, JSON.stringify(older));
+        const next = await new Reconciler({ dir: r.dir, reads: base, rpc: r.rpc, follower: r.follower, intervalRows: 2 }).run('full', undefined, { resume: true });
+        expect(next.id).not.toBe(stopped.id);
+        expect(next.error).toBeUndefined();
+        expect(status(r).reconcile.consecutive_clean_full_passes).toBeGreaterThanOrEqual(1);
+      } finally { await base.close(); await r.close(); }
+    }, 90_000);
   });
 
   describe('managed brain', () => {
