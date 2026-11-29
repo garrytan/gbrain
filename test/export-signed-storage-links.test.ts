@@ -138,6 +138,13 @@ describe('stableStorageRef', () => {
     expect(supabase).toContain('%3Ftoken%3DREDACTED end');
   });
 
+  test('a Supabase link with JSON-escaped slashes loses its token, absolute or relative', () => {
+    const absolute = '{"url":"https:\\/\\/project-a.supabase.co\\/storage\\/v1\\/object\\/sign\\/b\\/k.png?token=example-signed-token"}';
+    expect(replaceSignedStorageLinks(absolute)).toBe(absolute.replace('example-signed-token', 'REDACTED'));
+    const relative = '{"signedURL":"\\/object\\/sign\\/b\\/k.png?token=example-signed-token"}';
+    expect(replaceSignedStorageLinks(relative)).toBe(relative.replace('example-signed-token', 'REDACTED'));
+  });
+
   test('Unicode whitespace ends a link, so the words after it stay', () => {
     for (const space of ['\u2003', '\u3000', '\u2028']) expect(replaceSignedStorageLinks(`see ${S3_SIGNED}${space}and more`)).toBe(`see s3://bucket-a/archive/2026/report.pdf${space}and more`);
   });
@@ -237,6 +244,12 @@ describe('replaceSignedStorageLinksStream', () => {
     expect(yielded.length).toBeGreaterThan(2);
     expect(out).toBe('/object/sign/brain-files/k?token=REDACTED tail\n');
     expect(out).toBe(replaceSignedStorageLinks(text));
+  });
+
+  test('a byte order mark at the start of a streamed byte piece is kept, as the inline path keeps it', async () => {
+    let out = '';
+    for await (const piece of replaceSignedStorageLinksStream((async function* () { yield 'head\n'; yield new Uint8Array([0xef, 0xbb, 0xbf, 0x61, 0x0a]); })())) out += piece;
+    expect(out).toBe('head\n\uFEFFa\n');
   });
 
   test('a scheme split across a forced release of a long run is still found', async () => {

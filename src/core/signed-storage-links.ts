@@ -34,11 +34,12 @@ const AMZ_RE = /(?:[?&;]|%26|%3F)(?:X-Amz-|AWSAccessKeyId(?:=|%3D))/i;
 const GOOG_RE = /(?:[?&;]|%26|%3F)(?:X-Goog-|GoogleAccessId(?:=|%3D))/i;
 const SUPABASE_SIGNED_PATH = /\/(?:object\/(?:upload\/)?|render\/image\/)sign\/([^/?#]+)\/([^?#]+)/i;
 /**
- * Layer 2: a line break; a Supabase sign path (after `/storage/v1` or at the start of a relative path); a companion
+ * Layer 2: a line break; a Supabase sign path (after `/storage/v1` or at the start of a relative path, with literal,
+ * percent-encoded or JSON-escaped slashes); a companion
  * parameter (`Expires`, `Policy` or `Key-Pair-Id` for `Signature`, `sv` for `sig`); or a credential parameter, each with
  * its `=`.
  */
-const CREDENTIAL_RE = /(\n)|((?:\/storage\/v1|%2Fstorage%2Fv1|(?<![\w.~%-]))(?:\/(?:object\/(?:upload\/)?|render\/image\/)sign\/|%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F))|(?:[?&;]|%26|%3F|\\u0026)(?:(Expires|Policy|Key-Pair-Id|sv)|(X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Authorization|Signature|sig|token))(?:=|%3D)/gi;
+const CREDENTIAL_RE = /(\n)|((?:\/storage\/v1|%2Fstorage%2Fv1|(?<![\w.~%-]))(?:\/(?:object\/(?:upload\/)?|render\/image\/)sign\/|%2F(?:object%2F(?:upload%2F)?|render%2Fimage%2F)sign%2F)|(?:\\\/storage\\\/v1|(?<![\w.~%-]))\\\/(?:object\\\/(?:upload\\\/)?|render\\\/image\\\/)sign\\\/)|(?:[?&;]|%26|%3F|\\u0026)(?:(Expires|Policy|Key-Pair-Id|sv)|(X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Authorization|Signature|sig|token))(?:=|%3D)/gi;
 /** A credential value: URL-safe characters, percent escapes and Markdown backslash escapes (`aws4\_request`). */
 const VALUE_RE = /(?:[A-Za-z0-9._~+/=%-]|\\[!-/:-@[\]^_`{-~])*/y;
 const PINS = ['versionId', 'generation', 'snapshot', 'versionid'];
@@ -87,7 +88,6 @@ export function stableStorageRef(link: string): string | null {
   return `${scheme}://${path.slice(0, cut)}/${path.slice(cut + 1)}${pin}`;
 }
 
-const NL = 0;
 const PATH = 1;
 const EXPIRES = 2;
 const SV = 3;
@@ -126,33 +126,33 @@ function linkEdits(text: string, from: number, open: boolean, cutAt: number): Fo
  * on the same line within COMPANION_WINDOW, before or after; `seen` holds companions earlier on the first line.
  */
 function valueEdits(text: string, skip: Edit[], seen?: Seen): Edit[] {
-  const events: Array<{ at: number; end: number; kind: number; need: number }> = [];
+  const events: Array<{ at: number; end: number; kind: number; need: number; line: number }> = [];
   const re = CREDENTIAL_RE;
   re.lastIndex = 0;
   let next = 0;
+  let line = 0;
   for (let m = re.exec(text); m; m = re.exec(text)) {
+    if (m[1]) { line++; continue; }
     const at = m.index;
     while (next < skip.length && skip[next]!.end <= at) next++;
     if (next < skip.length && skip[next]!.start <= at) { re.lastIndex = skip[next]!.end; continue; }
     const name = m[4]?.toLowerCase();
-    const kind = m[1] ? NL : m[2] ? PATH : m[3] ? (m[3].toLowerCase() === 'sv' ? SV : EXPIRES) : CREDENTIAL;
-    events.push({ at, end: re.lastIndex, kind, need: name === 'token' ? PATH : name === 'signature' ? EXPIRES : name === 'sig' ? SV : 0 });
+    const kind = m[2] ? PATH : m[3] ? (m[3].toLowerCase() === 'sv' ? SV : EXPIRES) : CREDENTIAL;
+    events.push({ at, end: re.lastIndex, kind, need: name === 'token' ? PATH : name === 'signature' ? EXPIRES : name === 'sig' ? SV : 0, line });
   }
   const near = events.map(() => false);
-  const before = [-1, -1, -1, -1];
-  let lineStart = -1;
+  const before: Array<{ at: number; line: number } | undefined> = [];
   events.forEach((e, i) => {
-    if (e.kind === NL) lineStart = e.at;
-    else if (e.kind !== CREDENTIAL) before[e.kind] = e.at;
-    else near[i] = !e.need || (before[e.need]! > lineStart && e.at - before[e.need]! <= COMPANION_WINDOW) || (lineStart < 0 && !!seen?.[e.need]);
+    const seenAt = before[e.need];
+    if (e.kind !== CREDENTIAL) before[e.kind] = e;
+    else near[i] = !e.need || (seenAt?.line === e.line && e.at - seenAt.at <= COMPANION_WINDOW) || (e.line === 0 && !!seen?.[e.need]);
   });
-  const after = [Infinity, Infinity, Infinity, Infinity];
-  let lineEnd = Infinity;
+  const after: Array<{ at: number; line: number } | undefined> = [];
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i]!;
-    if (e.kind === NL) lineEnd = e.at;
-    else if (e.kind !== CREDENTIAL) after[e.kind] = e.at;
-    else if (!near[i]) near[i] = after[e.need]! < lineEnd && after[e.need]! - e.at <= COMPANION_WINDOW;
+    const seenAt = after[e.need];
+    if (e.kind !== CREDENTIAL) after[e.kind] = e;
+    else if (!near[i]) near[i] = seenAt?.line === e.line && seenAt.at - e.at <= COMPANION_WINDOW;
   }
   const edits: Edit[] = [];
   let done = 0;
@@ -233,7 +233,7 @@ export function replaceSignedStorageLinksDeep<T>(value: T, count?: StableRefCoun
  * tail stays as context, a link that started in it gets layer 2, and the companions released on the line still count.
  */
 export async function* replaceSignedStorageLinksStream(pieces: AsyncIterable<Uint8Array | string>, count?: StableRefCount): AsyncIterable<string> {
-  const decoder = new TextDecoder();
+  const decoder = new TextDecoder('utf-8', { ignoreBOM: true });
   let context = '';
   let carry = '';
   let seen: Seen = [false, false, false, false];
