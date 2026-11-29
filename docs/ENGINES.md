@@ -1669,6 +1669,15 @@ that reserved connection, the statement settles client-side, and the next tick
 runs. The connection end is not reported as `storage_error`; doctor's
 `persistence_session_timeouts` names a transaction-mode URL, and the
 session-mode URL of the same pooler (Supabase: port 5432) avoids the class.
+`reason=schema_migration` means a tick statement waited on another gbrain
+process that holds the schema migration lock, usually the first process of a new
+version replaying the schema after an upgrade. Its table locks can make a tick
+statement miss its deadline or lose a Postgres deadlock (`40P01`). That is no
+consumer error: nothing is recorded, the line prints at most once a minute, and
+the consumer backs off (doubling up to its idle delay) until the migration
+commits. A deadlock counts only when Postgres names a session holding DDL locks
+in it, so a deadlock with an ordinary session during a migration is still
+reported under its SQLSTATE.
 `phase=preparation` lines name a write whose preparation ran past its budget:
 `reason=deadline_exceeded` (the claim is released with `blocked_reason`
 `preparation_deadline` and one attempt is counted; the budget is
@@ -1816,11 +1825,11 @@ that is not connected refuses `engine_closed`. These members run on the store (`
 - Pages: `getPage`, `readPageSnapshot`, `putPage`, `deletePage`, `softDeletePage`, `restorePage`, `listPages`,
   `resolveSlugs`. A stale `expectedRevision` refuses with `PageRevisionConflictError`, as on PGLite.
 - Versions, chunks and timeline: `createVersion`, `getVersions`, `revertToVersion`, `upsertChunks`, `sealChunks`,
-  `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
+  `setChunkerVersion`, `getChunks`, `getChunkPage`, `getChunkWindows`, `countChunklessPagesWithContent`, `listChunklessPagesWithContent`,
   `deleteChunks`, `addTimelineEntry`, `addTimelineEntriesBatch`, `getTimeline`, `getTimelineForDate`, `getSince`,
   `getOnThisDay`, `getLastSeen` and `upsertEventProjection`. `page_versions` is reported. `timeline` is not, because
   `removeTimelineRows`, `updateTimelineDetails`, `readRowTrustRows`, `listStoredTimelineRowsOrdered` and
-  `deleteTimelineRows` still refuse. `chunks` stays unreported, because `deleteChunksExcept`, `setChunkerVersion`, `writeTextProjectionSeal`, `moveChunkIndexes` and
+  `deleteTimelineRows` still refuse. `chunks` stays unreported, because `deleteChunksExcept`, `writeTextProjectionSeal`, `moveChunkIndexes` and
   `getChunkReuseRows` still refuse. Reads: `rust/docs/store/chunk_queries.md` and `timeline_queries.md`.
 - Links and graph: `addLink`, `addLinksBatch`, `removeLink`, `getLinks`, `getBacklinks`, `traverseGraph`,
   `traversePaths`, `traversePathsDetailed`, and the link reads in `rust/docs/store/link_queries.md` (`getBacklinkCounts`,

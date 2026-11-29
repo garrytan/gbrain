@@ -60,7 +60,7 @@ If you fetched this file by URL without cloning yet, the companion files live at
 
 > **On Codex or Claude Code?** After the install, the plugin wires MCP plus curated skills:
 > `codex plugin marketplace add garrytan/gbrain@codex-plugin` + `codex plugin add gbrain@gbrain`
-> (Claude Code: `/plugin marketplace add garrytan/gbrain` + `/plugin install gbrain@gbrain`).
+> (Claude Code: `/plugin marketplace add garrytan/gbrain@codex-plugin` + `/plugin install gbrain@gbrain`).
 
 Default path (Bun 1.4.4 or newer is required — gbrain is a Bun + TypeScript runtime; on an older Bun, run `bun upgrade` first):
 

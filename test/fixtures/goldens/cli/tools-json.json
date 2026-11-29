@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 337844,
-    "stdoutSha256": "ff6fc654facdac819c41c8497174ec090871efb80fff83962fc5ce919af65adc",
+    "stdoutBytes": 338474,
+    "stdoutSha256": "0d20793ae5c2fb409b6d7f882ad06cbb3fdac4ac16451468b2aec1d1d11aea49",
     "toolNames": [
       "remember",
       "entity",
@@ -10467,7 +10467,7 @@
         "scope": "write"
       },
       {
-        "description": "Jobs your agent could take on, found in data already in the brain with no model call: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a count, the pages it rests on, a sentence, and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no.",
+        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no. An empty result carries empty.fix: what to run or tell the user.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -10489,18 +10489,23 @@
         "scope": "read"
       },
       {
-        "description": "Record the user's answer to one proposed job (the owner only): accepted or declined, by signal. A declined job is not offered again at session start. Writes only the first-session record, then reads it back: say it was recorded only when verified is true.",
+        "description": "Record the user's answer to one proposed job (the owner only): accepted or declined, by signal. The first accept keeps the job's estimate and pages; a declined job is not offered again. Reads the answer back: say it was recorded only when verified is true. On accept the result carries brief, a read-only first unit of work (an instruction, page refs and a command) to act on now; it sends and changes nothing.",
         "idempotent": true,
         "local_only": false,
         "mutating": true,
         "name": "propose_decide",
         "parameters": {
+          "days": "number?",
           "decision": "string",
           "signal": "string"
         },
         "required_scopes": [],
         "schema": {
           "properties": {
+            "days": {
+              "description": "The window propose_jobs listed with (1-90, default 7), so the kept estimate and pages match what the user saw.",
+              "type": "number"
+            },
             "decision": {
               "description": "The user's answer.",
               "enum": [
