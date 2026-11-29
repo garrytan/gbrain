@@ -434,7 +434,12 @@ gbrain apply-migrations --yes                                  # after the work:
 The `members` stage alone (no installation enrolled yet, as on every new
 brain) is not host work, and neither is a source that opted out with
 `gbrain sources shared-skills <id> off`; a brain that declines the migration
-(below) never reports it.
+(below) never reports it. A source with no content root that holds no page,
+such as the conversation archive's source before its first archived day, has
+nothing to export either: the migration records its inventory stage as
+`no_pages` and asks for the export only once the source holds pages.
+`gbrain doctor --only minions_migration` reads the brain like the full run, so
+the two agree.
 
 The host report's `member_installations` inventories known members per source,
 with `joined`, `refresh_pending`, `delivery_reported`, `source_changed`, or

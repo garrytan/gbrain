@@ -28,11 +28,24 @@ export async function sharedSkillsHostWork(engine: BrainEngine): Promise<{ sourc
   for (const row of report?.sources ?? []) {
     const open = row.stages.filter(s => s.stage !== 'members' && (s.status === 'action_required' || s.status === 'conflict'));
     if (open.length === 0) continue;
+    // #10640: an export a report from before the fix asked of a source that still has no root and no page exports nothing.
+    if (open.every(s => s.stage === 'inventory' && s.status === 'action_required' && s.reason?.startsWith('db_only_export_required'))
+      && await rootlessEmptySource(engine, row.source_id)) continue;
     const policyBlocked = open.every(s => s.stage === 'projection' && s.status === 'action_required')
       && (await sharedSkillSourcePolicyOrPreserve(engine, row.source_id)).mode !== 'content';
     if (!policyBlocked) sources.push(row.source_id);
   }
   return { sources, pending_actions: report?.pending_actions?.length ?? 0 };
+}
+
+/**
+ * #10640: whether a registered source has no content root and holds no live page, so a database-only export has nothing
+ * to write (a conversation archive's source is registered before its first archived day).
+ */
+export async function rootlessEmptySource(engine: BrainEngine, sourceId: string): Promise<boolean> {
+  const source = await engine.readSourceRow(sourceId);
+  if (!source || source.archived || source.local_path) return false;
+  return (await engine.listPages({ sourceId, limit: 1 })).length === 0;
 }
 
 /** The applied migrations whose recorded host work is still open (today only v0.53.0). */
