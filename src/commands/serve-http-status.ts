@@ -38,7 +38,7 @@ import {
   markStatusModeEngine, statusFix, statusHeadline, statusInstructionLine, statusModeErrorResult, statusToolResult, type StatusModeState,
 } from '../mcp/status-mode.ts';
 import { VERSION } from '../version.ts';
-import { listenOrRefuse, type AdoptableServer, type HttpRequestHandler } from './serve-http-listen.ts';
+import { boundPort, listenOrRefuse, parseServeHttpPort, type AdoptableServer, type HttpRequestHandler } from './serve-http-listen.ts';
 import { logStatusTransition, statusReasonForError } from './serve-status.ts';
 
 export const HTTP_STATUS_TICK_MS = HTTP_STATUS_RETRY_AFTER_S * 1000;
@@ -115,7 +115,7 @@ export async function runHttpStatusServe(
   const log = deps.log ?? ((msg: string) => console.error(msg));
   const exit = deps.exit ?? ((code: number) => process.exit(code));
   const tickMs = deps.tickMs ?? HTTP_STATUS_TICK_MS;
-  const port = parseInt(argValue(args, '--port') ?? '', 10) || 3131;
+  const requestedPort = parseServeHttpPort(argValue(args, '--port'));
   const bind = argValue(args, '--bind') ?? '127.0.0.1';
   const nonce = randomBytes(16).toString('hex');
   const enteredAt = Date.now();
@@ -127,7 +127,9 @@ export async function runHttpStatusServe(
     .on('connection', (socket: Socket) => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); })
     .listen(p, h);
   // A taken port (usually the HTTP serve that holds the brain) exits with serve_port_in_use.
-  const server = await listenOrRefuse(Object.assign(dispatch, { listen }), port, bind);
+  const server = await listenOrRefuse(Object.assign(dispatch, { listen }), requestedPort, bind);
+  // --port 0: the marker, the banner and the recovered server use the port the OS picked.
+  const port = boundPort(server, requestedPort);
 
   const marker = () => writeStatusMarker({ pid: process.pid, instance_nonce: nonce, brain_id: currentBrainId(), bind, port, reason: state.reason, since: new Date().toISOString() });
   marker();
