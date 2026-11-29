@@ -121,7 +121,7 @@ interface PendingCall {
   deadlineAt?: number;
   /** The deadline as the caller gave it, in ms from arrival, for the error. */
   deadlineMs?: number;
-  /** True for a call that can write: a whole operation, or a member that does not only read. */
+  /** True for a call that can write: a whole operation other than the snapshot ones, or a member that does not only read. */
   write: boolean;
   /** The member the writer gate is asked about: null for a whole operation (it may open its own transaction). */
   gateMember: string | null;
@@ -204,6 +204,13 @@ function holdExpired(call: PendingCall, earlier: string): void {
   call.reply({ t: 'result', id: call.id, ok: false, error: encodeError(ownerEarlierCallRunning(call.member, earlier, call.deadlineMs ?? 0)) });
   call.controller.abort(timeoutReason());
 }
+
+/**
+ * Whole operations that never take the writer, so the writer gate does not hold them back: `snapshotStore` copies one
+ * committed generation into a new directory and `snapshotStatus` reads what the owner remembers (store-snapshot.ts).
+ * In process neither waits for an open transaction, and a client's call must not wait for one either.
+ */
+const WRITER_FREE_WHOLE_OPERATIONS: ReadonlySet<string> = new Set(['snapshotStore', 'snapshotStatus']);
 
 /** Queued live writes the writer gate holds back now (none without a gate). */
 function writerHeldCount(queue: readonly PendingCall[], writerGate: OwnerWriterGate | undefined): number {
@@ -447,7 +454,8 @@ export async function serveOwnerEngine(
     const controller = new AbortController();
     const call: PendingCall = {
       id, member, controller, done: false, queued: false, bytes, released: true, run: () => Promise.resolve(),
-      write: frame.t === 'fn' || !ownerMemberOnlyReads(member), gateMember: frame.t === 'fn' ? null : member, settled: false,
+      write: frame.t === 'fn' ? !WRITER_FREE_WHOLE_OPERATIONS.has(member) : !ownerMemberOnlyReads(member),
+      gateMember: frame.t === 'fn' ? null : member, settled: false,
       reply: out => { if (calls.get(id) === call) calls.delete(id); call.done = true; send(out, member); },
     };
     calls.set(id, call);
