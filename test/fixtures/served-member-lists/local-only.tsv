@@ -445,7 +445,7 @@ listFenceRowGroups	local owner code only: a gbrain command reads it with the own
 listFenceRowSupersession	ruling A default
 listFenceVersionBodies	ruling A default
 listFencedFactsOfMissingPages	no caller in src outside the engine and its tests: no operation reaches it
-listFileClaimCandidates	local owner code only: the managed reconcile and purge file-claim census (persistence/file-claims.ts findLiveFileClaimants) reads it on the owner's engine; no remote-callable operation reaches it
+listFileClaimCandidates	the file-claim census (persistence/file-claims.ts findLiveFileClaimants) runs only in the process that owns the store: reconcile, drift checks, purge, and delete_page's file prepare (a remote whole operation runs on the owner); not in routes.ts, so no remote caller sends it
 listFileRowsForVerify	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
 listFileTombstones	ruling A default
 listForcedCutSeqs	ruling A default
@@ -1432,7 +1432,7 @@ readSourceJobCounts	ruling A default
 readSourceLastCommit	ruling A default
 readSourceLocalPath	ruling A default
 readSourceLocalPathForVerify	local owner code only: a gbrain command reads it with the owner's view (remote: false); no remote-callable operation reaches it
-readSourceMaxPageId	local owner code only: the managed reconcile and purge file-claim census (persistence/file-claims.ts findLiveFileClaimants) reads it on the owner's engine; no remote-callable operation reaches it
+readSourceMaxPageId	the file-claim census (persistence/file-claims.ts findLiveFileClaimants) runs only in the process that owns the store: reconcile, drift checks, purge, and delete_page's file prepare (a remote whole operation runs on the owner); not in routes.ts, so no remote caller sends it
 readSourceMovementRows	ruling A default
 readSourcePurgeEpoch	ruling A default
 readSourcePurgeFlags	ruling A default
