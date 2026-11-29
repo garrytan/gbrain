@@ -464,12 +464,14 @@ export class ConnectionManager {
       pool = postgres(this._directUrl, traceSqlOptions(withPgTls(this._directUrl, directOpts), 'direct'));
       // Probe to validate connectivity early. It also records which backend and server it reached (peekDirectProbe); the
       // shadow seal trusts none of it until the driver proves each socket. A server identity the role may not read leaves
-      // those fields null and opens the pool all the same.
-      const [can] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS can`.catch(() => pool!`SELECT pg_backend_pid() AS pid, current_database()::text AS db`); // silent-read-ok: a failed privilege check leaves the direct pool unproven
+      // those fields null and opens the pool all the same. A login that may not run pg_backend_pid() or current_database()
+      // opens it with SELECT 1 and records no probe (the lane owner's ruling readiness-10635:1602-PST); the seal checks
+      // every direct connection as any other either way.
+      const [can] = await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, has_function_privilege('pg_catalog.pg_control_system()', 'EXECUTE') AS can`.catch(() => pool!`SELECT pg_backend_pid() AS pid, current_database()::text AS db`.catch(() => pool!`SELECT 1`.then(() => []))); // silent-read-ok: a failed privilege check leaves the direct pool unproven
       const before = driverPids(pool);
       const [row] = can?.can ? await pool`SELECT pg_backend_pid() AS pid, current_database()::text AS db, (SELECT system_identifier FROM pg_catalog.pg_control_system())::text AS sysid, extract(epoch FROM pg_catalog.pg_postmaster_start_time())::text AS started`.catch(() => [can]) : [can]; // silent-read-ok: an unreadable identity leaves the direct pool unproven
       const held = [before, driverPids(pool)].every((p) => p.length === 1 && p[0] === Number(row?.pid)); // one connection, the one that read it all
-      this._probes.set(pool, { pid: Number(row?.pid), driverPids: held ? [Number(row?.pid)] : null, database: row?.db ?? null, systemIdentifier: row?.sysid ?? null, postmasterStart: row?.started ?? null });
+      if (row) this._probes.set(pool, { pid: Number(row?.pid), driverPids: held ? [Number(row?.pid)] : null, database: row?.db ?? null, systemIdentifier: row?.sysid ?? null, postmasterStart: row?.started ?? null });
       logConnectionEvent({
         pool: 'ddl',
         op: 'init',
