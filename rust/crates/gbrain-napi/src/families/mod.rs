@@ -39,6 +39,7 @@ mod cli_sources;
 mod concept_rebuild;
 mod config;
 mod connector_orphans;
+mod content_setup;
 mod embed_stale_work;
 mod engine_migration;
 mod extract_bookkeeping;
