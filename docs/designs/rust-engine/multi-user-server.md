@@ -211,7 +211,8 @@ share permits, queues, bounds and the confirming-read holds.
 - Transports: TCP with TLS, or plain TCP on loopback, with `u32 BE` length frames and an optional binary tail for
   large byte and float arrays; the Unix owner socket keeps JSON lines and needs no token (the kernel proved the peer).
 - `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`, and `claim` when the caller set one
-  (`src/core/member-claim.ts`: client id, source, allowed sources; no token); results carry `position`
+  (`src/core/member-claim.ts`: client id, source, allowed sources; no token; every remote operation sets its caller's,
+  `src/core/operation-load.ts`); results carry `position`
   for writes and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
   without stacks or causes.
 - `cbcall` / `cbresult`: a function argument that returns a value (for example a job admission policy) runs on the
@@ -468,10 +469,12 @@ owner-only text and the store's owner gate must stay. A row leaves the file only
 The lock also holds while any member of `OWNER_IPC_REMOTE_HAND_READS` (the hand reads, which a remote caller sends with
 arguments it chose) has no class in `test/fixtures/served-member-lists/a1-hand-reads.tsv`. A class needs its evidence:
 - `server-pinned`: a server guard sets the member's scope. `getPage` reads under the brain's own privacy flag and the
-  caller's source grant, whatever the client sent (served/remote-arg-scope.ts).
+  source grant of the call's claim (its allowlist, else its scalar source; a call with no claim reads nothing), whatever
+  the client sent (served/remote-arg-scope.ts).
 - `denied`: the member left the hand list for `OWNER_IPC_REMOTE_DENY`. `getAllConfig` (the whole config table, owner
   token keys included) and nine reads across every caller that no remote operation reaches are denied. A remote
-  request's config snapshot on a client of the owner then reads config per key (`src/core/member-refusal.ts`).
+  request's config snapshot on a client of the owner then reads config per key (`src/core/member-refusal.ts`), and its
+  decide readers take the decide keys in one keyed read (`loadDecideSnapshot` and `readDecideKeys`, `src/core/ai/decide/config.ts`).
 - `store-guarded`: a test reads the member with `excludePrivate: false` and the store still applies the caller's
   policy. No member has this class yet: the store applies page privacy only when the flag asks for it.
 - `a1 row`: the member is a row of a1-arg-guards.tsv, which keeps the lock on.
