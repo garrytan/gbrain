@@ -37,6 +37,7 @@ import { Readable } from 'node:stream';
 import { runCli } from './helpers/cli-spawn.ts';
 import { CLAUDE_PLUGINS_CATALOG, HERMES_HOOK_FIELDS, LANE_DEADLINE_MS, LANE_WORKER_START_MS, projectCatalogPrefix, WORKER_SRC_PATH } from '../src/core/skills/resolver/hook-lane.ts';
 import { cpuMsAsync } from './helpers/cpu-time.ts';
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS, warmDeadlineMs } from '../src/core/skills/resolver/limits.ts';
 import { HOOK_FIELD_CAP, readHookFields, readJsonFields } from '../src/core/skills/resolver/hook-input.ts';
 import { historyShrank, sessionKey } from '../src/core/skills/resolver/session.ts';
 import { MESSAGE_CAP_BYTES } from '../src/core/skills/resolver/resolve.ts';
@@ -227,6 +228,34 @@ describe('skill-resolver lane: deadline, measured outside the process', () => {
       expect(sessions(b).some((s) => readFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', s), 'utf8').includes('deploy-widget'))).toBe(false);
     });
   }
+
+  test('500 skills or fewer (or an unknown count) keep the 50 ms warm deadline; more get 100 ms', () => {
+    expect(LANE_DEADLINE_MS).toBe(WARM_DEADLINE_MS);
+    expect([0, 3, LARGE_CATALOG_SKILLS, LARGE_CATALOG_SKILLS + 1, 2000].map(warmDeadlineMs)).toEqual([50, 50, 50, 100, 100]);
+  });
+
+  test('catalogs of more than 500 skills in all (by their receipts) give the turn 100 ms; a wedged worker still ends there with no output and no dedupe commit', async () => {
+    const b = box();
+    seedSkills(claudeSkills(b));
+    await setup(b, 'claude-code');
+    const cmd = wired(b, 'claude-code');
+    await hook(b, cmd, { prompt: 'hello there', session_id: 'warm' }, WIDE);
+    const small = await hook(b, cmd, { prompt: 'please deploy the widget to staging', session_id: 'sess-small' }, { GBRAIN_TEST_SKILL_LANE_STALL: 'hang' });
+    expect(small.stdout).toBe('');
+    expect(laneLog(b).at(-1)).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: WARM_DEADLINE_MS });
+    const receipt = join(b.home, '.gbrain', 'skill-index', 'claude-code-user', 'receipt.json');
+    const doc = readJson(receipt);
+    writeFileSync(receipt, JSON.stringify({ ...doc, catalog: { ...doc.catalog, skill_count: LARGE_CATALOG_SKILLS + 1 } }));
+    const r = await hook(b, cmd, { prompt: 'please deploy the widget to staging', session_id: 'sess-large' }, { GBRAIN_TEST_SKILL_LANE_STALL: 'hang' });
+    expect(r.exitCode).toBe(0);
+    expect(r.stdout).toBe('');
+    const last = laneLog(b).at(-1);
+    expect(last).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
+    // gstack-timing-ok: the turn ending at the 100 ms deadline, not before and not long after, is the contract under test
+    expect(last.ms).toBeGreaterThanOrEqual(LARGE_CATALOG_DEADLINE_MS - 1);
+    expect(last.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 250); // gstack-timing-ok: same contract
+    expect(sessions(b).some((s) => readFileSync(join(b.home, '.gbrain', 'skill-index', 'sessions', s), 'utf8').includes('deploy-widget'))).toBe(false);
+  });
 
   test('slow-start: a worker that starts slower than the turn deadline still delivers; the deadline counts the turn, not the start', async () => {
     const b = box();
