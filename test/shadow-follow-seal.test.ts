@@ -42,9 +42,9 @@ const rpc = (id: number, method: string, args: Record<string, unknown> = {}) => 
 const apply = (committed_at: number) => ({ t: 'apply' as const, seq: 1, committed_at, relation: 'pages', generation: 1, keys: [], rows: [{ fact: 'x' }], digests: [] });
 
 interface Session { child: FollowChild; lines: Array<Record<string, unknown>>; ask: <T = Record<string, unknown>>(method: string, args?: Record<string, unknown>) => Promise<T> }
-function session(dir: string, o: { clock?: () => number; epoch?: string | null } = {}): Session {
+function session(dir: string, o: { clock?: () => number; epoch?: string | null; owner?: () => boolean } = {}): Session {
   const lines: Array<Record<string, unknown>> = [];
-  const child = new FollowChild({ dir, store: async () => store(), owner: () => true, writeControl: (l) => lines.push(JSON.parse(l)), now: o.clock ?? (() => 1_000), ...(o.epoch !== undefined ? { epochId: () => o.epoch! } : {}) });
+  const child = new FollowChild({ dir, store: async () => store(), owner: o.owner ?? (() => true), writeControl: (l) => lines.push(JSON.parse(l)), now: o.clock ?? (() => 1_000), ...(o.epoch !== undefined ? { epochId: () => o.epoch! } : {}) });
   let id = 0;
   const ask = async <T,>(method: string, args: Record<string, unknown> = {}): Promise<T> => {
     const n = ++id;
@@ -146,6 +146,35 @@ describe('a sealed close', () => {
     expect(await s.ask('watermark', { valid: true, since: 6_000 })).toMatchObject({ valid: true });
     expect(count()).toBe(1);
     expect(lagP99(readFollowerFile(dir)!.lag.epoch)!).toBeGreaterThanOrEqual(5_000 - 900);
+    expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();
+  });
+
+  test('a child that starts as a client and is later promoted to store owner keeps the last owner\'s waiting lag samples and lag histogram: its first owner write does not erase them', async () => {
+    const dir = tmp();
+    writeSeedRecord(dir, SEED);
+    writeShadowState(dir, STATE);
+    let clock = 1_000;
+    const a = session(dir, { clock: () => clock });
+    expect(await a.ask('watermark', { valid: true, since: 1_500 })).toMatchObject({ valid: true });
+    let promoted = false;
+    const b = session(dir, { clock: () => clock, owner: () => promoted }); // a client: its start-time copy of follower.json predates what the owner writes below
+    a.child.handle(apply(900)); // one applied write: one lag sample in the owner's histogram
+    a.child.handle({ t: 'watermark', valid: false, reason: 'relation_dirty', relation: 'tags', committed_at: 900 }); // one table-rechecked write still waiting for its pass
+    await a.child.close();
+    a.child.tick();
+    const count = (): number => readFollowerFile(dir)!.lag.epoch.reduce((x, y) => x + (y ?? 0), 0);
+    expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
+    expect(count()).toBe(1);
+    // The owner's process is gone; the client becomes the store owner and writes follower.json for the first time.
+    promoted = true;
+    clock = 6_000;
+    b.child.tick();
+    expect(readFollowerFile(dir)!.pending_lag).toEqual({ tags: { first: 900, n: 1 } });
+    expect(count()).toBe(1);
+    // The first full pass the new owner settles samples the waiting write from its commit, next to the old owner's sample.
+    await b.ask('watermark', { valid: true, since: 5_500 });
+    expect(count()).toBe(2);
+    expect(lagP99(readFollowerFile(dir)!.lag.epoch)!).toBeGreaterThanOrEqual(6_000 - 900);
     expect(readFollowerFile(dir)!.pending_lag).toBeUndefined();
   });
 

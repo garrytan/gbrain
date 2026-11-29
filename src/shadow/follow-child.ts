@@ -152,6 +152,8 @@ export class FollowChild {
   private readonly dirty = new Map<string, number>();
   /** Relation-level marks not yet settled by a pass: the earliest commit time and how many. A pass that settles them adds one lag sample each, measured from that earliest commit (so a deferred write is never faster in the histogram than it was). */
   private readonly deferred = new Map<string, { first: number; n: number }>();
+  /** Whether this child owned the store when it last looked: a false-to-true change is a promotion (`owner()`). */
+  private wasOwner = false;
   /** Counts everything that can change what the store holds or whether it is covered; a stable read needs it unmoved (`barrier`, `exclusive`). */
   private changes = 0;
   private foreignOffset = 0;
@@ -187,6 +189,7 @@ export class FollowChild {
     };
     delete this.file.seal; // only the owner start below may use it, and never twice
     if (!o.owner()) { delete this.file.continuity; return; }
+    this.wasOwner = true;
     // Why no seal is taken over, named in status: a close that would not seal left its own reason.
     const prior = keep?.seal_outcome;
     const refusal = !keep ? 'follower_state_reset' : !seal ? (prior?.outcome === 'not_sealed' && prior.reason ? prior.reason : 'no_seal') : this.takeSeal(keep, seal);
@@ -268,7 +271,7 @@ export class FollowChild {
    */
   private syncEpoch(): void {
     const file = this.file;
-    if (!file || !this.o.epochId || !this.o.owner()) return;
+    if (!file || !this.o.epochId || !this.owner()) return;
     const id = this.o.epochId();
     if ((file.evidence_epoch ?? null) === id && file.evidence_epoch !== undefined) return;
     file.evidence_epoch = id;
@@ -277,6 +280,30 @@ export class FollowChild {
     file.fingerprints = { checked_rows: 0, mismatches: 0 };
     file.probe = NOT_RUN_PROBE;
     file.allocators = { verified: false, checked_at: null };
+  }
+
+  /** Whether this child owns the Rust store now; a child that becomes the owner first takes in the last owner's lag evidence (`promoted`). */
+  private owner(): boolean {
+    const owns = this.o.owner();
+    if (owns && !this.wasOwner) { this.wasOwner = true; this.promoted(); } else if (!owns) this.wasOwner = false;
+    return owns;
+  }
+
+  /**
+   * A child that started as a client and now owns the store: its copy of follower.json is from its start, so before its
+   * first owner write it takes the waiting lag samples and the lag histograms the last owner wrote since (same seed and
+   * evidence epoch only). Nothing else in the file is reread here.
+   */
+  private promoted(): void {
+    const file = this.file;
+    if (!file) return;
+    let disk: FollowerFile | null = null;
+    try { disk = readFollowerFile(this.o.dir); } catch { return; }
+    if (!disk || disk.seed_id !== file.seed_id || (disk.evidence_epoch ?? null) !== (file.evidence_epoch ?? null)) return;
+    if (disk.lag && typeof disk.lag === 'object') file.lag = disk.lag;
+    this.deferred.clear(); // the file is the record of what is still waiting: a sample this child wrote before may since have been taken
+    file.pending_lag = disk.pending_lag;
+    this.takePendingLag();
   }
 
   /**
@@ -372,7 +399,7 @@ export class FollowChild {
    */
   private sealNow(dbAt: string | null, refused?: string): void {
     const file = this.file;
-    if (!file || !this.o.owner() || this.continuity === null) return;
+    if (!file || !this.owner() || this.continuity === null) return;
     const notSealed = (reason: string): void => {
       const had = this.seal !== null;
       this.seal = null;
@@ -417,7 +444,7 @@ export class FollowChild {
     if (!w) return;
     this.changes++;
     this.revokeSeal();
-    if (!this.o.owner()) { this.noteForeign(reason); return; }
+    if (!this.owner()) { this.noteForeign(reason); return; }
     if (relation) {
       this.dirty.set(relation, Math.max(this.dirty.get(relation) ?? 0, until));
       const at = Math.min(committed ?? until, until);
@@ -454,7 +481,7 @@ export class FollowChild {
 
   /** The owner: takes in the lines other processes' children appended since it last looked. */
   private readForeign(): void {
-    if (!this.file || !this.o.owner()) return;
+    if (!this.file || !this.owner()) return;
     try {
       const path = join(this.o.dir, FOREIGN_FILE);
       const size = statSync(path).size;
@@ -511,9 +538,9 @@ export class FollowChild {
     const file = this.file;
     this.changes++;
     this.readForeign();
-    const store = this.o.owner() ? await this.o.store() : null;
+    const store = this.owner() ? await this.o.store() : null;
     const done = (): void => { const i = this.waiting.indexOf(e.committed_at); if (i >= 0) this.waiting.splice(i, 1); };
-    if (!file || !store) { done(); this.invalidate(`apply_failed:${this.o.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
+    if (!file || !store) { done(); this.invalidate(`apply_failed:${this.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
     let boundary = 'apply';
     try {
       const result = await store.replaceRelationRows(file.seed_id, e.relation, e.generation, e.keys, e.rows, e.digests);
@@ -548,7 +575,7 @@ export class FollowChild {
   private async call(method: string, a: Record<string, unknown>): Promise<unknown> {
     const file = this.file;
     if (!file) throw Object.assign(new Error('the store has no seed'), { code: 'not_seeded' });
-    if (!this.o.owner()) throw Object.assign(new Error('another process owns the Rust store'), { code: 'not_owner' });
+    if (!this.owner()) throw Object.assign(new Error('another process owns the Rust store'), { code: 'not_owner' });
     const store = await this.o.store();
     if (!store) throw Object.assign(new Error('the Rust addon is unavailable'), { code: 'addon_unavailable' });
     const id = file.seed_id;
@@ -668,7 +695,7 @@ export class FollowChild {
   /** False only when the write was attempted and failed. */
   private write(force: boolean): boolean {
     const file = this.file;
-    if (!file || !this.o.owner()) return true;
+    if (!file || !this.owner()) return true;
     const at = this.now();
     if (!force && at - this.lastWrite < WRITE_EVERY_MS) return true;
     this.lastWrite = at;
