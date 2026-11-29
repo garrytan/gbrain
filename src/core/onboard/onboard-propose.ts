@@ -78,9 +78,13 @@ async function googleSources(engine: BrainEngine): Promise<ConnectorSourceRow[]>
   const rows = await engine.executeRaw<{ id: string; incarnation: string; local_path: string | null; config: unknown }>(
     'SELECT id, incarnation, local_path, config FROM sources WHERE archived IS NOT TRUE ORDER BY id', [],
   );
-  return rows
-    .map(r => ({ ...r, config: (typeof r.config === 'string' ? JSON.parse(r.config) : r.config ?? {}) as Record<string, unknown> }))
-    .filter(r => r.config.kind === 'google');
+  const out: ConnectorSourceRow[] = [];
+  for (const r of rows) {
+    let config: unknown;
+    try { config = typeof r.config === 'string' ? JSON.parse(r.config) : r.config; } catch { continue; } // silent-read-ok: a source whose config does not parse is not a Google source this run can sync
+    if (config && typeof config === 'object' && (config as Record<string, unknown>).kind === 'google') out.push({ ...r, config: config as Record<string, unknown> });
+  }
+  return out;
 }
 
 function syncFailure(e: unknown, aborted: boolean): { reason: string; message: string } {
@@ -117,11 +121,11 @@ async function googleStage(engine: BrainEngine, opts: OnboardProposeOpts, deadli
   const coverage: GoogleCoverage[] = [];
   for (const source of sources) coverage.push(await googleCoverage(engine, source, since));
   const first = per.find(p => p.status === 'failed');
-  const status: StageStatus = failed === sources.length ? 'failed' : busy === sources.length ? 'skipped' : failed || partial ? 'partial' : 'done';
+  const status: StageStatus = failed === sources.length ? 'failed' : busy === sources.length ? 'skipped' : failed || partial || busy ? 'partial' : 'done';
   const stage: StageReport = { name: 'google', status, detail: { sources: per } };
   if (status === 'failed') Object.assign(stage, { code: 'onboard_ingest_google_failed', reason: first!.reason, message: first!.message, next: { argv: ['gbrain', 'sync', '--source', sources[0]!.id], why: 'Syncs the source again and prints the error in full.' } });
   else if (status === 'skipped') Object.assign(stage, { reason: 'sync_running', next: { argv: ['gbrain', 'sync', 'status', '--source', sources[0]!.id, '--json'], why: 'Read-only: shows the sync already running for this source.' } });
-  else if (status === 'partial') Object.assign(stage, { reason: failed ? 'some_failed' : 'budget', next: { argv: ['gbrain', 'sync', '--source', sources.find((_, i) => per[i]!.status !== 'done')!.id], why: 'Picks the backfill up where this run stopped; autopilot also does it on its interval.' } });
+  else if (status === 'partial') Object.assign(stage, { reason: failed ? 'some_failed' : partial ? 'budget' : 'sync_running', next: { argv: ['gbrain', 'sync', '--source', sources.find((_, i) => per[i]!.status !== 'done')!.id], why: 'Picks the backfill up where this run stopped; autopilot also does it on its interval.' } });
   return { stage, coverage };
 }
 
@@ -162,7 +166,7 @@ async function sessionsStage(engine: BrainEngine, opts: OnboardProposeOpts, dead
       const status: StageStatus = r.status === 'accepted' ? 'pending' : r.status === 'partial' ? 'partial' : r.status === 'nothing_found' ? 'skipped' : 'done';
       return {
         name: 'sessions', status, ...(r.status === 'nothing_found' ? { reason: 'nothing_found' } : r.status === 'consumed' ? { reason: 'already_answered' } : {}),
-        ...(status === 'partial' ? { next: { argv: ['gbrain', 'onboard', '--propose', '--import-history'], why: 'Runs the import again: days already written stay unchanged, and the sessions this run did not reach are read.' } } : {}),
+        ...(status === 'partial' ? { next: { argv: ['gbrain', 'onboard', '--propose', '--import-history', '--days', String(days), ...(opts.dir ? ['--history-dir', opts.dir] : [])], why: 'Runs the import again: days already written stay unchanged, and the sessions this run did not reach are read.' } } : {}),
         detail: { sessions_imported: r.sessions_imported, days_written: r.days_written, days_accepted: r.days_accepted, from: r.from, to: r.to, ...(r.receipts.length ? { receipts: r.receipts } : {}), ...(r.decision_id ? { decision_id: r.decision_id } : {}) },
       };
     } catch (e) {

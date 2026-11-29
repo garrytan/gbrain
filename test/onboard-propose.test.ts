@@ -21,6 +21,7 @@ import { ARCHIVE_TIMEZONE_KEY } from '../src/core/transcripts/archive.ts';
 import * as archive from '../src/core/transcripts/archive.ts';
 import { SyncLockBusyError } from '../src/core/sync-lock.ts';
 import { ONBOARD_IMPORT_KEY } from '../src/core/onboard/history-import.ts';
+import * as historyImport from '../src/core/onboard/history-import.ts';
 import { googleCoverage, runOnboardPropose, type OnboardProposeOpts } from '../src/core/onboard/onboard-propose.ts';
 import { PROPOSE_SIGNALS } from '../src/core/onboard/propose.ts';
 import { readEstimateSettings } from '../src/core/onboard/propose-estimate.ts';
@@ -157,6 +158,36 @@ describe('gbrain onboard --propose', () => {
     expect(dir).toBeTruthy();
   }, 120_000);
 
+  test('Google: one busy source while another synced is partial, and a source whose config does not parse is passed over', async () => {
+    await fresh();
+    const empty = tmp('onboard-propose-none-');
+    await addGoogle(tmp('onboard-propose-google-'));
+    await engine.executeRaw(`INSERT INTO sources (id, name, local_path, config) VALUES ('mail-b', 'mail-b', $1, $2::jsonb)`, [tmp('onboard-propose-google-b-'), JSON.stringify({ kind: 'google' })]);
+    const busyOne = await run(await opts(empty, { sync: async (_e, o) => { if ((o as { sourceId: string }).sourceId === 'mail') throw new SyncLockBusyError('busy', 'sync:mail'); return { status: 'synced', added: 1, modified: 0 } as never; } }));
+    expect(stage(busyOne, 'google')).toMatchObject({ status: 'partial', reason: 'sync_running', next: { argv: ['gbrain', 'sync', '--source', 'mail'] } });
+    expect(busyOne.degraded).toContain('google_partial');
+    const raw = engine.executeRaw.bind(engine);
+    const spy = spyOn(engine, 'executeRaw').mockImplementation((async (sql: string, params?: unknown[]) => {
+      const rows = await raw(sql, params as never);
+      return sql.startsWith('SELECT id, incarnation, local_path, config FROM sources') ? [...rows, { id: 'zz-bad', incarnation: 'x', local_path: null, config: '{not json' }] : rows;
+    }) as never);
+    const calls: string[] = [];
+    try {
+      const r = await run(await opts(empty, { sync: async (_e, o) => { calls.push((o as { sourceId: string }).sourceId); return { status: 'synced', added: 1, modified: 0 } as never; } }));
+      expect(stage(r, 'google').status).toBe('done');
+      expect(calls).toEqual(['mail', 'mail-b']);
+    } finally { spy.mockRestore(); }
+  }, 120_000);
+
+  test('a partial session import names a retry that keeps --days and --history-dir', async () => {
+    const dir = await fresh();
+    const spy = spyOn(historyImport, 'runOnboardImport').mockImplementation((async () => ({ status: 'partial', sessions_imported: 1, days_written: 1, days_accepted: 0, from: '2026-11-07', to: '2026-11-20', receipts: [] })) as never);
+    try {
+      const r = await run(await opts(dir, { days: 14, history: { mode: 'now' } }));
+      expect(stage(r, 'sessions')).toMatchObject({ status: 'partial', next: { argv: ['gbrain', 'onboard', '--propose', '--import-history', '--days', '14', '--history-dir', dir] } });
+    } finally { spy.mockRestore(); }
+  }, 120_000);
+
   test('coverage reads the cursor state and counts distinct active mail threads', async () => {
     await fresh();
     const gdir = tmp('onboard-propose-cov-');
@@ -197,7 +228,7 @@ describe('gbrain onboard --propose', () => {
 
   test('a slow yes at the prompt still imports: the wait is not import time', async () => {
     const dir = await fresh();
-    const r = await run(await opts(dir, { budgetMs: 6_000, confirm: async () => { await Bun.sleep(2_500); return true; } }));
+    const r = await run(await opts(dir, { budgetMs: 12_000, confirm: async () => { await Bun.sleep(9_000); return true; } }));
     expect(stage(r, 'sessions').status).toBe('done');
     expect((stage(r, 'sessions').detail as { sessions_imported: number }).sessions_imported).toBeGreaterThan(0);
   }, 120_000);

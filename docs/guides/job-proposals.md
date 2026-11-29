@@ -175,9 +175,8 @@ gbrain onboard --propose --import-history --yes --json
 The JSON (`schema: gbrain.onboard_propose`) lists `stages` (each `done`, `partial`, `pending`, `offered`, `skipped` or
 `failed`, with a `reason` and the `next` command where there is one), `coverage`, `degraded` and `proposals` (the
 `propose_jobs` result). It exits 10 while an imported day is still being written (run it again in a minute), 1 with
-`onboard_propose_ingest_failed` when every stage it tried failed and there is still no job, and 0 otherwise. On a
-thin client both ingest stages are skipped and the jobs come from the brain host. After `gbrain setup` imports your
-sessions, it prints the top job and points here.
+`onboard_propose_ingest_failed` when every stage it tried failed and there is still no job, and 0 otherwise.
+After `gbrain setup` imports your sessions, it prints the top job and points here.
 
 ## Nothing found
 

@@ -1,14 +1,12 @@
 /**
  * `gbrain onboard --propose`: the CLI shell over src/core/onboard/onboard-propose.ts (GST-4184). Validates flags, asks
  * the one question the run may ask (import this machine's recent agent sessions?) and renders the stages, the
- * coverage and the ranked jobs. A thin client has no local mail or sessions to bring in, so it asks the brain host
- * for its proposals (MCP propose_jobs) and reports both ingest stages skipped.
+ * coverage and the ranked jobs.
  */
 import { isAbsolute } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
 import type { CliDispatchContext } from '../cli/command-table.ts';
 import type { OnboardProposeResult, StageReport, HistoryMode } from '../core/onboard/onboard-propose.ts';
-import type { ProposeResult } from '../core/onboard/propose.ts';
 
 const VALUE_FLAGS = ['--days', '--budget-ms', '--history-decision', '--history-dir', '--hourly-usd'] as const;
 
@@ -52,16 +50,6 @@ export async function runOnboardPropose(engine: BrainEngine, args: string[], dis
   const rate = rawRate === undefined ? null : parseHourlyUsd(rawRate);
   if (rawRate !== undefined && rate === null) usage('--hourly-usd needs a number of dollars above 0 and at most 10000.', 'For example gbrain onboard --propose --hourly-usd 150.');
 
-  const { loadConfig, isThinClient } = await import('../core/config.ts');
-  const cfg = loadConfig();
-  if (isThinClient(cfg)) {
-    const { callRemoteTool, unpackToolResult } = await import('../core/mcp-client.ts');
-    const proposals = unpackToolResult<ProposeResult>(await callRemoteTool(cfg!, 'propose_jobs', { days }, { timeoutMs: 30_000 }));
-    const skipped = (name: StageReport['name']): StageReport => ({ name, status: 'skipped', reason: 'thin_client' });
-    const r: OnboardProposeResult = { schema: 'gbrain.onboard_propose', schema_version: 1, days: proposals.days, stages: [skipped('google'), skipped('sessions'), { name: 'proposals', status: 'done', detail: { jobs: proposals.jobs.length, more: proposals.more.length, from: 'brain_host' } }], coverage: [], degraded: [], proposals, list_id: null, exit: 0 };
-    return print(r, json);
-  }
-
   const history: HistoryMode = decisionId ? { mode: 'decision', decisionId } : importNow ? { mode: 'now' } : { mode: 'offer' };
   const interactive = !json && !args.includes('--yes') && process.stdin.isTTY === true && process.stdout.isTTY === true;
   const { promptYesNo } = await import('../core/interaction.ts');
@@ -95,7 +83,7 @@ async function print(r: OnboardProposeResult, json: boolean): Promise<void> {
 const STAGE_LABEL: Record<StageReport['name'], string> = { google: 'Mail and calendar', sessions: 'Agent sessions', proposals: 'Job proposals' };
 const REASON_TEXT: Record<string, string> = {
   no_google: 'skipped (--no-google)', no_ingest: 'skipped (--no-ingest)', not_connected: 'not connected', sync_running: 'a sync is already running',
-  thin_client: 'read on the brain host', nothing_found: 'nothing found in the window', already_answered: 'already imported by this decision',
+  nothing_found: 'nothing found in the window', already_answered: 'already imported by this decision',
   decision_expired: 'the decision expired, so here is a new preview', decision_unavailable: 'that decision can no longer be used, so here is a new preview', import_running: 'another run is importing this decision',
   member_bound: 'not offered on a brain that serves several people', team_brain: 'not offered on a mounted brain', shared_brain: 'not offered on a shared brain', audience_unproven: 'not offered until the brain\'s audience is known',
   archive_off: 'the conversation archive is off', budget: 'stopped at the time budget', some_failed: 'some sources failed', held_items: 'some items are held', auth: 'sign-in problem', quota: 'Google quota', aborted: 'stopped at the time budget',
