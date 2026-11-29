@@ -20,10 +20,10 @@ import { sqlQueryForEngine } from '../src/core/sql-query.ts';
 import { addMember } from '../src/core/access/members.ts';
 import { SERVES_KEY } from '../src/core/access/serves.ts';
 import { __resetPrivateVisibilityCacheForTests } from '../src/core/search/private-visibility.ts';
-import { __correctFaults, approveRule } from '../src/core/rules/correct.ts';
+import { __correctFaults, approveRule, localRulesCtx, runCorrect } from '../src/core/rules/correct.ts';
 import { rulesSectionFor } from '../src/core/rules/section.ts';
 import { CONFIRM_CODE_LENGTH, type TerminalProbe } from '../src/core/policy/authority.ts';
-import type { AuthInfo } from '../src/core/ops/contract.ts';
+import type { AuthInfo, OperationContext } from '../src/core/ops/contract.ts';
 import { installTripwire, type Tripwire } from './helpers/ai-tripwire.ts';
 
 const ENTITY = 'people/alice-example';
@@ -104,6 +104,29 @@ for (const kind of testBackends()) describe('correct on a one-user brain applies
     const done = await stdio('correct', { receipt_id: first.json.receipt_id, resume: true });
     expect({ state: done.json.state, rule: done.json.effect?.rule, fact: done.json.effect?.fact }).toEqual({ state: 'committed', rule: 'active', fact: 'replaced' });
     expect(await expired(wrong)).not.toBeNull();
+  });
+
+  test('a stdio call through a subagent or under a slug fence does not act for the user; a plain one does', async () => {
+    const stdioCtx = (extra: Partial<OperationContext>) => ({ ...localRulesCtx(engine), remote: true, transport: 'stdio', ...extra }) as OperationContext;
+    const tryCorrect = (extra: Partial<OperationContext>, wrong: string, words: string) =>
+      (runCorrect(stdioCtx(extra), { rule: words, fact_id: wrong, corrected_fact: words, scope: 'team' }) as Promise<any>).catch(e => ({ state: 'refused', code: e?.code }));
+    for (const extra of [{ viaSubagent: true }, { allowedSlugPrefixes: ['people/'] }] as Partial<OperationContext>[]) {
+      const wrong = await seedFact('Alice Example rides a red bike ' + Object.keys(extra)[0] + '.');
+      const r = await tryCorrect(extra, wrong, 'Alice Example rides a blue bike ' + Object.keys(extra)[0] + '.');
+      expect({ extra: Object.keys(extra)[0], committed: r.state === 'committed', fact: r.effect?.fact ?? 'unchanged' }).toEqual({ extra: Object.keys(extra)[0], committed: false, fact: 'unchanged' });
+      expect(await expired(wrong)).toBeNull();
+    }
+    const wrong = await seedFact('Alice Example rides a red scooter.');
+    expect((await tryCorrect({}, wrong, 'Alice Example rides a blue scooter.')).state).toBe('committed');
+    expect(await expired(wrong)).not.toBeNull();
+  });
+
+  test('a stdio call made for an audience is refused before it can correct anything', async () => {
+    const wrong = await seedFact('Alice Example swims at dawn.');
+    const out = await dispatchToolCall(engine, 'correct', { rule: 'Alice Example swims at dusk.', fact_id: wrong, corrected_fact: 'Alice Example swims at dusk.', scope: 'team' },
+      { remote: true, transport: 'stdio', sourceId: 'default', onBehalfOf: { requestMeta: { on_behalf_of: ['member:erin-example'] } } } as never).then(parse);
+    expect({ isError: out.isError, code: out.json.code }).toEqual({ isError: true, code: 'on_behalf_of_not_permitted' });
+    expect(await expired(wrong)).toBeNull();
   });
 
   test('a token that acts for no member still only proposes, and the fact stays', async () => {
