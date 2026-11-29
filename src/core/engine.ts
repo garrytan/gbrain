@@ -14,6 +14,7 @@ import type { SegmentedWriteMembers } from './engine-members/segmented-writes.ts
 import type { EmbedStaleMembers } from './engine-members/embed-stale.ts';
 import type { DoctorTallyMembers } from './engine-members/doctor-tallies.ts';
 import type { ListReadMembers } from './engine-members/list-reads.ts';
+import type { QuestionReadMembers } from './engine-members/question-reads.ts';
 import type { SurfacedReadMembers } from './engine-members/surfaced-reads.ts';
 import type { HandoverReadMembers } from './engine-members/handover-reads.ts';
 import type { PageKey, PageSnapshot, PageSnapshotOptions, PageWriteOptions } from './page-state/types.ts';
@@ -1098,7 +1099,7 @@ export function clampSearchLimit(limit: number | undefined, defaultLimit = 20, c
   return Math.min(Math.floor(limit), cap);
 }
 
-export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, CycleReadMembers, EmbedStaleMembers, DoctorTallyMembers, ListReadMembers, FenceProjectionMembers, SurfacedReadMembers, SegmentedWriteMembers, HandoverReadMembers {
+export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers, PersistenceMembers, LedgerMembers, GovernanceMembers, DecideMembers, JobsMembers, DoctorMembers, MentionPassMembers, CycleReadMembers, EmbedStaleMembers, DoctorTallyMembers, ListReadMembers, FenceProjectionMembers, SurfacedReadMembers, SegmentedWriteMembers, HandoverReadMembers, QuestionReadMembers {
   /** Discriminator: lets migrations and other consumers branch on engine kind without instanceof + dynamic imports. */
   readonly kind: 'postgres' | 'pglite' | 'rust';
   readonly capabilities: EngineCapabilities; // what this engine can do, by name (engine-capabilities.ts); ask it instead of branching on kind
@@ -1670,6 +1671,14 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   insertGuestMark(mark: GuestNotes.GuestMarkInsert): Promise<number>;
   /** The guest marks of `pageIds`, each with whether its page was promoted (guests/marker.ts loadGuestMarks). */
   readGuestMarks(pageIds: readonly number[]): Promise<GuestNotes.GuestMarkRow[]>;
+  /** Whether the owner already kept guest page `guestPageId` as the page at (targetSource, targetSlug) and that page exists (guests/promote.ts). */
+  readGuestPromotionKept(guestPageId: number, targetSource: string, targetSlug: string): Promise<boolean>;
+  /** Relinks or inserts the one promotion link of a guest page and its target (guests/promote.ts linkGuestPromotion). */
+  linkGuestPromotion(link: GuestNotes.GuestPromotionLink): Promise<void>;
+  /** What a remote delete of the page at (sourceId, slug) decides on, or null with no page there (guests/admission.ts refuseRemoteGuestDelete). */
+  readGuestDeleteCheck(sourceId: string, slug: string): Promise<GuestNotes.GuestDeleteCheckRow | null>;
+  /** The pages by id or (source_id, slug), live or soft-deleted, under the caller's page policy when `excludePrivate` (guests/stamp-readable.ts). */
+  readGuestRefPages(ids: readonly number[], keys: ReadonlyArray<{ source_id: string; slug: string }>, excludePrivate: boolean): Promise<GuestNotes.GuestRefPageRow[]>;
   /** The guest sources (config `guest: true` or a guest_sources row) among `sourceIds`, in no particular order. */
   listGuestSourceIds(sourceIds: readonly string[]): Promise<string[]>;
   /** Whether any source is a guest source. */
@@ -1682,12 +1691,17 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readDatabaseClock(): Promise<string>;
   /**
    * Page-write reads and upkeep that belong to no other domain (SQL and contracts in engine-sql/write-misc.ts). A Rust
-   * brain keeps no shared skillpacks, chronicle state, access members or memory proposals, so it answers those empty.
+   * brain keeps no chronicle state, access members or memory proposals, so it answers those empty.
    */
   readSourceState(sourceId: string, opts?: SourceStateOptions): Promise<SourceStateRow | null>;
   readAdmissionSource(sourceId: string): Promise<AdmissionSourceRow | null>;
   sharedSkillPackTablePresent(): Promise<boolean>;
   listSharedSkillPackRoots(hostId: string): Promise<SharedSkillPackRoot[]>;
+  /** The shared skillpack screen's reads (knowledge-guard.ts, ghost-pages.ts; SQL in engine-sql/write-misc.ts). */
+  hasSharedSkillPack(sourceId: string, incarnation: string): Promise<boolean>;
+  isSharedSkillPackMember(sourceId: string, incarnation: string, paths: string[]): Promise<boolean>;
+  readPageFileAliases(sourceId: string, slug: string): Promise<Array<{ source_path: string | null; source_uri: string | null }>>;
+  readPageTombstoneSourcePath(sourceId: string, slug: string): Promise<{ source_path: string | null } | null>;
   /** The source's writer binding with host `hostId`'s paths (null host columns for a null or unbound host); null when unbound. */
   getWorktreeBinding(sourceId: string, hostId: string | null): Promise<WorktreeBinding | null>;
   /** Every worktree host `hostId` binds, with its owner, epoch, state and topology generation, in no set order (the topology lock's local read). */

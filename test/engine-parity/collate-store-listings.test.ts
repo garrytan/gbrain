@@ -26,7 +26,7 @@ import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { describe, expect } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { clientsReferencingSource } from '../../src/core/destructive-guard.ts';
 import { applyRatings, feedbackStatus, getRetrievalEvent, insertRetrievalEvents } from '../../src/core/feedback/store.ts';
@@ -46,13 +46,14 @@ import { inspectSharedMemberMigration } from '../../src/core/shared-skills/migra
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
 import { setOwner } from '../../src/core/access/owner.ts';
 import { ownerCredentials } from '../../src/core/guests/owner-credentials.ts';
+import { runGuests } from '../../src/commands/guests.ts';
 import { GBrainOAuthProvider } from '../../src/core/oauth-provider.ts';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
-import { createSource, parityArms, type ParityBackend } from './harness.ts';
+import { createSource, parityArms, resetArm, type ParityBackend } from './harness.ts';
 import { testBackends } from '../helpers/test-backends.ts';
 import { BYTE_IDS, BYTE_SLUGS, byteOrder, MIXED_IDS, MIXED_SLUGS } from '../helpers/byte-order.ts';
 
-const { parityTest } = parityArms(testBackends());
+const { parityTest, arms } = parityArms(testBackends());
 
 /** Source ids (lower case, digits and `-` only): en_US sorts them `a0, ab, a-z`; bytes put `a-z` first. */
 const MIXED_SOURCES = ['ab', 'a0', 'a-z'];
@@ -248,6 +249,40 @@ describe('store listings come out by byte', () => {
     return credentials;
   });
 
+  // Regression pin (the typed listOwnerCredentialRows member is main's): clients and tokens together, by byte of kind, name and id,
+  // with no hash in the listing. The names sort one way by UTF-8 byte and another by default JS string order: an upper-case and a
+  // lower-case letter, a non-ASCII letter (C3 A9), and a BMP character (EF BD 9E) against one outside the BMP (F0 9F 98 80).
+  const OWNER_NAMES = ['zed', 'Zed', '\u00e9clair', 'apple', '\uFF5Ebar', '\u{1F600}bar'];
+
+  parityTest('ownerCredentials lists the owner\'s clients and tokens by byte of kind, name and id, and never a hash',
+    { methods: ['insertOauthClient', 'insertAccessToken', 'getConfig', 'setConfig', 'listOwnerCredentialRows'] }, async (engine) => {
+      await addMember(engine, 'owner-example');
+      await addMember(engine, 'other-example');
+      await setOwner(engine, 'owner-example');
+      const secret = 'secret-hash-value';
+      for (const name of OWNER_NAMES) await engine.insertOauthClient({ client_id: `c-${name}`, client_name: name, client_secret_hash: secret, member_id: 'owner-example' });
+      await engine.insertOauthClient({ client_id: 'c-gone', client_name: 'gone', member_id: 'owner-example', deleted_at: new Date('2026-01-02T03:04:05Z') });
+      await engine.insertOauthClient({ client_id: 'c-other', client_name: 'other', member_id: 'other-example' });
+      await engine.insertOauthClient({ client_id: 'c-unbound', client_name: 'unbound' });
+      const grant = { scopes: ['read'], permissions: {}, source_grant: 'default', source_id: null, federated_read: null, allowed_operations: null, takes_holders: null };
+      for (const name of ['tok-b', 'Tok-c', 'tok-a']) await engine.insertAccessToken({ name, token_hash: `${secret}-${name}`, member_id: 'owner-example', ...grant });
+      await engine.insertAccessToken({ name: 'tok-revoked', token_hash: `${secret}-r`, member_id: 'owner-example', revoked_at: new Date('2026-01-02T03:04:05Z'), ...grant });
+      await engine.insertAccessToken({ name: 'tok-other', token_hash: `${secret}-o`, member_id: 'other-example', ...grant });
+      const { credentials } = await ownerCredentials(engine, 'guest-src');
+      const names = credentials.map(c => `${c.kind}:${c.name}`);
+      const byBytes = byteOrder(OWNER_NAMES);
+      // The list must differ from JS default order, or this case would pass with a plain sort.
+      expect(byBytes).not.toEqual([...OWNER_NAMES].sort());
+      expect(names).toEqual([...byBytes.map(n => `client:${n}`), 'token:Tok-c', 'token:tok-a', 'token:tok-b']);
+      expect(JSON.stringify(credentials)).not.toContain(secret);
+      // The rows the credentials are built from hold no hash either (a token's, a client's secret).
+      const rows = await engine.listOwnerCredentialRows('owner-example');
+      expect(rows.length).toBe(credentials.length);
+      for (const { row } of rows) expect(Object.keys(row as Record<string, unknown>).filter(k => k === 'token_hash' || k === 'client_secret_hash')).toEqual([]);
+      expect(JSON.stringify(rows)).not.toContain(secret);
+      return names;
+    });
+
   parityTest('readCandidateRecords lists candidates by byte of fingerprint', { methods: ['readSourceState', 'upsertFenceCandidatePart', 'listFenceCandidateRecords'] }, async (engine, backend) => {
     await createSource(engine, backend, 'census-src');
     const incarnation = String((await engine.readSourceState('census-src'))!.incarnation);
@@ -370,4 +405,47 @@ describe('store listings come out by byte', () => {
     }
     expect((await inspectSharedMemberMigration(engine, 's', '1')).map(m => m.adapter)).toEqual([...BYTE_SLUGS]);
   });
+});
+
+// Row 32m-3 (closed): `gbrain guests grant-owner-clients` checks that the source is a guest source before it lists any credential
+// (src/commands/guests.ts). The check is the typed `hasGuestSourceRow` member (rust-engine/main c7f9bfd036), and a Rust brain answers
+// it from its guest_sources record (84bbfa31596b). A parity case counts a typed refusal as a pass, so this reads each arm itself: for a
+// source that is not a guest source, every arm prints the same line, exits 2 and writes nothing. A refusal on any arm fails the case.
+describe('guests grant-owner-clients checks the guest source through a typed member (row 32m-3)', () => {
+  const NOT_GUEST = 'Source "not-guest" is not a guest source. Set one up with: gbrain guests init --source not-guest';
+
+  test('every engine exits 2 for a source that is not a guest source, prints the same line and writes nothing', async () => {
+    const outcomes: unknown[] = [];
+    for (const arm of arms()) {
+      await resetArm(arm);
+      const { engine } = arm;
+      // An owner with a client, and --yes: were the existence check to pass, the command would go on to grant, so a changed client row is a write.
+      await addMember(engine, 'owner-example');
+      await setOwner(engine, 'owner-example');
+      await engine.insertOauthClient({ client_id: 'c-owned', client_name: 'owned', client_secret_hash: 'secret-hash-value', member_id: 'owner-example' });
+      const before = JSON.stringify(await engine.listOauthClients());
+      const printed: string[] = [];
+      const exits: Array<number | undefined> = [];
+      const [error, log, exit] = [console.error, console.log, process.exit];
+      console.error = (...parts: unknown[]) => { printed.push(parts.join(' ')); };
+      console.log = (...parts: unknown[]) => { printed.push(parts.join(' ')); };
+      process.exit = ((code?: number) => { exits.push(code); throw Object.assign(new Error('EXIT'), { exitCode: code }); }) as typeof process.exit;
+      let thrown: { code?: unknown; exitCode?: unknown; message: string } | null = null;
+      try {
+        await runGuests(engine, ['grant-owner-clients', '--source', 'not-guest', '--yes']);
+      } catch (e) { thrown = e as { code?: unknown; exitCode?: unknown; message: string }; }
+      finally { [console.error, console.log, process.exit] = [error, log, exit]; }
+      // A call that returns normally is its own outcome, so it fails the comparison below on every arm.
+      outcomes.push({
+        backend: arm.backend,
+        returned: thrown === null,
+        code: thrown?.code ?? null,
+        message: thrown?.message ?? null,
+        exits, printed,
+        unchanged: JSON.stringify(await engine.listOauthClients()) === before,
+      });
+    }
+    expect(outcomes).toEqual(arms().map(arm =>
+      ({ backend: arm.backend, returned: false, code: null, message: 'EXIT', exits: [2], printed: [NOT_GUEST], unchanged: true })));
+  }, 60_000);
 });

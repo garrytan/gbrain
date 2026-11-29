@@ -34,7 +34,7 @@ const EXEMPT: Record<string, string> = {
     'listActiveSourceConfigs sends master\'s statement byte for byte (`SELECT id, config, archived FROM sources WHERE archived = false ORDER BY id`); its one caller, source-resolver.ts liveSourceRows, re-sorts the rows with sortSourcesById.',
   'src/core/engine-sql/git-gap-census.ts|ORDER BY 1':
     'column 1 is a hold code, not a source id.',
-  'src/core/sync-attempt.ts|ORDER BY created_at DESC, id DESC LIMIT':
+  'src/core/engine-sql/jobs-checks.ts|ORDER BY created_at DESC, id DESC LIMIT':
     'sorts minion_jobs ids; sources is only a subquery.',
   'src/core/engine-sql/applied-watermark-reads.ts|ORDER BY started_at, id LIMIT 1':
     'sorts minion_jobs ids; sources is only a subquery.',

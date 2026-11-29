@@ -1843,8 +1843,9 @@ that is not connected refuses `engine_closed`. These members run on the store (`
   `beginTransaction` that no TypeScript member exposes), so the `page_body` capability stays unreported.
   A whole-body `putPage` over a segmented page refuses, as on PGLite (`rust/docs/store/page_body.md`), and so does a
   plain (unsealed) `upsertChunks`, `invalid_state` before it writes.
-- Vector search: `searchVector`, `searchTakesVector` and `cosinesByChunkIds` (an exact scan over the stored vectors,
-  scored as pgvector scores them; `rust/docs/store/vectors.md`, `rust/docs/store/embeddings.md`). The `vector_search`
+- Vector search: `searchVector` and `searchTakesVector` (an exact scan over the stored vectors, scored as pgvector
+  scores them) and `cosinesByChunkIds` (the same score, read from only the pages that hold the asked chunk ids, found
+  by key; `rust/docs/store/vectors.md`, `rust/docs/store/keyed-index.md`, `rust/docs/store/embeddings.md`). The `vector_search`
   capability is reported, so hybrid search reads its vector arm. The store has one vector column, PGLite's `embedding`.
 
 A served member never drops what it cannot keep. An option or input the store has no home for, or cannot answer the
@@ -1909,11 +1910,14 @@ runs on PGLite alone without the flag.
 
 ### Topology recovery on the Rust engine
 
-A managed clone (`sources add --url`, `sources reclone`) and the recovery of an interrupted source lifecycle change need
-raw SQL, which the Rust engine never serves. It refuses them by name (`member=managed_source_clone` or
-`member=source_topology_recovery`, `written=nothing`) before any lock, row or directory is touched. Doctor warns
-`topology_recovery_stopped`; `sources writer status --json` lists `topology_recoveries`. Finish the change from a
-pglite or postgres engine.
+A managed clone (`sources add --url`, `sources reclone`) and the recovery of an interrupted source lifecycle change run
+on the typed topology store (`engine-sql/topology-store.ts`) once the engine holds managed worktrees
+(`managed_persistence`). A user's Rust brain still withholds that capability, and has no raw SQL, so it refuses these
+steps by name (`member=managed_source_clone` or `member=source_topology_recovery`, `written=nothing`) before any
+principal, lock, row, directory or git clone is touched. Doctor `topology_recovery_stopped` and `sources writer status
+--json` (`topology_recoveries`) name the stop; finish the change from a pglite or postgres engine. A test Rust engine with
+the hold lifted serves the steps (test/engine-parity/managed-recovery-on-rust.test.ts).
+
 ## Rust engine shadow mode
 
 Shadow mode checks the Rust engine against your real reads before you switch to it. It is off by default and changes
