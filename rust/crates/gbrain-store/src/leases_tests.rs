@@ -760,14 +760,25 @@ fn a_lease_held_before_a_swap_fence_outlives_a_long_probe_wait_and_new_takes_are
             clock.advance_ms(10_000);
             store.renew_lease(&held, 60_000).unwrap();
         }
-        assert!(store.read_lease("consumer:h").unwrap().unwrap().live, "{mode}");
+        assert!(
+            store.read_lease("consumer:h").unwrap().unwrap().live,
+            "{mode}"
+        );
         store.assert_lease(&held).unwrap();
         // An expired lease stays expired: the exemption renews only a live lease.
-        assert_eq!(reason(&store.renew_lease(&short, 1_000).unwrap_err()), "expired", "{mode}");
+        assert_eq!(
+            reason(&store.renew_lease(&short, 1_000).unwrap_err()),
+            "expired",
+            "{mode}"
+        );
         // New takes are refused while the store is fenced: a fresh acquire, re-taking the expired lease, a take-over.
         for e in [
-            store.acquire_lease("worker:h", &origin("b"), 60_000).unwrap_err(),
-            store.acquire_lease("drain:s", &origin("b"), 60_000).unwrap_err(),
+            store
+                .acquire_lease("worker:h", &origin("b"), 60_000)
+                .unwrap_err(),
+            store
+                .acquire_lease("drain:s", &origin("b"), 60_000)
+                .unwrap_err(),
             store
                 .take_over_lease("consumer:h", held.epoch, &origin("b"), 60_000)
                 .unwrap_err(),
@@ -776,7 +787,10 @@ fn a_lease_held_before_a_swap_fence_outlives_a_long_probe_wait_and_new_takes_are
         }
         // The holder can still give its lease up.
         store.release_lease(&held).unwrap();
-        assert!(!store.read_lease("consumer:h").unwrap().unwrap().live, "{mode}");
+        assert!(
+            !store.read_lease("consumer:h").unwrap().unwrap().live,
+            "{mode}"
+        );
         // Once the probe passes, takes work again.
         store.accept_swap_fence("run-b").unwrap();
         assert!(

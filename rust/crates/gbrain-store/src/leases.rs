@@ -526,44 +526,46 @@ impl Store {
         let ttl_us = check_ttl(ttl_ms)?;
         // A renewal passes the engine swap's fence: it writes only a lease that is still live and held by `token`, so
         // a lease taken before the fence outlives a probe wait longer than its term (rust/docs/store/swap-fence.md).
-        crate::swap_fence::renewal(|| self.write(|tx| {
-            let now = self.env.clock_micros();
-            let Some(mut rec) = load(tx, &token.name)? else {
-                return Err(lease_lost(
-                    LostReason::NotFound,
-                    &token.name,
-                    token.epoch,
-                    None,
-                ));
-            };
-            if rec.epoch != token.epoch || rec.token != token.token {
-                return Err(lease_lost(
-                    LostReason::EpochMoved,
-                    &token.name,
-                    token.epoch,
-                    Some(rec.epoch),
-                ));
-            }
-            if rec.released {
-                return Err(lease_lost(
-                    LostReason::Released,
-                    &token.name,
-                    token.epoch,
-                    Some(rec.epoch),
-                ));
-            }
-            if rec.expires_at_us <= now {
-                return Err(lease_lost(
-                    LostReason::Expired,
-                    &token.name,
-                    token.epoch,
-                    Some(rec.epoch),
-                ));
-            }
-            rec.renewed_at_us = now;
-            rec.expires_at_us = now.saturating_add(ttl_us);
-            put_json(tx, &lease_key(&token.name), &rec)
-        }))
+        crate::swap_fence::renewal(|| {
+            self.write(|tx| {
+                let now = self.env.clock_micros();
+                let Some(mut rec) = load(tx, &token.name)? else {
+                    return Err(lease_lost(
+                        LostReason::NotFound,
+                        &token.name,
+                        token.epoch,
+                        None,
+                    ));
+                };
+                if rec.epoch != token.epoch || rec.token != token.token {
+                    return Err(lease_lost(
+                        LostReason::EpochMoved,
+                        &token.name,
+                        token.epoch,
+                        Some(rec.epoch),
+                    ));
+                }
+                if rec.released {
+                    return Err(lease_lost(
+                        LostReason::Released,
+                        &token.name,
+                        token.epoch,
+                        Some(rec.epoch),
+                    ));
+                }
+                if rec.expires_at_us <= now {
+                    return Err(lease_lost(
+                        LostReason::Expired,
+                        &token.name,
+                        token.epoch,
+                        Some(rec.epoch),
+                    ));
+                }
+                rec.renewed_at_us = now;
+                rec.expires_at_us = now.saturating_add(ttl_us);
+                put_json(tx, &lease_key(&token.name), &rec)
+            })
+        })
     }
 
     /// `release_lease(token)`: gives the lease up when `token` still holds it; a stale or unknown token changes
@@ -571,18 +573,20 @@ impl Store {
     pub fn release_lease(&self, token: &LeaseToken) -> Result<()> {
         check_name(&token.name)?;
         // A release passes the engine swap's fence: it only gives up a lease `token` still holds.
-        crate::swap_fence::renewal(|| self.write(|tx| {
-            let now = self.env.clock_micros();
-            let Some(mut rec) = load(tx, &token.name)? else {
-                return Ok(());
-            };
-            if rec.epoch != token.epoch || rec.token != token.token || rec.released {
-                return Ok(());
-            }
-            rec.released = true;
-            rec.expires_at_us = rec.expires_at_us.min(now);
-            put_json(tx, &lease_key(&token.name), &rec)
-        }))
+        crate::swap_fence::renewal(|| {
+            self.write(|tx| {
+                let now = self.env.clock_micros();
+                let Some(mut rec) = load(tx, &token.name)? else {
+                    return Ok(());
+                };
+                if rec.epoch != token.epoch || rec.token != token.token || rec.released {
+                    return Ok(());
+                }
+                rec.released = true;
+                rec.expires_at_us = rec.expires_at_us.min(now);
+                put_json(tx, &lease_key(&token.name), &rec)
+            })
+        })
     }
 
     /// The lease named `name` as stored (without its token), and whether it is live on the store clock.
