@@ -174,6 +174,8 @@ export interface PieceSeedOptions {
   seedId?: string;
   /** Byte budget of one piece read (enforced in SQL); tests lower it. */
   pieceMaxBytes?: number;
+  /** The largest single row the copy reads, in bytes of its columns (a test lowers it); defaults to `SEED_PIECE_MAX_BYTES`. */
+  rowCapBytes?: number;
   /** Test and bench seams: the row limit a relation's pieces start at, and the highest they grow to (default `SEED_PIECE_MAX_ROWS`). */
   pieceStartRows?: number;
   pieceMaxRows?: number;
@@ -349,7 +351,9 @@ class PieceRunner {
           ? `A read of ${rel} did not finish inside the piece cap. Ask the database owner to check that table's key index and load (the read is an index range scan on its primary key), then ${SEED_RESUME_STEP}. Raising the cap is not an option.`
           : code === 'seed_count_unknown'
             ? `Ask the database owner to check the query plan of the count on ${rel} (an index range scan on its primary key), then ${SEED_RESUME_STEP}: the counts already taken are kept. A larger transaction limit is not an option.`
-            : code === 'seed_import_failed' && reason === 'missing_parent_source'
+            : code === 'seed_import_failed' && reason === 'row_too_large'
+        ? `The seed cannot copy a row this large. Ask the owner to shrink or remove the oversized ${rel} row (the seed reads it without sending it), then ${SEED_RESUME_STEP}.`
+        : code === 'seed_import_failed' && reason === 'missing_parent_source'
               ? 'A source was added while the seed ran. Ask the owner whether to start over with gbrain engine shadow seed --restart (it deletes only the partial store; nothing in the brain changes).'
               : code === 'seed_import_failed'
                 ? `Check the shadow store's disk and health (gbrain engine shadow status), then ${SEED_RESUME_STEP}.`
@@ -401,6 +405,10 @@ class PieceRunner {
         this.notePiece(ms);
         return { ok: true, value, ms };
       } catch (e) {
+        if (e instanceof RowTooLarge) {
+          throw this.stop('seed_import_failed', `a row of ${relation} is ${e.bytes} bytes, over the ${e.cap} byte cap on one row, so it was not read; nothing was changed`,
+            { phase, relation, row_bytes: e.bytes, byte_cap: e.cap }, 'row_too_large');
+        }
         rethrowCapabilityRefusal(e);
         const ms = this.clock() - t0;
         if (this.opts.signal?.aborted) throw this.stop('seed_interrupted', `the seed stopped on Ctrl-C while ${phase} ${relation}`, { phase, relation });
@@ -823,7 +831,7 @@ class PieceRunner {
     for (;;) {
       const limit = Math.max(SEED_PIECE_MIN_ROWS, this.batchRows);
       const from = after;
-      const res = await this.piece(intent.relation, 'replaying an interrupted import of', tx => readPiece(tx, read, from, intent.last_key, limit, this.pieceMaxBytes));
+      const res = await this.piece(intent.relation, 'replaying an interrupted import of', tx => readPiece(tx, read, from, intent.last_key, limit, this.pieceMaxBytes, this.rowCapBytes));
       if (!res.ok) throw this.stop('seed_piece_timeout', `re-reading an interrupted import of ${intent.relation} did not finish inside the piece cap`, { phase: 'replay', relation: intent.relation, code: res.code }, 'replay');
       const rows = res.value.rows;
       const last = rows.length < limit && !res.value.truncated;
@@ -914,6 +922,10 @@ class PieceRunner {
   // -------------------------------------------------------------------------------------------------------------------
   // Copy
 
+  private get rowCapBytes(): number {
+    return this.opts.rowCapBytes ?? SEED_PIECE_MAX_BYTES;
+  }
+
   private get pieceMaxBytes(): number {
     return this.opts.pieceMaxBytes ?? SEED_PIECE_MAX_BYTES;
   }
@@ -950,7 +962,7 @@ class PieceRunner {
       this.stopIfDue('copying', relation);
       this.opts.diskFloor?.();
       const limit = this.limits.get(relation) ?? this.startLimit();
-      const result = await this.piece(relation, 'copying', tx => readPiece(tx, read, rel.cursor, rel.upper!, limit, this.pieceMaxBytes));
+      const result = await this.piece(relation, 'copying', tx => readPiece(tx, read, rel.cursor, rel.upper!, limit, this.pieceMaxBytes, this.rowCapBytes));
       if (!result.ok) {
         // A timeout: drop to the minimum, then halve down to one row. A one-row timeout, or too many timeouts in a row, stops.
         timeouts += 1;
@@ -1326,7 +1338,15 @@ function budgetMinutes(ms: number): string {
  * of column text. The byte budget is enforced in SQL (a running sum of `octet_length` keeps the first row and stops
  * before the budget), so the driver never receives more. `truncated` says the byte budget cut the read short.
  */
-export async function readPiece(tx: BrainEngine, plan: DigestPlan, cursor: readonly string[] | null, upper: readonly string[], limit: number, maxBytes: number = SEED_PIECE_MAX_BYTES): Promise<{ rows: KeysetRow[]; truncated: boolean }> {
+export class RowTooLarge extends Error {
+  constructor(readonly bytes: number, readonly cap: number) { super(`a row of ${bytes} bytes is over the ${cap} byte read cap`); }
+}
+
+/**
+ * One keyset piece. The first row is always returned, even over `maxBytes` (a piece holds at least one row), unless it is
+ * over `rowCap`: its payload is then never sent (the query returns its size, not its columns) and `RowTooLarge` is thrown.
+ */
+export async function readPiece(tx: BrainEngine, plan: DigestPlan, cursor: readonly string[] | null, upper: readonly string[], limit: number, maxBytes: number = SEED_PIECE_MAX_BYTES, rowCap: number = SEED_PIECE_MAX_BYTES): Promise<{ rows: KeysetRow[]; truncated: boolean }> {
   const order = keyOrder(plan.key);
   const n = plan.key.length;
   const where = [
@@ -1337,9 +1357,15 @@ export async function readPiece(tx: BrainEngine, plan: DigestPlan, cursor: reado
   const base = `${plan.select} WHERE ${where.join(' AND ')} ORDER BY ${order} LIMIT ${Math.max(1, Math.floor(limit))}`;
   const rowBytes = plan.columns.map((_, i) => `coalesce(octet_length(b.${quoteIdent(`c${i}`)}), 0)`).join(' + ') || '0';
   const budget = Math.max(1, Math.floor(maxBytes));
-  const sql = `SELECT w.* FROM (SELECT b.*, sum(${rowBytes}) OVER (ORDER BY b.__rn ROWS UNBOUNDED PRECEDING) AS __cb, count(*) OVER () AS __n`
+  const cap = Math.max(1, Math.floor(rowCap));
+  const shown = [
+    ...plan.key.map((_, i) => `w.k${i}`),
+    ...plan.columns.map((_, i) => `CASE WHEN w.__rb > ${cap} THEN NULL ELSE w.c${i} END AS c${i}`),
+  ].join(', ');
+  const sql = `SELECT ${shown}, w.__rb, w.__cb, w.__n, w.__rn FROM (SELECT b.*, (${rowBytes}) AS __rb, sum(${rowBytes}) OVER (ORDER BY b.__rn ROWS UNBOUNDED PRECEDING) AS __cb, count(*) OVER () AS __n`
     + ` FROM (SELECT p.*, row_number() OVER () AS __rn FROM (${base}) AS p) AS b) AS w WHERE w.__rn = 1 OR w.__cb <= ${budget} ORDER BY w.__rn`;
   const rows = await tx.executeRaw<Record<string, string | null>>(sql, [...(cursor ?? []), ...upper]);
+  if (rows.length && Number(rows[0]!.__rb) > cap) throw new RowTooLarge(Number(rows[0]!.__rb), cap);
   const total = rows.length ? Number(rows[0]!.__n) : 0;
   return {
     truncated: rows.length < total,

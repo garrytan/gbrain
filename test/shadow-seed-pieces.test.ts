@@ -21,7 +21,7 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
-import { readPiece, runPieceSeed, SeedStop, type PieceSeedOptions, type PieceTarget } from '../src/shadow/seed-pieces.ts';
+import { readPiece, RowTooLarge, runPieceSeed, SeedStop, type PieceSeedOptions, type PieceTarget } from '../src/shadow/seed-pieces.ts';
 import { progressShapeError, readSeedIncomplete, readSeedProgress, seedPartialView, seedProgressPath } from '../src/shadow/seed-progress.ts';
 import { readSeedRecord } from '../src/shadow/seed.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -429,6 +429,36 @@ describe('readPiece', () => {
     const limited = await readPiece(primary, plan, null, ['999999'], 5, 1 << 30);
     expect(limited.rows.length).toBe(5);
     expect(limited.truncated).toBe(false);
+  });
+
+  test('a first row over the row cap is never sent: the read throws with its size', async () => {
+    await fillMany(3);
+    await primary.executeRaw(`UPDATE pages SET compiled_truth = repeat('w', 5000) WHERE slug = 'notes/note-001'`);
+    const plan = {
+      relation: 'pages',
+      key: [{ name: 'id', type: 'integer' }],
+      columns: [{ name: 'slug', type: 'text' }, { name: 'compiled_truth', type: 'text' }],
+      select: 'SELECT t.id::text AS k0, t.slug::text AS c0, t.compiled_truth::text AS c1 FROM pages AS t',
+      filter: null,
+    } as never;
+    const [wide] = await primary.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE slug = 'notes/note-001'`);
+    const err = await readPiece(primary, plan, [String(Number(wide!.id) - 1)], ['999999'], 10, 1 << 30, 4000).catch(e => e);
+    expect(err).toBeInstanceOf(RowTooLarge);
+    expect((err as RowTooLarge).bytes).toBeGreaterThan(5000);
+    const ok = await readPiece(primary, plan, [String(Number(wide!.id) - 1)], ['999999'], 10, 1 << 30, 100_000);
+    expect(ok.rows[0]!.values.compiled_truth).toHaveLength(5000);
+  });
+
+  withAddon('a seed that meets a row over the row cap stops with its own reason and keeps its progress', async () => {
+    await fillMany(3);
+    await primary.executeRaw(`UPDATE pages SET compiled_truth = repeat('w', 5000) WHERE slug = 'notes/note-001'`);
+    const dir = tempDir();
+    const err = await seedOnce(dir, { seedId: 'seed-wide', rowCapBytes: 4000 }).catch(e => e);
+    expect(err).toBeInstanceOf(SeedStop);
+    expect((err as SeedStop).code).toBe('seed_import_failed');
+    expect((err as SeedStop).reason).toBe('row_too_large');
+    expect(readSeedProgress(dir, null, { keep: true }).kind).toBe('ok');
+    expect((await seedOnce(dir, { seedId: 'seed-wide' })).record.relations.pages!.rows_read).toBe(5);
   });
 });
 
