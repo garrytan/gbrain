@@ -51,7 +51,7 @@ const OTHER: FingerprintPair = ['z', 'z'];
 const store = (): FollowStore => ({
   replaceRelationRows: async () => RESULT, replaceInterval: async () => RESULT, relationDigest: async () => ({ rows: 0, digest: '' }),
   relationEntries: async () => [], allocatorCheck: async () => [], factFingerprints: async (texts) => texts.map(() => ({ fingerprint: 'a', fingerprint_v1: 'b' })),
-  seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never,
+  seedPlan: async () => ({ relations: [], carried: [], not_copied: [], gap_columns: [] }) as never, holdOwnerOnly: async () => false,
 });
 
 interface Session {
