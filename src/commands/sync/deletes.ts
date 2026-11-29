@@ -55,7 +55,17 @@ export async function sweepUnsyncableModified(
   // #4786: pages this loop retires count as `deleted` in the result (only rows
   // that actually transitioned), so a sweep-only run never reports up_to_date.
   let swept = 0;
+  // A one-off --strategy override only narrows what THIS run imports; a page the
+  // persisted source strategy still selects is not stale, so it keeps its row.
+  let persistedOpts: typeof syncOpts | null = null;
+  if (unsyncableModified.length > 0 && opts.sourceId && opts.strategy !== undefined) {
+    const raw = (await engine.getSource(opts.sourceId))?.config;
+    const cfg = (typeof raw === 'string' ? JSON.parse(raw) : raw ?? {}) as { strategy?: unknown };
+    const s = cfg.strategy;
+    if ((s === 'markdown' || s === 'code' || s === 'auto') && s !== opts.strategy) persistedOpts = { ...syncOpts, strategy: s };
+  }
   for (const path of unsyncableModified) {
+    if (persistedOpts && isSelectedForRun(path, persistedOpts)) continue;
     // v0.41.13 #1433: never delete on metafile classification.
     // #2404 hardening: same for 'pruned-dir' — a page under a pruned
     // directory can only exist via a deliberate put_page (sync never
