@@ -329,14 +329,19 @@ historical export. Re-import is still subject to the current withdrawal ledger;
 do not restore an old database over committed withdrawal intent.
 
 An export never holds a signed storage link. A link whose query carries an
-expiring token or signature (a Supabase `/object/sign/` link, an S3, R2 or B2
-presigned URL, a Google Cloud Storage or CDN signed URL) is written as the
-object's stable reference instead: `supabase://<bucket>/<path>`,
-`s3://<bucket>/<key>` or `gs://<bucket>/<key>`, the form `gbrain files upload`
-records, or the link without its query string when no bucket can be read from
-it. This covers page bodies, frontmatter, timelines and `.raw` sidecars, and
+expiring token or signature (a Supabase `/object/sign/` or image-transform link,
+an S3, R2 or B2 presigned URL, a Google Cloud Storage, Azure SAS or CDN signed
+URL) is written as the object's stable reference instead:
+`supabase://<bucket>/<path>`, `s3://<bucket>/<key>` or `gs://<bucket>/<key>`,
+the form `gbrain files upload` records, or the link without its query string
+when no bucket can be read from it. A link that carries a percent-encoded signed
+link in its own query (an image proxy's `?url=`) loses its query too. This
+covers page bodies, frontmatter, timelines, fact claims and `.raw` sidecars, and
 `gbrain profile export`. Export prints how many links it replaced. When someone
 needs to open the object, `gbrain files signed-url <path>` makes a fresh link.
+A fact claim rewritten this way reads differently from the stored claim, so if
+you forget that fact after exporting, importing that older export brings it
+back; export again after forgetting facts.
 
 All planned paths are staged privately before destination publication. Duplicate
 slugs across sources, same-source aliases, case/Unicode aliases, page/sidecar and

@@ -7,36 +7,49 @@
  * A fresh link comes from `gbrain files signed-url <path>` when someone needs to open the object.
  */
 
-/** A URL runs to the first character that ends a link in Markdown, HTML, YAML or JSON text. */
-const URL_RE = /https?:\/\/[^\s<>"'`()[\]{}\\]+/gi;
+/** A URL runs to the first character that ends a link in Markdown, HTML, YAML or JSON text (an escaped `\u0026` or `\\u0026` stays in it). */
+const URL_RE = /https?:\/\/(?:[^\s<>"'`()[\]{}\\]|\\{1,2}u0026)+/gi;
 /** A character no URL_RE match holds, so text may be cut right after one without splitting a link. */
-const LINK_END = /[\s<>"'`()[\]{}\\]/;
-/** Query parameters that carry a signature or a credential (`&amp;` in HTML-escaped text ends in `;`). */
-const SIGNED_PARAM = /[?&;](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|Signature|AWSAccessKeyId|GoogleAccessId|Key-Pair-Id|sig)=/i;
-const SUPABASE_SIGNED_PATH = /\/storage\/v1\/object\/(?:upload\/)?sign\/([^/?#]+)\/([^?#]+)/i;
+const LINK_END = /[\s<>"'`()[\]{}]/;
+/** Query parameters that carry a signature or a credential on their own. */
+const SIGNED_PARAM = /[?&](?:X-Amz-Signature|X-Amz-Credential|X-Amz-Security-Token|X-Goog-Signature|X-Goog-Credential|AWSAccessKeyId|GoogleAccessId|Key-Pair-Id)=/i;
+const SUPABASE_SIGNED_PATH = /\/storage\/v1\/(?:object\/(?:upload\/)?|render\/image\/)sign\/([^/?#]+)\/([^?#]+)/i;
 /** A streamed segment that holds no link end yet is held back up to this many characters. */
 const STREAM_CARRY_MAX = 64 * 1024;
 
 export interface StableRefCount { replaced: number }
 
-/** The stable reference for one URL, or null when it is not a signed storage link. */
+/**
+ * The stable reference for one URL, or null when it is not a signed storage link. `&amp;` and a JSON `\u0026` read as
+ * `&`; a link whose query holds a percent-encoded signed link (an image proxy's `?url=`) loses its query.
+ */
 export function stableStorageRef(url: string): string | null {
   const supabase = url.match(SUPABASE_SIGNED_PATH);
   if (supabase) return `supabase://${supabase[1]}/${supabase[2]}`;
-  if (!SIGNED_PARAM.test(url)) return null;
+  const plain = url.replace(/&amp;|\\{1,2}u0026/gi, '&');
+  if (!signed(plain)) {
+    let decoded = plain;
+    try { decoded = decodeURIComponent(plain); } catch { /* not percent-encoded */ }
+    return decoded !== plain && (signed(decoded) || SUPABASE_SIGNED_PATH.test(decoded)) ? plain.replace(/[?#].*$/s, '') : null;
+  }
   let parsed: URL;
-  try { parsed = new URL(url.replace(/&amp;/g, '&')); } catch { return url.replace(/[?#].*$/s, ''); }
+  try { parsed = new URL(plain); } catch { return plain.replace(/[?#].*$/s, ''); }
   const host = parsed.hostname.toLowerCase();
   const parts = parsed.pathname.split('/').filter(Boolean);
   const unsigned = `${parsed.protocol}//${parsed.host}${parsed.pathname}`;
-  const s3Style = /[?&;]X-Amz-|[?&;]AWSAccessKeyId=/i.test(url);
-  const gcsStyle = /[?&;]X-Goog-|[?&;]GoogleAccessId=/i.test(url);
+  const s3Style = /[?&]X-Amz-|[?&]AWSAccessKeyId=/i.test(plain);
+  const gcsStyle = /[?&]X-Goog-|[?&]GoogleAccessId=/i.test(plain);
   if (!s3Style && !gcsStyle) return unsigned;
   const scheme = gcsStyle ? 'gs' : 's3';
   const virtual = host.match(gcsStyle ? /^(.+)\.storage\.googleapis\.com$/ : /^(.+?)\.s3[.-]/);
   if (virtual && parts.length) return `${scheme}://${virtual[1]}/${parts.join('/')}`;
   if (!virtual && parts.length > 1) return `${scheme}://${parts[0]}/${parts.slice(1).join('/')}`;
   return unsigned;
+}
+
+/** A link whose query signs it: a signature or credential parameter, a `Signature=` with its `Expires=`, or an Azure SAS `sig=` with its `sv=`. */
+function signed(url: string): boolean {
+  return SIGNED_PARAM.test(url) || (/[?&]Signature=/i.test(url) && /[?&]Expires=/i.test(url)) || (/[?&]sig=/i.test(url) && /[?&]sv=/i.test(url));
 }
 
 /** `text` with every signed storage link replaced by its stable reference; `count.replaced` grows by the links replaced. */

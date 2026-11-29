@@ -3,12 +3,14 @@
  * signature) into an exported file; it writes the object's stable reference. Real PGLite through runExport, plus the
  * rewriter's own cases and its streamed form (the path segmented pages take).
  */
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import { mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runExport } from '../src/commands/export.ts';
+import { runProfileExport } from '../src/commands/profile-export.ts';
+import { importFromContent } from '../src/core/import-file.ts';
 import { replaceSignedStorageLinks, replaceSignedStorageLinksStream, stableStorageRef } from '../src/core/signed-storage-links.ts';
 
 const SUPABASE_SIGNED = 'https://project-a.supabase.co/storage/v1/object/sign/brain-files/people/alice-example/photo.png?token=example-signed-token';
@@ -32,8 +34,17 @@ describe('stableStorageRef', () => {
     expect(stableStorageRef(S3_SIGNED.replace(/&/g, '&amp;'))).toBe('s3://bucket-a/archive/2026/report.pdf');
   });
 
-  test('leaves unsigned links alone, a token on a non-storage page included', () => {
-    for (const url of ['https://example.com/page?token=invite', 'https://project-a.supabase.co/storage/v1/object/public/brain-files/a.png', 'https://example.com/a?b=c#d']) {
+  test('covers image-transform, Azure SAS, JSON-escaped, nested and unparsable signed links', () => {
+    expect(stableStorageRef('https://project-a.supabase.co/storage/v1/render/image/sign/brain-files/a.png?token=example-signed-token&width=200')).toBe('supabase://brain-files/a.png');
+    expect(stableStorageRef('https://account-a.blob.core.windows.net/container-a/b.pdf?sv=2022-11-02&se=2026-11-30&sp=r&sig=example')).toBe('https://account-a.blob.core.windows.net/container-a/b.pdf');
+    expect(replaceSignedStorageLinks(`{"a": "${S3_SIGNED.replace(/&/g, '\\u0026')}"}`)).toBe('{"a": "s3://bucket-a/archive/2026/report.pdf"}');
+    expect(replaceSignedStorageLinks(JSON.stringify(S3_SIGNED.replace(/&/g, '\\u0026')))).toBe('"s3://bucket-a/archive/2026/report.pdf"');
+    expect(stableStorageRef(`https://app.example.com/_next/image?url=${encodeURIComponent(S3_SIGNED)}&w=640`)).toBe('https://app.example.com/_next/image');
+    expect(stableStorageRef('https://storage.example.com:99999/bucket-b/k.txt?X-Amz-Signature=0000example')).toBe('https://storage.example.com:99999/bucket-b/k.txt');
+  });
+
+  test('leaves unsigned links alone, a token or a bare sig= on an ordinary page included', () => {
+    for (const url of ['https://example.com/page?token=invite', 'https://example.com/x?id=5&sig=abc', 'https://example.com/x?Signature=mine', 'https://project-a.supabase.co/storage/v1/object/public/brain-files/a.png', 'https://example.com/a?b=c#d']) {
       expect(stableStorageRef(url)).toBeNull();
       expect(replaceSignedStorageLinks(`see ${url} here`)).toBe(`see ${url} here`);
     }
@@ -54,6 +65,20 @@ describe('replaceSignedStorageLinksStream', () => {
     expect(out).toBe(replaceSignedStorageLinks(text));
     expect(out).toBe('head\n![photo](supabase://brain-files/people/alice-example/photo.png) then <s3://bucket-a/archive/2026/report.pdf>\nend é\n');
     expect(count.replaced).toBe(2);
+  });
+
+  test('a run longer than the carry with no link end is released at its last link start, and the link is still replaced', async () => {
+    const filler = 'x'.repeat(70 * 1024);
+    const text = filler + SUPABASE_SIGNED;
+    async function* pieces() {
+      yield filler.slice(0, 40 * 1024);
+      yield filler.slice(40 * 1024) + SUPABASE_SIGNED.slice(0, 30);
+      yield SUPABASE_SIGNED.slice(30);
+    }
+    let out = '';
+    for await (const piece of replaceSignedStorageLinksStream(pieces())) out += piece;
+    expect(out).toBe(replaceSignedStorageLinks(text));
+    expect(out).toBe(filler + 'supabase://brain-files/people/alice-example/photo.png');
   });
 });
 
@@ -115,5 +140,39 @@ describe('gbrain export — signed storage links', () => {
     expect(JSON.parse(sidecar)).toEqual({ feed: { attachment: 's3://bucket-d/old/file.bin', cdn: 'https://cdn.example.com/files/a.jpg' } });
     expect(report?.signed_links_replaced).toBe(7);
     expect(logged.join('\n')).toContain('7 signed storage link(s) were written as stable references');
+  });
+
+  test('a segmented page streams out with stable references, links across its read pieces included', async () => {
+    await engine.setConfig('pages.segmented_storage', 'on');
+    const lines: string[] = [];
+    for (let i = 0; i < 36_000; i++) lines.push(i % 3000 === 1500 ? `line ${i} ![photo](${SUPABASE_SIGNED}) and <${S3_SIGNED}>` : `line ${String(i).padStart(6, '0')} acme-example noted the widget plan`);
+    const body = '---\ntitle: Segmented example\ntype: note\n---\n' + lines.join('\n') + '\n';
+    expect((await importFromContent(engine, 'notes/segmented-example', body, { sourceId: 'default', noEmbed: true })).status).toBe('imported');
+    const [row] = await engine.executeRaw<{ body_storage: string }>("SELECT body_storage FROM pages WHERE slug='notes/segmented-example'");
+    expect(row?.body_storage).toBe('segmented');
+
+    const report = await runExport(engine, ['--dir', join(tmp, 'seg'), '--slug-prefix', 'notes/segmented-']);
+
+    const page = readFileSync(join(tmp, 'seg', 'notes', 'segmented-example.md'), 'utf8');
+    expect(page).not.toMatch(SIGNED_MARKERS);
+    expect(page.split('![photo](supabase://brain-files/people/alice-example/photo.png)').length - 1).toBe(12);
+    expect(page.split('<s3://bucket-a/archive/2026/report.pdf>').length - 1).toBe(12);
+    expect(page).toContain('line 035999 acme-example noted the widget plan');
+    expect(report?.signed_links_replaced).toBe(24);
+  }, 300_000);
+});
+
+describe('gbrain profile export — signed storage links', () => {
+  test('a fact holding a signed link is exported with its stable reference', async () => {
+    const claim = `Headshot at ${S3_SIGNED}`;
+    const fact = { fact_id: '1', source_id: 'default', facet: 'photo', claim, provenance: 'told me', content_origin: 'user_said', valid_from: '2026-11-01T00:00:00.000Z', visibility: 'world', confidence: 1 };
+    const out: string[] = [];
+    const write = spyOn(process.stdout, 'write').mockImplementation(((chunk: string | Uint8Array) => { out.push(String(chunk)); return true; }) as never);
+    try {
+      await runProfileExport(['--format', 'memory-text'], async () => ({ profile: { entity: { slug: 'memory/owner', basis: 'reserved_page' }, constraints: [], facets: [fact], preferences: [], relationships: [], withheld: 0 } }));
+    } finally { write.mockRestore(); }
+    const text = out.join('');
+    expect(text).not.toMatch(SIGNED_MARKERS);
+    expect(text).toBe('[2026-11-01] - Headshot at s3://bucket-a/archive/2026/report.pdf\n');
   });
 });
