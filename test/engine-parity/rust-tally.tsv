@@ -282,6 +282,7 @@ test/engine-parity/page-delete-slug-stores.test.ts	2	0
 test/engine-parity/page-embedding-budget.test.ts	9	0
 test/engine-parity/page-extraction-state.test.ts	4	0
 test/engine-parity/page-fence-writes.test.ts	6	0
+test/engine-parity/page-generation.test.ts	10	0
 test/engine-parity/page-lock-anchors.test.ts	1	0
 test/engine-parity/page-mutation-reads.test.ts	4	0
 test/engine-parity/page-purge-holds.test.ts	4	0
@@ -328,7 +329,8 @@ test/engine-parity/put-page-missing-link.test.ts	2	0
 test/engine-parity/put-page-reason.test.ts	2	0
 test/engine-parity/put-source-fork.test.ts	3	0
 test/engine-parity/query-filters.test.ts	4	0
-test/engine-parity/question-reads.test.ts	6	2
+test/engine-parity/question-reads.test.ts	8	0
+test/engine-parity/question-store.test.ts	9	0
 test/engine-parity/raw-sql.test.ts	1	4
 test/engine-parity/read-shared-revision.test.ts	3	0
 test/engine-parity/read-shared-sources.test.ts	5	0
@@ -387,7 +389,7 @@ test/engine-parity/retention-purge.test.ts	10	0
 test/engine-parity/retrieval-coverage.test.ts	17	0
 test/engine-parity/retrieval-reflex.test.ts	5	0
 test/engine-parity/schema-detect.test.ts	4	0
-test/engine-parity/search-caller-refusals.test.ts	4	1
+test/engine-parity/search-caller-refusals.test.ts	5	0
 test/engine-parity/search-cjk.test.ts	7	0
 test/engine-parity/search-deep-query.test.ts	1	0
 test/engine-parity/search-feedback-and-date-headers.test.ts	2	0
