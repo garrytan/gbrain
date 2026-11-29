@@ -320,6 +320,16 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     expect(got).toEqual({ bound: both(['notes/core-open', 'notes/core-team']), listed: both(['notes/core-team']) });
   });
 
+  test('core page rows for an empty source list are none, as in process (a read grant that misses the session source)', async () => {
+    const granted: MemberClaim = { clientId: 'alice-client', sourceId: 'team', allowedSources: ['default', 'team'] };
+    const got: Record<string, unknown> = {};
+    for (const [name, claim] of [['bound', { clientId: 'alice-client', sourceId: 'team', allowedSources: null }], ['granted', granted]] as const) {
+      const { plain, held } = await sendMember('listCorePageRows', [{ limit: 10, sourceIds: [] }], claim as MemberClaim);
+      got[name] = { frame: view(plain, field('slug')), txn: view(held, field('slug')) };
+    }
+    expect(got).toEqual({ bound: { frame: [], txn: [] }, granted: { frame: [], txn: [] } });
+  });
+
   test('a call with no member claim reads nothing, on both routes', async () => {
     const got: Record<string, unknown> = {};
     for (const [i, [member, args]] of NO_CLAIM.entries()) {
