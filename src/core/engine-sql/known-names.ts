@@ -16,7 +16,7 @@ import { entityTypePredicateSql, type EntityTypeFilter } from '../schema-pack/en
 import { pageReadFilter } from '../search/read-policy-sql.ts';
 import { rederiveHiddenSql } from '../eligibility/sql.ts';
 import { retiredPageSql } from '../entities/resolve.ts';
-import { HANDLE_FRONTMATTER_KEYS } from '../by-mention.ts';
+import { HANDLE_FRONTMATTER_KEYS } from '../mentions/handle-keys.ts';
 import type { PageReadScope } from '../types.ts';
 import type { ScopedRead } from './brands.ts';
 
