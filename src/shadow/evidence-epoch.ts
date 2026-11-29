@@ -214,8 +214,8 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * store-members/**, store-codec.ts, members.ts). It is an epoch input: bump it with any change to that mapping.
  * test/shadow-evidence.test.ts pins it to a digest of those files, so a change that forgets to bump it fails CI.
  * 27: the write comparison covers six more page and link writes (write-compare.ts PILOT_WRITES) and reads three more page columns; the adapter files are unchanged, and
- * the new epoch keeps no `comparable` an older epoch counted under the old rules. 37: a statement sent to a held write's postgres.js pool past the wrapped
- * engine overtakes the hold (statement-hold.ts `gatePool`), so a sample counted before that rule moves to a new epoch again. (Other values up to 36 are taken by other branches.)
+ * the new epoch keeps no `comparable` an older epoch counted under the old rules. 37: write sampling is off on Postgres (write-capture.ts POSTGRES_SAMPLING_OFF), and
+ * each sample names the adapter version that sent it, so a sample counted under the held-write rules moves to a new epoch again. (Other values up to 36 are taken by other branches.)
  */
 export const SHADOW_ADAPTER_VERSION = 37;
 

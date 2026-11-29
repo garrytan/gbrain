@@ -20,12 +20,15 @@ import { writeGeneration } from '../../src/shadow/attach.ts';
 import { ShadowFollower } from '../../src/shadow/follower.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../../src/shadow/write-capture.ts';
+import { samplePostgresWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
 import type { WriteEvent } from '../../src/shadow/write-compare.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
 import { page, until } from '../helpers/shadow-write-compare-scenarios.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
 import { hasDatabase } from './helpers.ts';
+// These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
+beforeAll(() => samplePostgresWritesForTests(true));
+afterAll(() => samplePostgresWritesForTests(false));
 
 const ALICE = 'people/alice-example';
 const ACME = 'companies/acme-example';

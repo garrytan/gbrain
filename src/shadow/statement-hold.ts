@@ -93,10 +93,8 @@ function nestedBegin(h: StatementHold, run: () => unknown): unknown {
  * Root holds of sampled writes outside a transaction, per physical connection pool of the primary engine, in the order they closed (write-capture.ts
  * `atRoot`). A statement another caller sends to the same pool while one is closed overtakes it (ruling EMBER-lane12:0108-PST): `overtakeRoot` opens every
  * closed one at once, so its held statements go first, in order, and the caller's statement is queued behind them; the sample is then not compared
- * (`hold_overtaken`). The key is the pool, not the engine object: two engine objects on one pool share its holds, and a statement of one sent while the
- * other's hold is closed would otherwise reach the pool first and save the older value last (outside-voice p15 finding 2). A statement that reaches the pool
- * without a wrapped engine (an engine or caller the shadow does not wrap on the same pool, a connection manager's handle) overtakes it too: the pool gate
- * below sees every statement sent to a gated postgres.js pool (outside-voice p16 finding 1, p17 finding 1, ruling EMBER-lane12:0511-PST).
+ * (`hold_overtaken`). The key is the pool, not the engine object: two engines can share one pool (the module pool, outside-voice p15 finding 2), and a
+ * statement of one sent while the other's hold is closed would otherwise reach the pool first and save the older value last.
  */
 interface RootEntry { hold: StatementHold; opened: boolean; overtake: () => void }
 const rootHolds = new WeakMap<object, Set<RootEntry>>();
@@ -133,11 +131,7 @@ export function registerRootHold(engine: object, hold: StatementHold, onOvertake
  * caller's statement is queued behind them; none when nothing is held. Never throws.
  */
 export function overtakeRoot(engine: object): StatementHold | undefined {
-  return overtakeKey(rootKey(engine));
-}
-
-function overtakeKey(key: object): StatementHold | undefined {
-  const set = rootHolds.get(key);
+  const set = rootHolds.get(rootKey(engine));
   if (!set || set.size === 0) return undefined;
   let behind: StatementHold | undefined;
   for (const entry of [...set]) {
@@ -153,125 +147,11 @@ function overtakeKey(key: object): StatementHold | undefined {
  * statements when its own preimage read ends, which can be before the older hold opens, so the older write would be saved last.
  */
 export function rootHoldBusy(engine: object): boolean {
-  return busyKey(rootKey(engine));
-}
-
-function busyKey(key: object): boolean {
-  const set = rootHolds.get(key);
+  const set = rootHolds.get(rootKey(engine));
   if (!set) return false;
   for (const entry of set) if (!entry.opened || !holdIdle(entry.hold)) return true;
   return false;
 }
-
-/**
- * The pool gate (ruling EMBER-lane12:0511-PST, design guard EMBER-lane12:0523-PST). A root hold sits in front of a wrapped engine's driver handle, but other
- * code reaches the same postgres.js pool without it: an engine the shadow does not wrap (every engine connected without a pool of its own shares db.ts's
- * module pool), a caller of db.ts `getConnection`, a connection manager's `read()` handle. A statement sent that way while a root hold is closed used to reach
- * the pool first, so the older value was saved last (outside-voice p16 finding 1, p17 finding 1). The gate sees every statement sent to a gated pool, whoever
- * sends it: postgres.js sends each query through `Query.prototype.handle` (first await, `execute`, `forEach`, `cursor`), and a query of the pool, of a
- * transaction or savepoint begun on it and of a connection reserved from it all carry the pool's one `canceller`. A statement sent while a root hold of the
- * pool is closed or still sending overtakes it as a wrapped caller's does (`overtakeRoot`); one sent by the sampled write's own call through the pool's own
- * handler (a path that skips the wrapped engine's handle) waits in the write's hold instead, in order. A statement sent while no root hold of the pool is
- * closed or sending is not touched (guard 2), nor is a statement the shadow's own reads send (`shadowRead`), a statement already routed through a hold, or a
- * statement of a pool the gate was never given (the shadow's own read pool, a connection's internal type and setup queries, which carry no canceller).
- * The hook is installed when a sampler first gates a pool and removed when the last sampler that gated one stops (guard 1); it is written against the
- * postgres.js release in vendor/postgres (POSTGRES_JS_PINNED, pinned by test/shadow-pool-gate.test.ts), and a pool whose queries do not have the shape it
- * relies on is not gated: a sampled write on it is then not held and not compared (write-capture.ts `pool_ungated`).
- */
-export const POSTGRES_JS_PINNED = '3.4.9';
-/** Set while the shadow's own reads run (a preimage read, a read-back): what they send is never gated. */
-export const shadowRead = new AsyncLocalStorage<true>();
-interface PoolGate { key: object; send: Function }
-let gates = new WeakMap<Function, PoolGate>(); // by the pool's canceller
-const ownSends = new WeakSet<Function>(); // handlers holdQuery set: the query is already routed through a hold
-const hooks: Array<{ proto: object; original: Function; installed: Function }> = [];
-let gateRefs = 0;
-const PROBE = Object.assign(['select 1'], { raw: ['select 1'] });
-type QueryShape = Promise<unknown> & { executed?: unknown; handler?: unknown; canceller?: unknown };
-
-/** The pool's handle and canceller, from a query that is built and never sent (nothing reaches the database), when it has the shape the gate relies on. */
-function probePool(pool: Function): { proto: object; gate: { canceller: Function; send: Function } } | null {
-  let q: QueryShape;
-  try { q = Reflect.apply(pool, undefined, [PROBE]) as QueryShape; } catch { return null; } // silent-read-ok: a pool that cannot build a query is not gated, and its sampled writes are not compared (pool_ungated)
-  if (!(q instanceof Promise) || q.executed !== false || typeof q.handler !== 'function' || typeof q.canceller !== 'function') return null;
-  const proto = Object.getPrototypeOf(q) as object | null;
-  const handle = proto && Object.getOwnPropertyDescriptor(proto, 'handle')?.value;
-  const original = typeof handle === 'function' ? (hooks.find((h) => h.proto === proto)?.original ?? handle) : null;
-  if (!proto || !original || !/this\.executed/.test(String(original)) || !/this\.handler\(this\)/.test(String(original))) return null;
-  return { proto, gate: { canceller: q.canceller, send: q.handler } };
-}
-
-function hookQueries(proto: object): void {
-  if (hooks.some((h) => h.proto === proto)) return;
-  const original = Object.getOwnPropertyDescriptor(proto, 'handle')!.value as Function;
-  const installed = function gatedHandle(this: QueryShape, ...args: unknown[]): unknown { gateQuery(this); return Reflect.apply(original, this, args); };
-  Object.defineProperty(proto, 'handle', { value: installed, writable: true, configurable: true, enumerable: false });
-  hooks.push({ proto, original, installed });
-}
-
-function gateQuery(q: QueryShape): void {
-  try {
-    if (q.executed !== false || typeof q.handler !== 'function' || ownSends.has(q.handler) || typeof q.canceller !== 'function') return;
-    const gate = gates.get(q.canceller);
-    if (!gate || shadowRead.getStore()) return;
-    const store = rootHold.getStore();
-    const own = store && !openedRoots.has(store.hold) && q.handler === gate.send && rootKey(store.engine) === gate.key ? store.hold : undefined;
-    if (!own && !busyKey(gate.key)) return; // guard 2: nothing held on this pool, so the statement goes as it does with sampling off
-    holdQuery(q, () => (own && !openedRoots.has(own) ? own : undefined), () => overtakeKey(gate.key));
-  } catch { /* silent-read-ok: not a read; the shadow never fails a call, so the statement goes as it does with sampling off */ }
-}
-
-/**
- * Gates the postgres.js pools `engine` sends its statements to (its driver handle and its connection manager's open read and direct pools), keyed by the
- * engine's root key. True when every one is gated or `engine` has no postgres.js handle (PGLite: one connection the shadow reaches only through the wrapped
- * engine); false when a pool cannot be gated (not connected, not the shape the gate relies on, or no sampler holds a reference: `acquirePoolGate`).
- */
-export function gatePool(engine: object): boolean {
-  let handle: unknown;
-  try { handle = Reflect.get(engine, 'sql', engine); } catch { return false; } // silent-read-ok: an engine with no connected pool is not gated, and its sampled write is not compared (pool_ungated)
-  if (typeof handle !== 'function') return true; // no postgres.js pool (PGLite's one connection is reached only through the wrapped engine)
-  if (gateRefs === 0) return false; // guard 1: installed only while a sampler holds a reference
-  const key = physicalPool(handle as object);
-  const pools: unknown[] = [key];
-  try {
-    const manager = Reflect.get(engine, 'connectionManager', engine) as { peekReadPool?: () => unknown; peekDirectPool?: () => unknown } | null | undefined;
-    for (const peek of ['peekReadPool', 'peekDirectPool'] as const) {
-      const pool = typeof manager?.[peek] === 'function' ? manager[peek]!() : null;
-      if (typeof pool === 'function' && !pools.includes(pool)) pools.push(pool);
-    }
-  } catch { return false; } // silent-read-ok: a connection manager that cannot be read leaves its pools ungated, and the sampled write is not compared (pool_ungated)
-  for (const pool of pools) {
-    if (typeof pool !== 'function') return false;
-    const probed = probePool(pool);
-    if (!probed) return false;
-    const known = gates.get(probed.gate.canceller);
-    if (known && known.key !== key) return false; // one pool under two keys: its statements could not overtake both
-    hookQueries(probed.proto);
-    if (!known) gates.set(probed.gate.canceller, { key, send: probed.gate.send });
-  }
-  return true;
-}
-
-/** A sampler's reference to the gate (taken when it first gates a pool); the hook is removed when the last one is released. Returns the release function (once). */
-export function acquirePoolGate(): () => void {
-  gateRefs++;
-  let released = false;
-  return () => {
-    if (released) return;
-    released = true;
-    if (--gateRefs > 0) return;
-    for (const h of hooks.splice(0)) {
-      const now = Object.getOwnPropertyDescriptor(h.proto, 'handle')?.value;
-      if (now === h.installed) Object.defineProperty(h.proto, 'handle', { value: h.original, writable: true, configurable: true, enumerable: false });
-    }
-    gates = new WeakMap();
-  };
-}
-
-/** True while the pool gate is installed on at least one postgres.js query prototype (tests). */
-export const poolGateInstalled = (): boolean => hooks.length > 0;
-/** How many sampler references the pool gate holds (tests). */
-export const poolGateRefs = (): number => gateRefs;
 
 /** A postgres.js query not sent yet: it sends itself through `handler` one microtask after it is first awaited or started. */
 function isUnsentQuery(value: unknown): value is Promise<unknown> & { handler: Function & { debug?: unknown } } {
@@ -287,7 +167,6 @@ function holdQuery(q: unknown, holdOf: () => StatementHold | undefined, overtake
     if (!h) { original.call(this, query); return; }
     sendOrQueue(h, () => { original.call(this, query); });
   }, { debug: original.debug });
-  ownSends.add(held);
   q.handler = held;
   return q;
 }

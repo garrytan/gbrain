@@ -225,11 +225,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       expect((await tallyOf(inbox)).comparable).toBe(0);
     }, 60_000);
 
-    // On Postgres the pool gate (statement-hold.ts `gatePool`, ruling EMBER-lane12:0511-PST) also holds what the write's own call sends to the pool past the
-    // wrapped engine, in order, so the sample is read and compared; on PGLite, where nothing gates the raw engine, it is never compared (hold_bypassed).
-    test(ctx.kind === 'postgres'
-      ? 'a sampled write whose statements reach the engine past the wrapper still waits for its preimage on Postgres (the pool gate holds them), so its full sample is sent, and the write goes through'
-      : 'a sampled write whose statements reach the engine past the hold (it settles before its preimage is read) is never compared (hold_bypassed), and the write goes through', async () => {
+    test('a sampled write whose statements reach the engine past the hold (it settles before its preimage is read) is never compared (hold_bypassed), and the write goes through', async () => {
       await ctx.reset();
       const engine = primary();
       // The member calls the raw engine, not the sampler's facade: its statements are not held, so it ends while the shadow's (slowed) preimage read still runs.
@@ -245,12 +241,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
         await wrapped.putPage('people/bypass-example', page('Bypass Example'));
         expect(await engine.getPage('people/bypass-example')).not.toBeNull();
         await until(() => inbox.length >= 1);
-        if (ctx.kind === 'postgres') {
-          expect(inbox.map((e) => [e.outcome, e.reason])).toEqual([[undefined, undefined]]); // a full sample: preimage and read-back
-          const sample = inbox[0] as unknown as { pre: { pages: unknown[] }; post: { pages: Array<{ slug: string }> } };
-          expect(sample.pre.pages).toEqual([]); // the preimage was read before the write's statements went out: the page was not there yet
-          expect(sample.post.pages.map((p) => p.slug)).toEqual(['people/bypass-example']);
-        } else expect(inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'hold_bypassed']]);
+        expect(inbox.map((e) => [e.outcome, e.reason])).toEqual([['uncomparable', 'hold_bypassed']]);
       } finally { put.mockRestore(); tx.mockRestore(); }
     }, 60_000);
 

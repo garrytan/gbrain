@@ -3,7 +3,8 @@
  * through `wrap`: a write outside the pilot is sent as a bare `capability_missing` count by family; a pilot write outside a
  * transaction first copies the rows it touches from the primary in one snapshot (an awaited read, sampled writes only, bounded
  * and fail-open like the follower's own pre-read), runs untouched, and then, off the request path, reads the changed rows back
- * and sends the sample. Nothing here changes a write's outcome or fails it.
+ * and sends the sample. Nothing here changes a write's outcome or fails it. On Postgres a pilot write is not sampled at all
+ * (POSTGRES_SAMPLING_OFF): it runs as with sampling off and is counted uncomparable.
  */
 import type { BrainEngine } from '../core/engine.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
@@ -16,7 +17,7 @@ import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, 
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
-import { acquirePoolGate, closeHold, closeHoldInOrder, gatePool, holdIdle, newHold, plainArgs, registerRootHold, rootHold, rootHoldBusy, shadowRead, type StatementHold } from './statement-hold.ts';
+import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, registerRootHold, rootHold, rootHoldBusy, type StatementHold } from './statement-hold.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
@@ -392,6 +393,24 @@ const keep = (name: string, result: unknown): Kept | undefined => {
   try { return { said: writeReturn(name, result), revision: name === 'putPage' ? (result as { knowledge_revision?: unknown } | null | undefined)?.knowledge_revision : undefined }; } catch { return undefined; } // the shadow never fails a write
 };
 
+/**
+ * Write sampling is off on Postgres (ruling EMBER-lane12:0658-PST). A sampled write held its own statements until its preimage was read, and a later write on the
+ * same database that the hold did not see (a raw or reserved connection of the same pool, a pool opened later, an engine the shadow does not wrap) could save first,
+ * so the primary kept the older value (outside-voice p18 findings 1 to 3; the race is on master since 95bcae66d68b9e1ee239c99498e385fdb3eb580c, #10350). A sampled
+ * pilot write on Postgres now runs when it is called, exactly as with sampling off, and is counted uncomparable (`postgres_sampling_off`): nothing is held, deferred
+ * or read before it, so Postgres write coverage is 0 until an order-safe capture lands. Tests turn Postgres sampling back on (samplePostgresWritesForTests) to keep
+ * the comparison itself tested; nothing in src/ does (test/shadow-write-order-switch.test.ts).
+ */
+export const POSTGRES_SAMPLING_OFF = 'postgres_sampling_off';
+let postgresWritesSampled = false;
+/** Tests only: samples Postgres writes again, with the hold that can reorder them (POSTGRES_SAMPLING_OFF). */
+export function samplePostgresWritesForTests(on: boolean): void { postgresWritesSampled = on; }
+/** Whether a sampled write on this engine runs unsampled (POSTGRES_SAMPLING_OFF); in a transaction, the engine that opened it decides. */
+const samplingOff = (engine: unknown): boolean => {
+  if (postgresWritesSampled) return false;
+  try { return hasCapability(engine as BrainEngine, 'postgres_admin'); } catch { return true; } // silent-read-ok: an engine whose capabilities cannot be read is never held
+};
+
 /** `unsaid` is shared by a sampler and its forks: a loss one of them could not record rides on the next line any of them sends. */
 export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []): WriteSampler {
   const random = o.random ?? Math.random;
@@ -416,22 +435,13 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     } catch { /* the shadow never fails a write */ }
   };
   const uncomparable = (op: string, reason: string): void => send({ t: 'write', op, outcome: 'uncomparable', reason });
-  /**
-   * This sampler's reference to the pool gate (statement-hold.ts `gatePool`): taken when it first holds a write, released by settle() once none of its root holds
-   * is closed (guard 1 of EMBER-lane12:0523-PST: the hook is installed only while a shadow samples writes). A write held after settle() takes it again until its hold opens.
-   */
-  let gateRelease: (() => void) | undefined;
-  let gateHolds = 0;
-  let gateStopping = false;
-  const gateOf = (engine: BrainEngine): boolean => { gateRelease ??= acquirePoolGate(); return gatePool(engine); };
-  const maybeReleaseGate = (): void => { if (gateStopping && gateHolds === 0 && gateRelease) { gateRelease(); gateRelease = undefined; } };
   /** Read-backs still running; `abandoned` is set when settle() has counted one, so it sends nothing later (a sample is counted once). */
   const reading = new Set<{ abandoned: boolean; done: Promise<void> }>();
   /** Off the request path, and nothing in it may escape: an encode that throws (a segmented page's body getters) is one more uncomparable sample. */
   /** `own`: how much the sampled write itself moves the write counter (one follow batch; none in a transaction the follower does not see), so only a move beyond it is another write. */
   const readBackAndSend = (engine: BrainEngine, name: string, args: unknown[], encoded: unknown[], targets: PageRef[], pre: PreImage, kept: Kept | undefined, before: number | undefined, then: unknown[][] = [], pin?: Pin, own = 1): void => {
     const sample = { abandoned: false, done: Promise.resolve() };
-    sample.done = shadowRead.run(true, async () => { // the shadow's own reads: never gated (statement-hold.ts `shadowRead`)
+    sample.done = (async () => {
       try {
         if (!kept) throw new Error('result_unreadable');
         const result = { knowledge_revision: kept.revision };
@@ -447,7 +457,7 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         const moved = fence === undefined ? counterMoved : fence !== 'clear' || pinMoved || (pin === undefined && counterMoved);
         if (!sample.abandoned) send({ t: 'write', op: name, v: WRITE_SAMPLE_FORMAT, producer_adapter_version: SHADOW_ADAPTER_VERSION, args: encoded, ...(ID_TARGET_WRITES.has(name) ? { targets } : {}), pre, post: encodeValue(back), moved, ...kept.said, ...(then.length ? { then: then.map((a) => encodeArgs(a, { left: CAPTURE_BUDGET_BYTES })) } : {}) });
       } catch { if (!sample.abandoned) uncomparable(name, 'readback_failed'); }
-    });
+    })();
     reading.add(sample); void sample.done.finally(() => reading.delete(sample));
   };
   /** Runs `body` off the request path as a tracked read-back: settle() waits for it, and once it is abandoned (`alive` false) it sends nothing. */
@@ -509,13 +519,13 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     try { value = run(); } catch (error) { void closing.then((open) => open()); s.bad = 'primary_write_failed'; throw error; }
     const { outcome } = watch(name, value, args, text, () => !opened);
     let pre: PreImage | undefined;
-    const read = shadowRead.run(true, async () => { // the shadow's own read: never gated (statement-hold.ts `shadowRead`)
+    const read = (async () => {
       const open = await closing;
       try {
         pre = await readPreimage(scope.root, name, targets, undefined, tx, undefined, false, deadline);
         if (temporalLinkWrite(name, seen, targets, pre, isTemporalLinkType)) { s.bad ??= 'temporal_state'; pre = undefined; }
       } catch (error) { s.bad ??= reasonOf(error); pre = undefined; } finally { opened = true; open(); } // the savepoint is rolled back by now: the held statements go out after it
-    });
+    })();
     const call = { name: 'shadow-sample', callback: false, done: Promise.resolve() };
     call.done = (async () => {
       await read;
@@ -529,26 +539,22 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
     return value;
   };
   /**
-   * A pilot write outside a transaction. It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
+   * A pilot write outside a transaction, on an engine whose writes are sampled (PGLite, or Postgres in tests: POSTGRES_SAMPLING_OFF). It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
    * until its preimage is read in a read-only snapshot of its own, or the preimage timeout passes (the sample is then not compared). Other callers are never held:
    * a statement another caller sends through the same engine while the hold is closed opens it at once (statement-hold.ts `overtakeRoot`, ruling
-   * EMBER-lane12:0108-PST), so the held statements go first, in order, and the sample is not compared (`hold_overtaken`). So does a statement sent to the same
-   * postgres.js pool past the wrapped engine (statement-hold.ts `gatePool`, ruling EMBER-lane12:0511-PST): an engine or caller the shadow does not wrap, a
-   * connection manager's handle. A pool the gate cannot see is not held, and the sample is not compared (`pool_ungated`).
+   * EMBER-lane12:0108-PST), so the held statements go first, in order, and the sample is not compared (`hold_overtaken`).
    */
   const atRoot = (engine: BrainEngine, name: string, args: unknown[], run: () => unknown): unknown => {
     let kept: { encoded: unknown[]; text: string; seen: unknown[] };
     try { kept = capture(args); } catch (error) { uncomparable(name, reasonOf(error)); return run(); }
     const { encoded, text, seen } = kept;
     if (!knownOptions(name, seen)) { uncomparable(name, 'unknown_option'); return run(); }
-    if (!gateOf(engine)) { uncomparable(name, 'pool_ungated'); maybeReleaseGate(); return run(); }
     const hold = newHold();
     const close = closeHold(hold);
     let opened = false;
     let overtaken = false;
     const settled = registerRootHold(engine, hold, () => { overtaken = true; open(); });
-    gateHolds++;
-    const open = (): void => { if (!opened) { opened = true; gateHolds--; settled(); close(); maybeReleaseGate(); } };
+    const open = (): void => { opened = true; settled(); close(); };
     const before = o.generation?.();
     let value: unknown;
     try { value = rootHold.run({ engine, hold }, run); } catch (error) { open(); uncomparable(name, 'primary_write_failed'); throw error; }
@@ -559,11 +565,11 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       const signal = { aborted: false };
       let pre: PreImage; let targets: PageRef[] = [];
       try {
-        pre = await timeout(shadowRead.run(true, async () => { // the shadow's own read: never gated (statement-hold.ts `shadowRead`)
+        pre = await timeout((async () => {
           targets = await targetsOf(engine, name, seen);
           if (targets.length > MAX_PRE_PAGES) throw new Error('preimage_too_large'); // refused before any preimage read: the read-back looks at every named page
           return readPreimage(engine, name, targets, signal, undefined, undefined, false, deadline);
-        }), ms, () => { signal.aborted = true; open(); });
+        })(), ms, () => { signal.aborted = true; open(); });
         if (temporalLinkWrite(name, seen, targets, pre, isTemporalLinkType)) throw new Error('temporal_state');
       } catch (error) {
         open();
@@ -594,8 +600,6 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
       for (const r of reading) { r.abandoned = true; if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned'); } // not sent later
       reading.clear();
       for (const reason of unsaid.splice(0)) if (!o.lost?.(reason) && !o.refuse?.(1)) unsaid.push(reason); // the final handoff, whether or not another sample comes
-      gateStopping = true;
-      maybeReleaseGate(); // or when the last closed root hold opens
     },
     wrap(name, fn, ctx) {
       const kind = memberKind(name);
@@ -606,6 +610,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         try { sampled = o.active() && random() < rate && ctx.mayWrite(name, args); } catch { /* not sampled */ }
         if (!sampled) return run();
         if (!PILOT_WRITES.has(name)) { send({ t: 'write', op: name, outcome: 'capability_missing', family: writeFamily(name, sampledStatements(name, args)) }); return run(); }
+        // Off on Postgres: the write runs as with sampling off; nothing is held, deferred or read before it (POSTGRES_SAMPLING_OFF).
+        if (samplingOff(ctx.scope ? (ctx.scope as Scope).root : ctx.engine)) { uncomparable(name, POSTGRES_SAMPLING_OFF); return run(); }
         // Write sampling is off inside transactions: the write runs as with sampling off, nothing it sends is held, and its arguments are not read.
         if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
         // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.

@@ -30,7 +30,7 @@ import { writeGeneration } from '../../src/shadow/attach.ts';
 import { ShadowFollower } from '../../src/shadow/follower.ts';
 import { newMirrorCounters } from '../../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../../src/shadow/wrapper.ts';
-import { createWriteSampler } from '../../src/shadow/write-capture.ts';
+import { samplePostgresWritesForTests, createWriteSampler } from '../../src/shadow/write-capture.ts';
 import { createWriteComparer } from '../../src/shadow/write-compare-child.ts';
 import { MAX_PRE_LINKS, STATE_COLUMNS, WRITE_SAMPLE_FORMAT, type WriteEvent } from '../../src/shadow/write-compare.ts';
 import { fillSeedFixture } from '../helpers/shadow-seed-fixture.ts';
@@ -44,6 +44,9 @@ import postgres from '#postgres';
 import { randomUUID } from 'node:crypto';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+// These cases test the Postgres write comparison itself, which ships off (POSTGRES_SAMPLING_OFF); the switch is put back after this file.
+beforeAll(() => samplePostgresWritesForTests(true));
+afterAll(() => samplePostgresWritesForTests(false));
 
 // The child opens its epoch with the real build inputs, read with the addon override inside `withEnv`; the status read after it runs outside
 // that env. This file is not about the running-build comparison (test/shadow-epoch-running-build.test.ts pins it), so the manifest counts as current.
@@ -1092,9 +1095,10 @@ const BURST_IN_FLIGHT = 4;
     };
     expect(lost).toEqual({ pipe_unflushed: 0, pipe_unflushed_nonqualifying: 0, line_unreadable: 0, child_exit_deadline: 0 });
     expect(owedLeft()).toEqual([]);
-    // put_page writes its page (and the links effect its links) in a transaction, so each page write arrives as an in_transaction booking (ruling 0055 C;
-    // master compared them): every one of them reached the tally.
-    expect(w.uncomparable_by_reason?.in_transaction ?? 0).toBeGreaterThanOrEqual(PAGES);
+    // The serve process is a real build, so no Postgres write is sampled (POSTGRES_SAMPLING_OFF; the test switch cannot reach a subprocess): each page
+    // write arrives as a postgres_sampling_off booking (master compared them; before the ruling, in_transaction): every one of them reached the tally.
+    expect(w.uncomparable_by_reason?.postgres_sampling_off ?? 0).toBeGreaterThanOrEqual(PAGES);
+    expect(w.uncomparable_by_reason?.in_transaction ?? 0).toBe(0);
   }, 300_000);
 
   // A longer burst with several page writes in flight at once: about 40 write samples per put_page, so some 10,000 samples reach the child
@@ -1132,6 +1136,6 @@ const BURST_IN_FLIGHT = 4;
     };
     expect(lost).toEqual({ pipe_unflushed: 0, pipe_unflushed_nonqualifying: 0, line_unreadable: 0, child_exit_deadline: 0 });
     expect(owedLeft()).toEqual([]);
-    expect((w.uncomparable_by_reason?.in_transaction ?? 0) - (before.uncomparable_by_reason?.in_transaction ?? 0)).toBeGreaterThanOrEqual(BURST_PAGES); // each page write's booking arrived (master: comparable grew)
+    expect((w.uncomparable_by_reason?.postgres_sampling_off ?? 0) - (before.uncomparable_by_reason?.postgres_sampling_off ?? 0)).toBeGreaterThanOrEqual(BURST_PAGES); // each page write's booking arrived (master: comparable grew; a real build samples no Postgres write)
   }, 300_000);
 });
