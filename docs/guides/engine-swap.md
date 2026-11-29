@@ -614,7 +614,11 @@ accept the run's probe token, run its brain in multi-user mode and serve the sto
 exist in the new store before the switch, so the run makes its own: the run writes one short-lived probe token into
 the Rust store after the final check and before the store's write fence goes up (the fence refuses every store write
 but the swap run's own, so a resumed run mints it as the run); it is removed once the fence is lifted, or at once
-when the check fails. The token is named `engine-swap-probe-<run id>`,
+when the check fails. The probe token is read-only and is not an owner server token: the brain server lets it read
+the brain id and refuses every other call `permission_denied` (reason `probe_only`), so it cannot write, read pages or
+make, list or revoke tokens. A brain server older than this release does not know it and refuses it (`token_not_owner`),
+so the check fails `refused`, the run restores the old engine and writes stay there; upgrade the brain server, then run
+the swap again. The plan names this loss for a served destination. The token is named `engine-swap-probe-<run id>`,
 expires within minutes, is never printed or written to the run record, and failback never carries it (or the store's
 owner token lists) back to the old engine. If the run cannot remove it, it prints the `gbrain auth revoke` command to
 run. If the server's certificate is signed by a private CA, the file in `GBRAIN_RUST_SERVER_TLS_CERT` must also hold that

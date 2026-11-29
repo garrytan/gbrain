@@ -1,20 +1,30 @@
 /**
  * The swap run's brain server probe token (lane L5, B1 run half). The plan's gate refuses a brain with an active access
- * token on the primary, and the shadow seed copies no token, so no owner server token exists in the Rust store at the
- * cutover and the brain server check (served-probe.ts) could never pass. After the final check and before the switch,
- * the run mints one owner server token named `engine-swap-probe-<run id>` in the Rust store (served/owner-token.ts),
- * with a short expiry in `rust_server.owner_token_expires` as a backstop. The token value stays in this process's
+ * token on the primary, and the shadow seed copies no token, so no token the brain server accepts exists in the Rust
+ * store at the cutover and the brain server check (served-probe.ts) could never pass. After the final check and before
+ * the switch, the run mints one probe token named `engine-swap-probe-<run id>` in the Rust store: a read-scope legacy
+ * token with no other grant, whose id and expiry are one entry of `rust_server.probe_token_ids` (served/auth.ts). The
+ * brain server gives its connection the hello and `readPersistenceBrainId` only and refuses every other call, and
+ * refuses the token past its expiry. It is never an owner server token. The token value stays in this process's
  * memory: it is never printed, never written to the run record and never put in an error.
  *
  * The run removes it as soon as the probe ends, on the success path and on the restore path: the row is revoked and
- * its id leaves both owner config keys (a key left empty is removed, so the store's config is as the final check read
- * it). A killed run leaves at most an expired token; its resume, or the next mint for the run, removes it first.
- * Failback never carries the two keys to the old engine (failback-read.ts `FAILBACK_LOCAL_CONFIG`), and it never
- * carries access tokens at all.
+ * its entry leaves the probe key (a key left empty is removed, so the store's config is as the final check read it).
+ * The revoke and the key update run in one transaction. A killed run leaves at most an expired token; its resume, or
+ * the next mint for the run, removes it first. Removal also drops the run's ids from the two owner token keys, where
+ * an earlier release listed its probe tokens. Failback never carries these keys to the old engine (failback-read.ts
+ * `FAILBACK_LOCAL_CONFIG`), and it never carries access tokens at all.
+ *
+ * A brain server older than this release does not know the probe key, so it refuses the probe token
+ * (`token_not_owner`): the served check fails and the run restores the old engine's authority (fail closed).
  */
 import type { BrainEngine } from '../engine.ts';
-import { OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY, ownerTokenExpiries, ownerTokenIds } from '../rust-engine/served/auth.ts';
-import { mintOwnerServerToken } from '../rust-engine/served/owner-token.ts';
+import { generateToken, hashToken } from '../utils.ts';
+import { insertUnifiedToken } from '../token-mint.ts';
+import {
+  OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY, PROBE_TOKEN_IDS_CONFIG_KEY, ownerTokenExpiries, ownerTokenIds,
+  probeTokenExpiries,
+} from '../rust-engine/served/auth.ts';
 import { SERVED_PROBE_WINDOW_MS } from './served-probe.ts';
 
 export const PROBE_TOKEN_PREFIX = 'engine-swap-probe-';
@@ -31,27 +41,64 @@ export interface ProbeCredential {
   remove(runId: string): Promise<void>;
 }
 
-/** Revokes every active probe token of `runId` and drops their ids from the owner config keys. */
+function sortedObject(map: Map<string, number>): string {
+  return JSON.stringify(Object.fromEntries([...map].sort(([a], [b]) => (a < b ? -1 : 1))));
+}
+
+/** Writes `map` to `key`, or removes the key when the map is empty. */
+async function writeMap(engine: BrainEngine, key: string, map: Map<string, number>): Promise<void> {
+  if (map.size) await engine.setConfig(key, sortedObject(map));
+  else await engine.unsetConfig(key);
+}
+
+/**
+ * Revokes every active probe token of `runId` and drops their ids from the probe key and from both owner token keys,
+ * in one transaction, so the revoke never commits without the key update.
+ */
 export async function removeProbeTokens(engine: BrainEngine, runId: string): Promise<string[]> {
-  const ids = await engine.revokeAccessTokensNamed(probeTokenName(runId));
-  if (!ids.length) return ids;
-  const owners = await ownerTokenIds(engine);
-  if (ids.some(id => owners.delete(id))) {
-    if (owners.size) await engine.setConfig(OWNER_TOKEN_IDS_CONFIG_KEY, JSON.stringify([...owners].sort()));
-    else await engine.unsetConfig(OWNER_TOKEN_IDS_CONFIG_KEY);
-  }
-  const expiries = await ownerTokenExpiries(engine);
-  if (expiries && ids.some(id => expiries.delete(id))) {
-    if (expiries.size) await engine.setConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY, JSON.stringify(Object.fromEntries([...expiries].sort(([a], [b]) => (a < b ? -1 : 1)))));
-    else await engine.unsetConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY);
-  }
-  return ids;
+  return await engine.transaction(async tx => {
+    const ids = await tx.revokeAccessTokensNamed(probeTokenName(runId));
+    if (!ids.length) return ids;
+    const probes = await probeTokenExpiries(tx);
+    if (probes && ids.some(id => probes.delete(id))) await writeMap(tx, PROBE_TOKEN_IDS_CONFIG_KEY, probes);
+    const owners = await ownerTokenIds(tx);
+    if (ids.some(id => owners.delete(id))) {
+      if (owners.size) await tx.setConfig(OWNER_TOKEN_IDS_CONFIG_KEY, JSON.stringify([...owners].sort()));
+      else await tx.unsetConfig(OWNER_TOKEN_IDS_CONFIG_KEY);
+    }
+    const expiries = await ownerTokenExpiries(tx);
+    if (expiries && ids.some(id => expiries.delete(id))) await writeMap(tx, OWNER_TOKEN_EXPIRES_CONFIG_KEY, expiries);
+    return ids;
+  });
+}
+
+/**
+ * Mints a probe token named `name` that works until `expiresAt` (epoch ms, required): the token row and its entry in
+ * the probe key commit in one transaction.
+ */
+export async function mintProbeToken(engine: BrainEngine, name: string, expiresAt: number): Promise<{ token: string; id: string }> {
+  if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) throw new Error('a probe token needs its expiry time');
+  return await engine.transaction(async tx => {
+    // Made inside the transaction, so a rerun of it mints a fresh value.
+    const token = generateToken('gbrain_');
+    const [row] = await insertUnifiedToken(tx, {
+      name, tokenHash: hashToken(token), scopes: ['read'],
+      grant: { sources: { kind: 'default' }, takesHolders: null, allowedOperations: null },
+    });
+    const id = String(row!.id);
+    const probes = await probeTokenExpiries(tx);
+    // An unreadable list refuses every probe token; overwriting it would hide what made it unreadable.
+    if (!probes) throw new Error(`the brain config key ${PROBE_TOKEN_IDS_CONFIG_KEY} does not parse`);
+    probes.set(id, expiresAt);
+    await writeMap(tx, PROBE_TOKEN_IDS_CONFIG_KEY, probes);
+    return { token, id };
+  });
 }
 
 /** Removes any token an earlier, killed attempt of the run left, then mints the run's probe token on `engine`. */
 export async function mintProbeTokenOn(engine: BrainEngine, runId: string, expiresAt: number): Promise<{ token: string }> {
   await removeProbeTokens(engine, runId);
-  const { token } = await mintOwnerServerToken(engine, probeTokenName(runId), { expiresAt });
+  const { token } = await mintProbeToken(engine, probeTokenName(runId), expiresAt);
   return { token };
 }
 

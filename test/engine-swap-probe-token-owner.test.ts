@@ -3,9 +3,10 @@
  * src/core/rust-engine/swap-run.ts, src/commands/engine-swap.ts `defaultProbeTokenCall`).
  *
  * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
- * Fails on: a probe token the fence refuses (the run could never check its brain server), a mint for a run that does
- * not hold the fence, a run mark that lets another write through, a remote caller that mints or removes the token
- * (in process or over the owner socket).
+ * Fails on: a probe token the fence refuses (the run could never check its brain server), a probe token minted as an
+ * owner token (full owner scopes for a brain id check), a probe key left behind after the removal, a mint with no
+ * expiry, a mint for a run that does not hold the fence, a run mark that lets another write through, a remote caller
+ * that mints or removes the token (in process or over the owner socket).
  */
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
@@ -19,7 +20,7 @@ import { engineSwapProbeToken } from '../src/core/rust-engine/swap-probe-token-o
 import { withSwapRun } from '../src/core/rust-engine/swap-run.ts';
 import { defaultProbeTokenCall, defaultStoreFence } from '../src/commands/engine-swap.ts';
 import { probeTokenName } from '../src/core/engine-swap/probe-token.ts';
-import { authenticateToken, OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
+import { authenticateToken, OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY, PROBE_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import type { OperationError } from '../src/core/ops/contract.ts';
 
@@ -64,9 +65,17 @@ const probeRows = async (engine: RustEngine, runId: string) =>
     const w = await ownerAndClient('fenced');
     try {
       await defaultStoreFence(w.dir, { env: ADDON_ENV })('install', 'run-a');
-      const minted = await defaultProbeTokenCall(w.client, 'mint', 'run-a', soon());
+      const expiresAt = soon();
+      const minted = await defaultProbeTokenCall(w.client, 'mint', 'run-a', expiresAt);
       expect(minted?.token).toMatch(/^gbrain_/);
-      expect(await authenticateToken(w.owner, minted!.token)).toMatchObject({ kind: 'owner_token' });
+      const who = await authenticateToken(w.owner, minted!.token);
+      expect(who).toMatchObject({ kind: 'probe_token', expiresAt });
+      const [row] = await probeRows(w.owner, 'run-a');
+      expect(row!.scopes).toEqual(['read']);
+      expect(JSON.parse((await w.owner.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY))!)).toEqual({ [row!.id]: expiresAt });
+      // It is never an owner token: the owner keys stay empty the whole time.
+      expect(await w.owner.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
+      expect(await w.owner.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
       // The run's mark stayed with its own calls: the owner's other writes, and the client's, are still refused.
       expect(await codeOf(w.owner.putPage('notes/during', page('during')))).toBe('engine_swap_write_fenced');
       expect(await codeOf(w.client.setConfig('k', 'v'))).toBe('engine_swap_write_fenced');
@@ -74,8 +83,28 @@ const probeRows = async (engine: RustEngine, runId: string) =>
       const rows = await probeRows(w.owner, 'run-a');
       expect(rows.length).toBe(1);
       expect(rows[0]!.revoked_at).not.toBeNull();
+      expect(await w.owner.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
       expect(await w.owner.getConfig(OWNER_TOKEN_IDS_CONFIG_KEY)).toBeNull();
       expect(await w.owner.getConfig(OWNER_TOKEN_EXPIRES_CONFIG_KEY)).toBeNull();
+    } finally {
+      await w.close();
+    }
+  }, 60_000);
+
+  test('a mint with no expiry is refused and makes no token, and a second mint replaces the first', async () => {
+    const w = await ownerAndClient('expiry');
+    try {
+      await defaultStoreFence(w.dir, { env: ADDON_ENV })('install', 'run-e');
+      expect(await codeOf(defaultProbeTokenCall(w.client, 'mint', 'run-e'))).toContain('a mint needs its expiry time');
+      expect(await probeRows(w.owner, 'run-e')).toEqual([]);
+      expect(await w.owner.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY)).toBeNull();
+      const first = await defaultProbeTokenCall(w.client, 'mint', 'run-e', soon());
+      const second = await defaultProbeTokenCall(w.client, 'mint', 'run-e', soon());
+      await expect(authenticateToken(w.owner, first!.token)).rejects.toThrow();
+      expect(await authenticateToken(w.owner, second!.token)).toMatchObject({ kind: 'probe_token' });
+      const live = (await probeRows(w.owner, 'run-e')).filter(r => r.revoked_at === null);
+      expect(live.length).toBe(1);
+      expect(Object.keys(JSON.parse((await w.owner.getConfig(PROBE_TOKEN_IDS_CONFIG_KEY))!))).toEqual([live[0]!.id]);
     } finally {
       await w.close();
     }

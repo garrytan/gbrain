@@ -25,7 +25,7 @@ import { runEngineSwap, runProber, type EngineSwapCliDeps } from '../src/command
 import type { ProbeWindow, ServedProbeInput, ServedProbeVerdict } from '../src/core/engine-swap/served-probe.ts';
 import type { RouteProber } from '../src/core/engine-swap/route.ts';
 import { configDestination, type SwapDestinationProbe } from '../src/core/engine-swap/destination.ts';
-import { plannedProbeTarget } from '../src/core/engine-swap/served-probe.ts';
+import { OLDER_SERVER_PROBE_LOSS, plannedProbeTarget } from '../src/core/engine-swap/served-probe.ts';
 import { readStoreBrainId, swapStoreDir } from '../src/shadow/store-identity.ts';
 import type { ShadowStatus } from '../src/core/engine-swap/readiness.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -395,6 +395,16 @@ describe('engine swap --plan reads the destination from this host\'s configurati
     expect(accepted.plan.write_pause.basis).toBe(`${single.plan.write_pause.basis}, then up to 60 s waiting for the brain server at gbrain+tls://${at}`);
     expect(single.plan.write_pause.basis).not.toContain('brain server');
     expect((await run({ env: serving(), text: true })).stdout).toContain(`Expected write pause: about ${accepted.plan.write_pause.seconds} s (`);
+  });
+
+  test('a plan that will check a brain server names the older-server probe loss; others name none', async () => {
+    const accepted = await run({ env: serving() });
+    const single = await run({ hosts: 1, env: { HOME: home } });
+    expect(accepted.plan.served_probe_known_losses).toEqual([OLDER_SERVER_PROBE_LOSS]);
+    expect(OLDER_SERVER_PROBE_LOSS).toContain('older than this release');
+    expect(OLDER_SERVER_PROBE_LOSS).toContain('upgrade the brain server');
+    expect(single.plan.served_probe_known_losses).toBeUndefined();
+    expect((await run({ env: serving(), text: true })).stdout).toContain(`Brain server check, known loss: ${OLDER_SERVER_PROBE_LOSS}`);
   });
 
   test('config evidence that does not count leaves a single-host plan\'s JSON and hash as before', async () => {
