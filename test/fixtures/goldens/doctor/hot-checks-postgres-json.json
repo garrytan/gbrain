@@ -1429,7 +1429,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 199/199 public tables",
+            "message": "RLS enabled on 201/201 public tables",
             "name": "rls",
             "status": "ok"
           },
@@ -1481,14 +1481,14 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1423 column(s) verified against live schema",
+            "message": "1469 column(s) verified against live schema",
             "name": "schema_columns",
             "status": "ok"
           },
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 199 table(s) the applied migrations create exist.",
+            "message": "All 201 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "status": "ok"
           },
@@ -2546,18 +2546,6 @@
           {
             "category": "brain",
             "details": {
-              "docs": "docs/guides/people-from-chats.md#unsettled-promotes",
-              "pending": 0,
-              "receipts": []
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "Every people promote settled.",
-            "name": "people_promotions_pending",
-            "status": "ok"
-          },
-          {
-            "category": "brain",
-            "details": {
               "docs": "docs/guides/repair.md#explicit-only-repair-kinds",
               "excluded": 0,
               "fenced": 0,
@@ -2918,7 +2906,6 @@
                 "grade_takes",
                 "calibration_profile",
                 "edge_contradictions",
-                "synthesize_people",
                 "drift",
                 "standing_questions",
                 "chronicle",
@@ -4226,6 +4213,17 @@
           {
             "category": "brain",
             "details": {
+              "batches": [],
+              "unapplied": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No batch needs attention and no stored batch answer is waiting more than 3 days.",
+            "name": "model_batches_stuck",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "pages": 0,
               "samples": []
             },
@@ -5241,7 +5239,7 @@
             "category": "meta",
             "details": {
               "counts": {
-                "global": 20,
+                "global": 19,
                 "mixed": 2,
                 "source": 12
               },
@@ -5278,12 +5276,11 @@
                 "sync": "source",
                 "synthesize": "mixed",
                 "synthesize_concepts": "global",
-                "synthesize_people": "global",
                 "unindexed_files": "global"
               }
             },
             "elapsed_ms": "<volatile>",
-            "message": "Phase taxonomy: 12 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
+            "message": "Phase taxonomy: 12 source-scoped, 19 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
             "name": "cycle_phase_scope",
             "status": "ok"
           },
@@ -7153,7 +7150,7 @@
           {
             "category": "ops",
             "elapsed_ms": "<volatile>",
-            "message": "RLS enabled on 199/199 public tables",
+            "message": "RLS enabled on 201/201 public tables",
             "name": "rls",
             "status": "ok"
           },
@@ -7205,14 +7202,14 @@
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "1423 column(s) verified against live schema",
+            "message": "1469 column(s) verified against live schema",
             "name": "schema_columns",
             "status": "ok"
           },
           {
             "category": "meta",
             "elapsed_ms": "<volatile>",
-            "message": "All 199 table(s) the applied migrations create exist.",
+            "message": "All 201 table(s) the applied migrations create exist.",
             "name": "schema_missing_tables",
             "status": "ok"
           },
@@ -8270,18 +8267,6 @@
           {
             "category": "brain",
             "details": {
-              "docs": "docs/guides/people-from-chats.md#unsettled-promotes",
-              "pending": 0,
-              "receipts": []
-            },
-            "elapsed_ms": "<volatile>",
-            "message": "Every people promote settled.",
-            "name": "people_promotions_pending",
-            "status": "ok"
-          },
-          {
-            "category": "brain",
-            "details": {
               "docs": "docs/guides/repair.md#explicit-only-repair-kinds",
               "excluded": 0,
               "fenced": 0,
@@ -8642,7 +8627,6 @@
                 "grade_takes",
                 "calibration_profile",
                 "edge_contradictions",
-                "synthesize_people",
                 "drift",
                 "standing_questions",
                 "chronicle",
@@ -9962,6 +9946,17 @@
           {
             "category": "brain",
             "details": {
+              "batches": [],
+              "unapplied": []
+            },
+            "elapsed_ms": "<volatile>",
+            "message": "No batch needs attention and no stored batch answer is waiting more than 3 days.",
+            "name": "model_batches_stuck",
+            "status": "ok"
+          },
+          {
+            "category": "brain",
+            "details": {
               "pages": 0,
               "samples": []
             },
@@ -10977,7 +10972,7 @@
             "category": "meta",
             "details": {
               "counts": {
-                "global": 20,
+                "global": 19,
                 "mixed": 2,
                 "source": 12
               },
@@ -11014,12 +11009,11 @@
                 "sync": "source",
                 "synthesize": "mixed",
                 "synthesize_concepts": "global",
-                "synthesize_people": "global",
                 "unindexed_files": "global"
               }
             },
             "elapsed_ms": "<volatile>",
-            "message": "Phase taxonomy: 12 source-scoped, 20 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, synthesize_people, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
+            "message": "Phase taxonomy: 12 source-scoped, 19 brain-global, 2 mixed. Source-safe: [lint, backlinks, sync, extract, extract_facts, extract_atoms, recompute_emotional_weight, consolidate, propose_takes, conversation_facts_backfill, enrich_thin, schema-suggest]. Brain-global: [fence_repair, content_repair, unindexed_files, resolve_symbol_edges, synthesize_concepts, grade_takes, calibration_profile, edge_contradictions, claim_conflicts, drift, standing_questions, chronicle, facts_drain, skillopt, embed, orphans, learning_derive, purge, bookkeeping_gc]. Mixed: [synthesize, patterns].",
             "name": "cycle_phase_scope",
             "status": "ok"
           },
