@@ -12,8 +12,9 @@
  * run full consumers, both rows exist, the group still finishes. T1b: two
  * starters within one renewal both start full and doctor reports the
  * persistent overlap once both are older than 30 s; a waiter whose owner
- * disappears promotes within two leases and drains back after the owner has
- * been live for three ticks. Fails on the base branch: no heartbeat table,
+ * stops waits out the restart grace (GST-4230), then promotes and drains back
+ * after the owner has been live for three ticks; a restart inside the grace
+ * hands over with no promotion, and a paused autopilot never promotes. Fails on the base branch: no heartbeat table,
  * no election, and the CLI's own pid stamps the claims whatever the switch.
  * #6543: with the switch on and a serve whose heartbeat renews while it
  * claims nothing, `--no-delegate` runs the sync's own consumer and drains its
@@ -28,7 +29,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import { PersistenceConsumer } from '../../src/core/persistence/consumer.ts';
-import { resetOwnConsumerForTest, WaiterOnlyConsumer } from '../../src/core/persistence/consumer-election.ts';
+import { OWNER_RESTART_GRACE_MS, resetOwnConsumerForTest, WaiterOnlyConsumer } from '../../src/core/persistence/consumer-election.ts';
+import { autopilotOperatorPauseMarkerPath } from '../../src/core/autopilot-paths.ts';
 import { maybeDelegateManagedSyncToServe } from '../../src/commands/sync-delegate.ts';
 import { consumerIdentity, listHostConsumers, resetConsumerIdentityForTest, startConsumerHeartbeat, type ListedConsumer } from '../../src/core/persistence/consumer-heartbeat.ts';
 import { claimOwner, setClaimOwnerForTest } from '../../src/core/persistence/claim-phase.ts';
@@ -240,7 +242,7 @@ describe.skipIf(!hasDatabase())('two consumers on one host (Postgres, #6317)', (
     expect(await listHostConsumers(engine, hostId)).toEqual([]);
   }), 60_000);
 
-  test('T1b: a waiter beside a live owner claims nothing; when the owner goes it promotes within two leases, and drains back after the owner is live for three ticks', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+  test('T1b: a waiter beside a live owner claims nothing; when the owner goes it promotes after the restart grace, and drains back after the owner is live for three ticks', async () => withEnv({ GBRAIN_HOME: home }, async () => {
     await engine.setConfig('persistence.single_consumer', 'true');
     resetWriteSwitches();
     await engine.executeRaw('DELETE FROM persistence_consumers');
@@ -249,8 +251,9 @@ describe.skipIf(!hasDatabase())('two consumers on one host (Postgres, #6317)', (
     let heartbeat = owner();
     await heartbeat.renew();
     const made: PersistenceConsumer[] = [];
+    let clock = Date.now();
     const waiter = new WaiterOnlyConsumer(engine, { engine: 'postgres' }, () => { const c = new PersistenceConsumer(engine, { engine: 'postgres' }, preparePersistedMutation, { hostId, pollMs: 1_000_000, onError: () => {} }); made.push(c); return c; },
-      { kind: 'jobs', hostId, pollMs: 1_000_000, idleMaxMs: 1_000_000, heartbeatEveryMs: 1_000_000, log: () => {} });
+      { kind: 'jobs', hostId, pollMs: 1_000_000, idleMaxMs: 1_000_000, heartbeatEveryMs: 1_000_000, log: () => {}, now: () => clock });
     try {
       waiter.start();
       await waiter.probeTick();
@@ -258,8 +261,12 @@ describe.skipIf(!hasDatabase())('two consumers on one host (Postgres, #6317)', (
       expect(waiter.electedOwner()).toMatchObject({ pid: ownerIdentity.pid, kind: 'serve' });
       expect(made).toHaveLength(0);
       expect((await listHostConsumers(engine, hostId)).map(row => row.pid)).toEqual([ownerIdentity.pid]);
-      // The owner exits (its stop() removes the row): the waiter promotes on its next probe and writes a `promoted` row.
+      // The owner exits (its stop() removes the row): the waiter defers through the restart grace, then promotes and writes a `promoted` row.
       await heartbeat.stop();
+      await waiter.probeTick();
+      expect(waiter.mode).toBe('waiter_only');
+      expect(made).toHaveLength(0);
+      clock += OWNER_RESTART_GRACE_MS;
       await waiter.probeTick();
       expect(waiter.mode).toBe('promoted');
       expect(made).toHaveLength(1);
@@ -279,4 +286,59 @@ describe.skipIf(!hasDatabase())('two consumers on one host (Postgres, #6317)', (
       expect(made).toHaveLength(2);
     } finally { await waiter.stop(); await heartbeat.stop(); }
   }), 60_000);
+
+  test('GST-4230: a serve restart inside the grace hands over with no promotion; an autopilot under the operator pause never promotes', async () => withEnv({ GBRAIN_HOME: home }, async () => {
+    await engine.setConfig('persistence.single_consumer', 'true');
+    resetWriteSwitches();
+    await disposePersistenceConsumer(engine);
+    await engine.executeRaw('DELETE FROM persistence_consumers');
+    const serveAs = (pid: number, nonce: string) => startConsumerHeartbeat(engine, hostId, { kind: 'serve', mode: 'full', identity: { pid, nonce, pid_ns: original.pid_ns }, everyMs: 1_000_000,
+      report: () => ({ restart_required: false, root_barrier_age_ms: null }) });
+    const ownRows = async () => (await listHostConsumers(engine, hostId)).filter(row => row.pid === process.pid);
+    let heartbeat = serveAs(process.pid + 300_000, 'serve-before-restart');
+    await heartbeat.renew();
+    const made: PersistenceConsumer[] = [];
+    const waiter = new WaiterOnlyConsumer(engine, { engine: 'postgres' }, () => { const c = new PersistenceConsumer(engine, { engine: 'postgres' }, preparePersistedMutation, { hostId, pollMs: 1_000_000, onError: () => {} }); made.push(c); return c; },
+      { kind: 'autopilot', hostId, pollMs: 1_000_000, idleMaxMs: 1_000_000, heartbeatEveryMs: 1_000_000, log: () => {} });
+    const marker = autopilotOperatorPauseMarkerPath();
+    try {
+      waiter.start();
+      await waiter.probeTick();
+      expect(waiter.mode).toBe('waiter_only');
+      // The serve restarts: the old process deletes its row on a clean stop, the new one registers under a new pid.
+      await heartbeat.stop();
+      await waiter.probeTick();
+      heartbeat = serveAs(process.pid + 300_001, 'serve-after-restart');
+      await heartbeat.renew();
+      await waiter.probeTick();
+      expect(waiter.mode).toBe('waiter_only');
+      expect(waiter.electedOwner()).toMatchObject({ pid: process.pid + 300_001, kind: 'serve' });
+      expect(made).toHaveLength(0);
+      expect(await ownRows()).toEqual([]);
+      await waiter.stop();
+      await heartbeat.stop();
+      // The resident autopilot, wired by the service, under the operator's pause: a lapsed owner does not promote it.
+      heartbeat = serveAs(process.pid + 300_002, 'serve-lapsing');
+      await heartbeat.renew();
+      setClaimOwnerForTest({ ...originalOwner, kind: 'autopilot' });
+      mkdirSync(join(home, '.gbrain'), { recursive: true });
+      writeFileSync(marker, 'Paused by the operator for an upgrade\n');
+      const resident = startPersistenceConsumer(engine, { engine: 'postgres' }) as WaiterOnlyConsumer;
+      await waitFor(async () => resident.mode === 'waiter_only', { timeoutMs: 30_000, intervalMs: 50, label: 'the autopilot consumer defers to the serve' });
+      await engine.executeRaw("UPDATE persistence_consumers SET renewed_at=now()-interval '61 seconds' WHERE pid=$1", [process.pid + 300_002]);
+      await resident.probeTick(); await resident.probeTick();
+      expect(resident.mode).toBe('waiter_only');
+      expect(await ownRows()).toEqual([]);
+      // The operator resumes: the next probe promotes it.
+      rmSync(marker, { force: true });
+      await resident.probeTick();
+      expect(resident.mode).toBe('promoted');
+      await waitFor(async () => (await ownRows()).some(row => row.mode === 'promoted' && row.kind === 'autopilot'), { timeoutMs: 10_000, label: 'the promoted autopilot row' });
+    } finally {
+      rmSync(marker, { force: true });
+      setClaimOwnerForTest({ ...originalOwner, kind: 'sync' });
+      await waiter.stop(); await heartbeat.stop();
+      await disposePersistenceConsumer(engine);
+    }
+  }), 90_000);
 });

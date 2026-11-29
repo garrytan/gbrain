@@ -17,6 +17,7 @@
  */
 import { createHash, randomUUID } from 'node:crypto';
 import type { BrainEngine } from '../engine.ts';
+import type { Estimate } from './propose-estimate.ts';
 import { readInstallReceipt, type InstallReceipt } from './setup-history.ts';
 import { remoteReadFloorSql } from '../search/private-visibility.ts';
 import { rethrowCapabilityRefusal } from '../engine-capability-refusal.ts';
@@ -41,7 +42,15 @@ export type StoppedBy = 'cli' | 'mcp' | 'setup';
 
 interface Delivered { session: string; harness: string; at: string; token: string }
 export type ProposalDecision = 'accepted' | 'declined';
-export interface ProposalState { decision: ProposalDecision; at: string; by: StoppedBy }
+export interface ProposalState {
+  decision: ProposalDecision; at: string; by: StoppedBy;
+  /** The estimate shown when the job was first accepted, kept as it was (null on answers recorded before estimates). */
+  estimate?: Estimate | null;
+  /** The pages the accepted job rested on; status measures progress on these only. */
+  items?: Array<{ source_id: string; slug: string }>;
+}
+/** The ranked list a `gbrain propose` listing printed last, so `accept <rank>` resolves against what the owner saw. */
+export interface ProposeListReceipt { list_id: string; at: string; days: number; entries: Array<{ signal: string; estimate: Estimate | null }> }
 interface Reservation { token: string; session: string; harness: string; at: string; expires_at: string }
 export interface FirstSessionRecord {
   version: 1; install_id: string; delivered: Delivered[]; reservations: Reservation[];
@@ -50,6 +59,7 @@ export interface FirstSessionRecord {
   proposals?: Record<string, ProposalState>;
   /** Lane 5 (O2): the top undecided job, computed off the session-start path (after a Google sync, or gbrain propose). */
   proposal_cache?: { jobs: Array<{ signal: string; sentence: string }>; at: string } | null;
+  propose_last_list?: ProposeListReceipt | null;
 }
 
 export const FIRST_SESSION_OFF = { argv: ['gbrain', 'onboarding', 'off'], mcp: 'onboarding_off', setup_flag: '--no-suggestion' } as const;
@@ -238,13 +248,29 @@ export async function proposalDecisions(engine: BrainEngine): Promise<Record<str
  * Record the owner's answer for one job-proposal signal in this install's record (compare-and-set, like every other
  * change to it), then read it back: `verified` is true only when the stored record holds that answer.
  */
-export async function decideProposal(engine: BrainEngine, opts: { signal: string; decision: ProposalDecision; by: StoppedBy; now?: Date }): Promise<{ signal: string; decision: ProposalDecision; verified: boolean }> {
+export async function decideProposal(engine: BrainEngine, opts: { signal: string; decision: ProposalDecision; by: StoppedBy; now?: Date; estimate?: Estimate | null; items?: ProposalState['items'] }):
+  Promise<{ signal: string; decision: ProposalDecision; verified: boolean; already: boolean; state: ProposalState | null }> {
   const installId = await recordInstallId(engine);
   const at = (opts.now ?? new Date()).toISOString();
-  await updateRecord<true>(engine, installId, (r) => ({ next: { ...r, proposals: { ...(r.proposals ?? {}), [opts.signal]: { decision: opts.decision, at, by: opts.by } } }, result: true }));
+  const already = await updateRecord<boolean>(engine, installId, (r) => {
+    const prior = r.proposals?.[opts.signal];
+    if (prior?.decision === opts.decision) return { next: null, result: true };
+    const state: ProposalState = { decision: opts.decision, at, by: opts.by, ...(opts.decision === 'accepted' ? { estimate: opts.estimate ?? null, items: opts.items ?? [] } : {}) };
+    return { next: { ...r, proposals: { ...(r.proposals ?? {}), [opts.signal]: state } }, result: false };
+  });
   const stored = parse(await engine.getConfig(FIRST_SESSION_KEY));
-  const verified = stored?.install_id === installId && stored.proposals?.[opts.signal]?.decision === opts.decision;
-  return { signal: opts.signal, decision: opts.decision, verified };
+  const state = stored?.install_id === installId ? stored.proposals?.[opts.signal] ?? null : null;
+  return { signal: opts.signal, decision: opts.decision, verified: already !== null && state?.decision === opts.decision, already: already === true, state };
+}
+
+/** The ranked list the last `gbrain propose` listing printed (compare-and-set), so accept by rank uses what was shown. */
+export async function writeProposeListReceipt(engine: BrainEngine, receipt: ProposeListReceipt): Promise<boolean> {
+  return (await updateRecord<true>(engine, await recordInstallId(engine), (r) => ({ next: { ...r, propose_last_list: receipt }, result: true }))) === true;
+}
+
+export async function readProposeListReceipt(engine: BrainEngine): Promise<ProposeListReceipt | null> {
+  const l = (await readFirstSessionRecord(engine, await recordInstallId(engine))).propose_last_list;
+  return l && typeof l.list_id === 'string' && Array.isArray(l.entries) ? l : null;
 }
 
 /** The cached job proposals for this install, in offer order; session start reads only this, never the detectors. */
