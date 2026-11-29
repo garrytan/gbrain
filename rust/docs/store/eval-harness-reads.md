@@ -41,7 +41,10 @@ The store has no SQL catalog, so the catalog reads and the text scan answer from
   listed in `JSONB_FIELDS`, a generation record's `completeness` included), as the SQL scan reads a
   whole jsonb `42` as `42`. A number is read from the digits the record stores, never from an `f64`,
   in Postgres's plain decimal text (`1e-7` reads as `0.0000001`, `100000000000000.12` keeps every
-  digit, a whole float drops its `.0`); any other number or
+  digit, a whole float drops its `.0`). A record that keeps a jsonb field's Postgres text beside it
+  (`KEPT_TEXT`: a generation's `completeness_text`, `held_context_text` and `proposal_text`) is read
+  from that text, so the scale (`8675309.00`) and Postgres's key order match, and the kept text
+  fields are not columns; any other number or
   boolean is a SQL number or boolean column, not text. A string field that a SQL engine keeps in a
   column that is not text is not read either: a link transition's `occurred_on` and a link
   relationship's `valid_ranges`, `first_start`, `last_start` and `last_end` (`NOT_TEXT_FIELDS`). A config row is raw text (it may parse as

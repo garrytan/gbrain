@@ -62,8 +62,9 @@ window). An unknown source is `source_not_found` for a new attempt or valve row;
 `int4` range, and a fractional `retired`, are `invalid_argument`.
 
 The scrub reads the jsonb text Postgres prints and lowers it as Postgres `lower()` does in a UTF-8 database with the
-C.UTF-8 ctype. A ledger row keeps that text for `held_context`, `proposal` and `completeness->'fence'` beside the value
-(`held_context_text`, `proposal_text`, `fence_text`), read from the written JSON text by `cli_reads::pg_jsonb`: a number
+C.UTF-8 ctype. A ledger row keeps that text for `completeness`, `held_context`, `proposal` and `completeness->'fence'`
+beside the value (`completeness_text`, `held_context_text`, `proposal_text`, `fence_text`; a fence drop re-derives
+`completeness_text` without the `fence` key, and the eval text scan reads these fields in place of the values), read from the written JSON text by `cli_reads::pg_jsonb`: a number
 keeps the digits and scale `numeric` keeps (`1.0`, `1.50`, `100e-2` reads `1.00`, `1e2` reads `100`, `-0.0` reads
 `0.0`), and a JSON `null` stays a value apart from SQL NULL (`proposal IS NOT NULL` holds, `jsonb_array_length` of it
 is a scalar error). A row written before these fields renders its text from the value. A number past the double range

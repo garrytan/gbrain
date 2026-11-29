@@ -444,6 +444,33 @@ const JSONB_FIELDS: &[(&[u8], &[&str])] = &[
     (&[keys::PERSISTENCE, 0x03], &["recovery", "outcome"]),
 ];
 
+/// A jsonb field and the record field that keeps its Postgres text (`KEPT_TEXT`).
+type KeptText = (&'static str, &'static str);
+
+/// The jsonb fields whose record keeps their Postgres text beside the value, by the key prefix of
+/// the record: `(field, kept text field)`. The scan reads the kept text, which has every digit and
+/// the scale of a number, a JSON `null` and a quoted JSON string as `column::text` prints them, and
+/// does not scan the kept text field itself (it is not a SQL column). A record without the kept
+/// text (written before it) reads the value. The generation record (generations.rs `RECORD`) also
+/// keeps `fence_text`, a copy of part of `completeness`.
+const KEPT_TEXT: &[(&[u8], &[KeptText])] = &[(
+    &[keys::DERIVED_GENERATION, 0x01],
+    &[
+        ("completeness", "completeness_text"),
+        ("held_context", "held_context_text"),
+        ("proposal", "proposal_text"),
+        ("", "fence_text"),
+    ],
+)];
+
+/// The kept text fields of the record stored at `key` (`KEPT_TEXT`).
+fn kept_text_fields(key: &[u8]) -> &'static [KeptText] {
+    KEPT_TEXT
+        .iter()
+        .find(|(prefix, _)| key.starts_with(prefix))
+        .map_or(&[], |(_, fields)| fields)
+}
+
 /// Whether `field` of the record stored at `key` is a jsonb field (`JSONB_FIELDS`).
 fn jsonb_field(key: &[u8], field: &str) -> bool {
     JSONB_FIELDS
@@ -534,7 +561,20 @@ fn text_columns(
             let mut out = Vec::new();
             // The record as jsonb, read from its JSON text only when a number field needs it.
             let mut parsed: Option<Option<Jsonb>> = None;
+            let kept = kept_text_fields(key);
             for (field, v) in &map {
+                if kept.iter().any(|(_, text)| text == field) {
+                    continue;
+                }
+                let kept_text = kept
+                    .iter()
+                    .find(|(column, _)| column == field)
+                    .and_then(|(_, text)| map.get(*text))
+                    .and_then(Value::as_str);
+                if let Some(text) = kept_text {
+                    out.push((field.clone(), text.to_string(), "jsonb"));
+                    continue;
+                }
                 match v {
                     Value::String(_) if not_text_field(key, field) => {}
                     Value::String(s) => out.push((field.clone(), s.clone(), "text")),
@@ -928,6 +968,24 @@ mod tests {
         assert_eq!(
             cols,
             vec![("completeness".to_string(), "8675309".to_string(), "jsonb")]
+        );
+        // A generation record's kept text is the column's text; the kept text fields are not
+        // columns. A JSON null held context is `null`; an unset proposal is SQL NULL.
+        let (cols, _) = text_columns(
+            "h/h",
+            &generation,
+            br#"{"completeness":{"n":8675309.0},"completeness_text":"{\"n\": 8675309.00}","held_context":null,"held_context_text":"null","proposal":null,"fence_text":"{}"}"#,
+        );
+        assert_eq!(
+            cols,
+            vec![
+                (
+                    "completeness".to_string(),
+                    r#"{"n": 8675309.00}"#.to_string(),
+                    "jsonb"
+                ),
+                ("held_context".to_string(), "null".to_string(), "jsonb"),
+            ]
         );
         // The dates of a link transition and a link relationship are not text columns.
         let mut transition = vec![keys::LINK_QUERIES];

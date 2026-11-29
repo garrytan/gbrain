@@ -413,6 +413,32 @@ describe('engine parity: the eval harness reads', () => {
     return hits;
   });
 
+  parityTest('scanTextColumns gives a derived generation\'s completeness as Postgres keeps it, before and after a fence scrub', {
+    methods: ['transaction', 'activateGenerationRows', 'scrubGenerationTextRows', 'scanTextColumns'],
+  }, async (engine) => {
+    // Raw JSON text: digits past a double, a numeric scale, and a fence a fact purge drops. The table
+    // name is not compared: this store names an unmapped record by its keyspace (eval_harness_catalog.rs).
+    const completeness = '{"scale":8675309.00,"fence":{"text":"fencescantoken"},"exact":123456789.12345679}';
+    await engine.transaction(async tx => {
+      await tx.activateGenerationRows({ sourceId: 'default', kind: 'scan-digits', ownerKey: 'owner' }, null, { generation: 1, runId: null,
+        operationId: 'op-digits', inputPin: null, inputSize: null, completeness, setHash: 'hash', restoreOf: null,
+        activationId: null, locator: null }, []);
+    });
+    const values = async (pattern: string) =>
+      (await engine.scanTextColumns({ pattern, activeOnly: false })).map(h => [h.column, h.value]);
+    const before = await values('123456789.1234567');
+    const scale = await values('8675309.00');
+    await engine.scrubGenerationTextRows('default', ['fencescantoken']);
+    const result = { before, scale, after: await values('123456789.1234567'), fence: await values('fencescantoken') };
+    expect(result).toEqual({
+      before: [['completeness', '{"exact": 123456789.12345679, "fence": {"text": "fencescantoken"}, "scale": 8675309.00}']],
+      scale: [['completeness', '{"exact": 123456789.12345679, "fence": {"text": "fencescantoken"}, "scale": 8675309.00}']],
+      after: [['completeness', '{"exact": 123456789.12345679, "scale": 8675309.00}']],
+      fence: [],
+    });
+    return result;
+  });
+
   parityTest('scanTextColumns does not scan the dates of a link transition or relationship, which are not text columns', {
     methods: ['putPage', 'writeManualLinkTransitions', 'scanTextColumns'],
   }, async (engine) => {

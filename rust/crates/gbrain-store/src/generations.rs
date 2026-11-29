@@ -147,11 +147,15 @@ struct GenerationRecord {
     held_context: Option<Value>,
     #[serde(default)]
     proposal: Option<Value>,
-    /// `held_context::text`, `proposal::text` and `(completeness->'fence')::text` as Postgres
-    /// prints them, kept from the written JSON text (`pg_jsonb`): the digits of a number as
-    /// `numeric` keeps them, and a JSON `null` apart from SQL NULL (a stored `null` value reads
-    /// back as None, so `Some("null")` beside it is the JSON null). A record written before these
-    /// fields renders its text from the value (`JsonbColumn`).
+    /// `completeness::text`, `held_context::text`, `proposal::text` and
+    /// `(completeness->'fence')::text` as Postgres prints them, kept from the written JSON text
+    /// (`pg_jsonb`): the digits and scale of a number as `numeric` keeps them, and a JSON `null`
+    /// apart from SQL NULL (a stored `null` value reads back as None, so `Some("null")` beside it
+    /// is the JSON null). A record written before these fields renders its text from the value
+    /// (`JsonbColumn`). The text scan reads them in place of the values
+    /// (eval_harness_catalog.rs `KEPT_TEXT`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    completeness_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     held_context_text: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -640,6 +644,7 @@ impl Store {
             .transpose()?;
         let completeness = jsonb_text(OP, "completeness", &row.completeness)?;
         let completeness_fence = fence_text(&row.completeness, &completeness);
+        let completeness_kept = kept_text(&row.completeness, &completeness);
         let mut ledger = Vec::with_capacity(items.len());
         for item in items {
             no_nul(
@@ -716,6 +721,7 @@ impl Store {
                 held_reason: None,
                 held_context: None,
                 proposal: None,
+                completeness_text: Some(completeness_kept.clone()),
                 held_context_text: None,
                 proposal_text: None,
                 fence_text: completeness_fence.clone(),
@@ -822,6 +828,7 @@ impl Store {
                 held_reason: Some(row.reason.clone()),
                 held_context: Some(held_context),
                 proposal,
+                completeness_text: None,
                 held_context_text: Some(held_context_text),
                 proposal_text,
                 fence_text: None,
@@ -1412,6 +1419,7 @@ pub(crate) fn seed_generation(
         held_reason: None,
         held_context: None,
         proposal: None,
+        completeness_text: None,
         held_context_text: None,
         proposal_text: None,
         fence_text: None,
@@ -1561,12 +1569,23 @@ fn proposes_key(proposal: &Value, slug: &str) -> bool {
 }
 
 /// `completeness - 'fence'` where `completeness->'fence' IS NOT NULL`: true when the key was there.
+/// The kept completeness text drops the key too, so the digits of the other keys stay.
 fn drop_fence(record: &mut GenerationRecord) -> bool {
     record.fence_text = None;
-    record
+    let dropped = record
         .completeness
         .as_object_mut()
-        .is_some_and(|o| o.remove("fence").is_some())
+        .is_some_and(|o| o.remove("fence").is_some());
+    if dropped {
+        record.completeness_text = match record.completeness_text.as_deref().map(pg_jsonb::parse) {
+            Some(Some(pg_jsonb::Jsonb::Object(mut entries))) => {
+                entries.retain(|(key, _)| key != "fence");
+                Some(pg_jsonb::Jsonb::Object(entries).text())
+            }
+            _ => None,
+        };
+    }
+    dropped
 }
 
 /// `ON DELETE CASCADE` of `derived_generations.source_id` (and of the items with their row).
@@ -2044,6 +2063,33 @@ mod tests {
             store
                 .scrub_generation_text_rows("default", &["a\0b".to_string()])
                 .is_err()
+        );
+    }
+
+    #[test]
+    fn a_live_row_keeps_the_completeness_text_through_a_fence_drop() {
+        let store = store();
+        let mut row = activation("op1", 1.0);
+        row.completeness =
+            r#"{"scale":8675309.00,"fence":{"text":"Hello World"},"exact":123456789.12345679}"#
+                .into();
+        store
+            .activate_generation_rows(&key(), None, &row, &[owned("notes/a")])
+            .unwrap();
+        let text = |store: &Store| row_of(store, &key(), "live").unwrap().completeness_text;
+        assert_eq!(
+            text(&store).as_deref(),
+            Some(
+                r#"{"exact": 123456789.12345679, "fence": {"text": "Hello World"}, "scale": 8675309.00}"#
+            )
+        );
+        // `completeness - 'fence'` keeps the digits of the other keys.
+        store
+            .scrub_generation_text_rows("default", &["hello world".to_string()])
+            .unwrap();
+        assert_eq!(
+            text(&store).as_deref(),
+            Some(r#"{"exact": 123456789.12345679, "scale": 8675309.00}"#)
         );
     }
 
