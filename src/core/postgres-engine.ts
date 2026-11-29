@@ -1366,8 +1366,9 @@ export class PostgresEngine implements BrainEngine {
   readIgnoredPrivacyLabelPages(sourceId: string, scope: { slugs: readonly string[] } | { since: string }, opts?: { limit?: number; timeoutMs?: number }) { return entityReadsImpl.readIgnoredPrivacyLabelPages(this, sourceId, scope, opts); }
   readLivePageFrontmatter(sourceId: string, slug: string, opts?: { timeoutMs?: number }) { return entityReadsImpl.readLivePageFrontmatter(this, sourceId, slug, opts); }
   // Page content (a page by source and slug, and its chunks): under the RLS scope flag it runs scoped to the page's source, as readPageSnapshot and getChunks do.
-  readImageSealProbe(sourceId: string, slug: string) { return this.withScopedReadTransaction(undefined, sourceId, tx => entityReadsImpl.readImageSealProbe(scopedRead(this.engineSqlOn(tx)), sourceId, slug)); }
-  readPageChunkerVersion(pageId: number) { return entityReadsImpl.readPageChunkerVersion(this, pageId); }
+  // Both replaced an executeRaw statement: an aborted request sends nothing, and a preparation's read ends at its deadline (TYPED_PREPARATION_READS).
+  readImageSealProbe(sourceId: string, slug: string) { return whenNotAborted(() => this.withScopedReadTransaction(undefined, sourceId, tx => entityReadsImpl.readImageSealProbe(scopedRead(refuseAborted(this.engineSqlOn(tx))), sourceId, slug))); }
+  readPageChunkerVersion(pageId: number) { return this.ownRawRead(exec => entityReadsImpl.readPageChunkerVersion(exec, pageId)); }
   listLocalPathSources() { return this.ownRawRead(exec => sourcesImpl.listLocalPathSources(exec)); }
   listSourceRoutingRows() { return this.ownRawRead(exec => sourcesImpl.listSourceRoutingRows(exec)); }
   countDefaultSourceSplit() { return this.ownRawRead(exec => sourcesImpl.countDefaultSourceSplit(exec)); }

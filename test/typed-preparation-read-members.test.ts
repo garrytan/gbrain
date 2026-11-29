@@ -7,8 +7,11 @@
  * Protects:
  * - every one of these members is listed in TYPED_PREPARATION_READS;
  * - each, stalled on a connection that never answers, ends when the clock's signal aborts, with the signal's reason, and
- *   its reserved connection is discarded, not released (as master's raw statement did, #8155).
- * Fails when a member leaves the list, or the Postgres engine stops reading it under the view's deadline.
+ *   its reserved connection is discarded, not released (as master's raw statement did, #8155);
+ * - the two image-import reads (the seal probe and the chunker-version read behind provenanceDistrusted) refuse a
+ *   request that already aborted and send no statement, as master's executeRaw did (GBRA-156).
+ * Fails when a member leaves the list, the Postgres engine stops reading it under the view's deadline, or an
+ * image-import read sends a statement for an aborted request.
  * No database: the engine runs on the recording fake.
  */
 import { expect, test } from 'bun:test';
@@ -16,6 +19,7 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { boundedReads, TYPED_PREPARATION_READS } from '../src/core/persistence/bounded-reads.ts';
 import { startClaimPhase } from '../src/core/persistence/claim-phase.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
 
 const never = () => new Promise<never>(() => {});
@@ -50,7 +54,12 @@ const CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   readLiveStoredBody: (e) => e.readLiveStoredBody('default', 'a'),
   readSourcePurgeFlags: (e) => e.readSourcePurgeFlags('default'),
   listPurgedTakeRows: (e) => e.listPurgedTakeRows('default', [{ row_num: 1, claim: 'c' }], null),
+  // Part C: the image import's seal probe and the chunker-version read behind provenanceDistrusted (import-file.ts importImageFile).
+  readImageSealProbe: (e) => e.readImageSealProbe('default', 'images/a.png'),
+  readPageChunkerVersion: (e) => e.readPageChunkerVersion(7),
 };
+/** The image-import reads that replaced importImageFile's and provenanceDistrusted's `executeRaw` statements. */
+const IMAGE_IMPORT = ['readImageSealProbe', 'readPageChunkerVersion'];
 
 test('every typed preparation read this part adds is in TYPED_PREPARATION_READS and is a member of the Postgres engine', () => {
   for (const member of Object.keys(CALLS)) {
@@ -88,5 +97,18 @@ for (const [member, call] of Object.entries(CALLS).filter(([member]) => !HOLDS_A
     const outcome = await Promise.race([pending.then(() => 'resolved', (error: unknown) => error), Bun.sleep(1_000).then(() => 'still pending')]);
     expect(outcome).toBe(reason);
     expect(counts).toEqual({ discards: 1, releases: 0 });
+  });
+}
+
+for (const member of IMAGE_IMPORT) {
+  test(`${member} inside a request that already aborted refuses with an AbortError and sends no statement, as executeRaw did`, async () => {
+    const fake = makeFakeSql(() => []);
+    const engine = new PostgresEngine();
+    (engine as unknown as { _sql: unknown })._sql = fake.sql;
+    const controller = new AbortController();
+    controller.abort(new Error('client went away'));
+    const error = await withRequestSignal(controller.signal, () => CALLS[member]!(engine)).then(() => null, (e: unknown) => e);
+    expect((error as Error | null)?.name).toBe('AbortError');
+    expect(fake.statements().length).toBe(0);
   });
 }
