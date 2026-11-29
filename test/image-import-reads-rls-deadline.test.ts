@@ -14,8 +14,11 @@
  *   reserved connection is discarded, not released;
  * - with binding on, the chunker-version read binds `app.scopes` to the page's source, and a page the bound read cannot
  *   see fails closed (an error, so the importer never treats the page as trusted);
- * - with binding off, the chunker-version read sends exactly the statement it sent before, with no `app.scopes`.
- * Fails when the scoped read path drops the claim's signal or deadline, or the chunker-version read stops binding the
+ * - with binding off, the chunker-version read sends exactly the statement it sent before, with no `app.scopes`;
+ * - with binding on, a scoped read under a future read deadline in a request that was already cancelled refuses with
+ *   an AbortError and sends no statement, and one cancelled while its statement is stalled ends with an AbortError
+ *   and discards its connection (the request's cancel holds next to the claim's).
+ * Fails when the scoped read path drops the claim's signal, the request's signal or the deadline, or the chunker-version read stops binding the
  * source or reads a hidden page as trusted.
  * No database: the engine runs on the recording fake.
  */
@@ -24,6 +27,8 @@ import { PostgresEngine } from '../src/core/postgres-engine.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { boundedReads, PreparationDeadlineError } from '../src/core/persistence/bounded-reads.ts';
 import { startClaimPhase } from '../src/core/persistence/claim-phase.ts';
+import { withReadDeadline } from '../src/core/read-deadline.ts';
+import { withRequestSignal } from '../src/core/request-signal.ts';
 import { makeFakeSql } from './helpers/fake-postgres-sql.ts';
 import { withEnv } from './helpers/with-env.ts';
 
@@ -99,4 +104,33 @@ test('RLS off: readPageChunkerVersion sends exactly the statement it sent before
   const fake = makeFakeSql(() => []);
   expect(await engineOn(fake).readPageChunkerVersion(7, 'src-a')).toBeNull();
   expect(fake.statements().map((s) => [s.text, s.params])).toEqual([['SELECT chunker_version FROM pages WHERE id = $1', [7]]]);
+}));
+
+test('RLS on: a scoped read under a future read deadline in an already-cancelled request refuses and sends no statement', rlsOn(async () => {
+  const fake = makeFakeSql(() => []);
+  const engine = engineOn(fake);
+  const request = new AbortController();
+  request.abort();
+  const outcome = await settle(withRequestSignal(request.signal, () => withReadDeadline(Date.now() + 60_000, () => engine.readPageSnapshot('a', { sourceId: 'default' }))));
+  expect((outcome as { name?: string }).name).toBe('AbortError');
+  expect(fake.statements().length).toBe(0);
+}));
+
+test('RLS on: a scoped read under a future read deadline ends when its request is cancelled mid-read and discards the connection', rlsOn(async () => {
+  const counts = { discards: 0, releases: 0 };
+  const fake = makeFakeSql(() => never());
+  const reserve = fake.sql.reserve;
+  fake.sql.reserve = async () => {
+    const r = await reserve();
+    r.discard = () => { counts.discards++; };
+    const release = r.release;
+    r.release = () => { counts.releases++; release(); };
+    return r;
+  };
+  const engine = engineOn(fake);
+  const request = new AbortController();
+  const pending = withRequestSignal(request.signal, () => withReadDeadline(Date.now() + 60_000, () => engine.readPageSnapshot('a', { sourceId: 'default' })));
+  setTimeout(() => request.abort(), 20);
+  expect(((await settle(pending)) as { name?: string }).name).toBe('AbortError');
+  expect(counts).toEqual({ discards: 1, releases: 0 });
 }));

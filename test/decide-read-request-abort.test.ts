@@ -6,7 +6,8 @@
  *
  * Protects: each typed decide read, called inside a request whose signal already aborted, rejects with the request's
  * AbortError and sends no statement, exactly as `executeRaw` does.
- * Fails when `decideRead` or a moved open-loop, timeline-read or write-side member skips the request-abort check.
+ * Fails when `decideRead` or a moved open-loop, timeline-read, write-side or image-import read member skips the
+ * request-abort check.
  * No database: the engine runs on the recording fake.
  */
 import { expect, test } from 'bun:test';
@@ -109,6 +110,8 @@ const MOVED_CALLS: Record<string, (engine: BrainEngine) => Promise<unknown>> = {
   listOpenLoops: (e) => e.listOpenLoops(),
   readEntityOpenLoops: (e) => e.readEntityOpenLoops('people/a', 'default', 10),
   countOpenLoopsByCounterpartyEmail: (e) => e.countOpenLoopsByCounterpartyEmail('default', ['a@example.com'], 'unanswered_inbound'),
+  readImageSealProbe: (e) => e.readImageSealProbe('default', 'images/a.png'),
+  readPageChunkerVersion: (e) => e.readPageChunkerVersion(7, 'default'),
 };
 
 test('every moved member that routes through the abort check has a case', () => {

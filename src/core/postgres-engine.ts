@@ -496,8 +496,9 @@ export class PostgresEngine implements BrainEngine {
     } else if (sourceId) {
       scopesValue = sourceId;
     }
-    // Under a read deadline a read wanting its own transaction takes the deadline's, its settings (and the scope binding) inside (search-settings.ts): the claim's signal and deadline hold with RLS on too.
-    if (deadlineAt !== undefined) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, { ...(this.rlsScopeBindingEnabled ? { 'app.scopes': scopesValue } : {}), ...deadlineReadSettings(opts, deadlineAt) }, () => callback(tx)), this.checkoutGauge, cancelSettleMs(), readDeadlineSignal());
+    // Under a read deadline a read wanting its own transaction takes the deadline's, its settings (and the scope binding) inside (search-settings.ts): the claim's signal and deadline hold with RLS on too, next to the request's cancel readTransaction inherited (RLS off keeps the claim's alone).
+    const request = this.rlsScopeBindingEnabled ? requestSignal() : undefined, claim = readDeadlineSignal(), signal = request && claim && request !== claim ? AbortSignal.any([request, claim]) : request ?? claim;
+    if (deadlineAt !== undefined) return await runDeadlineRead(this.sql, deadlineAt, tx => withSearchSettings(tx, false, { ...(this.rlsScopeBindingEnabled ? { 'app.scopes': scopesValue } : {}), ...deadlineReadSettings(opts, deadlineAt) }, () => callback(tx)), this.checkoutGauge, cancelSettleMs(), signal);
     if (!this.rlsScopeBindingEnabled && !opts?.alwaysTransaction) {
       return await callback(this.sql);
     }
