@@ -345,6 +345,7 @@ import { v341 } from './v341-atom-scan-input-digest.ts';
 import { v342 } from './v342-content-author-attribution.ts';
 import { v343 } from './v343-content-author-backfill.ts';
 import { v344 } from './v344-persistence-request-window-indexes.ts';
+import { v345 } from './v345-managed-read-indexes.ts';
 
 // Array order is historical (see HISTORICAL_ARRAY_ORDER in the generator); the
 // runner sorts by version before applying.
@@ -688,4 +689,5 @@ export const MIGRATIONS: Migration[] = [
   v342,
   v343,
   v344,
+  v345,
 ];

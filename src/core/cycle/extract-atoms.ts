@@ -91,7 +91,7 @@ import { atomSourceDate, transcriptAtomSourceDate } from './atom-source-date.ts'
 import { normalizeForGrounding, isGroundingQuoteMark } from './synthesize-verify.ts';
 import type { TranscriptPageIndex } from '../transcripts/discover.ts';
 import { atomOriginPin, atomWriteFailure, type AtomWriteFailure, concurrentAtomBatch, managedAtomSession, readAtomOrigin, resumeManagedAtoms, publishManagedAtoms, publishManagedAtomGeneration, resumeManagedGenerationMembers,
-  MANAGED_ATOM_DISCOVERY_SQL, managedAtomDiscoverySql, type AtomOrigin } from '../persistence/atom-maintenance.ts';
+  MANAGED_ATOM_DISCOVERY_SQL, managedAtomDiscoverySql, reuseManagedAtomCompletion, type AtomOrigin } from '../persistence/atom-maintenance.ts';
 import { effectiveVisibility, folderRestricted } from '../search/private-visibility.ts';
 import { OperationError } from '../ops/contract.ts';
 import { isOpPageSlug } from '../ops/context.ts';
@@ -1109,7 +1109,8 @@ export async function runPhaseExtractAtoms(
           await heldRowsForCaller(engine, true, { sourceId, slug: item.slug, compiled_truth: item.content }))
         : extractAtomsInput(item, maxInputChars);
       const { promptContent, truncated } = input;
-      origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}) } : null;
+      origin = managed ? { ...await readAtomOrigin(engine, managed, item), ...(truncated ? { partialInputChars: maxInputChars } : {}),
+        ...(item.kind === 'page' && !truncated && input.inputSha256 ? { inputSha256: input.inputSha256 } : {}) } : null;
       const sourcePage = item.kind === 'page' ? await engine.getPage(item.slug, { sourceId }) : null;
       const contentDate = await (item.kind === 'page' ? atomSourceDate(engine, sourcePage) : transcriptAtomSourceDate(engine, item.content, sourceDate(item.filePath, ''))); // #6720, #7268: captured with the input, before inference
       const visibility = origin?.visibility ?? effectiveVisibility(item.kind === 'transcript' ? { kind: 'transcript' } // #5525
@@ -1122,7 +1123,8 @@ export async function runPhaseExtractAtoms(
       if (!opts.dryRun && !truncated && await heldForInput(engine, atomGenerationOrigin(sourceId, item).key, origin ? atomOriginPin(origin) : atomInputPin(item))) { duplicatesSkipped++; continue; }
       // GST-4020 (#10435): an edit that leaves the model input unchanged (a takes or private facts row) reuses the atoms.
       const reused = !opts.dryRun && !origin && !atomFiles && item.kind === 'page' && !truncated && input.inputSha256
-        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null }, opts.signal) : null;
+        ? await reuseUnchangedAtoms(engine, sourceId, item, input.inputSha256, { visibility, date: contentDate ? String(contentDate) : null }, opts.signal)
+        : !opts.dryRun && managed && origin && item.kind === 'page' && await reuseManagedAtomCompletion(engine, managed, origin, item, promptContent); // GST-4135
       if (reused && item.kind === 'page') {
         await commitAtomsWatermark(item, input, []);
         duplicatesSkipped++;
