@@ -212,7 +212,9 @@ type Mark = { valid: boolean; invalidated_reason: string | null };
 function recorder(): { events: string[]; st: FollowStore; spy: ReturnType<typeof spyOn> } {
   const events: string[] = [];
   const real = followStatus.writeFollowerFile;
-  const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { events.push(`write:${o?.durable === true}`); real(d, f, o); });
+  // Only this file's own brains count: a child another test file left running (a killed rig's heartbeat) may write its
+  // own follower.json in the middle of a test here, and the spy sees every write in the process.
+  const spy = spyOn(followStatus, 'writeFollowerFile').mockImplementation((d, f, o) => { if (dirs.includes(d)) events.push(`write:${o?.durable === true}`); real(d, f, o); });
   const st = { ...store(), replaceRelationRows: async () => { events.push('commit'); return RESULT; } };
   return { events, st, spy };
 }
