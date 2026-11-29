@@ -496,6 +496,50 @@ const scenarios: Scenario[] = [
       return { first, replay, badKind, badResolution, stored: await storedLinks(arm, 'kind/from'), read: await engine.getLinks('kind/from') };
     },
   },
+
+  // 9. an import's chunk write: upsertChunks with sealChunkerVersion (import-file.ts, page-state/projections.ts)
+  {
+    name: 'an import write (deleteChunks, then upsertChunks with sealChunkerVersion and the page id) stamps the chunker version',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const put = await engine.putPage('seal/import', NOTE);
+      await engine.sealChunks('seal/import', [text(0, 'old alpha'), text(1, 'old beta'), text(2, 'old gamma')]);
+      const before = await engine.getPageSealState(put.id);
+      await engine.deleteChunks('seal/import');
+      await engine.upsertChunks('seal/import', [text(0, 'alpha'), text(1, 'beta')], { sealChunkerVersion: 3, pageId: put.id });
+      const chunks = (await engine.getChunks('seal/import', { includeUnsealed: true })).map((c) => c.chunk_text);
+      return { before, after: await engine.getPageSealState(put.id), chunks };
+    },
+  },
+  {
+    // The caller's own stamp after a deferSeal write (sealImportedPage, setChunkerVersion) is not served by the Rust
+    // engine, so this checks only that the write leaves the version to the caller.
+    name: 'upsertChunks with sealChunkerVersion and no page id stamps the version; with deferSeal it leaves the version to the caller',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const plain = await engine.putPage('seal/plain', NOTE);
+      await engine.upsertChunks('seal/plain', [text(0, 'alpha')], { sealChunkerVersion: 3 });
+      const deferred = await engine.putPage('seal/deferred', NOTE);
+      await engine.upsertChunks('seal/deferred', [text(0, 'alpha')], { sealChunkerVersion: 3, pageId: deferred.id, deferSeal: true });
+      return {
+        plain: await engine.getPageSealState(plain.id), deferred: await engine.getPageSealState(deferred.id),
+        chunks: (await engine.getChunks('seal/deferred', { includeUnsealed: true })).map((c) => c.chunk_text),
+      };
+    },
+  },
+  {
+    name: 'upsertChunks with sealChunkerVersion and another page\'s id is refused, and nothing is written',
+    expect: 'equal',
+    run: async ({ engine }) => {
+      const target = await engine.putPage('seal/target', NOTE);
+      const other = await engine.putPage('seal/other', NOTE);
+      const refused = await outcomeOf(() => engine.upsertChunks('seal/target', [text(0, 'alpha')], { sealChunkerVersion: 3, pageId: other.id }));
+      return {
+        refused: 'threw' in refused && refused.threw !== 'engine_capability_missing', state: await engine.getPageSealState(target.id),
+        chunks: (await engine.getChunks('seal/target', { includeUnsealed: true })).length,
+      };
+    },
+  },
 ];
 
 describe('Rust engine against PGLite on raw values', () => {
