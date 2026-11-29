@@ -128,11 +128,35 @@ describe('the earliest READY date follows the minimum in force', () => {
   test('the text rounds the earliest READY time up to the next minute, so no reader acts early; the JSON keeps the exact time', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-report-min-'));
     dirs.push(dir);
-    ensureEpoch(dir, INPUTS, Date.parse('2026-12-04T07:59:30.000Z')); // five days end Dec 9 07:59:30 UTC
+    ensureEpoch(dir, INPUTS, Date.parse('2026-12-03T10:15:30.000Z')); // five days end Dec 8 10:15:30 UTC, far from the expiry
+    const report = buildProvisionalReport(dir, 'pglite-test', null, new Date('2026-12-05T00:00:00.000Z'));
+    expect(report.evidence.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-08T10:15:30.000Z' });
+    expect(renderEvidenceStatus(report.evidence)[0]).toContain('earliest READY 2026-12-08 10:16 UTC');
+    expect(renderEvidenceStatus(report.evidence)[0]).not.toContain('10:15 UTC');
+  });
+
+  test('five days that end in the last minute before the expiry print the exact time with seconds, never the expiry itself', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-report-min-'));
+    dirs.push(dir);
+    ensureEpoch(dir, INPUTS, Date.parse('2026-12-04T07:59:30.000Z')); // five days end Dec 9 07:59:30 UTC; rounding up would give 08:00, the expiry
     const report = buildProvisionalReport(dir, 'pglite-test', null, new Date('2026-12-05T00:00:00.000Z'));
     expect(report.evidence.evidence).toMatchObject({ readiness_days: 5, earliest_ready_at: '2026-12-09T07:59:30.000Z' });
-    expect(renderEvidenceStatus(report.evidence)[0]).toContain('earliest READY 2026-12-09 08:00 UTC');
-    expect(renderEvidenceStatus(report.evidence)[0]).not.toContain('07:59 UTC');
+    for (const text of [renderEvidenceStatus(report.evidence)[0]!, renderProvisionalMarkdown(report)]) {
+      expect(text).toContain('earliest READY 2026-12-09 07:59:30 UTC (5 days after the start');
+      expect(text).not.toContain('08:00 UTC');
+    }
+  });
+
+  test('five days that end exactly at the expiry print the 14-day date in the text and the JSON', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-report-min-'));
+    dirs.push(dir);
+    ensureEpoch(dir, INPUTS, Date.parse('2026-12-04T08:00:00.000Z')); // five days end Dec 9 08:00:00 UTC, the expiry
+    const report = buildProvisionalReport(dir, 'pglite-test', null, new Date('2026-12-05T00:00:00.000Z'));
+    expect(report.evidence.evidence).toMatchObject({ readiness_days: 14, earliest_ready_at: '2026-12-18T08:00:00.000Z' });
+    for (const text of [renderEvidenceStatus(report.evidence)[0]!, renderProvisionalMarkdown(report)]) {
+      expect(text).toContain('earliest READY 2026-12-18 08:00 UTC (14 days after the start');
+      expect(text).not.toContain('2026-12-09');
+    }
   });
 
   test('when start recorded managed storage, status and the report label the shortened date as applying only to brains without managed mode', async () => {
