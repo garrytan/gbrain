@@ -6,6 +6,7 @@
  */
 import { isAbsolute } from 'node:path';
 import { exitCliError, usageError } from '../cli/cli-error.ts';
+import { setCliExitVerdict } from '../core/cli-force-exit.ts';
 import { opError } from '../core/ops/contract.ts';
 import type { RegistryCode } from '../core/error-registry.ts';
 import { checkSkill, writeCheckReceipt, SkillCheckError, type CheckHarness, type CheckTarget } from '../core/skills/check.ts';
@@ -86,7 +87,7 @@ export async function runSkillsLoop(args: string[]): Promise<void> {
         r.privacy.secrets.length ? 'secrets: ' + r.privacy.secrets.map(s => s.file + ':' + s.line + ' ' + s.pattern).join(', ') : 'secrets: none',
         ...r.lint.map(l => l.level + ' ' + l.code + ': ' + l.message),
       ].join('\n'));
-      if (r.verdict === 'fail') process.exitCode = 1;
+      if (r.verdict === 'fail') setCliExitVerdict(1);
       return;
     }
     const skillsDir = vals['--skills-dir']?.[0];
