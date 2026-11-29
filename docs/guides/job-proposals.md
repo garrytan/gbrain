@@ -135,6 +135,50 @@ the CLI exits 1 and MCP returns `propose_answer_unverified`; run `gbrain propose
 
 There is no total.
 
+## Starting from a new brain
+
+A new brain has nothing to look at yet. `gbrain onboard --propose` brings your recent mail, calendar and coding-agent
+sessions in first, then lists the jobs from what landed. It runs three stages and reports each one, so one that fails
+or is skipped never hides the others:
+
+1. **Mail and calendar.** Every Google source you already connected syncs once, without embedding, inside the run's
+   time budget (`--budget-ms`, default 2 minutes). A sync that runs out of time is reported `partial` and picks up where
+   it stopped next time. With no Google source the stage is skipped and names `gbrain google setup`; the run never
+   connects an account for you. Coverage shows how far back mail goes, whether the calendar is readable, and how many
+   threads were active in the window. If you turned on open-loop extraction before, the sync queues it as usual, under
+   its own daily cap (`loops.extraction_max_usd_per_day`).
+2. **Coding-agent sessions.** The run looks for Claude Code, Codex and OpenClaw sessions from the window (`--days`,
+   1 to 30, default 7) on this machine and shows what it found. Nothing is imported until you say yes: at a terminal it
+   asks once; elsewhere it stores a decision that expires in 24 hours and prints the command that accepts it
+   (`gbrain onboard --propose --history-decision <id>`). `--import-history` is the yes up front. Sessions are never
+   imported into a shared, team or member-bound brain, or with the conversation archive off.
+3. **Jobs.** The ranked list, the same as `gbrain propose`, with the same `accept` commands.
+
+```text
+$ gbrain onboard --propose --import-history
+Mail and calendar: done.
+  mail: mail complete back to 2026-10-21; calendar complete; 42 thread(s) active in the last 7 days
+Agent sessions: done, 12 session(s) imported.
+
+Jobs your agent could take on (last 7 days, ranked by estimated minutes saved in the next 7 days):
+1. You owe a reply on 9 email threads.
+...
+```
+
+No model is called and no key is needed. `--no-google` skips the sync, `--no-ingest` skips both ingest stages, and
+`--yes` never prompts (it offers the import instead of running it). For an agent, the whole run in one call is:
+
+```text
+gbrain onboard --propose --import-history --yes --json
+```
+
+The JSON (`schema: gbrain.onboard_propose`) lists `stages` (each `done`, `partial`, `pending`, `offered`, `skipped` or
+`failed`, with a `reason` and the `next` command where there is one), `coverage`, `degraded` and `proposals` (the
+`propose_jobs` result). It exits 10 while an imported day is still being written (run it again in a minute), 1 with
+`onboard_propose_ingest_failed` when every stage it tried failed and there is still no job, and 0 otherwise. On a
+thin client both ingest stages are skipped and the jobs come from the brain host. After `gbrain setup` imports your
+sessions, it prints the top job and points here.
+
 ## Nothing found
 
 An empty list means no detector found a job in the window, not that the brain is empty. `--json` (and `propose_jobs`)
@@ -160,4 +204,3 @@ Over MCP the jobs read only the sources that connection is granted, and a connec
 because the cited page slugs and counts would show what the floor hides. `propose_jobs` writes nothing. An unexpected
 failure returns `propose_unexpected` with a reference id that matches a log line on the brain host.
 
-`gbrain onboard --propose` prints a pointer here, because `gbrain onboard` plans brain remediation.

@@ -5,10 +5,11 @@
  * src/cli/command-table.ts.
  */
 import type { BrainEngine } from '../../core/engine.ts';
+import type { CliDispatchContext } from '../command-table.ts';
 
-export async function run(engine: BrainEngine, args: string[]): Promise<void> {
+export async function run(engine: BrainEngine, args: string[], ctx: CliDispatchContext): Promise<void> {
   // v0.41.18.0 (T13) — gbrain onboard. Thin shell over T2 library
   // + T4 onboard checks + T12 render layer.
   const { runOnboard } = await import('../../commands/onboard.ts');
-  await runOnboard(engine, args);
+  await runOnboard(engine, args, ctx);
 }

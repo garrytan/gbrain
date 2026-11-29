@@ -4459,6 +4459,70 @@ More: [docs/guides/write-refusals.md#on_behalf_of_not_permitted](../../docs/guid
 
 More: [docs/guides/write-refusals.md#on_behalf_of_unknown_member](../../docs/guides/write-refusals.md#on_behalf_of_unknown_member)
 
+### onboard_import_decision_expired
+
+<a id="onboard_import_decision_expired"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The session import decision expired before it was answered, so nothing was imported. | An old preview no longer describes what is on disk, so it is never applied late; gbrain onboard --propose offers a new preview in its place. | Run gbrain onboard --propose to preview the import again. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_decision_unavailable
+
+<a id="onboard_import_decision_unavailable"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No pending session import decision with that id can be used on this brain, so nothing was imported. | A decision imports exactly the sessions one preview showed; a newer preview replaces it and a changed archive source refuses it. | Run gbrain onboard --propose to preview the import and get a new decision. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_failed
+
+<a id="onboard_import_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The session import gbrain onboard --propose ran wrote nothing: every reader or day it tried failed. | The import reads the previewed session files and writes through the conversation archive; a reader or write error is reported per harness and day. | Run gbrain transcripts archive status for each reader's error, then run gbrain onboard --propose --import-history again. Run: gbrain transcripts archive status --json | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_import_ineligible
+
+<a id="onboard_import_ineligible"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain onboard --propose imports this machine's agent sessions only into a personal brain with the conversation archive on, and this brain is not one, so nothing was read or written. | A shared, team or member-bound brain would show the owner's sessions to other people, and with the archive off there is nowhere to write them. | Propose from what the brain already holds with gbrain propose, or turn the archive on with gbrain transcripts archive on. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `shared_brain`, `audience_unproven`, `archive_off`.
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_ingest_google_failed
+
+<a id="onboard_ingest_google_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The Google sync gbrain onboard --propose ran failed for every connected Google source, so no new mail or calendar came in. | The run syncs each Google source the brain already has; a revoked sign-in, a Google quota, the time budget or another sync error stops it, and the stage reports which. | Run gbrain sync --source <id> to see the error in full (gbrain google setup signs in again), then run gbrain onboard --propose again. | agent | `repeat the read that failed` | 1 | yes |
+
+Reasons: `auth`, `quota`, `aborted`, `error`.
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
+### onboard_propose_ingest_failed
+
+<a id="onboard_propose_ingest_failed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Every ingest stage gbrain onboard --propose tried failed, and the brain holds no job to propose yet. | Jobs are ranked from mail, calendar, open loops and agent sessions already in the brain; with nothing brought in and nothing there, there is nothing to rank. | Run the next command each failed stage names, then gbrain onboard --propose again. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/job-proposals.md#starting-from-a-new-brain](../../docs/guides/job-proposals.md#starting-from-a-new-brain)
+
 ### onboarding_owner_only
 
 <a id="onboarding_owner_only"></a>
