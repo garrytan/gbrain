@@ -106,6 +106,7 @@ export const SLUG_COLUMNS_EXEMPT: Readonly<Record<string, string>> = {
   'page_projection_jobs.slug': REASON_DERIVED,
   'page_purges.slug': REASON_HISTORY,
   'page_write_guards.slug': 'A lock row taken for a write; the repair takes its own page locks on both spellings instead.',
+  'people_promotion_receipts.target_slug': 'A people promote receipt: undo checks the page it names by revision and leaves a page it cannot find alone (reported, never deleted); a page rename (updateSlug) does not move it either.',
   'persistence_requests.slug': REASON_HISTORY,
   'pinned_questions.scope_slug_prefix': REASON_PREFIX,
   'pinned_questions.slug': REASON_RECORD,

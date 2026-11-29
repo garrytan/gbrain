@@ -11,7 +11,9 @@
  * off; the plugin under Node injects the pinned block and up to 3 suggestions
  * on live turns, nothing on shadow, internal or off turns, commits a retried
  * turn once, refuses a library writable by others, gives up on a stuck worker
- * within the deadline and logs each miss; a brainless home stays brainless.
+ * within the deadline and logs each miss; a catalog over 500 skills (by its
+ * receipt) gets the 100 ms warm deadline and a smaller one keeps 50 ms; a
+ * brainless home stays brainless.
  * PR 2: a skill OpenClaw hides from the agent's model, or does not list, is
  * excluded and never suggested; a failed list or one naming none of the
  * catalog filters nothing.
@@ -23,15 +25,16 @@
  * workspace; doctor reads "listing off, resolver live".
  */
 import { afterAll, describe, expect, setDefaultTimeout, test } from 'bun:test';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { runCli } from './helpers/cli-spawn.ts';
 import { withEnv } from './helpers/with-env.ts';
-import { openclawAgentPolicy, openclawCatalogName } from '../src/core/setup/openclaw-skill-plugin.ts';
+import { OPENCLAW_LOG_READ_CAP, openclawAgentPolicy, openclawCatalogName, readOpenclawLogTail } from '../src/core/setup/openclaw-skill-plugin.ts';
 import { runOpenclawCli } from '../src/core/setup/openclaw-turn-plugin.ts';
 import { OPENCLAW_SKILL_PLUGIN_CODE_VERSION } from '../src/core/setup/openclaw-skill-plugin-code.ts';
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../src/core/skills/resolver/limits.ts';
 
 setDefaultTimeout(120_000);
 const CLI = join(import.meta.dir, '..', 'src', 'cli.ts');
@@ -102,6 +105,54 @@ const gbrainHome = (b: Box) => join(b.home, '.gbrain');
 const statePath = (b: Box) => join(gbrainHome(b), 'openclaw-skill-resolver.json');
 const pluginDir = (b: Box) => join(b.state, 'gbrain', 'gbrain-skill-resolver');
 const readState = (b: Box) => JSON.parse(readFileSync(statePath(b), 'utf8'));
+const PLUGIN_MODULE = join(import.meta.dir, '..', 'src', 'core', 'setup', 'openclaw-skill-plugin.ts');
+
+/** Another process that takes the state lock the way setup does and holds it until release() (or until it is killed): the run that died or paused holding it. */
+async function holdStateLock(b: Box, tag: string): Promise<{ proc: ReturnType<typeof Bun.spawn>; release: () => Promise<string> }> {
+  const entered = join(b.root, tag + '.entered'), go = join(b.root, tag + '.go');
+  const script = 'import { existsSync, writeFileSync } from "node:fs"; import { withOpenclawStateLock } from ' + JSON.stringify(PLUGIN_MODULE) + ';\n'
+    + 'console.log(JSON.stringify(withOpenclawStateLock(' + JSON.stringify(statePath(b)) + ', () => { writeFileSync(' + JSON.stringify(entered) + ', ""); while (!existsSync(' + JSON.stringify(go) + ')) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); return "held"; })));\n';
+  const proc = Bun.spawn([process.execPath, '--no-env-file', '-e', script], { env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_HOME: b.home }, stdout: 'pipe', stderr: 'pipe' });
+  while (!existsSync(entered)) {
+    if (proc.exitCode !== null) throw new Error('the lock holder exited before it took the lock: ' + await new Response(proc.stderr).text());
+    await Bun.sleep(20);
+  }
+  return { proc, release: async () => { writeFileSync(go, ''); await proc.exited; return (await new Response(proc.stdout).text()).trim(); } };
+}
+
+/** What another process gets from the state lock right now: the callback's value, or null when the lock stayed held past its 10-second wait. */
+function takeStateLock(b: Box): string {
+  const script = 'import { withOpenclawStateLock } from ' + JSON.stringify(PLUGIN_MODULE) + '; console.log(JSON.stringify(withOpenclawStateLock(' + JSON.stringify(statePath(b)) + ', () => "entered")));\n';
+  const r = Bun.spawnSync([process.execPath, '--no-env-file', '-e', script], { env: { PATH: b.env.PATH!, HOME: b.home, GBRAIN_HOME: b.home }, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 });
+  return r.stdout.toString().trim() || r.stderr.toString();
+}
+
+/**
+ * Puts a fake openclaw in front of the box's own that stops a run started with hold.env at its first call whose
+ * arguments contain `on`, until hold.go(); every other run passes straight through. Deterministic interleaving of two
+ * setup runs at a point the code under test cannot see.
+ */
+function holdOpenclaw(b: Box, on: string, tag: string) {
+  const binDir = join(b.root, 'bin');
+  if (!existsSync(join(binDir, 'openclaw-real'))) {
+    writeFileSync(join(binDir, 'openclaw-real'), FAKE_OPENCLAW);
+    chmodSync(join(binDir, 'openclaw-real'), 0o755);
+    writeFileSync(join(binDir, 'openclaw'), '#!/bin/sh\nif [ -n "$HOLD_DIR" ] && [ ! -f "$HOLD_DIR/go" ]; then case "$*" in *"$HOLD_ON"*) touch "$HOLD_DIR/entered"; while [ ! -f "$HOLD_DIR/go" ]; do sleep 0.05; done;; esac; fi\nexec "' + join(binDir, 'openclaw-real') + '" "$@"\n');
+    chmodSync(join(binDir, 'openclaw'), 0o755);
+  }
+  const dir = join(b.root, tag);
+  mkdirSync(dir);
+  return {
+    env: { HOLD_DIR: dir, HOLD_ON: on },
+    reached: async (run: Promise<unknown>) => {
+      let settled = false;
+      void run.finally(() => { settled = true; });
+      while (!existsSync(join(dir, 'entered'))) { if (settled) throw new Error('the held run finished without reaching ' + on); await Bun.sleep(25); }
+    },
+    go: () => writeFileSync(join(dir, 'go'), ''),
+  };
+}
+
 /** The ctx field OpenClaw sets on a turn from the agent's owner (with a native memory provider). */
 const OWNER = { memoryAudience: { kind: 'owner-private', agentId: 'main' } };
 /** The block the plugin sends on a conversation turn so an owner block an earlier turn left in OpenClaw's pinned system prompt no longer applies. */
@@ -615,7 +666,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
   };
   const pin = async (b: Box, name: string, ...extra: string[]) => expect((await runCli(['skills', 'pin', 'add', name, '--catalog', 'openclaw-main', ...extra], { env: b.env })).exitCode).toBe(0);
 
-  test('with no memory audience the session key decides: main and an owner sender\'s DM are the owner\'s, a stranger on the shared main session is not, a group gets only conversation pins and no owner-only skill, relay, webhook and cron get nothing', async () => {
+  test('with no memory audience the session key decides: main and an owner sender\'s DM are the owner\'s, a stranger on the shared main session is not, a group gets only conversation pins (owner-only skills only on a verified owner sender\'s turn), relay, webhook and cron get nothing', async () => {
     const b = box();
     ownerSkill(b);
     expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', 'owner-1']), 0);
@@ -640,15 +691,92 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     }
     expect(out[2].appendSystemContext).toContain('"calendar-sync"');
     expect(out[2].appendSystemContext).not.toContain('"deploy-service"');
-    expect(out[2]?.appendContext ?? '').not.toContain('private-ledger');
+    expect(out[2].appendContext).toContain('private-ledger');
     expect(out.slice(3, 6)).toEqual([null, null, null]);
-    expect(out[6]).toEqual({ appendSystemContext: out[2].appendSystemContext });
+    expect(out[6]).toEqual({ appendSystemContext: WITHDRAWN + '\n\n' + out[2].appendSystemContext });
     expect(out[7]).toEqual({ appendSystemContext: WITHDRAWN + '\n\n' + out[2].appendSystemContext });
     const lines = logLines(b);
     expect(lines.map((l) => [l.session_class, l.outcome])).toEqual([
-      ['main', 'suggested'], ['owner', 'suggested'], ['group', expect.any(String)], ['relay', 'skipped_class'], ['webhook', 'skipped_class'], ['cron', 'skipped_class'], ['direct', 'skipped_sender'], ['direct', 'skipped_sender'],
+      ['owner', 'suggested'], ['owner', 'suggested'], ['group', expect.any(String)], ['relay', 'skipped_class'], ['webhook', 'skipped_class'], ['cron', 'skipped_class'], ['direct', 'skipped_sender'], ['direct', 'skipped_sender'],
     ]);
-    expect(lines.every((l) => l.audience === 'unknown')).toBe(true);
+    expect(lines.map((l) => l.audience)).toEqual(['sender', 'sender', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown', 'unknown']);
+  });
+
+  test('GST-4059: with no memory audience a turn is the owner\'s only from a verified owner sender on a user turn in a direct chat, never by the session key alone; a host audience is never widened', async () => {
+    const b = box();
+    ownerSkill(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', 'owner-1', '--operator-rule', 'Owner rule.']), 0);
+    await pin(b, 'deploy-service');
+    const text = 'review the private household ledger';
+    const dm = { messageProvider: 'telegram', channelContext: { sender: { id: 'owner-1' }, chat: { id: 'owner-1', type: 'private' } } };
+    const out = drive(b, [
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: dm }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:direct:owner-1', ctx: dm }],
+      ['turn', { text, session: 'agent:main:main' }],
+      ['turn', { text, sender: 'stranger', session: 'agent:main:main' }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { channelContext: { sender: { id: 'stranger' }, chat: { id: 'stranger', type: 'private' } } } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { channelContext: { sender: { id: 'owner-1' }, chat: { id: '-100', type: 'supergroup' } } } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:direct:owner-1', ctx: { channelContext: { chat: { id: '-100', type: 'group' } } } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { senderIsOwner: false } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { trigger: '' } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:group:-100' }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { trigger: 'cron' } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { trigger: 'heartbeat' } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { trigger: 'event' } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', provenance: 'inter_session' }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { ...dm, ...CONVERSATION('agent:main:main') } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:group:-100', ctx: { ...CONVERSATION('agent:main:telegram:group:-100'), channelContext: { sender: { id: 'owner-1' }, chat: { id: '-100', type: 'supergroup' } } } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: { channelContext: { sender: { id: 'owner-1' }, chat: { id: 'g-1', type: 'group_dm' } } } }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:direct:owner-1', ctx: { channelContext: { sender: { id: 'owner-1' }, chat: { id: 'g-1', type: 2 } } } }],
+    ], undefined, { DRIVE_LOG_LINES: '18' });
+    for (const i of [0, 1]) {
+      expect(out[i].appendSystemContext).toContain('Owner rule.');
+      expect(out[i].appendSystemContext).toContain('"deploy-service"');
+      expect(out[i].appendContext).toContain('private-ledger');
+    }
+    for (const i of [2, 3, 4, 5, 6, 7, 8, 14, 16, 17]) {
+      const got = JSON.stringify(out[i] ?? {});
+      expect(got, 'turn ' + i).not.toContain('Owner rule.');
+      expect(got, 'turn ' + i).not.toContain('deploy-service');
+      expect(got, 'turn ' + i).not.toContain('private-ledger');
+    }
+    for (const i of [9, 15]) {
+      const got = JSON.stringify(out[i] ?? {});
+      expect(got, 'turn ' + i).not.toContain('Owner rule.');
+      expect(got, 'turn ' + i).not.toContain('deploy-service');
+      expect(out[i].appendContext, 'turn ' + i).toContain('private-ledger');
+    }
+    expect(out.slice(10, 14)).toEqual([null, null, null, null]);
+    expect(logLines(b).map((l) => [l.session_class, l.audience])).toEqual([
+      ['owner', 'sender'], ['owner', 'sender'],
+      ['direct', 'unknown'], ['direct', 'unknown'], ['direct', 'unknown'], ['direct', 'unknown'], ['direct', 'unknown'], ['direct', 'unknown'], ['direct', 'unknown'],
+      ['group', 'unknown'], ['cron', 'unknown'], ['heartbeat', 'unknown'], ['webhook', 'unknown'], ['relay', 'unknown'],
+      ['direct', 'host'], ['group', 'host'], ['direct', 'unknown'], ['direct', 'unknown'],
+    ]);
+    for (const i of [6, 17]) expect(out[i].appendSystemContext.startsWith(WITHDRAWN), 'turn ' + i).toBe(true);
+    const check = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(check.details.openclaw.recent.by_audience).toMatchObject({ sender: 2 });
+    expect(check.message).toContain('2 owner turns verified by sender id');
+  });
+
+  test('GST-4059: with no memory audience and no owner sender set, a direct session is never the owner\'s, and with --require-owner-sender neither is the main session', async () => {
+    const b = box();
+    ownerSkill(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    await pin(b, 'deploy-service');
+    const text = 'review the private household ledger';
+    const dm = { messageProvider: 'telegram', channelContext: { sender: { id: 'owner-1' }, chat: { id: 'owner-1', type: 'private' } } };
+    const open = drive(b, [['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:direct:owner-1', ctx: dm }]], undefined, { DRIVE_LOG_LINES: '1' });
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--require-owner-sender']), 0);
+    const closed = drive(b, [
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:main', ctx: dm }],
+      ['turn', { text, sender: 'owner-1', session: 'agent:main:telegram:direct:owner-1', ctx: dm }],
+    ], undefined, { DRIVE_LOG_LINES: '3' });
+    for (const got of [open[0], ...closed].map((o) => JSON.stringify(o ?? {}))) {
+      expect(got).not.toContain('deploy-service');
+      expect(got).not.toContain('private-ledger');
+    }
+    expect(logLines(b).map((l) => [l.session_class, l.audience])).toEqual([['direct', 'unknown'], ['direct', 'unknown'], ['direct', 'unknown']]);
   });
 
   test('pin --class refuses an unknown class, a catalog that is not OpenClaw\'s and pin remove, and writes nothing', async () => {
@@ -932,7 +1060,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expectExit(await setup(b, ['--skill-loading', 'resolve', '--require-owner-sender', '--owner-sender', 'owner-1']), 0);
     const named = drive(b, [['turn', { text, sender: 'owner-1', session: 'agent:main:main' }]], undefined, { DRIVE_LOG_LINES: '5' });
     expect(named[0].appendSystemContext).toContain('"deploy-service"');
-    expect(logLines(b).at(-1)).toMatchObject({ session_class: 'main', audience: 'unknown' });
+    expect(logLines(b).at(-1)).toMatchObject({ session_class: 'owner', audience: 'sender' });
     expect((await setup(b, ['--skill-loading', 'resolve', '--require-owner-sender', '--no-require-owner-sender'])).exitCode).toBe(2);
 
     const peer = box();
@@ -1002,7 +1130,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(JSON.stringify(out[1] ?? {})).not.toContain('deploy-service');
     expect(JSON.stringify(out[1] ?? {})).not.toContain('private-ledger');
     expect(out[2].appendSystemContext).toContain('"deploy-service"');
-    expect(logLines(b).map((l) => l.session_class)).toEqual(['main', 'direct', 'main']);
+    expect(logLines(b).map((l) => l.session_class)).toEqual(['owner', 'direct', 'owner']);
   });
 
   test('a stranger turn that shares an owner turn\'s id on the main session gets none of the owner\'s remembered brief or suggestions', async () => {
@@ -1063,8 +1191,217 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     writeFileSync(file, JSON.stringify({ at, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', outcome: 'skipped_provenance', session_class: 'heartbeat', audience: 'unknown' }) + '\n', { flag: 'a' });
     const doctor = async () => JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
     expect((await doctor()).status).toBe('ok');
+    writeFileSync(file, JSON.stringify({ at, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', outcome: 'no_match', session_class: 'owner', audience: 'sender' }) + '\n', { flag: 'a' });
+    expect((await doctor()).details.code).toBe('skill_resolver_owner_unverified');
     writeFileSync(file, JSON.stringify({ at, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', outcome: 'no_match', session_class: 'main', audience: 'unknown' }) + '\n', { flag: 'a' });
     expect((await doctor()).details.code).toBe('skill_resolver_owner_unverified');
+  });
+
+  test('GST-4004: a setup that saves --require-owner-sender while the gateway runs no turn on the code that enforces it still prints the owner note, saying the guard is not in force yet', async () => {
+    const b = box();
+    const r = await setup(b, ['--skill-loading', 'resolve', '--require-owner-sender']);
+    expectExit(r, 0);
+    expect(readState(b).agents.main.require_owner_sender).toBe(true);
+    const note = r.resolver.notes.join('\n');
+    expect(note).toContain('skill_resolver_owner_unverified');
+    expect(note).toContain('--require-owner-sender is saved');
+    expect(note).toContain('restart the gateway');
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const at = new Date().toISOString();
+    writeFileSync(join(dir, 'openclaw-' + at.slice(0, 10) + '.jsonl'), JSON.stringify({ at, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', outcome: 'no_match', session_class: 'owner', audience: 'unknown' }) + '\n');
+    const again = await setup(b, ['--skill-loading', 'resolve']);
+    expectExit(again, 0);
+    expect(again.resolver.notes.join('\n')).not.toContain('skill_resolver_owner_unverified');
+  });
+
+  test('GST-4004: a refresh that runs while another setup saves --require-owner-sender keeps the guard instead of writing back the state it read first', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect(readState(b).agents.main.require_owner_sender).toBeUndefined();
+    const binDir = join(b.root, 'bin');
+    writeFileSync(join(binDir, 'openclaw-real'), FAKE_OPENCLAW);
+    chmodSync(join(binDir, 'openclaw-real'), 0o755);
+    const race = join(b.root, 'race.done');
+    writeFileSync(join(binDir, 'openclaw'), '#!/bin/sh\nif [ "$1 $2" = "gateway call" ] && [ ! -f "' + race + '" ]; then node -e \'const f=require("fs"),p=process.argv[1],s=JSON.parse(f.readFileSync(p,"utf8"));s.agents.main.require_owner_sender=true;s.agents.main.owner_sender_ids=["owner-1"];f.writeFileSync(p,JSON.stringify(s))\' "' + statePath(b) + '"; touch "' + race + '"; fi\nexec "' + join(binDir, 'openclaw-real') + '" "$@"\n');
+    chmodSync(join(binDir, 'openclaw'), 0o755);
+    const refresh = await runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expect(refresh.exitCode, refresh.stdout + refresh.stderr).toBe(0);
+    expect(existsSync(race)).toBe(true);
+    expect(readState(b).agents.main).toMatchObject({ mode: 'live', require_owner_sender: true, owner_sender_ids: ['owner-1'] });
+  });
+
+  test('GST-4004: the final state write waits for another run holding the state lock, refuses past 10 seconds without writing, and takes the lock once the run holding it died', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const before = readFileSync(statePath(b), 'utf8');
+    const holder = await holdStateLock(b, 'held');
+    const held = await runCli(['setup', 'openclaw', '--skills-index-only', '--json', '--agent', 'main', '--operator-rule', 'Ask first.'], { env: b.env, timeoutMs: 110_000 });
+    expect(held.exitCode, held.stdout + held.stderr).not.toBe(0);
+    expect(held.stdout + held.stderr).toContain('.lock for more than 10 seconds');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
+    holder.proc.kill('SIGKILL');
+    await holder.proc.exited;
+    const stale = await runCli(['setup', 'openclaw', '--skills-index-only', '--json', '--agent', 'main', '--operator-rule', 'Ask first.'], { env: b.env, timeoutMs: 110_000 });
+    expect(stale.exitCode, stale.stdout + stale.stderr).toBe(0);
+    expect(readState(b).agents.main.operator_rule).toBe('Ask first.');
+  });
+
+  test('GST-4004: a pin refresh and turning one agent off both take the state lock: a held lock writes nothing and says so, and a dead run\'s lock is free', async () => {
+    const b = box();
+    const ops = join(b.state, 'workspace-ops');
+    skill(join(ops, 'skills'), 'ops-runbook', 'Use when you run the ops runbook');
+    writeFileSync(join(b.state, 'openclaw.json'), JSON.stringify({ agents: { list: [{ id: 'main', workspace: join(b.state, 'workspace') }, { id: 'ops', workspace: ops }] } }));
+    const ws = ['--workspace', join(b.state, 'workspace')];
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--all-agents', ...ws]), 0);
+    const before = readFileSync(statePath(b), 'utf8');
+    const holder = await holdStateLock(b, 'held');
+    const pin = await runCli(['skills', 'pin', 'add', 'deploy-service', '--catalog', 'openclaw-main', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expect(pin.exitCode, pin.stdout + pin.stderr).toBe(0);
+    const pinDoc = JSON.parse(pin.stdout);
+    expect(pinDoc.openclaw_refresh_pending.user_message).toContain('gbrain setup openclaw --skills-index-only');
+    expect(pinDoc.openclaw_agents_updated).toBeUndefined();
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
+    const off = await setup(b, ['--skill-loading', 'off', '--agent', 'ops', ...ws]);
+    expect(off.exitCode, off.stdout + off.stderr).not.toBe(0);
+    expect(off.stdout + off.stderr).toContain('.lock for more than 10 seconds');
+    expect(readFileSync(statePath(b), 'utf8')).toBe(before);
+    holder.proc.kill('SIGKILL');
+    await holder.proc.exited;
+    const pin2 = await runCli(['skills', 'pin', 'add', 'deploy-service', '--catalog', 'openclaw-main', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expect(pin2.exitCode, pin2.stdout + pin2.stderr).toBe(0);
+    expect(JSON.parse(pin2.stdout).openclaw_agents_updated).toContain('main');
+    expect(readState(b).agents.main.pinned_ids).toEqual(['deploy-service']);
+    const dead = await holdStateLock(b, 'dead');
+    dead.proc.kill('SIGKILL');
+    await dead.proc.exited;
+    expectExit(await setup(b, ['--skill-loading', 'off', '--agent', 'ops', ...ws]), 0);
+    expect(readState(b).agents.ops.mode).toBe('off');
+    expect(readState(b).agents.main.mode).toBe('live');
+  }, 240_000);
+
+  test('GST-4068: a run never breaks the state lock of a live holder, however old its lock file is, and refuses after 10 seconds instead', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const paused = await holdStateLock(b, 'paused');
+    const lock = statePath(b) + '.lock';
+    utimesSync(lock, new Date(Date.now() - 120_000), new Date(Date.now() - 120_000));
+    expect(takeStateLock(b)).toBe('null');
+    expect(await paused.release()).toBe('"held"');
+    expect(takeStateLock(b)).toBe('"entered"');
+  });
+
+  test('GST-4068: a pin added while setup probes the host is kept: setup renders the pins from config.json under the state lock, not before it', async () => {
+    const b = box();
+    const ops = join(b.state, 'workspace-ops');
+    skill(join(ops, 'skills'), 'ops-runbook', 'Use when you run the ops runbook');
+    writeFileSync(join(b.state, 'openclaw.json'), JSON.stringify({ agents: { list: [{ id: 'main', workspace: join(b.state, 'workspace') }, { id: 'ops', workspace: ops }] } }));
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--all-agents', '--workspace', join(b.state, 'workspace')]), 0);
+    expect(readState(b).agents.main.pinned_ids).toEqual([]);
+    const hold = holdOpenclaw(b, '"agentId":"ops"', 'pins');
+    const refresh = runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: { ...b.env, ...hold.env }, timeoutMs: 110_000 });
+    await hold.reached(refresh);
+    const pin = await runCli(['skills', 'pin', 'add', 'deploy-service', '--catalog', 'openclaw-main', '--json'], { env: b.env, timeoutMs: 110_000 });
+    expect(pin.exitCode, pin.stdout + pin.stderr).toBe(0);
+    expect(readState(b).agents.main.pinned_ids).toEqual(['deploy-service']);
+    hold.go();
+    const r = await refresh;
+    expect(r.exitCode, r.stdout + r.stderr).toBe(0);
+    expect(readState(b).agents.main).toMatchObject({ pinned_ids: ['deploy-service'] });
+    expect(readState(b).agents.main.pinned_block).toContain('deploy-service');
+  }, 240_000);
+
+  test('GST-4068: two --owner-skill runs at once keep both restrictions: each run applies its own additions and removals to the newest list under the state lock', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const hold = holdOpenclaw(b, 'skills.status', 'owner');
+    const first = setup(b, ['--skill-loading', 'resolve', '--owner-skill', 'email-triage'], hold.env);
+    await hold.reached(first);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-skill', 'calendar-sync']), 0);
+    expect(readState(b).agents.main.owner_skill_ids).toEqual(['calendar-sync']);
+    hold.go();
+    expectExit(await first, 0);
+    expect(readState(b).agents.main.owner_skill_ids).toEqual(['calendar-sync', 'email-triage']);
+    const removal = holdOpenclaw(b, 'skills.status', 'owner-removal');
+    const remove = setup(b, ['--skill-loading', 'resolve', '--no-owner-skill', 'email-triage'], removal.env);
+    await removal.reached(remove);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-skill', 'deploy-service']), 0);
+    removal.go();
+    expectExit(await remove, 0);
+    expect(readState(b).agents.main.owner_skill_ids).toEqual(['calendar-sync', 'deploy-service']);
+  }, 240_000);
+
+  test('GST-4068: turning the last agent off while another setup turns a second agent on never loses that agent: the off run decides and uninstalls under the state lock, and the other run installs the plugin again', async () => {
+    const b = box();
+    const ops = join(b.state, 'workspace-ops');
+    skill(join(ops, 'skills'), 'ops-runbook', 'Use when you run the ops runbook');
+    writeFileSync(join(b.state, 'openclaw.json'), JSON.stringify({ agents: { list: [{ id: 'main', workspace: join(b.state, 'workspace') }, { id: 'ops', workspace: ops }] } }));
+    const ws = ['--workspace', join(b.state, 'workspace')];
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--agent', 'main', ...ws]), 0);
+    expect(Object.keys(readState(b).agents)).toEqual(['main']);
+    const hold = holdOpenclaw(b, 'plugins uninstall', 'teardown');
+    const off = setup(b, ['--skill-loading', 'off', '--agent', 'main', ...ws], hold.env);
+    await hold.reached(off);
+    const on = setup(b, ['--skill-loading', 'resolve', '--agent', 'ops', ...ws]);
+    await Promise.race([on, Bun.sleep(3000)]);
+    hold.go();
+    expectExit(await off, 0);
+    expectExit(await on, 0);
+    const st = readState(b);
+    expect(st.agents.ops.mode).toBe('live');
+    expect(st.agents.main?.mode ?? 'off').toBe('off');
+    expect(existsSync(join(pluginDir(b), 'index.js'))).toBe(true);
+    const log = calls(b);
+    expect(log.findLastIndex((l) => l.startsWith('plugins install'))).toBeGreaterThan(log.findLastIndex((l) => l.startsWith('plugins uninstall')));
+  }, 240_000);
+
+  test('GST-4004: a daily turn log past the read cap is read from its end, so the newest turn still counts', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-openclaw-tail-'));
+    roots.push(dir);
+    const file = join(dir, 'openclaw-2026-01-01.jsonl');
+    const last = JSON.stringify({ at: new Date().toISOString(), agent: 'main', plugin: '9', outcome: 'no_match' }) + '\n';
+    writeFileSync(file, 'x'.repeat(OPENCLAW_LOG_READ_CAP + 1000) + '\n' + last);
+    const tail = readOpenclawLogTail(file);
+    expect(Buffer.byteLength(tail)).toBe(OPENCLAW_LOG_READ_CAP);
+    expect(tail.endsWith(last)).toBe(true);
+  });
+
+  test('GST-4004: a multi-agent run that gives settings but skips a live agent for a failed catalog fails closed and names the agent, and the other agent still gets them', async () => {
+    const b = box();
+    const ops = join(b.state, 'workspace-ops');
+    skill(join(ops, 'skills'), 'ops-runbook', 'Use when you run the ops runbook');
+    const cfg = join(b.state, 'openclaw.json');
+    writeFileSync(cfg, JSON.stringify({ agents: { list: [{ id: 'main', workspace: join(b.state, 'workspace') }, { id: 'ops', workspace: ops }] } }));
+    const ws = ['--workspace', join(b.state, 'workspace')];
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--all-agents', ...ws]), 0);
+    expect(readState(b).agents.ops.mode).toBe('live');
+    rmSync(join(ops, 'skills'), { recursive: true, force: true });
+    const r = await setup(b, ['--skill-loading', 'resolve', '--all-agents', '--require-owner-sender', ...ws]);
+    expect(r.exitCode, r.stdout + r.stderr).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('skill_resolver_setup_incomplete');
+    expect(r.stdout + r.stderr).toContain('agent ops');
+    expect(readState(b).agents.main.require_owner_sender).toBe(true);
+    expect(readState(b).agents.ops.require_owner_sender).toBeUndefined();
+    expectExit(await runCli(['setup', 'openclaw', '--skills-index-only', '--json'], { env: b.env, timeoutMs: 110_000 }), 0);
+  });
+
+  test('GST-4004: doctor does not let a memory audience logged before OpenClaw\'s config last changed clear the owner warning', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const now = Date.now();
+    const at = new Date(now - 3600_000).toISOString();
+    const file = join(dir, 'openclaw-' + new Date(now).toISOString().slice(0, 10) + '.jsonl');
+    writeFileSync(file, JSON.stringify({ at, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', outcome: 'no_match', session_class: 'owner', audience: 'host' }) + '\n');
+    const cfg = join(b.state, 'openclaw.json');
+    utimesSync(cfg, new Date(now - 7200_000), new Date(now - 7200_000));
+    const doctor = async () => JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect((await doctor()).status).toBe('ok');
+    utimesSync(cfg, new Date(now - 60_000), new Date(now - 60_000));
+    expect((await doctor()).details.code).toBe('skill_resolver_owner_unverified');
+    writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', outcome: 'no_match', session_class: 'owner', audience: 'host' }) + '\n', { flag: 'a' });
+    expect((await doctor()).status).toBe('ok');
   });
 
   test('a briefed first turn that times out is resolved on its retry, which carries the brief once', async () => {
@@ -1231,7 +1568,7 @@ describe.skipIf(!NODE)('session classes and the session-start brief', () => {
     expect(out[2].appendSystemContext).not.toContain('owner_context_withdrawn');
     expect(out[2].appendContext).toContain('<session_brief>');
     expect(out[2].appendContext).toContain('email-triage');
-    expect(logLines(b).map((l) => [l.session_class, l.outcome, !!l.withdrawn, !!l.brief])).toEqual([['main', 'suggested', false, true], ['direct', 'skipped_sender', true, false], ['main', 'suggested', false, true]]);
+    expect(logLines(b).map((l) => [l.session_class, l.outcome, !!l.withdrawn, !!l.brief])).toEqual([['owner', 'suggested', false, true], ['direct', 'skipped_sender', true, false], ['owner', 'suggested', false, true]]);
   });
 
   test('the withdrawal goes ahead of a conversation\'s own rule and pins, only while live, and never on the owner\'s own silent turns (heartbeat, cron, relay)', async () => {
@@ -1538,6 +1875,49 @@ describe.skipIf(!NODE)('the gbrain-skill-resolver plugin under Node', () => {
     expect(logLines(b).filter((l) => l.outcome === 'timeout').every((l) => l.ms < 200)).toBe(true);
     expect(Date.now() - t0).toBeLessThan(30_000);
   });
+
+  test('a catalog over 500 skills gets the 100 ms warm deadline: a 65 ms resolve is suggested and committed there, times out on a smaller catalog, and a wedged worker still times out and commits nothing', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const commits = join(b.root, 'commits');
+    mkdirSync(commits);
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const useLibrary = (waitMs: number, growOnRebuild = false) => {
+      const lib = 'import { writeFileSync } from "node:fs";\nexport const GBRAIN_VERSION = "test";\nlet n = 0;\n'
+        + 'export async function resolveSkills(input, opts) { await new Promise((r) => setTimeout(r, ' + waitMs + ')); const name = "deadline-" + opts.deadlineMs; '
+        + 'return { output: { block: "<skills>" + name + "</skills>", suggestions: [{ name, path: null, match_strength: "name" }], deduped: [], meta: {} }, pending: { key: name + "-" + n++, delta: {} } }; }\n'
+        + 'export async function commitSessionAsync(home, key) { writeFileSync(' + JSON.stringify(commits + '/') + ' + key, ""); }\n'
+        + (growOnRebuild ? 'import { readFileSync } from "node:fs";\nexport async function buildSkillIndex() { const r = JSON.parse(readFileSync(' + JSON.stringify(receipt) + ', "utf8")); r.catalog.skill_count = ' + (LARGE_CATALOG_SKILLS + 1) + '; writeFileSync(' + JSON.stringify(receipt) + ', JSON.stringify(r)); }\n' : 'export async function buildSkillIndex() {}\n');
+      const sha = createHash('sha256').update(lib).digest('hex');
+      writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), lib, { mode: 0o644 });
+      const st = readState(b);
+      st.library_sha256 = sha;
+      writeFileSync(statePath(b), JSON.stringify(st));
+    };
+    const setSkills = (n: number) => { const r = JSON.parse(readFileSync(receipt, 'utf8')); r.catalog.skill_count = n; writeFileSync(receipt, JSON.stringify(r)); };
+    const turn = (text: string) => {
+      const before = existsSync(join(gbrainHome(b), 'skill-index', 'logs')) ? logLines(b).length : 0;
+      drive(b, [['turn', { text }]], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '', DRIVE_LOG_LINES: String(before + 1) });
+      return logLines(b).slice(before).find((l) => l.session_class !== undefined);
+    };
+    expect(JSON.parse(readFileSync(receipt, 'utf8')).catalog.skill_count).toBeLessThanOrEqual(LARGE_CATALOG_SKILLS);
+    useLibrary(0);
+    expect(turn('triage the email inbox')).toMatchObject({ outcome: 'suggested', suggested: ['deadline-' + (WARM_DEADLINE_MS - 5)] });
+    useLibrary(65);
+    expect(turn('triage the email inbox')).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: WARM_DEADLINE_MS });
+    setSkills(LARGE_CATALOG_SKILLS + 1);
+    expect(turn('triage the email inbox')).toMatchObject({ outcome: 'suggested', suggested: ['deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5)] });
+    useLibrary(400);
+    const wedged = turn('triage the email inbox');
+    expect(wedged).toMatchObject({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
+    expect(wedged.ms).toBeLessThan(LARGE_CATALOG_DEADLINE_MS + 200); // gstack-timing-ok: the turn ending at its deadline is the contract under test
+    expect(readdirSync(commits).sort()).toEqual(['deadline-' + (WARM_DEADLINE_MS - 5) + '-0', 'deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5) + '-0'].sort());
+    setSkills(3);
+    useLibrary(65, true);
+    const before = logLines(b).length;
+    drive(b, [['turn', { text: 'triage the email inbox' }], ['changed', {}], ['sleep', { ms: 150 }], ['turn', { text: 'triage the email inbox again' }]], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '', DRIVE_LOG_LINES: String(before + 3) });
+    expect(logLines(b).slice(before).filter((l) => l.session_class !== undefined).map((l) => l.deadline_ms ?? l.suggested[0])).toEqual([WARM_DEADLINE_MS, 'deadline-' + (LARGE_CATALOG_DEADLINE_MS - 5)]);
+  });
 });
 
 describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
@@ -1572,6 +1952,78 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
     expect(readFileSync(b.calls, 'utf8').slice(before.length).split('\n').filter((l) => l && !l.startsWith('skills list') && !l.startsWith('gateway call skills.status'))).toEqual([]);
   });
 
+  test('reports p50, p95 and p99 turn durations and names the deadline it judges misses against: 50 ms, 100 ms once the catalog holds more than 500 skills', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'shadow']), 0);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const at = new Date().toISOString();
+    const file = join(dir, 'openclaw-' + at.slice(0, 10) + '.jsonl');
+    const write = (ms: number, outcome: string, extra = {}) => writeFileSync(file, JSON.stringify({ at, outcome, ms, ...extra }) + '\n', { flag: 'a' });
+    for (let ms = 1; ms <= 100; ms++) write(ms, 'would_suggest');
+    write(900, 'skipped_provenance');
+    write(900, 'retry');
+    const doctor = async () => JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    const ok = await doctor();
+    expect(ok.status).toBe('ok');
+    expect(ok.details.openclaw.recent.latency).toEqual({ p50_ms: 50, p95_ms: 95, p99_ms: 99 });
+    expect(ok.details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
+    expect(ok.message).toContain('p50/p95/p99 50/95/99 ms');
+    for (let i = 0; i < 10; i++) write(WARM_DEADLINE_MS, 'timeout', { code: 'skill_resolve_timeout', deadline_ms: WARM_DEADLINE_MS });
+    const small = await doctor();
+    expect(small).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout' } });
+    expect(small.details.openclaw.recent.missed_deadlines_ms).toEqual([WARM_DEADLINE_MS]);
+    expect(small.message).toContain('missed the 50 ms deadline');
+    expect(small.message).toContain('p99');
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const r = JSON.parse(readFileSync(receipt, 'utf8'));
+    r.catalog.skill_count = LARGE_CATALOG_SKILLS + 1;
+    writeFileSync(receipt, JSON.stringify(r));
+    const rebuilt = await doctor();
+    expect(rebuilt.details.openclaw.agents[0].deadline_ms).toBe(LARGE_CATALOG_DEADLINE_MS);
+    expect(rebuilt.message).toContain('missed the 50 ms deadline');
+    for (let i = 0; i < 10; i++) write(LARGE_CATALOG_DEADLINE_MS, 'error', { code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
+    const large = await doctor();
+    expect(large).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout' } });
+    expect(large.details.openclaw.recent.deadline_misses).toBe(20);
+    expect(large.message).toContain('missed the 50 ms or 100 ms deadline');
+  });
+
+  test('misses logged by plugin code that recorded no deadline are judged against each agent\'s current deadline', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'shadow']), 0);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const at = new Date().toISOString();
+    const file = join(dir, 'openclaw-' + at.slice(0, 10) + '.jsonl');
+    for (let i = 0; i < 20; i++) writeFileSync(file, JSON.stringify({ at, outcome: 'would_suggest', ms: 10 }) + '\n', { flag: 'a' });
+    for (let i = 0; i < 5; i++) writeFileSync(file, JSON.stringify({ at, outcome: 'timeout', code: 'skill_resolve_timeout', ms: 60 }) + '\n', { flag: 'a' });
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const r = JSON.parse(readFileSync(receipt, 'utf8'));
+    r.catalog.skill_count = LARGE_CATALOG_SKILLS + 1;
+    writeFileSync(receipt, JSON.stringify(r));
+    const d = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout', openclaw: { recent: { missed_deadlines_ms: [] } } } });
+    expect(d.message).toContain('missed the 100 ms deadline');
+  });
+
+  test('an install from before the large-catalog deadline (plugin code 8) reads as outdated, and setup writes the current code', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect(OPENCLAW_SKILL_PLUGIN_CODE_VERSION).toBeGreaterThan(8); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=8 the installed code from before the large-catalog deadline
+    const index = join(pluginDir(b), 'index.js');
+    const current = 'const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";';
+    expect(readFileSync(index, 'utf8')).toContain(current);
+    writeFileSync(index, readFileSync(index, 'utf8').replace(current, 'const PLUGIN_VERSION = "8";'));
+    const doctor = async () => JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    const old = await doctor();
+    expect(old).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: 8 } } });
+    expect(old.message).toContain('catalogs over 500 skills');
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect(readFileSync(index, 'utf8')).toContain(current);
+    expect((await doctor()).details.code).not.toBe('skill_resolver_plugin_outdated');
+  });
+
   test('reports the deadline-miss rate from the daily logs and warns above 5% once there are 20 turns', async () => {
     const b = box();
     expectExit(await setup(b, ['--skill-loading', 'shadow']), 0);
@@ -1597,3 +2049,210 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
   });
 });
 
+
+describe.skipIf(!NODE)('owner senders in shared group sessions (plugin code 10)', () => {
+  const OWNER_ID = 'owner-sender-7731';
+  const STRANGER_ID = 'stranger-4410';
+  const GROUP = 'agent:main:chatapp:group:-100';
+  const at = (id: string) => ({ messageProvider: 'chatapp', channelContext: { sender: { id }, chat: { id: '-100', type: 'group' } } });
+  const dm = { messageProvider: 'chatapp', channelContext: { sender: { id: OWNER_ID }, chat: { id: OWNER_ID, type: 'private' } } };
+  const ownerSkills = (b: Box) => {
+    const dir = join(b.state, 'workspace', 'skills');
+    for (const [name, description] of [['private-ledger', 'Use when you review the private household ledger'], ['contacts-book', 'Use when you look up a phone number in the contacts book']]) {
+      mkdirSync(join(dir, name), { recursive: true });
+      writeFileSync(join(dir, name, 'SKILL.md'), '---\nname: ' + name + '\ndescription: ' + description + '\naudience: owner\n---\nSteps.\n');
+    }
+  };
+  const pin = async (b: Box, name: string, ...extra: string[]) => expect((await runCli(['skills', 'pin', 'add', name, '--catalog', 'openclaw-main', ...extra], { env: b.env })).exitCode).toBe(0);
+  const turns = (b: Box) => logLines(b).filter((l) => l.session_class !== undefined);
+  const logText = (b: Box) => { const dir = join(gbrainHome(b), 'skill-index', 'logs'); return readdirSync(dir).map((f) => readFileSync(join(dir, f), 'utf8')).join(''); };
+  const doctor = async (b: Box) => JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+
+  test('every turn line says owner_sender as a boolean, true only for a verified owner sender, on owner, group, skipped, silent, no-match and timeout turns, and no line names a sender', async () => {
+    const b = box();
+    ownerSkills(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', OWNER_ID]), 0);
+    const text = 'review the private household ledger';
+    drive(b, [
+      ['turn', { text, sender: OWNER_ID, session: 'agent:main:main', ctx: dm }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: at(OWNER_ID) }],
+      ['turn', { text, sender: STRANGER_ID, session: GROUP, ctx: at(STRANGER_ID) }],
+      ['turn', { text, session: GROUP, ctx: { channelContext: { chat: { id: '-100', type: 'group' } } } }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: at(STRANGER_ID) }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: { ...at(OWNER_ID), senderIsOwner: false } }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: { ...at(OWNER_ID), trigger: 'cron' } }],
+      ['turn', { text: 'zzqx plorb vintle', sender: OWNER_ID, session: GROUP, ctx: at(OWNER_ID) }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, provenance: 'inter_session', ctx: at(OWNER_ID) }],
+    ], undefined, { DRIVE_LOG_LINES: '9' });
+    const lines = turns(b);
+    expect(lines.map((l) => [l.session_class, l.owner_sender, l.outcome])).toEqual([
+      ['owner', true, 'suggested'], ['group', true, 'suggested'], ['group', false, 'skipped_sender'], ['group', false, 'skipped_sender'],
+      ['group', false, expect.any(String)], ['group', false, expect.any(String)], ['cron', false, 'skipped_provenance'], ['group', true, 'no_match'], ['relay', false, 'skipped_provenance'],
+    ]);
+    expect(lines.every((l) => typeof l.owner_sender === 'boolean')).toBe(true);
+    const slow = 'export const GBRAIN_VERSION = "test"; export async function resolveSkills() { const end = Date.now() + 400; while (Date.now() < end) {} return { output: { block: "", suggestions: [], deduped: [], meta: {} } }; } export async function commitSessionAsync() {} export async function buildSkillIndex() {}\n';
+    const sha = createHash('sha256').update(slow).digest('hex');
+    writeFileSync(join(gbrainHome(b), 'lib', sha + '.mjs'), slow, { mode: 0o644 });
+    const st = readState(b);
+    st.library_sha256 = sha;
+    writeFileSync(statePath(b), JSON.stringify(st));
+    const late = drive(b, [
+      ['turn', { text, sender: OWNER_ID, session: 'agent:main:main', ctx: dm }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: at(OWNER_ID) }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: at(STRANGER_ID) }],
+    ], undefined, { GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS: '', DRIVE_LOG_LINES: '13' });
+    expect(turns(b).slice(9).map((l) => [l.session_class, l.owner_sender, l.outcome, !!l.withdrawn])).toEqual([['owner', true, 'timeout', false], ['group', true, 'timeout', false], ['group', false, 'timeout', true]]);
+    expect(late[1]).toBeNull();
+    expect(late[2]).toEqual({ appendSystemContext: WITHDRAWN });
+    const raw = logText(b);
+    expect(raw).not.toContain(OWNER_ID);
+    expect(raw).not.toContain(STRANGER_ID);
+  });
+
+  test('a verified owner sender\'s group turn gets owner-only skills (by front matter and by --owner-skill) but never the owner\'s rule, pins or session-start brief', async () => {
+    const b = box();
+    ownerSkills(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', OWNER_ID, '--owner-skill', 'calendar-sync', '--operator-rule', 'Owner rule.', '--conversation-operator-rule', 'Group rule.']), 0);
+    await pin(b, 'deploy-service');
+    await pin(b, 'email-triage', '--brief');
+    const text = 'sync the calendar and review the private household ledger';
+    const hostGroup = 'agent:main:chatapp:group:-200';
+    const out = drive(b, [
+      ['turn', { text, sender: OWNER_ID, session: 'agent:main:main', ctx: { ...dm, sessionId: 'dm-sess' } }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: { ...at(OWNER_ID), sessionId: 'grp-sess' } }],
+      ['turn', { text, sender: OWNER_ID, session: hostGroup, ctx: { ...CONVERSATION(hostGroup), ...at(OWNER_ID), sessionId: 'grp-sess-2' } }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: { ...at(STRANGER_ID), sessionId: 'grp-sess' } }],
+    ], undefined, { DRIVE_LOG_LINES: '4' });
+    expect(out[0].appendSystemContext).toContain('Owner rule.');
+    expect(out[0].appendSystemContext).toContain('"deploy-service"');
+    expect(out[0].appendContext).toContain('<session_brief>');
+    for (const i of [1, 2]) {
+      expect(out[i].appendSystemContext, 'turn ' + i).toBe('<operator_rule>\nGroup rule.\n</operator_rule>');
+      expect(out[i].appendContext, 'turn ' + i).toContain('private-ledger');
+      expect(out[i].appendContext, 'turn ' + i).toContain('calendar-sync');
+      for (const leak of ['Owner rule.', 'deploy-service', 'session_brief', 'email-triage', 'owner_context_withdrawn']) expect(JSON.stringify(out[i]), 'turn ' + i).not.toContain(leak);
+    }
+    expect(out[3].appendSystemContext.startsWith(WITHDRAWN + '\n\n<operator_rule>\nGroup rule.')).toBe(true);
+    for (const leak of ['private-ledger', 'calendar-sync', 'deploy-service', 'Owner rule.', 'session_brief']) expect(JSON.stringify(out[3])).not.toContain(leak);
+    expect(turns(b).map((l) => [l.session_class, l.audience, l.owner_sender, !!l.brief, !!l.withdrawn])).toEqual([
+      ['owner', 'sender', true, true, false], ['group', 'unknown', true, false, false], ['group', 'host', true, false, false], ['group', 'unknown', false, false, true],
+    ]);
+    expect(readFileSync(join(gbrainHome(b), 'openclaw-session-briefs.jsonl'), 'utf8').trim().split('\n').length).toBe(1);
+  });
+
+  test('fail closed: a stranger, a contradicted or missing sender, senderIsOwner false, a non-user turn, a channel and an install with no owner sender never get owner-only skills in a group', async () => {
+    const b = box();
+    ownerSkills(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', OWNER_ID]), 0);
+    const text = 'review the private household ledger';
+    const channel = 'agent:main:chatapp:channel:c-1';
+    const hostGroup = 'agent:main:chatapp:group:-300';
+    const out = drive(b, [
+      ['turn', { text, sender: STRANGER_ID, session: GROUP, ctx: at(STRANGER_ID) }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: at(STRANGER_ID) }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: { ...at(OWNER_ID), senderIsOwner: false } }],
+      ['turn', { text, session: GROUP, ctx: { channelContext: { chat: { id: '-100', type: 'group' } } } }],
+      ['turn', { text, sender: OWNER_ID, session: hostGroup, ctx: { ...CONVERSATION(hostGroup), ...at(OWNER_ID), senderIsOwner: false } }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, ctx: { ...at(OWNER_ID), trigger: '' } }],
+      ['turn', { text, sender: OWNER_ID, session: GROUP, provenance: 'inter_session', ctx: at(OWNER_ID) }],
+      ['turn', { text, sender: OWNER_ID, session: channel, ctx: { messageProvider: 'chatapp', channelContext: { sender: { id: OWNER_ID }, chat: { id: 'c-1', type: 'channel' } } } }],
+    ], undefined, { DRIVE_LOG_LINES: '8' });
+    for (let i = 0; i < out.length; i++) expect(JSON.stringify(out[i] ?? {}), 'turn ' + i).not.toContain('private-ledger');
+    for (const i of [0, 1, 2, 3, 4, 5]) expect(out[i].appendSystemContext.startsWith(WITHDRAWN), 'turn ' + i).toBe(true);
+    expect(out[6]).toBeNull();
+    expect(JSON.stringify(out[7] ?? {})).not.toContain('owner_context_withdrawn');
+    expect(turns(b).map((l) => [l.session_class, l.owner_sender])).toEqual([
+      ['group', false], ['group', false], ['group', false], ['group', false], ['group', false], ['group', false], ['relay', false], ['channel', true],
+    ]);
+    const open = box();
+    ownerSkills(open);
+    expectExit(await setup(open, ['--skill-loading', 'resolve', '--require-owner-sender']), 0);
+    const none = drive(open, [['turn', { text, sender: OWNER_ID, session: GROUP, ctx: at(OWNER_ID) }]], undefined, { DRIVE_LOG_LINES: '1' });
+    expect(JSON.stringify(none[0] ?? {})).not.toContain('private-ledger');
+    expect(JSON.stringify(none[0] ?? {})).not.toContain('owner_context_withdrawn');
+    expect(turns(open)[0]).toMatchObject({ session_class: 'group', owner_sender: false });
+  });
+
+  test('alternating speakers in one group session: the owner\'s suggestions are withdrawn on every other turn, a retry never hands them on, the others\' dedupe is untouched by the owner\'s, and the owner gets owner-only skills again', async () => {
+    const b = box();
+    ownerSkills(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', OWNER_ID]), 0);
+    await pin(b, 'calendar-sync', '--class', 'conversation');
+    const both = 'review the private household ledger and triage the email inbox';
+    const g = (id: string) => ({ ...at(id), sessionId: 'grp-sess' });
+    const out = drive(b, [
+      ['turn', { text: both, run: 'r1', sender: OWNER_ID, session: GROUP, ctx: g(OWNER_ID), carry: true }],
+      ['sleep', { ms: 400 }],
+      ['turn', { text: both, run: 'r1', sender: OWNER_ID, session: GROUP, ctx: g(STRANGER_ID) }],
+      ['turn', { text: both, run: 'r2', sender: STRANGER_ID, session: GROUP, ctx: g(STRANGER_ID) }],
+      ['turn', { text: 'zzqx plorb vintle', run: 'r3', sender: OWNER_ID, session: GROUP, ctx: g(STRANGER_ID) }],
+      ['turn', { text: 'look up a phone number in the contacts book', run: 'r4', sender: OWNER_ID, session: GROUP, ctx: g(OWNER_ID) }],
+    ], undefined, { DRIVE_LOG_LINES: '5' });
+    const [owner1, , spoofed, stranger, quiet, owner2] = out;
+    expect(owner1.appendContext).toContain('private-ledger');
+    expect(owner1.appendContext).toContain('email-triage');
+    expect(owner1.appendSystemContext).not.toContain('owner_context_withdrawn');
+    expect(spoofed.appendSystemContext.startsWith(WITHDRAWN + '\n\n<pinned_skills>')).toBe(true);
+    expect(spoofed.appendContext).toContain('email-triage');
+    expect(spoofed.appendContext).not.toContain('private-ledger');
+    expect(stranger).toEqual({ appendSystemContext: spoofed.appendSystemContext });
+    expect(quiet).toEqual({ appendSystemContext: spoofed.appendSystemContext });
+    expect(owner2.appendSystemContext).toBe(spoofed.appendSystemContext.slice(WITHDRAWN.length + 2));
+    expect(owner2.appendContext).toContain('contacts-book');
+    expect(turns(b).map((l) => [l.owner_sender, l.outcome, !!l.withdrawn])).toEqual([
+      [true, 'suggested', false], [false, 'suggested', true], [false, 'skipped_sender', true], [false, 'no_match', true], [true, 'suggested', false],
+    ]);
+    expect(turns(b)[1].suggested).not.toContain('private-ledger');
+    const d = await doctor(b);
+    expect(d.details.openclaw.recent).toMatchObject({ group_owner_turns: 2, owner_skills_outside_owner: 0, by_owner_sender: { owner: 2, other: 3, unrecorded: 0 } });
+    expect(d.message).toContain('2 group turns from a verified owner sender');
+    expect(d.details.code).not.toBe('skill_resolver_owner_skill_outside_owner');
+  });
+
+  test('plugin code 10: a version 9 install reads as outdated until setup rewrites it, and doctor reads lines without owner_sender as unrecorded and warns on owner-only suggestions outside the owner\'s turns', async () => {
+    expect(OPENCLAW_SKILL_PLUGIN_CODE_VERSION).toBeGreaterThan(9); // pregate-literal: OPENCLAW_SKILL_PLUGIN_CODE_VERSION=9 the installed code from before owner_sender turn lines
+    const b = box();
+    ownerSkills(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve', '--owner-sender', OWNER_ID]), 0);
+    const index = join(pluginDir(b), 'index.js');
+    const current = 'const PLUGIN_VERSION = "' + OPENCLAW_SKILL_PLUGIN_CODE_VERSION + '";';
+    expect(readFileSync(index, 'utf8')).toContain(current);
+    writeFileSync(index, readFileSync(index, 'utf8').replace(current, 'const PLUGIN_VERSION = "9";'));
+    const old = await doctor(b);
+    expect(old).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_plugin_outdated', openclaw: { loader_version: 9 } } });
+    expect(old.message).toContain('owner_sender');
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    expect(readFileSync(index, 'utf8')).toContain(current);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const now = new Date().toISOString();
+    const file = join(dir, 'openclaw-' + now.slice(0, 10) + '.jsonl');
+    const row = (plugin: string, extra: Record<string, unknown>) => writeFileSync(file, JSON.stringify({ at: now, plugin, agent: 'main', audience: 'unknown', ...extra }) + '\n', { flag: 'a' });
+    row('9', { outcome: 'suggested', session_class: 'group', suggested: ['email-triage'] });
+    expect((await doctor(b)).details.code).toBe('skill_resolver_plugin_outdated');
+    const v = String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION);
+    row(v, { outcome: 'suggested', session_class: 'group', owner_sender: true, suggested: ['private-ledger'] });
+    row(v, { outcome: 'suggested', session_class: 'owner', owner_sender: false, suggested: ['contacts-book'] });
+    row(v, { outcome: 'would_suggest', session_class: 'direct', owner_sender: false, suggested: ['email-triage'] });
+    row(v, { outcome: 'suggested', session_class: 'channel', owner_sender: true, suggested: ['private-ledger'] });
+    row(v, { outcome: 'suggested', session_class: 'group', owner_sender: false, suggested: ['contacts-book', 'email-triage'] });
+    const d = await doctor(b);
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolver_owner_skill_outside_owner' }, fix: { actor: 'user' } });
+    expect(d.fix.docs).toEndWith('docs/guides/skill-resolver.md#skill_resolver_owner_skill_outside_owner');
+    expect(d.details.openclaw.recent).toMatchObject({ by_owner_sender: { owner: 2, other: 3, unrecorded: 1 }, group_owner_turns: 1, owner_skills_outside_owner: 2, owner_skills_outside_owner_ids: ['private-ledger', 'contacts-book'] });
+    expect(d.message).toContain('2 owner-only suggestions outside the owner\'s turns');
+  });
+
+  test('plugin code 10: an agent anyone can reach through its main session still reports skill_resolver_owner_unverified when owner-only suggestions also went outside the owner\'s turns', async () => {
+    const b = box();
+    ownerSkills(b);
+    expectExit(await setup(b, ['--skill-loading', 'resolve']), 0);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const now = new Date().toISOString();
+    writeFileSync(join(dir, 'openclaw-' + now.slice(0, 10) + '.jsonl'), JSON.stringify({ at: now, plugin: String(OPENCLAW_SKILL_PLUGIN_CODE_VERSION), agent: 'main', audience: 'unknown', outcome: 'suggested', session_class: 'channel', owner_sender: false, suggested: ['private-ledger'] }) + '\n');
+    const d = await doctor(b);
+    expect(d.details.code).toBe('skill_resolver_owner_unverified');
+    expect(d.details.openclaw.recent.owner_skills_outside_owner).toBe(1);
+  });
+});

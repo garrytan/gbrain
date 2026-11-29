@@ -155,6 +155,15 @@ export async function buildIndexOnline(
   return row ? 'rebuilt' : 'created';
 }
 
+/** Builds each index in turn; one another session is still building stops the migration unrecorded, so the next run checks it again. */
+export async function buildIndexesOnlineOrStop(engine: BrainEngine, version: number, indexes: readonly { name: string; table: string; sql: string }[]): Promise<void> {
+  for (const index of indexes) {
+    if (await buildIndexOnline(engine, version, index, { notice: migrationNotice }) === 'building') {
+      throw new Error(`${index.name} is being built by another session; rerun the migration once it finishes`);
+    }
+  }
+}
+
 async function tableRows(engine: BrainEngine, table: string): Promise<number> {
   const [size] = await engine.executeRaw<{ rows: number }>(
     'SELECT GREATEST(reltuples, 0)::bigint AS rows FROM pg_class WHERE oid = to_regclass($1)', [table]);

@@ -25,17 +25,21 @@ records a new store holds (`Mformat`, `Cversion`, `Sdefault`). A later call is r
 carries the same seed id. So a second seed never lands on top of a first, and a retried batch of the same seed skips
 the rows it already stored. A refused batch stores nothing, the manifest included. To seed again, the caller opens a
 new store directory: `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed` (the command refuses
-`--reseed` and a second seed with that step).
+`--reseed` and a second seed with that step). A seed that stopped before `seed.json` was written is cleared by
+`gbrain engine shadow seed --restart`, which deletes the partial store and seeds again from the start.
 
 ## The command and `seed.json`
 
-`gbrain engine shadow seed [--json]` (`src/commands/engine-shadow.ts`, reads in `src/shadow/seed.ts`) refuses while
+`gbrain engine shadow seed [--json] [--budget-minutes <n|none>] [--batch-rows <n>] [--restart]`
+(`src/commands/engine-shadow.ts`, reads in `src/shadow/seed.ts`) refuses while
 shadow mode is on or the store is locked (the shadow child holds it): stop shadow mode first. It opens the primary
-without the shadow wrapper and reads every relation of `seedPlan()` in key order, in batches of 500 rows, inside one
+without the shadow wrapper and reads every relation of `seedPlan()` in key order, in batches of 500 rows (`--batch-rows`), inside one
 read-only transaction (`REPEATABLE READ` on Postgres), so a write during the seed is neither copied nor counted. The
 `pages` read joins each page's `page_projection_jobs` row (on the source incarnation and slug) as the
 `projection_job_*` columns; generated and `tsvector` columns are not read (the store derives its own). The seed stops
-with a refusal after 30 minutes (`SeedBudgetError`); the store it began is then used only through a new directory.
+with a refusal after 30 minutes by default (`SeedBudgetError`; `--budget-minutes` or
+`GBRAIN_SHADOW_SEED_BUDGET_MINUTES` sets the limit, `0` or `none` removes it); the store it began is then cleared by
+`seed --restart`, never resumed, because every row must come from one snapshot.
 
 After the copy, in the same snapshot, it counts the unseeded gap rows (`countSeedGaps`, below), the rows of each
 `not_copied` table, the unfinished `minion_jobs` (status other than `completed`, `failed`, `dead`, `cancelled`) and
@@ -83,7 +87,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `slug_aliases`, `page_aliases` | the alias; a derived page alias (`declared`, `subject`) keeps `case_sensitive` and `alias_text` | a held alias is skipped |
 | `facts` | the fact, its tier, its write receipt and its embedding | an id already held is skipped |
 | `takes` | the take, its tier and origin, its write receipt and its row key | `claim_rev` starts at 0. The vector is kept only when it is current (hash equals the md5 of the claim, model and `embedded_at` set) |
-| `owner_only_marks` | the mark of a page | a mark on another table is dropped (`owner_only_mark_not_a_page`); the page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
+| `owner_only_marks` | the mark of a page | a mark on another table is dropped (`owner_only_mark_not_a_page`) but leaves a sticky record: a `('*', 'unguarded')` or `('*', 'row_security')` mark sets `closed` or `rowSecurity` in `owner_only_mark_state`, any other dropped mark sets an unseeded flag, and each turns `held` on, so shadow reads that cannot honour them refuse (a store seeded before this needs a reseed); the page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
 | `slug_rename_history` | the old-to-new pair | alias rows are not touched |
 | `fact_withdrawals` | the withdrawal, with the primary's `fact_hash` and `withdrawn_at` | the hash is not computed again |
 | `page_purges` | the purge tombstone (slug, request id, time) | |
@@ -235,7 +239,7 @@ ids, chunk `created_at`). `losses` counts, by reason, the rows dropped and the v
 | `vector_without_embedded_at` | the embed time of a vector with none (stored as time 0) |
 | `take_vector_not_current` | a take vector that is not current |
 | `frontmatter_alias_columns` | `case_sensitive` or `alias_text` on a `frontmatter` page alias (the store keeps both columns for the derived origins only) |
-| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` (the store marks pages only) |
+| `owner_only_mark_not_a_page` | an owner-only mark on a table other than `pages` (the store marks pages only; the seed keeps a sticky record of it, see `owner_only_marks` above) |
 | `spend_hold_job_dropped` | the job of a spend hold (stored as null: jobs are not copied) |
 | `segmented_version_body` | the segments a segmented page version references (its generation and size are kept) |
 | `legacy_version_columns` | a page version with NULL `title`, `type`, `tags`, `knowledge_revision` or `is_deleted`: the store holds an empty value |
@@ -246,6 +250,7 @@ Some unmapped columns are expected, not losses:
 | Column | Why it shows in `unmapped_columns` | Readers |
 | --- | --- | --- |
 | `pages.generation` | unmapped, known value: the primary's cache clock; the Rust store keeps 1 | the `query_cache` freshness check (`query_cache` is not copied) and the dedupe plan fence (`identity-decisions.ts`, applied only when `p.generation = pl.generation`), which a Rust identity-decisions family must replace. The store refuses `applyIdentityDecisions` today, so no read differs yet |
+| `pages.content_author`, `pages.content_author_hash` | unmapped, any value: who wrote the page's live text and the hash they wrote (migration v342, GST-4056); the Rust store keeps neither | the importer-trust reads (`identity/speaker-owner.ts`, `transcripts/importer-provenance.ts`) run SQL on the primary only, so no store read differs yet; a Rust family serving them must keep both columns first |
 
 ## The seed calls
 

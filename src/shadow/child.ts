@@ -17,7 +17,7 @@ import { existsSync, readFileSync, rmSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import type { BrainEngine } from '../core/engine.ts';
-import { withCallerAccess, type CallerAccess } from '../core/search/private-visibility.ts';
+import { withCallerAccess, withSchemaVersion, type CallerAccess } from '../core/search/private-visibility.ts';
 import { openRustEngine, type RustEngineAddonHandle } from '../core/rust-engine.ts';
 import { policyHash, READINESS_POLICY } from '../core/engine-swap/policy.ts';
 import { RUST_ENGINE_ABI } from '../core/rust-engine/addon-manifest.ts';
@@ -34,7 +34,7 @@ import { FollowChild, type FollowEvent, type FollowStore } from './follow-child.
 import { appendFault, appendLedgerRows, writeSummaryFile, type ShadowLedgerRow, type ShadowSummaryFile } from './ledger.ts';
 import { newMirrorCounters, type MirrorCounters } from './mirror.ts';
 import { createWriteComparer } from './write-compare-child.ts';
-import { droppedWeight, readOwed, sampleWeight, WriteTally } from './write-compare.ts';
+import { droppedWeight, readOwed, sampleQualifyingWeight, sampleWeight, WriteTally, type OwedRecord } from './write-compare.ts';
 import { appendRecall, IntervalGate, recallEligible, RECALL_INTERVAL_MS, scoreRecall, type RankedKey } from './recall.ts';
 import { isShadowReadMember, SHADOW_READ_MEMBERS, type ShadowReadMember } from './reads.ts';
 import { readSeedRecord } from './seed.ts';
@@ -117,7 +117,12 @@ interface ReadEvent {
   result: unknown;
   /** The caller-access record the primary read ran under (mirror.ts); Rust runs under it. Absent on a line from an older serving process. */
   access?: CallerAccess;
+  /** With no `access`: the schema version the primary read rendered by (mirror.ts); Rust renders by it too. */
+  schema_version?: number;
 }
+
+/** Who a Rust read runs as: the primary read's caller record, else the schema version it rendered by. */
+type ReplayAs = Pick<ReadEvent, 'access' | 'schema_version'>;
 
 /** A mismatch no one could explain, waiting for its stable rerun (plan decision 7); its ledger row is written when that ends. */
 interface RerunTask { event: ReadEvent; args: unknown[]; c: Classification; rustMs: number; rows: number | null }
@@ -164,7 +169,7 @@ function settleRerun(closed: (why: string) => void, row: (c: Classification, why
 interface RecallEnv {
   ask: (payload: Record<string, unknown>, timeoutMs: number) => Promise<unknown>;
   exclusive: (stamp: number, fn: () => Promise<unknown>) => Promise<{ value?: unknown; timedOut?: boolean } | null>;
-  callRust: (op: string, args: unknown[], access: ReadEvent['access'], ms: number) => Promise<{ value?: unknown; timedOut?: boolean }>;
+  callRust: (op: string, args: unknown[], as: ReplayAs, ms: number) => Promise<{ value?: unknown; timedOut?: boolean }>;
   curEpoch: () => string | null;
   now: () => number;
   timeoutMs: number;
@@ -199,7 +204,7 @@ export async function scoreWithReruns(env: RecallEnv, event: ReadEvent, args: un
         if (env.now() > deadline) return;
         const answer = await env.ask({ kind: 'rerun', sid: event.sid, epoch_id: env.curEpoch() }, RERUN_DEADLINE_MS) as { stamp: number; epoch_id: string; keys?: Array<RankedKey | null>; attempt?: string };
         if (env.curEpoch() === null || answer.epoch_id !== env.curEpoch() || !answer.keys || !answer.attempt) return;
-        const out = await env.exclusive(answer.stamp, () => env.callRust(event.op, args, event.access, env.timeoutMs));
+        const out = await env.exclusive(answer.stamp, () => env.callRust(event.op, args, event, env.timeoutMs));
         if (out === null || out.timedOut) return;
         primary = answer.keys.map((k) => (k ? { chunk_id: k.k, score: k.s } : null)); // holes kept: a malformed position still takes its place
         attemptId = answer.attempt;
@@ -293,6 +298,16 @@ function childEpoch(
     }
     return epoch;
   };
+}
+
+/**
+ * Books what the serving process owed this session and this child never read. Only the lost page and link writes count against the share: the other writes owed less the other writes read are booked as
+ * `pipe_unflushed_nonqualifying`; every other lost sample, including any count the two ends disagree on, is `pipe_unflushed`. A record with no qualifying count (an older serving process) books every one as `pipe_unflushed`.
+ */
+function bookPipeLoss(writes: Pick<WriteTally, 'missing'>, owedRecord: OwedRecord, received: number, receivedQualifying: number): void {
+  const lost = Math.max(0, owedRecord.owed - received);
+  const nonqualifying = owedRecord.owed_qualifying === undefined ? 0 : Math.min(lost, Math.max(0, (owedRecord.owed - owedRecord.owed_qualifying) - (received - receivedQualifying)));
+  writes.missing(lost, nonqualifying, owedRecord.v === 2 ? 1 : 0); // a marker (v:2) the serving process never closed: one of the missing page and link writes is a lost window
 }
 
 /** Runs the child loop until stdin closes. Resolves with the number of events handled. */
@@ -393,7 +408,8 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
 
   // Write comparisons (write-compare.ts): sampled page and link writes replayed on a scratch store, counted under the current epoch.
   const session = deps.session ?? process.env.GBRAIN_SHADOW_SESSION ?? '';
-  const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now), alive: () => !deleted(), openEngine: deps.openEngine, onError: recordRustError });
+  // The tally saves once per event-loop turn, not once per sample, so the child keeps up with a burst of write samples.
+  const writes = createWriteComparer({ dir: shadowDir, load, tally: new WriteTally(shadowDir, curEpoch, () => !deleted(), process.pid, session, now, (save) => { setImmediate(save); }), alive: () => !deleted(), openEngine: deps.openEngine, onError: recordRustError });
   const ask = createAsker(deps.writeControl, session);
   // A client child's (or a retired one's) lost lines are written on the same 2 s beat, never one durable write per verdict.
   const lineFlusher = setInterval(() => { try { writes.flush(); } catch { /* the lines stay held; the next beat tries again */ } }, deps.flushMs ?? 2_000);
@@ -411,10 +427,12 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   const sids = new WeakMap<ReadEvent, string>();
   const sidOf = (event: ReadEvent): string => event.sid ?? sids.get(event) ?? (sids.set(event, `${childId}.${event.id ?? ++localSid}`), sids.get(event)!);
 
-  /** The Rust read of `op`, under the caller access the primary read ran under. */
-  const callRust = (op: string, args: unknown[], access: CallerAccess | undefined, ms: number, onCall?: (call: Promise<unknown>) => void) => {
+  /** The Rust read of `op`, under the caller access of the primary read and the schema version it rendered by, if sent. */
+  const callRust = (op: string, args: unknown[], as: ReplayAs, ms: number, onCall?: (call: Promise<unknown>) => void) => {
     const run = (): unknown => (engine![op] as (...a: unknown[]) => unknown).apply(engine, args);
-    const call = Promise.resolve(access ? withCallerAccess(access, run) : run());
+    const version = as.schema_version;
+    const scoped = typeof version === 'number' && Number.isInteger(version) ? () => withSchemaVersion(version, run) : run;
+    const call = Promise.resolve(as.access ? withCallerAccess(as.access, scoped) : scoped());
     call.catch((error) => recordRustError('read', error)); // seen even when it rejects after the timeout; one failure is recorded once
     onCall?.(call);
     return withTimeout(call, ms);
@@ -473,7 +491,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
         if (curEpoch() === null || answer.epoch_id !== curEpoch()) return skip('epoch_changed'); // an answer for another epoch is dropped, never restamped
         let call!: Promise<unknown>;
         // The wait for the follow lock has the same deadline as the call: an apply that never ends holds the lock, and the rerun then ends as a timeout and records a stall (the chain it waits on), so the queue moves on to the next rerun.
-        const out = await follow.exclusive(answer.stamp, () => callRust(event.op, args, event.access, Math.max(1, Math.min(timeoutMs, deadline - now())), (p) => { call = p; }), { ms: Math.max(1, Math.min(timeoutMs, deadline - now())), onTimeout: LOCK_WAIT_TIMEOUT });
+        const out = await follow.exclusive(answer.stamp, () => callRust(event.op, args, event, Math.max(1, Math.min(timeoutMs, deadline - now())), (p) => { call = p; }), { ms: Math.max(1, Math.min(timeoutMs, deadline - now())), onTimeout: LOCK_WAIT_TIMEOUT });
         if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); else if (out?.timedOut) trackStall(call);
         if (out === null || out.timedOut) return skip(out === null ? 'watermark_moved' : 'timeout');
         const c2 = await judge(event.op, event.args, { digest: answer.digest, members: answer.members, attempt: answer.attempt, list: Array.isArray(event.result) }, encodeValue(out.value), event.sid, 'rerun', now(), null);
@@ -492,7 +510,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // Vector recall (recall.ts): at most one reference run a minute, asked of the serving process off the request path.
   const recallGate = new IntervalGate(RECALL_INTERVAL_MS, now);
   let recalling: Promise<void> | null = null;
-  const recallEnv: RecallEnv = { ask, now, timeoutMs, curEpoch, pause: waiter.pause, random: deps.random, exclusive: async (stamp, fn) => { const out = await follow.exclusive(stamp, fn, { ms: timeoutMs, onTimeout: LOCK_WAIT_TIMEOUT }); if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); return out as never; }, callRust: (op, a, access, ms) => callRust(op, a, access, ms) as never,
+  const recallEnv: RecallEnv = { ask, now, timeoutMs, curEpoch, pause: waiter.pause, random: deps.random, exclusive: async (stamp, fn) => { const out = await follow.exclusive(stamp, fn, { ms: timeoutMs, onTimeout: LOCK_WAIT_TIMEOUT }); if (out === LOCK_WAIT_TIMEOUT) wedged.mark(); return out as never; }, callRust: (op, a, as, ms) => callRust(op, a, as, ms) as never,
     write: (score, epoch) => appendRecall(shadowDir, { ts: new Date(now()).toISOString(), epoch_id: epoch, ...score }, { currentEpochOnly: true }) };
   const scoreRecallLater = (event: ReadEvent, args: unknown[], rust: unknown): void => {
     if (event.op !== 'searchVector' || !curEpoch() || recalling || !recallEligible(args) || !recallGate.take()) return;
@@ -514,7 +532,7 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     try {
       const args = decodeValue(event.args) as unknown[]; // inside the try: one malformed event is recorded, never a wedged loop
       let call!: Promise<unknown>;
-      const out = await callRust(event.op, args, event.access, timeoutMs, (p) => { call = p; });
+      const out = await callRust(event.op, args, event, timeoutMs, (p) => { call = p; });
       const rustMs = performance.now() - started;
       if (out.timedOut) {
         trackStall(call);
@@ -546,15 +564,16 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
     return draining;
   };
 
+  let receivedQualifying = 0; // the part of `received` that is page and link writes, counted from the same bytes as the serving process counted it (write-compare.ts sampleQualifyingWeight)
   let received = 0; // write samples read from the pipe, whole lines only (a line the exit of the serving process cut short is not one)
   const rl = createInterface({ input: deps.input, crlfDelay: Infinity });
   for await (const line of rl) {
     if (!line) continue;
     let event: { t?: string; counters?: MirrorCounters; pid?: number; dropped?: number };
-    try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { received += w; writes.unreadable(w); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
-    if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc') { follow.handle(event as FollowEvent); continue; }
+    try { event = JSON.parse(line); } catch { const w = sampleWeight(`${line}\n`); if (w > 0) { const q = sampleQualifyingWeight(`${line}\n`); received += w; receivedQualifying += q; writes.unreadable(w, q); } continue; } // a write line that cannot be read still stands for the samples its text states: settled once, as `uncomparable`
+    if (event.t === 'apply' || event.t === 'watermark' || event.t === 'depth' || event.t === 'rpc' || event.t === 'seal') { follow.handle(event as FollowEvent); continue; }
     if (event.t === 'answer') { ask.answer(event as never); continue; }
-    if (event.t === 'write') { received += 1 + droppedWeight(event.dropped); writes.handle(event as never, line.length); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
+    if (event.t === 'write') { const q = sampleQualifyingWeight(`${line}\n`); received += 1 + droppedWeight(event.dropped); receivedQualifying += q; writes.handle(event as never, line.length, q); continue; } // the weight the serving process counted when it sent the line (write-compare.ts sampleWeight)
     if (event.t === 'stats' && event.counters) { summary.primary = { ...newMirrorCounters(), ...event.counters }; summary.primary_pid = event.pid; continue; }
     if (event.t !== 'read' || paused) continue;
     if (pending.length >= SHADOW_CHILD_QUEUE_BOUND) { summary.child_shed++; continue; }
@@ -568,13 +587,16 @@ export async function runShadowChild(shadowDir: string, deps: ShadowChildDeps): 
   // The serving process wrote down, durably and before any line reached the pipe, how many write samples it owes this session (`write-owed.<session>.json`). What it owed and this child never read was dropped in its pipe at its exit: it is
   // booked as `pipe_unflushed`, settled in this child's own saves. A file that is there and cannot be read stays, and status reads it as no evidence.
   const owedRecord = readOwed(shadowDir, session);
-  if (owedRecord !== null && owedRecord !== 'unreadable') writes.missing(Math.max(0, owedRecord.owed - received));
   // The serving process ended our stdin: nothing it was asked can still be answered. A queued rerun ends as skipped.
   ask.closeAll(); waiter.close(); // a rerun waiting for a quiet window ends now, as skipped
   for (const task of reruns.drop()) record(task.event, task.c, task.rustMs, task.rows, 'skipped:child_closing');
   await drain();
   await reruns.idle();
   await recalling;
+  // Booked only once every replay this child took has settled, never before: a child that dies (or reaches its exit deadline) while a replay is still unsettled has credited no missing sample, so the next owner worker books the whole deficit once, the
+  // window included. Booked earlier, that credit is durable at once while the replays still owed are a deficit of their own, and the owner would count the window a second time.
+  await writes.idle();
+  if (owedRecord !== null && owedRecord !== 'unreadable') bookPipeLoss(writes, owedRecord, received, receivedQualifying);
   // The owed file is removed only now, once the serving process closed it and the settled count read back from disk covers everything it owed: a failed final save (or a death or the exit deadline before it) leaves it, and the next owner
   // worker books what was never settled as receipt_orphaned (more than was lost, never less); with it gone, status would read measured with an outcome that was only ever in memory.
   if (await writes.idle()) { try { writes.finish(); } catch { /* the file stays: the next owner worker settles it, or status reads no evidence */ } }

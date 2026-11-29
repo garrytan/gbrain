@@ -128,6 +128,40 @@ only, and leaves unknown consent pending. References, assets, and scripts need
 separate owner approval; even their metadata is not an implicit disclosure.
 Private skills stay excluded from remote publication.
 
+A shared file under `skills/conventions/` has one copy for every skill that
+holds it, so changing it in one skill republishes it in the others. A
+publication that would give that file a wider audience, or another file class,
+in a skill that already holds it refuses `local_conflict` and writes nothing.
+This includes `import_skill_proposal` on the brain host. Keep the file's current
+audience and class, or fork it under the publishing skill's own directory.
+A remote editor's refusal names only the shared file, never the other skills
+that hold it.
+
+The same refusal applies when a skill that readers cannot see is the only one
+holding the file. A readers file in a skill with a narrower SKILL.md audience,
+or in a private skill, is not public, so publishing it through a public skill
+refuses. This includes a rewrite of a shared file that gives the hidden file to
+another, public skill, and an adoption batch that lists the hidden skill
+unchanged. Narrow the file's audience to match, or fork it. A new file that no
+skill held before publishes.
+
+That refusal's reason is `shared_file_hidden_holder`. A publication also
+refuses when a skill that holds the file narrows its own SKILL.md audience in
+it, and another skill in the same publication would show the file to the
+callers the holder stops showing it to. That refusal's reason is
+`shared_file_holder_narrowed`. Keep the holder's audience, or fork the file.
+Both reasons stay under the code `local_conflict`. A queued publication that is
+refused keeps its reason in the waiter's answer and in a replay.
+
+Paths are compared the way a case-insensitive checkout (macOS, Windows) stores
+them. A publication that adds a path differing only by letter case from a path
+another skill publishes, such as `skills/conventions/guide.md` next to
+`skills/conventions/Guide.md`, or a file inside a directory whose name folds to
+another skill's file, refuses `local_conflict` and writes nothing. Use the
+exact spelling the other skill publishes to share the file, or pick another
+name. A remote editor's refusal names only the path it proposed. A pack that
+already holds such a pair keeps publishing its other changes.
+
 Beyond the fresh-setup default, the owner approves a versioned policy through
 `set_skill_policy`, not through an editor's content update. For example, the
 following **MCP arguments** approve only prose and the tools used by the default
@@ -400,7 +434,14 @@ gbrain apply-migrations --yes                                  # after the work:
 The `members` stage alone (no installation enrolled yet, as on every new
 brain) is not host work, and neither is a source that opted out with
 `gbrain sources shared-skills <id> off`; a brain that declines the migration
-(below) never reports it.
+(below) never reports it. A source with no content root that holds no page,
+such as the conversation archive's source before its first archived day, has
+nothing to export either: the migration records its inventory stage as
+`no_pages`. Once that source holds a page or gains a root, doctor warns again
+until that work is done: the database-only export for a source with no root,
+or a `gbrain apply-migrations --yes` run for one that gained a root.
+`gbrain doctor --only minions_migration` reads the brain like the full run, so
+the two agree.
 
 The host report's `member_installations` inventories known members per source,
 with `joined`, `refresh_pending`, `delivery_reported`, `source_changed`, or
@@ -575,7 +616,7 @@ rather than assuming it shares a `connect` installation's receipt path.
 | `writer_not_quiesced` | Stop and exclude old filesystem writers and direct-file skill servers; claim exact roots and activate the shared writer protocol on the host. A confirmation flag cannot stop those processes for you. |
 | `catalog_unavailable` / `stale_unavailable` | Keep installed files and cursor state; retry the current authorized view. Do not treat failure as an empty catalog or activate a stale cached skill. |
 | `full_resync_required` | Discard the pagination cursor and enumerate again under current authority. |
-| `requirements_changed` / `approval_required` | Have the owner review the changed disclosure, tools, source, or follow policy. Do not self-grant permissions. |
+| `requirements_changed` / `approval_required` | When the source's policy only moved its epoch and asks for no new tool, file class or audience, run `gbrain bootstrap harness --refresh-skills` (an approved `join_brain` on an active enrollment renews it). For a new tool, a new source or a recreated source, have the owner review the changed disclosure, tools, source, or follow policy. Do not self-grant permissions. |
 | `revision_conflict` / `local_conflict` | Preserve both edits and inspect current revisions/ownership receipts before retrying. |
 | `restart_required` | Restart the harness and record actual new-conversation evidence. Files alone do not clear this check. |
 | `left_with_retained_files` | Preserve the reported edits, disable native cached instructions through the harness controls, and restart. |
@@ -604,7 +645,12 @@ token is minted or revoked. `--status` prints each entry's receipt epoch, and
 `shared_skills_epoch_superseded`) when the receipt epoch differs from the
 brain's membership row. A refresh whose recorded policy is wider than the
 active membership answers `follow_approval_required`: leave and re-run
-`gbrain bootstrap harness` after owner approval. A rotation leave whose own
+`gbrain bootstrap harness` after owner approval. A refresh after a source's
+skill policy moved its epoch renews the enrollment's pin and moves the
+enrollment epoch on, so its skills deliver again; a policy that now asks for
+a tool, file class or audience the enrollment never approved, a recreated
+source, or an enrollment made before this release (its pin records no classes
+or audiences) stays `requirements_changed` until the owner approves a new enrollment. A rotation leave whose own
 epoch was superseded completes locally (`remote_membership_reason:
 superseded`) so the previous token can be revoked.
 

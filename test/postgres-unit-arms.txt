@@ -58,6 +58,7 @@ test/attribution-backfill-history.test.ts
 test/auth-create-member-scopes.test.ts
 test/backlinks-type-exists-gbra449.test.ts
 test/backstop-same-page-shadow-managed-6333.test.ts
+test/backup-restore-brain-id.test.ts
 test/behavior-change-notice.test.ts
 test/belief-ledger-append-owner.test.ts
 test/belief-ledger-coverage.test.ts
@@ -79,6 +80,7 @@ test/capacity-bounded-read-6803.test.ts
 test/capture-consent-admission.test.ts
 test/capture-dispatch-provenance-6524.test.ts
 test/chronicle-backfill-max-usd.test.ts
+test/cjk-or-offset-paging-4037.test.ts
 test/claim-fifo-foreground-waiting.test.ts
 test/claim-lease-holder-only-6712.test.ts
 test/claude-cli-output-cap.test.ts
@@ -94,14 +96,17 @@ test/concept-rebuild-holds-unmanaged-9653.test.ts
 test/concept-rebuild-purge-9653.test.ts
 test/concept-rebuild-races-9653.test.ts
 test/concept-rename-history-gst2687.test.ts
+test/connector-replacement-retire.test.ts
 test/consolidate-fenced-close-reimport.test.ts
 test/consolidate-same-instant-6023.test.ts
+test/consolidate-undated-chain-gst4049.test.ts
 test/contact-rows-drift-8109.test.ts
 test/conversation-facts-keep-quiet-gst3170.test.ts
 test/conversation-facts-outcome-marker-purge-7778.test.ts
 test/conversation-facts-oversized-sidecar.test.ts
 test/conversation-facts-purged-claim-7438.test.ts
 test/conversation-facts-soft-expire-10443.test.ts
+test/cycle-synthesize-summary-derivation-10662.test.ts
 test/cycle-world-fence-rows.test.ts
 test/cycle/derived-write-through-commit.test.ts
 test/cycle/dream-reverse-write-commit.test.ts
@@ -148,6 +153,7 @@ test/enforced-member-writes-setting.serial.test.ts
 test/enforced-member-writes.serial.test.ts
 test/enforced-member.serial.test.ts
 test/engine-parity/alias-fanout-reads.test.ts
+test/engine-parity/backlinks-hidden-target.test.ts
 test/engine-parity/chunk-page-segmented.test.ts
 test/engine-parity/chunk-safe-fence.test.ts
 test/engine-parity/chunk-vector-overflow.test.ts
@@ -220,6 +226,8 @@ test/extract-all-stamp-intersection.serial.test.ts
 test/extract-atoms-concurrent-run-7923.test.ts
 test/extract-atoms-input-truncated-6503.test.ts
 test/extract-atoms-raised-cap-drain-7391.test.ts
+test/extract-atoms-scan-input-gst4020.test.ts
+test/extract-atoms-withdrawal-rename-gst4061.test.ts
 test/extract-atoms-world-fence-rows.test.ts
 test/extract-endpoint-revision.serial.test.ts
 test/extract-entities-managed.test.ts
@@ -263,6 +271,7 @@ test/function-search-path-upgrade-parity.test.ts
 test/g4-forget-fence-edit.test.ts
 test/gated-hold-strict-page-gst2535.test.ts
 test/get-chunks-paging.test.ts
+test/get-versions-alias-10586.test.ts
 test/ghost-pages-git-canonical-7967.test.ts
 test/ghost-pages-move-evidence.test.ts
 test/ghost-pages-only-copy-gst3637.test.ts
@@ -304,6 +313,7 @@ test/guest-notes-scoped-role.test.ts
 test/harness-skills-epoch.test.ts
 test/harness-verify-member-credential.test.ts
 test/held-bare-name-move-gst2492.test.ts
+test/held-concept-report-pkey-10541.test.ts
 test/held-fence-readers-gst2492.test.ts
 test/held-move-plan-gst2497.test.ts
 test/held-private-replies-2900.test.ts
@@ -328,6 +338,7 @@ test/import-frontmatter-key-order-5158.test.ts
 test/import-inline-chunk-keep.test.ts
 test/import-revision-concurrency.test.ts
 test/import-write-barrier.test.ts
+test/importer-trust-spoof-gst4056.test.ts
 test/ingest-capture-keeps-readers.test.ts
 test/init-cold-home-embedding.test.ts
 test/keyword-statement-timeout-knob-6495.test.ts
@@ -374,6 +385,7 @@ test/large-pages/purge-segmented-versions-batch.test.ts
 test/large-pages/purge-segments.test.ts
 test/large-pages/recovery-budget-ceiling.slow.test.ts
 test/large-pages/recovery-budget-default.test.ts
+test/large-pages/remember-cost.test.ts
 test/large-pages/remote-get-page-privacy.test.ts
 test/large-pages/remote-versions-storage-change.test.ts
 test/large-pages/remote-window-privacy.test.ts
@@ -409,6 +421,7 @@ test/large-pages/segmented-file-drift.test.ts
 test/large-pages/segmented-forced-cuts.test.ts
 test/large-pages/segmented-frontmatter-reimport.test.ts
 test/large-pages/segmented-get-cli.test.ts
+test/large-pages/segmented-get-cross-cut-withdrawal.test.ts
 test/large-pages/segmented-get-page-parity.test.ts
 test/large-pages/segmented-leads.test.ts
 test/large-pages/segmented-loser-chunks.test.ts
@@ -501,9 +514,11 @@ test/mcp-sources-not-readable.test.ts
 test/member-forget-refusal-9101.test.ts
 test/member-read-access.test.ts
 test/migration-0-53-host-move-7900.test.ts
+test/migration-managed-read-indexes.test.ts
 test/migration-persistence-foreground-committed-index.test.ts
 test/migration-persistence-request-id-index.test.ts
 test/migration-persistence-request-slug-index.test.ts
+test/migration-persistence-request-window-indexes.test.ts
 test/mirror-keep-deleted.test.ts
 test/mirror-readonly-write-through-7098.test.ts
 test/moved-pages-gst2584.test.ts
@@ -642,6 +657,8 @@ test/pathological/lp-f-split-fence-withdrawal-capacity.test.ts
 test/pathological/lp-g-file-digest-fence-bound.test.ts
 test/pathological/lp-h-purge-orphan-segment-text.test.ts
 test/pathological/w1-write-through-staging-window.serial.test.ts
+test/people-candidates-9906.test.ts
+test/people-synthesize-9906.test.ts
 test/persistence-background-pause.test.ts
 test/persistence-bounded-read-session.test.ts
 test/persistence-capacity-forecast.test.ts
@@ -765,6 +782,7 @@ test/repair-file-drift-provenance-gbra133.test.ts
 test/repair-file-drift-whole-class.test.ts
 test/repair-frontmatter-keys-sweep-6454.test.ts
 test/repair-frontmatter.test.ts
+test/repair-generations-managed-release-preview-9842.test.ts
 test/repair-ghost-database-ahead-gbra133.test.ts
 test/repair-lost-fence-rows.test.ts
 test/repair-open-facts-8194.test.ts
@@ -818,7 +836,10 @@ test/setup-serves-several.test.ts
 test/share-about-member-gst2897.test.ts
 test/shared-content-freshness.test.ts
 test/shared-skills-adoption-keeps-files.test.ts
+test/shared-skills-case-collisions.test.ts
 test/shared-skills-catalog.test.ts
+test/shared-skills-empty-source-10640.test.ts
+test/shared-skills-import-closure.test.ts
 test/shared-skills-retention-capacity.test.ts
 test/shared-skills-source-opt-out.test.ts
 test/shared-skills-writer-boundary.test.ts
@@ -904,6 +925,7 @@ test/sync-pass-phase-lines-7243.serial.test.ts
 test/sync-pass-readers-7614.test.ts
 test/sync-pass-stop-in-level-gbra133.test.ts
 test/sync-plain-directory-7973.test.ts
+test/sync-plain-directory-lock-8362.test.ts
 test/sync-prescreen-both-delta-6712.test.ts
 test/sync-prescreen-drift-6712.test.ts
 test/sync-restored-deleted-file-lc1.test.ts
@@ -916,6 +938,7 @@ test/sync-status-commits-waiting-gst2515.test.ts
 test/sync-status-failure-detail-6513.test.ts
 test/sync-status-truthful-7243.test.ts
 test/sync-storage-invalid-8007.test.ts
+test/sync-strategy-override-10649.test.ts
 test/sync-strict-skip-gst2520.test.ts
 test/sync-strict-unmanaged-gst2492.test.ts
 test/sync-tree-reuse-gbra133.test.ts

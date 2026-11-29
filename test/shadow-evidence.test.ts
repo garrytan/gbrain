@@ -257,14 +257,14 @@ describe('reads', () => {
   test('a class that was used but never compared is listed with 0 successes next to classes that were', () => {
     const { dir, epoch } = epochDir();
     put(dir, rowsOf(epoch, 'getPage', { match: 3 }));
-    used(dir, epoch, { getPage: { offered: 40, sampled_out: 37 }, getBacklinks: { offered: 12, sampled_out: 12 }, getTags: { offered: 1, skipped_in_transaction: 1 } });
+    used(dir, epoch, { getPage: { offered: 40, sampled_out: 37 }, getBacklinks: { offered: 12, sampled_out: 12 }, getTags: { offered: 1, skipped_in_transaction: 1 } }); // pregate-literal: SHADOW_ADAPTER_VERSION=12 a sample or row count, not the adapter version
     const s = status(dir);
     expect(s.reads!.ops).toEqual([
       { op: 'getBacklinks', successful: 0, minimum: MIN_SUCCESSFUL_PER_OP }, { op: 'getPage', successful: 3, minimum: 100 }, { op: 'getTags', successful: 0, minimum: 100 },
     ]);
     expect(s.evidence!.ops_lacking_samples).toEqual(['getBacklinks 0/100', 'getPage 3/100', 'getTags 0/100']);
-    expect(s.evidence!.usage.getBacklinks).toMatchObject({ offered: 12, sampled_out: 12 });
-    expect(renderEvidenceStatus(s).join('\n')).toContain('lacking samples: getBacklinks 0/100 (offered 12, sampled out 12');
+    expect(s.evidence!.usage.getBacklinks).toMatchObject({ offered: 12, sampled_out: 12 }); // pregate-literal: SHADOW_ADAPTER_VERSION=12 a sample or row count, not the adapter version
+    expect(renderEvidenceStatus(s).join('\n')).toContain('lacking samples: getBacklinks 0/100 (offered 12, sampled out 12'); // pregate-literal: SHADOW_ADAPTER_VERSION=12 a sample or row count, not the adapter version
   });
 
   test('a class at 99 is named while the total is over 10,000; successful means a match or a collation_order', () => { // pregate-literal: SHADOW_ADAPTER_VERSION=10 an unrelated 10 (a count or size), not the adapter version
@@ -291,10 +291,41 @@ describe('reads', () => {
     const { dir, epoch } = epochDir();
     put(dir, [...rowsOf(epoch, 'getPage', { match: 2 }), ...rowsOf('older-epoch', 'getPage', { match: 500, error: 5, inconclusive: 5 }), ...rowsOf(undefined, 'getPage', { match: 500, error: 5 })]);
     const s = status(dir);
-    expect(s.reads).toEqual({ ops: [{ op: 'getPage', successful: 2, minimum: 100 }], capability_missing_7d: 0, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0 });
+    expect(s.reads).toEqual({ ops: [{ op: 'getPage', successful: 2, minimum: 100 }], capability_missing_7d: 0, uncomparable_by_reason: {}, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0 });
     // A new epoch starts every count over.
     ensureEpoch(dir, { ...INPUTS, rust_addon_sha256: 'e'.repeat(64) }, STARTED + 3 * DAY);
     expect(status(dir).reads).toBeUndefined();
+  });
+
+  test('an adapter bump closes the private reads the old adapter could not compare: privacy_diverged returns and capability_missing_7d is 0', () => {
+    // The old adapter refused excludePrivate on the page, link and timeline reads, so each such read was written capability_missing
+    // with the private-read marker, which holds the privacy question open for 7 days. The adapter that serves them is a new epoch.
+    const { dir, epoch } = epochDir();
+    const priv = (rows: ShadowLedgerRow[]): ShadowLedgerRow[] => rows.map((r) => ({ ...r, private_read: true }));
+    const ops = ['getLinks', 'getBacklinks', 'getTimeline', 'getPage', 'countKeywordPages', 'listPages'];
+    put(dir, [...rowsOf(epoch, 'searchKeyword', { match: 3 }), ...ops.flatMap((op) => priv(rowsOf(epoch, op, { capability_missing: 2 })))]);
+    const before = status(dir);
+    expect(before.reads).toMatchObject({ capability_missing_7d: 12 });
+    expect(before.privacy_diverged).toBeUndefined(); // open, so criterion 6 reads as missing
+    const next = ensureEpoch(dir, { ...INPUTS, adapter_version: 'abi1.catalog4' }, STARTED + 3 * DAY).epoch_id;
+    expect(next).not.toBe(epoch);
+    put(dir, ops.flatMap((op) => priv(rowsOf(next, op, { match: 1 }))));
+    const after = status(dir);
+    expect(after.reads).toMatchObject({ capability_missing_7d: 0, rust_error_unresolved_7d: 0, diverged_unexplained_7d: 0 });
+    expect(after.reads!.ops.map((o) => o.op)).toEqual([...ops].sort());
+    expect(after.privacy_diverged).toBe(0);
+  });
+
+  test('capability_missing rows count by reason, a named refusal apart from its capability, and the report prints them', () => {
+    // A served member that refuses one call names the case (rust-engine/errors.ts NamedRefusal); the swap report counts it apart, never silently.
+    const { dir, epoch } = epochDir();
+    const why = (reason: string | undefined, n: number): ShadowLedgerRow[] => rowsOf(epoch, 'getTimeline', { capability_missing: n }).map((r) => (reason ? { ...r, reason } : r));
+    put(dir, [...why('timeline:owner_only_lineage', 2), ...why('timeline:suppress_flagged_unseeded', 1), ...why('pages:withdrawal_overlay', 1), ...why('timeline', 3), ...why(undefined, 1),
+      ...rowsOf(epoch, 'getTimeline', { capability_missing: 4 }, new Date(NOW.getTime() - 8 * DAY).toISOString()).map((r) => ({ ...r, reason: 'timeline:owner_only_lineage' }))]);
+    const s = status(dir);
+    expect(s.reads).toMatchObject({ capability_missing_7d: 8, uncomparable_by_reason: { 'pages:withdrawal_overlay': 1, timeline: 3, 'timeline:owner_only_lineage': 2, 'timeline:suppress_flagged_unseeded': 1, unknown: 1 } });
+    expect(Object.keys(s.reads!.uncomparable_by_reason)).toEqual(['pages:withdrawal_overlay', 'timeline', 'timeline:owner_only_lineage', 'timeline:suppress_flagged_unseeded', 'unknown']);
+    expect(renderEvidenceStatus(s)).toContain('    capability_missing by reason: pages:withdrawal_overlay 1, timeline 3, timeline:owner_only_lineage 2, timeline:suppress_flagged_unseeded 1, unknown 1');
   });
 
   test('the 7-day windows use each row\'s own time, even inside one day file', () => {
@@ -364,6 +395,7 @@ describe('search arms', () => {
 describe('child health', () => {
   test('panics are internal errors plus SIGABRT exits; faults are exits and failed spawns; the whole history counts', () => {
     const { dir, epoch } = epochDir();
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 the display tail length, not the adapter version
     for (let i = 0; i < 40; i++) fault(dir, { kind: 'mirroring_disabled', detail: 'x', epoch_id: epoch }); // pushes the first lines out of the 20-line display tail
     fault(dir, { kind: 'child_exit', detail: 'code=1 signal=none', epoch_id: epoch });
     expect(status(dir).child).toEqual({ panics: 0, faults: 1 });
@@ -596,7 +628,7 @@ describe('adapter identity', () => {
     // test-reads-source-ok[raw-bytes]: the adapter's source bytes are the fingerprint under test; a change must bump the epoch input
     for (const f of files) digest.update(`${f}\0${readFileSync(join(root, f), 'utf8')}\0`);
     // When this fails, the adapter's mapping changed: bump SHADOW_ADAPTER_VERSION (a new evidence epoch) and set both values here.
-    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([14, '2299599329eb437156021eaa4300d64f232ebbe53443a00abad437bf2e25d686']);
+    expect([SHADOW_ADAPTER_VERSION, digest.digest('hex')]).toEqual([43, 'e2f56de24ed7184fda510c91cd319e439cf1be591a43c98c756e78a2ab181fad']);
   });
 });
 
@@ -634,9 +666,9 @@ describe('follower readiness inputs are reported only for the current epoch', ()
     writeSeedRecord(dir, SEED);
     const lag: number[] = []; lag[3] = 100;
     writeFileSync(join(dir, 'follower.json'), JSON.stringify({
-      version: 1, epoch_id: 'seed-1', seed_id: 'seed-1', ...(tag === undefined ? {} : { evidence_epoch: tag }), epoch_started_at: 't', updated_at: AT.toISOString(), applied_rows: 12, queue_depth: 0, lag_ms: 0, last_seq: 1,
+      version: 1, epoch_id: 'seed-1', seed_id: 'seed-1', ...(tag === undefined ? {} : { evidence_epoch: tag }), epoch_started_at: 't', updated_at: AT.toISOString(), applied_rows: 12, queue_depth: 0, lag_ms: 0, last_seq: 1, // pregate-literal: SHADOW_ADAPTER_VERSION=12 a sample or row count, not the adapter version
       watermark: { valid: true, through: AT.toISOString(), invalidated_reason: null }, lag: { epoch: lag, hours: { [String(Math.floor(AT.getTime() / 3_600_000))]: lag } },
-      fingerprints: { checked_rows: 50, mismatches: 1 }, probe: { state: 'pass', checked_at: 't', server_version: '16', collation: 'C', mismatches: 0 }, allocators: { verified: true, checked_at: 't' },
+      fingerprints: { checked_rows: 50, mismatches: 1, relation_level_fact_writes: 3 }, probe: { state: 'pass', checked_at: 't', server_version: '16', collation: 'C', mismatches: 0 }, allocators: { verified: true, checked_at: 't' },
     }));
   }
   const pass = (dir: string, over: Record<string, unknown> = {}) => appendPass(dir, {
@@ -647,7 +679,7 @@ describe('follower readiness inputs are reported only for the current epoch', ()
     const { dir, epoch } = epochDir();
     follower(dir, epoch);
     const ok = buildFollowStatus(dir, STATE as never, AT);
-    expect(ok.fingerprints).toMatchObject({ checked_rows: 50, mismatches: 1, probe: { state: 'pass' } });
+    expect(ok.fingerprints).toMatchObject({ checked_rows: 50, mismatches: 1, relation_level_fact_writes: 3, probe: { state: 'pass' } });
     expect(ok.allocators.verified).toBe(true);
     expect(ok.follower.lag_ms_p99_epoch).toBe(8);
     expect(ok.follower.lag_ms_p99_24h).toBe(8);
@@ -655,8 +687,9 @@ describe('follower readiness inputs are reported only for the current epoch', ()
       follower(dir, tag);
       const other = buildFollowStatus(dir, STATE as never, AT);
       expect([tag, other.fingerprints, other.allocators, other.follower.lag_ms_p99_epoch, other.follower.lag_ms_p99_24h]).toEqual([
-        tag, { checked_rows: 0, mismatches: 0, probe: NOT_RUN_PROBE }, { verified: false, checked_at: null }, null, null,
+        tag, { checked_rows: 0, mismatches: 0, relation_level_fact_writes: 0, probe: NOT_RUN_PROBE }, { verified: false, checked_at: null }, null, null,
       ]);
+      // pregate-literal: SHADOW_ADAPTER_VERSION=12 a sample or row count, not the adapter version
       expect(other.follower).toMatchObject({ applied_rows: 12, state: 'following' }); // the Rust store's state is the seed's, not the epoch's
     }
     // After a rotation the manifest names a new epoch: the same file no longer counts.

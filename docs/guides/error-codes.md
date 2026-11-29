@@ -673,7 +673,7 @@ More: [docs/guides/conversation-archive.md#openclaw](../../docs/guides/conversat
 |---|---|---|---|---|---|---|
 | An atom drain (`gbrain dream --drain`) stopped with atoms still to extract, or with its backlog count unknown; the batches it finished stay committed and running it again continues. | The drain is bounded by its window, batch cap, per-run budget, job deadline and the cycle lock, and a backlog count that fails is never read as drained; each of these stops can clear on the next run. | Run the printed resume_command again (a budget stop also names the cap it hit). Run: gbrain doctor --only extract_atoms_backlog --json | agent | `gbrain doctor --only extract_atoms_backlog --json` | 11 | yes |
 
-Reasons: `window`, `deadline`, `lock_lost`, `aborted`, `max_batches`, `budget`, `count_unavailable`.
+Reasons: `window`, `deadline`, `lock_lost`, `aborted`, `max_batches`, `budget`, `count_unavailable`, `batch_pending`.
 
 ### atom_drain_no_progress
 
@@ -1552,6 +1552,16 @@ More: [docs/guides/google-connect.md#troubleshooting](../../docs/guides/google-c
 | Running write claims on this host are stamped by a process that writes no `persistence_consumers` heartbeat row, so its liveness and mode cannot be read. | Every full consumer on this release renews a heartbeat row every 10 s; a claim owner with no row is a gbrain process from before the heartbeat table (an older `serve`, jobs worker or sync CLI), which also never defers to the resident consumer, so the host may run two full consumers until it is upgraded. | Upgrade and restart the process whose pid the check names (its kind and gbrain version come from the claim stamp); until then the host runs its consumer beside the resident one. Run: gbrain sources writer status --json | agent | `gbrain doctor --only consumers_without_heartbeat --json` | 1 | no |
 
 More: [docs/guides/troubleshooting.md#consumers-without-heartbeat](../../docs/guides/troubleshooting.md#consumers-without-heartbeat)
+
+### contact_page_owned
+
+<a id="contact_page_owned"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A contact's page path belongs to another contact, so the contact was refused and nothing was written or removed; it is held after repeated refusals. | Two contacts rendered to the same page path (a contact-id path or a disambiguated name path another contact already owns); writing would overwrite the other contact's page. | Show the user the held contact in gbrain sources status <id> --json. A retry gets the same refusal: the user renames one of the two contacts (in Google or Apple Contacts) or removes the other page, then the next sync writes it. Run: gbrain sources status '{source_id}' --json | user | `gbrain sources status '{source_id}' --json` | 1 | no |
+
+More: [docs/guides/google-connect.md#contact_page_owned](../../docs/guides/google-connect.md#contact_page_owned)
 
 ### content_filter_owned
 
@@ -4785,6 +4795,82 @@ More: [docs/guides/bootstrap.md#pending-verify](../../docs/guides/bootstrap.md#p
 |---|---|---|---|---|---|---|
 | A pending source write prevents verified completion. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait briefly, then retry the same request (writes: reuse the same request_id). | agent | `repeat the read that failed` | 1 | yes |
 
+### people_candidate_not_found
+
+<a id="people_candidate_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No live chat fact names that people candidate in the source, so nothing was planned. | The request itself was wrong or no longer matches the brain; nothing was changed. | List candidates with gbrain people candidates --source <id>; a candidate id is 16 hex characters. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/people-from-chats.md#promote](../../docs/guides/people-from-chats.md#promote)
+
+### people_owner_only
+
+<a id="people_owner_only"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain people runs only for the brain owner at the trusted local CLI; nothing was read or written. | Candidates, verdicts and receipts name the people in private chat facts, so no member, remote, subagent or --as caller reads them. | Run gbrain people on the brain host as its owner, outside an enforced-member launcher and without --as. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/people-from-chats.md#who-can-run-it](../../docs/guides/people-from-chats.md#who-can-run-it)
+
+### people_promote_busy
+
+<a id="people_promote_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another promote of the same people candidate is unsettled; nothing was written. | The request itself was wrong or no longer matches the brain; nothing was changed. | Finish that promote with its --expect digest, or release it with gbrain people undo <receipt>. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/people-from-chats.md#promote](../../docs/guides/people-from-chats.md#promote)
+
+### people_promote_refused
+
+<a id="people_promote_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The promote plan cannot be applied as previewed; nothing was moved. | Promote writes only a plan the owner previewed, never a duplicate page, a page readable by someone who cannot read every contributing fact, or a move that would drop or redirect another row. | Read the reason and the message, change the options it names, preview with --dry-run and pass the new --expect. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `target_missing`, `target_not_person`, `needs_slug_and_name`, `target_exists`, `duplicate_unresolved`, `duplicate_check_incomplete`, `held_needs_facts`, `target_adopts_held_key`, `alias_without_evidence`, `alias_collision`, `facts_not_in_candidate`, `no_movable_rows`, `readers_widen`, `expect_required`, `slot_conflict`, `supersession_crosses`.
+
+More: [docs/guides/people-from-chats.md#promote](../../docs/guides/people-from-chats.md#promote)
+
+### people_receipt_unknown
+
+<a id="people_receipt_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No people promote receipt has that id; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Use the receipt id gbrain people promote printed, or gbrain doctor --only people_promotions_pending for unsettled ones. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/people-from-chats.md#undo](../../docs/guides/people-from-chats.md#undo)
+
+### people_undo_refused
+
+<a id="people_undo_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The promote receipt cannot be undone now; nothing was changed. | A purge cleared the receipt, which named the rows and the page, so there is nothing exact left to reverse (purged); or a page or move write of the promote is still queued and could land after the undo (write_pending). | purged: nothing to undo, fix any remaining page by hand. write_pending: wait with gbrain write-request <id>, then undo again. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `purged`, `write_pending`.
+
+More: [docs/guides/people-from-chats.md#undo](../../docs/guides/people-from-chats.md#undo)
+
+### people_verdict_refused
+
+<a id="people_verdict_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A reject or hold of this people candidate is already committed to the repository, and the new verdict would have to stay out of git; nothing was recorded. | The candidate now has private evidence, so its verdict is database-only, and the committed verdict would win over it at the next projection. | Undo the committed verdict with gbrain dedupe undo <decision>, then run the reject or hold again. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `git_verdict_exists`.
+
+More: [docs/guides/people-from-chats.md#reject-and-hold](../../docs/guides/people-from-chats.md#reject-and-hold)
+
 ### permission_denied
 
 <a id="permission_denied"></a>
@@ -6193,6 +6279,16 @@ More: [docs/guides/write-refusals.md#segmented_mirror_writer_gate](../../docs/gu
 
 More: [docs/guides/troubleshooting.md#serve-build-drift](../../docs/guides/troubleshooting.md#serve-build-drift)
 
+### serve_build_skew
+
+<a id="serve_build_skew"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| A `gbrain sync` delegated to a live `gbrain serve` failed inside it because the serve's code no longer matches the gbrain installed on disk: the serve still runs the build it started with, and an upgrade replaced the files under it. | A long-running serve keeps the modules it loaded at start but loads others lazily from disk, so after an upgrade a lazy import mixes the new files into the old module graph and fails on a missing export. On Postgres a serve whose heartbeat shows an older build is not handed the run at all; this error covers a serve whose build is not recorded or a skew the version check cannot see. | Restart the serve onto the installed build with gbrain upgrade --restart-only (add --stop-mcp for a serve an agent harness started, then reconnect gbrain there). On Postgres, GBRAIN_SYNC_NO_DELEGATE=1 runs the sync beside the serve meanwhile. Run: gbrain doctor --only runtime_build_skew --json | agent | `gbrain doctor --json` | 1 | no |
+
+More: [docs/guides/troubleshooting.md#runtime-build-skew](../../docs/guides/troubleshooting.md#runtime-build-skew)
+
 ### serve_port_in_use
 
 <a id="serve_port_in_use"></a>
@@ -6626,6 +6722,16 @@ More: [docs/guides/skill-resolver.md#skill_resolver_library_missing](../../docs/
 | The installed gbrain CLI is a different version from the library the OpenClaw plugin runs, and a refresh did not bring them in step, so the plugin keeps the last good library and stops retrying for a day. | The request itself was wrong or no longer matches the brain; nothing was changed. | Run gbrain setup openclaw --skills-index-only and read its error. | agent | `repeat the read that failed` | 1 | no |
 
 More: [docs/guides/skill-resolver.md#skill_resolver_library_skew](../../docs/guides/skill-resolver.md#skill_resolver_library_skew)
+
+### skill_resolver_owner_skill_outside_owner
+
+<a id="skill_resolver_owner_skill_outside_owner"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| In the last 24 hours the OpenClaw skill-resolver plugin logged an owner-only skill (audience: owner or --owner-skill) suggested on a turn that was neither the owner's session nor a verified owner sender's group turn. | The request itself was wrong or no longer matches the brain; nothing was changed. | Check that the gateway runs the current plugin code and whether the named skills were marked owner-only after they were suggested (that clears once the lines are a day old); otherwise report it with the matching turn lines. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/skill-resolver.md#skill_resolver_owner_skill_outside_owner](../../docs/guides/skill-resolver.md#skill_resolver_owner_skill_outside_owner)
 
 ### skill_resolver_owner_unverified
 

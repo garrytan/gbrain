@@ -566,9 +566,12 @@ pull succeeds. A page write into the source (`put_page`, a timeline entry, a
 maintenance write) is stored database-only too; its receipt says
 `storage: "database_only"` with `write_through.skipped: "mirror_read_only"`.
 `gbrain sources list --json` shows `mirror_read_only` per source. Undo it with
-`gbrain sources mirror-writable <id>`; files are written again from the next
-write on, except for pages created while the source was a mirror: those have
-no file in the checkout and stay database-only. Git effects of a mirror's
+`gbrain sources mirror-writable <id>`. Pages created while the source was a
+mirror have no file in the checkout and stay database-only. Other writes
+resume under the source's usual rules: if a non-default checkout is not
+Git-canonical and this host does not commit to it, managed atom writes and
+sync's metadata updates still stay in the database (`foreign_checkout`).
+Git effects of a mirror's
 writes (for example a `forget`) complete as skipped. The flag is off by default.
 With `sync.write_through` off, sync keeps that canonical metadata in the
 database for every source, mirror or not, and never rewrites a checkout file.
@@ -617,7 +620,13 @@ gbrain sync --source api --full   # re-classify files unchanged since the last s
 ```
 
 `gbrain sources list --json` shows `strategy` per source (`null` when unset).
-An explicit `gbrain sync --strategy` still wins for that run. A source with an
+An explicit `gbrain sync --strategy` still wins for what that run imports, but
+on classic sync the stored strategy still decides which pages the source keeps: a narrower
+one-off override never soft-deletes a page the stored strategy selects, and a
+file removed from Git since the last sync is still retired (a `--full` run
+under an override reconciles only the files its own strategy selects). That run does not import those files,
+so an edit to one lands when a later sync sees the file change again, or now
+with `gbrain sync --source <id> --full`. A source with an
 unfinished managed sync run refuses the change (`sync_run_unfinished`) until
 the run finishes (`gbrain sync --source <id> --no-pull` resumes it) or is
 retired ([managed sync orphans](repair.md#managed-sync-orphans)): that run's

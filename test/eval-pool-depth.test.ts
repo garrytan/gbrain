@@ -41,6 +41,10 @@ describe('eval pool depth', () => {
     expect(perArmPoolLimit(40, 0, PRE_FUSION_POOL_FLOOR)).toBe(80);
     expect(perArmPoolLimit(90, 0, PRE_FUSION_POOL_FLOOR)).toBe(100);
     expect(perArmPoolLimit(50, 200, PRE_FUSION_POOL_FLOOR)).toBe(100);
+    // GST-4141: a deeper page reads whole blocks of the floor, so offsets 50 and 51 rank the same rows.
+    expect(perArmPoolLimit(1, 49, PRE_FUSION_POOL_FLOOR)).toBe(50);
+    expect(perArmPoolLimit(1, 50, PRE_FUSION_POOL_FLOOR)).toBe(100);
+    expect(perArmPoolLimit(1, 51, PRE_FUSION_POOL_FLOOR)).toBe(100);
   });
 
   test('a depth lifts the cap to N and every arm fetches N', () => {

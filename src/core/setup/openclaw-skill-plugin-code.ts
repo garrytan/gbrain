@@ -8,7 +8,9 @@
  * changes the plugin code itself.
  */
 
-export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 7;
+import { LARGE_CATALOG_DEADLINE_MS, LARGE_CATALOG_SKILLS, WARM_DEADLINE_MS } from '../skills/resolver/limits.ts';
+
+export const OPENCLAW_SKILL_PLUGIN_CODE_VERSION = 10;
 
 export interface LoaderConstants { home: string; libDir: string; statePath: string; logDir: string; gbrainBin: string; gbrainHomeEnv: string | null }
 
@@ -89,21 +91,25 @@ const LOADER_JS = String.raw`// Managed by gbrain setup openclaw; a re-run rewri
 // gbrain-skill-resolver: after each user message, up to a few installed skills that fit it (appendContext),
 // plus the operator's rule line and pinned skills (appendSystemContext) and its session-start brief (appendContext). Mode, pins and agents come from a data-only
 // state file gbrain writes, re-read when it changes, so a mode or pin change never reloads this plugin.
-// Every failure path lets the turn proceed unchanged; no handler waits more than DEADLINE_MS. Each log line
+// Every failure path lets the turn proceed unchanged; no handler waits more than its turn's deadline (deadlineOf). Each log line
 // names the turn's session class (from OpenClaw's memoryAudience and trigger, else the session key's shape),
-// whether the host sent an audience, and each skill's OpenClaw source; never the turn's text. The owner's
+// whether the host sent an audience (or the plugin verified the owner by sender id), and each skill's OpenClaw source; never the turn's text. The owner's
 // sessions get the operator rule line and the owner pins every turn, and the session-start brief (the --brief
 // pins, plus the owner pins when pins_route is first_turn) on a session's first turn, recorded per durable
 // session so a restart or a retried run never repeats it; conversations get their own rule line and pins and
 // no owner-only skill (by front matter or by owner_skill_ids), plus a block that withdraws the owner's context: OpenClaw
 // pins a session's system prompt and sends later changes as appended updates, so on a session the owner shares with
 // others (session.dmScope main) an owner block from an earlier turn stays in the prompt until one replaces it.
+// One exception: a verified owner sender's own turn in a group (ownerSenderOf) may get owner-only suggestions, never the
+// owner's rule, pins or brief, ranked against its own session dedupe; with owner senders set, every other turn in a
+// group withdraws the owner's context, since the owner's suggestions from an earlier turn stay in the shared transcript.
+// Every turn line says owner_sender (true only for a verified owner sender), never the sender's id.
 // Relay, cron, heartbeat, webhook and internal turns get nothing.
 import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { appendFile } from 'node:fs/promises';
+import { appendFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const HOME = __HOME__;
@@ -114,7 +120,10 @@ const GBRAIN_BIN = __BIN__;
 const GBRAIN_HOME_ENV = __GBRAIN_HOME_ENV__;
 const PLUGIN_VERSION = __PLUGIN_VERSION__;
 const ID = 'gbrain-skill-resolver';
-const DEADLINE_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS) || 50;
+const TEST_DEADLINE_MS = Number(process.env.GBRAIN_TEST_OPENCLAW_SKILL_DEADLINE_MS) || 0;
+const WARM_DEADLINE_MS = ${WARM_DEADLINE_MS};
+const LARGE_CATALOG_SKILLS = ${LARGE_CATALOG_SKILLS};
+const LARGE_CATALOG_DEADLINE_MS = ${LARGE_CATALOG_DEADLINE_MS};
 // The setup self-test checks that the plugin resolves a turn at all, so it waits this long, not a live turn's deadline.
 const SELF_TEST_MS = 10_000;
 const STUCK_AFTER = 3;
@@ -216,7 +225,7 @@ function ensureWorker(s) {
   w.unref();
   w.on('message', (m) => {
     if (m && m.type === 'warm') { if (m.code) log({ outcome: 'error', code: m.code }); return; }
-    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); if (!m.code) refreshSoon(); return; }
+    if (m && m.type === 'rebuilt') { log({ outcome: 'rebuilt', catalog: m.catalog, code: m.code || null }); if (!m.code) { refreshSkillCount(m.catalog); refreshSoon(); } return; }
     const done = m && waiters.get(m.id);
     if (done) { waiters.delete(m.id); done(m); } else if (m && m.id !== undefined) w.postMessage({ type: 'discard', id: m.id });
   });
@@ -273,10 +282,11 @@ function keyClassOf(key) {
 
 // The turn's session class and whether the host resolved its audience. With an audience (OpenClaw's memoryAudience):
 // owner (owner-private on a user turn), or group, channel or direct (another person's DM) for a conversation. With
-// none (a host without a native memory provider), the session key's class, logged audience unknown: its main session
-// counts as the owner's (with require_owner_sender, or once owner_sender_ids is set, only for a turn from one of
-// them), and so does a direct session whose sender is one of the agent's owner_sender_ids. Relay
-// (another session's message), cron, heartbeat, webhook and internal come from the trigger and provenance first.
+// none (a host without a native memory provider): once owner_sender_ids or require_owner_sender is set, a main or
+// direct session is the owner's (logged audience sender) only for a verified owner turn, else another person's DM;
+// with neither set, main is the owner's by its key alone. Every other turn keeps the session key's class, logged
+// audience unknown. Relay (another session's message), cron, heartbeat, webhook and internal come from the trigger
+// and provenance first.
 function sessionClassOf(event, ctx, a, sessionKey) {
   const pick = (k) => (ctx && ctx[k] !== undefined ? ctx[k] : event && event[k]);
   const audience = pick('memoryAudience');
@@ -301,11 +311,35 @@ function sessionClassOf(event, ctx, a, sessionKey) {
   }
   const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids : [];
   if ((keyed === 'direct' || keyed === 'main') && (owners.length || a.require_owner_sender === true)) {
-    const sender = senderOf(event, ctx);
-    if (!isOwnerSender(owners, sender, event, ctx)) return of('direct');
-    if (keyed === 'direct') return of('owner');
+    return verifiedOwner(owners, event, ctx) ? { cls: 'owner', audience: 'sender' } : { ...of('direct'), rejected: true };
   }
   return of(keyed);
+}
+
+// The turn's sender is a verified owner sender only when every check holds: a user trigger with no relayed or internal provenance, a
+// sender id in owner_sender_ids that the channel context does not contradict, and no senderIsOwner false from the host.
+// A missing, unmatched or contradicted sender fails closed. Turn lines log the result as owner_sender, never the id.
+function ownerSenderOf(owners, event, ctx) {
+  const pick = (k) => (ctx && ctx[k] !== undefined ? ctx[k] : event && event[k]);
+  if (pick('trigger') !== 'user') return false;
+  const prov = pick('inputProvenance');
+  if (prov && typeof prov === 'object' && prov.kind && prov.kind !== 'external_user') return false;
+  if (pick('senderIsOwner') === false) return false;
+  const sender = senderOf(event, ctx);
+  if (!isOwnerSender(owners, sender, event, ctx)) return false;
+  const cc = pick('channelContext');
+  const said = cc && cc.sender && cc.sender.id;
+  return said === undefined || said === null || String(said) === sender;
+}
+
+// A turn the host sent no memory audience for is the owner's only from a verified owner sender (ownerSenderOf) in a chat
+// whose type is absent or one-to-one (private, direct, dm). The session key alone never makes a turn the owner's.
+function verifiedOwner(owners, event, ctx) {
+  if (!ownerSenderOf(owners, event, ctx)) return false;
+  const cc = ctx && ctx.channelContext !== undefined ? ctx.channelContext : event && event.channelContext;
+  const type = cc && cc.chat ? cc.chat.type : undefined;
+  if (type === undefined || type === null) return true;
+  return typeof type === 'string' && ['private', 'direct', 'dm'].includes(type.toLowerCase());
 }
 
 // owner (the owner's own sessions), silent (no pins, no suggestions) or conversation (everything else, unknown included).
@@ -380,10 +414,23 @@ function isOwnerSender(owners, sender, event, ctx) {
   return owners.some((o) => o === sender || (!!provider && o.toLowerCase() === provider + ':' + sender.toLowerCase()));
 }
 
+// A compaction or a timed-out reset asks the session's next resolve to reset its dedupe; the oldest request goes past SESSIONS_MAX.
+function resetSoon(key) {
+  resetNext.delete(key);
+  resetNext.add(key);
+  if (resetNext.size > SESSIONS_MAX) resetNext.delete(resetNext.values().next().value);
+}
+
 function remember(map, key, value, max) {
   map.delete(key);
   map.set(key, value);
   if (map.size > max) map.delete(map.keys().next().value);
+}
+
+// The resolver session a verified owner sender's group turns rank against, so their dedupe, re-suggestions and token
+// budget never suppress or spend anything for the other people's turns in that group (and the reverse).
+function ownerSessionOf(sessionKey) {
+  return 'owner-sender:' + createHash('sha256').update(sessionKey).digest('hex').slice(0, 40);
 }
 
 function bucket(sessionKey) {
@@ -396,7 +443,7 @@ function armFor(a, sessionKey) {
   return bucket(sessionKey) < f ? 'live' : 'control';
 }
 
-function ask(w, msg, ms = DEADLINE_MS) {
+function ask(w, msg, ms) {
   const id = ++seq;
   return new Promise((resolve) => {
     const t = setTimeout(() => { waiters.delete(id); resolve({ id, late: true }); }, ms);
@@ -421,6 +468,30 @@ function pinsCurrent(a) {
     receiptSeen.set(file, seen);
   }
   return typeof a.pins_built_at === 'string' && seen.at === a.pins_built_at;
+}
+
+// How many skills each catalog's newest build holds (its receipt), read off the turn path: a turn takes the last known
+// count and starts a refresh, which re-reads the receipt only when it changed, so the deadline follows the worker's
+// rebuilds without a setup run (each rebuild refreshes it at once). No count yet keeps the tight deadline; a receipt caught
+// mid-write keeps the last count and is read again on the next turn.
+const skillCounts = new Map();
+function refreshSkillCount(catalog) {
+  const file = join(HOME, 'skill-index', String(catalog), 'receipt.json');
+  const known = skillCounts.get(file) || { mtime: -1, skills: 0 };
+  if (known.busy) return;
+  skillCounts.set(file, { ...known, busy: true });
+  stat(file).then(async (st) => {
+    if (st.mtimeMs === known.mtime) return known;
+    const r = JSON.parse(await readFile(file, 'utf8'));
+    return { mtime: st.mtimeMs, skills: r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0 };
+  }).catch(() => ({ mtime: -1, skills: known.skills })).then((next) => { skillCounts.set(file, { mtime: next.mtime, skills: next.skills }); });
+}
+
+function deadlineOf(a) {
+  if (TEST_DEADLINE_MS) return TEST_DEADLINE_MS;
+  refreshSkillCount(a.catalog);
+  const known = skillCounts.get(join(HOME, 'skill-index', String(a.catalog), 'receipt.json'));
+  return known && known.skills > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
 }
 
 // After the worker rebuilds a catalog (a skill changed), have gbrain re-read what OpenClaw hides from each agent and
@@ -479,8 +550,12 @@ async function resolveTurn(event, ctx, opts) {
   const t0 = Date.now();
   const sessionKey = sessionOf(event, ctx, agentId);
   const arm = armFor(a, sessionKey);
-  const { cls, audience } = sessionClassOf(event, ctx, a, sessionKey);
+  const { cls, audience, rejected } = sessionClassOf(event, ctx, a, sessionKey);
   const tier = tierOf(cls);
+  const owners = Array.isArray(a.owner_sender_ids) ? a.owner_sender_ids : [];
+  const ownerSender = ownerSenderOf(owners, event, ctx);
+  const groupOwner = cls === 'group' && ownerSender;
+  const resolverSession = groupOwner ? ownerSessionOf(sessionKey) : sessionKey;
   const result = {};
   const stalePins = tier === 'conversation' && !!a.conversation_pinned_block && !pinsCurrent(a);
   if (stalePins) refreshSoon();
@@ -494,13 +569,14 @@ async function resolveTurn(event, ctx, opts) {
   const briefBlock = [briefRoute && pinsOn ? pinBlock : '', listed].filter(Boolean).join('\n\n');
   const rule = live ? ruleBlock(tier === 'owner' ? a.operator_rule : tier === 'conversation' ? a.conversation_operator_rule : null) : '';
   const keyed = keyClassOf(sessionKey);
-  const withdraw = live && tier === 'conversation' && cls !== 'group' && cls !== 'channel' && (audience === 'host' || keyed === 'main');
+  const shared = cls === 'group' ? owners.length > 0 && !groupOwner : cls !== 'channel' && (audience === 'host' || keyed === 'main' || !!rejected);
+  const withdraw = live && tier === 'conversation' && shared;
   const system = [withdraw ? OWNER_WITHDRAWN : '', rule, pinsOn && !briefRoute ? pinBlock : ''].filter(Boolean).join('\n\n');
   if (system) result.appendSystemContext = system;
   const text = turnText(event);
   const runId = ctx && typeof ctx.runId === 'string' && ctx.runId ? ctx.runId : null;
   const turnId = (event && (event.currentUserMessageId || event.messageId)) || (runId ? 'run:' + runId : createHash('sha256').update(text).digest('hex').slice(0, 16));
-  const memoKey = agentId + '\0' + sessionKey + '\0' + tier + '\0' + turnId;
+  const memoKey = agentId + '\0' + sessionKey + '\0' + tier + (groupOwner ? '+owner_sender' : '') + '\0' + turnId;
   const prior = memo.get(memoKey);
   const carried = (block) => !!block && (prior.text !== text || (Array.isArray(event && event.messages) && event.messages.some((m) => m && textOf(m.content).includes(block))));
   const briefKey = briefKeyOf(event, ctx, agentId, sessionKey);
@@ -518,7 +594,7 @@ async function resolveTurn(event, ctx, opts) {
     const brief = fresh ? briefBlock : prior && briefBlock && prior.brief && !carried(prior.brief) ? prior.brief : '';
     const ctxText = [brief, block || ''].filter(Boolean).join('\n\n');
     if (ctxText) result.appendContext = ctxText;
-    log({ agent: agentId, arm, session_class: cls, audience, ms: Date.now() - t0, pins: pinsOn ? pinIds.length : 0, ...(rule ? { rule: true } : {}), ...(withdraw ? { withdrawn: true } : {}), ...(fresh ? { brief: true } : {}), ...(stalePins ? { pins_stale: true } : {}), ...line });
+    log({ agent: agentId, arm, session_class: cls, audience, owner_sender: ownerSender, ms: Date.now() - t0, pins: pinsOn ? pinIds.length : 0, ...(rule ? { rule: true } : {}), ...(withdraw ? { withdrawn: true } : {}), ...(fresh ? { brief: true } : {}), ...(stalePins ? { pins_stale: true } : {}), ...line });
     return Object.keys(result).length ? result : undefined;
   };
   if (tier === 'silent') {
@@ -530,26 +606,24 @@ async function resolveTurn(event, ctx, opts) {
   const suggestIn = Array.isArray(a.suggest_classes) ? a.suggest_classes : ['owner', 'conversation'];
   if (!suggestIn.includes(tier)) return finish({ outcome: 'skipped_class' });
   if (!text) return finish({ outcome: 'skipped_empty' });
-  if (Array.isArray(a.owner_sender_ids) && a.owner_sender_ids.length) {
-    const sender = senderOf(event, ctx);
-    if (!isOwnerSender(a.owner_sender_ids, sender, event, ctx)) return finish({ outcome: 'skipped_sender' });
-  }
+  if (owners.length && !isOwnerSender(owners, senderOf(event, ctx), event, ctx)) return finish({ outcome: 'skipped_sender' });
   if (prior && !prior.unresolved) return finish({ outcome: 'retry' }, arm === 'live' && !carried(prior.block) ? prior.block : '');
   const w = ensureWorker(s);
   if (!w) return finish({ outcome: 'error', code: 'skill_resolver_worker_unavailable' });
-  const reset = resetNext.delete(sessionKey);
-  const input = { message: text, session_id: sessionKey, harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
-  const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: DEADLINE_MS - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
-    audience: tier === 'owner' ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] });
+  const reset = resetNext.delete(resolverSession);
+  const input = { message: text, session_id: resolverSession, harness: 'openclaw', top_k: Number.isInteger(a.top_k) ? a.top_k : 3, exclude: [...new Set([...pinIds, ...briefIds])].slice(0, 64), shadow: arm !== 'live', ...(typeof a.top_gate === 'number' ? { top_gate: a.top_gate } : {}), ...(reset ? { reset_session: true } : {}) };
+  const deadline = deadlineOf(a);
+  const reply = await ask(w, { type: 'resolve', input, catalog: a.catalog, deadlineMs: deadline - 5, floor: a.min_match || null, dirs: a.skill_dirs || [], readRoot: readRootOf(a),
+    audience: tier === 'owner' || groupOwner ? 'owner' : 'others', hidden: [...(Array.isArray(a.exclude_ids) ? a.exclude_ids : []), ...(tier !== 'owner' && !groupOwner && Array.isArray(a.owner_skill_ids) ? [...a.owner_skill_ids, ...Object.keys(a.skill_files || {}).filter((id) => a.owner_skill_ids.some((n) => id.endsWith(':' + n)))] : [])] }, deadline);
   if (reply.late) {
-    if (reset) resetNext.add(sessionKey);
+    if (reset) resetSoon(resolverSession);
     timeouts += 1;
     if (timeouts >= STUCK_AFTER) { log({ outcome: 'error', code: 'skill_resolver_worker_stuck' }); timeouts = 0; dropWorker(); backoff(); }
-    return finish({ outcome: 'timeout', code: 'skill_resolve_timeout' });
+    return finish({ outcome: 'timeout', code: 'skill_resolve_timeout', deadline_ms: deadline });
   }
   timeouts = 0;
   backoffMs = 1000;
-  if (reply.code && !reply.block) return finish({ outcome: 'error', code: reply.code });
+  if (reply.code && !reply.block) return finish({ outcome: 'error', code: reply.code, ...(reply.code === 'skill_resolve_timeout' ? { deadline_ms: deadline } : {}) });
   const names = Array.isArray(reply.names) ? reply.names : [];
   const sources = names.map((n, i) => sourceOf(a, (Array.isArray(reply.paths) && reply.paths[i]) || (a.skill_files && a.skill_files[n])));
   remember(recent, agentId + '\0' + sessionKey, { names: new Set(names), arm, cls, audience }, SESSIONS_MAX);
@@ -612,7 +686,8 @@ function onCompaction(event, ctx) {
     const s = state;
     const agentId = String((ctx && ctx.agentId) || (event && event.agentId) || 'main');
     const key = sessionOf(event, ctx, agentId);
-    resetNext.add(key);
+    resetSoon(key);
+    resetSoon(ownerSessionOf(key));
     rebrief.add(key);
     markBriefed(briefKeyOf(event, ctx, agentId, key), true);
     if (s && s.agents[agentId]) log({ agent: agentId, outcome: 'compaction' });
@@ -658,7 +733,10 @@ export default {
     // copy it deletes at once (tool-discovery at startup), and its contract says such loads start no workers.
     const s = readState();
     const mode = api && api.registrationMode;
-    if (s && existsSync(WORKER_URL) && (mode === undefined || mode === 'full')) ensureWorker(s);
+    if (s && existsSync(WORKER_URL) && (mode === undefined || mode === 'full')) {
+      ensureWorker(s);
+      for (const a of Object.values(s.agents)) if (a && a.mode !== 'off' && a.catalog) refreshSkillCount(a.catalog);
+    }
   },
   async selfTest(agentId, message) {
     const s = readState();

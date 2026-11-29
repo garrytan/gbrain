@@ -3,6 +3,7 @@ import type { LinkBatchInput } from '../../engine.ts';
 import type { LinkReadScope } from '../../link-validity.ts';
 import type { Link } from '../../types.ts';
 import { storeCall, takeOptions, throwIfAborted, type StoreMember } from './common.ts';
+import { CALLER_RECORD, refuseUnmodelledLineage, storePagePolicy, type StorePrivacyPolicy } from './private-provenance.ts';
 
 type EndpointSources = { fromSourceId?: string; toSourceId?: string; originSourceId?: string };
 
@@ -15,12 +16,13 @@ export const addLink: StoreMember<[from: string, to: string, context?: string, l
   };
 
 const BATCH_FIELDS = ['from_slug', 'to_slug', 'link_type', 'context', 'link_source', 'origin_slug', 'origin_field',
-  'from_source_id', 'to_source_id', 'origin_source_id'] as const;
+  'from_source_id', 'to_source_id', 'origin_source_id', 'link_kind', 'resolution_type'] as const;
 
 export const addLinksBatch: StoreMember<[links: LinkBatchInput[], opts?: { auditSite?: unknown; signal?: AbortSignal }], number> = async (brain, links, opts) => {
   takeOptions('addLinksBatch', opts, [], ['auditSite', 'signal']);
   throwIfAborted(opts?.signal);
-  // `link_kind` and `resolution_type` are stored beside a link and are not part of what the store keeps today.
+  // The store keeps `link_kind` and `resolution_type` on the link record (gbrain-store links.rs `LinkRecord`) and
+  // rejects a value outside their allowed sets with the same check-violation PGLite raises.
   for (const link of links) takeOptions('addLinksBatch', link, BATCH_FIELDS);
   return storeCall({ member: 'addLinksBatch' }, () => brain.addLinksBatch(links));
 };
@@ -32,8 +34,27 @@ export const removeLink: StoreMember<[from: string, to: string, linkType?: strin
     return storeCall({ member: 'removeLink', slug: from }, () => brain.removeLink(from, to, { linkType, linkSource, ...sources }));
   };
 
-export const getLinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = (brain, slug, opts) =>
-  storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, takeOptions('getLinks', opts, ['sourceId', 'sourceIds'])));
+/**
+ * The scope of `getLinks` / `getBacklinks`: the source filter, and `excludePrivate` as the page policy the SQL applies
+ * to both endpoints and the origin page (engine-sql/links.ts `privatePagesFilterForCaller` on `f` and `t`,
+ * `privateLinkOriginFilterForCaller` on `l`, all the same page policy). A caller whose policy is wider than the
+ * store's refuses (private-provenance.ts). `requireSafeChunks` and `takesHoldersAllowList` (readPolicyOpts) are never
+ * read by the link SQL, so they change nothing here either. The keyset page and the temporal policy still refuse.
+ */
+function linkScope(member: 'getLinks' | 'getBacklinks', opts: LinkReadScope | undefined): Record<string, unknown> {
+  const scope = takeOptions(member, opts, ['sourceId', 'sourceIds'], ['excludePrivate', 'requireSafeChunks', 'takesHoldersAllowList']);
+  const excludePrivate = storePagePolicy(member, opts?.excludePrivate, CALLER_RECORD);
+  return { ...scope, ...(excludePrivate ? { excludePrivate } : {}) };
+}
 
-export const getBacklinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = (brain, slug, opts) =>
-  storeCall({ member: 'getBacklinks', slug }, () => brain.getBacklinks(slug, takeOptions('getBacklinks', opts, ['sourceId', 'sourceIds'])));
+export const getLinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
+  const scope = linkScope('getLinks', opts);
+  await refuseUnmodelledLineage(brain, 'getLinks', scope.excludePrivate as StorePrivacyPolicy | undefined, { slug });
+  return storeCall({ member: 'getLinks', slug }, () => brain.getLinks(slug, scope));
+};
+
+export const getBacklinks: StoreMember<[slug: string, opts?: LinkReadScope], Link[]> = async (brain, slug, opts) => {
+  const scope = linkScope('getBacklinks', opts);
+  await refuseUnmodelledLineage(brain, 'getBacklinks', scope.excludePrivate as StorePrivacyPolicy | undefined, { slug });
+  return storeCall({ member: 'getBacklinks', slug }, () => brain.getBacklinks(slug, scope));
+};

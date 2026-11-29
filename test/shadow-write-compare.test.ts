@@ -10,7 +10,7 @@
  * (GBRAIN_TEST_REQUIRE_RUST_ADDON=1 or GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes that an error; the Rust engine workflow runs it that way through its rust-store receipt lane); everything else uses fake engines or no engine.
  */
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
@@ -26,12 +26,14 @@ import { ensureEpoch, epochPath, readEpoch, withLock } from '../src/shadow/evide
 import { buildFollowStatus, renderFollowStatus } from '../src/shadow/follow-status.ts';
 import { encodeArgs } from '../src/shadow/codec.ts';
 import { configDir } from '../src/core/config.ts';
-import { shadowRoot } from '../src/shadow/state.ts';
+import { shadowRoot, wrapShadowSibling } from '../src/shadow/state.ts';
+import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
+import { createWriteSampler } from '../src/shadow/write-capture.ts';
+import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
-import { createWriteSampler } from '../src/shadow/write-capture.ts';
-import { droppedWeight, MAX_DROPPED, lostPath, movedOutsideFootprint, owedPath, pageRefs, readWriteSnapshot, readWriteTally, recordLost, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
+import { droppedWeight, MAX_DROPPED, lostPath, movedOutsideFootprint, owedPath, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { defineWriteCompareScenarios, fakeComparer, page, row5, settle, tallyOn, watchPreimage } from './helpers/shadow-write-compare-scenarios.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -160,6 +162,30 @@ describe('the locked write tally', () => {
     next.note('comparable');
     expect(readWriteTally(dir, second)).toMatchObject({ comparable: 1, uncomparable: 0 });
     expect(status(dir).unresolved_replays).toBeUndefined(); // the first epoch is retired: its lost line is not this epoch's
+  });
+
+  test('a tally with deferred saves saves the outcomes noted in one turn once, a save() or a pipe loss saves at once, and a replay\'s mark ends only with that save', () => {
+    const dir = tmp();
+    const { epoch } = tallyOn(dir);
+    const queued: Array<() => void> = [];
+    const tally = new WriteTally(dir, () => epoch, () => true, process.pid, 'session-a', Date.now, (save) => { queued.push(save); });
+    const counts = () => readWriteTally(dir, epoch);
+    expect(tally.begin()).toBe(true); // the mark is saved at once: no replay runs before it is durable
+    tally.note('comparable', undefined, 1, true, 1);
+    tally.note('capability_missing', 'tags', 1, false, 1);
+    tally.note('uncomparable', 'no_sample', 1, false, 1);
+    expect(queued.length).toBe(1); // one save asked for, however many outcomes
+    expect(counts()).toMatchObject({ comparable: 0, in_flight: [process.pid] }); // nothing saved yet: the mark still stands, so a death now reads as unexplained, never a pass
+    queued.shift()!();
+    expect(counts()).toMatchObject({ comparable: 1, capability_missing: 1, uncomparable: 1, in_flight: [] });
+    expect(readWriteTally(dir, epoch)?.settled?.[sessionKey('session-a')]).toBe(3);
+    tally.note('comparable');
+    expect(tally.save()).toBe(true); // the end of the input saves what is still waiting
+    expect(counts()?.comparable).toBe(2);
+    tally.missing(3, 1); // a pipe loss is booked at once, not on the next turn
+    expect(counts()).toMatchObject({ uncomparable_by_reason: { no_sample: 1, pipe_unflushed: 2 }, capability_missing_by_family: { tags: 1, pipe_unflushed_nonqualifying: 1 } });
+    for (const save of queued.splice(0)) save(); // the saves still asked for find nothing left to add
+    expect(counts()).toMatchObject({ comparable: 2, capability_missing: 2, uncomparable: 3 });
   });
 
   test('two children: a mismatch the second saves is never lost when the first saves late, and neither clears the other\'s mark', () => {
@@ -518,7 +544,7 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
     expect(movedOutsideFootprint('putPage', ['a/x', {}], pre, { sources: [], pages: [A, B], links: [] })).toBe(true); // a link it does not write is gone
     expect(movedOutsideFootprint('deletePage', ['a/x'], pre, { sources: [], pages: [B], links: [] })).toBe(false); // the page and its links go
     expect(movedOutsideFootprint('deletePage', ['a/x'], pre, { sources: [], pages: [{ ...B, title: 'Edited elsewhere' }], links: [] })).toBe(true);
-    const farther = R({ id: '12', from_page_id: '2', to_page_id: '99', link_type: 'knows' });
+    const farther = R({ id: '12', from_page_id: '2', to_page_id: '99', link_type: 'knows' }); // pregate-literal: SHADOW_ADAPTER_VERSION=12 a link id or sample count, not the adapter version
     expect(movedOutsideFootprint('deletePage', ['a/x'], pre, { sources: [], pages: [B], links: [farther] })).toBe(false); // a link to a page that was never copied is not a change to the copy
     const jobs = { ...B, projection_job_revision: 'r1' };
     expect(movedOutsideFootprint('addLink', link, { ...pre, pages: [A, jobs] }, { sources: [], pages: [A, { ...jobs, projection_job_revision: 'r2' }], links: [L] })).toBe(false); // job-queue state is not an edit
@@ -540,6 +566,7 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
     const O = R({ id: '3', source_id: 'default', slug: 'a/o', title: 'O' }); const P = R({ id: '4', source_id: 'default', slug: 'a/p', title: 'P' });
     const base = { sources: [], pages: [A, B, O, P], links: [L] };
     const after = (links: Array<Record<string, string | null>>) => ({ sources: [], pages: [A, B, O, P], links: [L, ...links] });
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 a row id, not the adapter version
     const row = (origin: string | null, id = '20') => R({ id, from_page_id: '1', to_page_id: '2', link_type: 'knows', link_source: 'markdown', origin_page_id: origin as never });
     const named = ['a/x', 'a/y', 'c', 'knows', 'markdown', 'a/o'];
     expect(movedOutsideFootprint('addLink', named, base, after([row('3')]))).toBe(false); // the origin it named
@@ -658,6 +685,34 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
     });
   }
 
+  test('a lost sample counts against the share only when it was a page or link write: the rest is booked capability_missing pipe_unflushed_nonqualifying, still counted, visible and settled', async () => {
+    const other = '{"t":"write","op":"updatePageContextualRetrievalState","outcome":"capability_missing","family":"pages:updatePageContextualRetrievalState"}\n';
+    const { dir, epoch } = await childWithOwed(10, ['{"t":"write","op":"putPage"}\n', '{"t":"write","op":"putPage"}\n', other], undefined, { owed_qualifying: 6 } as never);
+    const t = readWriteTally(dir, epoch)!;
+    // 10 owed, 6 of them page and link writes; 3 read, 2 of them page and link writes: 4 such writes and 3 other samples were lost.
+    expect(t.uncomparable_by_reason).toMatchObject({ no_sample: 2, pipe_unflushed: 4 }); // before: pipe_unflushed 7
+    expect(t.capability_missing_by_family).toMatchObject({ 'pages:updatePageContextualRetrievalState': 1, pipe_unflushed_nonqualifying: 3 });
+    expect(t.comparable + t.unexplained_difference + t.uncomparable + t.capability_missing).toBe(10);
+    expect(t.settled).toEqual({ 'sess-3': 10 }); // every owed sample settled once
+    expect(existsSync(owedPath(dir, 'sess-3'))).toBe(false);
+  }, 60_000);
+
+  test('an owed record with no qualifying count (an older serving process) books every lost sample pipe_unflushed, as before: never fewer against the share', async () => {
+    const other = '{"t":"write","op":"updatePageContextualRetrievalState","outcome":"capability_missing","family":"pages:updatePageContextualRetrievalState"}\n';
+    const { dir, epoch } = await childWithOwed(10, ['{"t":"write","op":"putPage"}\n', other]);
+    const t = readWriteTally(dir, epoch)!;
+    expect(t.uncomparable_by_reason).toMatchObject({ no_sample: 1, pipe_unflushed: 8 });
+    expect(t.capability_missing_by_family.pipe_unflushed_nonqualifying).toBeUndefined();
+  }, 60_000);
+
+  test('a qualifying count from 0 to the owed count is read; any other value makes the owed record unreadable, never a guess', () => {
+    const dir = tmp();
+    const write = (q: unknown) => writeFileSync(owedPath(dir, 'sess-q'), JSON.stringify({ v: 1, session: 'sess-q', serving_pid: process.pid, owed: 5, owed_qualifying: q, closed: true, child_exited: false }) + '\n');
+    for (const q of [0, 3, 5]) { write(q); expect(readOwed(dir, 'sess-q')).toMatchObject({ owed: 5, owed_qualifying: q }); }
+    for (const q of [-1, 6, 2.5, null, '3']) { write(q); expect(readOwed(dir, 'sess-q')).toBe('unreadable'); }
+  });
+
+  // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
   test('a deficit larger than 10,000 is counted whole, never cut (20,001 owed, 1 read: 20,000 counted pipe_unflushed)', async () => {
     const { dir, epoch } = await childWithOwed(20_001, ['{"t":"write","op":"putPage"}\n']);
     const t = readWriteTally(dir, epoch)!;
@@ -772,6 +827,7 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
       const dir = tmp(); writeSeedRecord(dir, SEED);
       const put = (session: string, body: Record<string, unknown>, ageMs = 0): void => { const f = receiptFile(dir, session); writeFileSync(f, JSON.stringify({ session, ...body })); if (ageMs) { const t = new Date(Date.now() - ageMs); utimesSync(f, t, t); } };
       put('dead', { sent: 7, pid: deadPid() });
+      // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
       put('recycled', { sent: 2, pid: process.ppid }, 20 * 60_000); // its pid is alive but the file is old: the pid was reused
       put('live', { sent: 50, pid: process.ppid }); // a running worker's own receipt
       put('nopid', { sent: 50 }); // cannot tell yet: fresh
@@ -941,6 +997,84 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
   }, 30_000);
 });
 
+describe('worker engines opened beside a shadowed primary (sync and import workers)', () => {
+  const URL_A = 'postgresql://shadow@127.0.0.1:1/brain_a';
+  /** A stand-in engine: its disconnect hooks are kept, and its one write is recorded. */
+  const fakeEngine = (url: string | undefined) => {
+    const hooks: Array<() => Promise<void>> = []; const wrote: string[] = [];
+    return { hooks, wrote, kind: 'postgres', connectedDatabaseUrl: url, registerBeforeDisconnect(stop: () => Promise<void>) { hooks.push(stop); return () => {}; }, async addTag(slug: string, tag: string) { wrote.push(`${slug}:${tag}`); } };
+  };
+  const sink = () => ({ counters: newMirrorCounters(), offer: () => {}, active: () => true });
+
+  test('a worker of an engine that is not shadowed is returned as it is, and nothing is registered on it', () => {
+    const worker = fakeEngine(URL_A);
+    expect(wrapShadowSibling(primary, worker)).toBe(worker);
+    expect(worker.hooks).toEqual([]);
+  });
+
+  test('a worker of a shadowed primary is wrapped with the same sink and a sampler of its own, which settles when the worker disconnects', async () => {
+    const lines: string[] = [];
+    const sampler = createWriteSampler({ rate: 1, send: (line) => { lines.push(line); return true; }, active: () => true });
+    let noted = 0; // the writer observer (swap eligibility) now sees a worker's committed writes as this process's
+    const wrapped = wrapShadowEngine(fakeEngine(URL_A) as never, sink(), { sampleRate: 0, writes: sampler, onCommittedWrite: () => { noted++; } });
+    const worker = fakeEngine(URL_A);
+    const shadowed = wrapShadowSibling(wrapped, worker);
+    expect(shadowed).not.toBe(worker);
+    await shadowed.addTag('people/a-example', 'x'); // a sampled write outside the pilot: counted by family, through the worker's own sampler
+    expect(worker.wrote).toEqual(['people/a-example:x']); // the write itself is unchanged
+    expect(lines.map((l) => JSON.parse(l))).toEqual([{ t: 'write', op: 'addTag', outcome: 'capability_missing', family: 'tags' }]);
+    expect(noted).toBe(1);
+    expect(worker.hooks).toHaveLength(1); // the worker's read-backs settle before its pool closes
+    await worker.hooks[0]!();
+  });
+
+  test('a worker connected to another database (or one that names none) is left unwrapped: nothing of it reaches this brain\'s shadow', async () => {
+    const lines: string[] = [];
+    const wrapped = wrapShadowEngine(fakeEngine(URL_A) as never, sink(), { sampleRate: 0, writes: createWriteSampler({ rate: 1, send: (line) => { lines.push(line); return true; }, active: () => true }) });
+    for (const other of [fakeEngine('postgresql://shadow@127.0.0.1:1/brain_b'), fakeEngine(undefined)]) {
+      expect(wrapShadowSibling(wrapped, other)).toBe(other);
+      await other.addTag('people/a-example', 'x');
+      expect(other.hooks).toEqual([]);
+    }
+    expect(lines).toEqual([]);
+    const unnamed = wrapShadowEngine(fakeEngine(undefined) as never, sink(), { sampleRate: 0 }); // a primary that names no URL (PGLite) shadows no worker
+    const worker = fakeEngine(undefined);
+    expect(wrapShadowSibling(unnamed, worker)).toBe(worker);
+  });
+
+  test('without a write sampler (a brain that was never seeded) a worker is wrapped and nothing waits at its disconnect', () => {
+    const wrapped = wrapShadowEngine(fakeEngine(URL_A) as never, sink(), { sampleRate: 0 });
+    const worker = fakeEngine(URL_A);
+    expect(wrapShadowSibling(wrapped, worker)).not.toBe(worker);
+    expect(worker.hooks).toEqual([]);
+  });
+
+  test('a worker\'s sampler sends through the primary\'s supervisor and owes what it cannot send there too: one durable record covers every worker', async () => {
+    const lines: string[] = []; const owed: number[] = []; let acceptSamples = false;
+    const sampler = createWriteSampler({ rate: 1, active: () => true, lost: () => false, owe: (n) => { owed.push(n); return true; },
+      send: (line) => { const e = JSON.parse(line); if (acceptSamples && e.reason !== 'send_shed') { lines.push(line); return true; } return false; } }); // the pipe takes samples but refuses loss-only lines
+    const wrapped = wrapShadowEngine(fakeEngine(URL_A) as never, sink(), { sampleRate: 0, writes: sampler });
+    const worker = wrapShadowSibling(wrapped, fakeEngine(URL_A));
+    for (let i = 0; i < MAX_DROPPED + 5; i++) await worker.addTag('people/a-example', `t${i}`); // refused, and the loss journal is down: the losses wait in the shared list
+    acceptSamples = true;
+    await worker.addTag('people/a-example', 'last'); // taken, carrying MAX_DROPPED; the rest cannot go as a loss-only line, so it is owed
+    expect(JSON.parse(lines[0]!).dropped).toBe(MAX_DROPPED);
+    expect(owed).toEqual([5]); // owed through the same supervisor option the primary uses, never left only in the worker's memory
+  });
+
+  test('a loss a worker\'s sampler could not record is carried by the next line its primary sends, after the worker is gone', async () => {
+    const lines: string[] = []; let accept = false;
+    const sampler = createWriteSampler({ rate: 1, send: (line) => { if (!accept) return false; lines.push(line); return true; }, active: () => true, lost: () => false });
+    const wrapped = wrapShadowEngine(fakeEngine(URL_A) as never, sink(), { sampleRate: 0, writes: sampler });
+    const worker = fakeEngine(URL_A);
+    await wrapShadowSibling(wrapped, worker).addTag('people/a-example', 'x'); // refused by the pipe, and the loss journal is down
+    await worker.hooks[0]!(); // the worker disconnects with the loss still unrecorded
+    accept = true;
+    await (wrapped as unknown as { addTag(s: string, t: string): Promise<void> }).addTag('people/a-example', 'y');
+    expect(lines.map((l) => JSON.parse(l).dropped)).toEqual([1]); // master's fork kept it to itself and it was lost
+  });
+});
+
 // ---- S2c: a durable per-session obligation for write samples (design: the supervisor owes, the child settles) ----
 describe('S2c: a durable per-session obligation for write samples', () => {
   const STATE = { sample_rate: 0.1 } as never;
@@ -998,6 +1132,54 @@ describe('S2c: a durable per-session obligation for write samples', () => {
     expect(() => owe(dir, 'sf', 1)).not.toThrow();
   });
 
+  test('an orphaned session is split by what was owed and settled: only lost page and link writes are receipt_orphaned, the rest capability_missing receipt_orphaned_nonqualifying', () => {
+    const dir = tmp(); const epoch = epochOf(dir);
+    // 25 owed, 4 of them page and link writes; 5 settled already, 3 of those page and link writes: 20 lost, 1 of them a page or link write.
+    passing(dir, epoch, { settled: { sq: 5 }, settled_qualifying: { sq: 3 } });
+    owe(dir, 'sq', 25, { child_pid: deadPid(), owed_qualifying: 4 } as never);
+    worker(dir, epoch, 'owner-q').recover();
+    const t = readWriteTally(dir, epoch)!;
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
+    expect(t.uncomparable_by_reason).toMatchObject({ receipt_orphaned: 1 }); // before: 20
+    expect(t.capability_missing_by_family).toMatchObject({ receipt_orphaned_nonqualifying: 19 });
+    expect(existsSync(owedPath(dir, 'sq'))).toBe(false);
+  });
+
+  test('an orphan split whose second append fails books each part once on the retry (the session-tagged lines settle it), so nothing is counted twice', async () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch);
+    owe(dir, 'sr', 25, { child_pid: deadPid(), owed_qualifying: 4 } as never);
+    const durable = await import('../src/core/fs-durable.ts');
+    const original = durable.flushFile; let lostFlushes = 0;
+    const spy = spyOn(durable, 'flushFile').mockImplementation((path: string) => { if (path.includes('write-lost.') && ++lostFlushes === 2) throw new Error('ENOSPC'); return original(path); });
+    try { worker(dir, epoch, 'owner-r1').recover(); } finally { spy.mockRestore(); }
+    worker(dir, epoch, 'owner-r2').recover();
+    const t = readWriteTally(dir, epoch)!;
+    expect(t.uncomparable_by_reason.receipt_orphaned).toBe(4);
+    expect(t.capability_missing_by_family.receipt_orphaned_nonqualifying).toBe(21);
+    expect(existsSync(owedPath(dir, 'sr'))).toBe(false);
+  });
+
+  test('a verdict settles its page or link write in settled_qualifying, in the same save as settled; a capability_missing verdict settles only settled', () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch); owe(dir, 'ss', 3, { owed_qualifying: 2 } as never);
+    const w = worker(dir, epoch, 'ss');
+    w.note('comparable', undefined, 1, false, 1, 1);
+    w.note('capability_missing', 'pages:updatePageContextualRetrievalState', 1, false, 1, 0);
+    const t = readWriteTally(dir, epoch)!;
+    expect(t.settled).toEqual({ ss: 2 });
+    expect((t as { settled_qualifying?: Record<string, number> }).settled_qualifying).toEqual({ ss: 1 });
+  });
+
+  test('a client worker books its lost other writes as lines the owner folds into capability_missing pipe_unflushed_nonqualifying, settling the session', () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch); owe(dir, 'sc2', 5, { closed: true, owed_qualifying: 2 } as never);
+    const client = new WriteTally(dir, () => null, () => true, process.pid, 'sc2');
+    (client as unknown as { missing(n: number, nonqualifying?: number): void }).missing(5, 3); client.save();
+    worker(dir, epoch, 'owner-c').save();
+    const t = readWriteTally(dir, epoch)!;
+    expect(t.uncomparable_by_reason.pipe_unflushed).toBe(2);
+    expect(t.capability_missing_by_family.pipe_unflushed_nonqualifying).toBe(3);
+    expect(t.settled?.sc2).toBe(5);
+  });
+
   test('D: a client worker that dies with buffered verdicts credits none of them: its session stays owed, and the next owner books the whole deficit once as receipt_orphaned', () => {
     const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch);
     const dead = deadPid(); owe(dir, 'sd', 3, { child_pid: dead });
@@ -1043,6 +1225,34 @@ describe('S2c: a durable per-session obligation for write samples', () => {
     expect(t.uncomparable_by_reason).toMatchObject({ receipt_orphaned: 3 }); // owed 4 less settled 1: the in-flight sample is counted twice (once unexplained, once here), never fewer
     expect(t.in_flight).toEqual([]);
     expect(existsSync(owedPath(dir, 'sg'))).toBe(false);
+  });
+
+  test('a child killed (SIGKILL) between note() and its deferred save loses only that turn: the next owner books it receipt_orphaned once, and none of it counts as a pass', async () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch, { comparable: 0 });
+    const ready = join(tmp(), 'noted');
+    // test/helpers/deferred-tally-child.ts: turn 1 notes a pass and a tags write and saves them; turn 2 marks a replay, notes its pass and two more outcomes, and blocks before its save.
+    const child = Bun.spawn(['bun', join(import.meta.dir, 'helpers', 'deferred-tally-child.ts'), dir, epoch, 'sk', ready], { stdout: 'ignore', stderr: 'pipe' });
+    owe(dir, 'sk', 5, { child_pid: child.pid, owed_qualifying: 3 } as never); // 5 samples owed, 3 of them page and link writes
+    const reach = async (file: string): Promise<void> => { for (let i = 0; i < 400 && !existsSync(file); i++) await Bun.sleep(25); expect(existsSync(file)).toBe(true); };
+    await reach(`${ready}.1`);
+    expect(readWriteTally(dir, epoch)).toMatchObject({ comparable: 1, capability_missing: 1, in_flight: [], settled: { sk: 2 } }); // turn 1 was saved once that turn ended, by the save it asked for
+    writeFileSync(`${ready}.go`, '1');
+    await reach(`${ready}.2`);
+    expect(readWriteTally(dir, epoch)).toMatchObject({ comparable: 1, capability_missing: 1, in_flight: [child.pid], settled: { sk: 2 } }); // turn 2's mark is on disk; its outcomes are only in the child's memory
+    child.kill('SIGKILL');
+    await child.exited;
+    expect(child.signalCode).toBe('SIGKILL');
+    const owner = worker(dir, epoch, 'owner-session'); owner.recover(); // its child is not running: orphaned
+    const t = readWriteTally(dir, epoch)!;
+    expect(t.comparable).toBe(1); // the two passes of turn 2 were never saved: neither counts
+    expect(t.unexplained_difference).toBe(1); // the replay whose verdict died with the child stays unexplained, never a pass
+    expect(t.uncomparable_by_reason).toEqual({ receipt_orphaned: 2 }); // owed 5 less settled 2 = 3: the 2 page and link writes of turn 2
+    expect(t.capability_missing_by_family).toEqual({ tags: 1, receipt_orphaned_nonqualifying: 1 }); // and its tags write
+    expect(t.in_flight).toEqual([]);
+    expect(existsSync(owedPath(dir, 'sk'))).toBe(false);
+    expect(stat(dir)).toMatchObject({ state: 'measured', comparable: 1, unexplained_difference: 1 }); // settled evidence that holds an unexplained difference: the write bar fails, it never passes
+    owner.save(); worker(dir, epoch, 'another-owner').recover(); // booked once, however many owners look
+    expect(readWriteTally(dir, epoch)).toMatchObject({ comparable: 1, unexplained_difference: 1, uncomparable_by_reason: { receipt_orphaned: 2 }, capability_missing_by_family: { tags: 1, receipt_orphaned_nonqualifying: 1 } });
   });
 
   // The hard limit and the per-session rule.
@@ -1096,6 +1306,16 @@ describe('S2c: a durable per-session obligation for write samples', () => {
     expect(snap.unstable).toBe(true);
     owe(dir, 'x', 0);
     expect(buildFollowStatus(dir, STATE, NOW).write_comparisons.state).toBe('measured'); // a quiet tally reads normally
+  });
+
+  test('a tally saved again within one clock tick, keeping its inode and size, still reads as unresolved: its bytes are part of its identity', () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch, { updated_at: '0' });
+    const tick = new Date('2026-11-01T00:00:00Z'); // a filesystem's mtime granularity (a 4 ms jiffy on ext4): every save below lands in this one tick
+    utimesSync(writeTallyPath(dir), tick, tick);
+    let k = 0;
+    const snap = readWriteSnapshot(dir, epoch, () => { passing(dir, epoch, { updated_at: String(++k) }); utimesSync(writeTallyPath(dir), tick, tick); });
+    expect(k).toBeLessThan(10); // each save keeps the size: a one-digit updated_at
+    expect(snap.unstable).toBe(true);
   });
 
   test('a retired-epoch worker writes its results as epoch_retired lines naming the session: the new owner settles the session and counts no outcome of the retired epoch', () => {
@@ -1244,6 +1464,52 @@ describe('S2c: a durable per-session obligation for write samples', () => {
     expect(settledOf(dir, epoch, 'sdl')).toBe(5);
   });
 
+  test('a client worker\'s settled page and link write rides its lost line as qualifying: the orphaned rest of its session (an addTag) is capability_missing receipt_orphaned_nonqualifying, never receipt_orphaned', () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch);
+    const dead = deadPid(); owe(dir, 'cq', 2, { child_pid: dead, owed_qualifying: 1 } as never); // a putPage and an addTag owed
+    const client = new WriteTally(dir, () => null, () => true, dead, 'cq');
+    client.note('comparable', undefined, 1, false, 1, 1); client.flush(); // the putPage's verdict reached the file; the addTag never reached the worker, and the worker died
+    worker(dir, epoch, 'o').recover();
+    const t = readWriteTally(dir, epoch)!;
+    expect(t.uncomparable_by_reason.receipt_orphaned).toBeUndefined(); // was 1: the no_epoch line settled no page and link write, so the addTag was booked as one
+    expect(t.capability_missing_by_family.receipt_orphaned_nonqualifying).toBe(1);
+    expect(t.uncomparable_by_reason.no_epoch).toBe(1); // a client's verdict is still uncomparable no_epoch
+    expect(existsSync(owedPath(dir, 'cq'))).toBe(false);
+  });
+
+  test('a live client\'s qualifying line, folded before its worker exits, stays in settled_qualifying: the later orphaned addTag is still receipt_orphaned_nonqualifying', () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch);
+    owe(dir, 'cf', 2, { child_pid: process.pid, owed_qualifying: 1 } as never); // a putPage and an addTag owed; the worker is alive
+    const client = new WriteTally(dir, () => null, () => true, process.pid, 'cf');
+    client.note('comparable', undefined, 1, false, 1, 1); client.flush(); // the putPage's verdict reaches the file
+    const owner = worker(dir, epoch, 'o'); owner.save(); // the owner folds it while the worker still runs
+    const folded = readWriteTally(dir, epoch) as { settled?: Record<string, number>; settled_qualifying?: Record<string, number> };
+    expect(folded.settled?.cf).toBe(1);
+    expect(folded.settled_qualifying?.cf).toBe(1); // the line's q bit is saved, not only its reason
+    owe(dir, 'cf', 2, { child_pid: deadPid(), child_exited: true, owed_qualifying: 1 } as never); // then the worker exits without the addTag
+    owner.recover();
+    const t = readWriteTally(dir, epoch)!;
+    expect(t.uncomparable_by_reason.receipt_orphaned).toBeUndefined();
+    expect(t.capability_missing_by_family.receipt_orphaned_nonqualifying).toBe(1);
+    expect(existsSync(owedPath(dir, 'cf'))).toBe(false);
+  });
+
+  test('a retired-epoch worker\'s settled page and link writes ride its epoch_retired lines as qualifying, both the batch it held when it saw the new epoch and a verdict after: the orphaned addTag is receipt_orphaned_nonqualifying', () => {
+    const dir = tmp(); const oldEpoch = epochOf(dir);
+    const dead = deadPid(); const old = worker(dir, oldEpoch, 'rq'); owe(dir, 'rq', 3, { child_pid: dead, owed_qualifying: 2 } as never); // two putPages and an addTag owed
+    const fresh = ensureEpoch(dir, { ...INPUTS, rust_addon_sha256: 'b' }, NOW.getTime() + 1000).epoch_id;
+    const owner = worker(dir, fresh, 'new-owner', OTHER_PID); passing(dir, fresh);
+    old.note('comparable', undefined, 1, false, 1, 1); // its save finds the new epoch: the unsaved batch becomes epoch_retired lines
+    old.note('comparable', undefined, 1, false, 1, 1); // a retired worker's verdict: epoch_retired lines at once
+    expect(old.flush()).toBe(true);
+    owner.recover();
+    const t = readWriteTally(dir, fresh)!;
+    expect(t.uncomparable_by_reason.receipt_orphaned).toBeUndefined(); // was 1
+    expect(t.capability_missing_by_family.receipt_orphaned_nonqualifying).toBe(1);
+    expect(t.uncomparable + t.capability_missing).toBe(1); // only the orphan: the retired epoch's outcomes count nowhere in this one
+    expect(existsSync(owedPath(dir, 'rq'))).toBe(false);
+  });
+
   test('a closed session that is not settled yet is never removed by the owner pass, and is removed the moment its settlement is in a tally', () => {
     const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch); owe(dir, 'cl', 3, { closed: true, child_pid: process.ppid });
     passing(dir, epoch, { settled: { cl: 1 } });
@@ -1316,10 +1582,28 @@ describe('S2c: the shadow child settles its session', () => {
       input.write('{"t":"write","op":"putPage"}\n'); input.write('{"t":"write","op":"putPage","pad":"torn\n'); input.write('{"t":"write","bad":,"dropped":1}\n'); input.write('{"t":"write","op":"putPage"}\n');
       input.end(); await done;
       const t = readWriteTally(dir, readEpoch(dir)!.epoch_id)!;
-      expect(t.uncomparable_by_reason).toMatchObject({ no_sample: 2, line_unreadable: 3 });
+      expect(t.uncomparable_by_reason).toMatchObject({ no_sample: 2, line_unreadable: 2 }); // the cut-short putPage line, and the earlier loss the other one carries
+      expect(t.capability_missing_by_family).toMatchObject({ line_unreadable_nonqualifying: 1 }); // that line's own sample: its op cannot be read, so it is no page or link write (as the serving process counted it)
       expect(t.uncomparable_by_reason.pipe_unflushed).toBeUndefined(); // every owed sample was read (the unreadable lines too), so nothing is booked as lost
       expect(t.settled).toEqual({ cu: 5 });
       expect(existsSync(owedPath(dir, 'cu'))).toBe(false);
+    });
+  }, 30_000);
+
+  test('an unreadable write line books only its page and link writes as line_unreadable: a cut-short addTag line is capability_missing line_unreadable_nonqualifying, and the earlier losses it carries stay line_unreadable', async () => {
+    await withEnv({ GBRAIN_HOME: tmp() }, async () => {
+      const dir = tmp(); writeSeedRecord(dir, SEED);
+      writeOwed(dir, { v: 1, session: 'cn', serving_pid: process.pid, owed: 4, closed: true, child_exited: false, owed_qualifying: 2 } as never);
+      const input = new PassThrough();
+      const done = runShadowChild(dir, { input, writeControl: () => {}, ...BASE, session: 'cn', addonSha256: () => 'a'.repeat(64), openEngine: owner });
+      input.write('{"t":"write","op":"addTag","outcome":"capability_missing","family":"tags","pad":"torn\n'); // 1 sample, no page or link write
+      input.write('{"t":"write","op":"addTag","bad":,"dropped":2}\n'); // 1 + 2: the two earlier losses count as page and link writes (which they were is not known)
+      input.end(); await done;
+      const t = readWriteTally(dir, readEpoch(dir)!.epoch_id)!;
+      expect(t.uncomparable_by_reason.line_unreadable).toBe(2); // only the two earlier losses, not all four samples
+      expect(t.capability_missing_by_family.line_unreadable_nonqualifying).toBe(2);
+      expect(t.settled).toEqual({ cn: 4 });
+      expect(existsSync(owedPath(dir, 'cn'))).toBe(false);
     });
   }, 30_000);
 
@@ -1448,6 +1732,7 @@ describe('S2c: every credit site settles exactly the weight it stands for', () =
     accept = 2; await wrapAgain(); // the main line and one extra are accepted, the second extra is refused
     const raw = (l: string): number => Number(/"dropped":(\d+)/.exec(l)?.[1] ?? 0);
     expect(more.map(raw)).toEqual([10_000, 10_000]); // each bounded
+    // pregate-literal: SHADOW_ADAPTER_VERSION=20 an unrelated 20 (a count, size, time or id), not the adapter version
     accept = 10; await wrapAgain(); // the next accepted send: the remainder (25,000 - 20,000) was kept, not cleared, by the refusal
     expect(more.map(raw)).toEqual([10_000, 10_000, 5_000]);
   });
@@ -1476,12 +1761,14 @@ describe('S2c: every credit site settles exactly the weight it stands for', () =
   test('F1: end to end, a line the serving process owed as 1 is settled as 1 by the child, whatever its dropped field says', async () => {
     await withEnv({ GBRAIN_HOME: tmp() }, async () => {
       const dir = tmp(); writeSeedRecord(dir, SEED_F1);
+      // pregate-literal: SHADOW_ADAPTER_VERSION=12 a link id or sample count, not the adapter version
       writeOwed(dir, { v: 1, session: 'cf1', serving_pid: process.pid, owed: 12, closed: true, child_exited: false }); // 2 read, 10 the pipe never delivered
       const input = new PassThrough();
       const done = runShadowChild(dir, { input, writeControl: () => {}, loadAddon: async () => ({ ok: true as const, addon: { target: 'linux-x64-glibc', engineAbi: 1, engineBuild: 'b1', catalogVersion: 3 } as never }), capabilities: () => ['search', 'pages'], readinessPolicyHash: () => 'p1', heartbeatMs: 60_000, childId: 'c1', session: 'cf1', addonSha256: () => 'a'.repeat(64), openEngine: () => ({ ownerRole: 'owner', async connect() {}, async disconnect() {} }) as never });
       input.write('{"t":"write","op":"putPage","dropped":100000}\n'); input.write('{"t":"write","op":"putPage"}\n');
       input.end(); await done;
       const t = readWriteTally(dir, readEpoch(dir)!.epoch_id)!;
+      // pregate-literal: SHADOW_ADAPTER_VERSION=12 a link id or sample count, not the adapter version
       expect(t.settled).toEqual({ cf1: 12 }); // was 10,012 (and the 10 undelivered samples went unbooked: the child believed it had read 10,002)
       expect(t.uncomparable_by_reason.pipe_unflushed).toBe(10);
       expect(t.uncomparable_by_reason.send_shed).toBeUndefined();
@@ -1511,7 +1798,7 @@ describe('S2c: every credit site settles exactly the weight it stands for', () =
   });
 
   test('an unreadable write line credits the weight its text states, once: a plain line is 1, one that still ends in its dropped count is 1 + that', async () => {
-    const r = rig(); r.owe(1 + 6); r.c.unreadable(sampleWeight('{"t":"write","op":"putPage","pad":"cut')); r.c.unreadable(sampleWeight('{"t":"write","op":"putPage","x":1,"dropped":5}\n'));
+    const r = rig(); r.owe(1 + 6); for (const l of ['{"t":"write","op":"putPage","pad":"cut', '{"t":"write","op":"putPage","x":1,"dropped":5}\n']) r.c.unreadable(sampleWeight(l), sampleQualifyingWeight(l));
     await r.c.idle();
     expect(r.settled()).toBe(7);
     expect(readWriteTally(r.dir, r.epoch)!.uncomparable_by_reason).toMatchObject({ line_unreadable: 7 });
@@ -1559,5 +1846,98 @@ describe('S2c: every credit site settles exactly the weight it stands for', () =
     expect(t.settled?.['old-session']).toBe(4); // credited once, with the booking
     tally.note('capability_missing', 'tags', 1, false, 0); // a later save
     expect(readWriteTally(dir, epoch)!.settled?.['old-session']).toBeUndefined(); // no owed file stands for it: pruned
+  });
+});
+
+// ---- S2d: a pending marker, and one commit/delete protocol for every owed-file remover ----
+describe('S2d: a pending marker blocks status, and every owed-file remover re-reads the record and the marker under the tally lock', () => {
+  const STATE = { sample_rate: 0.1 } as never;
+  const stat = (dir: string) => buildFollowStatus(dir, STATE, NOW).write_comparisons;
+  const INPUTS = { seed_id: 's', rust_addon_sha256: 'a', comparator_version: 1, adapter_version: 'x', capability_set_hash: null, readiness_policy_hash: 'p' } as const;
+  const epochOf = (dir: string): string => ensureEpoch(dir, INPUTS, NOW.getTime()).epoch_id;
+  const owe = (dir: string, session: string, owed: number, over: Partial<OwedRecord> = {}): void => writeOwed(dir, { v: 1, session, serving_pid: process.pid, owed, closed: false, child_exited: false, ...over });
+  const passing = (dir: string, epoch: string, extra: Record<string, unknown> = {}): void => writeFileSync(writeTallyPath(dir), JSON.stringify({ version: 1, epoch_id: epoch, updated_at: '', comparable: 1000, unexplained_difference: 0, uncomparable: 0, capability_missing: 0, capability_missing_by_family: {}, uncomparable_by_reason: {}, in_flight: [], ...extra }) + '\n');
+  const worker = (dir: string, epoch: string, session: string): WriteTally => new WriteTally(dir, () => epoch, () => true, process.pid, session);
+  const deadPid = (): number => spawnSync(process.execPath, ['-e', '0']).pid!;
+  const marker = (dir: string, session: string): string => join(dir, `write-pending.${session}.json`);
+
+  test('D1-F2: an owner pass that judged an old record settled cannot remove the higher record a republish put in its place meanwhile', async () => {
+    const dir = tmp(); const epoch = epochOf(dir); const dead = deadPid();
+    owe(dir, 'sp', 1, { child_pid: dead }); passing(dir, epoch);
+    const durable = await import('../src/core/fs-durable.ts'); const real = durable.flushDirectory; let swapped = false;
+    const spy = spyOn(durable, 'flushDirectory').mockImplementation(((path: string, options?: unknown) => {
+      (real as (p: string, o?: unknown) => void)(path, options);
+      if (!swapped) { swapped = true; owe(dir, 'sp', 2, { child_pid: dead, child_exited: true }); } // the supervisor republishes while the pass is between judging and removing
+    }) as never);
+    try { worker(dir, epoch, 'owner').recover(); } finally { spy.mockRestore(); }
+    expect(swapped).toBe(true);
+    expect(readOwed(dir, 'sp')).toMatchObject({ owed: 2 }); // was removed on its cached count of 1
+    expect(stat(dir)).toMatchObject({ state: 'capability_missing', unresolved_replays: 1 });
+  });
+
+  test('D1-F2: the worker\'s own finish() cannot remove a higher record that replaced the one it judged settled', async () => {
+    const dir = tmp(); const epoch = epochOf(dir); owe(dir, 'sf2', 1, { closed: true }); passing(dir, epoch, { settled: { sf2: 1 } });
+    const fs = await import('node:fs'); const realRead = fs.readFileSync; let swapped = false;
+    const spy = spyOn(fs, 'readFileSync').mockImplementation(((p: unknown, ...rest: unknown[]) => {
+      const out = (realRead as (...a: unknown[]) => unknown)(p, ...rest);
+      if (!swapped && String(p) === writeTallyPath(dir)) { swapped = true; owe(dir, 'sf2', 2, { closed: true }); } // a republish lands right after finish() read the tally
+      return out;
+    }) as never);
+    let done: boolean;
+    try { done = worker(dir, epoch, 'sf2').finish(); } finally { spy.mockRestore(); }
+    expect(swapped).toBe(true);
+    expect(done).toBe(false);
+    expect(readOwed(dir, 'sf2')).toMatchObject({ owed: 2 });
+    expect(stat(dir)).toMatchObject({ state: 'capability_missing', outstanding_sessions: ['write-owed.sf2.json'] });
+  });
+
+  test('D1-F2: a remover that cannot take the tally lock defers and deletes nothing', () => {
+    const dir = tmp(); const epoch = epochOf(dir); owe(dir, 'sl', 1, { closed: true }); passing(dir, epoch, { settled: { sl: 1 } });
+    let done = true;
+    withLock(join(dir, 'write-comparisons.lock'), () => { done = worker(dir, epoch, 'sl').finish(); }); // another process holds the lock
+    expect(done).toBe(false);
+    expect(readOwed(dir, 'sl')).toMatchObject({ owed: 1 });
+    expect(worker(dir, epoch, 'sl').finish()).toBe(true); // the next pass, with the lock free, removes it
+  }, 15_000);
+
+  test('D1-F2: the orphan pass that cannot take the tally lock defers: a settled, dead session\'s record is not removed until the lock is free', () => {
+    const dir = tmp(); const epoch = epochOf(dir);
+    owe(dir, 'so', 1, { child_exited: true }); passing(dir, epoch, { settled: { so: 1 } });
+    withLock(join(dir, 'write-comparisons.lock'), () => { worker(dir, epoch, 'owner').recover(); }); // another process holds the lock
+    expect(readOwed(dir, 'so')).toMatchObject({ owed: 1 });
+    worker(dir, epoch, 'owner').recover();
+    expect(readOwed(dir, 'so')).toBeNull();
+  }, 15_000);
+
+  test('a pending marker keeps its session out of every remover and out of the pruning, and status blocks on it by name (counted once)', () => {
+    const dir = tmp(); const epoch = epochOf(dir);
+    owe(dir, 'sm', 1, { child_exited: true }); passing(dir, epoch, { settled: { sm: 1 } });
+    linkSync(owedPath(dir, 'sm'), marker(dir, 'sm')); // what the supervisor makes when a record write fails
+    worker(dir, epoch, 'owner').recover(); // the orphan pass: its child exited and everything is settled, which would remove the file
+    expect(existsSync(owedPath(dir, 'sm'))).toBe(true);
+    expect(stat(dir)).toMatchObject({ state: 'capability_missing', unresolved_replays: 1, outstanding_sessions: ['write-pending.sm.json'] });
+    rmSync(owedPath(dir, 'sm')); // the worker removed its own file: the marker keeps the credit
+    worker(dir, epoch, 'other').note('comparable', undefined, 1, false, 0); // an unrelated owner save runs the pruning
+    expect(readWriteTally(dir, epoch)!.settled?.sm).toBe(1); // was pruned: no owed file stood for it
+    rmSync(marker(dir, 'sm'));
+    expect(stat(dir)).toMatchObject({ state: 'measured' });
+  });
+
+  test('the orphan pass books nothing for a marked session: the stale record\'s count is not the obligation, so it is neither booked nor removed', () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch);
+    owe(dir, 'sb', 1, { child_exited: true }); linkSync(owedPath(dir, 'sb'), marker(dir, 'sb'));
+    worker(dir, epoch, 'owner').recover();
+    expect(readWriteTally(dir, epoch)!.uncomparable).toBe(0); // nothing booked on the stale count
+    expect(readOwed(dir, 'sb')).toMatchObject({ owed: 1 });
+    rmSync(marker(dir, 'sb')); // the marker is cleared (the full record is durable): now the pass books what is unsettled, once
+    worker(dir, epoch, 'owner').recover();
+    expect(readWriteTally(dir, epoch)!.uncomparable).toBe(1);
+  });
+
+  test('a marker that cannot be listed blocks status; it never reads as no markers', async () => {
+    const dir = tmp(); const epoch = epochOf(dir); passing(dir, epoch); owe(dir, 'sq', 0);
+    const fs = await import('node:fs'); const realList = fs.readdirSync;
+    const spy = spyOn(fs, 'readdirSync').mockImplementation(((p: unknown, ...rest: unknown[]) => { if (String(p) === dir) throw Object.assign(new Error('EACCES'), { code: 'EACCES' }); return (realList as (...a: unknown[]) => unknown)(p, ...rest); }) as never);
+    try { expect(stat(dir)).toMatchObject({ state: 'capability_missing' }); } finally { spy.mockRestore(); }
   });
 });

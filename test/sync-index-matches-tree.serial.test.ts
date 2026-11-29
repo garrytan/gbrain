@@ -127,6 +127,10 @@ async function addSource(sid: string, strategy: string, localPath: string): Prom
   );
 }
 
+async function setStrategy(sid: string, strategy: string): Promise<void> {
+  await engine!.executeRaw(`UPDATE sources SET config = config || jsonb_build_object('strategy', $2::text) WHERE id = $1`, [sid, strategy]);
+}
+
 async function slugsFor(sid: string): Promise<string[]> {
   const rows = await engine!.executeRaw<{ slug: string }>(
     `SELECT slug FROM pages WHERE source_id=$1 AND deleted_at IS NULL`,
@@ -224,14 +228,14 @@ describe('un-syncable sweep is reported (#4786)', () => {
     await performSync(engine!, { repoPath: r, ...OPTS, sourceId: 'sweep-count' });
     expect(await slugsFor('sweep-count')).toEqual(['docs/x', 'lib-x-ts']);
 
-    // Edit ONLY the code file, then sync under a narrower strategy: the page
-    // is un-syncable now, so the cleanup loop soft-deletes it. That sweep is
-    // the run's only effect and must be what the result reports.
+    // Edit ONLY the code file, then sync under a narrower stored strategy: the
+    // page is un-syncable now, so the cleanup loop soft-deletes it. That sweep
+    // is the run's only effect and must be what the result reports. (#10649: a
+    // one-off --strategy override no longer retires pages the source keeps.)
     writeFileSync(join(r, 'lib/x.ts'), 'export const x = 2;\n');
     execSync('git add -A && git commit -qm edit', { cwd: r, stdio: 'pipe' });
-    const res = await performSync(engine!, {
-      repoPath: r, ...OPTS, sourceId: 'sweep-count', strategy: 'markdown',
-    });
+    await setStrategy('sweep-count', 'markdown');
+    const res = await performSync(engine!, { repoPath: r, ...OPTS, sourceId: 'sweep-count' });
     expect(await slugsFor('sweep-count')).toEqual(['docs/x']);
     expect(res.deleted).toBe(1);
     expect(res.status).toBe('synced');
@@ -257,7 +261,8 @@ describe('un-syncable sweep is reported (#4786)', () => {
 
     writeFileSync(join(mirror, 'lib/x.ts'), 'export const x = 2;\n');
     execSync('git add -A && git commit -qm edit', { cwd: mirror, stdio: 'pipe' });
-    const res = await performSync(engine!, { repoPath: mirror, ...PULL_OPTS, strategy: 'markdown' });
+    await setStrategy('sweep-pull', 'markdown');
+    const res = await performSync(engine!, { repoPath: mirror, ...PULL_OPTS });
     expect(await slugsFor('sweep-pull')).toEqual(['docs/x']);
     expect(res.status).toBe('partial');
     expect(res.reason).toBe('pull_failed');
