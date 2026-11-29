@@ -176,7 +176,7 @@ getPage	pages	yes	324	yes	yes	yes	serves
 readPageSnapshot	pages	yes	139	no	yes	yes	serves
 readPageSnapshotsBatch	pages	yes	8	no	yes	yes	serves
 lockPageKeys	pages	yes	20	no	yes	yes	serves
-putPage	pages	yes	1501	yes	yes	yes	serves
+putPage	pages	yes	1503	yes	yes	yes	serves
 findDuplicatePage	pages	yes	1	no	yes	yes	serves
 findDuplicatePages	pages	yes	1	no	yes	yes	serves
 deletePage	pages	yes	45	yes	yes	yes	serves
@@ -818,7 +818,7 @@ refreshPageBody	sync_aliases	yes	2	no	yes	yes	serves
 updatePageContextualRetrievalState	sync_aliases	yes	4	no	yes	yes	serves
 migrateFactsToCanonical	sync_aliases	yes	2	no	yes	yes	serves
 getConfig	config	yes	65	no	yes	yes	serves
-setConfig	config	yes	126	no	yes	yes	serves
+setConfig	config	yes	128	no	yes	yes	serves
 unsetConfig	config	yes	4	no	yes	yes	serves
 listConfigKeys	config	yes	5	no	yes	yes	serves
 getAllConfig	config	yes	2	no	yes	yes	serves
@@ -1932,8 +1932,8 @@ listPageVersionFenceBodies	belief_purge_ledger	yes	1	no	yes	yes	serves
 listLifetimeClaimEvents	belief_purge_ledger	yes	1	no	yes	yes	serves
 listPurgeCarrierVersions	belief_purge_ledger	yes	2	no	yes	yes	serves
 listKnownBeliefSubjectKeys	belief_purge_ledger	yes	1	no	yes	yes	serves
-listCorePageRows	trust_tier_reads	yes	6	no	yes	yes	serves
-listPendingCoreEditNotices	trust_tier_reads	yes	2	no	yes	yes	serves
+listCorePageRows	trust_tier_reads	yes	8	no	yes	yes	serves
+listPendingCoreEditNotices	trust_tier_reads	yes	4	no	yes	yes	serves
 listTrustScanRows	trust_tier_reads	yes	4	no	yes	yes	serves
 countUnscannedTrustRows	trust_tier_reads	yes	4	no	yes	yes	serves
 readTrustScanCursor	trust_tier_reads	yes	3	no	yes	yes	serves
