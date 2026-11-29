@@ -37,7 +37,7 @@ import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { runPieceSeed, SeedStop, type PieceEvent, type PieceFaults, type PieceSeedOptions, type PieceSeedRecord } from '../src/shadow/seed-pieces.ts';
 import { readSeedIncomplete, seedIncompletePath, seedProgressPath, SEED_PROGRESS_MAX_BYTES, type SeedProgress } from '../src/shadow/seed-progress.ts';
 import { readSeedRecord, seedRecordPath } from '../src/shadow/seed.ts';
-import { shadowBrainKey, shadowDirFor } from '../src/shadow/state.ts';
+import { SHADOW_STATE_VERSION, shadowBrainKey, shadowDirFor, writeShadowState } from '../src/shadow/state.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import {
@@ -762,6 +762,42 @@ describe('stop --delete and the publication of seed.json', () => {
       });
     });
   }
+
+  withAddon('--reseed --yes interrupted between its two moves leaves a partial seed that start, status and seed refuse, and a rerun of --reseed --yes finishes the retirement', async () => {
+    await fillNotes(primary, 3);
+    await inHome(async (dir, run) => {
+      expect((await run(['seed'])).code).toBe(0);
+      const oldId = readSeedRecord(dir)!.seed_id;
+      // A shadow that was started and stopped keeps its state.json, which is what once let `start` accept a store with no seed.json.
+      writeShadowState(dir, { version: SHADOW_STATE_VERSION, enabled: false, started_at: 'x', sample_rate: 0.1, queue_bound: 1, plan_hash: 'h', brain: 'b', primary_engine: 'pglite' });
+      const fixed = (): Date => new Date('2026-11-29T12:00:00.000Z');
+      const to = join(dir, 'retired', '2026-11-29T12-00-00-000Z');
+      // A non-empty directory where the store should land makes the second move fail, after seed.json has already moved.
+      mkdirSync(join(to, 'store'), { recursive: true });
+      writeFileSync(join(to, 'store', 'block'), 'x');
+      await run(['seed', '--reseed', '--yes'], { now: fixed }).catch(() => null);
+      rmSync(join(to, 'store'), { recursive: true, force: true });
+      expect(existsSync(seedRecordPath(dir))).toBe(false);
+      expect(existsSync(join(dir, 'store'))).toBe(true);
+
+      const status = JSON.parse((await run(['status', '--json'])).out);
+      expect(status.seed.partial).not.toBeNull();
+      const start = await run(['start', '--plan']);
+      expect(start.err).toContain('seed_partial');
+      const plain = await run(['seed']);
+      expect(plain.code).toBe(1);
+      expect(plain.err).toContain('seed --reseed --yes');
+
+      const again = await run(['seed', '--reseed', '--yes'], { now: () => new Date('2026-11-29T13:00:00.000Z') });
+      expect(again.code).toBe(0);
+      expect(readSeedRecord(dir)!.seed_id).not.toBe(oldId);
+      expect(existsSync(seedIncompletePath(dir))).toBe(false);
+      // The retirement resumed in the directory the interrupted one chose; nothing was deleted.
+      expect(existsSync(join(to, 'store'))).toBe(true);
+      expect(existsSync(join(to, 'seed.json'))).toBe(true);
+      expect(readdirSync(join(dir, 'retired'))).toEqual(['2026-11-29T12-00-00-000Z']);
+    });
+  });
 
   withAddon('a seed.json that cannot be written (or a kill before it) leaves a resumable partial seed: nothing counted is lost, and the rerun publishes a whole seed equal to a one-shot', async () => {
     await fillNotes(primary, 3);

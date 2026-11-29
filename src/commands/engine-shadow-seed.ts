@@ -27,7 +27,7 @@ import {
   partialSeedStatus, PGLITE_NO_CAP_WARNING, PGLITE_WARN_ROWS, runPieceSeed, SEED_IMPORT_CALL_ROWS, SEED_PIECE_DEADLINE_MS, SEED_PIECE_MAX_BYTES,
   SeedStop, type PieceSeedRecord, type PieceTarget,
 } from '../shadow/seed-pieces.ts';
-import { readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath } from '../shadow/seed-progress.ts';
+import { readSeedIncomplete, readSeedProgress, removeSeedIncomplete, removeSeedProgress, seedIncompletePath, seedPartialView, seedProgressPath, writeSeedIncomplete } from '../shadow/seed-progress.ts';
 import { DEFAULT_SEED_BUDGET_MS, MAX_SEED_BATCH_ROWS, parseSeedBudgetMs, readSeedRecord, SEED_BUDGET_ENV, seedRecordPath } from '../shadow/seed.ts';
 import { finishedSeedState } from '../shadow/status-document.ts';
 import { readShadowState } from '../shadow/state.ts';
@@ -226,7 +226,12 @@ class SeedRun {
       this.deps.err(`engine shadow: already seeded${record ? ` (${record.seed_id}, finished ${record.finished_at})` : ''}. To replace this seed, run gbrain engine shadow seed --reseed (a preview; it moves the old store aside and deletes nothing). Nothing was written.`);
       return 1;
     }
-    if (this.a.reseed && !finished) {
+    const retiring = finished ? null : this.interruptedRetirement();
+    if (retiring && !this.a.reseed) {
+      this.deps.err('engine shadow: an earlier --reseed --yes stopped after it moved seed.json and before it moved the store, so the store here is the old seed. Run gbrain engine shadow seed --reseed --yes to finish moving it aside and seed again. Nothing was written.');
+      return 1;
+    }
+    if (this.a.reseed && !finished && !retiring) {
       this.deps.err('engine shadow: --reseed replaces a finished seed, and there is none. Run gbrain engine shadow seed (it resumes a partial seed). Nothing was written.');
       return 1;
     }
@@ -286,7 +291,7 @@ class SeedRun {
     const check = checkSeedDisk({ estimate: sized.estimate, free: this.free(this.storePath), skipDiskCheck: this.a.skipDiskCheck });
     if (check.status !== 'ok') return this.diskFailure(check, sized.estimate);
     if (check.skipped) this.warn(`${SKIP_DISK_CHECK_FLAG}: the disk check was skipped on request; the 1 GiB floor between pieces still applies`);
-    if (this.a.reseed && !(await this.retireFinished(load.addon))) return 1;
+    if (this.a.reseed && !(await this.retireFinished(load.addon, existsSync(seedRecordPath(this.brain.dir)) ? null : this.interruptedRetirement()))) return 1;
     if (this.a.restart) {
       if (!(await clearPartialStore(this.brain.dir, load.addon, this.deps.openStore, this.deps.err))) return 1;
       removeSeedProgress(this.brain.dir);
@@ -452,12 +457,29 @@ class SeedRun {
     return { estimate, rows: estimate.relations.reduce((a, r) => a + r.remaining_rows, 0) };
   }
 
-  /** `--reseed --yes`: the finished store and seed.json move to `retired/<timestamp>/`, holding the store's lock; nothing is deleted. */
-  private async retireFinished(addon: object): Promise<boolean> {
+  /** The `retired/` directory an interrupted `--reseed --yes` was filling, read from its generation marker; null when there is none. */
+  private interruptedRetirement(): string | null {
+    const marker = readSeedIncomplete(this.brain.dir);
+    return marker && marker !== 'damaged' && marker.retiring ? marker.retiring : null;
+  }
+
+  /**
+   * `--reseed --yes`: seed.json, the finished store and any progress file or marker move to `retired/<timestamp>/`, holding
+   * the store's lock; nothing is deleted. A generation marker naming that directory is written before seed.json moves, so
+   * a stop between the moves reads as a partial seed (`start` refuses it, a rerun of `--reseed --yes` finishes the move
+   * into the same directory) instead of a store with no completion record.
+   */
+  private async retireFinished(addon: object, resume: string | null): Promise<boolean> {
     const { dir } = this.brain;
-    const stamp = this.deps.now().toISOString().replace(/[:.]/g, '-');
-    const to = join(dir, 'retired', stamp);
+    const name = resume ?? this.deps.now().toISOString().replace(/[:.]/g, '-');
+    const to = join(dir, 'retired', name);
     mkdirSync(to, { recursive: true, mode: 0o700 });
+    const begin = (): void => {
+      if (resume) return;
+      // A marker left beside a finished seed.json belongs to the generation being retired.
+      if (existsSync(seedIncompletePath(dir))) renameSync(seedIncompletePath(dir), join(to, 'seed-incomplete.before-reseed.json'));
+      writeSeedIncomplete(dir, { version: 1, seed_id: 'reseed', started_at: this.deps.now().toISOString(), retiring: name });
+    };
     if (existsSync(this.storePath)) {
       if (lstatSync(this.storePath).isSymbolicLink()) {
         this.deps.err('engine shadow: --reseed moved nothing: the Rust store path is a symbolic link. Move the link aside yourself, then run --reseed --yes again.');
@@ -478,17 +500,19 @@ class SeedRun {
           this.deps.err('engine shadow: --reseed moved nothing: shadow mode was turned on while it waited. Stop it first (gbrain engine shadow stop).');
           return false;
         }
-        // seed.json first: a crash between the two moves leaves a store with no completion record (reported as a partial
-        // seed), never a completion record with no store (which `start` would trust).
+        begin();
+        // seed.json first: a stop between the two moves leaves a store with no completion record, and the marker above says so.
         if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
         renameSync(this.storePath, join(to, 'store'));
       } finally {
         await probe.close().catch(() => undefined);
       }
+    } else if (existsSync(seedRecordPath(dir))) {
+      begin();
+      renameSync(seedRecordPath(dir), join(to, 'seed.json'));
     }
-    if (existsSync(seedRecordPath(dir))) renameSync(seedRecordPath(dir), join(to, 'seed.json'));
-    // A crash after seed.json became durable can leave the generation's progress file and marker beside it; they belong
-    // to the generation being retired, and the new seed would read them as its own.
+    // A crash after seed.json became durable can leave the generation's progress file beside it; it belongs to the
+    // generation being retired, and the new seed would read it as its own. The marker goes last: it is what says the move is not done.
     for (const leftover of [seedProgressPath(dir), seedIncompletePath(dir)]) {
       if (existsSync(leftover)) renameSync(leftover, join(to, basename(leftover)));
     }
@@ -624,7 +648,10 @@ export function partialSeedRefusal(dir: string): { reason: string; message: stri
   }
   const s = view.summary;
   const what = s ? `a seed that did not finish (${s.tables_done}/${s.tables} tables, ${s.rows_copied} rows copied, last progress ${s.last_progress})` : `a seed that did not finish (${view.reason})`;
-  const fix = view.state === 'damaged_final'
+  const retiring = view.state === 'orphaned' && (() => { const m = readSeedIncomplete(dir); return !!m && m !== 'damaged' && !!m.retiring; })();
+  const fix = retiring
+    ? 'An earlier --reseed --yes stopped before it moved the store: run gbrain engine shadow seed --reseed --yes to finish it.'
+    : view.state === 'damaged_final'
     ? 'seed.json cannot be read: to replace that seed, run gbrain engine shadow seed --reseed (a preview).'
     : view.state === 'partial'
       ? 'Run gbrain engine shadow seed to finish it (it resumes), then start again.'

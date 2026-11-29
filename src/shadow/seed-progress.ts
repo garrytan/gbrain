@@ -267,7 +267,11 @@ export interface SeedIncompleteMarker {
   seed_id: string;
   started_at: string;
   quarantined?: string;
+  /** Set by `--reseed --yes` before it moves seed.json: the name of the `retired/` directory it is filling. A marker with this and no seed.json is an interrupted retirement. */
+  retiring?: string;
 }
+
+export const RETIRING_NAME = /^[A-Za-z0-9._-]{1,64}$/;
 
 export function seedIncompletePath(dir: string): string {
   return join(dir, SEED_INCOMPLETE_FILE);
@@ -300,7 +304,8 @@ export function readSeedIncomplete(dir: string): SeedIncompleteMarker | null | '
   if (!st.isFile() || st.size > 64 * 1024) return 'damaged';
   try {
     const m = JSON.parse(readFileSync(path, 'utf8')) as SeedIncompleteMarker;
-    return m && m.version === 1 && typeof m.seed_id === 'string' ? m : 'damaged';
+    const ok = m && m.version === 1 && typeof m.seed_id === 'string' && (m.retiring === undefined || (typeof m.retiring === 'string' && RETIRING_NAME.test(m.retiring) && m.retiring !== '.' && m.retiring !== '..'));
+    return ok ? m : 'damaged';
   } catch {
     return 'damaged';
   }
@@ -354,6 +359,7 @@ export function seedPartialView(dir: string, finished: 'readable' | 'unreadable'
   if (read.kind === 'ok') return { state: 'partial', summary: summarizeProgress(read.progress), reason: null };
   if (read.kind === 'corrupt') return { state: 'orphaned', summary: null, reason: `seed-progress.json is ${read.reason}` };
   if (marker && marker !== 'damaged' && marker.quarantined) return { state: 'quarantined', summary: null, reason: 'its progress file was set aside as damaged' };
+  if (marker && marker !== 'damaged' && marker.retiring) return { state: 'orphaned', summary: null, reason: 'a --reseed stopped after it moved seed.json and before it moved the store' };
   if (marker) return { state: 'orphaned', summary: null, reason: 'the generation marker has no progress file' };
   if (existsSync(join(dir, 'store')) && !existsSync(join(dir, 'state.json'))) return { state: 'legacy_partial', summary: null, reason: 'a Rust store with no seed.json and no progress file' };
   return null;
