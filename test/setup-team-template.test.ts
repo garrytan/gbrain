@@ -178,6 +178,18 @@ describe('setup --template team', () => {
     expect(existsSync(entry(b))).toBe(false);
   }, 120_000);
 
+  test("Claude Code with a chat-channel plugin, whose channel other people talk to, is refused before anything is written", async () => {
+    const b = box();
+    mkdirSync(join(b.home, '.claude'), { recursive: true });
+    writeFileSync(join(b.home, '.claude', 'settings.json'), JSON.stringify({ enabledPlugins: { 'telegram@claude-plugins-official': true } }));
+    const r = await setup(b, ['claude-code', ...ROSTER, '--yes']);
+    expect(r.exitCode).not.toBe(0);
+    expect(r.stdout + r.stderr).toContain('setup_team_unbound');
+    expect(r.stdout + r.stderr).toContain('chat-channel plugin telegram@claude-plugins-official');
+    expect(existsSync(join(b.home, '.gbrain'))).toBe(false);
+    expect(existsSync(join(b.home, '.claude.json'))).toBe(false);
+  }, 120_000);
+
   test('--no-instructions reaches the wiring, so no brain-first block is written', async () => {
     const b = box();
     const preview = await setup(b, [...TEAM, '--no-instructions']);

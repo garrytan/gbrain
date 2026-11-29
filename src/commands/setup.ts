@@ -541,7 +541,7 @@ export async function runSetup(argv: string[], deps: { openclaw?: { bin?: string
     const consentNotes: string[] = [];
     const consent = resolveConsent(flags, null, cfg, 'user', consentNotes);
     return runTeamServerSetup({ harness, label: HARNESS_LABEL[harness], name: flags.name, scope: flags.scope ?? 'user', launcher, source: teamSource, fresh: !cfg, dryRun: flags.dryRun, plugin,
-      hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted', consentNotes, noInstructions: flags.instructions === false, shared: sharedStdioHarness(), brainHome }, {
+      hooks: consent.wiring_scope.value.hooks !== 'none', capture: consent.capture.value === 'accepted', consentNotes, noInstructions: flags.instructions === false, shared: sharedStdioHarness() ?? (harness === 'claude-code' ? claudeCodeChannelPlugins().map((p) => `Claude Code's chat-channel plugin ${p}`)[0] ?? null : null), brainHome }, {
       layout: () => layoutFor(harness, withKey, launcher, null, !cfg, teamSource),
       init: () => runBrainInit([launcher, 'init', '--pglite', '--no-embedding', '--json'], out, harness),
       finish: (doc) => finish(out, { ...doc, harness, launcher }),

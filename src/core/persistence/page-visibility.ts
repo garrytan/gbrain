@@ -383,7 +383,8 @@ export interface OwnerRewrite { privacyPrivate: boolean; wholePage: boolean }
 export async function defaultSourceWriterFolderShared(engine: BrainEngine, authority: WriteAuthority, sourceId: string, slug: string, writer: string | null): Promise<boolean> {
   if (!writer) return false;
   const rules = await appliedRules(engine, sourceId);
-  if (!rules.some(r => ruleCovers(slug, r.prefix))) return false;
+  const covering = rules.filter(r => ruleCovers(slug, r.prefix));
+  if (!covering.length || covering.some(r => r.covers_derived === false)) return false;
   return folderRulesAllow(slug, rules, await memberIdentityFor(engine, authority));
 }
 

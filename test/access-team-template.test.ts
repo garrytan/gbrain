@@ -139,6 +139,14 @@ describe('team template on a repo-less brain', () => {
     expect(row!.frontmatter.readable_by).toBeUndefined();
   });
 
+  test("a member's new page under a raw-only rule stays the writer's, so facts drawn from it reach no one the rule leaves out", async () => {
+    const tokens = await seedAfterApply(await run());
+    await addFolderRules(engine, 'default', [{ id: 'raw-eng', prefix: 'raw/', readable_by: [`member:${ALICE}`, `member:${BOB}`], covers_derived: false }], { apply: true, json: true });
+    expect((await remote(tokens[ALICE]!, 'put_page', { slug: 'raw/alice-log', content: page('log') })).isError).toBe(false);
+    const [row] = await engine.executeRaw<{ frontmatter: Record<string, unknown> }>("SELECT frontmatter FROM pages WHERE slug = 'raw/alice-log'");
+    expect(row!.frontmatter.readable_by).toEqual([`member:${ALICE}`]);
+  });
+
   test('a member writing under a folder rule that leaves it out is refused, since it could never read the page back', async () => {
     const tokens = await seedAfterApply(await run());
     const put = await remote(tokens[BOB]!, 'put_page', { slug: 'groups/eng/bob-aside', content: page('aside') });

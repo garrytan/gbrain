@@ -322,7 +322,7 @@ can hold the brain, so setup also issues the owner a key
 member connect to it. When a second computer will run gbrain on this brain, move it
 to Postgres first (`gbrain migrate --to postgres`). On a Postgres brain setup ties
 your harness entry to the owner over stdio instead. Where OpenClaw or Hermes is
-installed, setup refuses the HTTP wiring (`setup_team_unbound`), because the sessions
+installed, or a Claude Code chat-channel plugin is enabled, setup refuses the HTTP wiring (`setup_team_unbound`), because the sessions
 they start for other people would inherit the owner's key. An earlier `gbrain setup`
 connection of this install under the same name, hooks included, is removed and replaced
 by the HTTP one, and `--no-instructions` carries through to it. A brain chosen with
