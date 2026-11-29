@@ -131,7 +131,7 @@ export function endTransaction(handle: object): void { (handle as { [GATE]?: Ret
 
 /** Restore the root handle's transaction API on a scoped postgres.js handle. */
 export function composablePostgresTransaction(handle: unknown): ReturnType<typeof postgres> {
-  const tx = handle as ReturnType<typeof postgres> & { savepoint: (fn: (child: unknown) => Promise<unknown>) => Promise<unknown> };
+  const tx = handle as ReturnType<typeof postgres> & { savepoint: (...args: unknown[]) => Promise<unknown> };
   const run = serial<unknown>();
   const gate = nestingGate();
   const proxy = new Proxy(tx, {
@@ -141,10 +141,17 @@ export function composablePostgresTransaction(handle: unknown): ReturnType<typeo
     get(target, key, receiver) {
       if (key === GATE) return gate;
       if (key === 'begin' || key === 'savepoint') return (...args: unknown[]) => {
-        const fn = args[args.length - 1] as (child: ReturnType<typeof postgres>) => Promise<unknown>; // `savepoint(name, fn)` or `begin(fn)`
-        return run(() => gate.nest(() => tx.savepoint(async child => {
+        const fn = args[args.length - 1] as (child: ReturnType<typeof postgres>) => unknown; // `savepoint(name, fn)` or `begin(fn)`
+        // Not a callback (the tagged-template form of savepoint): the driver's own handling, as before.
+        if (typeof fn !== 'function') return (Reflect.get(target, key, receiver) as (...a: unknown[]) => unknown).apply(target, args);
+        const name = key === 'savepoint' ? args.slice(0, -1) : [];
+        return run(() => gate.nest(() => tx.savepoint(...name, async (child: unknown) => {
           const scoped = composablePostgresTransaction(child);
-          try { return await fn(scoped); } finally { endTransaction(scoped); }
+          try {
+            // A callback may return an array of queries; the driver resolves it with Promise.all, which an async wrapper would hide.
+            const result = fn(scoped);
+            return await (Array.isArray(result) ? Promise.all(result) : result);
+          } finally { endTransaction(scoped); }
         })));
       };
       const value = Reflect.get(target, key, receiver);

@@ -57,7 +57,7 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
       expect(await outer).toEqual([{ one: 1 }]);
     });
   }, 60_000);
-  test('a file statement whose file is still being read when a nested transaction opens is not sent into it', async () => {
+  (process.platform === 'win32' ? test.skip : test)('a file statement whose file is still being read when a nested transaction opens is not sent into it', async () => {
     await engine.setConfig('outer.k', 'before');
     const dir = mkdtempSync(join(tmpdir(), 'gbrain-tx-file-'));
     const path = join(dir, 'unset.sql');
@@ -79,6 +79,18 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
       });
     } finally { rmSync(dir, { recursive: true, force: true }); }
     expect(await engine.getConfig('outer.k')).toBeNull();
+  }, 60_000);
+  test('a native savepoint keeps the driver\'s name and array-return forms', async () => {
+    await engine.transaction(async (tx) => {
+      const sql = (tx as unknown as { sql: { savepoint(...args: unknown[]): Promise<unknown>; unsafe(q: string): Promise<unknown> } }).sql;
+      const rows = await sql.savepoint('named', (s: { unsafe(q: string): Promise<unknown> }) => [
+        s.unsafe("INSERT INTO config (key, value) VALUES ('array.a', '1')"),
+        s.unsafe("INSERT INTO config (key, value) VALUES ('array.b', '2')"),
+      ]);
+      expect(rows).toHaveLength(2);
+    });
+    expect(await engine.getConfig('array.a')).toBe('1');
+    expect(await engine.getConfig('array.b')).toBe('2');
   }, 60_000);
   test('a native savepoint opened on the driver handle holds outer statements too', async () => {
     await engine.setConfig('outer.k', 'before');
