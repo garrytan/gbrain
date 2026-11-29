@@ -436,19 +436,16 @@ async function laneTurn(event: 'user-prompt' | 'session-start', harness: LaneHar
   const prompt = hookEvent.prompt;
   if (!prompt.trim() || /^\s*<(task-notification|teammate-message)[\s>]/.test(prompt)) return { outcome: 'empty' };
   const spawnFn = io.spawn ?? spawnDetached;
-  const [userBuilt, pluginsBuilt, project] = await Promise.all([
-    isBuilt(home, userCatalogName(harness)),
-    harness === 'claude-code' && isBuilt(home, CLAUDE_PLUGINS_CATALOG),
+  const [userSkills, pluginsSkills, project] = await Promise.all([
+    builtSkills(home, userCatalogName(harness)),
+    harness === 'claude-code' ? builtSkills(home, CLAUDE_PLUGINS_CATALOG) : null,
     harness === 'hermes' ? null : projectCatalog(harness, harness === 'claude-code' ? env.CLAUDE_PROJECT_DIR || cwd : cwd, home),
   ]);
-  const catalogs = [...(userBuilt ? [userCatalogName(harness)] : []), ...(pluginsBuilt ? [CLAUDE_PLUGINS_CATALOG] : [])];
-  if (project?.built) catalogs.push(project.name);
+  const catalogs = [...(userSkills !== null ? [userCatalogName(harness)] : []), ...(pluginsSkills !== null ? [CLAUDE_PLUGINS_CATALOG] : [])];
+  if (project && project.skills !== null) catalogs.push(project.name);
   else if (project && settings.autoRebuild) await scheduleBuild(home, project.name, ['skills', 'index', 'build', '--catalog', project.name, ...project.dirs.flatMap(d => ['--dir', d]), '--scope', 'project', '--harness', harness], spawnFn);
   if (catalogs.length === 0) return { outcome: 'no_catalog' };
-  const skills = (await Promise.all(catalogs.map(c => readFile(catalogFile(home, c, 'receipt.json'), 'utf8').then(
-    t => { try { return Number(JSON.parse(t).catalog?.skill_count) || 0; } catch { return 0; /* silent-read-ok: a receipt being replaced counts no skills, so the turn keeps the tight deadline */ } },
-    () => 0,
-  )))).reduce((n, k) => n + k, 0);
+  const skills = (userSkills ?? 0) + (pluginsSkills ?? 0) + (project?.skills ?? 0);
   if (warmDeadlineMs(skills) > LANE_DEADLINE_MS) ctl.extend(warmDeadlineMs(skills) - LANE_DEADLINE_MS);
   const router = (harness === 'claude-code' || harness === 'codex') && settings.section.router === true;
   if (router) ctl.extend(routerTimeoutMs(harness, routerSettings(settings.section)) + LANE_ROUTER_MARGIN_MS);
@@ -493,7 +490,11 @@ function askWorker(worker: Worker, message: LaneWorkerTurn | LaneWorkerPins): Pr
   });
 }
 
-const isBuilt = (home: string, name: string) => stat(catalogFile(home, name, 'receipt.json')).then(() => true, () => false);
+/** A built catalog's skill count from its receipt (0 when the receipt cannot be parsed); null when the catalog is not built. */
+const builtSkills = (home: string, name: string): Promise<number | null> => readFile(catalogFile(home, name, 'receipt.json'), 'utf8').then(
+  (t) => { try { const n = JSON.parse(t).catalog?.skill_count; return Number.isInteger(n) ? n : 0; } catch { return 0; /* silent-read-ok: a receipt being replaced still marks the catalog built and counts no skills, so the turn keeps the tight deadline */ } },
+  () => null,
+);
 const isDir = (path: string) => stat(path).then(s => s.isDirectory(), () => false);
 
 /**
@@ -518,7 +519,7 @@ async function codexProjectSkillDirs(cwd: string, home: string): Promise<string[
  * real root; Codex's .agents/skills dirs, named by their real list. Null when
  * there is none (or it is the user's own dir).
  */
-async function projectCatalog(harness: 'claude-code' | 'codex', root: string, home: string): Promise<{ name: string; dirs: string[]; built: boolean } | null> {
+async function projectCatalog(harness: 'claude-code' | 'codex', root: string, home: string): Promise<{ name: string; dirs: string[]; skills: number | null } | null> {
   try {
     const real = await realpath(root);
     const user = await realpath(homedir()).catch(() => homedir());
@@ -526,7 +527,7 @@ async function projectCatalog(harness: 'claude-code' | 'codex', root: string, ho
     const dirs = harness === 'codex' ? await codexProjectSkillDirs(real, user) : real !== user && await isDir(claudeDir) ? [claudeDir] : [];
     if (dirs.length === 0) return null;
     const name = `${projectCatalogPrefix(harness)}${createHash('sha256').update(harness === 'codex' ? dirs.join('\0') : real).digest('hex').slice(0, 16)}`;
-    return { name, dirs, built: await isBuilt(home, name) };
+    return { name, dirs, skills: await builtSkills(home, name) };
   } catch { return null; }
 }
 

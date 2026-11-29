@@ -24,7 +24,7 @@ const LOADER_JS = String.raw`// Managed by gbrain setup pi; a re-run rewrites th
 import { Worker } from 'node:worker_threads';
 import { execFile } from 'node:child_process';
 import { mkdirSync, readFileSync, statSync } from 'node:fs';
-import { appendFile } from 'node:fs/promises';
+import { appendFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const HOME = __HOME__;
@@ -119,23 +119,25 @@ function ensureWorker(s) {
   return w;
 }
 
-// How many skills the catalog's newest build holds (its receipt), re-read only when the file changes; 0 when unreadable.
-let receipt = { file: '', mtime: -1, skills: 0 };
-function catalogSkills(s) {
-  const file = join(HOME, 'skill-index', s.catalog, 'receipt.json');
-  let mtime;
-  try { mtime = statSync(file).mtimeMs; } catch { return 0; }
-  if (file !== receipt.file || mtime !== receipt.mtime) {
-    let skills = 0;
-    try { const r = JSON.parse(readFileSync(file, 'utf8')); skills = r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0; } catch { /* a torn read keeps the tight deadline */ }
-    receipt = { file, mtime, skills };
-  }
-  return receipt.skills;
+// How many skills the catalog's newest build holds (its receipt), read off the run path: a run takes the last known count
+// and starts a refresh, which re-reads the receipt only when it changed. No count yet, or an unreadable receipt, keeps 50 ms.
+let receipt = { file: '', mtime: -1, skills: 0, busy: false };
+function refreshSkillCount(catalog) {
+  const file = join(HOME, 'skill-index', String(catalog), 'receipt.json');
+  if (receipt.busy) return;
+  const known = receipt.file === file ? receipt : { file, mtime: -1, skills: 0 };
+  receipt = { ...known, busy: true };
+  stat(file).then(async (st) => {
+    if (st.mtimeMs === known.mtime) return known;
+    const r = JSON.parse(await readFile(file, 'utf8'));
+    return { mtime: st.mtimeMs, skills: r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0 };
+  }).catch(() => ({ mtime: -1, skills: 0 })).then((next) => { receipt = { file, mtime: next.mtime, skills: next.skills, busy: false }; });
 }
 
 function warmDeadline(s) {
   if (TEST_DEADLINE_MS) return TEST_DEADLINE_MS;
-  return catalogSkills(s) > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
+  refreshSkillCount(s.catalog);
+  return receipt.file === join(HOME, 'skill-index', String(s.catalog), 'receipt.json') && receipt.skills > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
 }
 
 function ask(w, msg, ms) {
@@ -238,7 +240,7 @@ async function beforeAgentStart(event, ctx) {
 
 export default function gbrainSkillResolver(pi) {
   pi.registerFlag(FLAG, { description: 'gbrain skill resolver is loaded (managed by gbrain setup pi; this flag changes nothing)', type: 'boolean', default: false });
-  try { const s = readState(); if (s && s.mode === 'live') ensureWorker(s); } catch { /* the first run starts it */ }
+  try { const s = readState(); if (s && s.mode === 'live') { ensureWorker(s); refreshSkillCount(s.catalog); } } catch { /* the first run starts it */ }
   pi.on('session_start', () => { try { const s = readState(); if (s && s.mode === 'live') { ensureWorker(s); checkSkew(s); } } catch { /* best effort */ } });
   pi.on('before_agent_start', async (event, ctx) => { try { return await beforeAgentStart(event, ctx); } catch { return undefined; } });
   pi.on('session_compact', (event, ctx) => { try { resetNext.add(sessionOf(ctx)); if (state) log({ outcome: 'compaction', reason: event && event.reason ? String(event.reason).slice(0, 20) : null }); } catch { /* best effort */ } });

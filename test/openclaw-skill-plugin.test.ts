@@ -1957,20 +1957,42 @@ describe.skipIf(!NODE)('doctor skill_resolver: the OpenClaw plugin', () => {
     expect(ok.details.openclaw.recent.latency).toEqual({ p50_ms: 50, p95_ms: 95, p99_ms: 99 });
     expect(ok.details.openclaw.agents[0].deadline_ms).toBe(WARM_DEADLINE_MS);
     expect(ok.message).toContain('p50/p95/p99 50/95/99 ms');
-    for (let i = 0; i < 10; i++) write(WARM_DEADLINE_MS, 'timeout', { code: 'skill_resolve_timeout' });
+    for (let i = 0; i < 10; i++) write(WARM_DEADLINE_MS, 'timeout', { code: 'skill_resolve_timeout', deadline_ms: WARM_DEADLINE_MS });
     const small = await doctor();
     expect(small).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout' } });
+    expect(small.details.openclaw.recent.missed_deadlines_ms).toEqual([WARM_DEADLINE_MS]);
     expect(small.message).toContain('missed the 50 ms deadline');
     expect(small.message).toContain('p99');
     const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
     const r = JSON.parse(readFileSync(receipt, 'utf8'));
     r.catalog.skill_count = LARGE_CATALOG_SKILLS + 1;
     writeFileSync(receipt, JSON.stringify(r));
+    const rebuilt = await doctor();
+    expect(rebuilt.details.openclaw.agents[0].deadline_ms).toBe(LARGE_CATALOG_DEADLINE_MS);
+    expect(rebuilt.message).toContain('missed the 50 ms deadline');
+    for (let i = 0; i < 10; i++) write(LARGE_CATALOG_DEADLINE_MS, 'error', { code: 'skill_resolve_timeout', deadline_ms: LARGE_CATALOG_DEADLINE_MS });
     const large = await doctor();
     expect(large).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout' } });
-    expect(large.details.openclaw.agents[0].deadline_ms).toBe(LARGE_CATALOG_DEADLINE_MS);
-    expect(large.message).toContain('missed the 100 ms deadline');
-    expect(large.message).not.toContain('50 ms deadline');
+    expect(large.details.openclaw.recent.deadline_misses).toBe(20);
+    expect(large.message).toContain('missed the 50 ms or 100 ms deadline');
+  });
+
+  test('misses logged by plugin code that recorded no deadline are judged against each agent\'s current deadline', async () => {
+    const b = box();
+    expectExit(await setup(b, ['--skill-loading', 'shadow']), 0);
+    const dir = join(gbrainHome(b), 'skill-index', 'logs');
+    mkdirSync(dir, { recursive: true });
+    const at = new Date().toISOString();
+    const file = join(dir, 'openclaw-' + at.slice(0, 10) + '.jsonl');
+    for (let i = 0; i < 20; i++) writeFileSync(file, JSON.stringify({ at, outcome: 'would_suggest', ms: 10 }) + '\n', { flag: 'a' });
+    for (let i = 0; i < 5; i++) writeFileSync(file, JSON.stringify({ at, outcome: 'timeout', code: 'skill_resolve_timeout', ms: 60 }) + '\n', { flag: 'a' });
+    const receipt = join(gbrainHome(b), 'skill-index', readState(b).agents.main.catalog, 'receipt.json');
+    const r = JSON.parse(readFileSync(receipt, 'utf8'));
+    r.catalog.skill_count = LARGE_CATALOG_SKILLS + 1;
+    writeFileSync(receipt, JSON.stringify(r));
+    const d = JSON.parse((await runCli(['doctor', '--only', 'skill_resolver', '--json'], { env: b.env })).stdout).checks.find((c: any) => c.name === 'skill_resolver');
+    expect(d).toMatchObject({ status: 'warn', details: { code: 'skill_resolve_timeout', openclaw: { recent: { missed_deadlines_ms: [] } } } });
+    expect(d.message).toContain('missed the 100 ms deadline');
   });
 
   test('an install from before the large-catalog deadline (plugin code 8) reads as outdated, and setup writes the current code', async () => {

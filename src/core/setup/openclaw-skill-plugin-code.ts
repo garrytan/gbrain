@@ -105,7 +105,7 @@ import { Worker } from 'node:worker_threads';
 import { createHash } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
-import { appendFile } from 'node:fs/promises';
+import { appendFile, readFile, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 
 const HOME = __HOME__;
@@ -429,38 +429,42 @@ function ask(w, msg, ms) {
 // The conversation pins were rendered from one build of the catalog (pins_built_at). After any rebuild (an edit that makes a
 // pinned skill audience: owner, gbrain skills index build) they may name a skill conversations must not see, so they are
 // withheld until a refresh renders them from the new build; each such turn asks for that refresh, so a failed one is retried.
-function pinsCurrent(a) {
-  const seen = receiptOf(a);
-  return !!seen && typeof a.pins_built_at === 'string' && seen.at === a.pins_built_at;
-}
-
-// The agent's catalog receipt (when it was built, how many skills it holds), re-read only when the file changes.
 const receiptSeen = new Map();
-function receiptOf(a) {
+function pinsCurrent(a) {
   const file = join(HOME, 'skill-index', String(a.catalog), 'receipt.json');
   let mtime;
-  try { mtime = statSync(file).mtimeMs; } catch { return null; }
+  try { mtime = statSync(file).mtimeMs; } catch { return false; }
   let seen = receiptSeen.get(file);
   if (!seen || seen.mtime !== mtime) {
     let at = null;
-    let skills = 0;
-    try {
-      const r = JSON.parse(readFileSync(file, 'utf8'));
-      at = r && r.build && typeof r.build.built_at === 'string' ? r.build.built_at : null;
-      skills = r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0;
-    } catch { /* a torn read: treated as changed */ }
-    seen = { mtime, at, skills };
+    try { const r = JSON.parse(readFileSync(file, 'utf8')); at = r && r.build && typeof r.build.built_at === 'string' ? r.build.built_at : null; } catch { /* a torn read: treated as changed */ }
+    seen = { mtime, at };
     receiptSeen.set(file, seen);
   }
-  return seen;
+  return typeof a.pins_built_at === 'string' && seen.at === a.pins_built_at;
 }
 
-// A turn's deadline: the longer one while the catalog's newest build holds more than LARGE_CATALOG_SKILLS skills, so it
-// follows skills added or removed (the worker's rebuilds) without a setup run; an unreadable receipt keeps the tight one.
+// How many skills each catalog's newest build holds (its receipt), read off the turn path: a turn takes the last known
+// count and starts a refresh, which re-reads the receipt only when it changed, so the deadline follows the worker's
+// rebuilds without a setup run. No count yet, or an unreadable receipt, keeps the tight deadline.
+const skillCounts = new Map();
+function refreshSkillCount(catalog) {
+  const file = join(HOME, 'skill-index', String(catalog), 'receipt.json');
+  const known = skillCounts.get(file) || { mtime: -1, skills: 0 };
+  if (known.busy) return;
+  skillCounts.set(file, { ...known, busy: true });
+  stat(file).then(async (st) => {
+    if (st.mtimeMs === known.mtime) return known;
+    const r = JSON.parse(await readFile(file, 'utf8'));
+    return { mtime: st.mtimeMs, skills: r && r.catalog && Number.isInteger(r.catalog.skill_count) ? r.catalog.skill_count : 0 };
+  }).catch(() => ({ mtime: -1, skills: 0 })).then((next) => { skillCounts.set(file, { mtime: next.mtime, skills: next.skills }); });
+}
+
 function deadlineOf(a) {
   if (TEST_DEADLINE_MS) return TEST_DEADLINE_MS;
-  const seen = receiptOf(a);
-  return seen && seen.skills > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
+  refreshSkillCount(a.catalog);
+  const known = skillCounts.get(join(HOME, 'skill-index', String(a.catalog), 'receipt.json'));
+  return known && known.skills > LARGE_CATALOG_SKILLS ? LARGE_CATALOG_DEADLINE_MS : WARM_DEADLINE_MS;
 }
 
 // After the worker rebuilds a catalog (a skill changed), have gbrain re-read what OpenClaw hides from each agent and
@@ -590,7 +594,7 @@ async function resolveTurn(event, ctx, opts) {
   }
   timeouts = 0;
   backoffMs = 1000;
-  if (reply.code && !reply.block) return finish({ outcome: 'error', code: reply.code });
+  if (reply.code && !reply.block) return finish({ outcome: 'error', code: reply.code, ...(reply.code === 'skill_resolve_timeout' ? { deadline_ms: deadline } : {}) });
   const names = Array.isArray(reply.names) ? reply.names : [];
   const sources = names.map((n, i) => sourceOf(a, (Array.isArray(reply.paths) && reply.paths[i]) || (a.skill_files && a.skill_files[n])));
   remember(recent, agentId + '\0' + sessionKey, { names: new Set(names), arm, cls, audience }, SESSIONS_MAX);
@@ -699,7 +703,10 @@ export default {
     // copy it deletes at once (tool-discovery at startup), and its contract says such loads start no workers.
     const s = readState();
     const mode = api && api.registrationMode;
-    if (s && existsSync(WORKER_URL) && (mode === undefined || mode === 'full')) ensureWorker(s);
+    if (s && existsSync(WORKER_URL) && (mode === undefined || mode === 'full')) {
+      ensureWorker(s);
+      for (const a of Object.values(s.agents)) if (a && a.mode !== 'off' && a.catalog) refreshSkillCount(a.catalog);
+    }
   },
   async selfTest(agentId, message) {
     const s = readState();
