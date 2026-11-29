@@ -39,7 +39,7 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 5)); // a pass r
 const status = (rig: FollowRig) => { rig.child.tick(); return buildFollowStatus(rig.dir, STATE); };
 
 export function defineFollowScenarios(ctx: FollowScenarioContext): void {
-  async function rig(opts: { dirty?: (relation: string) => void } = {}): Promise<FollowRig> {
+  async function rig(opts: { dirty?: (relation: string) => void; retryMs?: { first: number; max: number } } = {}): Promise<FollowRig> {
     const primary = ctx.primary();
     await fillSeedFixture(primary);
     const r = await openFollowRig(primary, ctx.addon(), ctx.tempDir(), ctx.kind, opts);
@@ -333,6 +333,84 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect(status(r).fingerprints.mismatches).toBe(0);
         expect(status(r).follower.coverage_watermark.valid).toBe(true);
       } finally { await base.close(); await r.close(); }
+    }, 90_000);
+
+    /** Waits, at most `ms`, for `find` to return something; fails the test when it never does. */
+    async function waitFor<T>(find: () => T | null | undefined, ms: number): Promise<T> {
+      const until = Date.now() + ms;
+      for (;;) {
+        const found = find();
+        if (found) return found;
+        if (Date.now() > until) throw new Error(`nothing found within ${ms} ms`);
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+    }
+
+    test('a dirty pass whose fact check fails queues its relations again, and the retry repairs and checks the fact and restores coverage', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation), retryMs: { first: 50, max: 200 } });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Hana sorts receipts weekly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Hana sorts receipts weekly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        const pass = await scheduledPass(r, dirtied);
+        expect(pass.error).toBe('fact_fingerprint:store_refused');
+        expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A transient failure. No new write and no full pass follow: the reconciler's own retry repairs and checks the fact.
+        refuse = false;
+        const retried = await waitFor(() => readPasses(r.dir).find((p) => p.kind === 'dirty' && p.id !== pass.id && p.started_at >= pass.finished_at), 10_000);
+        expect(retried.error).toBeUndefined();
+        expect(retried.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(asked.length).toBe(2);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a store that keeps refusing the fact check is retried after a doubling delay that stops growing at its cap, never in a hot loop', async () => {
+      const dirtied: string[] = [];
+      const r = await rig({ dirty: (relation) => dirtied.push(relation), retryMs: { first: 40, max: 120 } });
+      try {
+        const real = r.store.factFingerprints.bind(r.store);
+        spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
+          if (texts.includes('Ivan files reports nightly.')) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          return real(texts);
+        });
+        await r.wrapped.transaction(async (tx) => {
+          await tx.deleteChunks('people/alice-example'); // a write that needs a pre-read: inside a transaction the whole batch goes table-level
+          await tx.insertFact({ fact: 'Ivan files reports nightly.', entity_slug: 'people/alice-example', source: 'mcp:remember' }, { source_id: 'default' });
+        });
+        expect((await scheduledPass(r, dirtied)).error).toBe('fact_fingerprint:store_refused');
+        const failed = await waitFor(() => {
+          const refused = readPasses(r.dir).filter((p) => p.kind === 'dirty' && p.error === 'fact_fingerprint:store_refused');
+          return refused.length >= 6 ? refused : null;
+        }, 20_000);
+        r.reconciler.stop();
+        await r.reconciler.idle(10_000);
+        // Each retry starts at least its delay after the failed pass before it ended: 40, 80, then the 120 cap.
+        const gaps = failed.slice(1, 6).map((p, i) => Date.parse(p.started_at) - Date.parse(failed[i]!.finished_at));
+        expect(gaps[0]!).toBeGreaterThanOrEqual(39);
+        expect(gaps[1]!).toBeGreaterThanOrEqual(79);
+        for (const gap of gaps.slice(2)) expect(gap).toBeGreaterThanOrEqual(119);
+        // Capped: an uncapped doubling would wait 640 ms before the fifth retry.
+        expect(gaps[4]!).toBeLessThan(480);
+        // A stopped reconciler schedules no more retries.
+        const count = readPasses(r.dir).length;
+        await new Promise((resolve) => setTimeout(resolve, 300));
+        expect(readPasses(r.dir).length).toBe(count);
+      } finally { await r.close(); }
     }, 90_000);
 
     test('a primary that gains the fingerprint functions while the reconciler runs has the next facts it repairs checked', async () => {
