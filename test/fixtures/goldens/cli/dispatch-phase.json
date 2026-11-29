@@ -172,6 +172,25 @@
         "thinClient": "none",
         "thinClientRoutedSubcommands": []
       },
+      "batch": {
+        "hasSwitchCase": false,
+        "phase": "pre-connect-own-engine",
+        "preConnectRules": [
+          {
+            "condition": "command === 'batch'",
+            "connectsEngine": true,
+            "refusesThinClient": false,
+            "routesThinClient": false,
+            "terminates": true,
+            "thinClientCheck": false,
+            "unconditionalFor": [
+              "batch"
+            ]
+          }
+        ],
+        "thinClient": "refuse",
+        "thinClientRoutedSubcommands": []
+      },
       "beliefs": {
         "hasSwitchCase": true,
         "phase": "post-connect",
