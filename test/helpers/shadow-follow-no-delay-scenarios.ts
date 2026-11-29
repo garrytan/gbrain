@@ -127,5 +127,34 @@ export function defineNoDelayScenarios(ctx: NoDelayContext): void {
         await rig.close();
       }
     }, 120_000);
+
+    // The copy check above ends with a full pass, which repairs whatever the dirty passes missed. Here only the dirty passes the
+    // follow child asks for run: a page deleted and recreated before its table is rechecked displaces the old page in the store,
+    // and that page's links and timeline entries must be rechecked too, or they stay in the store under valid coverage.
+    (ctx.addon ? test : test.skip)('a page deleted and recreated before a recheck leaves nothing of the old page once the dirty passes run', async () => {
+      const addon = ctx.addon!();
+      const primary = await seeded(ctx.primary());
+      const dirty = new Set<string>();
+      const rig = await openFollowRig(primary, addon, ctx.tempDir(), ctx.kind, { dirty: (relation) => dirty.add(relation) });
+      try {
+        expect((await rig.reconciler.run('full')).error).toBeUndefined();
+        dirty.clear();
+        await rig.wrapped.deletePage(SLUG);
+        await rig.wrapped.putPage(SLUG, NEW);
+        await rig.settle();
+        for (let round = 0; dirty.size > 0 && round < 5; round++) {
+          await new Promise((resolve) => setTimeout(resolve, 5)); // a pass restores only what was invalidated before it started
+          const relations = [...dirty];
+          dirty.clear();
+          expect((await rig.reconciler.run('dirty', relations)).error).toBeUndefined();
+        }
+        expect(dirty.size).toBe(0);
+        const full = await rig.reconciler.run('full');
+        expect(full.error).toBeUndefined();
+        expect(full.repaired_by_relation).toEqual({}); // the dirty passes already removed the old page's links and timeline entries
+      } finally {
+        await rig.close();
+      }
+    }, 120_000);
   });
 }

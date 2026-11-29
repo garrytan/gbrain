@@ -16,7 +16,7 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { runEngineShadow } from '../src/commands/engine-shadow.ts';
 import { countFingerprintMismatches, differingCodePoints, probeRecord, PROBE_CORPUS, type CharRow } from '../src/shadow/fingerprints.ts';
-import { FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
+import { displacedClosure, FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
 import { appendPass, buildFollowStatus, lagBucket, lagP99, NOT_RUN_PROBE, readFollowerFile, type FollowStatus } from '../src/shadow/follow-status.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
@@ -240,10 +240,39 @@ describe('follow child', () => {
     child.handle(apply(1_900, { relation: 'content_chunks' }));
     child.handle(rpc(2, 'watermark', { valid: true, since: 2_500, relations: ['tags'] }));
     child.handle(rpc(3, 'watermark', { valid: true, since: 2_600, relations: ['content_chunks'] }));
+    child.handle(rpc(4, 'watermark', { valid: true, since: 2_600, relations: ['code_edges_chunk', 'code_edges_symbol'] }));
     await child.close();
-    expect(lines.find((l) => l.t === 'dirty')).toEqual({ t: 'dirty', relation: 'content_chunks' });
+    // A displaced chunk keeps its code edges, which the primary may have removed with it: they are rechecked too.
+    expect(lines.filter((l) => l.t === 'dirty')).toEqual(['content_chunks', 'code_edges_chunk', 'code_edges_symbol'].map((relation) => ({ t: 'dirty', relation })));
     expect(lines.find((l) => l.id === 2)).toMatchObject({ value: { valid: false, invalidated_reason: 'relation_dirty' } });
-    expect(lines.find((l) => l.id === 3)).toMatchObject({ value: { valid: true } });
+    expect(lines.find((l) => l.id === 3)).toMatchObject({ value: { valid: false, invalidated_reason: 'relation_dirty' } });
+    expect(lines.find((l) => l.id === 4)).toMatchObject({ value: { valid: true } });
+  });
+
+  test('a displaced page makes every relation that hangs off a page dirty, not only tags', () => {
+    expect(displacedClosure('pages')).toEqual(['pages', 'tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data',
+      'wanted_links', 'takes', 'synthesis_evidence', 'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions',
+      'code_edges_chunk', 'code_edges_symbol']);
+    expect(displacedClosure('links')).toEqual(['links']);
+  });
+
+  test("the dependents a displacement rechecks are the store's DEPENDENTS (rust/crates/gbrain-store/src/seed/follow.rs)", () => {
+    const rust = readFileSync(join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src', 'seed', 'follow.rs'), 'utf8');
+    const block = rust.slice(rust.indexOf('const DEPENDENTS'), rust.indexOf('];', rust.indexOf('const DEPENDENTS')));
+    const parents = new Map<string, string[]>();
+    let depth = 0;
+    let named = true; // the first string after a '(' that opens depth 2 names a parent, at depth 4 a dependent
+    let parent = '';
+    for (const token of block.slice(block.indexOf('=') + 1).matchAll(/[([]|[)\]]|"([a-z_]+)"/g)) {
+      if (token[0] === '(' || token[0] === '[') { depth++; named = token[0] !== '(' || (depth !== 2 && depth !== 4); continue; }
+      if (token[0] === ')' || token[0] === ']') { depth--; continue; }
+      if (named) continue;
+      named = true;
+      if (depth === 2) parents.set(parent = token[1]!, []);
+      else if (depth === 4) parents.get(parent)!.push(token[1]!);
+    }
+    expect(parents.size).toBeGreaterThan(0);
+    for (const [name, deps] of parents) expect(displacedClosure(name).slice(1, 1 + deps.length)).toEqual(deps);
   });
 
   test('a child that does not own the store answers not_owner and writes nothing', async () => {

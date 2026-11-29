@@ -47,6 +47,26 @@ const FOREIGN_FILE = 'follower-invalidations.jsonl';
 const FOREIGN_LEASE_MS = 1_000;
 
 /**
+ * The relations whose rows hang off a row of each relation, one level down: the store's `DEPENDENTS`
+ * (rust/crates/gbrain-store/src/seed/follow.rs; test/shadow-follow-units.test.ts pins the copy). A displaced row keeps
+ * them, and on the primary they went with the row unless it was renamed, so each is rechecked after a displacement.
+ */
+const DISPLACED_DEPENDENTS: Readonly<Record<string, readonly string[]>> = {
+  pages: ['tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data', 'wanted_links', 'takes', 'synthesis_evidence',
+    'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions'],
+  content_chunks: ['code_edges_chunk', 'code_edges_symbol'],
+  takes: ['synthesis_evidence'],
+  derived_generations: ['derived_generation_items'],
+};
+
+/** `relation` and every relation below it in DISPLACED_DEPENDENTS, each once. */
+export function displacedClosure(relation: string): string[] {
+  const out = [relation];
+  for (let i = 0; i < out.length; i++) for (const dep of DISPLACED_DEPENDENTS[out[i]!] ?? []) if (!out.includes(dep)) out.push(dep);
+  return out;
+}
+
+/**
  * A serving process lost a write on its way to its child (the child is gone, refused the line, or the process closed):
  * leave a line for the owner, as a non-owner child does, so the owner and the next session's seal check see it.
  */
@@ -505,9 +525,13 @@ export class FollowChild {
     w.valid = false; w.through = null; w.invalidated_reason = reason;
   }
 
-  /** The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it (a displaced page takes its tags with it, so `tags` too). */
+  /**
+   * The store removed rows to make room for a write: the relation differs from the primary until a pass for it repairs it. So do
+   * the relations below it: a displaced page takes its tags with it, and keeps its chunks, links, timeline entries and the rest,
+   * which the primary removed with the page unless it was renamed (a page deleted and recreated before a recheck).
+   */
   private relationDisplaced(relation: string): void {
-    for (const dirty of relation === 'pages' ? [relation, 'tags'] : [relation]) {
+    for (const dirty of displacedClosure(relation)) {
       this.invalidate('relation_dirty', dirty);
       try { this.o.writeControl(`${JSON.stringify({ t: 'dirty', relation: dirty })}\n`); } catch { /* parent gone */ }
     }
