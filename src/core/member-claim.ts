@@ -52,12 +52,25 @@ export function parseMemberClaim(raw: unknown): MemberClaim | null {
   return { clientId: o.clientId, sourceId: o.sourceId, allowedSources: null };
 }
 
-/** The claim of an operation caller: its client id (`local` without an OAuth client), source and source allowlist. */
-export function memberClaimOf(ctx: { auth?: { clientId?: string; allowedSources?: readonly string[] } | undefined; sourceId?: string }): MemberClaim {
+/** The operation-context fields a claim reads (ops/contract.ts OperationContext). */
+interface ClaimContext {
+  auth?: { clientId?: string; allowedSources?: readonly string[] } | undefined;
+  sourceId?: string;
+  localFederatedSourceIds?: readonly string[];
+  explicitReadBinding?: { sourceIds: readonly string[] };
+}
+
+/**
+ * The claim of an operation caller: its client id (`local` without an OAuth client), its source, and the sources it may
+ * read in process (ops/context.ts): a non-empty token grant; else, when no grant governs (no `allowedSources` at all),
+ * its source plus the transport-approved sources an unqualified or named read may span (a bound connection's set, else
+ * the federated set). A caller with only its own source names no allowlist.
+ */
+export function memberClaimOf(ctx: ClaimContext): MemberClaim {
   const allowed = ctx.auth?.allowedSources;
-  return {
-    clientId: ctx.auth?.clientId ?? 'local',
-    sourceId: ctx.sourceId ?? 'default',
-    allowedSources: allowed && allowed.length > 0 ? allowed : null,
-  };
+  const sourceId = ctx.sourceId ?? 'default';
+  if (allowed && allowed.length > 0) return { clientId: ctx.auth?.clientId ?? 'local', sourceId, allowedSources: allowed };
+  const extra = allowed === undefined ? (ctx.explicitReadBinding?.sourceIds ?? ctx.localFederatedSourceIds ?? []) : [];
+  const readable = [...new Set([sourceId, ...extra])];
+  return { clientId: ctx.auth?.clientId ?? 'local', sourceId, allowedSources: readable.length > 1 ? readable : null };
 }
