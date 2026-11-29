@@ -65,7 +65,10 @@ function blocker(path: string, mine: string): { holder: LifecycleHolder | null; 
   const parent = dirname(path);
   const prefix = `${basename(path)}${HOLDER_PREFIX}`;
   let names: string[];
-  try { names = readdirSync(parent).filter(n => (n.startsWith(prefix) && n !== mine) || n === basename(path)); } catch { return null; }
+  try { names = readdirSync(parent).filter(n => (n.startsWith(prefix) && n !== mine) || n === basename(path)); } catch (e) { // silent-read-ok: a parent directory that is gone has no lock files; any other failure is the caller's to see
+    if ((e as NodeJS.ErrnoException)?.code === 'ENOENT') return null;
+    throw e;
+  }
   let found: { holder: LifecycleHolder | null; age: number } | null = null;
   for (const n of names) {
     const file = join(parent, n);

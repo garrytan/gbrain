@@ -407,11 +407,11 @@ class PieceRunner {
         this.notePiece(ms);
         return { ok: true, value, ms };
       } catch (e) {
+        rethrowCapabilityRefusal(e);
         if (e instanceof RowTooLarge) {
           throw this.stop('seed_import_failed', `a row of ${relation} is ${e.bytes} bytes, over the ${e.cap} byte cap on one row, so it was not read; nothing was changed`,
             { phase, relation, row_bytes: e.bytes, byte_cap: e.cap }, 'row_too_large');
         }
-        rethrowCapabilityRefusal(e);
         const ms = this.clock() - t0;
         if (this.opts.signal?.aborted) throw this.stop('seed_interrupted', `the seed stopped on Ctrl-C while ${phase} ${relation}`, { phase, relation });
         const cancelFailure = (e as { cancelFailure?: unknown } | null)?.cancelFailure;
@@ -449,15 +449,15 @@ class PieceRunner {
       try {
         const poll = this.primary.executeRaw<{ x: number }>(
           'SELECT 1 AS x FROM pg_stat_activity WHERE pid = $1 AND xact_start = $2::timestamptz', [backend.pid, backend.xs]);
-        poll.catch(() => undefined); // a late failure of an abandoned poll is not unhandled
+        poll.catch(() => undefined); // silent-read-ok: a late failure of an abandoned poll is not unhandled
         let timer: ReturnType<typeof setTimeout> | undefined;
         const rows = await Promise.race([poll, new Promise<null>(r => { timer = setTimeout(() => r(null), Math.max(1, realUntil - Date.now())); })])
           .finally(() => clearTimeout(timer));
         open = rows === null ? null : rows.length > 0;
         if (rows === null) throw this.confirmFailure(relation, phase, ms, deadline);
       } catch (e) {
-        if (e instanceof SeedStop) throw e; // silent-read-ok: an unanswered poll is "not known yet", never "released"; the loop polls again and fails at its deadline
         rethrowCapabilityRefusal(e);
+        if (e instanceof SeedStop) throw e; // silent-read-ok: an unanswered poll is "not known yet", never "released"; the loop polls again and fails at its deadline
         open = null;
       }
       if (open === false) return;
