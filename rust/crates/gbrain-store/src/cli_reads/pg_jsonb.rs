@@ -106,7 +106,12 @@ pub(crate) fn numeric_text(literal: &str) -> Option<String> {
     };
     let (int, frac) = mantissa.split_once('.').unwrap_or((mantissa, ""));
     let digits_only = |s: &str| s.bytes().all(|c| c.is_ascii_digit());
-    if int.is_empty() || !digits_only(int) || !digits_only(frac) || exponent.abs() > MAX_EXPONENT {
+    // A signed range check: `exponent.abs()` overflows at `i64::MIN`.
+    if int.is_empty()
+        || !digits_only(int)
+        || !digits_only(frac)
+        || !(-MAX_EXPONENT..=MAX_EXPONENT).contains(&exponent)
+    {
         return None;
     }
     let digits = format!("{int}{frac}");
@@ -346,6 +351,17 @@ mod tests {
         assert_eq!(len("0e99999999999999999999"), None);
         assert_eq!(numeric_text("-0e1000001").as_deref(), Some("0"));
         assert_eq!(numeric_text("-0.00e1").as_deref(), Some("0.0"));
+    }
+
+    #[test]
+    fn an_exponent_at_the_i64_limits_is_refused_without_overflow() {
+        // The exponent parses as an i64; at its limits the range check must not overflow.
+        assert_eq!(numeric_text("1e-9223372036854775808"), None);
+        assert_eq!(numeric_text("0e-9223372036854775808"), None);
+        assert_eq!(numeric_text("-1E-9223372036854775808"), None);
+        assert_eq!(numeric_text("1e9223372036854775807"), None);
+        assert_eq!(numeric_text("1.5e-9223372036854775807"), None);
+        assert_eq!(parse(r#"{"n": 1e-9223372036854775808}"#), None);
     }
 
     #[test]
