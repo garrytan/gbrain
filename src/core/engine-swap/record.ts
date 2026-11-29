@@ -38,6 +38,8 @@ export interface SwapRecord {
     digests: Array<{ relation: string; rows: number; primary: string; rust: string }>;
     allocators: Array<{ relation: string; counter: string; floor: string | null; ok: boolean }>;
     probe: string;
+    /** The count behind the fence of rows the Rust store has no home for (seed-gap-recheck.ts); always 0 on a verified run. */
+    gaps?: { total: number; observed_at: string };
     at: string;
   };
   switch?: { previous: PreviousAuthority; at: string };
