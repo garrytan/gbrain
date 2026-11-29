@@ -405,8 +405,71 @@ describe('supervisor', () => {
     h.children[0].stdout.write('{"t":"hb"}\n');
     h.advance(61_000);
     h.sup.checkHang();
+    h.advance(5_000);
+    h.sup.checkHang(); // the kill needs a second overdue check, one check later
     expect(h.children[0].killed).toBe('SIGKILL');
     expect(h.faults.map((f) => f.kind)).toContain('child_hung');
+    h.sup.stop();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  // The hang check runs on a monotonic clock apart from the wall clock (`monotonic`), and a first overdue check only marks the child as suspect: the kill needs a second overdue check one check later,
+  // after the event loop has read the heartbeats that were waiting in the pipe (a serving process that was paused past hangMs reads them only after its overdue timer ran).
+  function clocked(overrides: Record<string, unknown> = {}) {
+    let wall = 1_000_000; let mono = 5_000;
+    const h = harness({ hangMs: 60_000, now: () => wall, monotonic: () => mono, ...overrides });
+    return Object.assign(h, { passWall: (ms: number) => { wall += ms; }, passMono: (ms: number) => { mono += ms; }, pass: (ms: number) => { wall += ms; mono += ms; } });
+  }
+
+  test('a serving process paused past hangMs does not kill a healthy child: the heartbeat waiting in the pipe is read before any kill', async () => {
+    const h = clocked();
+    h.sup.send('x\n');
+    const out = h.children[0].stdout;
+    out.write('{"t":"hb"}\n'); await tick();
+    out.pause(); // the serving process is stopped: what the child sends from now on waits in the pipe
+    out.write('{"t":"hb"}\n');
+    h.pass(70_000);
+    h.sup.checkHang(); // on resume the overdue timer runs before the pipe is read
+    expect(h.children[0].killed).toBeNull();
+    out.resume(); await tick(); // the waiting heartbeat is read now
+    h.pass(5_000);
+    h.sup.checkHang(); // the next check sees a fresh heartbeat
+    h.pass(5_000);
+    h.sup.checkHang();
+    expect(h.children[0].killed).toBeNull();
+    expect(h.faults.map((f) => f.kind)).not.toContain('child_hung');
+    expect(h.faults.map((f) => f.kind)).not.toContain('child_exit');
+    h.sup.stop();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  test('a wall-clock jump (a host suspend, a clock set) does not kill a healthy child', async () => {
+    const h = clocked();
+    h.sup.send('x\n');
+    h.children[0].stdout.write('{"t":"hb"}\n'); await tick();
+    h.passWall(3_600_000); h.passMono(1_000); // the wall clock jumps an hour, one second really passed
+    h.sup.checkHang();
+    h.passMono(5_000);
+    h.sup.checkHang();
+    expect(h.children[0].killed).toBeNull();
+    expect(h.faults.map((f) => f.kind)).not.toContain('child_hung');
+    h.sup.stop();
+    rmSync(h.dir, { recursive: true, force: true });
+  });
+
+  test('a truly hung child is still killed, within one check of becoming overdue, and books child_hung then child_exit', async () => {
+    const h = clocked();
+    h.sup.send('x\n');
+    h.children[0].stdout.write('{"t":"hb"}\n'); await tick();
+    let silent = 0;
+    while (h.children[0].killed === null && silent < 120_000) { h.pass(5_000); silent += 5_000; h.sup.checkHang(); } // the check runs every 5 s
+    expect(h.children[0].killed).toBe('SIGKILL');
+    expect(silent).toBeGreaterThanOrEqual(60_000);
+    expect(silent).toBeLessThanOrEqual(65_000); // hangMs plus one 5 s check
+    const kinds = h.faults.map((f) => f.kind);
+    expect(kinds.indexOf('child_hung')).toBeGreaterThanOrEqual(0);
+    expect(kinds.indexOf('child_exit')).toBeGreaterThan(kinds.indexOf('child_hung'));
+    expect(h.faults.find((f) => f.kind === 'child_exit')!.detail).toContain('SIGKILL');
     h.sup.stop();
     rmSync(h.dir, { recursive: true, force: true });
   });

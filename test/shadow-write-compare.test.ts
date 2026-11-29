@@ -31,6 +31,7 @@ import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
 import { createWriteSampler } from '../src/shadow/write-capture.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { scratchRootDefault } from '../src/shadow/write-compare-child.ts';
+import { createWriteComparer } from '../src/shadow/write-compare-child.ts';
 import { faultsPath, readFaults } from '../src/shadow/ledger.ts';
 import { sampleWeight } from '../src/shadow/supervisor.ts';
 import { droppedWeight, MAX_DROPPED, lostPath, movedOutsideFootprint, owedPath, pageRefs, readOwed, readWriteSnapshot, readWriteTally, recordLost, sampleQualifyingWeight, sentPath, sessionKey, unfoldedLost, unfoldedLines, writeOwed, writeTallyPath, WriteTally, SAVE_FAILURE_EXIT_MS, type OwedRecord, type WriteEvent } from '../src/shadow/write-compare.ts';
@@ -992,6 +993,62 @@ describe('every sample the child was sent ends in the tally (sample accounting)'
       expect(t.comparable).toBe(0);
     });
   }, 30_000);
+
+  test('a child that went quiet because its store never opened starts no replay: the sample is uncomparable (child_quiet) and no in-flight mark is written, so the watchdog kill that follows leaves none', async () => {
+    await withEnv({ GBRAIN_HOME: tmp() }, async () => {
+      const dir = tmp();
+      writeSeedRecord(dir, { version: 1, seed_id: 'seed-1', started_at: '2026-01-01T00:00:00.000Z', finished_at: '2026-01-01T00:01:00.000Z', unseeded_gap_rows_total: 0, unseeded_gap_rows: {}, relations: {}, digests: true } as never);
+      const input = new PassThrough();
+      let exitCode = null as number | null; let opens = 0; let scratchConnects = 0;
+      void runShadowChild(dir, {
+        input, writeControl: () => {}, ...BASE, addonSha256: () => 'a'.repeat(64),
+        // The first open is the shadow store: its connect never returns, the child gives up on it and stops heartbeating (the quiet path the watchdog restarts). Later opens are replay scratch stores.
+        openEngine: () => (++opens === 1
+          ? { ownerRole: 'owner', connect: () => new Promise(() => {}), async disconnect() {} }
+          : { async connect() { scratchConnects++; }, async disconnect() {}, storeFor: async () => ({ importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }), putPage: async () => {}, getPage: async () => null, getLinks: async () => [] }) as never,
+        exitDeadlineMs: 300, exit: (code) => { exitCode = code; },
+      });
+      await new Promise((r) => setTimeout(r, 600)); // past the open's deadline: the child is quiet
+      input.write(replayLine(0));
+      input.end();
+      const until = Date.now() + 10_000;
+      while (exitCode === null && Date.now() < until) await new Promise((r) => setTimeout(r, 25));
+      expect(exitCode).toBe(0);
+      expect(scratchConnects).toBe(0); // no replay started, so no mark was ever written
+      const t = readWriteTally(dir, readEpoch(dir)!.epoch_id)!;
+      expect(t.uncomparable_by_reason.child_quiet).toBe(1);
+      expect(t.in_flight).toEqual([]);
+      expect(t.comparable + t.unexplained_difference).toBe(0);
+    });
+  }, 30_000);
+});
+
+describe('a quiet child starts no replay (comparer level)', () => {
+  const sample = (n: number): WriteEvent => ({ t: 'write', op: 'putPage', args: encodeArgs([`people/quiet-${n}-example`, { type: 'person', title: `Q${n}`, compiled_truth: 'Q.', timeline: '' }]) as unknown[], pre: { sources: [], pages: [], links: [] }, post: { pages: [null], links: [] } });
+
+  test('while quiet() is true each sample is uncomparable (child_quiet) with no mark and no scratch store; when it turns false replays run again', async () => {
+    const dir = tmp(); const on = tallyOn(dir);
+    let quiet = true; let connects = 0; const marksAtConnect: number[][] = [];
+    const deps = {
+      dir, tally: on.tally, alive: () => true, load: { ok: true, addon: {} } as never, scratchRoot: tmp(), quiet: () => quiet,
+      openEngine: () => ({
+        connect: async () => { connects++; marksAtConnect.push(on.counts().in_flight); }, disconnect: async () => {},
+        storeFor: async () => ({ importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} }) }),
+        putPage: async () => {}, getPage: async () => null, getLinks: async () => [],
+      }),
+    };
+    const comparer = createWriteComparer(deps);
+    comparer.handle(sample(0)); comparer.handle(sample(1));
+    await comparer.idle();
+    expect(connects).toBe(0);
+    expect(on.counts()).toMatchObject({ comparable: 0, unexplained_difference: 0, uncomparable: 2, uncomparable_by_reason: { child_quiet: 2 }, in_flight: [] });
+    quiet = false;
+    comparer.handle(sample(2));
+    await comparer.idle();
+    expect(connects).toBe(1);
+    expect(marksAtConnect).toEqual([[process.pid]]); // a running replay holds its mark, as before
+    expect(on.counts()).toMatchObject({ comparable: 1, uncomparable_by_reason: { child_quiet: 2 }, in_flight: [] });
+  });
 });
 
 describe('worker engines opened beside a shadowed primary (sync and import workers)', () => {
