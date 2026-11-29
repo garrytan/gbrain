@@ -2323,11 +2323,13 @@ More: [docs/ENGINES.md#opening-an-engine-from-settings-experimental](../../docs/
 
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
-| The move to another engine (`gbrain engine swap`) was refused before anything changed; the current engine keeps authority. | A swap needs a settled, unmanaged brain and readiness evidence that cannot be waived: managed storage, unfinished worktree refreshes, failing readiness criteria, more than one writer host, a team brain, a lagging follower, differing digests or fingerprints, an engine-selecting override, or host access that would change. Each reason has one recovery row in docs/guides/engine-swap.md. | Correct the request using the message above, then retry. Run: gbrain engine swap --to rust --plan --json | agent | `repeat the read that failed` | 1 | no |
+| The move to another engine (`gbrain engine swap`) was refused before anything changed; the current engine keeps authority. | A swap needs a settled, unmanaged brain and readiness evidence that cannot be waived: managed storage, unfinished worktree refreshes, failing readiness criteria, more than one writer host, a team brain, a lagging follower, differing digests or fingerprints, an engine-selecting override, host access that would change, or a shadow evidence epoch that changed while the plan was read. Each reason has one recovery row in docs/guides/engine-swap.md. | Correct the request using the message above, then retry. Run: gbrain engine swap --to rust --plan --json | agent | `repeat the read that failed` | 1 | no |
 
-Reasons: `refresh_unsettled`, `managed_storage`, `no_shadow`, `not_ready`, `multiple_writer_hosts`, `writer_coverage_unknown`, `team_brain`, `follower_behind`, `digest_mismatch`, `route_override`, `host_access_unbound`, `host_access_changed`, `fingerprint_semantics_differ`.
+Reasons: `refresh_unsettled`, `managed_storage`, `no_shadow`, `not_ready`, `multiple_writer_hosts`, `writer_coverage_unknown`, `team_brain`, `follower_behind`, `digest_mismatch`, `route_override`, `host_access_unbound`, `host_access_changed`, `fingerprint_semantics_differ`, `evidence_epoch_changed`.
 
 Override: reason `refresh_unsettled`: retryable, exit 1, retryable.
+
+Override: reason `evidence_epoch_changed`: retryable, exit 1, retryable.
 
 Override: reason `managed_storage`: consent, exit 3, not retryable.
 
@@ -5197,6 +5199,46 @@ Reasons: `actor`, `credential`.
 
 More: [docs/guides/qm.md#proposed-writes](../../docs/guides/qm.md#proposed-writes)
 
+### propose_answer_unverified
+
+<a id="propose_answer_unverified"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The answer to the proposed job did not show up in the stored state after the write, so it is not confirmed. | Another writer changed the first-session record at the same moment, or the write did not land. | Run gbrain propose --json to read what is stored, then answer again. | agent | `repeat the read that failed` | 1 | yes |
+
+More: [docs/guides/job-proposals.md#answering-a-job](../../docs/guides/job-proposals.md#answering-a-job)
+
+### propose_list_changed
+
+<a id="propose_list_changed"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The list or the job the answer names changed since it was printed, so nothing was recorded. | A newer listing replaced the one the owner read, or new mail, a closed loop or a passed meeting changed the job's count, so the estimate read no longer fits. | Run gbrain propose and choose again, or pass the signal instead of the rank. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#answering-a-job](../../docs/guides/job-proposals.md#answering-a-job)
+
+### propose_list_stale
+
+<a id="propose_list_stale"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| There is no ranked job list from the last 3 days, so a rank names no job and nothing was recorded. | A rank means the position in the list the owner read; with no recent list it could name a different job. | Run gbrain propose and answer from the list it prints, or pass the signal instead of the rank. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#answering-a-job](../../docs/guides/job-proposals.md#answering-a-job)
+
+### propose_nothing_found
+
+<a id="propose_nothing_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No job was found in the window looked at, so there is nothing to propose yet. | The detectors read open loops, meetings, mail and archived conversations already in the brain, and none showed a job in that window. | Look further back with gbrain propose --days 30, or connect mail and calendar with gbrain google setup. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#nothing-found](../../docs/guides/job-proposals.md#nothing-found)
+
 ### propose_owner_only
 
 <a id="propose_owner_only"></a>
@@ -5204,6 +5246,16 @@ More: [docs/guides/qm.md#proposed-writes](../../docs/guides/qm.md#proposed-write
 | Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
 |---|---|---|---|---|---|---|
 | Only the owner of this install can read or answer job proposals, and this connection is not bound to the owner, so nothing was read or changed. | Job proposals read the owner's mail, calendar, open loops and agent history; a member-bound connection never sees them. | Ask the brain owner to run gbrain propose on the brain host. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/job-proposals.md#who-can-see-them](../../docs/guides/job-proposals.md#who-can-see-them)
+
+### propose_unexpected
+
+<a id="propose_unexpected"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Reading or answering job proposals failed unexpectedly; the reference id in the message matches the log line on the brain host. | Something other than a known refusal went wrong, for example a database read. | Try again; if it repeats, give the brain owner the reference id so they can find the log line. | agent | `repeat the read that failed` | 1 | yes |
 
 More: [docs/guides/job-proposals.md#who-can-see-them](../../docs/guides/job-proposals.md#who-can-see-them)
 

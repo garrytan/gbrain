@@ -24,11 +24,13 @@ export async function run(args: string[]): Promise<void> {
     // The read-only swap plan opens the brain itself (no migration) and writes nothing (S5a).
     // The swap reads the same status document `gbrain engine shadow status --json` prints (one builder).
     const { runEngineSwap } = await import('../../commands/engine-swap.ts');
-    const { readConfiguredShadowStatus } = await import('../../shadow/status-document.ts');
+    const { readConfiguredEpochId, readConfiguredShadowStatus } = await import('../../shadow/status-document.ts');
     const { loadConfig } = await import('../../core/config.ts');
     setCliExitVerdict(await runEngineSwap(args.slice(1), {
       // The swap passes the primary it already holds open, so eligibility's one read-only SELECT needs no new connection.
       readShadowStatus: async (engine) => (await readConfiguredShadowStatus(() => loadConfig(), new Date(), engine)) as ShadowStatus | null,
+      // The epoch re-check after the last storage-mode query: the epoch file only, read synchronously.
+      readEpochId: () => readConfiguredEpochId(() => loadConfig()),
     }));
     return;
   }
