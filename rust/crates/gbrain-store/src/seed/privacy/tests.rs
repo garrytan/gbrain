@@ -58,9 +58,10 @@ fn owner_only_marks_keep_page_marks_and_drop_the_other_tables() {
 }
 
 #[test]
-fn a_dropped_mark_still_holds_the_guard_and_global_marks_close_lineage() {
-    // Only non-page marks: the store keeps none of them, but the brain held owner-only data, so the guard must
-    // stay on, and a global mark must reach the state the reads check (they refuse rather than read open).
+fn a_dropped_mark_does_not_hold_alone_and_global_marks_close_lineage() {
+    // Only non-page marks: the store keeps none of them, and the seed takes the held flag from the primary's
+    // catalog only, so a dropped mark alone does not hold. A global mark is kept, holds the guard, and must reach
+    // the state the reads check (they refuse rather than read open).
     let s = crate::test_support::store();
     let state = s.owner_only_mark_state().unwrap();
     assert_eq!(
@@ -76,7 +77,7 @@ fn a_dropped_mark_still_holds_the_guard_and_global_marks_close_lineage() {
     let state = s.owner_only_mark_state().unwrap();
     assert_eq!(
         (state.held, state.closed, state.row_security),
-        (true, false, false)
+        (false, false, false)
     );
     import(
         &s,
@@ -113,6 +114,123 @@ fn a_global_mark_alone_holds_the_guard() {
         (state.held, state.closed, state.row_security),
         (true, false, true)
     );
+}
+
+/// `(held, closed, row_security)` of the store's mark state.
+fn flags(s: &Store) -> (bool, bool, bool) {
+    let state = s.owner_only_mark_state().unwrap();
+    (state.held, state.closed, state.row_security)
+}
+
+fn mark(table: &str, id: &str) -> SeedRow {
+    row(&[("row_table", table), ("row_id", id)])
+}
+
+fn source_row(owner_only: bool) -> SeedRow {
+    let config = if owner_only {
+        r#"{"owner_only": true}"#
+    } else {
+        r#"{"owner_only": false}"#
+    };
+    row(&[
+        ("id", "vault"),
+        ("name", "Vault"),
+        ("config", config),
+        ("archived", "f"),
+        ("incarnation", "22222222-2222-4222-8222-222222222222"),
+        ("created_at", "2025-12-31 23:59:59+00"),
+    ])
+}
+
+#[test]
+fn a_global_unguarded_mark_closes_lineage_and_holds_the_brain() {
+    let s = crate::test_support::store();
+    let r = import(&s, "owner_only_marks", vec![mark("*", "unguarded")]);
+    assert_eq!((r.imported, r.dropped), (1, 0));
+    assert_eq!(flags(&s), (true, true, false));
+}
+
+#[test]
+fn a_global_row_security_mark_is_row_security_and_not_closed() {
+    let s = crate::test_support::store();
+    import(&s, "owner_only_marks", vec![mark("*", "row_security")]);
+    assert_eq!(flags(&s), (true, false, true));
+}
+
+#[test]
+fn an_unknown_global_mark_closes_lineage_like_the_v328_read_mode() {
+    let s = crate::test_support::store();
+    import(&s, "owner_only_marks", vec![mark("*", "x-unknown")]);
+    assert_eq!(flags(&s), (true, true, false));
+}
+
+/// The seed copies the primary's held flag from its catalog (`seed_owner_only_held`): a row it imports holds nothing, as a
+/// restore with triggers off can leave a mark or an owner-only source the primary never held for.
+#[test]
+fn a_mark_of_another_table_is_dropped_and_only_the_primary_flag_holds() {
+    let s = crate::test_support::store();
+    let r = import(&s, "owner_only_marks", vec![mark("facts", "3")]);
+    assert_eq!((r.imported, r.dropped), (0, 1));
+    assert_eq!(r.losses["owner_only_mark_not_a_page"], 1);
+    assert_eq!(flags(&s), (false, false, false));
+    assert!(s.seed_owner_only_held(SEED).unwrap());
+    assert_eq!(flags(&s), (true, false, false));
+}
+
+#[test]
+fn an_owner_only_source_made_open_in_the_seed_is_held_only_by_the_primary_flag() {
+    let s = crate::test_support::store();
+    import(&s, "sources", vec![source_row(true)]);
+    assert!(flags(&s).0);
+    import(&s, "sources", vec![source_row(false)]);
+    assert_eq!(flags(&s), (false, false, false));
+
+    let s = crate::test_support::store();
+    assert!(s.seed_owner_only_held(SEED).unwrap());
+    import(&s, "sources", vec![source_row(true)]);
+    import(&s, "sources", vec![source_row(false)]);
+    assert_eq!(flags(&s), (true, false, false));
+}
+
+#[test]
+fn the_seed_carry_holds_a_fresh_store_and_a_second_seed_is_refused() {
+    let s = crate::test_support::store();
+    assert!(!flags(&s).0);
+    assert!(s.seed_owner_only_held(SEED).unwrap());
+    assert_eq!(flags(&s), (true, false, false));
+    // Writing it again changes nothing; a store of another seed refuses.
+    assert!(!s.seed_owner_only_held(SEED).unwrap());
+    let err = s.seed_owner_only_held("seed-2").unwrap_err();
+    assert_eq!(err.code, crate::error::INVALID_STATE);
+    // The store is still seed-1's: its rows go on importing.
+    import(&s, "owner_only_marks", vec![mark("pages", "7")]);
+}
+
+#[test]
+fn a_new_seed_writes_the_mirror_stamp_and_an_old_seed_reads_closed_and_held() {
+    let s = crate::test_support::store();
+    import(&s, "owner_only_marks", vec![]);
+    let stamp = crate::keys::meta("owner_only_mirror");
+    assert!(
+        crate::kv::KvRead::get(&*s.read().unwrap(), &stamp)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(flags(&s), (false, false, false));
+    let guard = |s: &Store| {
+        let read = s.read().unwrap();
+        let sources = crate::owner_only::OwnerOnlySources::read(&*read).unwrap();
+        (
+            sources.guarded(),
+            sources.fact_hidden(crate::owner_only::OwnerOnlyForm::Closed, "default"),
+        )
+    };
+    assert_eq!(guard(&s), (false, false));
+    // A store seeded before the stamp existed: its dropped marks are unknown.
+    s.write(|tx| tx.delete(&stamp)).unwrap();
+    assert_eq!(flags(&s), (true, true, false));
+    // The reads take the same guard, not only the reported state: a closed-form read hides, as the held primary does.
+    assert_eq!(guard(&s), (true, true));
 }
 
 #[test]

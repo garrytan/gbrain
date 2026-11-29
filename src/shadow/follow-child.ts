@@ -35,7 +35,7 @@ import { readSeedRecord } from './seed.ts';
 import { readShadowState } from './state.ts';
 
 /** The store calls the follower makes; RustStore has them all. */
-export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan'>;
+export type FollowStore = Pick<RustStore, 'replaceRelationRows' | 'replaceInterval' | 'relationDigest' | 'relationEntries' | 'allocatorCheck' | 'factFingerprints' | 'seedPlan' | 'holdOwnerOnly'>;
 
 export const FOLLOW_CHILD_QUEUE_BOUND = 1024;
 const WRITE_EVERY_MS = 1_000;
@@ -111,6 +111,8 @@ interface ApplyEvent {
   t: 'apply'; seq: number; committed_at: number; relation: string; generation: number; queued?: number;
   keys: Parameters<RustStore['replaceRelationRows']>[3]; rows: Record<string, string | null>[];
   digests: Parameters<RustStore['replaceRelationRows']>[5]; fp?: (FingerprintPair | null)[];
+  /** The primary's owner-only held flag was set when the serving process read these rows. */
+  held?: boolean;
 }
 export type FollowEvent = ApplyEvent
   | { t: 'watermark'; valid: false; reason: string; relation?: string; committed_at?: number }
@@ -591,6 +593,9 @@ export class FollowChild {
     if (!file || !store) { done(); this.invalidate(`apply_failed:${this.owner() ? 'addon_unavailable' : 'not_owner'}`); return; }
     let boundary = 'apply';
     try {
+      // Held first: the flag is sticky and the primary already holds, so a stop between the two calls leaves the store
+      // held, never an owner-only row stored without it.
+      if (e.held) await store.holdOwnerOnly(file.seed_id);
       // The fingerprint check comes first: a mismatch is on disk, durably, before the row and its digest are committed.
       // When that write fails nothing is committed, so the store keeps a digest that differs from the primary, and the
       // relation is queued for a dirty pass that repairs the row and checks its fact again (reconcile.ts `checkFacts`).
@@ -656,6 +661,20 @@ export class FollowChild {
         file.applied_rows += result.upserted + result.deleted;
         if (result.displaced > 0) this.relationDisplaced(a.relation as string);
         return result;
+      }
+      case 'relationDirty': {
+        // The serving process found a relation it could not verify (owner-only marks it cannot read in full): dirty here
+        // until a pass that reads it in full restores it. `at` is just before the start of the pass that found it, so a
+        // resumed run of that pass, which reads the relation again, can settle it; never later than now.
+        const reason = typeof a.reason === 'string' && /^[A-Za-z0-9_.:-]{1,64}$/.test(a.reason) ? a.reason : 'relation_dirty';
+        const at = typeof a.at === 'number' && Number.isFinite(a.at) ? Math.min(a.at, this.now()) : this.now();
+        this.invalidate(reason, a.relation as string, at);
+        return { ...file.watermark };
+      }
+      case 'holdOwnerOnly': {
+        const wrote = await store.holdOwnerOnly(id);
+        if (wrote) this.changes++;
+        return wrote;
       }
       case 'allocatorCheck': {
         const checks = await store.allocatorCheck(id, a.primaryMax as Record<string, string | null>);
