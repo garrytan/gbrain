@@ -16,6 +16,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
 import type { BrainEngine } from '../src/core/engine.ts';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { followReservedTransaction, type FollowContext } from '../src/shadow/follow.ts';
 import { ShadowFollower } from '../src/shadow/follower.ts';
 import type { Invalidation, InvalidationSink } from '../src/shadow/invalidations.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
@@ -115,6 +116,40 @@ describe('a page ref read after its write', () => {
     await engine.addTag(ALICE, 'post-read-tag');
     await sink.settled();
     expect(tagItems(items)).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: a, tag: 'post-read-tag' }, before_keys: null }]);
+  });
+});
+
+describe('a rename on a reserved connection', () => {
+  test('counts as running until the connection is released, not only until its statement returns: the connection\'s own SQL may have opened a transaction', async () => {
+    const items: Invalidation[] = [];
+    const sink = pendingSink((b) => { items.push(...b.items); });
+    const engine = wrapped(sink);
+    const a = await pageId(ALICE);
+    await engine.withReservedConnection(async (conn) => {
+      await conn.executeRaw(`UPDATE pages SET slug = $1 WHERE source_id = 'default' AND slug = $2`, [RENAMED, ALICE]);
+      await conn.executeRaw(`UPDATE pages SET slug = $1 WHERE source_id = 'default' AND slug = $2`, [ALICE, RENAMED]);
+      await engine.addTag(ALICE, 'reserved-tag'); // a commit of the connection could still move the slug: its page-id read is not trusted
+    });
+    await sink.settled();
+    expect(tagItems(items)).toContainEqual({ kind: 'relation', relation: 'tags', reason: 'page_renamed' });
+    expect(tagItems(items).some((i) => i.kind === 'rows')).toBe(false);
+    items.length = 0;
+    await engine.addTag(ALICE, 'after-release');
+    await sink.settled();
+    expect(tagItems(items)).toEqual([{ kind: 'rows', relation: 'tags', selector: { page_id: a, tag: 'after-release' }, before_keys: null }]);
+  });
+});
+
+describe('a reserved connection\'s transaction under follow', () => {
+  test('keeps the members of a callable handle on its transaction (the driver\'s `sql.unsafe`), and binds every call to the transaction', () => {
+    const calls: string[] = [];
+    const sql = Object.assign((strings: TemplateStringsArray) => { calls.push(`sql:${strings[0]}`); return 'ran'; }, { unsafe: (q: string) => { calls.push(`unsafe:${q}`); return 'unsafe-ran'; } });
+    const tx = { get sql() { return sql; }, executeRaw(this: unknown, q: string) { calls.push(`raw:${q}`); return this === tx ? 'bound' : 'unbound'; } };
+    const conn = { transaction: (cb: (t: unknown) => unknown) => cb(tx) };
+    const ctx = { follow: { sink: pendingSink(() => {}) }, shadowActive: () => true, engine: conn, frame: null, inTransaction: false } as unknown as FollowContext;
+    const out = followReservedTransaction(ctx, conn.transaction).call(conn, (t: any) => [typeof t.sql.unsafe, t.sql.unsafe('SELECT 1'), t.sql`SELECT 2`, t.executeRaw('SELECT 3')]);
+    expect(out).toEqual(['function', 'unsafe-ran', 'ran', 'bound']);
+    expect(calls).toEqual(['unsafe:SELECT 1', 'sql:SELECT 2', 'raw:SELECT 3']);
   });
 });
 

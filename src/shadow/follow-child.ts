@@ -59,10 +59,16 @@ const DISPLACED_DEPENDENTS: Readonly<Record<string, readonly string[]>> = {
   derived_generations: ['derived_generation_items'],
 };
 
-/** `relation` and every relation below it in DISPLACED_DEPENDENTS, each once. */
+/**
+ * The relations the store copies whose column points at a row of each relation with `ON DELETE SET NULL` (src/schema.sql; test/shadow-follow-units.test.ts pins
+ * it). The store keeps them as they were, and the primary cleared that column when the row went, so each is rechecked after a displacement too.
+ */
+const DISPLACED_SET_NULL: Readonly<Record<string, readonly string[]>> = { pages: ['files'] };
+
+/** `relation` and every relation below it in DISPLACED_DEPENDENTS, then DISPLACED_SET_NULL, each once. */
 export function displacedClosure(relation: string): string[] {
   const out = [relation];
-  for (let i = 0; i < out.length; i++) for (const dep of DISPLACED_DEPENDENTS[out[i]!] ?? []) if (!out.includes(dep)) out.push(dep);
+  for (let i = 0; i < out.length; i++) for (const dep of [...(DISPLACED_DEPENDENTS[out[i]!] ?? []), ...(DISPLACED_SET_NULL[out[i]!] ?? [])]) if (!out.includes(dep)) out.push(dep);
   return out;
 }
 

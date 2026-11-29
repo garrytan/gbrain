@@ -20,7 +20,7 @@
  * the new page while the change to the old one is published by that writer's own delete.
  */
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { Invalidation, InvalidationSink } from './invalidations.ts';
+import type { Invalidation, InvalidationSink, SeatFill } from './invalidations.ts';
 import { mergeItems, publishItems } from './invalidations.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind, PageRef, WRITE_MAP, type Target, type WriteSpec } from './write-map.ts';
@@ -76,7 +76,7 @@ export interface FollowOptions {
 export interface Frame {
   readonly items: Invalidation[];
   readonly parent: Frame | null;
-  /** On the outermost frame: renames sent inside its transaction (`beginRename`); they count as running until it ends. */
+  /** On the outermost frame: renames sent inside its transaction or reserved connection (`beginRename`); they count as running until it ends. */
   renames?: number;
   /** Set on the outermost frame once its scope settled: a rename sent on it later (a call on a closed transaction) runs only until it settles. */
   ended?: boolean;
@@ -218,12 +218,13 @@ const RENAMES = new Set(['updateSlug']);
 const outermost = (frame: Frame): Frame => { let f = frame; while (f.parent) f = f.parent; return f; };
 
 /**
- * Marks a rename as running from now; the returned function (once) ends it. Inside an open transaction it runs until the outermost frame ends (`followScope`).
- * Outside one (a reserved connection's own statements commit one by one) or on a transaction already ended, it runs until the call settles.
+ * Marks a rename as running from now; the returned function (once) ends it. Inside an open transaction or a reserved connection it runs until the outermost
+ * frame ends (`followScope`): a reserved connection's statements may sit in a transaction its own SQL opened (`BEGIN`), uncommitted until a later statement.
+ * Outside both, or on a scope already ended, it runs until the call settles.
  */
 function beginRename(ctx: FollowContext): () => void {
   const state = renameState(ctx);
-  const root = ctx.frame && ctx.inTransaction ? outermost(ctx.frame) : null;
+  const root = ctx.frame ? outermost(ctx.frame) : null;
   if (root && !root.ended) {
     if (!root.renames) { state.running++; state.seq++; }
     root.renames = (root.renames ?? 0) + 1;
@@ -272,15 +273,18 @@ export function followReservedTransaction(ctx: FollowContext, transaction: Funct
       get(target, prop) {
         const value = Reflect.get(target, prop, target);
         if (typeof value !== 'function' || typeof prop !== 'string') return value;
-        if (RESERVED_TX.has(prop)) return (cb: unknown, ...more: unknown[]) => value.apply(target, [typeof cb === 'function' ? (inner: unknown) => cb(watch(inner)) : cb, ...more]);
-        return (...args: unknown[]) => {
-          let renames = true;
-          try { renames = mayRename(prop, args); } catch { /* treat it as a rename */ }
-          if (!renames) return value.apply(target, args);
-          if (settled) return renaming(standalone, () => value.apply(target, args))();
-          end ??= beginRename(standalone);
-          return value.apply(target, args);
-        };
+        // A function proxy, not a new function: a callable handle (the driver's `sql`) keeps its own members (`sql.unsafe`).
+        if (RESERVED_TX.has(prop)) return new Proxy(value, { apply: (fn, _this, [cb, ...more]: unknown[]) => Reflect.apply(fn, target, [typeof cb === 'function' ? (inner: unknown) => cb(watch(inner)) : cb, ...more]) });
+        return new Proxy(value, {
+          apply: (fn, _this, args: unknown[]) => {
+            let renames = true;
+            try { renames = mayRename(prop, args); } catch { /* treat it as a rename */ }
+            if (!renames) return Reflect.apply(fn, target, args);
+            if (settled) return renaming(standalone, () => Reflect.apply(fn, target, args))();
+            end ??= beginRename(standalone);
+            return Reflect.apply(fn, target, args);
+          },
+        });
       },
     }));
     let out: unknown;
@@ -367,13 +371,14 @@ function lateItems(spec: WriteSpec, args: unknown[], result: unknown): Invalidat
  * so nothing published after it reaches the follower first, and fills it once the read is done. `after` never rejects.
  */
 function track(ctx: FollowContext, call: () => unknown, early: Invalidation[], late: (result: unknown) => Invalidation[], onReject: Invalidation[], after?: () => Promise<Invalidation[]>, planned: Invalidation[] = []): unknown {
-  let fill: ((items: readonly Invalidation[], committedAt: number) => void) | null = null;
+  let fill: SeatFill | null = null;
   if (after) { try { fill = ctx.follow.sink.pend?.([...early, ...planned]) ?? null; } catch { /* fail open */ } }
   const publish = (items: Invalidation[], committedAt: number): void => { try { if (fill) fill(items, committedAt); else collect(ctx, items); } catch { /* fail open */ } };
   const rejected = (): void => { if (fill) publish(onReject, Date.now()); else if (!ctx.inTransaction) collect(ctx, onReject); };
   const resolved = (result: unknown): void => {
     if (!after) { collect(ctx, [...early, ...late(result)]); return; }
     const committedAt = Date.now();
+    try { fill?.committed?.(); } catch { /* fail open */ }
     const items = [...early, ...late(result)];
     void after().then((read) => publish([...items, ...read], committedAt));
   };

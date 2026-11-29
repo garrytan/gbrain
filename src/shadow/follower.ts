@@ -13,14 +13,14 @@ import { quoteIdent, type DigestPlan } from '../core/persistence/graduation-dige
 import type { SeedFollowKey, SeedPlan, SeedRelationPlan } from '../core/rust-engine/store.ts';
 import { hasFingerprintFunctions, type FingerprintPair } from './fingerprints.ts';
 import { rowDigest, sortKey, sortKeyUnsupported } from './follow-digest.ts';
-import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink } from './invalidations.ts';
+import { mergeItems, nextSeq, type Invalidation, type InvalidationBatch, type InvalidationSink, type SeatFill } from './invalidations.ts';
 import type { ReadSource } from './read-pool.ts';
 import { relationRead } from './seed.ts';
 import { bookkeepingMember } from './write-capture.ts';
 
 export const FOLLOW_QUEUE_BOUND = 1024;
 export const FOLLOW_CHUNK_KEYS = 500;
-/** How long a pended write may hold its seat: past this its batch is a whole-mirror `invalid` (a full pass repairs it) and the batches behind it go on. */
+/** How long a pended write may hold its seat: past this its batch is a whole-mirror `invalid` (a full pass repairs it), the batches behind it go on, and the write's own items publish late when it completes. */
 export const PEND_TIMEOUT_MS = 60_000;
 const FOLLOW_CHUNK_BYTES = 2 * 1024 * 1024;
 /** The relations a write comparison reads back (write-compare.ts `readBack`): pages and the links among them. */
@@ -99,6 +99,8 @@ export class ShadowFollower implements InvalidationSink {
   private closed = false;
   /** The seed plan once read: after `close()`, which writes the store would have followed. */
   private planNow: Map<string, SeedRelationPlan> | null = null;
+  /** Batches of writes already recorded as lost when their call committed after `close()` (`pend`): not recorded again. */
+  private readonly notedLost = new WeakSet<InvalidationBatch>();
 
   constructor(private readonly o: FollowerOptions) {}
 
@@ -113,56 +115,114 @@ export class ShadowFollower implements InvalidationSink {
     try {
       this.published++;
       if (batch.items.some(movesComparedRows)) this.pageLinkWrites++;
-      if (this.waiting.length) {
-        if (this.waiting.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
-        this.waiting.push({ batch });
-        return;
-      }
-      this.enqueue(batch);
+      this.publishBehindSeats(batch);
     } catch { /* the follower never fails a write */ }
   }
 
   private enqueue(batch: InvalidationBatch): void {
     try {
-      if (this.closed) {
-        // Only a write the store follows is lost: a relation outside the seed plan (a lease, a queue) never reaches it.
-        if (!this.planNow || batch.items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
-        return;
-      }
+      if (this.closed) { if (!this.notedLost.has(batch)) this.lostAfterClose(batch.items); return; }
       if (this.queue.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
       this.queue.push(batch);
       this.draining ??= new Promise<void>((resolve) => setImmediate(() => { void this.drain().finally(resolve); }));
     } catch { /* the follower never fails a write */ }
   }
 
+  /** A write after `close()`: recorded as lost at once, unless it names only relations outside the seed plan (a lease, a queue), which the store never follows. */
+  private lostAfterClose(items: readonly Invalidation[]): void {
+    if (!this.planNow || items.some((item) => item.kind === 'invalid' || this.planNow!.has(item.relation))) { this.lastInvalidatedAt = Date.now(); this.lost('published_after_close'); }
+  }
+
   /**
-   * A write whose items are published after a read (follow.ts) takes a seat as it is sent: its batch number is taken now, and it counts now as a write that may move a
-   * compared row (`planned`), so a write comparison that starts before it publishes sees it. The returned function (once) fills the seat with its items and the time its
-   * call committed; every batch published meanwhile waits behind it. A seat not filled within PEND_TIMEOUT_MS becomes an `invalid` batch.
+   * A write whose items are published after a read (follow.ts) takes a seat as it is sent: its batch number is taken now. It counts once as a write that may move a
+   * compared row (`planned`, or its items) when its call commits (`committed`, or the fill if that never came): a write comparison that starts before the commit sees it
+   * move, also one that started while the write was running, and a sampled write moves the count by one, its own. The returned function (once) fills the seat with its items and the time its call committed;
+   * every batch published meanwhile waits behind it. A seat not filled within PEND_TIMEOUT_MS becomes an `invalid` batch, and the write's own items still go out, as a new
+   * batch, when it completes. With FOLLOW_QUEUE_BOUND seats open a write gets no seat: the watermark goes invalid now and its items publish when it completes. After
+   * `close()` a write is recorded as lost when its call commits, not after its read.
    */
-  pend(planned: readonly Invalidation[]): (items: readonly Invalidation[], committedAt: number) => void {
+  pend(planned: readonly Invalidation[]): SeatFill {
+    this.pends++;
+    this.published++;
+    const counted = planned.some(movesComparedRows);
+    let bumped = false;
+    /** The count at commit, once: for a write planned to move a compared row, or whose items do. */
+    const bump = (items?: readonly Invalidation[]): void => { if (bumped || !(counted || items?.some(movesComparedRows))) return; bumped = true; this.pageLinkWrites++; };
+    let noted = false;
+    const noteIfClosed = (items: readonly Invalidation[]): void => { if (!this.closed || noted) return; noted = true; this.lostAfterClose(items); };
+    const out = (batch: InvalidationBatch): InvalidationBatch => { if (noted) this.notedLost.add(batch); return batch; };
+    const committed = (): void => { try { bump(); noteIfClosed(planned); } catch { /* the follower never fails a write */ } };
+    if (this.waiting.length >= FOLLOW_QUEUE_BOUND) {
+      // Too many open seats: no seat, so nothing more is held in memory behind the stalled one. The watermark goes invalid now, and the write still
+      // publishes its items when it completes, so a full pass that runs before it commits cannot hide it.
+      this.invalidate('queue_overflow');
+      let done = false;
+      const fillNoSeat = (items: readonly Invalidation[], committedAt: number): void => {
+        try {
+          if (done) return;
+          done = true;
+          bump(items);
+          noteIfClosed(items);
+          this.publishBehindSeats(out({ seq: nextSeq(), committed_at: committedAt, items: mergeItems(items) }));
+        } catch { /* the follower never fails a write */ }
+      };
+      return Object.assign(fillNoSeat, { committed });
+    }
     const seat: { batch: InvalidationBatch | null; done?: Promise<void> } = { batch: null };
     let release!: () => void;
     seat.done = new Promise<void>((resolve) => { release = resolve; });
     const seq = nextSeq();
-    this.pends++;
-    this.published++;
-    const counted = planned.some(movesComparedRows);
-    if (counted) this.pageLinkWrites++;
     this.waiting.push(seat);
+    if (this.sentQueued === 0) this.sendDepth(); // the child's status shows the follower behind while a sent write waits to publish
+    let timedOut = false;
+    let late = false;
     const fill = (items: readonly Invalidation[], committedAt: number): void => {
       try {
-        if (seat.batch) return;
+        if (seat.batch) {
+          // The seat timed out, so a full pass may have run since; the write's own items still go out once, as a new batch behind every open seat,
+          // or that pass's coverage would hide a row the write changed after it read.
+          if (!timedOut || late) return;
+          late = true;
+          bump(items);
+          noteIfClosed(items);
+          this.publishBehindSeats(out({ seq: nextSeq(), committed_at: committedAt, items: mergeItems(items) }));
+          return;
+        }
         clearTimeout(timer);
-        if (!counted && items.some(movesComparedRows)) this.pageLinkWrites++;
-        seat.batch = { seq, committed_at: committedAt, items: mergeItems(items) };
+        bump(items);
+        noteIfClosed(items);
+        seat.batch = out({ seq, committed_at: committedAt, items: mergeItems(items) });
         release();
-        while (this.waiting[0]?.batch) this.enqueue(this.waiting.shift()!.batch!);
+        this.sendSeated();
       } catch { /* the follower never fails a write */ }
     };
-    const timer = setTimeout(() => fill([{ kind: 'invalid', reason: 'pend_timeout' }], Date.now()), PEND_TIMEOUT_MS);
+    const timer = setTimeout(() => {
+      try {
+        if (seat.batch) return;
+        timedOut = true;
+        seat.batch = { seq, committed_at: Date.now(), items: [{ kind: 'invalid', reason: 'pend_timeout' }] };
+        release();
+        this.sendSeated();
+      } catch { /* the follower never fails a write */ }
+    }, PEND_TIMEOUT_MS);
     (timer as { unref?: () => void }).unref?.();
-    return fill;
+    return Object.assign(fill, { committed });
+  }
+
+  /** What still waits to reach the child: queued batches, open seats and the batches behind them. The child's status counts it (`queue_depth`). */
+  private backlog(): number { return this.queue.length + this.waiting.length; }
+
+  /** Tells the child the backlog when it changed since it was last told. */
+  private sendDepth(): void { const queued = this.backlog(); if (queued !== this.sentQueued && this.send({ t: 'depth', queued })) this.sentQueued = queued; }
+
+  /** Queues every filled batch at the front of the seats, in order. */
+  private sendSeated(): void { while (this.waiting[0]?.batch) this.enqueue(this.waiting.shift()!.batch!); }
+
+  /** A batch that must not pass an open seat: queued behind them when any is open, else sent on (after `close()`, at once: it is only recorded as lost). */
+  private publishBehindSeats(batch: InvalidationBatch): void {
+    if (this.closed || this.waiting.length === 0) { this.enqueue(batch); return; }
+    if (this.waiting.length >= FOLLOW_QUEUE_BOUND) { this.invalidate('queue_overflow'); return; }
+    this.waiting.push({ batch });
   }
 
   /** Nothing published is still queued or being read and sent, no sent write waits to publish, and no lost send waits to be reported as an invalidation. */
@@ -205,7 +265,7 @@ export class ShadowFollower implements InvalidationSink {
         const batch = this.queue.shift()!;
         try { await this.process(batch); } catch (error) { this.invalidate(`read_failed:${error instanceof Error ? error.name : 'unknown'}`); }
       }
-      if (this.sentQueued > 0 && this.send({ t: 'depth', queued: 0 })) this.sentQueued = 0;
+      this.sendDepth();
     } finally { this.draining = null; }
   }
 
@@ -293,10 +353,10 @@ export class ShadowFollower implements InvalidationSink {
         rows: withRows.map((e) => e.row!.values),
         digests: withRows.map((e) => ({ sort: e.sort, digest: rowDigest(e.row!.values).toString('hex') })),
         ...(withRows.some((e) => e.row!.fp) ? { fp: withRows.map((e) => e.row!.fp ?? null) } : {}),
-        queued: this.queue.length,
+        queued: this.backlog(),
       };
       chunk = []; bytes = 0;
-      if (this.send(message)) { this.sentQueued = this.queue.length; return true; }
+      if (this.send(message)) { this.sentQueued = message.queued; return true; }
       this.lastInvalidatedAt = Date.now();
       this.pendingInvalid ??= 'apply_shed';
       this.lost('apply_shed');

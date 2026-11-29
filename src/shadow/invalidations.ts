@@ -26,9 +26,13 @@ export interface InvalidationSink {
    * A write whose items are published only after a read that follows its call (follow.ts, page refs) takes this before the call is sent, with the items
    * it plans (`planned`: what it may change). It publishes its items through the returned function (once), with the time its call committed. Until
    * then the sink is not idle, and every batch published after this call waits behind it, so batches still reach the follower in commit order.
+   * The caller calls its `committed` as soon as the call has committed, before that read.
    */
-  pend?(planned: readonly Invalidation[]): (items: readonly Invalidation[], committedAt: number) => void;
+  pend?(planned: readonly Invalidation[]): SeatFill;
 }
+
+/** What `pend` returns: fills the seat (once); `committed`, when present, is called as the write's call commits, before its read. */
+export type SeatFill = ((items: readonly Invalidation[], committedAt: number) => void) & { committed?: () => void };
 
 let seqCounter = 0;
 /** The next batch number for this process. */

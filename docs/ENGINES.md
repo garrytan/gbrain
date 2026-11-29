@@ -2162,13 +2162,18 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   fingerprints stay identical. A rolled-back transaction changes nothing. Shadow follow never delays a write: the write is sent in the
   same tick as its call, so a later write can never reach the brain ahead of it. Outside a transaction, the page ids a write names are
   read after it answers, and its caller has the result without waiting for that read. Such a write takes a seat in the follower when it
-  is sent: its batch number, and its count as a page or link write, are taken then, the batch carries the time the call answered, and
-  every batch published after it waits behind the seat, so the store is never told of a later write first. A seat not filled within
-  60 seconds becomes an `invalid` batch (`pend_timeout`). A write that can delete rows names its selector as a delete (`deletes`):
+  is sent: its batch number is taken then, and it counts once as a page or link write when the call commits (so a write comparison
+  running meanwhile sees it, and a sampled write moves the count by one, its own), the batch carries the time the call answered, and every batch published after it waits
+  behind the seat, so the store is never told of a later write first. While a seat is open the child's status counts it in
+  `queue_depth`, so the follower reads as behind. At most 1,024 batches wait behind open seats; one more is shed as `queue_overflow`.
+  A seat not filled within 60 seconds becomes an `invalid` batch (`pend_timeout`); a write that answers later still publishes, as a
+  new batch. After the follower closes, a write that commits is recorded as lost when its call commits, not after its page-id read. A write that can delete rows names its selector as a delete (`deletes`):
   when the selector is the table's whole primary key (`unsetConfig`), the follower deletes that row from the store; otherwise its table
   gets a table-level recheck, because naming the rows it removed would need a read before the write. If a rename ran beside the
   write, that read could name a page that took the slug afterwards, so the target is relation-level (`page_renamed`) instead. A
-  reserved connection's transaction counts as a rename from its first call that may rename until it settles, and so does a rename sent
+  reserved connection's transaction counts as a rename from its first call that may rename until it settles; a rename sent as SQL on a
+  reserved connection counts until the connection is released, because that SQL may have opened a transaction of its own (`BEGIN`).
+  The reserved transaction's handle keeps its members (the driver's `sql.unsafe`). So does a rename sent
   on a transaction that already ended, until that call settles. Until such a write has published, the follower does not report itself
   idle or settled, and a reconcile interval read while one waits counts none of its repairs as follower misses. A relation marked for
   a recheck while a dirty pass is queued joins that pass. Inside a transaction nothing is read: such a write is described relation-level
@@ -2187,7 +2192,8 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   not wrapped), `savepoint`, `file` and `notify`, and PGLite `transaction` and `listen`. The coverage watermark says whether every
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation
   the follower cannot describe row by row (which then needs a pass for that relation), or rows the store had to
-  displace. **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
+  displace (with every relation that points at the displaced row: its dependents, and copied rows the primary sets to NULL when it goes,
+  such as a page's `files`). **Every session that owns the store starts invalid**, even after a clean stop, and becomes valid again
   only when a full reconcile pass that started after the session start has proven the store, or when it carries on a
   seal. A serving process that closes with everything handed over and applied (`gbrain serve` included; a successful
   `engine shadow reconcile` too) has its child write a seal into `follower.json` (`src/shadow/seal.ts`). The next

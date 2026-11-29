@@ -19,7 +19,7 @@ import { countFingerprintMismatches, differingCodePoints, probeRecord, PROBE_COR
 import { displacedClosure, FollowChild, type FollowStore } from '../src/shadow/follow-child.ts';
 import { appendPass, buildFollowStatus, lagBucket, lagP99, NOT_RUN_PROBE, readFollowerFile, type FollowStatus } from '../src/shadow/follow-status.ts';
 import { openReadSource } from '../src/shadow/read-pool.ts';
-import { ShadowFollower } from '../src/shadow/follower.ts';
+import { FOLLOW_QUEUE_BOUND, PEND_TIMEOUT_MS, ShadowFollower } from '../src/shadow/follower.ts';
 import { nextSeq, type Invalidation } from '../src/shadow/invalidations.ts';
 import { Reconciler } from '../src/shadow/reconcile.ts';
 import { writeSeedRecord, type SeedRecord } from '../src/shadow/seed.ts';
@@ -252,11 +252,33 @@ describe('follow child', () => {
   test('a displaced page makes every relation that hangs off a page dirty, not only tags', () => {
     expect(displacedClosure('pages')).toEqual(['pages', 'tags', 'content_chunks', 'links', 'timeline_entries', 'page_versions', 'raw_data',
       'wanted_links', 'takes', 'synthesis_evidence', 'page_facts_reconcile', 'entity_identities', 'link_relationships', 'link_transitions',
-      'code_edges_chunk', 'code_edges_symbol']);
+      'files', 'code_edges_chunk', 'code_edges_symbol']);
     expect(displacedClosure('links')).toEqual(['links']);
   });
 
+  test('a displacement also rechecks every copied relation whose column the primary sets to NULL when the displaced row goes (a page\'s files)', () => {
+    // test-reads-source-ok[structural]: the SET NULL references are DDL text (src/schema.sql); a new one must join the displaced set, and no runtime call lists them
+    const schema = readFileSync(join(import.meta.dir, '..', 'src', 'schema.sql'), 'utf8');
+    const seedDir = join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src', 'seed');
+    // test-reads-source-ok[structural]: which relations the Rust seed copies is its table list (rust seed sources); the TS follower has no runtime view of it
+    const seed = ['history.rs', 'follow.rs', 'core.rs'].map((f) => readFileSync(join(seedDir, f), 'utf8')).join('\n');
+    const copied = (table: string): boolean => seed.includes(`("${table}",`) || seed.includes(`"${table}" =>`);
+    let checked = 0;
+    for (const parent of ['pages', 'content_chunks', 'takes', 'derived_generations']) {
+      let table = '';
+      for (const line of schema.split('\n')) {
+        const created = /CREATE TABLE IF NOT EXISTS (\w+)/.exec(line);
+        if (created) table = created[1]!;
+        if (!line.includes(`REFERENCES ${parent}(id) ON DELETE SET NULL`) || table === parent || !copied(table)) continue;
+        checked++;
+        expect(displacedClosure(parent)).toContain(table);
+      }
+    }
+    expect(checked).toBeGreaterThan(0); // files.page_id at least
+  });
+
   test("the dependents a displacement rechecks are the store's DEPENDENTS (rust/crates/gbrain-store/src/seed/follow.rs)", () => {
+    // test-reads-source-ok[structural]: the store's DEPENDENTS is a Rust constant the addon does not export; the TS copy must match it row for row
     const rust = readFileSync(join(import.meta.dir, '..', 'rust', 'crates', 'gbrain-store', 'src', 'seed', 'follow.rs'), 'utf8');
     const block = rust.slice(rust.indexOf('const DEPENDENTS'), rust.indexOf('];', rust.indexOf('const DEPENDENTS')));
     const parents = new Map<string, string[]>();
@@ -779,19 +801,97 @@ describe('a seat taken by a write that reads after its call', () => {
     expect(f.blocked()).toBeNull();
   });
 
-  test('`pageLinkWrites` and `published` move when the write is sent, once, so a write comparison that starts before it publishes sees it', () => {
+  test('`published` moves when the write is sent; `pageLinkWrites` moves once, when its call commits, so a write comparison that starts before the commit, or while the write runs, sees it, and a sampled write moves it by one (its own)', () => {
     const { f } = rig();
     const links: Invalidation = { kind: 'relation', relation: 'links', reason: 'planned' };
     const fill = f.pend([links]);
-    expect([f.published, f.pageLinkWrites]).toEqual([1, 1]);
+    expect([f.published, f.pageLinkWrites]).toEqual([1, 0]);
+    const sampled = f.pageLinkWrites; // a comparison that starts while the write is still running
+    fill.committed!(); // the call commits during the comparison's read-back
+    expect(f.pageLinkWrites).toBe(sampled + 1);
     fill([{ kind: 'rows', relation: 'links', selector: { from_page_id: '1' }, before_keys: null }], 1);
-    expect([f.published, f.pageLinkWrites]).toEqual([1, 1]);
-    // A write planned to touch only tags that turns out to name a page row still counts, once, when it fills.
+    expect([f.published, f.pageLinkWrites]).toEqual([1, 1]); // the fill after the commit does not count it again
+    // A write planned to touch only tags that turns out to name a page row counts, once, when it fills.
     const tags = f.pend([{ kind: 'relation', relation: 'tags', reason: 'planned' }]);
+    tags.committed!();
     expect(f.pageLinkWrites).toBe(1);
     tags([{ kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: null }], 2);
     tags([{ kind: 'rows', relation: 'pages', selector: { id: '1' }, before_keys: null }], 3);
     expect([f.published, f.pageLinkWrites]).toEqual([2, 2]);
+    // A write whose call never reported its commit (it rejected) counts at its fill.
+    const rejected = f.pend([links]);
+    expect(f.pageLinkWrites).toBe(2);
+    rejected([{ kind: 'relation', relation: 'links', reason: 'write_rejected' }], 4);
+    expect([f.published, f.pageLinkWrites]).toEqual([3, 3]);
+  });
+
+  test('while a seat is open the child is told the follower is behind (`depth`), and told again once it has published', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
+    const fill = f.pend([]);
+    f.pend([])([], 1); // a second seat behind it does not repeat the line
+    expect(sent).toEqual([{ t: 'depth', queued: 1 }]); // once, as the first seat opens
+    fill([], 2);
+    await f.settle();
+    expect(sent.at(-1)).toEqual({ t: 'depth', queued: 0 });
+  });
+
+  test('after `close()` a seated write is recorded as lost as its call commits, before its read, once; a batch published behind an open seat is recorded at once', async () => {
+    const lost: string[] = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: () => true, rpc: async () => PLAN as never, onLost: (r: string) => lost.push(r) } as never);
+    const open = f.pend([level('pages')]); // sent before the close, still running
+    f.close();
+    open.committed!();
+    expect(lost).toEqual(['published_after_close']);
+    open([level('pages')], 1);
+    await f.settle();
+    expect(lost).toEqual(['published_after_close']);
+    const held = f.pend([level('pages')]); // a later write keeps a seat open
+    f.publish({ seq: nextSeq(), committed_at: 2, items: [level('pages')] });
+    expect(lost).toEqual(['published_after_close', 'published_after_close']);
+    held([level('pages')], 3);
+  });
+
+  test('a write that commits after its seat timed out still publishes: a full pass between the timeout and the commit cannot hide it', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
+    jest.useFakeTimers();
+    let fill: ReturnType<ShadowFollower['pend']>;
+    try {
+      fill = f.pend([]);
+      jest.advanceTimersByTime(PEND_TIMEOUT_MS + 1);
+      jest.runOnlyPendingTimers();
+    } finally { jest.useRealTimers(); }
+    await f.settle();
+    expect(sent.filter((l) => l.t === 'watermark').map((l) => l.reason)).toEqual(['invalid:pend_timeout']);
+    expect(f.idle()).toBe(true);
+    // A full pass may run and restore coverage here; the write commits later, and its items must still reach the child.
+    fill!([{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }], 300);
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty').map((l) => [l.relation, l.committed_at])).toEqual([['pages', 300]]);
+    expect(f.idle()).toBe(true);
+    // A second fill of the same seat is still ignored.
+    fill!([{ kind: 'relation', relation: 'config', reason: 'pre_read_busy' }], 400);
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty').length).toBe(1);
+  });
+
+  test('past FOLLOW_QUEUE_BOUND open seats a write gets no seat: the watermark goes invalid at once, and its items still publish when it completes', async () => {
+    const sent: Array<Record<string, unknown>> = [];
+    const f = new ShadowFollower({ reads: { pauseMs: 0, read: async () => { throw new Error('no reads'); }, close: async () => {} } as never, send: (l) => { sent.push(JSON.parse(l)); return true; }, rpc: async () => PLAN as never });
+    const seats = Array.from({ length: FOLLOW_QUEUE_BOUND }, () => f.pend([]));
+    const notDepth = () => sent.filter((l) => l.t !== 'depth');
+    expect(notDepth()).toEqual([]);
+    const over = f.pend([]);
+    expect(notDepth().map((l) => l.reason)).toEqual(['queue_overflow']);
+    expect(f.quietMark()).toBe(-1);
+    for (const fill of seats) fill([], 1);
+    await f.settle();
+    over([{ kind: 'relation', relation: 'pages', reason: 'pre_read_busy' }], 500);
+    over([{ kind: 'relation', relation: 'config', reason: 'pre_read_busy' }], 600);
+    await f.settle();
+    expect(sent.filter((l) => l.reason === 'relation_dirty').map((l) => [l.relation, l.committed_at])).toEqual([['pages', 500]]);
+    expect(f.idle()).toBe(true);
   });
 
   test('the quiet mark: no mark while a seat is open, and a mark is broken by any seat taken after it', () => {
