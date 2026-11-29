@@ -455,6 +455,8 @@ class PieceRunner {
       for (const { relation } of this.plan.relations) await this.copyRelation(relation);
       await this.countAll();
       await this.bindingCheck();
+      // The checks above can take a while; a Ctrl-C that arrived during them must not end as a published seed.
+      if (this.opts.signal?.aborted) throw this.stop('seed_interrupted', 'the seed stopped on Ctrl-C before it published seed.json', { phase: 'publishing', relation: null });
       const record = this.record();
       this.endRun(null);
       const path = seedRecordPath(this.opts.dir);
@@ -524,7 +526,7 @@ class PieceRunner {
       if (!hasCapability(this.primary, 'postgres_admin')) return null;
       const r = await this.piece('preflight', 'checking', async tx => (await tx.executeRaw<{ s: string }>(sql))[0]?.s ?? null)
         // silent-read-ok: pg_control_*() can need a privilege the role lacks; null is recorded as "restore detection off", not hidden
-        .catch((e: unknown) => { rethrowCapabilityRefusal(e); return null; });
+        .catch((e: unknown) => { rethrowCapabilityRefusal(e); if (e instanceof SeedStop) throw e; return null; });
       return r && r.ok ? r.value : null;
     };
     const systemIdentifier = await control('SELECT system_identifier::text AS s FROM pg_control_system()');
@@ -535,7 +537,7 @@ class PieceRunner {
     const gapUnknown: string[] = [];
     for (const t of gapCandidates) {
       const r = await this.piece('preflight', 'checking', async tx =>
-        (await digestQuery(tx)(`SELECT EXISTS (SELECT 1 FROM ${quoteIdent(t)}) AS e`))[0]?.e).catch(() => null);
+        (await digestQuery(tx)(`SELECT EXISTS (SELECT 1 FROM ${quoteIdent(t)}) AS e`))[0]?.e).catch((e: unknown) => { if (e instanceof SeedStop) throw e; return null; });
       if (!r || !r.ok) gapUnknown.push(t);
       else if (r.value === true || r.value === 't') gapTables.push(t);
     }
@@ -959,7 +961,11 @@ class PieceRunner {
       }
       effort.left -= 2;
       const mid = Math.ceil(rows.length / 2);
+      // Each half is committed and checkpointed on its own, so a stop between them loses nothing; without the check a
+      // large failing call would keep importing for a long time after Ctrl-C or the end of the budget.
+      this.stopIfDue('copying', relation);
       await this.importCall(relation, info, rel, rows.slice(0, mid), effort);
+      this.stopIfDue('copying', relation);
       await this.importCall(relation, info, rel, rows.slice(mid), effort);
       return;
     }

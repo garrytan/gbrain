@@ -22,7 +22,7 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { openRustStore } from '../src/core/rust-engine/store.ts';
 import { LATEST_SCHEMA_VERSION } from '../src/core/schema-migrations/latest.generated.ts';
 import { readPiece, runPieceSeed, SeedStop, type PieceSeedOptions, type PieceTarget } from '../src/shadow/seed-pieces.ts';
-import { readSeedIncomplete, readSeedProgress, seedProgressPath } from '../src/shadow/seed-progress.ts';
+import { progressShapeError, readSeedIncomplete, readSeedProgress, seedPartialView, seedProgressPath } from '../src/shadow/seed-progress.ts';
 import { readSeedRecord } from '../src/shadow/seed.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
 import { fillSeedFixture, primaryDigests } from './helpers/shadow-seed-fixture.ts';
@@ -310,5 +310,68 @@ describe('readPiece', () => {
     const limited = await readPiece(primary, plan, null, ['999999'], 5, 1 << 30);
     expect(limited.rows.length).toBe(5);
     expect(limited.truncated).toBe(false);
+  });
+});
+
+describe('preflight probes and read-only progress reads', () => {
+  withAddon('a preflight probe that cannot confirm its cancel stops the seed instead of going on to a piece', async () => {
+    await fillMany(2);
+    let stopped = 0;
+    // Piece 0 of the preflight is the catalog read; every later preflight piece is a probe.
+    for (const nth of [1, 2, 3]) {
+      const dir = tempDir();
+      let preflightPieces = 0;
+      let afterPreflight = 0;
+      const res = await seedOnce(dir, {
+        faults: {
+          inPiece: relation => {
+            if (relation !== 'preflight') { afterPreflight++; return; }
+            if (preflightPieces++ === nth) throw Object.assign(new Error('cancel not confirmed'), { cancelFailure: new Error('57014') });
+          },
+        },
+      }).catch(e => e);
+      if (preflightPieces <= nth) continue; // fewer probes than this index
+      stopped++;
+      expect(res).toBeInstanceOf(SeedStop);
+      expect((res as SeedStop).code).toBe('seed_piece_timeout');
+      expect((res as SeedStop).reason).toBe('cancel_unconfirmed');
+      expect(afterPreflight).toBe(0);
+    }
+    expect(stopped).toBeGreaterThan(0);
+  });
+
+  withAddon('a progress file of the right version with no body is corrupt for the read-only readers too', async () => {
+    const dir = tempDir();
+    writeFileSync(seedProgressPath(dir), JSON.stringify({ version: 1 }), { mode: 0o600 });
+    const r = readSeedProgress(dir, null, { keep: false });
+    expect(r.kind).toBe('corrupt');
+    expect(seedPartialView(dir, 'absent')?.state).toBe('orphaned');
+  });
+
+  withAddon('a Ctrl-C that arrives during the final checks stops the seed before seed.json is published', async () => {
+    await fillMany(2);
+    let events = 0;
+    await seedOnce(tempDir(), { onEvent: e => { if (e.kind === 'count') events++; } });
+    expect(events).toBeGreaterThan(0);
+    const dir = tempDir();
+    const ac = new AbortController();
+    let seen = 0;
+    const res = await seedOnce(dir, { signal: ac.signal, onEvent: e => { if (e.kind === 'count' && ++seen === events) ac.abort(); } }).catch(e => e);
+    expect(res).toBeInstanceOf(SeedStop);
+    expect((res as SeedStop).code).toBe('seed_interrupted');
+    expect(readSeedRecord(dir)).toBeNull();
+  });
+
+  test('a progress file whose intent holds the sort key of a long config key (2,050 characters) is still valid', () => {
+    const arity = new Map([['config', 1]]);
+    const progress = {
+      version: 1, seed_id: 'seed-x', started_at: '2026-11-29T00:00:00.000Z', primary_engine: 'pglite',
+      binding: { store: { dev: '1', ino: '2' }, primary: { brain: 'host' }, compat: 'c' },
+      relations: {}, values: {}, deferred: {}, uncertain: [],
+      intent: { relation: 'config', call: 1, rows: 1, last_key: ['k'.repeat(2050)], cursor_before: null, first_sort: 'ab'.repeat(2050) },
+      counts: {}, copy: { pieces: 0, longest_piece_ms: 0, runs: [] },
+    };
+    expect(progressShapeError(progress, arity)).toBeNull();
+    expect(progressShapeError(progress, null)).toBeNull();
   });
 });

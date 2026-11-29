@@ -14,7 +14,7 @@
  * The decoder is bounded (1 MiB) and strict: cursor values and counters are type-checked, unknown relations are
  * refused, and a file that fails any check is kept as evidence (renamed `.corrupt-<time>`), never deleted.
  */
-import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from 'node:fs';
+import { closeSync, existsSync, fsyncSync, lstatSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { flushDirectory } from '../core/fs-durable.ts';
 import type { ManagedStorageRecord } from './managed-gate.ts';
@@ -156,15 +156,17 @@ function keepAsEvidence(path: string, now: Date): string {
 
 const isCount = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v) && Number.isInteger(v) && v >= 0;
 const isText = (v: unknown): v is string => typeof v === 'string' && v.length <= 4096;
-const isKey = (v: unknown, arity: number): v is string[] => Array.isArray(v) && v.length === arity && v.every(isText);
+/** A key of `arity` parts, or of any length when `arity` is null (a caller that has no plan). */
+const isKey = (v: unknown, arity: number | null): v is string[] => Array.isArray(v) && (arity === null || v.length === arity) && v.every(isText);
 const isCounts = (v: unknown): v is Record<string, number> =>
   typeof v === 'object' && v !== null && !Array.isArray(v) && Object.entries(v).every(([k, n]) => k.length <= 128 && isCount(n));
 
 /**
  * Checks the shape of a decoded progress file against the plan's relations and key arities. Returns the reason it fails,
- * or null. Counters must be finite, non-negative whole numbers; keys must have their relation's arity.
+ * or null. Counters must be finite, non-negative whole numbers; keys must have their relation's arity. A read-only
+ * caller has no plan (`arity` is null): it checks every field but not the relation names or the key lengths.
  */
-export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number>): string | null {
+export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number> | null): string | null {
   if (typeof p !== 'object' || p === null) return 'not an object';
   const o = p as Partial<SeedProgress>;
   if (o.version !== SEED_PROGRESS_VERSION) return 'unknown version';
@@ -173,7 +175,7 @@ export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number
   if (!b || !b.store || !isText(b.store.dev) || !isText(b.store.ino) || !b.primary || !isText(b.primary.brain) || !isText(b.compat)) return 'missing binding';
   if (typeof o.relations !== 'object' || o.relations === null) return 'missing relations';
   for (const [name, r] of Object.entries(o.relations)) {
-    const n = arity.get(name);
+    const n = arity ? arity.get(name) : null;
     if (n === undefined) return `unknown relation ${name.slice(0, 64)}`;
     if (!r || !['pending', 'copying', 'done', 'absent'].includes(r.state)) return `bad state for ${name}`;
     if (r.upper !== null && !isKey(r.upper, n)) return `bad finish line for ${name}`;
@@ -184,12 +186,12 @@ export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number
   if (!isCounts(o.values)) return 'bad value losses';
   if (typeof o.deferred !== 'object' || o.deferred === null || !Object.values(o.deferred).every(isCounts)) return 'bad deferred counts';
   if (!Array.isArray(o.uncertain) || o.uncertain.length > 10_000
-    || !o.uncertain.every(u => u && arity.has(u.relation) && isCount(u.call) && isCount(u.rows) && ['replayed', 'witness', 'unknown'].includes(u.outcome))) return 'bad uncertain list';
+    || !o.uncertain.every(u => u && (arity ? arity.has(u.relation) : isText(u.relation)) && isCount(u.call) && isCount(u.rows) && ['replayed', 'witness', 'unknown'].includes(u.outcome))) return 'bad uncertain list';
   if (o.intent !== null) {
     const i = o.intent;
-    const n = i ? arity.get(i.relation) : undefined;
+    const n = i ? (arity ? arity.get(i.relation) : null) : undefined;
     if (!i || n === undefined || !isCount(i.call) || !isCount(i.rows) || !isKey(i.last_key, n)
-      || (i.cursor_before !== null && !isKey(i.cursor_before, n)) || (i.first_sort !== null && !/^[0-9a-f]{0,4096}$/.test(String(i.first_sort)))) return 'bad intent';
+      || (i.cursor_before !== null && !isKey(i.cursor_before, n)) || (i.first_sort !== null && !/^[0-9a-f]{0,16384}$/.test(String(i.first_sort)))) return 'bad intent';
   }
   if (typeof o.counts !== 'object' || o.counts === null) return 'bad counts';
   for (const c of Object.values(o.counts)) {
@@ -235,7 +237,7 @@ export function readSeedProgress(dir: string, arity: ReadonlyMap<string, number>
   } catch {
     return corrupt('damaged', 'not valid JSON');
   }
-  const why = arity ? progressShapeError(parsed, arity) : (parsed && (parsed as SeedProgress).version === SEED_PROGRESS_VERSION ? null : 'unknown version');
+  const why = progressShapeError(parsed, arity);
   if (why) return corrupt('damaged', why);
   return { kind: 'ok', progress: parsed as SeedProgress };
 }
@@ -277,7 +279,7 @@ export function writeDurable(path: string, text: string): void {
   if (existsSync(tmp)) unlinkSync(tmp);
   const fd = openSync(tmp, 'wx', 0o600);
   try {
-    writeSync(fd, text);
+    writeFileSync(fd, text); // writeSync can write only part of the text; this writes all of it
     fsyncSync(fd);
   } finally {
     closeSync(fd);
