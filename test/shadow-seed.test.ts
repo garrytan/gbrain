@@ -148,6 +148,15 @@ describe('shadow seed owner-only held flag', () => {
     await runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-b' });
     expect(held).toEqual(['seed-b']);
   });
+
+  test('a target that cannot hold refuses before any row is copied', async () => {
+    await fill();
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    const base = fakeTarget(PAGES_ONLY);
+    const target = { ...base, async holdOwnerOnly(): Promise<boolean> { throw new Error('this addon has no seedOwnerOnlyHeld'); } };
+    await expect(runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-c' })).rejects.toThrow('seedOwnerOnlyHeld');
+    expect(base.sent).toEqual({});
+  });
 });
 
 /** A store that records what it was sent, for tests that need no addon. */

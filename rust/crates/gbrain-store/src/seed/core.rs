@@ -80,12 +80,9 @@ fn import_source(tx: &mut dyn KvWrite, row: &Row, _: &mut Losses) -> Result<Outc
         purge_epoch: 0,
     };
     let stored = read_source(&*tx, &record.id)?;
-    // SQL holds when a source's new config is owner-only; a source that turns open in a follow batch was owner-only before.
-    if owner_only_config(&record.config)
-        || stored
-            .as_ref()
-            .is_some_and(|s| owner_only_config(&s.config))
-    {
+    // The sources trigger holds when the new config is owner-only, and only then: a source that turns open was held when
+    // it became owner-only (by the follow, or by the seed's copy of the primary's flag). A seed batch drops this hold.
+    if owner_only_config(&record.config) {
         crate::owner_only_marks::hold(tx)?;
     }
     if stored.is_some_and(|s| serde_json::to_value(&s).ok() == serde_json::to_value(&record).ok()) {

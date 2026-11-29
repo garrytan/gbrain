@@ -98,6 +98,9 @@ pub(crate) struct OwnerOnlySources {
     /// A row was marked owner-only when its origin was deleted (`owner_only_marks`), so the guard
     /// stays on.
     marked: bool,
+    /// A global mark is stored (`owner_only_marks::lineage_closed`): SQL reads lineage closed, so every concept and
+    /// question is owner-only.
+    closed: bool,
 }
 
 impl OwnerOnlySources {
@@ -111,6 +114,7 @@ impl OwnerOnlySources {
         Ok(Self {
             ids,
             marked: any_marked(read)?,
+            closed: crate::owner_only_marks::lineage_closed(read)?,
         })
     }
 
@@ -125,13 +129,17 @@ impl OwnerOnlySources {
     }
 
     /// `gbrain_owner_only_lineage_strict('pages', id)`: marked, held in an owner-only source, or a
-    /// concept or question with a `concept-provenance` input page in one. The `derivation_inputs`
-    /// walk has no table here.
+    /// concept or question with a `concept-provenance` input page in one, or any concept or question while
+    /// a global mark reads lineage closed (`gbrain_owner_only_lineage(t, id, 'closed')`). The
+    /// `derivation_inputs` walk has no table here.
     pub(crate) fn lineage_strict(&self, read: &dyn KvRead, page: &PageRecord) -> Result<bool> {
         if is_marked(read, page.id)? || self.holds(&page.source_id) {
             return Ok(true);
         }
         if matches!(page.page_type.as_str(), "concept" | "question") {
+            if self.closed {
+                return Ok(true);
+            }
             for input in concept_inputs(read, page)? {
                 if self.holds(&input.source_id) {
                     return Ok(true);

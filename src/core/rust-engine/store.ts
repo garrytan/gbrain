@@ -277,7 +277,11 @@ export async function openRustStore(addon: object, databasePath: string): Promis
   return {
     brain,
     importRelation: (seedId, relation, rows, digests) => call('importRelation', () => brain.importRelation(seedId, relation, rows, digests ?? null)),
-    holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => brain.seedOwnerOnlyHeld(seedId)),
+    holdOwnerOnly: seedId => call('seedOwnerOnlyHeld', () => {
+      // An addon built before the held record cannot copy it: refuse by name rather than seed a store that reads open.
+      if (typeof brain.seedOwnerOnlyHeld !== 'function') throw new Error('this addon has no seedOwnerOnlyHeld: install the addon built with this gbrain');
+      return brain.seedOwnerOnlyHeld(seedId);
+    }),
     replaceRelationRows: (seedId, relation, generation, keys, rows, digests) =>
       call('replaceRelationRows', () => brain.replaceRelationRows(seedId, relation, generation, keys, rows, digests)),
     replaceInterval: (seedId, relation, generation, lo, hi, rows, digests) =>

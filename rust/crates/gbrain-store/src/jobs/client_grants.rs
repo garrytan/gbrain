@@ -423,7 +423,12 @@ impl Store {
             let Some(mut record) = read_source(&*tx, id)? else {
                 return Ok(false);
             };
+            // The sources trigger holds when the new config is owner-only; a source that turns open was owner-only before.
+            let was_owner_only = crate::owner_only::owner_only_config(&record.config);
             record.config = config.clone();
+            if was_owner_only || crate::owner_only::owner_only_config(&record.config) {
+                crate::owner_only_marks::hold(tx)?;
+            }
             put_json(tx, &source_key(id), &record)?;
             Ok(true)
         })

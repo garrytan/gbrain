@@ -259,6 +259,8 @@ impl Store {
         check_seed_id(seed_id)?;
         self.write_as(seed_trust(), |tx| {
             let mut manifest = claim(tx, seed_id)?;
+            // The primary's flag decides whether the seed holds (`seed_owner_only_held`, called before any row), not a row.
+            let held_before = crate::owner_only_marks::held(&*tx)?;
             let mut result = ImportResult::default();
             let mut losses = Losses::default();
             let mut unmapped = BTreeSet::new();
@@ -279,6 +281,9 @@ impl Store {
                         losses.add(reason);
                     }
                 }
+            }
+            if !held_before {
+                crate::owner_only_marks::drop_seed_row_hold(tx)?;
             }
             let counts = manifest.relations.entry(relation.to_owned()).or_default();
             counts.imported += result.imported;

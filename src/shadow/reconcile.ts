@@ -13,7 +13,10 @@
  * coverage and was wrong. A pass that repaired everything restores the watermark by naming the time it started; the
  * child settles only the obligations older than that (follow-child.ts). A relation whose rewrite displaced rows
  * (the store moved a row off a natural key another row took) is marked dirty for another pass and is not restored by
- * this one. Not done: reconcile does not fingerprint-check the `facts` rows it rewrites, and it cannot see drift that
+ * this one. The owner-only held flag is a catalog comment no row shows: a pass over `owner_only_marks` or `sources` reads it
+ * and, when the store does not hold yet, holds it and counts one repaired row of `owner_only_marks`. A login whose reads of
+ * `owner_only_marks` row-level security limits leaves the marks unrepaired (`owner_only_marks_unreadable`): what it cannot
+ * see is not proof of a delete. Not done: reconcile does not fingerprint-check the `facts` rows it rewrites, and it cannot see drift that
  * begins on the Rust side after an import (the digests it compares are the ones the store was given).
  *
  * A full pass saves its progress (`reconcile/progress.json`) after every interval. A process that closes in the middle
@@ -36,7 +39,7 @@ import { nextGeneration, type ShadowFollower } from './follower.ts';
 import { primaryTables } from './seed-gaps.ts';
 import { ACTIVE_REFRESH_STATES_SQL } from '../core/persistence/worktree-refresh-schema.ts';
 import type { ReadSource } from './read-pool.ts';
-import { readSeedRecord, relationRead } from './seed.ts';
+import { ownerOnlyMarksUnreadable, primaryOwnerOnlyHeld, readSeedRecord, relationRead } from './seed.ts';
 import { readEpoch } from './evidence-epoch.ts';
 
 export const RECONCILE_INTERVAL_ROWS = 500;
@@ -336,9 +339,23 @@ export class Reconciler {
         if (!tables.has(rp.relation)) { settled.push(rp.relation); done.add(rp.relation); continue; }
         const read = await this.read((tx) => relationRead(tx, rp.relation, rp.key));
         if (sortKeyUnsupported(read.key)) { verified = false; done.add(rp.relation); save(null); continue; }
+        // A login whose reads of the marks row-level security limits sees only some of them: a mark it cannot see would read
+        // as deleted and be erased from the store. The pass leaves the marks as they are, is not verified, and says why.
+        if (rp.relation === 'owner_only_marks' && await this.read((_, query) => ownerOnlyMarksUnreadable(query))) {
+          verified = false; rec.error ??= 'owner_only_marks_unreadable'; done.add(rp.relation); save(null); continue;
+        }
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
         const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
+        // The held flag is a catalog comment no row shows, so no digest above sees it: a pass over the marks or the sources
+        // (a source made owner-only and open again in one transaction leaves only the flag) reads it too.
+        if ((rp.relation === 'owner_only_marks' || rp.relation === 'sources') && await this.read((_, query) => primaryOwnerOnlyHeld(query)) && await this.o.rpc<boolean>('holdOwnerOnly', {}, 30_000)) {
+          rec.repaired_rows += 1;
+          rec.repaired_by_relation.owner_only_marks = (rec.repaired_by_relation.owner_only_marks ?? 0) + 1;
+          if (validAtStart) rec.follower_misses += 1;
+          countsSaved = false;
+          save(lastCursor);
+        }
         if (displaced > 0) { verified = false; this.markDirty(rp.relation); } else settled.push(rp.relation);
         const [k] = read.key;
         if (kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type)) {

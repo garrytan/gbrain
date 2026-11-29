@@ -30,16 +30,24 @@ new store directory: `gbrain engine shadow stop --delete`, then `gbrain engine s
 
 ### The owner-only held flag and a store seeded by older code
 
-SQL's held flag is a catalog comment on `owner_only_marks`, so a mark or owner-only source that set it can be gone with
-no row to show it. In its snapshot the seed reads that comment (`OWNER_ONLY_HELD`) and, when it is set, calls
-`holdOwnerOnly(seedId)` (napi `seedOwnerOnlyHeld`), which claims the store like an import (another seed's store is
-refused `invalid_state`) and writes the held record. The replay copy runs `gbrain_owner_only_hold()` on each SQL copy.
-`seed.json` gains no field.
+SQL's held flag is a catalog comment on `owner_only_marks`, set by a trigger when a source gains an owner-only config or
+a mark is written, and never cleared. A mark or owner-only source that set it can be gone with no row to show it, so
+the store takes its held state from the comment alone. Before it copies any row, the seed reads the comment
+(`OWNER_ONLY_HELD`) and, when it is set, calls `holdOwnerOnly(seedId)` (napi `seedOwnerOnlyHeld`), which claims the
+store like an import (another seed's store is refused `invalid_state`) and writes the held record. An addon without
+`seedOwnerOnlyHeld` refuses here, before any row is copied. The rows the seed imports do not hold the store: a batch
+that finds the store not held removes the held record its rows wrote, so a restored owner-only source, or a mark, that
+the primary never flagged does not hold the store. A follow batch holds the store when it writes what SQL's trigger
+holds for (a source whose new config is owner-only, a mark). A relation digest does not cover the comment, so a full
+reconcile pass over `owner_only_marks` or `sources` reads it again and, when the primary holds and the store does not
+(the follower missed a source that was owner-only for a moment), holds the store and counts one repaired row of
+`owner_only_marks`. The replay copy runs `gbrain_owner_only_hold()` on each SQL copy. `seed.json` gains no field.
 
-A new seed writes the stamp `M owner_only_mirror`, which says the store keeps global marks and the held record. A seeded
-store without the stamp was seeded by code that dropped them, so `owner_only_mark_state` reports `closed` and `held` as
-true for it, and the reads that depend on them refuse: reseed it. Page reads are not affected. A store that no seed
-made has no manifest and no stamp rule.
+A new seed writes the record `M owner_only_mirror`, which says the store keeps global marks and the held record. A seeded
+store without it was seeded by code that dropped them, so `owner_only_mark_state` reports `closed` and `held` as true for
+it, and the read guard treats it as held and closed (every concept and question counts as owner-only lineage, as
+under a global mark): reseed it. Page reads that no lineage rule touches are not affected. A store that no seed made has
+no manifest and no record rule.
 
 ## The command and `seed.json`
 
@@ -100,7 +108,7 @@ keyset batches in key order. The relations come in groups, each in its own file 
 | `slug_aliases`, `page_aliases` | the alias; a derived page alias (`declared`, `subject`) keeps `case_sensitive` and `alias_text` | a held alias is skipped |
 | `facts` | the fact, its tier, its write receipt and its embedding | an id already held is skipped |
 | `takes` | the take, its tier and origin, its write receipt and its row key | `claim_rev` starts at 0. The vector is kept only when it is current (hash equals the md5 of the claim, model and `embedded_at` set) |
-| `owner_only_marks` | the mark of a page, and every `('*', name)` mark as a global mark (`M owner_only_mark/global/<name>`) | a mark on any other table is dropped (`owner_only_mark_not_a_page`) but holds the brain. `owner_only_mark_state` reads `rowSecurity` from the `row_security` global mark and `closed` from any other global mark (`unguarded`, or a name this build does not know, as SQL's read mode closes lineage reads on any `'*'` mark). Every mark, owner-only source and global mark the seed or the follow stores also writes a sticky `M owner_only_mark/held` record (nothing removes it), so `held` stays true as SQL's flag does; the follow removes a global mark when the primary drops it. A source the follow turns open keeps the brain held. The page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
+| `owner_only_marks` | the mark of a page, and every `('*', name)` mark as a global mark (`M owner_only_mark/global/<name>`) | a mark on any other table is dropped (`owner_only_mark_not_a_page`) but holds the brain. `owner_only_mark_state` reads `rowSecurity` from the `row_security` global mark and `closed` from any other global mark (`unguarded`, or a name this build does not know, as SQL's read mode closes lineage reads on any `'*'` mark). A sticky `M owner_only_mark/held` record (nothing removes it) keeps `held` true as SQL's flag does: the seed writes it from the primary's catalog flag only, and the follow writes it for each mark and owner-only source it stores (see "The owner-only held flag" above); the follow removes a global mark when the primary drops it. A source the follow turns open keeps the brain held. A reconcile whose login cannot read every mark (`gbrain_owner_only_marks_denied('r')` is true on the primary) leaves `owner_only_marks` unrepaired and the pass unverified (`owner_only_marks_unreadable`): a mark row-level security hides from it is not a delete. The page need not exist (a hard delete leaves the mark), and the page id counter is raised past the marked id so no new page takes it |
 | `slug_rename_history` | the old-to-new pair | alias rows are not touched |
 | `fact_withdrawals` | the withdrawal, with the primary's `fact_hash` and `withdrawn_at` | the hash is not computed again |
 | `page_purges` | the purge tombstone (slug, request id, time) | |

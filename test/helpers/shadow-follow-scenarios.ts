@@ -10,6 +10,7 @@ import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import type { BrainEngine } from '../../src/core/engine.ts';
 import type { RustAddon } from '../../src/core/rust-engine/addon-loader.ts';
+import type { RustStore } from '../../src/core/rust-engine/store.ts';
 import { FollowChild } from '../../src/shadow/follow-child.ts';
 import * as followStatus from '../../src/shadow/follow-status.ts';
 import { buildFollowStatus, readFollowerFile, readPasses } from '../../src/shadow/follow-status.ts';
@@ -264,6 +265,57 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
         expect(status(r).reconcile.consecutive_clean_full_passes).toBe(2);
       } finally { await r.close(); }
+    }, 90_000);
+
+    test('a held flag the follower never saw is held by the next pass over the marks and counted as a follower miss', async () => {
+      const r = await rig();
+      const held = async () => (await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held;
+      try {
+        expect(await held()).toBe(false);
+        // The flag is a catalog comment: an owner-only state that came and went before the follower read leaves only it.
+        await ctx.primary().executeRaw('SELECT gbrain_owner_only_hold()');
+        const dirty = await r.reconciler.run('dirty', ['owner_only_marks']);
+        expect(dirty.error).toBeUndefined();
+        expect(dirty.repaired_by_relation).toEqual({ owner_only_marks: 1 });
+        expect(await held()).toBe(true);
+        const full = await r.reconciler.run('full');
+        expect(full.error).toBeUndefined();
+        expect(full.repaired_rows).toBe(0);
+        expect(await held()).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a full pass holds a store whose held flag was lost', async () => {
+      const r = await rig();
+      try {
+        await ctx.primary().executeRaw('SELECT gbrain_owner_only_hold()');
+        const pass = await r.reconciler.run('full');
+        expect(pass.error).toBeUndefined();
+        expect(pass.repaired_by_relation).toEqual({ owner_only_marks: 1 });
+        expect(pass.follower_misses).toBe(1);
+        expect((await (r.store as unknown as RustStore).brain.ownerOnlyMarkState()).held).toBe(true);
+      } finally { await r.close(); }
+    }, 90_000);
+
+    test('a pass whose login cannot read every mark leaves the stored marks and is not verified', async () => {
+      const r = await rig();
+      const primary = ctx.primary();
+      const state = async () => await (r.store as unknown as RustStore).brain.ownerOnlyMarkState();
+      const [{ def }] = await primary.executeRaw<{ def: string }>("SELECT pg_get_functiondef('gbrain_owner_only_marks_denied(text)'::regprocedure) AS def");
+      try {
+        await primary.executeRaw("INSERT INTO owner_only_marks (row_table, row_id) VALUES ('*', 'unguarded')");
+        expect((await r.reconciler.run('dirty', ['owner_only_marks'])).error).toBeUndefined();
+        expect((await state()).closed).toBe(true);
+        // Row-level security now hides the mark from this login: it reads as gone, though the primary still has it.
+        await primary.executeRaw("CREATE OR REPLACE FUNCTION gbrain_owner_only_marks_denied(p_cmd TEXT) RETURNS boolean LANGUAGE sql STABLE AS 'SELECT true'");
+        await primary.executeRaw("DELETE FROM owner_only_marks WHERE row_table = '*'");
+        const pass = await r.reconciler.run('full');
+        expect(pass.error).toBe('owner_only_marks_unreadable');
+        expect((await state()).closed).toBe(true);
+      } finally {
+        await primary.executeRaw(def);
+        await r.close();
+      }
     }, 90_000);
 
     test('each interval is its own short read, and nothing talks to the store while a read is open', async () => {

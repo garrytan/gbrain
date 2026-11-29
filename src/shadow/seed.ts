@@ -133,6 +133,26 @@ const PROJECTION_JOB_COLUMNS = [
 
 /** The owner-only held flag (migration v322): a comment on `owner_only_marks`. False on a primary with no such table. */
 const OWNER_ONLY_HELD_SQL = "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_description d WHERE d.objoid = pg_catalog.to_regclass('public.owner_only_marks') AND d.classoid = 'pg_catalog.pg_class'::pg_catalog.regclass AND d.objsubid = 0 AND d.description = $1)::text AS held";
+
+/**
+ * Whether the primary's owner-only held flag is set. No row shows it, so neither a follow apply nor a relation digest
+ * can carry it: the seed reads it once, and every reconcile pass over `owner_only_marks` reads it again.
+ */
+export async function primaryOwnerOnlyHeld(query: SeedQuery): Promise<boolean> {
+  return (await query(OWNER_ONLY_HELD_SQL, [OWNER_ONLY_HELD]))[0]?.held === 'true';
+}
+
+/**
+ * Whether this login's reads of `owner_only_marks` are incomplete (row-level security limits them; v322
+ * `gbrain_owner_only_marks_denied('r')`), so a mark missing from what it reads may still exist. False on a primary that
+ * has no such check.
+ */
+export async function ownerOnlyMarksUnreadable(query: SeedQuery): Promise<boolean> {
+  const [check] = await query("SELECT (pg_catalog.to_regprocedure('public.gbrain_owner_only_marks_denied(text)') IS NOT NULL)::text AS present");
+  if (check?.present !== 'true') return false;
+  return (await query("SELECT public.gbrain_owner_only_marks_denied('r')::text AS denied"))[0]?.denied === 'true';
+}
+
 const TERMINAL_JOB_STATUSES = ['completed', 'failed', 'dead', 'cancelled'];
 
 /**
@@ -189,6 +209,9 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
     await query('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
     await query(DIGEST_SESSION_SETTINGS);
     const tables = new Set(await primaryTables(query));
+    // The held flag is a catalog comment no row shows: a mark or owner-only source that set it may be gone. Copied before
+    // any row, so an addon that cannot hold refuses before the store is half seeded.
+    if (await primaryOwnerOnlyHeld(query)) await target.holdOwnerOnly(seedId);
 
     const relations: Record<string, SeedRelationRecord> = {};
     const values: Record<string, number> = {};
@@ -219,9 +242,6 @@ export async function runSeed(primary: BrainEngine, target: SeedTarget, opts: Se
       }
       rec.unmapped_columns = [...unmapped].sort();
     }
-
-    // The held flag is a catalog comment no row shows: a mark or owner-only source that set it may be gone.
-    if ((await query(OWNER_ONLY_HELD_SQL, [OWNER_ONLY_HELD]))[0]?.held === 'true') await target.holdOwnerOnly(seedId);
 
     const gaps = await countSeedGaps(plan, query);
     const notCopied: SeedRecord['losses']['not_copied'] = [];
