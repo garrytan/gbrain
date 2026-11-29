@@ -264,12 +264,6 @@ export async function listDeadFactsAbsorbJobsByKeys(tx: Raw, keys: readonly stri
   return rows.map(factsAbsorbRow);
 }
 
-const SUBSTANTIVE = `NOT COALESCE(status IN ('waiting', 'delayed', 'waiting-children', 'paused') OR (status = 'active' AND lock_until > now())
-  OR (status = 'completed' AND (result->>'skipped' = 'true' OR (result->>'stopped_on' = 'usage_limit' AND result->>'reason' IN ('writer_pending', 'timeout')))), false)`;
-const LIMITED = `COALESCE(status = 'completed' AND result->>'status' = 'partial' AND result->>'stopped_on' = 'usage_limit'
-  AND COALESCE(result->>'reason', '') NOT IN ('writer_pending', 'timeout'), false)`;
-const LANDED = `COALESCE((result->>'added')::numeric, 0) + COALESCE((result->>'modified')::numeric, 0) + COALESCE((result->>'deleted')::numeric, 0) > 0`;
-
 /**
  * GST-3452: the newest sync job of a source, plus, when `$2` (the fail age's start) is given, the newest limited run since then
  * that landed pages and the newest run since then that ended any other way. Queued, running (live job lock) and skipped jobs,
@@ -279,8 +273,12 @@ const LAST_SYNC_JOB_SQL = `WITH jobs AS (SELECT id, status, result, created_at, 
     FROM minion_jobs WHERE name='sync'
       AND (COALESCE(data->>'sourceId', data->>'source_id')=$1 OR (COALESCE(data->>'sourceId', data->>'source_id') IS NULL
         AND (data->>'repoPath' IS NULL AND $1='default' OR data->>'repoPath'=(SELECT local_path FROM sources WHERE id=$1))))),
-  chain AS (SELECT max(created_at) FILTER (WHERE ${LIMITED} AND ${LANDED}) AS landed_created, max(at) FILTER (WHERE ${LIMITED} AND ${LANDED}) AS landed_at,
-      max(created_at) FILTER (WHERE ${SUBSTANTIVE} AND NOT (${LIMITED})) AS broken_created
+  chain AS (SELECT max(created_at) FILTER (WHERE COALESCE(status = 'completed' AND result->>'status' = 'partial' AND result->>'stopped_on' = 'usage_limit'
+  AND COALESCE(result->>'reason', '') NOT IN ('writer_pending', 'timeout'), false) AND COALESCE((result->>'added')::numeric, 0) + COALESCE((result->>'modified')::numeric, 0) + COALESCE((result->>'deleted')::numeric, 0) > 0) AS landed_created, max(at) FILTER (WHERE COALESCE(status = 'completed' AND result->>'status' = 'partial' AND result->>'stopped_on' = 'usage_limit'
+  AND COALESCE(result->>'reason', '') NOT IN ('writer_pending', 'timeout'), false) AND COALESCE((result->>'added')::numeric, 0) + COALESCE((result->>'modified')::numeric, 0) + COALESCE((result->>'deleted')::numeric, 0) > 0) AS landed_at,
+      max(created_at) FILTER (WHERE NOT COALESCE(status IN ('waiting', 'delayed', 'waiting-children', 'paused') OR (status = 'active' AND lock_until > now())
+  OR (status = 'completed' AND (result->>'skipped' = 'true' OR (result->>'stopped_on' = 'usage_limit' AND result->>'reason' IN ('writer_pending', 'timeout')))), false) AND NOT (COALESCE(status = 'completed' AND result->>'status' = 'partial' AND result->>'stopped_on' = 'usage_limit'
+  AND COALESCE(result->>'reason', '') NOT IN ('writer_pending', 'timeout'), false))) AS broken_created
     FROM jobs WHERE $2::timestamptz IS NOT NULL AND at >= $2::timestamptz)
 SELECT j.id AS job_id, j.status, j.result->>'status' AS result_status, j.result->>'failedFiles' AS failed_files, j.result->'partial_causes' AS partial_causes,
     (j.status='active' AND j.lock_until > now()) AS live, j.started_at, j.at,

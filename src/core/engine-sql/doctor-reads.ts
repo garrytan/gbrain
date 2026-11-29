@@ -86,21 +86,39 @@ export interface ContextualCoverageCounts { chunker_drift: number; unsealed: num
  */
 export const PAGES_SAFE_CHUNKS_FILTER = 'pages.chunker_version >= 4';
 
-export function contextualCoverageSql(scoped: boolean): string {
-  return `SELECT
+const CONTEXTUAL_COVERAGE_SQL = {
+  unscoped: `SELECT
          COUNT(*) FILTER (WHERE page_kind = 'markdown' AND chunker_version < $1)::int AS chunker_drift,
          -- #5004/#5247: pages of every kind the safe-chunk fence withholds from
          -- every remote read. Counted separately from drift: the chunker version
          -- may move past the fence floor, and only the fence has this consequence.
-         COUNT(*) FILTER (WHERE NOT (${PAGES_SAFE_CHUNKS_FILTER}))::int AS unsealed,
-         COUNT(*) FILTER (WHERE page_kind = 'code' AND NOT (${PAGES_SAFE_CHUNKS_FILTER}))::int AS unsealed_code,
+         COUNT(*) FILTER (WHERE NOT (pages.chunker_version >= 4))::int AS unsealed,
+         COUNT(*) FILTER (WHERE page_kind = 'code' AND NOT (pages.chunker_version >= 4))::int AS unsealed_code,
          -- #4009 belt+braces: extract receipts are audit artifacts stamped
          -- mode 'none' at write time, but a reindex DB fallback can clear
          -- the stamp — never count them as "never evaluated".
          COUNT(*) FILTER (WHERE page_kind = 'markdown' AND contextual_retrieval_mode IS NULL AND type <> 'extract_receipt')::int AS mode_null
        FROM pages
        WHERE deleted_at IS NULL
-         ${scoped ? 'AND source_id = ANY($2::text[])' : ''}`;
+         `,
+  scoped: `SELECT
+         COUNT(*) FILTER (WHERE page_kind = 'markdown' AND chunker_version < $1)::int AS chunker_drift,
+         -- #5004/#5247: pages of every kind the safe-chunk fence withholds from
+         -- every remote read. Counted separately from drift: the chunker version
+         -- may move past the fence floor, and only the fence has this consequence.
+         COUNT(*) FILTER (WHERE NOT (pages.chunker_version >= 4))::int AS unsealed,
+         COUNT(*) FILTER (WHERE page_kind = 'code' AND NOT (pages.chunker_version >= 4))::int AS unsealed_code,
+         -- #4009 belt+braces: extract receipts are audit artifacts stamped
+         -- mode 'none' at write time, but a reindex DB fallback can clear
+         -- the stamp — never count them as "never evaluated".
+         COUNT(*) FILTER (WHERE page_kind = 'markdown' AND contextual_retrieval_mode IS NULL AND type <> 'extract_receipt')::int AS mode_null
+       FROM pages
+       WHERE deleted_at IS NULL
+         AND source_id = ANY($2::text[])`,
+} as const;
+
+export function contextualCoverageSql(scoped: boolean): string {
+  return scoped ? CONTEXTUAL_COVERAGE_SQL.scoped : CONTEXTUAL_COVERAGE_SQL.unscoped;
 }
 
 /**

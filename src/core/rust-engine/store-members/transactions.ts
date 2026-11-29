@@ -205,8 +205,10 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
   const previous = engine._savepoints;
   let finished!: () => void;
   engine._savepoints = new Promise<void>((resolve) => { finished = resolve; });
-  await previous.catch(() => undefined);
+  // Counted from the call, its wait for a sibling included: the transaction never commits while it is pending.
+  scope.pendingChildren++;
   try {
+    await previous.catch(() => undefined);
     if (scope.ended) throw mapStoreError({ code: 'store_closed' }, { member: 'transaction' });
     const settings = new Map(scope.settings);
     const trust: Array<string | null> = await storeCall({ member: 'transaction' }, () => brain.readWriteTrust([...TRUST_SETTINGS]));
@@ -216,17 +218,31 @@ async function savepoint<T>(engine: BoundEngine, brain: StoreBrain, fn: Transact
       try {
         value = await fn(asEngine(boundEngine(engine, scope, held)));
       } catch (error) {
-        await brain.rollbackSavepoint(depth).catch(() => undefined);
+        try {
+          await brain.rollbackSavepoint(depth);
+        } catch (rollbackError) {
+          // The store refused to roll back (a nested savepoint is still open, for one): the failed savepoint's writes are
+          // still in the transaction, so it must not commit. The caller still gets the original error.
+          scope.savepointRollbackFailed ??= rollbackError;
+        }
         // ROLLBACK TO SAVEPOINT restores the settings too; a name first set inside reads '' (its placeholder stays).
         scope.settings.clear();
         for (const [name, kept] of settings) scope.settings.set(name, kept);
         await brain.applyWriteTrust([...TRUST_SETTINGS], trust.map((value) => value ?? '')).catch(() => undefined);
         throw error;
       }
-      await storeCall({ member: 'transaction' }, () => brain.releaseSavepoint(depth));
+      try {
+        await storeCall({ member: 'transaction' }, () => brain.releaseSavepoint(depth));
+      } catch (releaseError) {
+        // A refused release (a nested savepoint is still open, for one) leaves this savepoint's writes in the transaction
+        // with its caller told it failed: the transaction must not commit them.
+        scope.savepointRollbackFailed ??= releaseError;
+        throw releaseError;
+      }
       return value;
     });
   } finally {
+    scope.pendingChildren--;
     finished();
   }
 }

@@ -20,7 +20,7 @@ export const countOrphanEventProjections: Member<'countOrphanEventProjections'> 
 // (rust/crates/gbrain-store/src/cli_reads/doctor.rs, rust/docs/store/cli-reads-doctor.md). `[]` names no source.
 
 export const countContextualCoverage: Member<'countContextualCoverage'> = async (brain, chunkerVersion, sourceIds) => {
-  const row = await storeCall({ member: 'countContextualCoverage' }, () => brain.countContextualCoverage(chunkerVersion, sourceIds ? [...sourceIds] : undefined));
+  const row = await storeCall<Record<'chunker_drift' | 'unsealed' | 'unsealed_code' | 'mode_null', number | string>>({ member: 'countContextualCoverage' }, () => brain.countContextualCoverage(chunkerVersion, sourceIds ? [...sourceIds] : undefined));
   return { chunker_drift: Number(row.chunker_drift), unsealed: Number(row.unsealed), unsealed_code: Number(row.unsealed_code), mode_null: Number(row.mode_null) };
 };
 
