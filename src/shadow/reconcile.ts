@@ -316,6 +316,7 @@ export class Reconciler {
     const startedAt = new Date().toISOString();
     const rec: PassRecord = { id: `pass-${startedAt.replace(/[-:.]/g, '')}-${randomUUID().slice(0, 4)}`, kind, started_at: startedAt, finished_at: startedAt, repaired_rows: 0, repaired_by_relation: {}, follower_misses: 0 };
     let verified = true;
+    let displacedRows = false; // a rewrite moved rows aside: this pass cannot vouch for them (restore_displaced)
     let repairFailed = false;
     let probeFailed = false;
     let passStart = Date.now();
@@ -403,7 +404,7 @@ export class Reconciler {
         const from = cursor?.relation === rp.relation ? cursor : null;
         cursor = null;
         const displaced = await this.relation(rp, read, validAtStart, rec, from, (lo, after, displaced) => save({ relation: rp.relation, lo, after, displaced }), () => { countsSaved = false; save(lastCursor); });
-        if (displaced > 0) { verified = false; this.markDirty(rp.relation); } else settled.push(rp.relation);
+        if (displaced > 0) { verified = false; displacedRows = true; this.markDirty(rp.relation); } else settled.push(rp.relation);
         const [k] = read.key;
         if (kind === 'full' && read.key.length === 1 && k!.name === 'id' && ['smallint', 'integer', 'bigint'].includes(k!.type)) {
           const [row] = await this.read((_, query) => query(`SELECT max("id")::text AS m FROM ${quoteIdent(rp.relation)}`));
@@ -464,10 +465,14 @@ export class Reconciler {
     // pass for facts or purge tombstones does, because those rows are what it checks.
     // A full pass whose restore the child acknowledged hands its basis over: the session's verified point.
     const restored: RestoreOutcome = repairFailed || probeFailed ? 'skipped' : await this.restore(kind, passStart, verified, settled);
+    // Whether a retry is due is decided before the restore code lands in the record: rows moved aside alone do not start one.
+    const retryDue = retryEligible(rec, restored);
     // A full pass that did not restore coverage is not a clean pass: a fixed code in its record keeps it out of the clean streak (follow-status.ts).
-    if (resumable && restored !== 'valid' && restored !== 'skipped') rec.error ??= `restore_${restored}`;
+    // A skipped restore has a code only for displaced rows; a sort key that cannot be verified stays error-free (a named open loss).
+    const restoreCode = restored === 'skipped' ? (displacedRows ? 'displaced' : null) : restored === 'valid' ? null : restored;
+    if (resumable && restoreCode) rec.error ??= `restore_${restoreCode}`;
     if (kind === 'full' && basis !== null && (restored === 'valid' || restored === 'invalid')) this.o.onBasis?.(basis);
-    if (resumable) { this.progressBasis = null; this.planFullRetry(retryEligible(rec, restored)); } // finished (or failed): no pass in progress
+    if (resumable) { this.progressBasis = null; this.planFullRetry(retryDue); } // finished (or failed): no pass in progress
     rec.finished_at = new Date().toISOString();
     // The record first, then the resume point: removed only once the record landed. A record that could not be
     // appended and holds a repair or miss (its own, or one it continued) leaves the counts in the resume point instead,
