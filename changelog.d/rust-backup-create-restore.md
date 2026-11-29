@@ -9,3 +9,5 @@ A Rust brain can be backed up while it is in use and restored into a new, empty 
 - A Rust brain over the 8 GiB archive cap, or in a flat or symlinked layout, is refused with `backup_too_large` or `unmanaged_database_path` and pointed at the physical-copy runbook, which now covers the Rust folder layout (copy `FORMAT` and `records.redb`, never the owner socket).
 
 PGLite backups are unchanged. Postgres brains still use `pg_dump` and `pg_restore`.
+
+<!-- public-surface: no-behavior-change: additive only; the backup help text gains the verify-store subcommand and a fuller create description, and no existing command, flag or exit code changes -->
