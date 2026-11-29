@@ -15,6 +15,7 @@ import { loadConfigFileOnly, saveConfig, type GBrainConfig } from '../config.ts'
 import { resolveServeGbrainCommand } from '../serve-service.ts';
 import type { ServiceDefinition } from './plan.ts';
 import { swapRefusal } from './refusals.ts';
+import { swapSourceKind } from './source.ts';
 import type { OperationError } from '../ops/contract.ts';
 import type { ServedProbeReason, ServedProbeVerdict } from './served-probe.ts';
 
@@ -81,7 +82,9 @@ function savedRoutePath(r: SavedRoute): string {
 export function switchAuthority(store: string, saved?: SavedRoute, beforePublish?: (previous: PreviousAuthority) => void): PreviousAuthority {
   const file = loadConfigFileOnly();
   if (!file) throw new Error('no config file to switch');
-  const previous: PreviousAuthority = { engine: String(file.engine ?? 'pglite'), database_path: String(file.database_path ?? '') };
+  // A config with a database_url and no engine is a Postgres brain (swapSourceKind), so record it as one: a resume and
+  // a restore reopen what the brain was, never an empty PGLite.
+  const previous: PreviousAuthority = { engine: swapSourceKind(file), database_path: String(file.database_path ?? '') };
   const next: Record<string, unknown> = { ...file, engine: 'rust', database_path: resolve(store) };
   if (file.database_url) {
     if (!saved) throw new Error('the config file holds a database_url and the switch has nowhere to keep it');
