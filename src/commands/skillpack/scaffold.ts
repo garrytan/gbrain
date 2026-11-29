@@ -32,7 +32,7 @@ import { VERSION } from '../../version.ts';
 import { findGbrainOrDie, resolveWorkspace } from './shared.ts';
 import { consentGate } from '../../core/consent-cli.ts';
 import { sharedTokenNotice, writeExposureNotice } from '../../core/grants/shared-exposure.ts';
-import { botHarnessForWorkspace } from '../shared-exposure-local.ts';
+import { botHarnessForWorkspace, exposureServesVia } from '../shared-exposure-local.ts';
 
 export async function cmdScaffold(args: string[]): Promise<void> {
   // Harness lane (cathedral-7): `--harness <h>` installs a persona-curated
@@ -40,7 +40,7 @@ export async function cmdScaffold(args: string[]): Promise<void> {
   if (args.some(a => a === '--harness' || a.startsWith('--harness='))) {
     const i = args.indexOf('--harness');
     const harness = i >= 0 ? args[i + 1] : args.find(a => a.startsWith('--harness='))!.slice('--harness='.length);
-    if (!args.includes('--help') && !args.includes('-h')) writeExposureNotice(sharedTokenNotice({ kind: 'stdio', harness: harness ?? '' }, { harness }));
+    if (!args.includes('--help') && !args.includes('-h')) writeExposureNotice(sharedTokenNotice({ kind: 'stdio', harness: harness ?? '' }, { harness, serves: exposureServesVia() }));
     const { cmdScaffoldHarness } = await import('./harness.ts');
     await cmdScaffoldHarness(args);
     return;
@@ -97,7 +97,7 @@ export async function cmdScaffold(args: string[]): Promise<void> {
   //   4. Bare kebab AND NOT a bundled-skill slug       → third-party via registry
   const targetWorkspace = resolveWorkspace({ workspace });
   const botHarness = botHarnessForWorkspace(targetWorkspace);
-  if (botHarness) writeExposureNotice(sharedTokenNotice({ kind: 'stdio', harness: botHarness }, { harness: botHarness }));
+  if (botHarness) writeExposureNotice(sharedTokenNotice({ kind: 'stdio', harness: botHarness }, { harness: botHarness, serves: exposureServesVia() }));
 
   const isThirdPartyShape = !all && name !== null && /[\/:]|\.(tgz|tar\.gz)$/.test(name);
 
