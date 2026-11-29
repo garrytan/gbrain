@@ -18,7 +18,7 @@ import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loa
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { verifyStoreDir } from '../src/core/rust-engine/store.ts';
 import { hashFile, readBackupManifest } from '../src/core/backup/archive.ts';
-import { createBackup as create, restoreBackup as restore, type RustBackupResult, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
+import { createBackup as create, readMirrorForRestore, restoreBackup as restore, type RustBackupResult, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
 import { PURGE_MIRROR_FILE } from '../src/core/belief/purge-mirror.ts';
 import { brainDir, forgeArchive, liveAuthority, makeHome, queueWrite, seedBrain, QUEUED_REQUEST, WRITER } from './helpers/rust-backup-fixture.ts';
 
@@ -427,5 +427,50 @@ async function backedUp(extra?: (brain: any) => Promise<void>) {
         expect((await restoreBackup({ archive: other.archive, into: fresh('restored'), addon }) as { purge_replay: { state: string } }).purge_replay.state).toBe('none');
       });
     });
+  });
+});
+
+/** The purge mirror is read before a restore decides what to replay; these need no addon, so they run where the round trip above is skipped. */
+describe('the purge mirror a Rust restore reads', () => {
+  let home: string;
+  let count = 0;
+  const intent = (request: string, extra: Record<string, unknown> = {}) => JSON.stringify({ kind: 'intent', request, source_id: 'default', source_incarnation: 'inc-1', ...extra });
+  const committed = (request: string) => JSON.stringify({ kind: 'committed', request });
+  /** A mirror file under a root that has a config (so an absent file means "no purges", not "root gone"). */
+  const mirror = (lines: string[]): string => {
+    const root = join(home, `root-${++count}`);
+    mkdirSync(join(root, '.gbrain'), { recursive: true });
+    writeFileSync(join(root, '.gbrain', 'config.json'), '{}');
+    const path = join(root, '.gbrain', PURGE_MIRROR_FILE);
+    writeFileSync(path, lines.map(l => `${l}\n`).join(''));
+    return path;
+  };
+  beforeAll(() => { home = mkdtempSync(join(tmpdir(), 'gbrain-purge-mirror-')); });
+  afterAll(() => rmSync(home, { recursive: true, force: true }));
+
+  test('an intent and its commit are read as they were written', () => {
+    const read = readMirrorForRestore(mirror([intent('r1'), committed('r1'), intent('r2')]));
+    expect(read.state).toBe('ok');
+    expect(read.state === 'ok' && read.lines.map(l => `${l.kind}:${l.request}`)).toEqual(['intent:r1', 'committed:r1', 'intent:r2']);
+  });
+
+  test('an absent mirror is "no purges" under a root that has a config, and "unavailable" when the root is gone', () => {
+    const root = join(home, `root-${++count}`);
+    mkdirSync(join(root, '.gbrain'), { recursive: true });
+    expect(readMirrorForRestore(join(root, '.gbrain', PURGE_MIRROR_FILE))).toEqual({ state: 'unavailable' });
+    writeFileSync(join(root, '.gbrain', 'config.json'), '{}');
+    expect(readMirrorForRestore(join(root, '.gbrain', PURGE_MIRROR_FILE))).toEqual({ state: 'ok', lines: [] });
+  });
+
+  test('a mirror that cannot be trusted is corrupt, whichever way it is damaged', () => {
+    const damaged = {
+      'a line that is not JSON': ['{"kind":"intent"'],
+      'an intent that names no source incarnation': [intent('r1', { source_incarnation: '' })],
+      'an intent that names no source': [intent('r1', { source_id: undefined })],
+      'a commit with no intent before it': [committed('r9')],
+      'a line with no request': [JSON.stringify({ kind: 'intent', source_id: 'default', source_incarnation: 'inc-1' })],
+      'a line that is not an object': ['null'],
+    };
+    for (const [name, lines] of Object.entries(damaged)) expect([name, readMirrorForRestore(mirror(lines))]).toEqual([name, { state: 'corrupt' }]);
   });
 });

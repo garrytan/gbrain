@@ -18,7 +18,7 @@ import { join } from 'node:path';
 import { loadRustAddon, type RustAddon } from '../src/core/rust-engine/addon-loader.ts';
 import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { hashFile } from '../src/core/backup/archive.ts';
-import { createBackup, restoreBackup, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
+import { createBackup, restoreBackup, restoreRustBackup, type RustRestoreResult } from '../src/core/backup/rust-snapshot.ts';
 import { makeHome, seedBrain } from './helpers/rust-backup-fixture.ts';
 
 const TARGET = detectAddonTarget();
@@ -100,4 +100,25 @@ function expectNothingPublished(into: string, receiptState: string): void {
       }, 90_000);
     }
   }
+});
+
+/** These need no addon, so they run where the interrupted-restore cases above are skipped. */
+describe('a Rust restore that is refused before it reserves anything', () => {
+  let scratch: string;
+  beforeAll(() => { scratch = mkdtempSync(join(tmpdir(), 'gbrain-restore-refused-')); });
+  afterAll(() => rmSync(scratch, { recursive: true, force: true }));
+
+  test('a target whose parent is missing is refused by name and nothing is created', async () => {
+    const into = join(scratch, 'no-such-parent', 'brain');
+    await expect(restoreRustBackup({ archive: join(scratch, 'a.gbrain-backup'), into })).rejects.toMatchObject({ code: 'parent_missing' });
+    expect(existsSync(join(scratch, 'no-such-parent'))).toBe(false);
+    expect(readdirSync(scratch)).toEqual([]);
+  });
+
+  test('an addon without the restore step is refused before the target is reserved, so a retry needs no new --into', async () => {
+    const into = join(scratch, 'target');
+    await expect(restoreRustBackup({ archive: join(scratch, 'a.gbrain-backup'), into, addon: {} as RustAddon })).rejects.toMatchObject({ code: 'restore_step_unsupported' });
+    expect(existsSync(into)).toBe(false);
+    expect(readdirSync(scratch)).toEqual([]);
+  });
 });

@@ -114,3 +114,41 @@ afterAll(() => {
     expect(usage.stderr).toContain('gbrain backup verify-store /absolute/copied/brain.rust');
   }, 60_000);
 });
+
+/** A malformed call is a caller mistake (exit 2, usage and an example); none of these reach the store, so they run without the addon. */
+describe('gbrain backup usage errors', () => {
+  test('create and restore without what they need exit 2 with the usage line, before any file is touched', async () => {
+    const target = join(temporary, 'usage-never-created');
+    const noOutput = await cli(['create']);
+    expect(noOutput.exitCode).toBe(2);
+    expect(noOutput.stderr).toContain('gbrain backup create --output /absolute/private/path/archive.gbrain-backup');
+    const noInto = await cli(['restore', join(temporary, 'usage-a.gbrain-backup')]);
+    expect(noInto.exitCode).toBe(2);
+    expect(noInto.stderr).toContain('gbrain backup restore ARCHIVE --into /absolute/new-root');
+    const extra = await cli(['create', '--output', join(temporary, 'usage-a.gbrain-backup'), '--into', target]);
+    expect(extra.exitCode).toBe(2);
+    expect(existsSync(target)).toBe(false);
+    expect(existsSync(join(temporary, 'usage-a.gbrain-backup'))).toBe(false);
+  });
+
+  test('an unknown option, a missing value and a relative purge mirror are usage errors, and --json gives one invalid_params document', async () => {
+    const unknown = await cli(['create', '--output', join(temporary, 'usage-b.gbrain-backup'), '--bogus']);
+    expect(unknown.exitCode).toBe(2);
+    expect(unknown.stderr).toContain('Unknown backup option: --bogus.');
+    const missing = await cli(['restore', join(temporary, 'usage-a.gbrain-backup'), '--into']);
+    expect(missing.exitCode).toBe(2);
+    expect(missing.stderr).toContain('Missing value for --into.');
+    const relative = await cli(['restore', join(temporary, 'usage-a.gbrain-backup'), '--into', join(temporary, 'usage-r'), '--purge-mirror', 'purge-events.jsonl', '--json']);
+    expect(relative.exitCode).toBe(2);
+    expect(JSON.parse(relative.stdout.trim())).toMatchObject({ ok: false, reason: 'invalid_params' });
+    expect(existsSync(join(temporary, 'usage-r'))).toBe(false);
+  });
+
+  test('verify-store takes exactly one directory: none, two, or an option are usage errors', async () => {
+    for (const args of [['verify-store'], ['verify-store', '/a', '/b'], ['verify-store', '--bogus']]) {
+      const result = await cli(args);
+      expect([args, result.exitCode]).toEqual([args, 2]);
+      expect(result.stderr).toContain('gbrain backup verify-store /absolute/copied/brain.rust');
+    }
+  });
+});
