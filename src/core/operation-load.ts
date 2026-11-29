@@ -38,7 +38,7 @@ const OP_AREAS: Record<string, string> = {
   get_page: 'pages', put_page: 'pages', delete_page: 'pages', list_pages: 'pages', find_pages: 'pages',
   restore_page: 'pages', purge_deleted_pages: 'pages', promote_guest_note: 'pages',
   get_versions: 'pages', revert_version: 'pages',
-  resolve_slugs: 'pages', whois: 'pages', get_chunks: 'pages',
+  resolve_slugs: 'pages', whois: 'pages', known_names: 'pages', get_chunks: 'pages',
   put_raw_data: 'pages', get_raw_data: 'pages',
   fetch: 'pages', // #4039 deep-research read adapter (search/fetch pair)
   // search

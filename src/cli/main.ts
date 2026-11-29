@@ -633,6 +633,11 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
   } catch (e: unknown) {
     exitCliError(e, command);
   }
+  // An ambient-free op takes --source as its per-call source_id, so a GBRAIN_SOURCE / .gbrain-source binding stays out of it on every path.
+  if (AMBIENT_FREE_SCOPE_OPS.has(op.name) && typeof params.source === 'string' && params.source.length > 0) {
+    params.source_id ??= params.source;
+    delete params.source;
+  }
 
   // The live PGLite owner exposes canonical operations over a dedicated
   // local socket. Delegate before opening a competing engine connection.
@@ -642,6 +647,13 @@ async function runSharedOperation(command: string, subArgs: string[], cliOpts: C
       brain: cliOpts.brain, timeoutMs: cliOpts.timeoutMs ?? undefined, ...(cliOpts.room !== undefined ? { room: cliOpts.room } : {}),
       emitResponseMeta: captureRetrievalMeta,
     }, formatResult)) return;
+  }
+
+  // The live owner answers as the owner only: a member's known_names (--as) must not be answered with the owner's list, nor wait on its lock.
+  if (cliOpts.as !== undefined && op.name === 'known_names' && (await import('../core/persistence/local-client.ts')).residentOwnerHolds(cfgPre, cliOpts.brain)) {
+    const { opError } = await import('../core/ops/contract.ts');
+    exitCliError(opError('known_names_owner_busy', 'A running gbrain serve holds this brain, and it answers known_names only as the owner, so the member read (--as) was not run.',
+      "Read as the member through the member's own MCP connection, or stop the serve and run the command again."), command);
   }
 
   // No live serve owns the selected brain; connect through the normal lock path.
@@ -1263,6 +1275,8 @@ export async function readStdinBounded(): Promise<string | null> {
 // (getResidentSkillDetail). Ambient env/dotfile scope must never leak into
 // these; an explicit --source-id still passes through untouched above.
 const NON_SCOPE_SOURCE_ID_OPS = new Set(['get_skill']);
+/** Ops whose default reads every source the caller may read: a GBRAIN_SOURCE / .gbrain-source binding never narrows them, only an explicit --source. */
+export const AMBIENT_FREE_SCOPE_OPS: ReadonlySet<string> = new Set(['known_names']);
 
 /**
  * Returns the ambient binding (GBRAIN_SOURCE / .gbrain-source) mapped onto `source_id`
@@ -1282,6 +1296,10 @@ export function applyThinClientSourceScope(
   delete params.source; // never a wire param on these ops — don't leak it
   // Explicit per-call scope already on the wire wins over ambient tiers.
   if (params.source_id !== undefined || params.all_sources === true) return null;
+  if (AMBIENT_FREE_SCOPE_OPS.has(op.name)) {
+    if (explicit) params.source_id = resolveSourceIdEngineFree(explicit, cwd) ?? explicit;
+    return null;
+  }
   const resolved = resolveSourceIdEngineFree(explicit, cwd);
   if (!resolved) return null;
   if (!('source_id' in op.params) || NON_SCOPE_SOURCE_ID_OPS.has(op.name)) {

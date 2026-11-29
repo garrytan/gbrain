@@ -20,6 +20,7 @@ export type Scope = 'read' | 'write' | 'admin' | 'sources_admin' | 'users_admin'
 export const ALLOWED_SCOPES_LIST: ReadonlyArray<Scope> = [
   'admin',
   'agent',
+  'known_names',
   'memory_confirm',
   'read',
   'skill_editor',
