@@ -248,7 +248,7 @@ export class ConnectionManager {
   /** The direct pool when it is already open, else null; never opens it (the shadow seal reads its connections' pids). */
   peekDirectPool(): Sql | null { return this._directPool; }
 
-  /** What the open direct pool's probe read (`initDirectPool`), else null; never opens it (the shadow seal proves its pid with it). */
+  /** What the open direct pool's probe read (`initDirectPool`), else null; never opens it (recorded, not trusted by the shadow seal). */
   peekDirectProbe(): DirectProbe | null { return (this._directPool && this._probes.get(this._directPool)) ?? null; }
 
   /**
