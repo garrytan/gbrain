@@ -464,6 +464,8 @@ export class Reconciler {
     // pass for facts or purge tombstones does, because those rows are what it checks.
     // A full pass whose restore the child acknowledged hands its basis over: the session's verified point.
     const restored: RestoreOutcome = repairFailed || probeFailed ? 'skipped' : await this.restore(kind, passStart, verified, settled);
+    // A full pass that did not restore coverage is not a clean pass: a fixed code in its record keeps it out of the clean streak (follow-status.ts).
+    if (resumable && restored !== 'valid' && restored !== 'skipped') rec.error ??= `restore_${restored}`;
     if (kind === 'full' && basis !== null && (restored === 'valid' || restored === 'invalid')) this.o.onBasis?.(basis);
     if (resumable) { this.progressBasis = null; this.planFullRetry(retryEligible(rec, restored)); } // finished (or failed): no pass in progress
     rec.finished_at = new Date().toISOString();

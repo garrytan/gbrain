@@ -862,7 +862,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } };
       try {
         const pass = await new Reconciler({ dir: r.dir, reads, rpc: r.rpc, follower: r.follower }).run('full');
-        expect(pass.error).toBeUndefined();
+        expect(pass.error).toBe('restore_invalid'); // the delete dirtied a relation after the pass started, so the child refused the restore
         expect(stale).toBe(false);
         expect(await r.rust.getPage('people/alice-example')).toBeNull();
         expect((await r.reconciler.run('full')).repaired_rows).toBe(0);
@@ -905,7 +905,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const { r, base, writes, reconciler } = await raced({ deleteOnce: true });
         try {
           const pass = await reconciler.run('full');
-          expect(pass.error).toBeUndefined();
+          expect(pass.error).toBe('restore_invalid'); // the pass itself did not fail; the child refused its restore (the delete dirtied a relation after it started)
           // The first write carried alice's tag (read before the delete); the retry read the interval fresh, so it has none.
           expect(writes.length).toBe(2);
           expect(writes[0]!.rows).toBe(1);
@@ -984,7 +984,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         const timers = takeTimers();
         try {
           reconciler.startNightly();
-          expect((await reconciler.run('full')).error).toBeUndefined();
+          expect((await reconciler.run('full')).error).toBe('restore_invalid');
           // The delete dirtied a relation after this pass started, so the child refused its restore: the shadow is invalid.
           expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
           expect(timers.retries()).toEqual([60_000]);
@@ -1002,7 +1002,7 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         try {
           reconciler.startNightly();
           const pass = await reconciler.run('full');
-          expect(pass.error).toBeUndefined();
+          expect(pass.error).toBe('restore_invalidated');
           expect((await r.rpc<{ valid: boolean }>('state')).valid).toBe(false);
           expect(timers.retries()).toEqual([60_000]);
           await tick();
