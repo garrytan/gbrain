@@ -1667,6 +1667,7 @@
     "promote_guest_note.to",
     "propose_decide.days",
     "propose_decide.decision",
+    "propose_decide.offer",
     "propose_decide.signal",
     "propose_jobs.days",
     "put_page.allow_empty",

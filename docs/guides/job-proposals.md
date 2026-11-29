@@ -29,9 +29,9 @@ gbrain config set propose.minutes_per_unit.<signal> <minutes>; see dollars with 
 |---|---|---|
 | `waiting_on_you` | People waiting on something you promised, or a decision you owe | open loops (`gbrain waiting`) |
 | `owe_reply` | Email threads you owe a reply on (a thread that also holds a promise counts under `waiting_on_you`) | open loops of type `unanswered_inbound` |
-| `meeting_prep` | Meetings with the same title at least twice in the window and no prep page (no note whose title contains it, and no non-meeting page linking to it) | calendar pages |
+| `meeting_prep` | Meetings with the same title at least twice in the window, at least once in the next 7 days, and no prep page (no note whose title contains it, and no non-meeting page linking to it) | calendar pages |
 | `repeat_question` | A question you asked in two different agents (for example Claude Code and Codex) | the [conversation archive](conversation-archive.md) |
-| `bulk_senders` | Senders of three or more threads, or of promotions, social or forum mail, that you have never written to | email pages |
+| `bulk_senders` | Senders of three or more threads, or of promotions, social or forum mail, that you have never written to (a thread listing several of them counts once) | email pages |
 
 `--days N` (1 to 90, default 7) sets how far back it looks. Calendar series are counted over four times that window
 and the days ahead. Each detector reads a bounded number of rows. The sentences carry counts only: never a name, a
@@ -74,12 +74,15 @@ it. Every job keeps that command as `fallback_command` in `--json`.
 
 `gbrain propose accept <rank> --expect <signal>@<list id>` takes the job at that rank in the exact list you just read;
 every listing prints this line with its own list id. The rank resolves against the last list `gbrain propose` printed for a person on this brain
-(a `--json` run stores nothing, so an agent's listing never moves your ranks), for 3 days:
+(a `--json` run stores its list too and prints it as `list_id`; MCP `propose_jobs` stores nothing, so an agent's listing
+never moves your ranks), for 3 days:
 
 - `propose_list_changed`: a newer listing replaced the one you read (even with the same job at that rank, its window,
-  rate or estimate can differ), or the job's count changed since the listing (new mail, a closed loop, a meeting that
-  passed), so the estimate would no longer fit the pages kept with it. Nothing was recorded; run `gbrain propose` and
-  choose again. `--expect <signal>` without the list id checks only the job at that rank.
+  rate or estimate can differ), or the job changed since the listing: its count (new mail, a closed loop, a meeting that
+  passed), or its pages with the same count (one reply closed and another arrived), so the estimate would no longer fit
+  the pages kept with it. A job turned off with `propose.signals.off` after the listing says so instead. Nothing was
+  recorded; run `gbrain propose` and choose again. `--expect <signal>` without the list id checks only the job at that
+  rank; anything after the list id is refused.
 
 When the listing could not store its list, it prints `gbrain propose accept <signal>` instead of a rank.
 - `propose_list_stale`: there is no list from the last 3 days. Nothing was recorded; run `gbrain propose` first.
@@ -87,9 +90,12 @@ When the listing could not store its list, it prints `gbrain propose accept <sig
 `gbrain propose accept <signal>` takes the job as found now (today's count, the default 7-day window and your stored
 rate), and `gbrain propose decline <rank|signal>` works too. Agents call `propose_decide`
 with `{"signal": "...", "decision": "accepted"|"declined"}`, plus `days` when they listed with `propose_jobs` over a
-window other than 7 days, so the stored estimate and pages come from the same window.
+window other than 7 days, and `offer`, the job's offer id from `propose_jobs` (a hash of its window, count, minutes,
+rate and pages under that connection's sources). With `offer`, an accept whose job changed since the listing is refused
+with `propose_list_changed` and nothing is recorded, so the stored estimate and pages are the ones offered.
 
-Accepting keeps the estimate you were shown (your rate included) and the job's pages, and repeating the accept
+Accepting keeps the estimate you were shown (your rate included) and the job's pages (for `meeting_prep`, every meeting
+in the series in the next 7 days that the estimate counted, up to 100; the brief names the earliest), and repeating the accept
 changes neither; declining and accepting again starts a new record. Accept then prints a first unit of work, a preview
 that sends, writes and changes nothing:
 
@@ -119,9 +125,10 @@ the CLI exits 1 and MCP returns `propose_answer_unverified`; run `gbrain propose
 
 - **Estimate**: the estimate kept at accept.
 - **Measured**: progress on the job's own pages since you accepted. For `owe_reply` and `waiting_on_you`, a page counts
-  when one of its loops closed as done (a mute, a drop or an expiry does not count). For `meeting_prep`, a meeting
-  counts when a page linking to it was created after you accepted and before the meeting started (a note written
-  afterwards is a recap, not prep). `bulk_senders` and `repeat_question` say "not measured" rather
+  when one of the loops the job counted on it closed as done (a mute, a drop or an expiry does not count, and neither
+  does a newer loop on the same page; a job accepted before loops were stored counts any of the page's loops). For
+  `meeting_prep`, a meeting counts when a page linking to it was created after you accepted and before the meeting
+  started (a note written afterwards is a recap, not prep; a meeting whose start is not a real date is skipped). `bulk_senders` and `repeat_question` say "not measured" rather
   than 0. A read that fails says "unavailable", never 0.
 - **Logged**: actions agents logged to the [action ledger](action-ledger.md) with approval rule `propose:<signal>`
   ("at least N" when the ledger read hit its bound).

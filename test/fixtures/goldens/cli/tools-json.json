@@ -2,8 +2,8 @@
   "golden": {
     "exitCode": 0,
     "stderr": "",
-    "stdoutBytes": 336803,
-    "stdoutSha256": "476498f720358cccb948fd5765d36c0cea95a2b0539dc547c7aa06a9278d462d",
+    "stdoutBytes": 337154,
+    "stdoutSha256": "215c4ea52548c8d82b50d305086b970af5fb4c38bdee93b6956a00bc8ce27d3c",
     "toolNames": [
       "remember",
       "entity",
@@ -10421,7 +10421,7 @@
         "scope": "write"
       },
       {
-        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no. An empty result carries empty.fix: what to run or tell the user.",
+        "description": "Up to five jobs your agent could take on, found in data already in the brain with no model call and ranked by estimated minutes saved in the next 7 days: people waiting on the user, threads they owe a reply, recurring meetings with no prep page, bulk senders they never wrote to, and the same question asked in two agents. Each job has a rank, a count, the pages it rests on, a sentence, an estimate with its arithmetic (an assumption, never summed across jobs; dollars only from the owner's own rate) and the installed skill or gbrain command that does it. The owner only. Offer one job at a time; propose_decide records the user's yes or no, given the job's offer id so it binds to the job as offered. An empty result carries empty.fix: what to run or tell the user.",
         "idempotent": true,
         "local_only": false,
         "mutating": false,
@@ -10451,6 +10451,7 @@
         "parameters": {
           "days": "number?",
           "decision": "string",
+          "offer": "string?",
           "signal": "string"
         },
         "required_scopes": [],
@@ -10466,6 +10467,10 @@
                 "accepted",
                 "declined"
               ],
+              "type": "string"
+            },
+            "offer": {
+              "description": "The job's offer id from propose_jobs. On accept, a job that changed since (new mail, a closed loop, a passed meeting) is refused with propose_list_changed and nothing is recorded.",
               "type": "string"
             },
             "signal": {
