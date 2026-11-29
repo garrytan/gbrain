@@ -37,7 +37,7 @@ export interface WriteSamplerOptions {
   generation?: () => number | undefined;
   active: () => boolean;
   /** Records a sample that will never reach the child (`send_shed`, `readback_abandoned`) for the child to count uncomparable; false when it could not be recorded, and the count then rides on the next accepted line. */
-  lost?: (reason: string) => boolean;
+  lost?: (reason: string, n?: number) => boolean;
   /** Makes `n` samples the sampler could not send owed in the serving process's durable record (supervisor.ts `owe`), so the worker books them and status cannot read measured past them; false when it could not (no running worker), and they then wait in the sampler as a refused send's do. */
   owe?: (n: number) => boolean;
   /** Makes `n` samples whose count `lost` could not write down owed in a kept record (supervisor.ts `oweRefused`: with or without a running worker), so none lives only in this sampler's memory; false when it could not, and they then stay in `unsaid`. */
@@ -367,7 +367,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
   const peer: Peer = {
     idle: () => Promise.all([...[...reading].map((r) => r.done), ...[...forks].map((f) => f.idle())]),
     busy: () => reading.size > 0 || [...forks].some((f) => f.busy()),
-    abandon: () => { for (const r of reading) { r.abandoned = true; if (!(o.lost?.('readback_abandoned'))) unsaid.push('readback_abandoned'); } reading.clear(); for (const f of forks) f.abandon(); }, // not sent later
+    abandon: () => { for (const r of reading) r.abandoned = true; const n = reading.size; reading.clear(); if (n && !o.lost?.('readback_abandoned', n)) for (let i = 0; i < n; i++) unsaid.push('readback_abandoned'); // one append and flush for all of them: the serving process's event loop is not held per sample
+      for (const f of forks) f.abandon(); }, // not sent later
   };
   parent?.add(peer);
   return {
