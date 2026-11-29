@@ -12,7 +12,7 @@ import { resolveServeGbrainCommand } from '../core/serve-service.ts';
 import type { FollowOptions } from './follow.ts';
 import { ShadowFollower } from './follower.ts';
 import { openReadSource, type ReadSource } from './read-pool.ts';
-import { Reconciler } from './reconcile.ts';
+import { DRAIN_AT_CLOSE_MS, Reconciler } from './reconcile.ts';
 import { LOST_WRITE_UNRECORDED, lostWriteRecorder } from './follow-child.ts';
 import { confirmSeal, readBasis, sealMark, type SealConfirmOutcome, type SealDeps } from './seal.ts';
 import { createLsnWatch, makeAskHandler, type LsnWatch } from './checks.ts';
@@ -175,7 +175,8 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
     } finally {
       clearInterval(usageTimer);
       flushUsage();
-      reconciler?.stop();
+      // The repairs still owed get one bounded wait (they are not lost: a relation left owed is the next session's full pass), then stop.
+      if (reconciler) await reconciler.drainThenStop(DRAIN_AT_CLOSE_MS).catch(() => undefined);
       if (reconciler) await reconciler.idle(1_000); // a pass in flight stops at its next read and keeps its progress
       follower?.close(); // from here a write is only recorded as lost
       // Seal: tell the child its store holds every write this process committed, so the next session can carry the

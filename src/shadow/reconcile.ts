@@ -43,6 +43,8 @@ export const RECONCILE_INTERVAL_ROWS = 500;
 const ENTRY_PAGE = 5000;
 const INVALID_RETRY_MS = 3_600_000;
 const DEBOUNCE_MS = 2_000;
+/** How long a close waits for the dirty repairs it still owes (`drainThenStop`); a store that is slower leaves them owed to the next session. */
+export const DRAIN_AT_CLOSE_MS = 2_000;
 const TICK_MS = 15 * 60_000;
 
 /**
@@ -142,6 +144,8 @@ const pause = (ms: number): Promise<void> => (ms > 0 ? new Promise((resolve) => 
 export class Reconciler {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly dirty = new Set<string>();
+  /** Dirty passes queued or running: the debounce timer takes `dirty` before it queues its pass, so the set alone does not say one is owed. */
+  private dirtyPasses = 0;
   private debounce: ReturnType<typeof setTimeout> | null = null;
   private nightly: ReturnType<typeof setInterval> | null = null;
   private firstCheck: ReturnType<typeof setTimeout> | null = null;
@@ -160,6 +164,7 @@ export class Reconciler {
   run(kind: 'full' | 'dirty', relations?: string[], o: { resume?: boolean } = {}): Promise<PassRecord> {
     const next = this.chain.then(() => this.pass(kind, relations, o.resume === true));
     this.chain = next.catch(() => undefined);
+    if (kind === 'dirty') { this.dirtyPasses++; void next.then(() => { this.dirtyPasses--; }, () => { this.dirtyPasses--; }); }
     return next;
   }
 
@@ -225,6 +230,30 @@ export class Reconciler {
       while (Date.now() <= at) await pause(1);
     }
     await this.run('full', undefined, { resume });
+  }
+
+  /**
+   * The close's last repair, then `stop()`. Waits at most `ms` in all, and only when a dirty repair is owed: relations still
+   * waiting on the debounce (cancelled and coalesced into ONE final pass, queued after what is running, never alongside it) or
+   * a dirty pass already queued or running (its set is empty already). With nothing owed it just stops, so a quiet close
+   * costs nothing. On the deadline `stop()` ends the pass at its next read, keeping its progress; the relation stays owed to
+   * the child (its obligation is kept until a pass starting after it settles it), so the next session repairs it.
+   */
+  async drainThenStop(ms: number): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      if (this.stopped) return;
+      if (this.debounce) clearTimeout(this.debounce);
+      this.debounce = null;
+      const relations = [...this.dirty];
+      this.dirty.clear();
+      if (relations.length === 0 && this.dirtyPasses === 0) return;
+      const owed = relations.length > 0 ? this.run('dirty', relations) : this.chain;
+      await Promise.race([owed, new Promise((resolve) => { timer = setTimeout(resolve, ms); unref(timer); })]);
+    } finally {
+      if (timer) clearTimeout(timer);
+      this.stop();
+    }
   }
 
   stop(): void {

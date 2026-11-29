@@ -50,6 +50,12 @@
  * `revokeSeal` instead, which invalidates the watermark again with a full obligation (follow-child.ts). A commit that
  * was sent but not acknowledged is revoked (`seal_commit_unacknowledged`); a commit the child cannot match to the
  * confirmation it holds drops the seal (`seal_commit_mismatch`).
+ * The `config` counter is not counted (`SEAL_BOOKKEEPING_RELATIONS`: every session writes its own notes there), but `config`
+ * also holds real settings (the access settings, for one). So the last check at close and at the next start compares every
+ * `config` row of the database, read in the check's own snapshot, with the copy's: the row count and the interval digest of
+ * the rows the copy was told (the reconciler's byte contract, follow-digest.ts), asked of the child (`relationDigest`). Any
+ * key added or deleted on either side, or any value changed, refuses as `config_differs`; a child that does not answer
+ * refuses as `read_failed`. A setting this process wrote that the copy has not yet applied refuses too (the cost: a full pass).
  * Row security is switched off inside these reads, so a policy that would hide a row makes the read fail (no seal)
  * instead of returning fewer rows. Any error, a timeout, or hooks that are not installed: no seal, or no confirmation.
  * PGLite never seals and never confirms (`pglite_no_db_continuity`): nothing on a PGLite primary proves no other process
@@ -58,7 +64,10 @@
  */
 import type { BrainEngine } from '../core/engine.ts';
 import type { ReadQuery, ReadSource } from './read-pool.ts';
-import { readSeedRecord } from './seed.ts';
+import { readKeysetRows } from '../core/persistence/graduation-digest.ts';
+import type { SeedIntervalDigest } from '../core/rust-engine/store.ts';
+import { intervalDigest, rowDigest, sortKey } from './follow-digest.ts';
+import { readSeedRecord, relationRead } from './seed.ts';
 import { hooksIntact, readWriterHooksManifest, WRITER_EVIDENCE_TABLES, WRITER_HOOK_TRIGGER } from './writer-hooks.ts';
 import { readWriterEvidence } from './writer-observations.ts';
 
@@ -113,6 +122,18 @@ export const REVOKE_RETRY_MS: readonly number[] = [1_000, 2_000, 5_000, 10_000, 
 /** `basis`: the token of a carried seal the child committed, the session's verified point from then on (`sealMark`). */
 export interface SealConfirmOutcome { doubt: string | null; basis?: string | null }
 const SETTLED: SealConfirmOutcome = { doubt: null };
+
+/**
+ * Relations every session writes just by running (settings, the consumer heartbeat, the notifier lease, and the writer
+ * evidence the hooks add for each write): none is brain content, so `changed()` does not count their writes. The hooks still
+ * record every writer (TABLES_SQL is unchanged). `config` also holds real settings, which `config_differs` checks instead.
+ */
+export const SEAL_BOOKKEEPING_RELATIONS: readonly string[] = ['config', 'persistence_consumers', 'sync_notifier_leases', 'engine_writer_sessions', 'engine_writer_observations'];
+
+/** The copy's settings differ from the database's (a key added, deleted or changed, on either side): no seal. */
+export const CONFIG_DIFFERS = 'config_differs';
+const CONFIG_RELATION = 'config';
+const CONFIG_PAGE_ROWS = 1_000;
 
 /** Tables the seed copies without a relation of their own: the pages read carries `page_projection_jobs` (seed-gaps.ts `carried`). */
 export const SEAL_CARRIED_TABLES: readonly string[] = ['page_projection_jobs'];
@@ -319,6 +340,24 @@ async function uncoveredWriterRoles(tx: BrainEngine): Promise<boolean> {
 
 const WRITES_SINCE_SEAL = 'writes_since_seal';
 
+/**
+ * Whether the copy's `config` rows differ from the database's, read in the caller's snapshot (`tx`): every row, paged in key
+ * order, digested as the reconciler digests an interval, against the digest the child answers for its whole `config`
+ * relation. A child that does not answer throws, which the caller turns into a refusal (`read_failed`).
+ */
+async function configDiffers(d: Pick<SealDeps, 'rpc'>, tx: BrainEngine): Promise<boolean> {
+  const plan = await relationRead(tx, CONFIG_RELATION, ['key']);
+  const rows: Array<{ sort: Buffer; digest: Buffer }> = [];
+  for (let after: readonly string[] | null = null; ;) {
+    const page = await readKeysetRows(tx, plan, after, CONFIG_PAGE_ROWS);
+    for (const r of page) rows.push({ sort: sortKey(plan.key, r.key), digest: rowDigest(r.values) });
+    if (page.length < CONFIG_PAGE_ROWS) break;
+    after = page[page.length - 1]!.key;
+  }
+  const copy = await d.rpc<SeedIntervalDigest>('relationDigest', { relation: CONFIG_RELATION, lo: null, hi: null }, SEAL_READ_MS);
+  return copy?.rows !== rows.length || copy.digest !== intervalDigest(rows).toString('hex');
+}
+
 /** What differs between the token's relations and these, as a reason: a statistics epoch or server restart first, then identity, then the counters. */
 function changed(mark: Mark, now: Observed): string | null {
   if (now.stats_reset !== mark.stats_reset) return 'stats_reset_changed';
@@ -335,7 +374,7 @@ function changed(mark: Mark, now: Observed): string | null {
   const moved: boolean[] = [];
   for (const name of names) {
     const was = mark.rels[name], is = now.rels[name];
-    if (!was || !is) continue;
+    if (!was || !is || SEAL_BOOKKEEPING_RELATIONS.includes(name)) continue;
     const a = counters(was), b = counters(is);
     if (b.some((n, i) => n < a[i]!)) return 'counter_decreased';
     moved.push(b.some((n, i) => n > a[i]!));
@@ -387,7 +426,7 @@ export async function readBasis(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres'>)
  * cannot record its writes; a coverage gap or a broken hook; counters not kept; no seed record; the hooks are not
  * installed; the read failed or timed out). The child keeps the token as it is and hands it back at the next start.
  */
-export async function sealMark(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 'primary'>, basis: string | null): Promise<SealMarkResult> {
+export async function sealMark(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 'primary' | 'rpc'>, basis: string | null): Promise<SealMarkResult> {
   if (!d.postgres) return { refused: PGLITE_NO_DB_CONTINUITY };
   if (readWriterHooksManifest(d.dir)?.state !== 'installed') return { refused: 'hooks_not_installed' };
   const sealed = sealedRelations(d.dir);
@@ -409,13 +448,14 @@ export async function sealMark(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 
     if (seen.gaps !== was.gaps || seen.gaps_max !== was.gaps_max) return { refused: 'coverage_gap' };
     if (await uncoveredWriterRoles(tx)) return { refused: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { refused: 'hook_missing' };
+    if (await configDiffers(d, tx)) return { refused: CONFIG_DIFFERS };
     return { token: basis };
   }).catch((): SealMarkResult => ({ refused: READ_FAILED })); // silent-read-ok: a refusal is "no seal", so a failed read fails closed and the next session needs a full pass
   return bounded(read, { refused: 'read_timeout' });
 }
 
 /** Whether the database shows what the mark recorded (nobody wrote, nobody is about to be seen writing, no gap), with every hook still working. */
-export async function quietSince(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 'primary'>, token: string | null): Promise<SealVerdict> {
+export async function quietSince(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' | 'primary' | 'rpc'>, token: string | null): Promise<SealVerdict> {
   if (!d.postgres) return { ok: false, reason: PGLITE_NO_DB_CONTINUITY };
   if (readWriterHooksManifest(d.dir)?.state !== 'installed') return { ok: false, reason: 'hooks_not_installed' };
   let mark: unknown = null;
@@ -431,6 +471,7 @@ export async function quietSince(d: Pick<SealDeps, 'dir' | 'reads' | 'postgres' 
     if (seen.gaps !== was.gaps || seen.gaps_max !== was.gaps_max) return { ok: false, reason: 'coverage_gap' };
     if (await uncoveredWriterRoles(tx)) return { ok: false, reason: 'uncovered_writer_role' };
     if (!await hooksIntact(tx)) return { ok: false, reason: 'hook_missing' };
+    if (await configDiffers(d, tx)) return { ok: false, reason: CONFIG_DIFFERS };
     return { ok: true };
   }).catch((): SealVerdict => ({ ok: false, reason: READ_FAILED })); // silent-read-ok: a refusal keeps the obligation, so a failed read fails closed
   return bounded(read, { ok: false, reason: 'read_timeout' });
