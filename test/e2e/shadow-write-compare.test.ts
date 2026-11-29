@@ -4,6 +4,8 @@
  * test/helpers/shadow-write-compare-scenarios.ts), from a real Postgres primary. Needs DATABASE_URL and the addon
  * `bun run rust:build` writes for the replay scenarios; skips without a database (a missing addon skips only the replay,
  * and GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
+ * GBRAIN_TEST_REQUIRE_RUST_ADDON=1, set by the Rust engine workflow's shadow-follow-pg lane that runs this file, makes a
+ * missing addon or database an error too.
  *
  * The last block runs the real `gbrain serve` over MCP stdio with write sampling on, sends a burst of page writes, then
  * closes the session the way an MCP client does (stdin ends, SIGTERM 2 s later).
@@ -45,6 +47,14 @@ let engine: PostgresEngine;
 let close: () => Promise<void>;
 let addon: RustAddon | undefined;
 const dirs: string[] = [];
+
+// The Rust engine workflow's shadow-follow-pg lane runs this file with GBRAIN_TEST_REQUIRE_RUST_ADDON=1: a missing addon or database fails the file at load instead of skipping it.
+if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !HAVE_ADDON) {
+  throw new Error(`GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but ${BUILT} does not exist; run bun run rust:build`);
+}
+if (process.env.GBRAIN_TEST_REQUIRE_RUST_ADDON === '1' && !hasDatabase()) {
+  throw new Error('GBRAIN_TEST_REQUIRE_RUST_ADDON=1 but no test database is set; set DATABASE_URL (and GBRAIN_TEST_ALLOW_DATABASE_URL=1)');
+}
 
 (hasDatabase() ? describe : describe.skip)('write comparisons on Postgres', () => {
   beforeAll(async () => {

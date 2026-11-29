@@ -880,7 +880,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       } finally { await clear(); }
     }, 60_000);
 
-    (ctx.kind === 'pglite' ? test : test.skip)('on a single-connection engine a read that ran out of time ends at its next statement, so the write behind it is not held for the read', async () => {
+    if (ctx.kind === 'pglite') test('on a single-connection engine a read that ran out of time ends at its next statement, so the write behind it is not held for the read', async () => {
       await ctx.reset();
       let release = (): void => {};
       const holder = primary().transaction(async () => { await new Promise<void>((r) => { release = r; }); });
@@ -1767,7 +1767,7 @@ export function defineWriteCompareScenarios(ctx: WriteCompareContext): void {
       }
     }, 60_000);
 
-    (ctx.kind === 'pglite' ? test : test.skip)('a call that runs a callback (a bounded read) is never waited for: the sampled write is busy at once, and a call the callback makes is not held', async () => {
+    if (ctx.kind === 'pglite') test('a call that runs a callback (a bounded read) is never waited for: the sampled write is busy at once, and a call the callback makes is not held', async () => {
       // PGLite only: Postgres keywordBoundedRead opens its own scoped transaction, which cannot share the outer transaction's connection with a concurrent call; the rule tested (a running call that took a function is never waited for) is the wrapper's, the same on both engines.
       await ctx.reset(); await fillSeedFixture(primary());
       const { inbox, wrapped } = rig();
