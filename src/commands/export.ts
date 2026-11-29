@@ -158,7 +158,7 @@ a fresh directory. See docs/storage-tiering.md#safe-export.`);
               }
               owners.set(target.path, { source_id: page.source_id, label });
               if (raw.length) {
-                staged.add(target.rawPath, 'file', JSON.stringify(Object.fromEntries(raw.map(row => [row.source, replaceSignedStorageLinksDeep(row.data, signedLinks)])), null, 2) + '\n');
+                staged.add(target.rawPath, 'file', JSON.stringify(replaceSignedStorageLinksDeep(Object.fromEntries(raw.map(row => [row.source, row.data])), signedLinks), null, 2) + '\n');
                 owners.set(target.rawPath, { source_id: page.source_id, label });
               }
             } catch (error) {
