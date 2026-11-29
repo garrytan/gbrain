@@ -8,6 +8,7 @@ src/cli/enforced-member.ts	execute_raw	6
 src/commands/access-read-by-nobody.ts	execute_raw	2
 src/commands/access-read-log.ts	execute_raw	4	GST-2476 gap 1: the access read log readers (access log, who-read) over the new access_read_log table (v331); the access area is still raw SQL (access.ts, access-rules.ts) and converts with it
 src/commands/access-rules.ts	execute_raw	4
+src/commands/doctor/checks/people-promotions.ts	execute_raw	2	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
 src/commands/household-template.ts	execute_raw	2	H2 household template: the member-key lookup and the revoke on a failed key-file write, the same two statements access-serves.ts runs for its member keys
 src/commands/access-serves.ts	execute_raw	8	came from master #9625 (shared company brains: owner setup, member keys), which landed after this ratchet was cut
 src/commands/access.ts	execute_raw	6
@@ -743,6 +744,12 @@ src/core/page-state/versions.ts	execute_raw	10	#9737 pruneInlineVersionsById: th
 src/core/page-window/bounded-lead.ts	execute_raw	2
 src/core/page-window/segmented.ts	execute_raw	5
 src/core/pages-upsert-arbiter.ts	execute_raw	6
+src/core/people/candidates.ts	execute_raw	6	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
+src/core/people/moves.ts	execute_raw	5	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
+src/core/people/plan.ts	execute_raw	9	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI; +1 reads which contributing conversation pages are private
+src/core/people/promote.ts	execute_raw	13	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI; +5 the receipt lease (take, release), the outstanding-request read, the target row read at write time and undo reading whether live facts still link to a created page
+src/core/people/purge.ts	execute_raw	5	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI
+src/core/people/synthesize.ts	execute_raw	4	#9906 people candidates: new tables (v347) with no typed engine methods yet; owner-only CLI; +1 deletes a label whose evidence changed while it was stored
 src/core/persistence/activation.ts	execute_raw	9
 src/core/persistence/admin-lock.ts	execute_raw	7
 src/core/persistence/administration.ts	execute_raw	8
