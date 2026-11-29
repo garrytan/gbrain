@@ -217,8 +217,11 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
     // Whitelisted ORDER BY (no injection — enum maps to a literal fragment).
     const orderKey = ENRICH_ORDER_SQL[opts.order] ? opts.order : 'inbound-links';
     const orderBy = trustedSql(ENRICH_ORDER_SQL[orderKey]);
+    // Attribution history is not a developed body: a growing timeline must not
+    // make a stub ineligible. Share this measure with every order's filter,
+    // reported body_len and owner-contact fullness penalty (#9895).
+    const bodyLen = trustedSql('char_length(p.compiled_truth)');
     if (orderKey === 'owner-contact') {
-      const bodyLen = trustedSql("(char_length(p.compiled_truth) + char_length(COALESCE(p.timeline, '')))");
       return listOwnerContactCandidates(exec, { limit, threshold, bodyLen, sourceCondition, recencyCondition, dreamCondition, orderBy, types: opts.types, ownerSlug: opts.ownerSlug, ownerSourceId: opts.ownerSourceId });
     }
 
@@ -228,7 +231,7 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
         p.source_id,
         p.title,
         p.type,
-        (char_length(p.compiled_truth) + char_length(COALESCE(p.timeline, ''))) AS body_len,
+        ${bodyLen} AS body_len,
         COALESCE((
           SELECT COUNT(*)
             FROM links l
@@ -239,7 +242,7 @@ export async function listEnrichCandidates(exec: LegacyUnscopedRead, opts: Enric
       FROM pages p
       WHERE p.deleted_at IS NULL
         AND p.type = ANY(${opts.types}::text[])
-        AND (char_length(p.compiled_truth) + char_length(COALESCE(p.timeline, ''))) < ${threshold}
+        AND ${bodyLen} < ${threshold}
         ${sourceCondition}
         ${recencyCondition}
         ${dreamCondition}

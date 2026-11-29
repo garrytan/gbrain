@@ -99,6 +99,21 @@ describe('runPhaseEnrichThin', () => {
     expect(page!.compiled_truth.trim()).toBe('Stub page.');
   });
 
+  test('#9895: dry-run admits a thin stub with a long attribution timeline without changing it', async () => {
+    await engine.setConfig('cycle.enrich_thin.enabled', 'true');
+    const timeline = '- **2026-01-01** | Imported attribution.\n'.repeat(30);
+    await engine.putPage('people/attributed-example', {
+      type: 'person', title: 'Attributed Example', compiled_truth: 'Stub page.', timeline, frontmatter: {},
+    });
+    const before = await engine.readPageSnapshot('people/attributed-example', { sourceId: 'default' });
+    const result = await runPhaseEnrichThin(engine, { dryRun: true });
+    expect(result.status).toBe('ok');
+    expect(result.details.per_source).toMatchObject({ default: { candidates_considered: 1, pages_enriched: 0 } });
+    const after = await engine.readPageSnapshot('people/attributed-example', { sourceId: 'default' });
+    expect(after!.revision).toBe(before!.revision);
+    expect(after!.page.timeline).toBe(timeline);
+  });
+
   test('details carry config knobs for observability', async () => {
     await engine.setConfig('cycle.enrich_thin.enabled', 'true');
     await engine.setConfig('cycle.enrich_thin.order', 'updated');

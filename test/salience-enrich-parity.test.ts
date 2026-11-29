@@ -227,6 +227,41 @@ for (const kind of backends) {
       record(kind, 'salience', { reads, clamps, ties });
     });
 
+    test('#9895: attribution timeline growth cannot starve thin bodies in any enrich order', async () => {
+      const sourceId = 'timeline-enrich';
+      await engine.executeRaw('INSERT INTO sources(id,name) VALUES($1,$1)', [sourceId]);
+      const bodies = {
+        'people/long-timeline': { body: 'Stub page.', timeline: '- **2026-01-01** | Attribution evidence.\n'.repeat(30), frontmatter: {} },
+        'people/no-timeline': { body: 'Stub page.', timeline: '', frontmatter: {} },
+        'people/deleted': { body: 'Stub page.', timeline: '', frontmatter: {} },
+        'people/developed': { body: 'x'.repeat(400), timeline: '', frontmatter: {} },
+        'people/recent': { body: 'Stub page.', timeline: 'history'.repeat(100), frontmatter: { enriched_at: new Date().toISOString() } },
+        'people/generated': { body: 'Stub page.', timeline: '', frontmatter: { dream_generated: true } },
+      };
+      try {
+        for (const [slug, value] of Object.entries(bodies)) await engine.putPage(slug, {
+          type: 'person', title: slug, compiled_truth: value.body, timeline: value.timeline, frontmatter: value.frontmatter,
+        }, { sourceId });
+        await engine.softDeletePage('people/deleted', { sourceId });
+        const reads: Record<string, unknown> = {};
+        for (const order of ['inbound-links', 'updated', 'salience', 'owner-contact'] as const) {
+          const opts = { types: ['person'], thinThreshold: 400, order, sourceId, limit: 50, reenrichAfterMs: 86_400_000 };
+          const rows = (await engine.listEnrichCandidates(opts)).sort((a, b) => a.slug.localeCompare(b.slug));
+          expect(rows.map(row => ({ slug: row.slug, body_len: row.body_len }))).toEqual([
+            { slug: 'people/long-timeline', body_len: 'Stub page.'.length },
+            { slug: 'people/no-timeline', body_len: 'Stub page.'.length },
+          ]);
+          // The exact threshold stays exclusive; even a long timeline cannot change a custom body threshold.
+          expect(await engine.listEnrichCandidates({ ...opts, thinThreshold: 'Stub page.'.length })).toEqual([]);
+          reads[order] = rows;
+        }
+        record(kind, 'timeline-enrich', reads);
+      } finally {
+        await engine.deletePages(Object.keys(bodies), { sourceId });
+        await engine.executeRaw('DELETE FROM sources WHERE id=$1', [sourceId]);
+      }
+    });
+
     test('enrich candidates: thin filter, inbound links, orders and tiebreak, re-enrich guard, dream pages, clamps, refusals', async () => {
       await page('companies/thin', 'company', 'short');
       await page('companies/fat', 'company', 'x'.repeat(500));
