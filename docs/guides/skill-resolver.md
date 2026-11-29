@@ -367,8 +367,9 @@ on its next turn, so no OpenClaw command runs and the gateway does not reload:
   name, whatever copy OpenClaw loads (a bare name also covers a plugin's
   namespaced copy, such as `acme-tools:<name>`). Use it when a host-local copy in the
   agent's workspace overrides a shared copy and lacks `audience: owner` in its
-  front matter: the name is never suggested or pinned in a conversation, and
-  gbrain never edits the host's skill files. Each run adds to the agent's
+  front matter: the name is never pinned in a conversation and is suggested in
+  one only on a verified owner sender's group turn
+  ([shared group sessions](#shared-group-sessions)), and gbrain never edits the host's skill files. Each run adds to the agent's
   list; `--no-owner-skill <name>` (repeatable) removes a name. The setup
   output (`owner_skills` per agent in `--json`) and `owner_skill_ids` in
   `~/.gbrain/openclaw-skill-resolver.json` show the list. A name not in the
@@ -446,8 +447,9 @@ channel context names no other sender, OpenClaw did not say `senderIsOwner:
 false`, and the chat type is absent or one-to-one (`private`, `direct` or
 `dm`; a group, a channel or any other type fails). Any other
 turn there is `direct`, so the session key alone never makes a turn the
-owner's. With an audience, owner pins and owner-only skills never
-reach a session that is not the owner's. Without one and without
+owner's. With an audience, owner pins never reach a session that is not
+the owner's, and owner-only skills reach one only on a verified owner
+sender's group turn ([shared group sessions](#shared-group-sessions)). Without one and without
 `--owner-sender` or `--require-owner-sender`, the main session is the owner's
 whoever wrote: under OpenClaw's default `session.dmScope: main` that includes
 anyone who messages the agent directly, which is why setup and doctor warn.
@@ -492,15 +494,15 @@ remembered suggestions to another. Turn lines carry
 owner-only suggestions outside the owner's turns.
 
 A skill whose `SKILL.md` front matter says `audience: owner`, or whose name is
-in the agent's `--owner-skill` list, is suggested and pinned only in the
-owner's sessions. `owner` is the only defined value;
+in the agent's `--owner-skill` list, is pinned only in the owner's sessions
+and suggested only there and on a verified owner sender's group turn. `owner` is the only defined value;
 any other non-empty `audience` (a list, a typo, `true`, a number, a mapping)
 is treated as `owner`, and so is an `Audience:` key in another letter case (a
 leading byte order mark is ignored), and an `audience:` line in front matter
 that does not parse or is never closed (no second `---`), so a mistake never
 makes a skill public. A catalog built before gbrain recorded
-audiences suggests nothing and pins nothing outside the owner's sessions
-until it is rebuilt, which happens on its own after an upgrade.
+audiences suggests nothing and pins nothing outside the owner's sessions and
+a verified owner sender's group turns until it is rebuilt, which happens on its own after an upgrade.
 
 **The session-start brief.** Pins added with `gbrain skills pin add <id>
 --brief` arrive once, in a `<session_brief>` block on the first turn of each
