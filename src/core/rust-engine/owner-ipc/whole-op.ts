@@ -16,8 +16,8 @@
  * reports `persistence_journal`. A client of an owner without it refuses at once with `engine_capability_missing`
  * (reason `persistence_journal`) and sends nothing.
  *
- * Four journaled writes of the operation registry (OWNER_FORWARDED_OPERATIONS: put_page, add_tag, remove_tag and
- * remember) go the same way through `forwardOwnerOperation`: the owner runs the operation's own handler on its engine,
+ * Three journaled writes of the operation registry (OWNER_FORWARDED_OPERATIONS: put_page, add_tag and remove_tag) go
+ * the same way through `forwardOwnerOperation`: the owner runs the operation's own handler on its engine,
  * so the caller gets the receipt (or the error) the same handler gives in the owner's process, and through the
  * persistence socket of a `gbrain serve`. operation-load.ts sends each of them from the trusted local CLI before its
  * handler runs (`forwardLocalOwnerWrite`), whichever process owns the brain; a dry run stays in process.
@@ -34,14 +34,14 @@
  *   lists none, so a newer client sends it nothing: restarting the owner on the new build lifts it.
  * - The owner runs the handler with its own settings, so a write is run only when the caller's settings that write
  *   reads are the owner's (forward-settings.ts: the target source's schema pack, the content checks, the effective
- *   chunk and fence caps and the content classifier, and for remember the fact embedding's provider settings). The
- *   caller sends a hash of each, never a value or a key; any difference refuses the write in the owner before its
- *   handler runs (`engine_capability_missing`, reason `owner_settings`, naming each setting), and nothing is written
- *   or sent to a provider.
+ *   chunk and fence caps and the content classifier). The caller sends a hash of each, never a value or a key; any
+ *   difference refuses the write in the owner before its handler runs (`engine_capability_missing`, reason
+ *   `owner_settings`, naming each setting), and nothing is written.
  * - Every other journaled write (put_pages, capture, delete_page and its purge, restore_page, revert_version,
- *   edit_page, append_page, forget, extract_facts, the skill writes, add_timeline_entry and the takes writes) is not
- *   forwarded: it runs in process, where a client's transaction gives the base refusal (`engine_capability_missing`,
- *   reason `transactions`). It runs in the owner, or through a `gbrain serve`'s persistence socket.
+ *   edit_page, append_page, remember, forget, extract_facts, the skill writes, add_timeline_entry and the takes
+ *   writes) is not forwarded: it runs in process, where a client's transaction gives the base refusal
+ *   (`engine_capability_missing`, reason `transactions`). It runs in the owner, or through a `gbrain serve`'s
+ *   persistence socket.
  * - add_link and remove_link are refused at the client, named (`engine_capability_missing`, reason
  *   `owner_link_writes`), and nothing is sent: on a brain without managed persistence they keep no receipt, so a lost
  *   answer could not be read back or replayed. After the owner went away they are refused the same way unless this
@@ -84,7 +84,7 @@ export const OWNER_REFUSED_LINK_WRITES: ReadonlySet<string> = new Set(['add_link
  * runs in process and gets the client's base refusal (see the header). The owner runs one only when the caller's grant
  * allows it and the settings it reads are the caller's own (owner-ops.ts, forward-settings.ts).
  */
-export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page', 'add_tag', 'remove_tag', 'remember']);
+export const OWNER_FORWARDED_OPERATIONS: ReadonlySet<string> = new Set(['put_page', 'add_tag', 'remove_tag']);
 
 /**
  * The context fields a forwarded operation carries to the owner: plain data of a trusted local caller. Engine, config,
@@ -168,14 +168,10 @@ function refuseLinkWrite(connection: OwnerConnection, name: string): never {
 
 /**
  * What a caller whose forwarded write lost its answer should do, true for that operation: read the outcome with the
- * command in `fix`, or replay the call with the same request id. A remember batch has no one request to read.
+ * command in `fix`, or replay the call with the same request id.
  */
 export function recoveryAdvice(name: string, params: Record<string, unknown>, requestId: string): { suggestion: string; fix?: Action } {
   const never = 'Do not retry under a new request id.';
-  if (name === 'remember' && Array.isArray(params.items)) {
-    return { suggestion: `Each item is saved under an id derived from request ${requestId}, so there is no one request to read. Send the same remember call, `
-      + `with the same items and request_id ${requestId}, again: an item already saved is reported as it was saved, never saved twice. ${never}` };
-  }
   return { suggestion: `Read request ${requestId} (the command in fix) to see whether it committed. To retry, send ${name} again with request_id ${requestId}: `
     + `the owner then returns the stored receipt, or waits for the earlier call, and never writes it twice. ${never}`,
     fix: readFix(`Reads request ${requestId}'s durable row, read-only: its state says whether the ${name} call committed.`,
@@ -285,7 +281,7 @@ export async function forwardOwnerOperation(ctx: OperationContext, name: string,
   const registration = await callerRegistration(ctx, name);
   const context: ForwardedOperationContext = {};
   for (const key of FORWARDED_CONTEXT_KEYS) if (ctx[key] !== undefined) (context as Record<string, unknown>)[key] = ctx[key];
-  context.settings = await forwardedSettings(ctx.engine, ctx.config, { name, params, sourceId: ctx.sourceId });
+  context.settings = await forwardedSettings(ctx.engine, { name, params, sourceId: ctx.sourceId });
   // A retry of this call must reuse its request id, so the owner replays the receipt instead of writing again.
   // A request id the caller gave goes as given (the owner's handler checks it, as in process).
   const sent: Record<string, unknown> = params.request_id === undefined ? { ...params, request_id: randomUUID() } : { ...params };

@@ -3,16 +3,16 @@
  * owner's `runOperation` in owner-ops.ts) when its answer never comes back, when the owner is older than the client,
  * when the caller's grant or settings are not the owner's, and the writes a client never sends.
  *
- * 1. Protects: only put_page, add_tag, remove_tag and remember are sent to the owner; every other journaled write
- *    (takes_rebuild, delete_page and its purge, put_pages, takes_add, add_timeline_entry) runs in process and gets the
+ * 1. Protects: only put_page, add_tag and remove_tag are sent to the owner; every other journaled write (remember,
+ *    takes_rebuild, delete_page and its purge, put_pages, takes_add, add_timeline_entry) runs in process and gets the
  *    base `transactions` refusal, and the link writes are refused named, also after the owner went away while another
  *    process took over. A forwarded save whose answer did not come back usable (cancel, closed connection, an answer
  *    too large or unreadable) names its request id and the read that answers for it, so a retry with that id gives
- *    exactly one tag or fact; the reads that confirm it, and the retry itself, wait while the earlier call still runs.
+ *    exactly one tag; the reads that confirm it, and the retry itself, wait while the earlier call still runs.
  *    The owner checks the caller's grant before the handler runs. An owner that does not list an operation in its hello
  *    refuses it at the client, typed. An owner whose settings for that write are not the caller's (the target source's
  *    schema pack, the content checks, the effective chunk cap, the fence cap and parse limits, the content classifier
- *    module each process loaded, remember's embedding settings and embed timeout) refuses it, typed and naming the
+ *    module each process loaded) refuses it, typed and naming the
  *    setting; a refused retry under a request id the caller gave names the outcome unknown, never "nothing ran"; a setting the write never reads, or a raw
  *    value that does not change the effective one, does not refuse it.
  * 2. Fails on: a dropped write sent to the owner, a link write run after the owner went away, an error with no request
@@ -40,7 +40,7 @@ import { ownerIpcProtocol } from '../src/core/rust-engine/owner-ipc/routes.ts';
 import { OWNER_FORWARDED_OPERATIONS, OWNER_RUN_OPERATION } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { forwardedSettings } from '../src/core/rust-engine/owner-ipc/forward-settings.ts';
 import { registerLocalWriter } from '../src/core/persistence/identity.ts';
-import { __setEmbedTransportForTests, configureGateway, resetGateway } from '../src/core/ai/gateway.ts';
+import { __setEmbedTransportForTests, resetGateway } from '../src/core/ai/gateway.ts';
 import { __resetGuardrailProvidersForTests, loadGuardrailProvidersFromEnv, registerGuardrailProvider, unregisterGuardrailProvider } from '../src/core/guardrails.ts';
 import { withEnv } from './helpers/with-env.ts';
 import { withRequestSignal } from '../src/core/request-signal.ts';
@@ -89,15 +89,14 @@ function gatedOperations(config: Record<string, unknown> = {}) {
 
 /**
  * Runs put_page (or `op`) in a real second process, a client of the owner at `socketPath`, with `env` over this
- * process's environment; returns the receipt state or the error it got. `CHILD_GATEWAY` (JSON) configures its gateway
- * and `CHILD_LOAD_GUARDRAILS` loads its GBRAIN_GUARDRAILS_MODULE, as the CLI does at startup.
+ * process's environment; returns the receipt state or the error it got. `CHILD_LOAD_GUARDRAILS` loads its
+ * GBRAIN_GUARDRAILS_MODULE, as the CLI does at startup.
  */
 async function secondProcess(socketPath: string, env: Record<string, string>, params: Record<string, unknown>, op = 'put_page'):
   Promise<{ ok: boolean; state?: string; code?: string; reason?: string; detail?: string; message?: string }> {
   const script = `
     const { connectOwner, installOwnerClient } = await import(${JSON.stringify(join(repoRoot, 'src/core/rust-engine/owner-ipc/client.ts'))});
     const { operationsByName } = await import(${JSON.stringify(join(repoRoot, 'src/core/operations.ts'))});
-    if (process.env.CHILD_GATEWAY) (await import(${JSON.stringify(join(repoRoot, 'src/core/ai/gateway.ts'))})).configureGateway(JSON.parse(process.env.CHILD_GATEWAY));
     if (process.env.CHILD_LOAD_GUARDRAILS) await (await import(${JSON.stringify(join(repoRoot, 'src/core/guardrails.ts'))})).loadGuardrailProvidersFromEnv(process.env, { skipCwdCheck: true });
     const connection = await connectOwner(process.env.CHILD_SOCKET);
     const engine = { kind: 'rust', capabilities: new Set() };
@@ -132,7 +131,7 @@ describe('a forwarded write whose caller stopped waiting', () => {
     await owner.connect({ database_path: join(dir, 'owner.pglite') });
     await owner.initSchema();
     operations = Object.fromEntries(Object.entries((await import('../src/core/operations.ts')).operationsByName).map(([name, op]) => [name, op.handler as unknown as Handler]));
-    for (const slug of ['retry/tag', 'retry/remember', 'retry/held', 'advice/to', 'advice/tag', 'reply/large', 'reply/undecodable']) {
+    for (const slug of ['retry/tag', 'retry/held', 'advice/to', 'advice/tag', 'reply/large', 'reply/undecodable']) {
       await operations.put_page!(localCtx(owner), { slug, content: page(slug), request_id: crypto.randomUUID() });
     }
     gated = gatedOperations();
@@ -191,8 +190,6 @@ describe('a forwarded write whose caller stopped waiting', () => {
   const cases: Array<{ op: string; params: Record<string, unknown>; count: () => Promise<number> }> = [
     { op: 'add_tag', params: { slug: 'retry/tag', tag: 'tagged-once' },
       count: async () => (await owner.getTags('retry/tag')).filter(t => t === 'tagged-once').length },
-    { op: 'remember', params: { fact: 'a fact remembered once', entity: 'retry/remember', content_origin: 'user_said', provenance: 'test' },
-      count: async () => (await owner.listFactsByEntity('default', 'retry/remember')).filter(f => f.fact === 'a fact remembered once').length },
   ];
   for (const { op, params, count } of cases) {
     // Value: protects=a caller that lost the answer of a forwarded save retries it without writing twice; fails_when=the error names no request id, or the retry with it writes a second row; why_new=a forwarded save had no request id until the owner minted one, so a retry was a new write; seam=gated runOperation on a real owner socket; no_claim=a retry under a new request id (a new write by design)
@@ -260,26 +257,12 @@ describe('a forwarded write whose caller stopped waiting', () => {
     try { return await operations[fix!.mcp!.tool]!(localCtx(client.engine), fix!.mcp!.arguments); } finally { client.close(); }
   }
 
-  // Value: protects=the read a lost write's advice names answers for that write; fails_when=the advice names a read that cannot see it (review findings F2, G4: a remember batch has no one write request); why_new=every forwarded write got the get_write_request advice; seam=gated runOperation on a real owner socket, each advice's own command run afterwards; no_claim=advice for a write whose answer did come back
+  // Value: protects=the read a lost write's advice names answers for that write; fails_when=the advice names a read that cannot see it (review findings F2, G4); why_new=every forwarded write got the get_write_request advice; seam=gated runOperation on a real owner socket, each advice's own command run afterwards; no_claim=advice for a write whose answer did come back
   test('add_tag: the advice reads its write request, which answers committed', async () => {
     const requestId = crypto.randomUUID();
     const error = await abandonedThenEnded('add_tag', { slug: 'advice/tag', tag: 'advised', request_id: requestId });
     expect(error.fix?.argv).toEqual(['gbrain', 'write-request', '--', requestId]);
     expect(await runFix(error.fix as never)).toMatchObject({ request_id: requestId, state: 'committed' });
-  }, 60_000);
-
-  test('remember with items: the advice replays the same batch, which saves each item once', async () => {
-    const requestId = crypto.randomUUID();
-    const params = { items: [{ fact: 'batch fact one', entity: 'advice/to' }, { fact: 'batch fact two', entity: 'advice/to' }],
-      content_origin: 'user_said', provenance: 'test', request_id: requestId };
-    const error = await abandonedThenEnded('remember', params);
-    expect(error.fix).toBeUndefined();
-    expect(error.suggestion).toContain('same items');
-    expect(error.suggestion).toContain(`request_id ${requestId}`);
-    const client = await clientOf(served.socketPath);
-    try { await operations.remember!(localCtx(client.engine), { ...params }); } finally { client.close(); }
-    const facts = (await owner.listFactsByEntity('default', 'advice/to')).map(f => f.fact).filter(f => f.startsWith('batch fact')).sort();
-    expect(facts).toEqual(['batch fact one', 'batch fact two']);
   }, 60_000);
 
   // Value: protects=a lost forwarded write's request id is a field of the error, not only text (ruling 1803 item 5, GPT finding #6); fails_when=error.requestId is unset, so a JSON caller gets no request_id; why_new=the id was only in the message and detail; seam=gated runOperation on a real owner socket, an add_tag sent with no request_id; no_claim=the id's format
@@ -303,10 +286,9 @@ describe('a forwarded write whose caller stopped waiting', () => {
     expect(error!.fix?.argv).toEqual(['gbrain', 'write-request', '--', requestId!]);
     return requestId!;
   }
-  const rememberedCount = async (entity: string, fact: string) =>
-    (await owner.listFactsByEntity('default', entity)).filter(f => f.fact === fact).length;
+  const tagCount = async (slug: string, tag: string) => (await owner.getTags(slug)).filter(t => t === tag).length;
 
-  // Value: protects=a forwarded write whose answer is too large for the socket is never repeated blind; fails_when=the response_too_large error says "run it again" and names no request id (GPT finding #6 of round R51, ruling 1712 item 4), so a retry writes the fact a second time; why_new=only outcome_unknown named the request id; seam=a second real owner socket on the same brain whose runOperation answer is padded past a lowered frame cap after the real write; no_claim=how large a real answer gets
+  // Value: protects=a forwarded write whose answer is too large for the socket is never repeated blind; fails_when=the response_too_large error says "run it again" and names no request id (GPT finding #6 of round R51, ruling 1712 item 4), so a retry writes the tag a second time; why_new=only outcome_unknown named the request id; seam=a second real owner socket on the same brain whose runOperation answer is padded past a lowered frame cap after the real write; no_claim=how large a real answer gets
   test('an answer too large for the socket names the request id and the receipt read; a retry with it writes nothing new', async () => {
     const real = ownerWholeOperations({ config: { engine: 'pglite' } as never }) as Record<string, OwnerWholeOperation>;
     const padded: Record<string, OwnerWholeOperation> = { ...real, runOperation: async (engine, ...args) => {
@@ -316,21 +298,23 @@ describe('a forwarded write whose caller stopped waiting', () => {
     const large = await serveOwnerEngine(owner, ownerSocketPath(join(dir, 'large.rust')),
       { wholeOperations: padded, forwardedOperations: [...OWNER_FORWARDED_OPERATIONS], maxFrameBytes: 64 * 1024 } as never) as unknown as Served | null;
     if (!large) throw new Error('no socket');
-    const fact = { fact: 'a fact whose answer was too large', entity: 'reply/large', content_origin: 'user_said', provenance: 'test' };
+    const tag = { slug: 'reply/large', tag: 'answer-too-large' };
     try {
       const client = await clientOf(large.socketPath);
       let error: OperationError | null;
-      try { error = await operations.remember!(localCtx(client.engine), { ...fact }).then(() => null, e => e as OperationError); } finally { client.close(); }
+      try { error = await operations.add_tag!(localCtx(client.engine), { ...tag }).then(() => null, e => e as OperationError); } finally { client.close(); }
       const requestId = expectNamesRequestId(error, 'response_too_large');
-      expect(await rememberedCount('reply/large', fact.fact)).toBe(1);
+      expect(await tagCount(tag.slug, tag.tag)).toBe(1);
+      // The tag is removed in the owner; a retry that wrote again would add it back, a replay of the receipt does not.
+      await owner.removeTag(tag.slug, tag.tag);
       const retrier = await clientOf(served.socketPath);
-      try { await operations.remember!(localCtx(retrier.engine), { ...fact, request_id: requestId }); } finally { retrier.close(); }
-      expect(await rememberedCount('reply/large', fact.fact)).toBe(1);
+      try { await operations.add_tag!(localCtx(retrier.engine), { ...tag, request_id: requestId }); } finally { retrier.close(); }
+      expect(await tagCount(tag.slug, tag.tag)).toBe(0);
       expect(await runFix(error!.fix as never)).toMatchObject({ request_id: requestId, state: 'committed' });
     } finally { await large.close(); }
   }, 60_000);
 
-  // Value: protects=a forwarded write whose answer this process cannot read is never repeated blind; fails_when=the result_undecodable error names no request id (ruling 1712 item 4), so a retry writes the fact a second time; why_new=only outcome_unknown named the request id; seam=a real owner connection whose runOperation answer, after the owner wrote, is replaced by the client's result_undecodable error; no_claim=which bytes make an answer unreadable
+  // Value: protects=a forwarded write whose answer this process cannot read is never repeated blind; fails_when=the result_undecodable error names no request id (ruling 1712 item 4), so a retry writes the tag a second time; why_new=only outcome_unknown named the request id; seam=a real owner connection whose runOperation answer, after the owner wrote, is replaced by the client's result_undecodable error; no_claim=which bytes make an answer unreadable
   test('an answer this process cannot read names the request id and the receipt read; a retry with it writes nothing new', async () => {
     const connection = await connectOwner(served.socketPath);
     const undecodable: OwnerConnection = {
@@ -346,15 +330,17 @@ describe('a forwarded write whose caller stopped waiting', () => {
     };
     const engine = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
     const uninstall = installOwnerClient(engine, undecodable);
-    const fact = { fact: 'a fact whose answer was unreadable', entity: 'reply/undecodable', content_origin: 'user_said', provenance: 'test' };
+    const tag = { slug: 'reply/undecodable', tag: 'answer-unreadable' };
     let error: OperationError | null;
-    try { error = await operations.remember!(localCtx(engine), { ...fact }).then(() => null, e => e as OperationError); } finally { uninstall(); connection.close(); }
+    try { error = await operations.add_tag!(localCtx(engine), { ...tag }).then(() => null, e => e as OperationError); } finally { uninstall(); connection.close(); }
     const requestId = expectNamesRequestId(error, 'owner_ipc_protocol');
     expect(error!.reason).toBe('result_undecodable');
-    expect(await rememberedCount('reply/undecodable', fact.fact)).toBe(1);
+    expect(await tagCount(tag.slug, tag.tag)).toBe(1);
+    // The tag is removed in the owner; a retry that wrote again would add it back, a replay of the receipt does not.
+    await owner.removeTag(tag.slug, tag.tag);
     const retrier = await clientOf(served.socketPath);
-    try { await operations.remember!(localCtx(retrier.engine), { ...fact, request_id: requestId }); } finally { retrier.close(); }
-    expect(await rememberedCount('reply/undecodable', fact.fact)).toBe(1);
+    try { await operations.add_tag!(localCtx(retrier.engine), { ...tag, request_id: requestId }); } finally { retrier.close(); }
+    expect(await tagCount(tag.slug, tag.tag)).toBe(0);
   }, 60_000);
 });
 
@@ -452,8 +438,8 @@ describe('an owner that does not say it runs an operation, and the writes a clie
     } finally { client.close(); }
   }, 60_000);
 
-  // Value: protects=every journaled write outside the four forwarded ones keeps the base refusal from a second process and changes nothing (ruling 1712 item 1); fails_when=the client sends one to the owner, which runs it (the owner ran a takes_rebuild, a delete, a purge or a put_pages batch for a second process); why_new=round R51 forwarded every journaled write, which review could not clear; seam=real owner socket whose hello lists every one of them, a client engine with the real owner routes; no_claim=the same writes through a gbrain serve's persistence socket
-  test('only put_page, add_tag, remove_tag and remember are sent; every other journaled write gets the base refusal and changes nothing', async () => {
+  // Value: protects=every journaled write outside the three forwarded ones keeps the base refusal from a second process and changes nothing (ruling 1712 item 1); fails_when=the client sends one to the owner, which runs it (the owner ran a takes_rebuild, a delete, a purge or a put_pages batch for a second process); why_new=round R51 forwarded every journaled write, which review could not clear; seam=real owner socket whose hello lists every one of them, a client engine with the real owner routes; no_claim=the same writes through a gbrain serve's persistence socket
+  test('only put_page, add_tag and remove_tag are sent; every other journaled write gets the base refusal and changes nothing', async () => {
     const dropped: Array<[string, Record<string, unknown>]> = [
       ['takes_rebuild', { slug: 'old/page', request_id: crypto.randomUUID() }],
       ['delete_page', { slug: 'old/page', request_id: crypto.randomUUID() }],
@@ -481,7 +467,30 @@ describe('an owner that does not say it runs an operation, and the writes a clie
       expect(await owner.listTakes({ page_slug: 'old/page' })).toEqual([]);
       expect(await owner.getTimeline('old/page')).toEqual([]);
       expect((await owner.getLinks('link/from')).map(l => l.to_slug)).toEqual(['link/to']);
-      expect([...OWNER_FORWARDED_OPERATIONS].sort()).toEqual(['add_tag', 'put_page', 'remember', 'remove_tag']);
+      expect([...OWNER_FORWARDED_OPERATIONS].sort()).toEqual(['add_tag', 'put_page', 'remove_tag']);
+    } finally { client.close(); }
+  }, 60_000);
+
+  // Value: protects=remember from a second process gets the base refusal and saves nothing while another process owns the brain (ruling 1803 route C: an offset-free valid_from or expires was read in the owner's time zone); fails_when=the client sends remember to the owner, which saves the fact; why_new=remember was forwarded to the owner; seam=real owner socket whose hello lists remember, a client engine with the real owner routes; no_claim=remember through a gbrain serve's persistence socket, or run in the owner itself
+  test('remember from a second process, one fact or a batch, gets the base refusal and saves nothing, even from an owner that lists it', async () => {
+    const { server, gated } = await serveWith('remember', [...OWNER_FORWARDED_OPERATIONS, 'remember']);
+    const client = await clientOf(server.socketPath);
+    // The base gives remember's own verb envelope (code `unavailable`) around the client's transactions refusal; a batch
+    // prefixes the item and says none was saved. These are the base's exact outputs for the same calls.
+    const calls: Array<[Record<string, unknown>, string]> = [
+      [{ fact: 'a fact a second process sent', entity: 'old/page', valid_from: '2027-02-01T09:00:00', content_origin: 'user_said', provenance: 'test', request_id: crypto.randomUUID() },
+        BASE_REFUSAL],
+      [{ items: [{ fact: 'a batch fact a second process sent', entity: 'old/page', provenance: 'test' }], content_origin: 'user_said', provenance: 'test', request_id: crypto.randomUUID() },
+        `items[0]: ${BASE_REFUSAL} None of the 1 item(s) was saved.`],
+    ];
+    try {
+      for (const [params, message] of calls) {
+        const error = await operations.remember!(localCtx(client.engine), { ...params }).then(() => null, e => e as OperationError);
+        expect({ code: error?.code, reason: error?.reason, message: error?.message })
+          .toEqual({ code: 'unavailable', reason: 'transactions', message });
+      }
+      expect(gated.state.ran).toBe(0);
+      expect(await owner.listFactsByEntity('default', 'old/page', { activeOnly: false })).toEqual([]);
     } finally { client.close(); }
   }, 60_000);
 
@@ -549,7 +558,7 @@ describe('an owner whose grant or settings are not the caller\'s', () => {
   });
 
   // Value: protects=the owner refuses a forwarded write the caller's grant excludes before its handler runs (ruling 1712 item 2); fails_when=the owner's handler runs for a writer granted only source side writing to default (round R51 relied on the handler's own admission, after the settings compare and inside the handler); why_new=no grant check ran before the handler; seam=real owner socket, a writer registered with a narrow grant, the owner's handler wrapped to count its calls; no_claim=what the handler's own admission refuses
-  test('put_page, add_tag, remove_tag and remember from a writer granted only source side are refused before the handler, and nothing changes', async () => {
+  test('put_page, add_tag and remove_tag from a writer granted only source side are refused before the handler, and nothing changes', async () => {
     await operations.add_tag!(localCtx(owner), { slug: 'settings/granted', tag: 'kept' });
     const home = mkdtempSync(join(tmpdir(), 'gbrain-owner-grant-'));
     const registry = (await import('../src/core/operations.ts')).operationsByName as Record<string, { handler: Handler }>;
@@ -564,7 +573,6 @@ describe('an owner whose grant or settings are not the caller\'s', () => {
       ['put_page', { slug: 'settings/granted', content: page('Overwritten'), request_id: crypto.randomUUID() }],
       ['add_tag', { slug: 'settings/granted', tag: 'denied' }],
       ['remove_tag', { slug: 'settings/granted', tag: 'kept' }],
-      ['remember', { fact: 'a fact the grant excludes', entity: 'settings/granted', content_origin: 'user_said', provenance: 'test' }],
     ];
     const before = (await owner.getPage('settings/granted'))?.compiled_truth;
     try {
@@ -583,24 +591,10 @@ describe('an owner whose grant or settings are not the caller\'s', () => {
       expect(ran).toEqual([]);
       expect((await owner.getPage('settings/granted'))?.compiled_truth).toBe(before);
       expect((await owner.getTags('settings/granted')).sort()).toEqual(['kept']);
-      expect((await owner.listFactsByEntity('default', 'settings/granted')).map(f => f.fact)).not.toContain('a fact the grant excludes');
     } finally {
       for (const [name, original] of originals) registry[name]!.handler = original;
       rmSync(home, { recursive: true, force: true });
     }
-  }, 60_000);
-
-  // Value: protects=a remember from a process with embeddings off is not embedded by an owner with them on; fails_when=the owner runs it with its own embedding settings (review finding G3); why_new=the owner ran forwarded writes with its own provider config; seam=real owner socket, a counting embed transport; no_claim=which provider either process would call
-  test('remember with embeddings off in the caller and on in the owner refuses, with no provider call', async () => {
-    const client = await clientOf(served.socketPath);
-    try {
-      const refused = await operations.remember!(localCtx(client.engine, { embedding_disabled: true }),
-        { fact: 'a fact never embedded', entity: 'settings/fact', content_origin: 'user_said', provenance: 'test' }).then(() => null, e => e as OperationError);
-      expect(refused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings' });
-      expect(String(refused!.detail)).toMatch(/setting=\S*embedding\.sends/);
-      expect(embedCalls).toBe(0);
-      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).not.toContain('a fact never embedded');
-    } finally { client.close(); }
   }, 60_000);
 
   // Value: protects=the owner refuses a write whose schema pack differs from its own, and one from a caller that sent no settings; fails_when=it runs either; why_new=no settings were compared; seam=the owner's runOperation called over the real socket with the settings a client computes, one changed; no_claim=how a schema pack is chosen
@@ -609,7 +603,7 @@ describe('an owner whose grant or settings are not the caller\'s', () => {
     try {
       const registration = await registerLocalWriter(owner, 'cli');
       const tag = (requestId: string) => ({ slug: 'settings/fact', tag: 'pack-tag', request_id: requestId });
-      const settings = await forwardedSettings(client.engine, { engine: 'rust' } as never, { name: 'add_tag', params: tag('probe'), sourceId: 'default' });
+      const settings = await forwardedSettings(client.engine, { name: 'add_tag', params: tag('probe'), sourceId: 'default' });
       const send = (context: Record<string, unknown>) => client.connection.request('fn', OWNER_RUN_OPERATION,
         ['add_tag', tag(crypto.randomUUID()), context, registration])
         .then(() => null, e => e as OperationError);
@@ -785,46 +779,7 @@ describe('an owner whose grant or settings are not the caller\'s', () => {
     expect(String(refused!.detail)).toContain('outcome=unknown');
     expect(String(refused!.detail)).not.toContain('written=nothing');
     expect(refused!.fix?.argv).toEqual(['gbrain', 'write-request', '--', requestId]);
-    // A remember batch has no receipt: the advice is to send the same items with the same request id.
-    const batchId = crypto.randomUUID();
-    const batch = { items: [{ fact: 'retried batch fact', entity: 'settings/fact' }], content_origin: 'user_said', provenance: 'test', request_id: batchId };
-    expect(await heldCall('remember', batch, start => start(), () => {})).toBeNull();
-    const batchRefused = await heldCall('remember', { ...batch }, start => withEnv({ GBRAIN_NO_SANITY: '1' }, start), () => {});
-    expect(batchRefused).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_settings', requestId: batchId });
-    expect(batchRefused!.message).not.toContain('nothing ran');
-    expect(batchRefused!.message).toContain('outcome is unknown');
-    expect(batchRefused!.suggestion).toContain('same items');
-    expect(batchRefused!.suggestion).toContain(`request_id ${batchId}`);
-    expect(batchRefused!.fix).toBeUndefined();
-    expect((await owner.listFactsByEntity('default', 'settings/fact')).filter(f => f.fact === 'retried batch fact')).toHaveLength(1);
   }, 60_000);
-
-  // Value: protects=remember from a process whose embed timeout differs refuses, naming it (ruling 1803 item 1, GPT finding #8); fails_when=the owner embeds the fact with its own timeout, so a timeout the caller never set falls back to no vector and skips the duplicate check; why_new=the embed timeout was not compared; seam=a real second process with the owner's gateway config and another GBRAIN_AI_EMBED_TIMEOUT_MS (read once at load), a control process without it; no_claim=what a provider does on timeout
-  test('remember from a second process with another embed timeout refuses, naming only embedding.timeout_ms; one without it runs', async () => {
-    const config = { embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536, env: { OPENAI_API_KEY: 'test' } };
-    configureGateway(config as never);
-    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => { embedCalls++; return { embeddings: values.map(() => new Array(1536).fill(0.01)) }; }) as never);
-    const home = mkdtempSync(join(tmpdir(), 'gbrain-owner-embed-timeout-'));
-    const fact = (text: string) => ({ fact: text, entity: 'settings/fact', content_origin: 'user_said', provenance: 'test', request_id: crypto.randomUUID() });
-    try {
-      const callsBefore = embedCalls;
-      const refused = await secondProcess(served.socketPath, { GBRAIN_HOME: home, CHILD_GATEWAY: JSON.stringify(config), GBRAIN_AI_EMBED_TIMEOUT_MS: '1234' },
-        fact('a fact under another embed timeout'), 'remember');
-      expect(refused).toMatchObject({ ok: false, code: 'engine_capability_missing', reason: 'owner_settings' });
-      expect(String(refused.detail)).toContain('setting=embedding.timeout_ms outcome=');
-      expect(embedCalls).toBe(callsBefore);
-      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).not.toContain('a fact under another embed timeout');
-      const control = await secondProcess(served.socketPath, { GBRAIN_HOME: home, CHILD_GATEWAY: JSON.stringify(config) },
-        fact('a fact under the same embed timeout'), 'remember');
-      expect(control).toMatchObject({ ok: true });
-      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).toContain('a fact under the same embed timeout');
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-      __setEmbedTransportForTests((async () => { embedCalls++; throw new Error('no provider call is expected'); }) as never);
-      resetGateway();
-    }
-  }, 120_000);
-
   // Value: protects=the classifier compared is the one the owner loaded at startup, not the file on disk now (ruling 1803 item 3, GPT finding #2); fails_when=the module file is swapped while the owner runs, a second process loads the new file, and the owner runs the page through the old classifier because both hash the new bytes; why_new=the module was fingerprinted from disk at compare time; seam=this process loads module A as the owner, the file is rewritten to B with the same provider id, a real second process loads it, and a control loads A again; no_claim=what either classifier does
   test('a put_page from a process that loaded a swapped classifier file refuses, naming content_classifier; one that loaded the owner\'s file runs', async () => {
     const module = join(dir, `loaded-classifier-${crypto.randomUUID()}.mjs`);
@@ -863,22 +818,5 @@ describe('an owner whose grant or settings are not the caller\'s', () => {
       expect(tagged).toBeNull();
       expect(await owner.getTags('settings/fact')).toContain('db-only');
     } finally { client.close(); await owner.unsetConfig('embedding_multimodal'); }
-  }, 60_000);
-
-  // Value: protects=remember runs when only the provider chat options differ, which its embedding never reads; fails_when=it refuses owner_settings over ai.provider_chat_options (review round p6, ruling B); why_new=provider_chat_options was compared for remember; seam=real owner socket, the gateway's chat options changed while the owner holds the call, an embed transport that answers; no_claim=chat calls, which do read the options
-  test('remember whose provider chat options differ in the owner, with the same embedding settings, runs and saves the fact', async () => {
-    const gateway = (options: Record<string, unknown>) => configureGateway({ embedding_model: 'openai:text-embedding-3-small', embedding_dimensions: 1536,
-      env: { OPENAI_API_KEY: 'test' }, provider_chat_options: { openai: options } } as never);
-    gateway({ a: 1 });
-    __setEmbedTransportForTests((async ({ values }: { values: string[] }) => { embedCalls++; return { embeddings: values.map(() => new Array(1536).fill(0.01)) }; }) as never);
-    try {
-      const ran = await heldCall('remember', { fact: 'a fact with other chat options', entity: 'settings/fact', content_origin: 'user_said', provenance: 'test', request_id: crypto.randomUUID() },
-        start => start(), () => gateway({ a: 2 }));
-      expect(ran).toBeNull();
-      expect((await owner.listFactsByEntity('default', 'settings/fact')).map(f => f.fact)).toContain('a fact with other chat options');
-    } finally {
-      __setEmbedTransportForTests((async () => { embedCalls++; throw new Error('no provider call is expected'); }) as never);
-      resetGateway();
-    }
   }, 60_000);
 });

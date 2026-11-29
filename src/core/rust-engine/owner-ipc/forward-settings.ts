@@ -9,7 +9,7 @@
  * refusal instead of a write that lands somewhere it did not configure.
  *
  * - schema_pack, content_checks, chunking.max_chunk_tokens, chunking.max_fences_per_page and content_classifier: every
- *   forwarded write (put_page, add_tag, remove_tag, remember) rewrites page markdown through page preparation
+ *   forwarded write (put_page, add_tag, remove_tag) rewrites page markdown through page preparation
  *   (persistence/page-prepare.ts, page-append.ts), which applies the schema pack of the TARGET source (the write's
  *   `source_id`, else the caller's source; never a per-call pack, which preparation does not read), the content checks
  *   (import-screen.ts `loadImportSanityConfig`: content_sanity, operator junk patterns, GBRAIN_NO_SANITY, the write
@@ -19,28 +19,20 @@
  *   is the one the process loaded (fence-scan.ts MAX_FENCES_PER_PAGE). The classifier is the module
  *   GBRAIN_GUARDRAILS_MODULE names, resolved as guardrails.ts loads it (a `~/` path under this process's HOME), by
  *   its real path and a SHA-256 of its content, and the provider ids registered. The page's embedding is a job the
- *   owner's queue runs with the owner's settings, as any queued job does.
- * - embedding.*: remember only, the one forwarded write that calls a provider while its caller waits
- *   (facts/single-prepare.ts `prepareFactEmbedding`): whether it sends the fact text at all, and when it does, the
- *   embedding model, dimensions and the provider's endpoint. Provider chat options are not compared: the embedding
- *   call builds its options from the dimensions (gateway.ts dimsProviderOptions), and only chat calls read them.
+ *   owner's queue runs with the owner's settings, as any queued job does. No forwarded write calls a provider while
+ *   its caller waits, so no provider setting is compared.
  */
 import { createHash } from 'node:crypto';
 import { readFileSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { isAbsolute, resolve } from 'node:path';
 import type { BrainEngine } from '../../engine.ts';
-import type { GBrainConfig } from '../../config.ts';
-import type { AIGatewayConfig } from '../../ai/types.ts';
 
 /** Setting name to the SHA-256 (hex) of its canonical JSON value. */
 export type ForwardedSettings = Record<string, string>;
 
 /** The write a settings set is computed for: its name and parameters, and the caller's source. */
 export interface ForwardedWrite { name: string; params: Record<string, unknown>; sourceId?: string }
-
-/** An environment variable that holds a credential: never read here, not even as a hash. */
-const SECRET_ENV = /(KEY|TOKEN|SECRET|PASSWORD)$/;
 
 function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical);
@@ -122,79 +114,17 @@ async function targetSource(write: ForwardedWrite): Promise<string> {
   return named ?? write.sourceId ?? 'default';
 }
 
-/** The endpoint the embedding provider of `gw` posts to, from its non-secret settings only. */
-async function embeddingEndpoint(gw: AIGatewayConfig): Promise<unknown> {
-  const [{ resolveRecipe }, { resolveNativeBaseUrl }] = await Promise.all([import('../../ai/model-resolver.ts'), import('../../ai/gateway.ts')]);
-  try {
-    const { recipe } = resolveRecipe(gw.embedding_model ?? '');
-    const env = gw.env ?? {};
-    const named = [...(recipe.auth_env?.required ?? []), ...(recipe.auth_env?.optional ?? [])].filter(name => !SECRET_ENV.test(name));
-    let compat: unknown = null;
-    if (recipe.resolveOpenAICompatConfig) {
-      try { compat = recipe.resolveOpenAICompatConfig(env).baseURL; } catch (error) { compat = { unresolved: (error as Error).name }; }
-    }
-    return {
-      provider: recipe.id,
-      base_url: gw.base_urls?.[recipe.id] ?? recipe.base_url_default ?? null,
-      native_base_url: recipe.id === 'openai' || recipe.id === 'anthropic' || recipe.id === 'google' ? resolveNativeBaseUrl(recipe.id, gw) ?? null : null,
-      compat_base_url: compat,
-      env: Object.fromEntries(named.map(name => [name, env[name]?.trim() || null])),
-    };
-  } catch (error) {
-    return { unresolved: (error as Error).name };
-  }
-}
-
 /**
- * What remember's fact embedding uses, read as prepareFactEmbedding reads it: whether it sends the text (the config the
- * write is prepared with, the brain's own setting, the gateway's availability) and, when it does, where and how.
+ * The settings `write` reads, as this process would run it. Only the settings of the write's own class are computed
+ * (see the header).
  */
-async function rememberValues(engine: BrainEngine, config: GBrainConfig | undefined): Promise<Record<string, unknown>> {
-  const [{ withEngineScope }, gateway, { factEmbeddingDisabled }, { persistenceConsumerConfig }, { buildGatewayConfig }] = await Promise.all([
-    import('../../engine-scope.ts'), import('../../ai/gateway.ts'), import('../../embedding-disabled.ts'),
-    import('../../persistence/service.ts'), import('../../ai/build-gateway-config.ts')]);
-  // The preparation runs with this process's persistence consumer's config when one runs for the engine.
-  const disabled = await factEmbeddingDisabled(engine, persistenceConsumerConfig(engine) ?? config);
-  const sends = !disabled && withEngineScope(engine, () => gateway.isAvailable('embedding'));
-  if (!sends) return { 'embedding.sends': false, 'embedding.model': null, 'embedding.dimensions': null, 'embedding.endpoint': null };
-  let gw: AIGatewayConfig;
-  try { gw = withEngineScope(engine, () => gateway.requireConfig()); } catch { gw = buildGatewayConfig(config ?? ({} as GBrainConfig)); }
-  return {
-    'embedding.sends': true,
-    'embedding.model': withEngineScope(engine, () => gateway.getEmbeddingModel()),
-    'embedding.dimensions': gw.embedding_dimensions,
-    'embedding.endpoint': await embeddingEndpoint(gw),
-    'embedding.timeout_ms': gateway.AI_EMBED_TIMEOUT_MS, // the embed call's own timeout, read when the gateway loaded
-  };
-}
-
-/** `config` with the brain's DB config plane merged in (idempotent on a merged config); `config` when the merge fails. */
-async function withDbPlane(engine: BrainEngine, config: GBrainConfig | undefined): Promise<GBrainConfig | undefined> {
-  if (!config) return config;
-  try {
-    const { loadConfigWithEngine } = await import('../../config.ts');
-    return (await loadConfigWithEngine(engine, config)) ?? config;
-  } catch {
-    return config;
-  }
-}
-
-/**
- * The settings `write` reads, as this process would run it: `config` is the config its handler sees. Only the
- * settings of the write's own class are computed (see the header).
- */
-export async function forwardedSettings(engine: BrainEngine, config: GBrainConfig | undefined, write: ForwardedWrite): Promise<ForwardedSettings> {
+export async function forwardedSettings(engine: BrainEngine, write: ForwardedWrite): Promise<ForwardedSettings> {
   const values: Record<string, unknown> = {
     schema_pack: await schemaPackValue(engine, await targetSource(write)),
     content_checks: await contentChecksValue(engine),
     ...await chunkingValues(engine),
     content_classifier: await contentClassifierValue(),
   };
-  if (write.name === 'remember') {
-    // Both sides read the config with the brain's DB plane merged in, as the owner runs the handler (owner-ops.ts
-    // effectiveConfig), so a setting stored only in the brain reads the same in both processes.
-    Object.assign(values, await rememberValues(engine, await withDbPlane(engine, config)));
-  }
   return Object.fromEntries(Object.entries(values).map(([name, value]) => [name, digest(value)]));
 }
 

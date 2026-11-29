@@ -327,21 +327,17 @@ describe('a local caller\'s own writes on a Rust brain still reach the owner', (
     expect(refusal?.why).not.toContain('sent to the owner as one request');
   }), 60_000);
 
-  // Value: protects=the Apple Contacts person-fact sync on a Rust brain's second process calls `remember` as a local caller (its context says remote: false), so the write is sent whole to the owner (operation-load.ts withOwnerForwarding) and not refused as a remote caller's; fails_when=the sync's context stops naming remote: false, or the mark reads an explicit local context as remote; why_new=the review of the remote mark named person-facts.ts as a caller that builds its own context and was not checked; seam=the real syncPersonFacts and remember handler on an owner-client stand-in, real PGLite owner on a real socket (it does not run whole operations, so its hello lists none, the client refuses before sending, and no fact is written); no_claim=a written fact, which test/rust-owner-client-writes.serial.test.ts covers on a real Rust owner
-  test('Apple Contacts person facts: remember is sent whole to the owner as a local caller, not refused as a remote one', () => isolated(async () => {
+  // Value: protects=the Apple Contacts person-fact sync on a Rust brain's second process calls `remember` as a local caller (its context says remote: false), so the write stops on the transactions refusal and writes no fact; fails_when=the sync's context stops naming remote: false, or the mark reads an explicit local context as remote; why_new=the review of the remote mark named person-facts.ts as a caller that builds its own context and was not checked; seam=the real syncPersonFacts and remember handler on an owner-client stand-in, real PGLite owner on a real socket; no_claim=a written fact, which needs journaled writes to reach the owner
+  test('Apple Contacts person facts: remember is called as a local caller and stops on the transactions refusal, not the remote one', () => isolated(async () => {
     const slug = 'people/alice-example';
     await engine.putPage(slug, { type: 'person', title: 'Alice Example', compiled_truth: 'A person.', timeline: '' } as never);
     asked.length = 0; reached.length = 0;
     const ended = await syncPersonFacts(client, 'contacts-a', { source_id: 'default', slug }, ['Works at Acme Example'], () => {})
       .then(() => 'written', (error: unknown) => error as { reason?: string; message?: string });
-    expect(ended).toMatchObject({ code: 'engine_capability_missing', reason: 'owner_operations' });
-    expect((ended as { message: string }).message).toContain('remember cannot be sent to the process that owns this brain');
-    expect((ended as { message: string }).message).not.toContain('remote caller');
-    // The whole-operation forward, not the client's write admission, refused it: remember reached the forward as a
-    // local caller (a remote one is refused before the owner's operation list is read).
-    expect((ended as { detail?: string }).detail).toContain('member=remember via=owner_ipc');
+    expect(ended).toMatchObject({ reason: 'transactions' });
+    expect((ended as { message: string }).message).toContain('transaction cannot run from a second process');
     const calls = await expectNoRemoteCall();
-    expect(calls).not.toContainEqual(admissionRefusal);
+    expect(calls).toContainEqual(admissionRefusal);
     expect(await engine.executeRaw(`SELECT fact FROM facts WHERE entity_slug = $1`, [slug])).toEqual([]);
   }), 60_000);
 });
