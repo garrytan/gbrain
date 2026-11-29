@@ -94,7 +94,7 @@ export async function runProfileExport(args: string[], call: ImportCall): Promis
   const facts = selection.facts.map(fact => ({ ...fact, claim: replaceSignedStorageLinks(fact.claim) }));
   const privateIncluded = facts.filter(x => x.visibility === 'private').length;
   const withheld = block.withheld ?? 0;
-  const cut = facts.filter(x => x.claim.length >= PROFILE_CLAIM_CAP).length;
+  const cut = selection.facts.filter(x => x.claim.length >= PROFILE_CLAIM_CAP).length;
   const text = f.format === 'memory-text' ? renderMemoryText(facts) : f.format === 'markdown' ? renderMarkdown(block, facts) : renderMuseBlock(facts);
   const into = f.into === undefined ? undefined : destination(f.into);
   if (into && block.partial) {
