@@ -6,4 +6,5 @@
 - After a refused coverage restore, `gbrain engine shadow status` shows reconcile state error, and the pass does not count as clean.
 - A one-shot `gbrain engine shadow reconcile` that races a write, or that has to move rows aside, now exits 1, not 0.
 - A full catch-up pass that had to move rows aside no longer counts as a clean pass; `gbrain engine shadow status` shows reconcile state error for it.
+- A resumed full pass that had moved rows aside before the restart still shows reconcile state error and does not count as clean. A resume point left by an older build is not continued, so that pass starts again from the beginning.
 - A full pass still skips rows whose sort key it cannot verify; they do not count against a clean pass. Owner: this lane; ruling or fix by 6 PM PST Fri Dec 4.

@@ -628,7 +628,7 @@ The shadow is an eventual-state copy, not a commit-log replica. Three mechanisms
 - After a refused coverage restore, `gbrain engine shadow status` shows reconcile state error, and the pass does not count as clean.
 - A one-shot `gbrain engine shadow reconcile` that races a write, or that has to move rows aside, now exits 1, not 0.
 - A full catch-up pass that had to move rows aside no longer counts as a clean pass; `gbrain engine shadow status` shows reconcile state error for it.
-- A full pass that moved rows aside does not start a retry of its own, and a pass resumed after a restart does not know that an earlier run of it moved rows aside, so that pass keeps an unchanged record.
+- A full pass that moved rows aside does not start a retry of its own. A resume point written by an older build, without the displaced flag, is not continued, and the next pass walks the whole brain again.
 - A full pass still skips rows whose sort key it cannot verify; they do not count against a clean pass. Owner: this lane; ruling or fix by 6 PM PST Fri Dec 4.
 - Every full pass rewrites rows that were already correct, so that each interval's generation fence stands; this costs time on a large brain.
 - A seed written before follow existed has no digest entries and is not followed: `status` says the brain needs a reseed and gives the commands.
