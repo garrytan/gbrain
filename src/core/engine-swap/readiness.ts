@@ -313,7 +313,7 @@ function writeComparisons(r: Reader): Check {
     }
     // Chunk, tag and alias comparisons (src/shadow/write-families.ts): a status that says it carries them and has no readable result is no evidence; any difference fails.
     const families = familyResults(r);
-    if (families === 'unreadable') return { state: 'missing', detail: 'no evidence: write_comparisons.family_compare is set but write_comparisons.families is missing or unreadable' };
+    if (families === 'unreadable') return { state: 'missing', detail: 'no evidence: write_comparisons.families is missing or unreadable' };
     const fails: string[] = [];
     if (comparable < MIN_WRITE_COMPARISONS) fails.push(`${comparable} of ${MIN_WRITE_COMPARISONS} comparable write comparisons`);
     if (unexplained > 0) fails.push(`${unexplained} unexplained differences`);
@@ -332,10 +332,13 @@ function writeComparisons(r: Reader): Check {
 }
 
 type FamilyResult = { comparable: number; unexplained_difference: number };
-/** `write_comparisons.families` as read: empty when the status does not carry family results (`family_compare` unset, an older writer), `unreadable` when it says it does and they cannot be read. */
+/**
+ * `write_comparisons.families` as read: empty when the status carries no family results (neither `family_compare` nor `families`, an older writer), `unreadable` when
+ * it says it does and they cannot be read. Results that are present are read whether or not `family_compare` is set, so a difference they hold always fails.
+ */
 function familyResults(r: Reader): Record<string, FamilyResult> | 'unreadable' {
-  if (r.peek<unknown>('write_comparisons.family_compare') === undefined) return {};
   const families = r.peek<unknown>('write_comparisons.families');
+  if (r.peek<unknown>('write_comparisons.family_compare') === undefined && families === undefined) return {};
   if (typeof families !== 'object' || families === null || Array.isArray(families)) return 'unreadable';
   const out: Record<string, FamilyResult> = {};
   for (const [family, f] of Object.entries(families as Record<string, unknown>)) {

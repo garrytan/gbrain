@@ -23,7 +23,7 @@ import { detectAddonTarget } from '../src/core/rust-engine/addon-target.ts';
 import { buildFollowStatus, renderFollowStatus } from '../src/shadow/follow-status.ts';
 import { newMirrorCounters } from '../src/shadow/mirror.ts';
 import { wrapShadowEngine } from '../src/shadow/wrapper.ts';
-import { MAX_READBACKS, createWriteSampler } from '../src/shadow/write-capture.ts';
+import { MAX_READBACKS, copyArgs, createWriteSampler } from '../src/shadow/write-capture.ts';
 import { createWriteComparer } from '../src/shadow/write-compare-child.ts';
 import type { WriteEvent } from '../src/shadow/write-compare.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
@@ -225,6 +225,12 @@ describe('criterion 5 reads the family results fail closed', () => {
   test('a status that says it carries family results but has none is missing, not a pass', () => {
     expect(row5(measured({ family_compare: 1 })).state).toBe('missing');
     expect(row5(measured({ family_compare: 1 })).detail).toContain('write_comparisons.families is missing or unreadable');
+  });
+  test('family results the status carries are read even without family_compare: a difference fails, results that cannot be read are missing (outside voice p7 #11)', () => {
+    const row = row5(measured({ families: { tags: { comparable: 4, unexplained_difference: 1 } } }));
+    expect(row.state).toBe('fail');
+    expect(row.detail).toContain('1 unexplained differences in tags writes');
+    expect(row5(measured({ families: 'x' })).state).toBe('missing');
   });
   test('family results that cannot be read are missing', () => {
     for (const families of [[], 'x', { tags: { comparable: 1 } }, { tags: { comparable: -1, unexplained_difference: 0 } }, { tags: null }]) expect(row5(measured({ family_compare: 1, families })).state).toBe('missing');
@@ -886,6 +892,70 @@ describe('a sampled write runs the arguments as they were at the call (B19)', ()
   });
   test('control: the unwrapped engine, same prune, keeps the tag the call named', async () => {
     expect(await pruneWithChangedKeep(primary)).toEqual(['fk-retain']);
+  });
+  test('a followed write that waits for its pre-read copies the arguments it can, though another argument cannot be copied (outside voice p7 #3)', async () => {
+    const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, follow: { sink: { publish: () => {} } } } as never) as BrainEngine;
+    class PruneOptions { readonly sourceId = 'default'; }
+    await primary.addPageTagsById(await pageId(ALICE), ['fk-retain', 'fk-drop'], { tagSource: 'frontmatter' });
+    await wrapped.transaction(async (tx) => {
+      const keep = ['fk-retain'];
+      const pruned = tx.pruneFrontmatterTags(ALICE, keep, Object.freeze(new PruneOptions()));
+      keep[0] = 'fk-mutated';
+      await pruned;
+    });
+    expect((await tagRows(ALICE)).map((r) => r.tag).filter((t) => t.startsWith('fk'))).toEqual(['fk-retain']);
+  });
+  test('a statement sent on the transaction\'s driver handle and queued behind a pre-read is sent with its values as they were at the call (outside voice p7 #2)', async () => {
+    const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, follow: { sink: { publish: () => {} } } } as never) as BrainEngine;
+    await wrapped.transaction(async (tx) => {
+      const pruned = tx.pruneFrontmatterTags(ALICE, ['fk-retain']); // its pre-read holds the transaction's lane
+      const params = ['l14-driver-held', 'driver-original'];
+      const sent = (tx as unknown as { db: { query(text: string, params: unknown[]): Promise<unknown> } }).db.query('INSERT INTO config (key, value) VALUES ($1, $2) ON CONFLICT (key) DO UPDATE SET value = EXCLUDED.value', params);
+      params[1] = 'driver-mutated';
+      await Promise.all([pruned, sent]);
+    });
+    expect((await primary.executeRaw<{ value: string }>('SELECT value FROM config WHERE key = $1', ['l14-driver-held'])).map((r) => r.value)).toEqual(['driver-original']);
+  });
+  test('a queued call keeps a Date subclass as the caller gave it, so its own toJSON still decides what is stored (outside voice p7 #4)', async () => {
+    const { wrapped, settle } = rig();
+    class DateOnly extends Date { override toJSON(): string { return this.toISOString().slice(0, 10); } }
+    const current = await primary.getPage(ALICE);
+    await wrapped.transaction(async (tx) => {
+      const first = tx.addTag(ALICE, 'dq-gate'); // sampled: holds the transaction's gate while it reads its preimage
+      const second = tx.putPage(ALICE, { type: current!.type, title: current!.title, compiled_truth: current!.compiled_truth, timeline: current!.timeline ?? '', frontmatter: { ...(current!.frontmatter ?? {}), due: new DateOnly('2030-01-02T00:00:00Z') } } as never);
+      await Promise.all([first, second]);
+    });
+    await settle();
+    expect((await primary.getPage(ALICE))!.frontmatter?.due).toBe('2030-01-02');
+  });
+  test('copyArgs copies the built-in classes, passes a subclass of them as given, and still copies the values around one it cannot copy', () => {
+    class Stamp extends Date {}
+    class Names extends Map<string, string> {}
+    const stamp = new Stamp(0); const names = new Names(); const plain = new Date(0); const list = ['a'];
+    const out = copyArgs([stamp, names, plain, list, new Set(['s']), new Map([['k', 'v']]), Buffer.from('b'), new Uint8Array([1])]);
+    expect(out.complete).toBe(false);
+    expect(out.args[0]).toBe(stamp);
+    expect(out.args[1]).toBe(names);
+    expect(out.args[2]).not.toBe(plain); expect(out.args[2]).toEqual(plain);
+    expect(out.args[3]).not.toBe(list); expect(out.args[3]).toEqual(list);
+    for (const i of [4, 5, 6, 7]) expect(Object.getPrototypeOf(out.args[i])).toBe(Object.getPrototypeOf([undefined, undefined, undefined, undefined, new Set(), new Map(), Buffer.alloc(0), new Uint8Array()][i]));
+  });
+  test('a followed write after the transaction takes a store bound to its connection opens no pre-read savepoint, so no store statement can be rolled back with one (outside voice p7 #1)', async () => {
+    const reasons: string[] = [];
+    const publish = (batch: { items: Array<{ reason?: string }> }) => { for (const item of batch.items) if (item.reason) reasons.push(item.reason); };
+    const wrapped = wrapShadowEngine(primary, { counters: newMirrorCounters(), offer: () => {}, active: () => true }, { sampleRate: 0, follow: { sink: { publish } } } as never) as BrainEngine;
+    const target = primary as unknown as { transaction: Function };
+    const realTx = target.transaction; let opened = 0;
+    target.transaction = function countedTx(this: unknown, ...rest: unknown[]) { opened++; return realTx.apply(this, rest); };
+    const run = async (store: boolean) => {
+      opened = 0; reasons.length = 0;
+      await wrapped.transaction(async (tx) => { if (store) await tx.writerAdminStore(); await tx.pruneFrontmatterTags(ALICE, ['fk-retain']); });
+      return { opened, escaped: reasons.includes('tx_store_escaped') };
+    };
+    try {
+      expect(await run(false)).toEqual({ opened: 2, escaped: false }); // control: the transaction and the pre-read's savepoint
+      expect(await run(true)).toEqual({ opened: 1, escaped: true });
+    } finally { delete (primary as unknown as { transaction?: unknown }).transaction; }
   });
   test('control: the unwrapped engine, same queued calls, commits the original tag', async () => {
     const id = await pageId(ALICE);

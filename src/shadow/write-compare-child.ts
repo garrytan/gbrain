@@ -122,7 +122,9 @@ export function createWriteComparer(d: WriteComparerDeps): { handle(event: Write
       const fp = event.fam ? pre as FamilyPre : undefined;
       const relations = fp ? [['sources', fp.sources], ['pages', fp.pages], ['tags', fp.tags], ['content_chunks', fp.content_chunks], ['page_aliases', fp.page_aliases]] as const : [['sources', pre.sources], ['pages', pre.pages], ['links', pre.links]] as const;
       for (const [relation, rows] of relations) {
-        if (!rows?.length) continue;
+        // A preimage relation the sample does not carry is not an empty one: the copy cannot be validated.
+        if (!Array.isArray(rows)) return ['uncomparable', 'preimage_not_loaded'];
+        if (!rows.length) continue;
         const done = await store.importRelation(`write-compare-${runs}`, relation, rows);
         // The scratch store must hold exactly the rows the primary held: a skipped, dropped or lossy import, or a column it does not keep (of a family table, one the read-back compares), is not that copy.
         const kept = (c: string): boolean => EXPECTED_UNMAPPED.has(c) || (FAMILY_COMPARED[relation] !== undefined && !FAMILY_COMPARED[relation]!.has(c));

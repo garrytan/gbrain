@@ -239,7 +239,7 @@ interface TxSample { at: number; key: string; op: string; bad?: string; pin?: Pi
  * Members that hand out a store bound to the transaction's connection. The store's own calls never pass the wrapper's hold point, so one could run inside a
  * sample's savepoint and be rolled back with it. Once the transaction has taken one (`Scope.escaped`), no sample of it opens a savepoint and none is compared.
  */
-const TX_STORE_MEMBERS: ReadonlySet<string> = new Set(['worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore']);
+export const TX_STORE_MEMBERS: ReadonlySet<string> = new Set(['worktreeClaimStore', 'writerAdminStore', 'publicationJournalStore']);
 interface Scope extends TxScope { root: BrainEngine; followed: boolean; escaped?: true; log: Array<FamilyLogEntry & { path: number[]; kind?: 'bookkeeping' | 'seal' }>; samples: TxSample[]; nested: number; famBytes: number }
 
 const PREIMAGE_REASONS: ReadonlySet<string> = new Set(['preimage_too_large', 'preimage_timeout', 'soft_deleted_page', 'fact_overlay']);
@@ -270,12 +270,15 @@ const timeout = <T>(promise: Promise<T>, ms: number, onTimeout: () => void): Pro
   promise.then((v) => { clearTimeout(timer); resolve(v); }, (e) => { clearTimeout(timer); reject(e); });
 });
 
+/** %TypedArray%.prototype: the prototype of each built-in typed array's own prototype (Uint8Array.prototype, Float32Array.prototype...), not of a subclass's. */
+const TYPED_ARRAY_PROTO: object = Object.getPrototypeOf(Uint8Array.prototype);
 /**
  * The argument list as the caller passed it, copied when the call is made, and whether the copy is whole. A call the hold point queues, and a sampled write whose
  * primary waits for its preimage read, run later than the caller made them, so a caller that changes its argument objects meanwhile must not change what they write.
  * Copied: arrays and plain objects whose properties are all values (with their property flags and frozen state), Dates, Maps, Sets, buffers and typed arrays.
  * Passed as they are, and still whole: functions and abort signals (a callback or a deadline, which the caller means to share). Anything else (a class instance,
- * an object with getters, a value a read throws on) cannot be copied: it is passed as the caller gave it and the copy is not whole (`complete` false).
+ * a subclass of Date, Map, Set or Buffer, whose own methods such as `toJSON` a copy would drop, an object with getters, a value a read throws on) cannot be
+ * copied: that value is passed as the caller gave it, the values around it are still copied, and the copy is not whole (`complete` false).
  */
 export function copyArgs(args: unknown[]): { args: unknown[]; complete: boolean } {
   const seen = new Map<object, unknown>();
@@ -283,13 +286,15 @@ export function copyArgs(args: unknown[]): { args: unknown[]; complete: boolean 
   const copy = (v: unknown): unknown => {
     if (v === null || typeof v !== 'object') return v; // a function is shared by intent
     if (seen.has(v)) return seen.get(v);
-    if (v instanceof Date) { const out = new Date(v.getTime()); seen.set(v, out); return out; }
-    if (ArrayBuffer.isView(v)) { const out = Buffer.isBuffer(v) ? Buffer.from(v) : (v as unknown as { slice(): unknown }).slice(); seen.set(v, out); return out; }
-    if (v instanceof ArrayBuffer) { const out = v.slice(0); seen.set(v, out); return out; }
     if (typeof AbortSignal !== 'undefined' && v instanceof AbortSignal) return v;
-    if (v instanceof Map) { const out = new Map(); seen.set(v, out); for (const [k, x] of v) out.set(copy(k), copy(x)); return out; }
-    if (v instanceof Set) { const out = new Set(); seen.set(v, out); for (const x of v) out.add(copy(x)); return out; }
     const proto = Object.getPrototypeOf(v);
+    // Only the built-in classes themselves are copied: a copy of a subclass would be the base class, without the subclass's own methods (a date-only Date's toJSON).
+    if (proto === Date.prototype) { const out = new Date((v as Date).getTime()); seen.set(v, out); return out; }
+    if (proto === Buffer.prototype) { const out = Buffer.from(v as Buffer); seen.set(v, out); return out; }
+    if (ArrayBuffer.isView(v) && Object.getPrototypeOf(proto) === TYPED_ARRAY_PROTO) { const out = (v as unknown as { slice(): unknown }).slice(); seen.set(v, out); return out; }
+    if (proto === ArrayBuffer.prototype) { const out = (v as ArrayBuffer).slice(0); seen.set(v, out); return out; }
+    if (proto === Map.prototype) { const out = new Map(); seen.set(v, out); for (const [k, x] of v as Map<unknown, unknown>) out.set(copy(k), copy(x)); return out; }
+    if (proto === Set.prototype) { const out = new Set(); seen.set(v, out); for (const x of v as Set<unknown>) out.add(copy(x)); return out; }
     const plain = Array.isArray(v) ? proto === Array.prototype : proto === Object.prototype || proto === null;
     if (!plain) { complete = false; return v; }
     const descriptors = Object.getOwnPropertyDescriptors(v) as Record<string | symbol, PropertyDescriptor>;

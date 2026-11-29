@@ -56,6 +56,11 @@ export interface TxLane {
   holds: LaneHold[];
   /** Calls held while a hold applies to them, in call order, each with the lane call it was made from; opening a hold starts, in order, every one no hold applies to any more. */
   waiters: Array<(() => void) & { entry?: LaneEntry }>;
+  /**
+   * Set once the transaction asks for a store bound to its connection (write-capture.ts TX_STORE_MEMBERS, set by the wrapper's hold point): the store's own calls never
+   * pass the lane, so one could run inside a pre-read's savepoint and be rolled back with it. From then on no pre-read of the transaction opens a savepoint (`tx_store_escaped`).
+   */
+  escaped?: true;
 }
 
 /**
@@ -222,6 +227,7 @@ function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[], hold: { open
     const lane = ctx.lane;
     const inSavepoint = () => (ctx.engine.transaction((savepoint: unknown) => resolveTargets(savepoint, targets)) as Promise<Invalidation[]>).catch(() => fallback('pre_read_failed'));
     if (!lane) return inSavepoint(); // a transaction the wrapper did not open (none today): as before
+    if (lane.escaped) return fallback('tx_store_escaped'); // a store call could run inside the savepoint and be rolled back with it: none is opened
     const self = laneCall.getStore();
     // Never the call itself nor a transaction it runs inside: those cannot finish before it does.
     // ... nor a call whose pre-read is waiting for a nested transaction this call runs inside (they would wait for each other until the bound).
@@ -293,8 +299,8 @@ export function followWrite(ctx: FollowContext, name: string, fn: Function): Fun
     const hold: { open?: () => void } = {};
     const early = plan(ctx, spec, args, hold);
     // A write that waits for its own pre-read runs later than it was called: it runs with its arguments as they were at the call (copyArgs), so a caller
-    // that changes its objects meanwhile changes nothing it writes. Arguments that cannot be copied wait as given.
-    if (isThenable(early)) try { const copied = copyArgs(args); if (copied.complete) args = copied.args; } catch { /* the shadow never fails a call */ }
+    // that changes its objects meanwhile changes nothing it writes. A value that cannot be copied waits as given; the values around it are still copied.
+    if (isThenable(early)) try { args = copyArgs(args).args; } catch { /* the shadow never fails a call */ }
     // The lane opens once the write itself is sent, so the calls held behind it keep their order after it.
     const run = (items: Invalidation[]) => { try { return track(ctx, call, items, (result) => lateItems(spec, args, result), rejectItems); } finally { hold.open?.(); } };
     return isThenable(early) ? early.then(run, (error) => { hold.open?.(); throw error; }) : run(early);

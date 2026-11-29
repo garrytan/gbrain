@@ -28,7 +28,7 @@ import type { CapturedRead, MirrorCounters, UsageField } from './mirror.ts';
 import { isShadowReadMember, SHADOW_TRANSACTION_MEMBERS } from './reads.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
-import { copyArgs, type TxScope, type WriteSampler } from './write-capture.ts';
+import { copyArgs, TX_STORE_MEMBERS, type TxScope, type WriteSampler } from './write-capture.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
 
 export interface ShadowSink {
@@ -217,7 +217,7 @@ function renderValue(before: string, value: unknown, state: RenderState, options
  * it is wrapped then (`lazy`): one built as a fragment of another query is never sent on its own, and its text is what postgres.js sends (taggedText). Every other member is
  * the driver's own, called on the driver and keeping its own properties.
  */
-function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], send: () => unknown) => unknown): object {
+function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], send: () => unknown, freeze: () => void) => unknown): object {
   const raw = handle as Record<PropertyKey, any> & ((...args: unknown[]) => unknown);
   /**
    * Routes a postgres.js query through the wrapping when it is sent. Every way to send one (`await`, `.then`, `.catch`, `.finally`, `.execute()`,
@@ -238,8 +238,10 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
         if (!sent) { sent = true; void Promise.resolve().then(() => query.handler(query)); }
         return done;
       };
+      // A query the hold point queues is built when it is sent: it is built from its values as they were now (copyArgs over the query's own `args`).
+      const freeze = (): void => { try { if (Array.isArray(query.args)) query.args = copyArgs(query.args).args; } catch { /* the shadow never fails a call */ } };
       try {
-        const routed = query.onlyDescribe ? asRaw(DESCRIBED_SQL, [], send) : asRaw(text, params, send);
+        const routed = query.onlyDescribe ? asRaw(DESCRIBED_SQL, [], send, freeze) : asRaw(text, params, send, freeze);
         // The wrapping's own outcome is the query's, which its caller holds; a wrapping that failed before the statement went out still sends it.
         if (isThenable(routed)) routed.then(undefined, () => { send(); }); else send();
       } catch { send(); }
@@ -252,12 +254,14 @@ function viewOfDriver(handle: object, asRaw: (text: string, params: unknown[], s
     if (prop === 'sql') return function driverTemplate(strings: TemplateStringsArray, ...values: unknown[]) { // PGLite's tagged template
       let rendered: { query: string; params: unknown[] };
       try { rendered = renderPgliteTemplate(strings, ...values); } catch { rendered = { query: UNREADABLE_DRIVER_SQL, params: [] }; }
-      return asRaw(rendered.query, rendered.params, () => fn.call(raw, strings, ...values));
+      let sent = values;
+      return asRaw(rendered.query, rendered.params, () => fn.call(raw, strings, ...sent), () => { sent = copyArgs(values).args; });
     };
     if (prop === 'unsafe') return function driverUnsafe(text: unknown, params?: unknown, ...rest: unknown[]) { const out = fn.call(raw, text, params, ...rest); return typeof text === 'string' ? lazy(out, text, Array.isArray(params) ? params : []) : out; };
     // PGLite sends at the call: the statement goes through the wrapping before it is made.
     return function driverStatement(text: unknown, ...rest: unknown[]) {
-      return typeof text === 'string' ? asRaw(text, Array.isArray(rest[0]) ? rest[0] : [], () => fn.call(raw, text, ...rest)) : fn.call(raw, text, ...rest);
+      let sent = rest;
+      return typeof text === 'string' ? asRaw(text, Array.isArray(rest[0]) ? rest[0] : [], () => fn.call(raw, text, ...sent), () => { sent = copyArgs(rest).args; }) : fn.call(raw, text, ...rest);
     };
   };
   const view = new Proxy(raw, {
@@ -432,9 +436,11 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const order = ++callOrder;
     const callback = hasFunctionArg(args);
     const caller = lane ? laneCall.getStore() : undefined; // the lane call this one is made from: a hold may let a nested transaction's own calls through
+    // A store bound to the connection runs its calls past the lane: no later follow pre-read opens a savepoint they could run inside (follow.ts TxLane.escaped).
+    if (lane && TX_STORE_MEMBERS.has(name as string)) lane.escaped = true;
     // A call either gate holds runs later than it was made: it runs with its arguments as they were when it was made, copied now (copyArgs), so a caller that
-    // changes its objects meanwhile changes nothing it writes. Arguments that cannot be copied (a class instance, a getter) wait as given.
-    if (scope?.gate || (lane && laneHeld(lane, caller))) { const copied = copyArgs(args); if (copied.complete) args = copied.args; }
+    // changes its objects meanwhile changes nothing it writes. A value that cannot be copied (a class instance, a getter) waits as given; the values around it are still copied.
+    if (scope?.gate || (lane && laneHeld(lane, caller))) args = copyArgs(args).args;
     if (scope) scope.inflight++; // counted from the call to the settling of its promise, queued ones included (beforeCommit pins nothing while one is open)
     const start = (): unknown => {
       // A held call starts later from whichever call opens its gate: bound to its own caller's async context, so request-scoped state (a stored slug spelling, a caller record) stays its own.
@@ -524,14 +530,18 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
   /**
    * Sends one driver statement (`send`) as if it were `executeRaw(text, params)`: the follower publishes its raw-SQL items, the sampler notes it, the writer observer
    * marks the transaction, and the hold point keeps its place behind a running shadow pre-read. `params` serve only that look at the statement; `send` sends it as written.
+   * A statement the hold point will queue is first frozen (`freeze`): it is sent with its values as they were when it was made, as a held engine call is (copyArgs).
    */
-  const asRaw = (target: E, text: string, params: unknown[], send: () => unknown): unknown =>
-    compose('executeRaw', function driverStatement() { return send(); }, target).call(target, text, params);
+  const asRaw = (target: E, text: string, params: unknown[], send: () => unknown, freeze: () => void): unknown => {
+    const lane = txWrites?.lane;
+    try { if (txWrites?.scope?.gate || (lane && laneHeld(lane, laneCall.getStore()))) freeze(); } catch { /* the shadow never fails a call */ }
+    return compose('executeRaw', function driverStatement() { return send(); }, target).call(target, text, params);
+  };
 
   const driverViews = new WeakMap<object, object>();
   const driverView = (handle: object, target: E): object => {
     let view = driverViews.get(handle);
-    if (!view) { view = viewOfDriver(handle, (text, params, send) => asRaw(target, text, params, send)); driverViews.set(handle, view); }
+    if (!view) { view = viewOfDriver(handle, (text, params, send, freeze) => asRaw(target, text, params, send, freeze)); driverViews.set(handle, view); }
     return view;
   };
 

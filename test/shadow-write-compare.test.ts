@@ -594,6 +594,17 @@ describe('the data fence and the scratch location (lane owner ruling)', () => {
     expect(expected.counts()).toMatchObject({ comparable: 1, uncomparable: 0 });
   });
 
+  test('a sample whose preimage leaves out a relation is not that copy (uncomparable), never read as an empty relation (outside voice p7 #10)', async () => {
+    const dir = tmp();
+    const noLinks = sample({ pre: { sources: [], pages: [{ id: '1', source_id: 'default', slug: 'people/pat-example' }] } as never });
+    const comparer = fakeComparer(dir, {});
+    await settle(comparer, [noLinks]);
+    expect(comparer.counts()).toMatchObject({ comparable: 0, uncomparable: 1, uncomparable_by_reason: { preimage_not_loaded: 1 } });
+    const control = fakeComparer(tmp(), {});
+    await settle(control, [sample({ pre: { sources: [], pages: [{ id: '1', source_id: 'default', slug: 'people/pat-example' }], links: [] } })]);
+    expect(control.counts()).toMatchObject({ comparable: 1, uncomparable: 0 });
+  });
+
   test('scratch stores are in the gbrain data home beside shadow/, not in a shared temp directory, and not under the shadow directory', async () => {
     const home = tmp();
     await withEnv({ GBRAIN_HOME: home }, async () => {
