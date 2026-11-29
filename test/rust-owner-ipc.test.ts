@@ -16,6 +16,7 @@
  * 4. Seam: none beyond the public `serveOwnerEngine` / `connectOwner` / `installOwnerClient` and the OpenRustEngine
  *    `ownerWaitMs` option the CLI path also reads.
  */
+import { STORE_MEMBERS } from '../src/core/rust-engine/store-members/index.ts';
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { spawn } from 'node:child_process';
 import net from 'node:net';
@@ -502,6 +503,49 @@ describe('frame caps', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   }, 60_000);
+});
+
+describe('the writer gate on the owner socket', () => {
+  test('snapshot calls run while the gate holds a whole import back for the open transaction', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'gbrain-owner-ipc-gate-'));
+    let end!: () => void;
+    const transactionEnds = new Promise<void>((resolve) => { end = resolve; });
+    let open = true;
+    const asked: Array<string | null> = [];
+    // A stand-in for RustEngine._writeWouldWait while a transaction is open: every write waits for it to end.
+    const writerGate = { waitFor: (member: string | null) => { asked.push(member); return open ? transactionEnds : null; } };
+    const ran: string[] = [];
+    const wholeOperations = {
+      importFromContent: async () => { ran.push('importFromContent'); return 'imported'; },
+      snapshotStore: async () => { ran.push('snapshotStore'); return { state: 'completed' }; },
+      snapshotStatus: async () => { ran.push('snapshotStatus'); return { state: 'unknown' }; },
+    };
+    const owner = { kind: 'rust', capabilities: new Set<string>() } as unknown as BrainEngine;
+    const server = await serveOwnerEngine(owner, join(dir, 'owner.sock'), { writerGate, wholeOperations });
+    if (!server) throw new Error('no socket');
+    const { engine, close } = await clientOf(server.socketPath);
+    const by = (call: Promise<unknown>, ms: number): Promise<unknown> => Promise.race([call, Bun.sleep(ms).then(() => 'pending')]);
+    try {
+      const imported = forwardWholeOperation<string>(engine, 'importFromContent', ['gate/held', 'body'])!;
+      await waitFor(() => server.writerHeld() === 1, { timeoutMs: 2_000 });
+      // Neither snapshot call needs the writer, so neither waits for the open transaction.
+      expect(await by(forwardWholeOperation(engine, 'snapshotStatus', ['op-1'])!, 2_000)).toEqual({ state: 'unknown' });
+      expect(await by(forwardWholeOperation(engine, 'snapshotStore', [join(dir, 'copy'), { opId: 'op-1' }])!, 2_000))
+        .toEqual({ state: 'completed' });
+      expect(ran).toEqual(['snapshotStatus', 'snapshotStore']);
+      expect(server.writerHeld()).toBe(1);
+      expect(await by(imported, 200)).toBe('pending');
+      open = false;
+      end();
+      expect(await by(imported, 2_000)).toBe('imported');
+      expect(ran).toEqual(['snapshotStatus', 'snapshotStore', 'importFromContent']);
+      expect(server.writerHeld()).toBe(0);
+    } finally {
+      close();
+      await server.close();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
 
 describe('closing the owner server', () => {
@@ -1121,9 +1165,12 @@ describe('a Rust owner whose engine does not report persistence_journal', () => 
     try {
       const calls: Array<[string, (e: BrainEngine) => Promise<unknown>]> = [
         ['executeRaw', e => e.executeRaw('SELECT 1')],
-        ['transaction', e => e.transaction(async () => null)],
+        // transaction is served in process now; a client refuses it with the owner-socket refusal (tested elsewhere).
+        // A member the Rust store does not serve (raw_sql until it does): readStoredBodyBytes.
+        ['readStoredBodyBytes', e => (e as unknown as { readStoredBodyBytes(...a: unknown[]): Promise<unknown> }).readStoredBodyBytes(1)],
       ];
       for (const [member, call] of calls) {
+        expect(member in STORE_MEMBERS).toBe(false);
         const started = Date.now();
         const remote = await call(engine).then(() => null, e => e);
         expect(Date.now() - started).toBeLessThan(500);
