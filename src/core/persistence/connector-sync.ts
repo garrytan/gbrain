@@ -1321,7 +1321,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   }
   const validate = async (tx: BrainEngine) => {
     await validateSyncAuthority(tx, p.syncAuthority, row.slug);
-    const [source] = await tx.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [row.source_id]);
+    const [source] = await syncRows<ConnectorSource>(tx, 'connector_source_row', [row.source_id]);
     if (!source || source.archived || source.incarnation !== row.source_incarnation || source.config.kind !== p.connector ||
         !connectorIdentityMatches(connectorIdentity(p.connector, source.config, source.local_path), p.configHash) || source.local_path !== p.sourceRoot) {
       throw connectorPublicationRefusal('source_changed', 'The connector configuration changed after admission.', row,
@@ -1339,7 +1339,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
         `The canonical file of ${row.slug} in ${row.source_id} changed on disk after this write was admitted.`);
     }
     if (p.kind !== 'connector_v2_checkpoint') {
-      const [checkpoint] = await tx.executeRaw<{ completed_keys: unknown[] }>("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1", [p.checkpointKey]);
+      const [checkpoint] = await syncRows<{ completed_keys: unknown[] }>(tx, 'checkpoint_keys', ['managed-connector', p.checkpointKey]);
       // #9681: the run that admitted this write may have saved its own cursor since; only another run's save conflicts.
       const ownRun = p.checkpointRun !== undefined && (checkpoint?.completed_keys?.[0] as { run?: unknown } | undefined)?.run === p.checkpointRun;
       if (!ownRun && digest(cursorOnly(checkpoint?.completed_keys)) !== digest(cursorOnly(p.checkpointBefore))) throw connectorPublicationRefusal('revision_conflict', 'The connector checkpoint changed before publication.', row,
@@ -1348,17 +1348,16 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   };
   await validate(engine);
   if (p.kind === 'connector_v2_checkpoint') return { observedRevision: null, sourceExclusive: true, validate, apply: async tx => {
-    const [current] = await tx.executeRaw<{ completed_keys: unknown[] }>("SELECT completed_keys FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=$1 FOR UPDATE", [p.checkpointKey]);
+    const [current] = await syncRows<{ completed_keys: unknown[] }>(tx, 'connector_checkpoint_locked', [p.checkpointKey]);
     if (digest(current?.completed_keys ?? []) !== digest(p.checkpointBefore)) throw opError('revision_conflict', 'The connector checkpoint changed during the sweep.',
       `Another run moved the connector cursor of ${row.source_id} during this sweep, so checkpoint request ${row.request_id} was refused and the cursor stayed where that run left it. Read the receipt; the next gbrain sync --source ${row.source_id} saves the cursor again.`,
       { fix: receiptFix(row.request_id, 'The receipt confirms the checkpoint save did not commit.') });
     const receipts = p.receipts ?? [];
-    const committed = await tx.executeRaw<{ id: string }>("SELECT id FROM persistence_requests WHERE id=ANY($1::uuid[]) AND source_id=$2 AND source_incarnation=$3::uuid AND state='committed'", [receipts, row.source_id, row.source_incarnation]);
+    const committed = await syncRows<{ id: string }>(tx, 'committed_receipts', [receipts, row.source_id, row.source_incarnation]);
     if (committed.length !== new Set(receipts).size) throw opError('write_pending', 'A connector page receipt has not committed.',
       `A page write that checkpoint request ${row.request_id} depends on has not committed, so the cursor of ${row.source_id} did not advance. Read the receipt; the next gbrain sync --source ${row.source_id} waits for the pending page writes before it saves the cursor again.`,
       { fix: receiptFix(row.request_id, 'The receipt confirms the checkpoint save did not commit.') });
-    await tx.executeRaw(`INSERT INTO op_checkpoints(op,fingerprint,completed_keys) VALUES('managed-connector',$1,$2::text::jsonb)
-      ON CONFLICT(op,fingerprint) DO UPDATE SET completed_keys=EXCLUDED.completed_keys,updated_at=now()`, [p.checkpointKey, JSON.stringify(p.checkpointAfter)]);
+    await syncRows(tx, 'slice_put', ['managed-connector', p.checkpointKey, JSON.stringify(p.checkpointAfter)]);
     if (p.fresh) await stampConnectorFresh(tx, row.source_id, row.source_incarnation, p.newestContentAt);
     return { status: 'checkpointed', source_id: row.source_id };
   } };
@@ -1382,7 +1381,7 @@ export async function prepareConnectorMutation(engine: BrainEngine, row: WriteRe
   if (p.kind === 'connector_v2_google_receipts') {
     if (p.connector !== 'google' || !p.googleReceipts) throw connectorPublicationRefusal('invalid_params', 'Invalid Google attachment receipt mutation.', row,
       'The request is not an attachment-receipt patch for a Google source.');
-    const [source] = await engine.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [row.source_id]);
+    const [source] = await syncRows<ConnectorSource>(engine, 'connector_source_row', [row.source_id]);
     const account = (connectorIdentity('google', source.config, source.local_path).config as GoogleSourceConfig).account;
     const prepared = await prepareGoogleReceiptPatch(engine, row, snapshot, account, p.googleReceipts);
     return { ...prepared, validate };

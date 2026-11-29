@@ -1,7 +1,8 @@
 //! The managed connector sync's slice 2 statements (`managed_connector_store.rs`): each case writes the request and
 //! effect rows as the store keeps them and checks what the Postgres text of the name answers
 //! (src/core/engine-sql/managed-connector-statements.ts): the retry blocker, the retained publication, the outstanding
-//! receipts by id, the withdrawal mirror probe and the releasable held receipts.
+//! receipts by id, the withdrawal mirror probe and the releasable held receipts. Slice 3: the managed-connector cursor
+//! held for the checkpoint save and the committed page receipts.
 
 use super::WriteRequestInsert;
 use super::effects::{EffectRecord, all_effects, write_effect};
@@ -283,5 +284,82 @@ fn the_releasable_held_receipts_ended_without_committing_and_hold_no_recovery() 
     assert_eq!(
         ids_of(release(json!([request_id(3)]), "default")),
         [request_id(3)]
+    );
+}
+
+#[test]
+fn the_locked_connector_cursor_reads_only_the_managed_connector_row() {
+    let s = store();
+    assert!(rows(&s, "connector_checkpoint_locked", json!(["k1"])).is_empty());
+    s.sync_store_write(
+        "slice_put",
+        &[
+            json!("managed-connector"),
+            json!("k1"),
+            json!("[\"a\",\"b\"]"),
+        ],
+    )
+    .unwrap();
+    s.sync_store_write(
+        "slice_put",
+        &[
+            json!("managed-connector-retry"),
+            json!("k2"),
+            json!("[\"r\"]"),
+        ],
+    )
+    .unwrap();
+    assert_eq!(
+        rows(&s, "connector_checkpoint_locked", json!(["k1"])),
+        vec![json!({ "completed_keys": ["a", "b"] })]
+    );
+    // The retry pointer row has another op; the locked read does not see it.
+    assert!(rows(&s, "connector_checkpoint_locked", json!(["k2"])).is_empty());
+}
+
+#[test]
+fn the_committed_receipts_are_the_committed_requests_of_the_source_incarnation() {
+    let s = store();
+    let committed = admit(&s, 1, None);
+    let queued = admit(&s, 2, None);
+    let other_incarnation = admit(&s, 3, None);
+    edit(&s, &committed, |r| r.state = "committed".into());
+    edit(&s, &other_incarnation, |r| {
+        r.state = "committed".into();
+        r.source_incarnation = "00000000-0000-4000-8000-0000000000ff".into();
+    });
+    let inc = incarnation(&s);
+    let all = json!([committed.to_uppercase(), queued, other_incarnation]);
+    assert_eq!(
+        ids(&rows(
+            &s,
+            "committed_receipts",
+            json!([all, "default", inc])
+        )),
+        vec![committed.clone()]
+    );
+    // Another source or an empty list finds nothing; an id or incarnation that is not a UUID is refused.
+    assert!(
+        rows(
+            &s,
+            "committed_receipts",
+            json!([[committed.clone()], "other", inc])
+        )
+        .is_empty()
+    );
+    assert!(rows(&s, "committed_receipts", json!([[], "default", inc])).is_empty());
+    assert!(
+        s.sync_store_rows(
+            "committed_receipts",
+            &[json!(["nope"]), json!("default"), inc.clone()]
+        )
+        .is_err()
+    );
+    assert!(
+        s.sync_store_rows(
+            "committed_receipts",
+            &[json!([committed]), json!("default"), json!("nope")]
+        )
+        .is_err()
     );
 }
