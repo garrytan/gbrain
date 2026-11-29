@@ -121,13 +121,14 @@ gbrain profile import --resume <receipt>                 # finish an apply that 
 pbpaste | gbrain profile import --from chatgpt           # preview what you copied from ChatGPT
 ```
 
-With no file, the import reads text piped on stdin. With no file it waits about 2 seconds for the first byte, then
+With `-` as the file, or with no file and `--from` or `--format`, the import reads text piped on stdin (a bare
+`gbrain profile import` with neither refuses and names them). With no file it waits about 2 seconds for the first byte, then
 treats stdin as empty, so a script that leaves stdin open gets the copy steps instead of a hang; `-` as the file waits
 for the pipe however long it takes. The preview keeps a copy of that text beside the receipts
 (`profile-imports/inputs/<hash>.txt` in your gbrain config folder, readable only by you), with every credential-shaped
-line blanked, and the apply command it prints names no file: it reads that copy, so it works after the pipe is gone,
-and so does `--resume`. The copy is deleted once the apply completes; running the same apply again then shows its
-receipt. If the copy is changed the apply refuses with `preview_changed`; if it is deleted before the apply completes,
+line blanked (in a JSON export, every string holding one emptied), and the apply command it prints names no file: it reads that copy, so it works after the pipe is gone,
+and so does `--resume`. The copy is deleted once the apply completes; running the same apply again, as the same caller
+onto the same profile, then shows its receipt. If the copy is changed the apply refuses with `preview_changed`; if it is deleted before the apply completes,
 the apply refuses and asks you to pipe the text into a preview again. Neither the apply nor the resume prints the text.
 Delete `profile-imports/` to remove the receipts and any copies left by previews you never applied.
 
@@ -215,9 +216,12 @@ out (`withheld`) or a fact over 500 characters was cut (`cut`).
 limits are the lower) fills each box in priority order: allergies and constraints first, then diet, sizes, brands,
 style, schedule, household, other facts and preferences, each facet by confidence. Instructions go in the instructions
 box; Grok's single box takes them first. A fact that would push its box past the limit is left out and the next one is
-tried; the export names what it left out on one stderr line and in `omitted`. Characters are counted as the settings
-page counts them, so an emoji is one. `--max-chars <n>` changes every box's limit (ChatGPT Plus and Pro accounts take
-5,000) and `--box about|instructions` prints one box alone.
+tried; the export names what it left out on one stderr line and in `omitted`. About facts sit under a heading per facet
+(`## Diet`), counted in the limit, so pasting the box back into `gbrain profile import` keeps their facets. Characters
+are counted as the settings page counts them, so an emoji is one. `--max-chars <n>` changes every box's limit (ChatGPT
+Plus and Pro accounts take 5,000) and `--box about|instructions` prints one box alone. A box printed alone, Grok's
+included, goes to stdout exactly as it should be pasted (no label, and no trailing newline when piped); its label and
+size go to stderr.
 
 | Box | Limit used | Source, checked 2026-11-29 |
 |---|---|---|

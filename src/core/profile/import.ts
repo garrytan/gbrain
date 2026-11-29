@@ -166,9 +166,16 @@ function credentialLines(text: string): Map<number, string> {
   return out;
 }
 
-/** `text` with every line a credential spans, and every line `plan` dropped as credential-shaped, blanked; JSON is kept whole. */
+/**
+ * `text` with every line a credential spans, and every line `plan` dropped as credential-shaped, blanked; in JSON, every
+ * string holding a credential is emptied instead.
+ */
 export function redactCredentials(text: string, plan: ImportPlan): string {
-  if (plan.format === 'claude-memories') return text;
+  if (plan.format === 'claude-memories') {
+    const clean = (v: unknown): unknown => typeof v === 'string' ? (scanText(v, TRANSCRIPT_LANE_SCAN_OPTS).length ? '' : v)
+      : Array.isArray(v) ? v.map(clean) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clean(x)])) : v;
+    return JSON.stringify(clean(JSON.parse(text)), null, 2) + '\n';
+  }
   const blank = new Set(credentialLines(text).keys());
   for (const d of plan.dropped) if (d.reason.startsWith('credential-shaped')) blank.add(d.line);
   return blank.size ? text.split('\n').map((l, i) => blank.has(i + 1) ? '' : l).join('\n') : text;
@@ -213,8 +220,8 @@ export function planImport(text: string, format: ImportFormat | 'auto'): ImportP
 }
 
 /** The preview hash; a preset joins it only when one was passed, so a preview taken before presets still applies. */
-export function previewHash(plan: ImportPlan, target: ImportTarget, preset?: ProfilePreset): string {
-  return createHash('sha256').update(JSON.stringify({ v: 1, plan, target, ...(preset ? { preset } : {}) })).digest('hex').slice(0, 16);
+export function previewHash(plan: ImportPlan, target: ImportTarget, preset?: ProfilePreset, input?: 'stdin'): string {
+  return createHash('sha256').update(JSON.stringify({ v: 1, plan, target, ...(preset ? { preset } : {}), ...(input ? { input } : {}) })).digest('hex').slice(0, 16);
 }
 
 /**

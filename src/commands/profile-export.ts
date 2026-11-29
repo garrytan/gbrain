@@ -187,9 +187,14 @@ export async function runProfileExport(args: string[], call: ImportCall): Promis
   }
   if (f.preview) { console.log(renderPreview(f, sent, left_out, omitted, facts, shown)); return; }
   if (into) { console.log(`Wrote ${facts.length} fact(s) into the GBrain block of ${into}.`); return; }
-  if (shown && f.box === undefined) {
+  if (shown && f.box === undefined && shown.length > 1) {
     console.log(shown.map(b => `----- ${b.label} (${b.where}; ${b.chars} of ${b.limit} characters) -----\n${b.text || '(nothing to paste)'}`).join('\n\n'));
     console.error(`Paste each box into the field named above it${shown.length > 1 ? '; --box <name> prints one box alone, ready to copy' : ''}. Guide: docs/guides/profile.md#paste-into-chatgpt-or-grok`);
+    return;
+  }
+  if (shown) {
+    if (f.box === undefined) console.error(`${shown[0]!.label} (${shown[0]!.where}; ${shown[0]!.chars} of ${shown[0]!.limit} characters). Guide: docs/guides/profile.md#paste-into-chatgpt-or-grok`);
+    process.stdout.write(process.stdout.isTTY ? text + '\n' : text);
     return;
   }
   process.stdout.write(text.endsWith('\n') ? text : text + '\n');

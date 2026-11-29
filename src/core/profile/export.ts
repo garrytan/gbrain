@@ -103,7 +103,8 @@ export interface InstructionsExport { target: 'chatgpt' | 'grok'; boxes: Rendere
 export const boxChars = (s: string): number => [...s].length;
 
 /**
- * The custom-instructions boxes of `target`: about facts (by facet priority, then confidence) in the about box and
+ * The custom-instructions boxes of `target`: about facts (by facet priority, then confidence, under a heading per facet so
+ * they import back with the same facet) in the about box and
  * instruction facts (by confidence) in the instructions box; a product with one box (Grok) gets both under two headings,
  * instructions filled first. A fact that would push its box past its limit (`maxChars` overrides every box's) is left
  * out and the next one is tried; omitted lists every fact left out.
@@ -124,8 +125,10 @@ export function renderCustomInstructions(facts: ProfileFact[], target: 'chatgpt'
     const sections = box.holds === 'both'
       ? [{ heading: ABOUT_HEADING, order: 1, facts: about, rows: [] as ProfileFact[] }, { heading: RESPOND_HEADING, order: 0, facts: instructions, rows: [] as ProfileFact[] }]
       : [{ heading: null, order: 0, facts: box.holds === 'about' ? about : instructions, rows: [] as ProfileFact[] }];
+    const rows = (s: typeof sections[number]) => s.facts === instructions ? s.rows.map(line)
+      : s.rows.flatMap((f, i) => i && kindOf(s.rows[i - 1]!) === kindOf(f) ? [line(f)] : [`## ${HEADINGS[kindOf(f)] ?? 'Other'}`, line(f)]);
     const render = () => sections.filter(s => s.rows.length)
-      .map(s => [...(s.heading ? [s.heading] : []), ...s.rows.map(line)].join('\n')).join('\n\n');
+      .map(s => [...(s.heading ? [s.heading] : []), ...rows(s)].join('\n')).join('\n\n');
     for (const s of [...sections].sort((a, b) => a.order - b.order)) {
       for (const f of s.facts) {
         s.rows.push(f);

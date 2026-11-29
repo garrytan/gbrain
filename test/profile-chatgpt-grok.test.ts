@@ -206,7 +206,7 @@ describe('custom-instructions export', () => {
   test('ChatGPT gets two boxes, filled by facet priority (and instructions by confidence)', () => {
     const out = renderCustomInstructions(facts, 'chatgpt');
     expect(out.boxes.map(b => [b.name, b.limit, b.fact_ids])).toEqual([['about', 1500, ['3', '2', '4', '1']], ['instructions', CHATGPT_INSTRUCTIONS_LIMIT, ['6', '5']]]);
-    expect(out.boxes[0]!.text).toBe('- Allergic to sesame\n- Eats vegetarian\n- shoe size: 10 US\n- Has a dog');
+    expect(out.boxes[0]!.text).toBe('## Allergies\n- Allergic to sesame\n## Diet\n- Eats vegetarian\n## Sizes\n- shoe size: 10 US\n## Other\n- Has a dog');
     expect(out.boxes[1]!.text).toBe('- Use metric units\n- Answer briefly');
     expect(out.omitted).toEqual([]);
   });
@@ -217,7 +217,7 @@ describe('custom-instructions export', () => {
     expect(out.boxes[0]!.limit).toBe(GROK_INSTRUCTIONS_LIMIT);
     const back = planImport(out.boxes[0]!.text, 'auto');
     expect(back.format).toBe('custom-instructions');
-    expect(back.items.map(i => [i.facet, i.fact])).toEqual([['allergy', 'Allergic to sesame'], ['other', 'Eats vegetarian'], ['size.shoe', 'shoe size: 10 US'], ['other', 'Has a dog'],
+    expect(back.items.map(i => [i.facet, i.fact])).toEqual([['allergy', 'Allergic to sesame'], ['diet', 'Eats vegetarian'], ['size.shoe', 'shoe size: 10 US'], ['other', 'Has a dog'],
       ['instruction', 'Use metric units'], ['instruction', 'Answer briefly']]);
   });
 
@@ -294,6 +294,9 @@ describe('end to end on a repo-less keyless brain: import from ChatGPT, read, ex
     expect(onlyAbout.out).toContain('canarygptsesame');
     expect(onlyAbout.out).not.toContain('canaryciterse');
     expect(onlyAbout.out).not.toContain('-----');
+    const grokBox = await exportCli(['--for', 'grok', '--include-private'], localCall(engine));
+    expect(grokBox.out).toBe(JSON.parse((await exportCli(['--for', 'grok', '--include-private', '--json'], localCall(engine))).out).boxes[0].text);
+    expect(grokBox.err).toContain('Custom Instructions');
     const narrowed = JSON.parse((await exportCli(['--for', 'chatgpt', '--facets', 'diet', '--include-private', '--json'], localCall(engine))).out);
     expect(narrowed.boxes.flatMap((b: R) => b.fact_ids)).toHaveLength(1);
     expect(narrowed.boxes[0].text).toContain('canarycipork');
@@ -356,6 +359,24 @@ describe('piped stdin is bound to its preview (R2-M)', () => {
     expect(copy).toContain('canarygptdog');
     const applied = await importCli([...p.apply_argv.slice(3), '--json'], localCall(engine), home, null);
     expect(JSON.parse(applied.out)).toMatchObject({ complete: true, items: { inserted: 4 } });
+  }, 60_000);
+
+  test('a piped Claude export is kept with its credential values emptied; a file and a pipe of the same text preview apart', async () => {
+    const json = JSON.stringify([{ content: 'Likes plums canarypipedplum' }, { content: `Deploy key ${SAMPLE_LEAK}` }], null, 2);
+    const p = JSON.parse((await importCli(['--from', 'claude', '--format', 'claude-memories', '--json'], localCall(engine), home, json)).out);
+    expect(p.items).toBe(1);
+    expect(p.dropped[0].reason).toContain('credential-shaped');
+    const copy = readFileSync(inputPath(home, p.preview), 'utf8');
+    expect(copy).not.toContain(SAMPLE_LEAK.slice(4));
+    expect(copy).toContain('canarypipedplum');
+    const file = join(home, 'memories.json');
+    writeFileSync(file, json);
+    const viaFile = JSON.parse((await importCli([file, '--from', 'claude', '--format', 'claude-memories', '--json'], localCall(engine), home, null)).out);
+    expect(viaFile.preview).not.toBe(p.preview);
+    const applied = await importCli([...p.apply_argv.slice(3), '--json'], localCall(engine), home, null);
+    expect(JSON.parse(applied.out)).toMatchObject({ complete: true, items: { inserted: 1 } });
+    const elsewhere = await refusal(() => capture(() => runProfileImport(p.apply_argv.slice(3), localCall(engine), async () => ({ ...TARGET, profile: 'memory/other' }), home, [], () => null)));
+    expect(elsewhere.message).toContain('copy of the piped text');
   }, 60_000);
 
   test('the apply refuses when the kept copy changed or is gone, and never reads stdin for it', async () => {

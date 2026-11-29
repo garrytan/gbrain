@@ -208,9 +208,10 @@ export async function runProfileImport(args: string[], call: ImportCall, target:
     file = prior ? prior.file : piped ? inputPath(homeDir, f.preview!) : resolve(f.file!);
     try { text = readFileSync(file, 'utf8'); } catch (e) {
       const code = (e as NodeJS.ErrnoException).code ?? (e as Error).message;
-      const donePath = piped ? f.resume ?? receiptPath(homeDir, f.preview!) : '';
+      const donePath = f.resume ?? (piped ? receiptPath(homeDir, f.preview!) : '');
       const done = prior ?? (piped && existsSync(donePath) ? readReceipt(donePath) : null);
-      if (done && summarize(done).complete && !done.batches.some(b => b.state === 'pending')) {
+      if (done && summarize(done).complete && !done.batches.some(b => b.state === 'pending')
+        && (prior || done.preset === preset) && JSON.stringify(await target()) === JSON.stringify(done.target)) {
         await report(done, donePath, f.json, global, scope);
         if (summarize(done).failed.length) setCliExitVerdict(1);
         return;
@@ -224,7 +225,7 @@ export async function runProfileImport(args: string[], call: ImportCall, target:
   const dropped = plan.dropped;
   if (piped && !prior && !f.yes) { text = redactCredentials(text, plan); plan = planImport(text, plan.format); }
   const who = await target();
-  const hash = previewHash(plan, who, preset);
+  const hash = previewHash(plan, who, preset, piped ? 'stdin' : undefined);
   if (prior && (hash !== prior.preview || who.principal !== prior.target.principal || who.profile !== prior.target.profile)) {
     throw opError('preview_changed', `The receipt was written for preview ${prior.preview}, but the file, its parse or the caller's profile changed (now ${hash}); nothing was sent.`,
       'Preview the file again and apply the new preview; batches already saved come back as duplicates.');
