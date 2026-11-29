@@ -26,7 +26,8 @@ The route is off until you turn it on, and it covers atom extraction only.
 
 When any of these is missing, the phase prints
 `model_batch_route_unavailable: <reason>` and runs that time on the normal
-route at the normal price. Nothing fails.
+route at the normal price. Nothing fails. A phase retried by the job queue
+also runs on the normal route, so a retry never waits on a batch.
 
 ## Turn it on
 
@@ -77,7 +78,9 @@ worst case is the request's counted input tokens (or the model's input limit
 when counting fails) plus the full output cap. Requests that don't fit under
 the budget stay unsent and are tried on a later run. When the results arrive,
 gbrain records what Anthropic actually billed, at the batch price, in the same
-usage log the normal route writes to. When the phase runs under an agent's
+usage log the normal route writes to, priced with the same `gbrain pricing set`
+prices the send used (a model with no price counts its hold as spent). When the
+phase runs under an agent's
 daily spending cap, that cap holds the worst case until the results arrive and
 then counts what was actually billed.
 
