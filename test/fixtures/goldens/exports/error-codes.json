@@ -504,6 +504,7 @@
     "people_promote_refused",
     "people_receipt_unknown",
     "people_undo_refused",
+    "people_verdict_refused",
     "permission_denied",
     "persistence_restart_required",
     "persistence_write_stall",
