@@ -6,9 +6,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
 import type { PGlite, Transaction } from '@electric-sql/pglite';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
-import { composablePgliteTransaction, endTransaction, setHeldStatementWarningForTest } from '../src/core/page-state/transactions.ts';
+import { composablePgliteTransaction, runTransaction, setHeldStatementWarningForTest } from '../src/core/page-state/transactions.ts';
 import { resetPgliteState } from './helpers/reset-pglite.ts';
-import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback } from './helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt } from './helpers/tx-sibling-savepoint.ts';
 
 let engine: PGLiteEngine;
 describe('a delete beside a nested transaction that rolls back (PGLite)', () => {
@@ -26,6 +26,12 @@ describe('a delete beside a nested transaction that rolls back (PGLite)', () => 
   test('one level down: a nested delete beside a rolling-back grandchild stays deleted', async () => { await nestedDeleteSurvivesGrandchildRollback(engine); }, 30_000);
   test('held statements keep their order below the top-level transaction', async () => { await heldStatementsKeepTheirOrderBelowTheTop(engine); }, 30_000);
   test('a statement a nested transaction sends through the outer handle does not wait behind an outer statement waiting for it', async () => { await capturedOuterHandleInsideChildSkipsOuterWaiter(engine); }, 30_000);
+  test('round 4: a cached statement in a nested transaction waits for its open grandchild (statement cache)', async () => { await cachedNestedDeleteSurvivesGrandchildRollback(engine); }, 30_000);
+  test('round 4: a write a rolled-back nested transaction starts after it returned is refused, not committed', async () => { await failedChildLateWriteThroughOuterIsRefused(engine); }, 30_000);
+  test('round 4: a grandchild left open by its returning parent cannot undo a later outer write', async () => { await unfinishedGrandchildDoesNotUndoOuterWrite(engine); }, 30_000);
+  test('round 4: a transaction that returns with a nested transaction open commits all its work', async () => { await transactionReturningWithNestedOpenCommitsAllItsWork(engine); }, 30_000);
+  test("round 4: a queued nested transaction runs its callback in its own caller's async context", async () => { await queuedNestedCallbackKeepsItsCallersContext(engine); }, 30_000);
+  test('round 4: a write started before a nested transaction opens is visible inside it', async () => { await writeStartedBeforeNestedIsVisibleInIt(engine); }, 30_000);
 });
 
 /** A stand-in transaction handle that records each statement when it is sent. */
@@ -163,15 +169,16 @@ describe('the nested-transaction gate on a PGLite handle', () => {
     const tx = composablePgliteTransaction(handle);
     let finish!: () => void;
     let held: Promise<string> = Promise.resolve('unset');
-    await tx.transaction(async (child) => {
+    const nested = tx.transaction(async (child) => {
       void asPglite(child).transaction(async () => { await new Promise<void>((r) => { finish = r; }); }).catch(() => undefined);
       await new Promise((r) => setTimeout(r, 0));
       held = tx.query('LEAK').then(() => 'sent', () => 'rejected'); // held for the grandchild
       throw new Error('the nested transaction rolls back');
     }).catch(() => undefined);
-    finish();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(await held).toBe('rejected');
+    await new Promise((r) => setTimeout(r, 5));
+    expect(await held).toBe('rejected'); // refused when the callback failed, before the grandchild ends
+    finish(); // the nested transaction ends only after its open grandchild
+    await nested;
     expect(sent).not.toContain('LEAK');
   });
 
@@ -180,15 +187,16 @@ describe('the nested-transaction gate on a PGLite handle', () => {
     const tx = composablePgliteTransaction(handle);
     let finish!: () => void;
     let second: Promise<string> = Promise.resolve('unset');
-    await tx.transaction(async (child) => {
+    const nested = tx.transaction(async (child) => {
       void asPglite(child).transaction(async () => { await new Promise<void>((r) => { finish = r; }); }).catch(() => undefined);
       second = asPglite(child).transaction(async (s: Transaction) => { await s.query('SECOND BODY'); }).then(() => 'ran', () => 'rejected');
       await new Promise((r) => setTimeout(r, 0));
       throw new Error('the nested transaction fails while its first child is open');
     }).catch(() => undefined);
-    finish();
-    await new Promise((r) => setTimeout(r, 10));
+    await new Promise((r) => setTimeout(r, 5));
     expect(await second).toBe('rejected');
+    finish();
+    await nested;
     expect(sent).not.toContain('SECOND BODY');
   });
 
@@ -203,23 +211,36 @@ describe('the nested-transaction gate on a PGLite handle', () => {
     expect(sent).toEqual(['SAVEPOINT gbrain_nested_1', 'SAVEPOINT gbrain_nested_2', 'INNER', 'RELEASE SAVEPOINT gbrain_nested_2', 'RELEASE SAVEPOINT gbrain_nested_1']);
   });
 
-  test('closing a transaction rejects what its open nested transactions still hold', async () => {
+  test('a top-level transaction whose callback returns with nested transactions open waits for them and sends what they hold', async () => {
     const { sent, handle } = recordingHandle();
     const tx = composablePgliteTransaction(handle);
     let finish!: () => void;
     let held: Promise<string> = Promise.resolve('unset');
-    void tx.transaction(async (child) => {
-      const grandchild = asPglite(child).transaction(async () => { await new Promise<void>((r) => { finish = r; }); });
-      await new Promise((r) => setTimeout(r, 0));
-      held = child.query('HELD IN CHILD').then(() => 'sent', () => 'rejected');
-      await held; // the child stays open until its held statement settles
-      await grandchild;
-    }).catch(() => undefined);
+    let ended = false;
+    const done = runTransaction(tx, async () => {
+      void tx.transaction(async (child) => {
+        const grandchild = asPglite(child).transaction(async () => { await new Promise<void>((r) => { finish = r; }); });
+        await new Promise((r) => setTimeout(r, 0));
+        held = child.query('HELD IN CHILD').then(() => 'sent', () => 'rejected');
+        await held;
+        await grandchild;
+      });
+    }).then(() => { ended = true; });
     await new Promise((r) => setTimeout(r, 5));
-    endTransaction(tx); // the top-level transaction ends (its ROLLBACK follows) while the child and grandchild are open
+    expect(ended).toBe(false); // its COMMIT waits for the open child and grandchild
     finish();
-    await new Promise((r) => setTimeout(r, 10));
-    expect(await held).toBe('rejected');
-    expect(sent).not.toContain('HELD IN CHILD');
+    await done;
+    expect(await held).toBe('sent');
+    expect(sent).toEqual(['SAVEPOINT gbrain_nested_1', 'SAVEPOINT gbrain_nested_2', 'RELEASE SAVEPOINT gbrain_nested_2', 'HELD IN CHILD', 'RELEASE SAVEPOINT gbrain_nested_1']);
+  });
+
+  test('a handle that wraps a nested transaction\'s handle is refused (its statements would pass the gate)', async () => {
+    const { handle } = recordingHandle();
+    const tx = composablePgliteTransaction(handle);
+    await tx.transaction(async (child) => {
+      expect(composablePgliteTransaction(child as unknown as Transaction) as unknown).toBe(child);
+      const wrapper = new Proxy(child, {}) as unknown as Transaction;
+      expect(() => composablePgliteTransaction(wrapper)).toThrow("wraps a nested transaction's handle");
+    });
   });
 });

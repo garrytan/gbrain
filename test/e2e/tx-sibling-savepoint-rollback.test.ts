@@ -16,7 +16,7 @@ import { composablePostgresTransaction } from '../../src/core/page-state/transac
 import { hasDatabase } from './helpers.ts';
 import { assertSafeE2eDatabaseUrl } from '../helpers/db-guard.ts';
 import { persistencePostgresTemplate } from '../helpers/persistence-postgres.ts';
-import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback } from '../helpers/tx-sibling-savepoint.ts';
+import { capturedOuterHandleInsideChildSkipsOuterWaiter, deleteAfterSiblingFinishedIsKept, heldStatementsKeepTheirOrderBelowTheTop, heldDeleteSurvivesQueuedSecondSibling, heldStatementsKeepTheirOrder, heldWriteDoesNotOutliveItsTransaction, outerHandleInsideChildWaitsForGrandchild, nestedDeleteSurvivesGrandchildRollback, outerHandleInsideNestedRunsInIt, outerConfigDeleteSurvivesSiblingRollback, outerPageDeleteSurvivesSiblingRollback, cachedNestedDeleteSurvivesGrandchildRollback, failedChildLateWriteThroughOuterIsRefused, unfinishedGrandchildDoesNotUndoOuterWrite, transactionReturningWithNestedOpenCommitsAllItsWork, queuedNestedCallbackKeepsItsCallersContext, writeStartedBeforeNestedIsVisibleInIt } from '../helpers/tx-sibling-savepoint.ts';
 
 const d = hasDatabase() ? describe : describe.skip;
 let template: Awaited<ReturnType<typeof persistencePostgresTemplate>>;
@@ -42,6 +42,12 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
   test('one level down: a nested delete beside a rolling-back grandchild stays deleted', async () => { await nestedDeleteSurvivesGrandchildRollback(engine); }, 60_000);
   test('held statements keep their order below the top-level transaction', async () => { await heldStatementsKeepTheirOrderBelowTheTop(engine); }, 60_000);
   test('a statement a nested transaction sends through the outer handle does not wait behind an outer statement waiting for it', async () => { await capturedOuterHandleInsideChildSkipsOuterWaiter(engine); }, 60_000);
+  test('round 4: a cached statement in a nested transaction waits for its open grandchild (statement cache)', async () => { await cachedNestedDeleteSurvivesGrandchildRollback(engine); }, 60_000);
+  test('round 4: a write a rolled-back nested transaction starts after it returned is refused, not committed', async () => { await failedChildLateWriteThroughOuterIsRefused(engine); }, 60_000);
+  test('round 4: a grandchild left open by its returning parent cannot undo a later outer write', async () => { await unfinishedGrandchildDoesNotUndoOuterWrite(engine); }, 60_000);
+  test('round 4: a transaction that returns with a nested transaction open commits all its work', async () => { await transactionReturningWithNestedOpenCommitsAllItsWork(engine); }, 60_000);
+  test("round 4: a queued nested transaction runs its callback in its own caller's async context", async () => { await queuedNestedCallbackKeepsItsCallersContext(engine); }, 60_000);
+  test('round 4: a write started before a nested transaction opens is visible inside it', async () => { await writeStartedBeforeNestedIsVisibleInIt(engine); }, 60_000);
   test('with no nested transaction open, statements are sent at once and pipeline on the connection', async () => {
     const sql = postgres(process.env.DATABASE_URL!, { max: 1 }); // the driver's default pipelining
     try {
@@ -125,13 +131,14 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
     });
     expect(await engine.getConfig('outer.k')).toBeNull();
   }, 60_000);
-  test('the rollback of the top-level transaction rejects a write its nested transaction holds, on a kept reservation', async () => {
+  test('a failed top-level transaction refuses a write its nested transaction holds, and rolls back only after its open nested transactions end, on a kept reservation', async () => {
     await engine.setConfig('outer.k', 'before');
     let held: Promise<string> = Promise.resolve('unset');
     let finish!: () => void;
     await engine.withReservedConnection(async (conn) => {
       let child: Promise<unknown> = Promise.resolve();
-      const failure = await (conn as unknown as { transaction(fn: (tx: BrainEngine) => Promise<unknown>): Promise<unknown> }).transaction(async (tx) => {
+      let settled = false;
+      const outcome = (conn as unknown as { transaction(fn: (tx: BrainEngine) => Promise<unknown>): Promise<unknown> }).transaction(async (tx) => {
         child = tx.transaction(async (c) => {
           const grandchild = c.transaction(async (g) => { await g.getConfig('grandchild.k'); await new Promise<void>((r) => { finish = r; }); });
           await new Promise((r) => setTimeout(r, 20));
@@ -141,14 +148,15 @@ d('a delete beside a nested transaction that rolls back (Postgres)', () => {
         }).catch(() => 'child failed');
         await new Promise((r) => setTimeout(r, 50));
         throw new Error('the top-level transaction fails');
-      }).catch((error: Error) => error.message);
-      expect(failure).toBe('the top-level transaction fails');
-      finish(); // the grandchild ends after the ROLLBACK, with the reservation still held
+      }).catch((error: Error) => error.message).finally(() => { settled = true; });
+      await new Promise((r) => setTimeout(r, 120));
+      expect(settled).toBe(false); // its ROLLBACK waits for the open nested transactions
+      finish();
+      expect(await outcome).toBe('the top-level transaction fails');
       await child;
-      await new Promise((r) => setTimeout(r, 50));
     });
     expect(await held).toBe('rejected');
-    expect(await engine.getConfig('outer.k')).toBe('before'); // sent in autocommit after the ROLLBACK: the delete commits
+    expect(await engine.getConfig('outer.k')).toBe('before');
   }, 60_000);
   test('another connection\'s top-level transaction opened inside a nested callback does not hold this connection\'s statements', async () => {
     let outcome: unknown;

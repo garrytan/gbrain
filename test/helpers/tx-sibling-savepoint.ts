@@ -5,6 +5,7 @@
  * test/e2e/tx-sibling-savepoint-rollback.test.ts (Postgres). The gate in src/core/page-state/transactions.ts holds such
  * a write until the nested transaction ends; without it the first, second, fifth and sixth cases lose the delete.
  */
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { expect } from 'bun:test';
 import type { BrainEngine } from '../../src/core/engine.ts';
 
@@ -181,4 +182,109 @@ export async function capturedOuterHandleInsideChildSkipsOuterWaiter(engine: Bra
   });
   expect(await engine.getConfig('inner.k')).toBe('x');
   expect(await engine.getConfig('outer.k')).toBe('x');
+}
+
+/** Round 4: a nested transaction's delete is a statement the PGLite statement cache has already prepared. A cached statement must wait for the open grandchild like any other. */
+export async function cachedNestedDeleteSurvivesGrandchildRollback(engine: BrainEngine): Promise<void> {
+  await engine.unsetConfig('warmup.k');
+  await engine.unsetConfig('warmup.k'); // the same DELETE, seen twice: prepared and cached from here on
+  await nestedDeleteSurvivesGrandchildRollback(engine);
+}
+
+/**
+ * Round 4: a nested transaction that catches its own SQL error and returns still rolls back. A write it starts through the
+ * outer handle after it returned, before its rollback is reported, belongs to it: it is refused, never committed in the
+ * outer transaction. The window is a few microtasks wide, so the late write is started after each of 0..39 microtask turns.
+ */
+export async function failedChildLateWriteThroughOuterIsRefused(engine: BrainEngine): Promise<void> {
+  const outcomes = new Set<string>();
+  const nestedOutcomes = new Set<string>();
+  for (let turns = 0; turns < 40; turns++) {
+    let late: Promise<string> = Promise.resolve('not started');
+    // A write that reaches the aborted savepoint fails, and postgres.js then fails the whole transaction: that is not a commit either.
+    await engine.transaction(async (tx) => {
+      const nested = await tx.transaction(async (child) => {
+        await child.executeRaw('SELECT 1/0').catch(() => undefined); // the error is caught; the savepoint still rolls back
+        void (async () => { for (let i = 0; i < turns; i++) await null; late = tx.setConfig('late.k', String(turns)).then(() => 'sent', () => 'rejected'); })();
+      }).then(() => 'released', () => 'rolled back');
+      nestedOutcomes.add(nested);
+      await wait(5);
+      await late;
+    }).catch(() => undefined);
+    outcomes.add(await late);
+  }
+  expect([...nestedOutcomes]).toEqual(['rolled back']);
+  expect([...outcomes]).toEqual(['rejected']);
+  expect(await engine.getConfig('late.k')).toBeNull(); // without the fix: a write the rolled-back nested transaction started commits
+}
+
+/**
+ * Round 4: a nested transaction returns while its own nested transaction (the grandchild) is still open. An outer write
+ * made after that is acknowledged; the grandchild's later rollback must not undo it.
+ */
+export async function unfinishedGrandchildDoesNotUndoOuterWrite(engine: BrainEngine): Promise<void> {
+  await engine.setConfig('outer.k', 'before');
+  let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+  let grandchild: Promise<unknown> = Promise.resolve();
+  let deleted: unknown;
+  await engine.transaction(async (tx) => {
+    const child = tx.transaction(async (c) => {
+      grandchild = c.transaction(async (g) => { await g.setConfig('grandchild.k', 'x'); await gate; throw new Error('grandchild rolls back'); }).catch(() => 'rolled back');
+      await wait(20); // returns with the grandchild still open
+    });
+    await wait(60);
+    const unset = tx.unsetConfig('outer.k');
+    await wait(20);
+    release();
+    await child;
+    deleted = await unset;
+    await grandchild;
+  });
+  expect(deleted).toBe(1);
+  expect(await engine.getConfig('grandchild.k')).toBeNull();
+  expect(await engine.getConfig('outer.k')).toBeNull(); // without the fix: the grandchild's late rollback brings the value back
+}
+
+/** Round 4: a transaction whose callback returns while a nested transaction is still open commits all the work it started, not part of it. */
+export async function transactionReturningWithNestedOpenCommitsAllItsWork(engine: BrainEngine): Promise<void> {
+  let release!: () => void; const gate = new Promise<void>((r) => { release = r; });
+  let second: Promise<string> = Promise.resolve('not started');
+  const done = engine.transaction(async (tx) => {
+    await tx.setConfig('first.k', 'x');
+    void tx.transaction(async (n) => { await n.setConfig('nested.k', 'x'); await gate; });
+    await wait(20);
+    second = tx.setConfig('second.k', 'x').then(() => 'sent', () => 'rejected'); // held for the open nested transaction
+  });
+  await wait(60);
+  release();
+  await done;
+  expect(await second).toBe('sent');
+  expect(await engine.getConfig('first.k')).toBe('x');
+  expect(await engine.getConfig('nested.k')).toBe('x');
+  expect(await engine.getConfig('second.k')).toBe('x'); // without the fix: the transaction reports success without this write
+}
+
+/** Round 4: a nested transaction that waited in the queue runs its callback in its own caller's async context, not in the context of the call that ended the one before it. */
+export async function queuedNestedCallbackKeepsItsCallersContext(engine: BrainEngine): Promise<void> {
+  const context = new AsyncLocalStorage<string>();
+  const seen: Array<string | undefined> = [];
+  await engine.transaction(async (tx) => {
+    const first = context.run('first caller', () => tx.transaction(async () => { seen.push(context.getStore()); await wait(50); }));
+    await wait(10);
+    const second = context.run('second caller', () => tx.transaction(async () => { seen.push(context.getStore()); }));
+    await Promise.all([first, second]);
+  });
+  expect(seen).toEqual(['first caller', 'second caller']); // without the fix: the second callback sees 'first caller'
+}
+
+/** Round 4: a write started before a nested transaction opens is sent before its SAVEPOINT, so the nested transaction sees it. */
+export async function writeStartedBeforeNestedIsVisibleInIt(engine: BrainEngine): Promise<void> {
+  let seen: unknown;
+  await engine.transaction(async (tx) => {
+    const write = tx.setConfig('early.k', 'x');
+    seen = await tx.transaction(async (n) => n.getConfig('early.k'));
+    await write;
+  });
+  expect(seen).toBe('x'); // without the fix (Postgres): the nested transaction overtakes the write and reads null
+  expect(await engine.getConfig('early.k')).toBe('x');
 }
