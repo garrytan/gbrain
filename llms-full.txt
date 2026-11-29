@@ -6270,8 +6270,9 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   one-connection pool, so the serving pool is never used), and applied to the Rust store, so stored ids and fact
   fingerprints stay identical. A rolled-back transaction changes nothing. Outside a transaction, the rows a write will delete or re-key, and the
   page ids it names, are read first. Inside a transaction nothing is read first: such a write is described relation-level
-  (`pre_read_busy`), so each table it writes gets a table-level recheck. No read runs in a savepoint beside the
-  transaction's statements, so none can undo one of them or hold a call while its caller changes the values. The
+  (`pre_read_busy`), so each table it writes gets a table-level recheck. With write sampling off, no shadow read runs in
+  a savepoint beside the transaction's statements, so none can undo one of them or hold a call while its caller changes
+  the values; with write sampling on, the sampler's own savepoint read can still hold a call. The
   transaction's end waits at most 2 seconds for calls it started and did not await. A statement sent
   on the transaction's driver handle (`tx.sql` as a tagged template or `unsafe`, `tx.db.query`, `tx.db.exec`, or on
   PGLite the `tx.db.sql` template) goes through the lane and the follower as `executeRaw` does, however it is started
