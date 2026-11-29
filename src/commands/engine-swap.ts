@@ -289,13 +289,22 @@ async function defaultAddonCheck(): Promise<OperationError | null> {
   return load.ok ? null : opError(load.code, load.message, 'Install the Rust engine addon for this gbrain release, then run the plan again.', { reason: load.reason });
 }
 
-/** The Rust store as an engine (the probe token's mint and removal): its owner, or a client of the owner that serves it. */
-async function openRustStoreEngine(store: string): Promise<BrainEngine> {
-  const { createEngine } = await import('../core/engine-factory.ts');
+/** The Rust store as an engine (the probe token's mint and removal): its owner, or a client of the owner that serves
+ * it. Always this machine's store: never a brain server client, even when the environment names one (a mint routed to
+ * a server would land in a different store, or fail). */
+export async function openRustStoreEngine(store: string): Promise<BrainEngine> {
+  const { loadRustEngineAddon } = await import('../core/rust-engine/addon-loader.ts');
+  const { openRustEngine } = await import('../core/rust-engine.ts');
+  const loaded = await loadRustEngineAddon();
+  if (!loaded.ok) {
+    const { addonMismatch, addonMissing } = await import('../core/rust-engine/addon-errors.ts');
+    throw loaded.code === 'rust_engine_addon_mismatch'
+      ? addonMismatch(loaded.reason as Parameters<typeof addonMismatch>[0], loaded.message)
+      : addonMissing(loaded.reason as Parameters<typeof addonMissing>[0], loaded.message);
+  }
   // Never creates a store: the final check just read this one, so a missing store is an error.
-  const engineConfig = { engine: 'rust' as const, database_path: store, create_store: false };
-  const engine = await createEngine(engineConfig);
-  await engine.connect(engineConfig);
+  const engine = openRustEngine({ addon: loaded.addon, databasePath: store, createStore: false });
+  await engine.connect({ engine: 'rust', database_path: store, create_store: false });
   return engine;
 }
 

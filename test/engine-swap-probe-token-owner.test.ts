@@ -18,7 +18,8 @@ import { openRustEngine, type RustEngine } from '../src/core/rust-engine.ts';
 import { forwardWholeOperation } from '../src/core/rust-engine/owner-ipc/whole-op.ts';
 import { engineSwapProbeToken } from '../src/core/rust-engine/swap-probe-token-op.ts';
 import { withSwapRun } from '../src/core/rust-engine/swap-run.ts';
-import { defaultProbeTokenCall, defaultStoreFence } from '../src/commands/engine-swap.ts';
+import { defaultProbeTokenCall, defaultStoreFence, openRustStoreEngine } from '../src/commands/engine-swap.ts';
+import { withEnv } from './helpers/with-env.ts';
 import { probeTokenName } from '../src/core/engine-swap/probe-token.ts';
 import { authenticateToken, OWNER_TOKEN_EXPIRES_CONFIG_KEY, OWNER_TOKEN_IDS_CONFIG_KEY, PROBE_TOKEN_IDS_CONFIG_KEY } from '../src/core/rust-engine/served/auth.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
@@ -139,6 +140,23 @@ const probeRows = async (engine: RustEngine, runId: string) =>
       expect(sent).toBeDefined();
       expect(await codeOf(sent!)).toBe('engine_capability_missing');
       expect(await probeRows(w.owner, 'run-r')).toEqual([]);
+    } finally {
+      await w.close();
+    }
+  }, 60_000);
+
+  test('the store the probe token is minted in is this machine\'s, even when the environment names a brain server', async () => {
+    const w = await ownerAndClient('local-store');
+    try {
+      await w.owner.putPage('notes/here', page('here'));
+      // An unreachable server: a mint routed to it would fail; the local store answers.
+      const opened = await withEnv({ ...ADDON_ENV, GBRAIN_RUST_MULTIUSER: '1', GBRAIN_RUST_SERVER_URL: 'gbrain+tls://127.0.0.1:1' },
+        () => openRustStoreEngine(w.dir));
+      try {
+        expect((await opened.getPage('notes/here'))?.title).toBe('here');
+      } finally {
+        await opened.disconnect();
+      }
     } finally {
       await w.close();
     }
