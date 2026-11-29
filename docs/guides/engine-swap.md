@@ -255,8 +255,7 @@ connections out of the seal. Until the driver proves each socket, they are check
 was recently active refuses the seal (`other_backend_recent`). A connection whose login may not write a copied relation
 is not waited on by that check, but it still refuses the seal while it has a write transaction open (`other_writer_open`)
 or while the writer hooks recorded it as a writer (`other_writer_live`).
-Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL refuses the seal whenever its direct pool is open, so it reaches valid only after a full reconcile pass.
-If the database login may not run pg_backend_pid() or current_database(), the direct pool does not open at all.
+Until the driver change lands (due Fri Dec 4), a brain with both a pooled and a direct URL refuses the seal while any of its direct connections is active or was used in the last 61 seconds, so a session that used its direct pool late reaches valid only after a full reconcile pass.
 
 <a id="digest_mismatch"></a>
 ### `digest_mismatch`
