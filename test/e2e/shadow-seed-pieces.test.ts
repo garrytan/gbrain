@@ -321,6 +321,21 @@ for (const { arm, needs } of arms) {
       expect(existsSync(seedProgressPath(dir))).toBe(false);
     }, 120_000);
 
+    evTest('a deadline that lands on a statement without the cancel fence waits until the server ends the transaction, then shrinks the piece like any timeout', async () => {
+      await fillPages(engine);
+      const dir = tempDir();
+      let stalled = 0;
+      const run = await seedPieces(primary(), dir, {
+        // The first pages read runs a statement without the deadline fence, as the driver's ROLLBACK after a server
+        // statement timeout does, so the driver cannot confirm the cancel; the server's statement_timeout still ends it.
+        read: async (relation, tx) => { if (relation === 'pages' && stalled++ === 0) await tx.executeRaw('SELECT pg_sleep(30)', undefined, { signal: undefined }); },
+      }, { pieceDeadlineMs: 2_000 });
+      expect(run.error).toBeNull();
+      expect(stalled).toBeGreaterThan(1);
+      await storeHasAllPages(run.dir);
+      expect(sampler!.idleTooLong).toEqual([]);
+    }, 120_000);
+
     // A stalled COMMIT is made with SIGSTOP on the backend (the server's OS user is this user in the local setup).
     evTest('a COMMIT that stalls on a stopped backend: the seed stops with seed_piece_timeout (cancel_unconfirmed) and never starts the next piece on it; freed, a rerun finishes', async () => {
       await fillPages(engine, 10);

@@ -386,6 +386,8 @@ class PieceRunner {
    * connection is retried with backoff, then stops with `seed_connection_lost`; Ctrl-C stops with `seed_interrupted`.
    * On Postgres the piece notes its backend and transaction start; after a deadline the next piece waits until the server
    * no longer shows that transaction (`SEED_CANCEL_CONFIRM_MS`), or stops with `seed_piece_timeout` / `cancel_unconfirmed`.
+   * That wait also covers a deadline the driver could not confirm (it landed on an unfenced statement); without a known
+   * backend such a deadline stops at once.
    */
   private async piece<T>(relation: string, phase: string, fn: (tx: BrainEngine) => Promise<T>): Promise<{ ok: true; value: T; ms: number } | { ok: false; ms: number; code: string | null }> {
     for (let attempt = 0; ; attempt++) {
@@ -423,7 +425,11 @@ class PieceRunner {
         const ms = this.clock() - t0;
         if (this.opts.signal?.aborted) throw this.stop('seed_interrupted', `the seed stopped on Ctrl-C while ${phase} ${relation}`, { phase, relation });
         const cancelFailure = (e as { cancelFailure?: unknown } | null)?.cancelFailure;
-        if (cancelFailure !== undefined) {
+        // The driver cannot confirm a cancel when the deadline lands on a statement it does not fence (BEGIN, the
+        // settings, or the ROLLBACK the driver sends after a server statement timeout that beat the client timer). On
+        // Postgres the release proof is the server's own view: wait until it no longer shows the transaction, as after
+        // any deadline, and stop with `cancel_unconfirmed` only when it still does at the end of the window.
+        if (cancelFailure !== undefined && !(timer.signal.aborted && seen.backend)) {
           throw this.stop('seed_piece_timeout', `a piece read of ${relation} passed its deadline and the server did not confirm the cancel`,
             { phase, relation, elapsed_ms: Math.round(ms), deadline_ms: deadline, code: safeCode(cancelFailure) }, 'cancel_unconfirmed');
         }
