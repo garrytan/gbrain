@@ -15,7 +15,7 @@ import { footprint, ID_TARGET_WRITES, LATE_READERS, MAX_DROPPED, MAX_PRE_LINKS, 
 import { isTemporalLinkType } from '../core/link-validity.ts';
 import { sqlWrites } from './sql-writes.ts';
 import { memberKind } from './write-map.ts';
-import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, registerRootHold, rootHold, rootHoldBusy, type StatementHold } from './statement-hold.ts';
+import { closeHold, closeHoldInOrder, holdIdle, newHold, plainArgs, registerRootHold, rootHold, rootHoldBusy, sharedPool, type StatementHold } from './statement-hold.ts';
 import { COMPLETE_WRITE_PURGE_PROBE_SQL, COMPLETE_WRITE_SQL, ENSURE_COUNTERS_SQL, LOCK_COUNTERS_SQL, PUBLICATION_EFFECTS_SQL } from '../core/engine-sql/persistence-journal.ts';
 import { COMPLETE_EFFECT_SQL, EFFECT_GUARD_BRAIN_SQL, EFFECT_GUARD_WORKTREE_SQL } from '../core/engine-sql/persistence-effect-worker.ts';
 import { EFFECT_TRANSACTION_LIMITS_SQL } from '../core/engine-sql/remote-links.ts';
@@ -522,7 +522,8 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
    * A pilot write outside a transaction. It runs when it is called, as with sampling off, inside its own hold (statement-hold.ts `rootHold`): the statements it sends wait
    * until its preimage is read in a read-only snapshot of its own, or the preimage timeout passes (the sample is then not compared). Other callers are never held:
    * a statement another caller sends through the same engine while the hold is closed opens it at once (statement-hold.ts `overtakeRoot`, ruling
-   * EMBER-lane12:0108-PST), so the held statements go first, in order, and the sample is not compared (`hold_overtaken`).
+   * EMBER-lane12:0108-PST), so the held statements go first, in order, and the sample is not compared (`hold_overtaken`). Only an engine with a pool of its own
+   * is held: a write on the module pool is not sampled (`shared_pool`, statement-hold.ts `sharedPool`).
    */
   const atRoot = (engine: BrainEngine, name: string, args: unknown[], run: () => unknown): unknown => {
     let kept: { encoded: unknown[]; text: string; seen: unknown[] };
@@ -594,6 +595,9 @@ export function createWriteSampler(o: WriteSamplerOptions, unsaid: string[] = []
         if (ctx.inTransaction) { uncomparable(name, 'in_transaction'); return run(); }
         // Read as plain data only: a getter, a Proxy, a class instance (a query builder) or a callable value is never read by the shadow, and that sample is not compared.
         if (!plainArgs(args)) { uncomparable(name, 'unreadable_args'); return run(); }
+        // The module pool is shared with engines and callers the shadow does not wrap, so nothing sent to it may be held: the write runs as with sampling off
+        // and is not compared (statement-hold.ts `sharedPool`, outside-voice p16 finding 1).
+        if (sharedPool(ctx.engine)) { uncomparable(name, 'shared_pool'); return run(); }
         // Another sampled write's root hold on this engine is closed or still sending: this write is not held, so it overtakes that hold as any other caller
         // does and is saved after it, in call order (statement-hold.ts `rootHoldBusy`). Neither sample is compared.
         if (rootHoldBusy(ctx.engine)) { uncomparable(name, 'hold_overtaken'); return run(); }

@@ -7,6 +7,7 @@
  */
 import { AsyncLocalStorage, AsyncResource } from 'node:async_hooks';
 import { types } from 'node:util';
+import { moduleConnectionOrNull } from '../core/db.ts';
 import { PHYSICAL_POOL, physicalPool } from '../core/pool-budget.ts';
 
 export interface StatementHold {
@@ -93,8 +94,9 @@ function nestedBegin(h: StatementHold, run: () => unknown): unknown {
  * Root holds of sampled writes outside a transaction, per physical connection pool of the primary engine, in the order they closed (write-capture.ts
  * `atRoot`). A statement another caller sends to the same pool while one is closed overtakes it (ruling EMBER-lane12:0108-PST): `overtakeRoot` opens every
  * closed one at once, so its held statements go first, in order, and the caller's statement is queued behind them; the sample is then not compared
- * (`hold_overtaken`). The key is the pool, not the engine object: two engines can share one pool (the module pool, outside-voice p15 finding 2), and a
- * statement of one sent while the other's hold is closed would otherwise reach the pool first and save the older value last.
+ * (`hold_overtaken`). The key is the pool, not the engine object: two engine objects on one pool share its holds, and a statement of one sent while the
+ * other's hold is closed would otherwise reach the pool first and save the older value last (outside-voice p15 finding 2). The module pool, which engines
+ * the shadow does not wrap also reach, is never held (`sharedPool`).
  */
 interface RootEntry { hold: StatementHold; opened: boolean; overtake: () => void }
 const rootHolds = new WeakMap<object, Set<RootEntry>>();
@@ -110,6 +112,17 @@ function rootKey(engine: object): object {
     } catch { /* not connected, or no such handle */ }
   }
   return engine;
+}
+
+/**
+ * True when `engine` sends its statements to the module pool (db.ts `getConnection`). Every engine connected without a pool of its own and every caller of
+ * `getConnection` sends there, most of them not through a shadow-wrapped engine, so a root hold there could not stop their statements overtaking it and the
+ * older value would be saved last (outside-voice p16 finding 1). A sampled write on it is not held and not compared (write-capture.ts, `shared_pool`, ruling
+ * EMBER-lane12:0438-PST). An engine with a pool of its own is reached only through its own (wrapped) object.
+ */
+export function sharedPool(engine: object): boolean {
+  const module = moduleConnectionOrNull();
+  return module !== null && rootKey(engine) === physicalPool(module); // null: no module pool in this process
 }
 
 /** Registers a closed root hold of `engine`; `onOvertaken` opens it. Returns the function its owner calls when it opens the hold itself. */

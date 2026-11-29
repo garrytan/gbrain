@@ -82,15 +82,15 @@ const UNWRITTEN = { slug: 'people/before-the-write-example', title: 'Before the 
 /** A comparer over fake scratch engines: `imported` shapes the import result, `put` stands for the Rust write and `connect` for the store open (it gets the store path). `counts()` is what its tally holds; `tally` replaces the real one; `pid` is the child the tally stands for. */
 export function fakeComparer(dir: string, over: { imported?: (rows: number) => Record<string, unknown>; put?: () => Promise<void>; page?: unknown; connect?: (path: string) => Promise<void>; scratchRoot?: string; alive?: () => boolean; tally?: WriteTally; pid?: number } = {}) {
   const on = tallyOn(dir, over.pid);
-  let wrote = false;
   const comparer = createWriteComparer({
     dir, tally: over.tally ?? on.tally, alive: over.alive ?? (() => true), load: { ok: true, addon: {} } as never, scratchRoot: over.scratchRoot,
-    openEngine: (_addon, path) => ({
+    // Each replay opens a fresh scratch store, so whether the Rust write ran is per store (outside-voice p16 finding 5).
+    openEngine: (_addon, path) => { let wrote = false; return {
       connect: async () => { await over.connect?.(path); }, disconnect: async () => {},
       storeFor: async () => ({ importRelation: async (_s: string, _r: string, rows: unknown[]) => ({ imported: rows.length, skipped: 0, dropped: 0, unmapped_columns: [], losses: {}, ...over.imported?.(rows.length) }) }),
       // The copy reads another page until the Rust write runs, as a real write changes what the copy reads: a read-back equal to its preimage compares nothing.
       putPage: async () => { wrote = true; await (over.put ?? (async () => {}))(); }, getPage: async () => (wrote ? over.page ?? null : UNWRITTEN), getLinks: async () => [],
-    }),
+    }; },
   });
   return Object.assign(comparer, { counts: on.counts });
 }

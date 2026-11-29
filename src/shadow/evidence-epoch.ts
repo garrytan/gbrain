@@ -184,9 +184,10 @@ export function epochWatch(dir: string, now: () => number = Date.now, ttlMs = 1_
  * store-members/**, store-codec.ts, members.ts). It is an epoch input: bump it with any change to that mapping.
  * test/shadow-evidence.test.ts pins it to a digest of those files, so a change that forgets to bump it fails CI.
  * 27: the write comparison covers six more page and link writes (write-compare.ts PILOT_WRITES) and reads three more page columns; the adapter files are unchanged, and
- * the new epoch keeps no `comparable` an older epoch counted under the old rules. (13 to 26 are taken by other branches.)
+ * the new epoch keeps no `comparable` an older epoch counted under the old rules. 37: a sampled write on a pool another engine can reach is no longer held or
+ * compared (`shared_pool`), so the evidence moves to a new epoch again. (Other values up to 36 are taken by other branches.)
  */
-export const SHADOW_ADAPTER_VERSION = 27;
+export const SHADOW_ADAPTER_VERSION = 37;
 
 /** The adapter identity an epoch records: the adapter version, the engine ABI and the addon's catalog version. */
 export function adapterIdentity(abi: number, catalog: string, adapterVersion: number = SHADOW_ADAPTER_VERSION): string {
