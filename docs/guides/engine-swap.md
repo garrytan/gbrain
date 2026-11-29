@@ -252,6 +252,23 @@ session takes it over, still starts invalid, and continues the pass. A brain ser
 therefore reaches valid only after a session completes a full pass, so waiting does not help. Keep one serving session open until a full pass finishes (status shows the
 watermark valid), or stop the serving processes and run `gbrain engine shadow reconcile`, then plan again.
 
+The `config` table's counter is not counted by that check, because every session writes its own notes there; the
+counters of `persistence_consumers`, `sync_notifier_leases`, `engine_writer_sessions` and `engine_writer_observations`
+are not counted either. `config` also holds real settings, so the seal compares every `config` row of the brain with the
+copy's, inside the seal's own snapshot, and any difference refuses with `seal: not_sealed (config_differs)`. The swap
+report reads it as: "The shadow copy's settings differ from the brain's, so the copy cannot seal." The comparison is of
+digests of the copy's recorded rows (SHA-256 over each key and its values, the reconciler's contract), not of raw stored
+values. It fails closed: a settings write the copy has not applied yet refuses a carried seal and costs one full pass, and
+a child that does not answer refuses as `read_failed`.
+
+A serving process closing with unrepaired relations waits up to 2 seconds for one last repair pass before it stops, so a
+close can take up to 2 s longer. A pass that does not finish in that time leaves its relations owed to the next session.
+If the shadow's store is slow enough that the child never reads the close's seal line, the close may write no seal at
+all and the next session starts with a full obligation, not recorded per relation.
+
+On Postgres, shadow mode hooks every table in the brain's schema, including tables gbrain did not create; stop removes the
+hooks. Saves to those tables are slower and write evidence rows while shadow runs.
+
 A serving process on a brain with a separate direct pool (Supabase, or an explicit direct URL) leaves none of its direct
 connections out of the seal. Until the driver proves each socket, they are checked as any other connection. One that
 was recently active refuses the seal (`other_backend_recent`). A connection whose login may not write a copied relation
