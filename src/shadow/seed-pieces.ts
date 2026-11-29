@@ -439,23 +439,34 @@ class PieceRunner {
   /** Polls, in short transactions of its own, until the server no longer shows the timed-out piece's transaction. */
   private async confirmReleased(backend: { pid: number; xs: string }, relation: string, phase: string, ms: number, deadline: number): Promise<void> {
     const until = this.clock() + SEED_CANCEL_CONFIRM_MS;
+    // The window is also kept in real time: a poll that never answers (a stalled checkout or server) must not hold the
+    // command and its lifecycle lock past it, whatever the injected clock says.
+    const realUntil = Date.now() + SEED_CANCEL_CONFIRM_MS;
     for (;;) {
       let open: boolean | null = null;
       try {
-        const rows = await this.primary.executeRaw<{ x: number }>(
+        const poll = this.primary.executeRaw<{ x: number }>(
           'SELECT 1 AS x FROM pg_stat_activity WHERE pid = $1 AND xact_start = $2::timestamptz', [backend.pid, backend.xs]);
-        open = rows.length > 0;
-      } catch (e) { // silent-read-ok: an unanswered poll is "not known yet", never "released"; the loop polls again and fails at its deadline
+        poll.catch(() => undefined); // a late failure of an abandoned poll is not unhandled
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const rows = await Promise.race([poll, new Promise<null>(r => { timer = setTimeout(() => r(null), Math.max(1, realUntil - Date.now())); })])
+          .finally(() => clearTimeout(timer));
+        open = rows === null ? null : rows.length > 0;
+        if (rows === null) throw this.confirmFailure(relation, phase, ms, deadline);
+      } catch (e) {
+        if (e instanceof SeedStop) throw e; // silent-read-ok: an unanswered poll is "not known yet", never "released"; the loop polls again and fails at its deadline
         rethrowCapabilityRefusal(e);
         open = null;
       }
       if (open === false) return;
-      if (this.clock() >= until) {
-        throw this.stop('seed_piece_timeout', `a piece read of ${relation} passed its deadline and the server still showed its transaction ${Math.round(SEED_CANCEL_CONFIRM_MS / 1000)} seconds later`,
-          { phase, relation, elapsed_ms: Math.round(ms), deadline_ms: deadline }, 'cancel_unconfirmed');
-      }
+      if (this.clock() >= until || Date.now() >= realUntil) throw this.confirmFailure(relation, phase, ms, deadline);
       await new Promise(r => setTimeout(r, 200));
     }
+  }
+
+  private confirmFailure(relation: string, phase: string, ms: number, deadline: number): SeedStop {
+    return this.stop('seed_piece_timeout', `a piece read of ${relation} passed its deadline and the server still showed its transaction ${Math.round(SEED_CANCEL_CONFIRM_MS / 1000)} seconds later`,
+      { phase, relation, elapsed_ms: Math.round(ms), deadline_ms: deadline }, 'cancel_unconfirmed');
   }
 
   private notePiece(ms: number): void {

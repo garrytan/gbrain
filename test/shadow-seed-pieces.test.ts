@@ -462,6 +462,38 @@ describe('readPiece', () => {
   });
 });
 
+describe('the cancel confirmation is bounded', () => {
+  withAddon('a poll of the server that never answers ends as cancel_unconfirmed inside the confirmation window', async () => {
+    await fillMany(2);
+    const dir = tempDir();
+    let polls = 0;
+    // A primary that reports the Postgres capability, and whose catalog poll never returns (a stalled checkout).
+    const stalled = Object.create(primary, {
+      capabilities: { value: new Set([...primary.capabilities, 'postgres_admin']) },
+      executeRaw: {
+        value: function (this: unknown, sql: string, params?: unknown[], o?: unknown) {
+          if (sql.includes('pg_stat_activity WHERE pid')) { polls++; return new Promise(() => undefined); }
+          return (primary.executeRaw as (...a: unknown[]) => Promise<unknown>).call(this, sql, params, o);
+        },
+      },
+    }) as typeof primary;
+    const store = await open(dir);
+    const t0 = Date.now();
+    try {
+      let hit = false;
+      const err = await runPieceSeed(stalled, store, opts(dir, {
+        faults: { inPiece: relation => { if (relation === 'pages' && !hit) { hit = true; throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' }); } } },
+      })).catch(e => e);
+      expect(err).toBeInstanceOf(SeedStop);
+      expect((err as SeedStop).reason).toBe('cancel_unconfirmed');
+      expect(polls).toBe(1);
+      expect(Date.now() - t0).toBeLessThan(15_000);
+    } finally {
+      await store.close();
+    }
+  }, 30_000);
+});
+
 describe('preflight probes and read-only progress reads', () => {
   withAddon('a preflight probe that cannot confirm its cancel stops the seed instead of going on to a piece', async () => {
     await fillMany(2);
