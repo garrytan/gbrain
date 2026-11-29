@@ -113,6 +113,43 @@ describe('shadow seed from PGLite', () => {
   });
 });
 
+describe('shadow seed owner-only held flag', () => {
+  /** What the primary's catalog flag says, and what the Rust store reports after the seed. */
+  async function seededMarkState(dir: string): Promise<{ held: boolean; closed: boolean; rowSecurity: boolean }> {
+    addon ??= await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
+    const store = await openRustStore(addon, join(dir, 'store'));
+    try {
+      await runSeed(primary, store, { primaryEngine: 'pglite', batchRows: 2 });
+      return await store.brain.ownerOnlyMarkState();
+    } finally {
+      await store.close();
+    }
+  }
+
+  withAddon('a primary held by the catalog flag alone seeds a store that reports held', async () => {
+    await fill();
+    // History no row shows: the flag is set, and no mark or owner-only source remains.
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    expect(await seededMarkState(tempDir())).toMatchObject({ held: true, closed: false, rowSecurity: false });
+  });
+
+  withAddon('a primary that never held owner-only data seeds an open store', async () => {
+    await fill();
+    expect(await seededMarkState(tempDir())).toMatchObject({ held: false, closed: false, rowSecurity: false });
+  });
+
+  test('the seed asks the target to hold only when the catalog flag is set', async () => {
+    await fill();
+    const held: string[] = [];
+    const target = { ...fakeTarget(PAGES_ONLY), async holdOwnerOnly(seedId: string) { held.push(seedId); return true; } };
+    await runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-a' });
+    expect(held).toEqual([]);
+    await primary.executeRaw('SELECT gbrain_owner_only_hold()');
+    await runSeed(primary, target as never, { primaryEngine: 'pglite', seedId: 'seed-b' });
+    expect(held).toEqual(['seed-b']);
+  });
+});
+
 /** A store that records what it was sent, for tests that need no addon. */
 function fakeTarget(plan: SeedPlan): SeedTarget & { sent: Record<string, SeedRow[]>; close(): Promise<void> } {
   const sent: Record<string, SeedRow[]> = {};

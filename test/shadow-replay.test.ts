@@ -23,7 +23,8 @@ import {
   startEpoch, wrapCaptureEngine, type CaptureRecord,
 } from '../src/shadow/capture.ts';
 import { captureDir, writePrivateJson } from '../src/shadow/capture-state.ts';
-import { FanOutSeedTarget } from '../src/shadow/replay-copy.ts';
+import { FanOutSeedTarget, SqlSeedTarget } from '../src/shadow/replay-copy.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
 import { runNightlyReplay, settleSeededEpoch } from '../src/shadow/replay-run.ts';
 import { appendPurgeIntent as purgeIntent } from '../src/core/belief/purge-mirror.ts';
 import { statSync } from 'node:fs';
@@ -387,6 +388,25 @@ describe('review fixes (ship pass 2)', () => {
     expect(fan.seededIds.has(id)).toBe(true);
   });
 
+});
+
+describe('the replay copy keeps the owner-only held flag', () => {
+  test('the fan-out target holds the Rust store and each SQL copy, and the copy answers held', async () => {
+    const copy = new PGLiteEngine();
+    await copy.connect({});
+    try {
+      await copy.initSchema();
+      expect((await copy.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_held() AS held'))[0]?.held).toBe(false);
+      const held: string[] = [];
+      const rust = { seedPlan: async () => ({}) as never, async holdOwnerOnly(seedId: string) { held.push(seedId); return true; } };
+      const fan = new FanOutSeedTarget(rust as never, { pglite: new SqlSeedTarget(copy, {} as never) });
+      expect(await fan.holdOwnerOnly('seed-1')).toBe(true);
+      expect(held).toEqual(['seed-1']);
+      expect((await copy.executeRaw<{ held: boolean }>('SELECT gbrain_owner_only_held() AS held'))[0]?.held).toBe(true);
+    } finally {
+      await copy.disconnect();
+    }
+  }, 60_000);
 });
 
 describe('read-back sweep', () => {

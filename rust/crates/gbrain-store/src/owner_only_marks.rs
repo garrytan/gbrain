@@ -210,6 +210,27 @@ mod tests {
                 .unwrap();
         store.upsert_source(&source).unwrap();
         assert_eq!(store.owner_only_mark_state().unwrap(), state(true));
+        // The SQL flag is sticky: the source made open does not clear it.
+        let open: SourceInput =
+            serde_json::from_value(json!({ "id": "vault", "config": { "owner_only": false } }))
+                .unwrap();
+        store.upsert_source(&open).unwrap();
+        assert_eq!(store.owner_only_mark_state().unwrap(), state(true));
+    }
+
+    /// A config patch that turns an owner-only source open leaves the brain held, as the SQL sources trigger does.
+    #[test]
+    fn a_config_patch_that_opens_an_owner_only_source_keeps_the_brain_held() {
+        let store = crate::test_support::store();
+        let source: SourceInput =
+            serde_json::from_value(json!({ "id": "vault", "config": { "owner_only": true } }))
+                .unwrap();
+        store.upsert_source(&source).unwrap();
+        let patch = json!({ "owner_only": false });
+        store
+            .update_source_config("vault", patch.as_object().unwrap())
+            .unwrap();
+        assert!(store.owner_only_mark_state().unwrap().held);
     }
 
     /// A hard delete of an owner-only page marks the page and the concepts that name it, and only those; a brain that holds

@@ -285,6 +285,13 @@ impl Store {
     }
 }
 
+impl Store {
+    /// Placeholder until the seed carry is built.
+    pub fn seed_owner_only_held(&self, _seed_id: &str) -> Result<bool> {
+        Ok(false)
+    }
+}
+
 /// The manifest of `seed_id`: the stored one, or a new one when the store is fresh.
 fn claim(tx: &mut dyn KvWrite, seed_id: &str) -> Result<SeedManifest> {
     if let Some(manifest) = get_json::<SeedManifest>(&*tx, &keys::meta(MANIFEST))? {
