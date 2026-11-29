@@ -235,11 +235,7 @@ export interface SyncOpts {
   githubItem?: { repo: string; number: number; kind: 'issue' | 'pr'; deleted?: boolean };
   /** Multi-repo: sync strategy override (markdown, code, auto). */
   strategy?: 'markdown' | 'code' | 'auto';
-  /**
-   * #10649: set by preflight when an explicit `strategy` differs from the source's stored one. The run imports by
-   * `strategy`; pages are kept or retired by this one, so a one-off override never soft-deletes a page the source
-   * still selects.
-   */
+  /** #10649: the source's stored strategy when an explicit `strategy` differs (set by preflight); it decides which pages are kept or retired. */
   persistedStrategy?: 'markdown' | 'code' | 'auto';
   /**
    * #753/#774 — sync only files under this subdirectory of the git repo.
