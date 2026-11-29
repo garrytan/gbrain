@@ -101,10 +101,12 @@ describe('gbrain init --rust is the database-only init on the Rust engine', () =
     const list = gbrain(home, ['sources', 'list', '--json']);
     expect(list.code).toBe(0);
     expect(JSON.parse(list.stdout)).toEqual(lists.pglite);
-    // The same command again keeps the brain: a second init is the same database-only receipt.
+    // The same command again keeps the brain: init reports the configured Rust brain and leaves it and its config alone.
     const again = gbrain(home, ['init', '--rust', '--json']);
     expect(again.code).toBe(0);
-    expect(normalised(again.stdout, home)).toEqual(normalised(gbrain(homes.pglite, ['init', '--pglite', '--db-only', '--json']).stdout, homes.pglite));
+    expect(JSON.parse(again.stdout)).toMatchObject({ status: 'success', engine: 'rust', path: join(home, '.gbrain', 'brain.rust'), mode: 'existing', config_unchanged: true });
+    const refusedAgain = gbrain(home, ['init', '--rust', '--git', '--json']);
+    expect(refusedAgain.code).not.toBe(0);
   }, 120_000);
 
   test('rust with --content-root or --git is refused by name, and no brain is created', () => {
