@@ -30,6 +30,9 @@ export const PAID_REEXTRACT = 'paid_reextract';
 /** The miss reasons a page created at or after the attempt re-arms: every `RELINK_REASONS` entry that is not memoized. */
 export const REARMED_REASONS: string[] = Object.entries(RELINK_REASONS).filter(([, r]) => !r.memoized).map(([code]) => code);
 
+/** The link sources whose arrival on a fact's page re-arms a miss (handed to the Rust store, which cannot import this). */
+export const AUTHORED_REARM_SOURCES: string[] = [...AUTHORED_LINK_SOURCES];
+
 const REARMED = REARMED_REASONS.map(code => `'${code}'`).join(', ');
 
 const AUTHORED = [...AUTHORED_LINK_SOURCES].map(source => `'${source}'`).join(', ');

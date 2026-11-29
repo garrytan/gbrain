@@ -3337,8 +3337,8 @@ export interface BrainEngine extends ReadStatementMembers, FactsStatementMembers
   readDreamDeferralReceipt(receiptId: string): Promise<DreamCycleSql.DreamDeferralReceipt | null>;
   /** The typed claim value of each fact in `ids` (consolidate). Reads facts. */
   listConsolidationClaimValues(ids: number[]): Promise<DreamCycleSql.ConsolidationClaimValue[]>;
-  /** Sets a consolidated fact's valid_until; a no-op when it already holds `validUntil`. Writes facts. */
-  setConsolidatedFactValidUntil(validUntil: Date, id: number): Promise<void>;
+  /** Closes fact `id` at its successor's effective time (the earlier of its own expiry and the successor's valid_from, else created_at); a no-op when that is already its valid_until. Writes facts. */
+  setConsolidatedFactValidUntil(successorId: number, id: number): Promise<void>;
   /** The ids among `ids` of facts on a page that names readers or sits under a folder rule (consolidate). Reads facts and pages. */
   listReadersSourcedFactIds(ids: number[]): Promise<Array<{ id: number }>>;
   /** The id of the live page `slug` in `sourceId` (zero or one row; consolidate). */

@@ -506,7 +506,9 @@ export async function countExtractAtomsBacklog(
     const holdIds = await currentHoldIds(engine, 'atom');
     return await engine.countAtomExtractionBacklog(
       { sourceId: sourceId ?? null, types: extractableTypes, minChars: MIN_PAGE_CHARS_FOR_EXTRACTION, maxInputChars, connectorExclusion, holdIds,
-        sourcePolicy: opts.sourcePolicy === 'excluded' ? 'excluded' : 'apply' },
+        sourcePolicy: opts.sourcePolicy === 'excluded' ? 'excluded' : 'apply',
+        // GST-4061: a renamed page that now reads private is offered again, as discovery offers it. Built per statement: it reads the privacy configuration.
+        renamedReoffer: renamedPrivateReofferSql() },
       { signal: opts.signal },
     );
   } catch (err) {

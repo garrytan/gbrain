@@ -571,3 +571,75 @@ fn live_stored_body_reads_a_live_page_and_null_for_a_deleted_or_missing_one() {
     assert_eq!(read("default", "guard/never"), Value::Null);
     assert_eq!(read("other", "guard/live"), Value::Null);
 }
+
+#[test]
+fn a_date_that_dates_a_referenced_document_is_not_a_dated_claim() {
+    // #9886: a date inside a wiki link, a Markdown link destination or right before a quoted title is not the claim's own date.
+    let b = brain("cycle-bulk-reference");
+    let day = "2026-03-10T09:00:00.000Z";
+    let facts = [
+        "since 2026-01-05 it grew",
+        "see [[notes/2026-01-05 standup]] for it",
+        "see [doc](https://example.com/a(b)/2026-01-05.md) for it",
+        "the 2026-01-05 \"Quarterly\" review",
+        "the 2026-01-05\t『Quarterly』 review",
+        "a [[link]] then 2026-01-05 plain text",
+        "a [doc](https://example.com/x) then 2026-01-05 plain text",
+    ];
+    let rows: Vec<Value> = facts
+        .iter()
+        .enumerate()
+        .map(|(i, fact)| json!({ "fact": fact, "entity_slug": format!("e/{i}"), "source": "s1", "valid_from": day }))
+        .collect();
+    insert(&b, "default", Value::Array(rows));
+    let q = BulkDayQuery {
+        ..args(json!({ "sourceIds": null, "rule": { "minFacts": 7.0, "minShare": 0.5, "minEntities": 3.0 } }))
+    };
+    let days = b.find_bulk_fact_days(&q).unwrap();
+    assert_eq!(days.len(), 1);
+    assert_eq!(days[0]["dated_claims"], 3);
+}
+
+#[test]
+fn a_consolidation_close_takes_the_successors_time_and_keeps_an_earlier_expiry() {
+    use gbrain_store::facts::FactQuery;
+    // GST-4049: valid_until becomes the earlier of the fact's own expiry and the successor's valid_from.
+    let b = brain("cycle-close");
+    let successor_at = "2026-03-04T05:06:07.000Z";
+    let ids = insert(
+        &b,
+        "default",
+        json!([
+            { "fact": "successor", "entity_slug": "people/a", "valid_from": successor_at },
+            { "fact": "open", "entity_slug": "people/a" },
+            { "fact": "early", "entity_slug": "people/a", "valid_until": "2026-01-01T00:00:00.000Z" },
+            { "fact": "late", "entity_slug": "people/a", "valid_until": "2027-01-01T00:00:00.000Z" },
+        ]),
+    );
+    let (successor, open, early, late) = (ids[0], ids[1], ids[2], ids[3]);
+    for id in [open, open, early, late] {
+        b.set_consolidated_fact_valid_until(successor as i64, id as i64)
+            .unwrap();
+    }
+    // A missing successor, a missing fact and a negative id close nothing.
+    b.set_consolidated_fact_valid_until(9_999, successor as i64).unwrap();
+    b.set_consolidated_fact_valid_until(successor as i64, 9_999).unwrap();
+    b.set_consolidated_fact_valid_until(-1, successor as i64).unwrap();
+    let rows = b
+        .list_facts_by_entity(&args::<FactQuery>(json!({
+            "sourceId": "default", "entitySlug": "people/a", "activeOnly": false, "limit": 10,
+        })))
+        .unwrap();
+    let until = |fact: &str| {
+        rows.iter()
+            .find(|r| r["fact"] == fact)
+            .unwrap_or_else(|| panic!("{fact}"))["valid_until"]
+            .clone()
+    };
+    assert_eq!(until("successor"), Value::Null);
+    // The store prints microseconds.
+    let stored = "2026-03-04T05:06:07.000000Z";
+    assert_eq!(until("open"), json!(stored));
+    assert_eq!(until("early"), json!("2026-01-01T00:00:00.000000Z"));
+    assert_eq!(until("late"), json!(stored));
+}

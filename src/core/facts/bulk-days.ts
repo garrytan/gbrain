@@ -19,16 +19,9 @@
  * with) read the same token and apply the same bounds.
  */
 import type { BrainEngine } from '../engine.ts';
-import { DATE_TOKEN, EARLIEST } from '../engine-sql/facts-cycle.ts';
+import { DATE_IN_REFERENCE, DATE_TOKEN, EARLIEST } from '../engine-sql/facts-cycle.ts';
 
 export const BULK_DAY_RULE = { min_facts: 200, min_share: 0.25, min_entities: 20 } as const;
-
-/**
- * #9886: a date inside a wiki link, a Markdown link destination or right before a quoted title dates a referenced document.
- * The SQL twin of this rule (claimDateSql, engine-sql/facts-cycle.ts) must carry the same pattern.
- */
-export const ISO_DATE = '[0-9]{4}-[0-9]{2}-[0-9]{2}';
-export const DATE_IN_REFERENCE = String.raw`\[\[[^\]\r\n]*${ISO_DATE}|\]\((?:[^()\r\n]|\([^()\r\n]*\))*${ISO_DATE}|${ISO_DATE}[ \t]*[「『《“"]`;
 
 export interface BulkFactDay {
   source_id: string;

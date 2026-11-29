@@ -15,10 +15,18 @@
 //! query's `holdIds`, that is not a partial hold, and whose input pin is the page's content hash or
 //! `<content hash>:<id>:<knowledge revision>` (`generations::atom_reads::held_atom_inputs`).
 //!
+//! GST-4061: the SQL engines also offer a page whatever its content hash when it was renamed after its last completed scan,
+//! now reads private, and a world atom still names a slug it was renamed from (`renamedPrivateReofferSql`, passed as the
+//! query's `renamedReoffer` text, which this query never reads). That re-offer is not modeled: it exists so the extraction
+//! phase can retire those atoms, and this store has no extraction phase, no atom retirement and no privacy predicate to
+//! apply to a page record. A Rust brain's count therefore leaves such a page out until its content changes.
+//!
 //! Two statement exclusions find nothing to read here: the `managed-atoms` checkpoints and the
 //! `extract_atoms_page_state` rows (held, tombstoned and partial dispositions; GST-4020's "still current" and
 //! "atoms current" tests read the same rows and `fact_withdrawals` against them). The store has no writer of
-//! either, so a page is never excluded by them; `maxInputChars` is accepted for that reason and unused.
+//! either, so a page is never excluded by them; `maxInputChars` is accepted for that reason and unused. The same rows are
+//! all the GST-4061 withdrawn-at clauses (the `managed-atoms` completion's `withdrawnAt`, the scan and atoms-current tests
+//! against `fact_withdrawals`) compare against, so they find nothing here either.
 
 use crate::Store;
 use crate::cli_reads::pg_text::fm_text;

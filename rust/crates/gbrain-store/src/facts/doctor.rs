@@ -68,6 +68,8 @@ pub struct UnlinkedQuery {
     /// `REARMED` of facts/conversation-memo.ts: the relink reasons a newer page re-arms. The
     /// TypeScript member passes the list, so the two cannot drift.
     pub rearmed_reasons: Vec<String>,
+    /// `AUTHORED_LINK_SOURCES` of facts/conversation-entity-hints.ts, passed the same way.
+    pub authored_link_sources: Vec<String>,
 }
 
 /// `countFactEmbeddingCoverage(opts)`.
@@ -131,7 +133,7 @@ fn newest_window(mut rows: Vec<FactRecord>, window: usize) -> Vec<FactRecord> {
 
 /// The attempts memos of the `hasAttempts` form, or `None` (every memo `false`) without it.
 fn memos<'a>(read: &'a dyn KvRead, q: &'a UnlinkedQuery) -> Option<Memos<'a>> {
-    q.has_attempts.then(|| Memos::new(read, &q.rearmed_reasons))
+    q.has_attempts.then(|| Memos::new(read, &q.rearmed_reasons, &q.authored_link_sources))
 }
 
 /// `texts` with each re-armed reason, for the NUL check.
@@ -142,7 +144,12 @@ fn with_rearmed<'a>(
     texts.extend(
         q.rearmed_reasons
             .iter()
-            .map(|r| ("rearmedReasons", r.as_str())),
+            .map(|r| ("rearmedReasons", r.as_str()))
+            .chain(
+                q.authored_link_sources
+                    .iter()
+                    .map(|r| ("authoredLinkSources", r.as_str())),
+            ),
     );
     texts
 }

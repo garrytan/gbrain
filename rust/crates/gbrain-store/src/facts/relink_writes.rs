@@ -64,6 +64,9 @@ pub struct ConversationRelinkPagesQuery {
     pub skip_tried: bool,
     #[serde(default)]
     pub rearmed_reasons: Vec<String>,
+    /// `AUTHORED_LINK_SOURCES` of facts/conversation-entity-hints.ts, passed the same way.
+    #[serde(default)]
+    pub authored_link_sources: Vec<String>,
 }
 
 /// `derivedConversationRow`: `source LIKE 'cli:extract-conversation-facts%' AND source <>
@@ -217,12 +220,17 @@ impl Store {
                     .iter()
                     .map(|r| ("rearmedReasons", r.as_str())),
             )
+            .chain(
+                q.authored_link_sources
+                    .iter()
+                    .map(|r| ("authoredLinkSources", r.as_str())),
+            )
             .collect();
         no_nul(OP, &texts)?;
         let limit = count_arg(OP, "limit", q.limit)?;
         let read = self.read()?;
         let now = self.env.now_micros();
-        let mut memos = q.skip_tried.then(|| Memos::new(&*read, &q.rearmed_reasons));
+        let mut memos = q.skip_tried.then(|| Memos::new(&*read, &q.rearmed_reasons, &q.authored_link_sources));
         let mut pages: BTreeMap<String, u64> = BTreeMap::new();
         for row in source_rows(&*read, source_id)? {
             let Some(slug) = row.source_markdown_slug.as_deref() else {

@@ -650,6 +650,54 @@ fn attempts_forms_read_the_tried_paid_and_no_subject_memos() {
 }
 
 #[test]
+fn a_link_the_author_wrote_after_a_miss_re_arms_it_whatever_its_reason() {
+    let b = brain("doctor-authored-rearm");
+    let conv = |b: &Brain, text: &str, slug: &str| {
+        fact(
+            b,
+            "default",
+            json!({ "fact": text, "source": CONVERSATION, "source_markdown_slug": slug }),
+        )
+    };
+    page(&b, "default", "conv/m", "note", json!({}));
+    page(&b, "default", "conv/f", "note", json!({}));
+    page(&b, "default", "people/ada", "person", json!({}));
+    let by_markdown = conv(&b, "m", "conv/m");
+    let by_frontmatter = conv(&b, "f", "conv/f");
+    b.clock.advance(1);
+    // A reason no newer page re-arms: the rows are tried until an authored link arrives.
+    for id in [by_markdown, by_frontmatter] {
+        attempt(&b, id, "conversation_unresolved", Some("memoized"), Some("mention"), None);
+    }
+    let tried = |b: &Brain| -> u64 {
+        let q = unlinked(json!({
+            "sourceIds": ["default"], "sourceId": "default", "auditSources": [TERMINAL], "windowPerSource": 100,
+            "fix": "relink", "hasAttempts": true, "rearmedReasons": REARMED,
+            "authoredLinkSources": ["markdown", "frontmatter", "wikilink-resolved", "manual"],
+        }));
+        let rows = b.count_unlinked_facts_by_origin(&q).unwrap();
+        let row = rows.iter().find(|r| r["origin"] == "conversation").unwrap();
+        row["conversation_tried"].as_u64().unwrap()
+    };
+    assert_eq!(tried(&b), 2);
+    b.clock.advance(1);
+    // A link a tool derived (not an authored source) leaves the miss tried.
+    let derived: AddLinkOptions = args(json!({ "linkType": "mentions", "linkSource": "inferred" }));
+    b.add_link("conv/m", "people/ada", &derived).unwrap();
+    assert_eq!(tried(&b), 2);
+    // An authored link leaving the page re-arms its row.
+    let authored: AddLinkOptions = args(json!({ "linkType": "mentions", "linkSource": "markdown" }));
+    b.add_link("conv/m", "people/ada", &authored).unwrap();
+    assert_eq!(tried(&b), 1);
+    // A frontmatter link whose origin is the page re-arms its row, though it leaves another page.
+    let fm: AddLinkOptions = args(json!({
+        "linkType": "mentions", "linkSource": "frontmatter", "originSlug": "conv/f", "originField": "people",
+    }));
+    b.add_link("people/ada", "conv/m", &fm).unwrap();
+    assert_eq!(tried(&b), 0);
+}
+
+#[test]
 fn embedding_coverage_counts_missing_stale_and_partial_rows() {
     let b = brain("doctor-coverage");
     source(&b, "other", json!({}));

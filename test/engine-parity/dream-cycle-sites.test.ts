@@ -338,7 +338,11 @@ describe('engine parity: dream-cycle statements', () => {
       return Number(out.id);
     };
     const mrr = await typed('MRR is 42k', { claim_metric: 'mrr', claim_value: 42, claim_unit: 'usd', claim_period: 'month' });
-    const plain = await typed('Likes tea', {});
+    const successorAt = '2026-03-04T05:06:07.000Z';
+    const plain = await typed('Likes tea', { valid_from: new Date(successorAt) });
+    // GST-4049: a close never moves an expiry the fact already carries later; an earlier one stays.
+    const early = await typed('Early expiry', { valid_until: new Date('2026-01-01T00:00:00.000Z') });
+    const late = await typed('Late expiry', { valid_until: new Date('2027-01-01T00:00:00.000Z') });
     const fenced = async (text: string, slug: string, row: number) =>
       Number((await engine.insertFacts([{ fact: text, entity_slug: 'people/a', kind: 'fact', visibility: 'world', source: 'fence', row_num: row, source_markdown_slug: slug }] as never, { source_id: 'default' })).ids[0]);
     const restricted = await fenced('Told in confidence', 'notes/readers', 1);
@@ -358,15 +362,15 @@ describe('engine parity: dream-cycle statements', () => {
     expect(readers).toEqual([2]);
     const readersNone = await engine.listReadersSourcedFactIds([]);
 
-    const until = new Date('2026-03-04T05:06:07.000Z');
-    await engine.setConsolidatedFactValidUntil(until, mrr);
-    await engine.setConsolidatedFactValidUntil(until, mrr);
+    const watched = [mrr, plain, early, late];
+    for (const id of [mrr, mrr, early, late]) await engine.setConsolidatedFactValidUntil(plain, id);
+    await engine.setConsolidatedFactValidUntil(2_000_000_000, plain);
     const validUntil = async () => (await engine.listFactsByEntity('default', 'people/a', { activeOnly: false }))
-      .filter(fact => Number(fact.id) === mrr || Number(fact.id) === plain)
-      .map(fact => ({ at: ids.indexOf(Number(fact.id)), until: fact.valid_until ? new Date(fact.valid_until).toISOString() : null }))
+      .filter(fact => watched.includes(Number(fact.id)))
+      .map(fact => ({ at: watched.indexOf(Number(fact.id)), until: fact.valid_until ? new Date(fact.valid_until).toISOString() : null }))
       .sort((a, b) => a.at - b.at);
     const written = await validUntil();
-    expect(written).toEqual([{ at: 0, until: until.toISOString() }, { at: 1, until: null }]);
+    expect(written).toEqual([{ at: 0, until: successorAt }, { at: 1, until: null }, { at: 2, until: '2026-01-01T00:00:00.000Z' }, { at: 3, until: successorAt }]);
     return { values, shapes, noIds, readers, readersNone, written };
   });
 

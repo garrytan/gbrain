@@ -140,19 +140,9 @@ async function writeValidUntilChain(tx: BrainEngine, cluster: FactRow[]): Promis
   const members = [...cluster].sort((a, b) => a.id - b.id);
   for (const { member: older, next: newer } of consolidationCloses(members, f => ({ text: f.fact, value: values.get(f.id),
     at: eventTime(f).getTime(), dated: f.valid_from !== null }))) {
-    // GST-4049 (master): the close is written by raw SQL because the engine member setConsolidatedFactValidUntil(validUntil, id) takes a
-    // Date and cannot read the successor's time in SQL (full precision) or keep an earlier expiry (LEAST). Cross-file follow-up: a member
-    // taking (newerId, olderId) in engine-sql/dream-cycle.ts, its Rust store call and the classification.
-    await tx.executeRaw(
-      // The successor's effective time is read in SQL, so the close keeps its full precision. Only UPDATE when the new
-      // value would actually change: no updated_at churn, and zero affected rows on a stable re-run.
-      `UPDATE facts
-         SET valid_until = LEAST(valid_until, s.at)
-        FROM (SELECT COALESCE(valid_from, created_at) AS at FROM facts WHERE id = $1) s
-       WHERE facts.id = $2
-         AND facts.valid_until IS DISTINCT FROM LEAST(facts.valid_until, s.at)`,
-      [newer.id, older.id],
-    );
+    // The successor's effective time is read in SQL, so the close keeps its full precision and never moves an expiry the fact
+    // already carries (`remember --ttl`) later (GST-4049).
+    await tx.setConsolidatedFactValidUntil(newer.id, older.id);
   }
 }
 

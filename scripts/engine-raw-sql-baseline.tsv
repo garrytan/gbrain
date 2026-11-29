@@ -194,7 +194,6 @@ src/core/cycle/inline-drain.ts	execute_raw	3
 src/core/cycle/pattern-claim-sources.ts	execute_raw	1
 src/core/cycle/patterns-plan.ts	execute_raw	1
 src/core/cycle/patterns.ts	execute_raw	7
-src/core/cycle/phases/consolidate.ts	execute_raw	1	sync 22: master GST-4049 closes a consolidated fact with LEAST(valid_until, s.at), which the typed setConsolidatedFactValidUntil cannot express yet; the next trunk commit ports it to a typed member
 src/core/cycle/synthesize-source-routing.ts	execute_raw	1	master #10392 (GST-3977): the dream rotation reads the live non-storage source ids; no typed engine member yet (sync 20)
 src/core/cycle/transcript-discovery.ts	execute_raw	2
 src/core/cycle/unindexed-files.ts	execute_raw	1

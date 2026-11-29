@@ -252,7 +252,10 @@ the source's rows in one snapshot and counts, per `source_markdown_slug`, the li
 a conversation extractor (not an audit row), user or unattributed, with no entity (or, with
 `unbacked`, on an unbacked name key). With `skipTried` it leaves out a row whose attempt is a
 `conversation_unresolved` miss, unless a live page created at or after the attempt re-armed the reason (`rearmedReasons`,
-passed from `REARMED_REASONS` of facts/conversation-memo.ts). Pages sort by count, most first,
+passed from `REARMED_REASONS` of facts/conversation-memo.ts), and whatever the reason, a miss is
+also left in once an authored link (`authoredLinkSources`, `AUTHORED_LINK_SOURCES` passed from
+facts/conversation-memo.ts) leaves the row's page, or a `frontmatter` link has the page as its
+origin, created after the attempt. Pages sort by count, most first,
 then by slug in byte order (COLLATE "C"), and the list stops at `limit`.
 
 ## Lookups and hooks for other families
