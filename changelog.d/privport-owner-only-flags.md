@@ -8,6 +8,9 @@
 - The seed and every reconcile read now lock the owner-only marks before they read, so an owner who tightens the marks' access policy during a read can no longer make marks the primary keeps look deleted.
 - A seed whose login cannot read every owner-only mark now refuses with `owner_only_marks_unreadable` instead of seeding a store that shows rows the primary hides.
 - A seed with an addon that cannot copy the held flag now refuses before it copies any row, whether or not the primary holds owner-only data.
+- In a native (Rust) brain, archiving, restoring, checkpointing or attaching a path to an owner-only source, and adding an owner-only source, now hold the brain, as the primary does. Before, these writers skipped the hold, so after such a source turned open the native brain could stop treating owner-only data as closed while the primary still did.
+- Attaching a path under a name another source already has now fails without holding the brain, as the primary does.
+- A native brain an earlier build wrote is held the first time this build opens it for writing, when any source in it is owner-only, because earlier builds stored owner-only sources without the hold. This can hold a brain the primary does not hold, which hides more and shows nothing. Two processes that open such a brain at the same time both open it.
 
 ### Upgrade note
 - A shadow store seeded by an earlier build has no record of what it dropped, so it reports owner-only state as closed and held, and hides every concept and question under the owner-only rule, until you reseed it. Other page reads are not affected. Reseed with `gbrain engine shadow stop --delete`, then `gbrain engine shadow seed`.
