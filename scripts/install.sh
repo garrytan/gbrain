@@ -202,7 +202,7 @@ fi
 on_path=false
 case ":$PATH:" in *":$prefix:"*) on_path=true ;; *) say "Add it to your PATH: export PATH=\"$prefix:\$PATH\"" ;; esac
 
-child_doc() { if [ -s "$1" ] && [ "$(head -c 1 "$1")" = '{' ]; then tr -d '\n' < "$1"; else printf 'null'; fi; }
+child_doc() { if [ -s "$1" ] && grep -q '^{' "$1"; then awk '/^[{]/ { doc = "" } { doc = doc $0 } END { print doc }' "$1"; else printf 'null'; fi; }
 
 # relay_child EXIT STAGE: gbrain's registry codes mean something specific to the caller, so they pass through as is.
 relay_child() {
@@ -235,7 +235,11 @@ elif [ "$no_init" = 0 ]; then
     say "Create a local brain with: env -u DATABASE_URL -u GBRAIN_DATABASE_URL $bin init --pglite --no-embedding"
   else
     say 'Creating a keyless local brain (PGLite, no embedding provider)...'
-    "$bin" init --pglite --no-embedding --non-interactive --json < /dev/null > "$tmp/init.json"
+    if [ "$json" = 1 ]; then
+      "$bin" init --pglite --no-embedding --non-interactive --json < /dev/null > "$tmp/init.json"
+    else
+      "$bin" init --pglite --no-embedding --non-interactive < /dev/null
+    fi
     rc=$?
     relay_child "$rc" init
     [ "$rc" = 0 ] || fail 25 init_failed "gbrain init exited $rc" "$bin init --pglite --no-embedding" "$rc"
@@ -244,6 +248,8 @@ elif [ "$no_init" = 0 ]; then
 fi
 
 setup_doc=null
+init_doc=null
+[ "$json" = 1 ] && [ "$brain" = created ] && init_doc="$(child_doc "$tmp/init.json")"
 if [ -n "$harness" ]; then
   say "Connecting $harness..."
   set -- setup "$harness" --gbrain-bin "$bin" --no-providers
@@ -262,8 +268,8 @@ if [ -n "$harness" ]; then
 fi
 
 if [ "$json" = 1 ]; then
-  printf '{"ok":true,"version":%s,"path":%s,"via":%s,"on_path":%s,"brain":%s,"setup":%s,"setup_result":%s,"seconds":%s}\n' \
-    "$(json_str "$version")" "$(json_str "$bin")" "$(json_str "$via")" "$on_path" "$(json_str "$brain")" \
+  printf '{"ok":true,"version":%s,"path":%s,"via":%s,"on_path":%s,"brain":%s,"init_result":%s,"setup":%s,"setup_result":%s,"seconds":%s}\n' \
+    "$(json_str "$version")" "$(json_str "$bin")" "$(json_str "$via")" "$on_path" "$(json_str "$brain")" "$init_doc" \
     "$([ -n "$harness" ] && json_str "$harness" || printf 'null')" "$setup_doc" "$SECONDS"
 else
   say ''

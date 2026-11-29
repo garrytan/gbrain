@@ -283,12 +283,12 @@ function defaultArchiveSupported(platform: NodeJS.Platform): boolean {
 
 /**
  * Unpack only the `gbrain` entry into a private directory beside `destPath`, require a regular file, then move it to
- * `destPath`. --no-same-owner keeps a root-run update from taking the build runner's uid.
+ * `destPath`. -o (no-same-owner in both GNU tar and bsdtar) keeps a root-run update from taking the build runner's uid.
  */
 export function defaultExtractArchive(archivePath: string, destPath: string): void {
   const dir = mkdtempSync(join(dirname(destPath), '.gbrain-unpack.'));
   try {
-    execFileSync('tar', ['-xJf', archivePath, '--no-same-owner', '-C', dir, 'gbrain'], { stdio: 'ignore', timeout: 120_000 });
+    execFileSync('tar', ['-xJof', archivePath, '-C', dir, 'gbrain'], { stdio: 'ignore', timeout: 120_000 });
     const out = join(dir, 'gbrain');
     if (!lstatSync(out).isFile()) throw new Error('archive entry gbrain is not a regular file');
     renameSync(out, destPath);

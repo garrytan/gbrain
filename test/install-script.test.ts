@@ -22,7 +22,12 @@ const FAKE_GBRAIN = `#!/bin/sh
 echo "run $*" >> "$FAKE_LOG"
 case "$1" in
   --version) echo "gbrain \${FAKE_VERSION:-9.9.9.1}" ;;
-  init) mkdir -p "$HOME/.gbrain" && echo '{}' > "$HOME/.gbrain/config.json" && echo '{"status":"success"}'; exit "\${FAKE_INIT_EXIT:-0}" ;;
+  init) mkdir -p "$HOME/.gbrain" && echo '{}' > "$HOME/.gbrain/config.json"
+    case "$*" in
+      *--json*) echo '{"phase":"search_mode_picker","mode":"conservative"}'; printf '{\n  "status": "success",\n  "notices": [{"code": "first_run_decisions"}]\n}\n' ;;
+      *) echo '[AGENT] relay the telemetry question' ;;
+    esac
+    exit "\${FAKE_INIT_EXIT:-0}" ;;
   setup) if [ -t 0 ]; then echo "stdin tty" >> "$FAKE_LOG"; else echo "stdin closed" >> "$FAKE_LOG"; fi
     echo '{"status":"ok","receipt":"r-123"}'; exit "\${FAKE_SETUP_EXIT:-0}" ;;
 esac
@@ -118,7 +123,7 @@ async function run(args: string[], opts: { env?: Record<string, string>; path?: 
   writeFileSync(log, '');
   const { stdout, stderr, code } = await sh(['bash', SCRIPT, '--prefix', join(home, 'bin'), ...args], envFor(home, opts.env, opts.path));
   const lines = stdout.trim().split('\n').filter(Boolean);
-  return { code, stdout, stderr, doc: lines.length === 1 ? JSON.parse(lines[0]!) : null, lines, home, bin: join(home, 'bin', 'gbrain'), log: () => readFileSync(log, 'utf8') };
+  return { code, stdout, stderr, doc: lines.length === 1 && lines[0]!.startsWith('{') ? JSON.parse(lines[0]!) : null, lines, home, bin: join(home, 'bin', 'gbrain'), log: () => readFileSync(log, 'utf8') };
 }
 
 describe.skipIf(TARGET === null)('scripts/install.sh', () => {
@@ -130,6 +135,7 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     expect(r.doc).toMatchObject({ ok: true, version: '9.9.9.1', via: 'archive', brain: 'created', setup: null });
     expect(readFileSync(r.bin, 'utf8')).toBe(FAKE_GBRAIN);
     expect(r.log()).toContain('run init --pglite --no-embedding --non-interactive --json');
+    expect(r.doc.init_result).toEqual({ status: 'success', notices: [{ code: 'first_run_decisions' }] });
     expect(existsSync(join(r.home, 'bin'))).toBe(true);
     expect(execFileSync('ls', ['-A', join(r.home, 'bin')]).toString().trim()).toBe('gbrain');
   });
@@ -211,10 +217,21 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     expect(pending.log()).toContain('--history latest');
     const ask = await run(['--json', '--unattended'], { env: { FAKE_INIT_EXIT: '3' } });
     expect(ask.code).toBe(3);
-    expect(ask.doc).toMatchObject({ code: 'needs_user', stage: 'init', child_exit: 3 });
+    expect(ask.doc).toMatchObject({ code: 'needs_user', stage: 'init', child_exit: 3, child: { notices: [{ code: 'first_run_decisions' }] } });
     const verify = await run(['--json', '--unattended', '--setup', 'codex'], { env: { FAKE_SETUP_EXIT: '13' } });
     expect(verify.code).toBe(13);
     expect(verify.doc).toMatchObject({ code: 'harness_pending_verify', stage: 'setup' });
+  });
+
+  // Value: protects=a plain install shows init's first-run notices (telemetry question, search-mode matrix) to the caller;
+  // fails_when=init runs with --json in plain mode and its output is captured and discarded; why_new=other tests run
+  // --json only; seam=none; no_claim=real init notice text (fake gbrain binary)
+  test('a plain install passes init through to the terminal, notices included', async () => {
+    mode = { archive: false, raw: true, attest: 'ok' };
+    const r = await run([]);
+    expect(r.code).toBe(0);
+    expect(r.stdout).toContain('[AGENT] relay the telemetry question');
+    expect(r.log()).toContain('run init --pglite --no-embedding --non-interactive\n');
   });
 
   test('an existing brain is kept, and the same version is not downloaded again', async () => {
