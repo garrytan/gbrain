@@ -4795,6 +4795,70 @@ More: [docs/guides/bootstrap.md#pending-verify](../../docs/guides/bootstrap.md#p
 |---|---|---|---|---|---|---|
 | A pending source write prevents verified completion. | A temporary condition (a lock, a pending write, a rate limit); the same request can succeed later. | Wait briefly, then retry the same request (writes: reuse the same request_id). | agent | `repeat the read that failed` | 1 | yes |
 
+### people_candidate_not_found
+
+<a id="people_candidate_not_found"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No live chat fact names that people candidate in the source, so nothing was planned. | The request itself was wrong or no longer matches the brain; nothing was changed. | List candidates with gbrain people candidates --source <id>; a candidate id is 16 hex characters. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/people-from-chats.md#promote](../../docs/guides/people-from-chats.md#promote)
+
+### people_owner_only
+
+<a id="people_owner_only"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| gbrain people runs only for the brain owner at the trusted local CLI; nothing was read or written. | Candidates, verdicts and receipts name the people in private chat facts, so no member, remote, subagent or --as caller reads them. | Run gbrain people on the brain host as its owner, outside an enforced-member launcher and without --as. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/people-from-chats.md#who-can-run-it](../../docs/guides/people-from-chats.md#who-can-run-it)
+
+### people_promote_busy
+
+<a id="people_promote_busy"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| Another promote of the same people candidate is unsettled; nothing was written. | The request itself was wrong or no longer matches the brain; nothing was changed. | Finish that promote with its --expect digest, or release it with gbrain people undo <receipt>. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/people-from-chats.md#promote](../../docs/guides/people-from-chats.md#promote)
+
+### people_promote_refused
+
+<a id="people_promote_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The promote plan cannot be applied as previewed; nothing was moved. | Promote writes only a plan the owner previewed, never a duplicate page, a page readable by someone who cannot read every contributing fact, or a move that would drop or redirect another row. | Read the reason and the message, change the options it names, preview with --dry-run and pass the new --expect. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `target_missing`, `target_not_person`, `needs_slug_and_name`, `target_exists`, `duplicate_unresolved`, `duplicate_check_incomplete`, `held_needs_facts`, `target_adopts_held_key`, `alias_without_evidence`, `alias_collision`, `facts_not_in_candidate`, `no_movable_rows`, `readers_widen`, `expect_required`, `slot_conflict`, `supersession_crosses`.
+
+More: [docs/guides/people-from-chats.md#promote](../../docs/guides/people-from-chats.md#promote)
+
+### people_receipt_unknown
+
+<a id="people_receipt_unknown"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| No people promote receipt has that id; nothing was changed. | The request itself was wrong or no longer matches the brain; nothing was changed. | Use the receipt id gbrain people promote printed, or gbrain doctor --only people_promotions_pending for unsettled ones. | agent | `repeat the read that failed` | 1 | no |
+
+More: [docs/guides/people-from-chats.md#undo](../../docs/guides/people-from-chats.md#undo)
+
+### people_undo_refused
+
+<a id="people_undo_refused"></a>
+
+| Meaning | Why | Next step | Who acts · consent | Verify | Exit | Retryable |
+|---|---|---|---|---|---|---|
+| The promote receipt can no longer be undone; nothing was changed. | A purge cleared the receipt, which named the rows and the page, so there is nothing exact left to reverse. | Nothing to undo: what the purge removed is gone. Fix any remaining page by hand. | agent | `repeat the read that failed` | 1 | no |
+
+Reasons: `purged`.
+
+More: [docs/guides/people-from-chats.md#undo](../../docs/guides/people-from-chats.md#undo)
+
 ### permission_denied
 
 <a id="permission_denied"></a>

@@ -1,0 +1,320 @@
+/**
+ * #9906: gbrain people candidates | promote | reject | hold | undo.
+ *
+ * Protects: discovery from a chat brain built by real extraction (injected extractor, no provider call): a recurring full
+ * name, a relationship and a first name are listed, one-conversation names are counted below the thresholds; the dry-run
+ * count equals the moved count; promote creates a private, database-only page and moves exactly the previewed rows, and
+ * undo moves them back and deletes the page; a stale --expect refuses; world facts never move to a private page; a held
+ * name moves only by --facts and never to a page that would answer for it; reject hides a candidate with a name-free,
+ * database-only decision; a purge invalidates the receipt and undo refuses; a second promote of a candidate is busy;
+ * only the trusted local owner may run any of it.
+ * Seams: injected extractor; PGLite with no repository, and Postgres through testBackends().
+ */
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, spyOn, test } from 'bun:test';
+import type { BrainEngine } from '../src/core/engine.ts';
+import type { OperationContext } from '../src/core/ops/contract.ts';
+import { PGLiteEngine } from '../src/core/pglite-engine.ts';
+import { runExtractConversationFactsCore } from '../src/commands/extract-conversation-facts.ts';
+import type { ExtractedFact } from '../src/core/facts/extract.ts';
+import { disposePersistenceConsumer } from '../src/core/persistence/service.ts';
+import { candidateId, listCandidates } from '../src/core/people/candidates.ts';
+import { planPromote } from '../src/core/people/plan.ts';
+import { promote, readReceipt, undoPromote } from '../src/core/people/promote.ts';
+import { recordPeopleVerdict } from '../src/core/people/decisions.ts';
+import { assertPeopleOwner } from '../src/core/people/access.ts';
+import { sweepPeopleStores } from '../src/core/people/purge.ts';
+import { identityHome, reconcileDecisions } from '../src/core/entities/identity-decisions.ts';
+import { persistencePostgresTemplate } from './helpers/persistence-postgres.ts';
+import { requirePostgresTestDatabase, testBackends } from './helpers/test-backends.ts';
+import { resetPgliteState } from './helpers/reset-pglite.ts';
+import { managedBrain, settleManagedGitEffects } from './helpers/managed-brain.ts';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { spawnSync } from 'node:child_process';
+
+let engine: BrainEngine;
+const SRC = 'default';
+
+const fact = (text: string, entity: string | null): ExtractedFact =>
+  ({ fact: text, kind: 'fact', entity_slug: entity, confidence: 0.9, source: 'test', notability: 'high' }) as ExtractedFact;
+
+/** One conversation page per day, each extracted with its own facts. */
+const CHATS: Array<{ slug: string; date: string; facts: ExtractedFact[] }> = [
+  { slug: 'conversations/2026-03-01/chat-a', date: '2026-03-01', facts: [fact('Alice Example joined Acme Example as head of design.', 'Alice Example'),
+    fact('Alice Example prefers morning meetings.', 'Alice Example'), fact('My sister moved to Porto.', null), fact('Carol called about the trip.', null)] },
+  { slug: 'conversations/2026-03-04/chat-b', date: '2026-03-04', facts: [fact('Alice Example is hiring two designers.', 'Alice Example'),
+    fact('Alice Example lives near the river.', 'Alice Example'), fact('My sister started a bakery.', null), fact('Bob Example fixed the car brakes.', 'Bob Example'),
+    fact('Carol is bringing snacks.', null)] },
+  { slug: 'conversations/2026-03-08/chat-c', date: '2026-03-08', facts: [fact('Alice Example runs on Sundays.', 'Alice Example'),
+    fact('Alice Example recommended a book on typography.', 'Alice Example'), fact('My sister adopted a dog.', null), fact('Carol sent the photos.', null)] },
+  { slug: 'conversations/2026-03-12/chat-d', date: '2026-03-12', facts: [fact('Alice Example is planning a trip to Kyoto.', 'Alice Example'),
+    fact('Alice Example likes green tea.', 'Alice Example'), fact('Alice Example has a cat named Pixel.', 'Alice Example'),
+    fact('My sister visits in April.', null), fact('My sister hates flying.', null), fact('Carol booked the hotel.', null), fact('Carol paid the deposit.', null)] },
+];
+
+async function buildChatBrain(visibility: 'private' | 'world' = 'private') {
+  await engine.setConfig('facts.extraction_enabled', 'true');
+  await engine.setConfig('facts.default_visibility', visibility);
+  await engine.setConfig('conversation_parser.llm_fallback_enabled', 'false');
+  for (const chat of CHATS) {
+    await engine.putPage(chat.slug, { type: 'conversation' as never, title: `Conversation ${chat.date}`, timeline: '', frontmatter: { date: chat.date },
+      effective_date: chat.date, effective_date_source: 'date',
+      compiled_truth: chat.facts.map((f, i) => `**user** (${chat.date} 9:0${i} AM): ${f.fact}`).join('\n') }, { sourceId: SRC });
+    await disposePersistenceConsumer(engine);
+    const spy = spyOn(process.stderr, 'write').mockImplementation(() => true);
+    try {
+      await runExtractConversationFactsCore(engine, { sourceId: SRC, slugs: [chat.slug], sleepMs: 0, overrideDisabled: true, workers: 1,
+        extractor: async () => chat.facts.map(f => ({ ...f })) });
+    } finally { spy.mockRestore(); }
+  }
+}
+
+const ctx = (): OperationContext => ({ engine, config: { engine: engine.kind }, remote: false, dryRun: false, sourceId: SRC,
+  logger: { info: () => {}, warn: () => {}, error: () => {} } }) as unknown as OperationContext;
+const facts = (where: string) => engine.executeRaw<{ id: number; fact: string; entity_slug: string | null; context: string | null; visibility: string }>(
+  `SELECT id, fact, entity_slug, context, visibility FROM facts WHERE source_id = '${SRC}' AND source LIKE 'cli:extract-conversation-facts%' AND fact NOT LIKE 'EXTRACTION_%' AND ${where} ORDER BY id`);
+const quiet = async <T>(fn: () => Promise<T>) => {
+  const spy = spyOn(process.stderr, 'write').mockImplementation(() => true);
+  try { return await fn(); } finally { spy.mockRestore(); }
+};
+
+for (const backend of testBackends()) {
+  describe(backend, () => {
+    let pglite: PGLiteEngine | undefined;
+    let template: Awaited<ReturnType<typeof persistencePostgresTemplate>> | undefined;
+    let close: (() => Promise<void>) | undefined;
+    beforeAll(async () => {
+      if (backend === 'postgres') template = await persistencePostgresTemplate(requirePostgresTestDatabase());
+      else { pglite = new PGLiteEngine(); await pglite.connect({}); await pglite.initSchema(); }
+    }, 120_000);
+    afterAll(async () => { await template?.dispose(); await pglite?.disconnect(); });
+    beforeEach(async () => {
+      if (pglite) { engine = pglite; await resetPgliteState(pglite); }
+      else { const c = await template!.clone(); engine = c.engine; close = c.close; }
+    }, 60_000);
+    afterEach(async () => { if (close) { await disposePersistenceConsumer(engine); await close(); close = undefined; } });
+
+    test('discovery lists the recurring name, the relationship and the first name; a one-off name is below the thresholds', async () => {
+      await buildChatBrain();
+      const report = await listCandidates(engine, SRC);
+      const byKey = new Map(report.candidates.map(c => [c.key, c]));
+      expect([...byKey.keys()].sort()).toEqual(['alice-example', 'first-name/carol', 'relationship/sister']);
+      const alice = byKey.get('alice-example')!;
+      expect([alice.kind, alice.facts.length, alice.conversations.length, alice.span_days, alice.paths.name_key]).toEqual(['full_name', 9, 4, 11, 9]);
+      expect(byKey.get('relationship/sister')!.kind).toBe('relationship');
+      expect(byKey.get('first-name/carol')!.kind).toBe('first_name_only');
+      expect(report.diagnostics.groups_below_threshold).toBeGreaterThan(0);
+      expect(alice.candidate_id).toBe(candidateId(SRC, 'alice-example'));
+    });
+
+    test('promote creates a private, database-only page with exactly the previewed rows; undo moves them back and deletes it', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      expect(preview.status).toBe('would_promote');
+      expect(preview.target).toBe('people/alice-example');
+      const planned = preview.plan!.moves.map(m => m.id);
+      expect(planned).toHaveLength(9);
+      const before = await facts(`id = ANY(ARRAY[${planned.join(',')}]::bigint[])`);
+      const done = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      expect([done.status, done.page, done.moved]).toEqual(['promoted', 'created', planned]);
+      const page = await engine.executeRaw<{ type: string; title: string; frontmatter: Record<string, unknown>; source_path: string | null }>(
+        `SELECT type, title, frontmatter, source_path FROM pages WHERE source_id = '${SRC}' AND slug = 'people/alice-example' AND deleted_at IS NULL`);
+      expect(page).toHaveLength(1);
+      expect([page[0]!.type, page[0]!.title, page[0]!.frontmatter.visibility, page[0]!.frontmatter.promoted_from_candidate, page[0]!.source_path])
+        .toEqual(['person', 'Alice Example', 'private', id, null]);
+      const moved = await facts(`id = ANY(ARRAY[${planned.join(',')}]::bigint[])`);
+      expect(moved.every(f => f.entity_slug === 'people/alice-example' && f.context?.includes(`entity promoted from candidate ${id}`))).toBe(true);
+      const receipt = (await readReceipt(engine, done.receipt_id!))!;
+      expect([receipt.state, receipt.step]).toEqual(['committed', 'done']);
+      expect((await listCandidates(engine, SRC)).candidates.map(c => c.key)).not.toContain('alice-example');
+      const again = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      expect(again.status).toBe('already_promoted');
+
+      const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+      expect([undone.status, undone.restored, undone.skipped, undone.page]).toEqual(['undone', planned, [], 'deleted']);
+      expect(await facts(`id = ANY(ARRAY[${planned.join(',')}]::bigint[])`)).toEqual(before);
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example' AND deleted_at IS NULL`)).toEqual([]);
+      expect((await readReceipt(engine, done.receipt_id!))!.state).toBe('undone');
+      expect((await quiet(() => undoPromote(ctx(), done.receipt_id!))).status).toBe('already_undone');
+    });
+
+    test('a stale or missing --expect refuses and writes nothing', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      await expect(promote(ctx(), { sourceId: SRC, candidate: id })).rejects.toMatchObject({ code: 'people_promote_refused', reason: 'expect_required' });
+      const narrowed = await promote(ctx(), { sourceId: SRC, candidate: id, facts: preview.plan!.moves.slice(0, 2).map(m => m.id), dryRun: true });
+      expect(narrowed.digest).not.toBe(preview.digest);
+      await expect(promote(ctx(), { sourceId: SRC, candidate: id, facts: preview.plan!.moves.slice(0, 2).map(m => m.id), expect: preview.digest }))
+        .rejects.toMatchObject({ code: 'preview_changed' });
+      await engine.executeRaw(`UPDATE facts SET context = 'edited' WHERE id = $1`, [preview.plan!.moves[0]!.id]);
+      await expect(promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest })).rejects.toMatchObject({ code: 'preview_changed' });
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example'`)).toEqual([]);
+      expect(await engine.executeRaw('SELECT 1 FROM people_promotion_receipts')).toEqual([]);
+    });
+
+    test('world facts never move to a private page: listed ineligible, and nothing movable writes nothing', async () => {
+      await buildChatBrain('world');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), dryRun: true });
+      expect(preview.plan!.moves).toEqual([]);
+      expect(new Set(preview.plan!.ineligible.map(i => i.reason))).toEqual(new Set(['world_to_private']));
+      expect(preview.plan!.blocked?.reason).toBe('no_movable_rows');
+      await expect(promote(ctx(), { sourceId: SRC, candidate: candidateId(SRC, 'alice-example'), expect: preview.digest }))
+        .rejects.toMatchObject({ code: 'people_promote_refused', reason: 'no_movable_rows' });
+    });
+
+    test('a relationship needs --slug and --name, then promotes its no-person rows', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'relationship/sister');
+      const bare = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      expect(bare.plan!.blocked?.reason).toBe('needs_slug_and_name');
+      const opts = { sourceId: SRC, candidate: id, slug: 'people/erin-example', name: 'Erin Example' };
+      const preview = await promote(ctx(), { ...opts, dryRun: true });
+      expect([preview.plan!.blocked, preview.plan!.moves.length]).toEqual([null, 5]);
+      const done = await quiet(() => promote(ctx(), { ...opts, expect: preview.digest }));
+      expect(done.moved).toHaveLength(5);
+      expect((await facts(`entity_slug = 'people/erin-example'`)).map(f => f.fact)).toContain('My sister moved to Porto.');
+      const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+      expect(undone.restored).toHaveLength(5);
+      expect(await facts(`entity_slug = 'people/erin-example'`)).toEqual([]);
+    });
+
+    test('merge into an existing private page adds only the approved alias, and undo removes it', async () => {
+      await buildChatBrain();
+      await engine.putPage('people/alice-example-design', { type: 'person' as never, title: 'Alice Example (design)', compiled_truth: '# Alice', timeline: '',
+        frontmatter: { visibility: 'private' } }, { sourceId: SRC });
+      const id = candidateId(SRC, 'alice-example');
+      const opts = { sourceId: SRC, candidate: id, into: 'people/alice-example-design', aliases: ['Alice Example'] };
+      const preview = await promote(ctx(), { ...opts, dryRun: true });
+      expect(preview.plan!.blocked).toBeNull();
+      const done = await quiet(() => promote(ctx(), { ...opts, expect: preview.digest }));
+      expect([done.page, done.moved.length]).toEqual(['aliases_added', 9]);
+      const fm = async () => (await engine.executeRaw<{ frontmatter: Record<string, unknown> }>(`SELECT frontmatter FROM pages WHERE slug = 'people/alice-example-design'`))[0]!.frontmatter;
+      expect((await fm()).aliases).toEqual(['Alice Example']);
+      const undone = await quiet(() => undoPromote(ctx(), done.receipt_id!));
+      expect([undone.page, undone.restored.length]).toEqual(['aliases_removed', 9]);
+      expect((await fm()).aliases).toBeUndefined();
+      expect(await engine.executeRaw(`SELECT 1 FROM pages WHERE slug = 'people/alice-example-design' AND deleted_at IS NULL`)).toHaveLength(1);
+    });
+
+    test('hold: a shared name moves only by --facts, never to a page that answers for it; reject hides with a name-free database decision', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const held = await quiet(() => recordPeopleVerdict(ctx(), SRC, id, 'mixed_name'));
+      expect([held.store, held.git_export]).toEqual(['database', 'never']);
+      const whole = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      expect(whole.plan!.blocked?.reason).toBe('held_needs_facts');
+      const mine = (await listCandidates(engine, SRC)).candidates.find(c => c.key === 'alice-example')!.facts.slice(0, 4).map(f => f.id);
+      const adopting = await promote(ctx(), { sourceId: SRC, candidate: id, facts: mine, dryRun: true });
+      expect(adopting.plan!.blocked?.reason).toBe('target_adopts_held_key');
+      const opts = { sourceId: SRC, candidate: id, facts: mine, slug: 'people/alice-example-designer', name: 'Alice Example Designer' };
+      const preview = await promote(ctx(), { ...opts, dryRun: true });
+      expect(preview.plan!.blocked).toBeNull();
+      const done = await quiet(() => promote(ctx(), { ...opts, expect: preview.digest }));
+      expect(done.moved).toEqual(mine);
+      expect((await facts(`entity_slug = 'alice-example'`))).toHaveLength(5);
+
+      const carol = candidateId(SRC, 'first-name/carol');
+      const rejected = await quiet(() => recordPeopleVerdict(ctx(), SRC, carol, 'not_a_page'));
+      expect(rejected.store).toBe('database');
+      const row = (await engine.executeRaw<{ members: unknown; group_id: string; git_export: string | null }>(
+        'SELECT members, group_id, git_export FROM entity_identity_reviews WHERE decision_id = $1', [rejected.decision_id]))[0]!;
+      expect([row.members, row.group_id, row.git_export]).toEqual([[{ source_id: SRC, slug: `~people/${carol}` }], 'people:not_a_page', 'never']);
+      const list = await listCandidates(engine, SRC);
+      expect(list.candidates.map(c => c.key)).not.toContain('first-name/carol');
+      expect(list.diagnostics.rejected).toBe(1);
+    });
+
+    test('a purge of a moved fact invalidates the receipt and clears its plan; undo then refuses', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      const done = await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      const victim = done.moved[0]!;
+      await engine.transaction(async tx => {
+        await tx.executeRaw('DELETE FROM facts WHERE id = $1', [victim]);
+        expect(await sweepPeopleStores(tx, SRC, { factIds: [victim] })).toEqual({ people_promotion_receipts: 1, people_candidate_labels: 0 });
+      });
+      const receipt = (await readReceipt(engine, done.receipt_id!))!;
+      expect([receipt.state, receipt.plan, receipt.invalidated_reason]).toEqual(['invalidated', {}, 'purged']);
+      await expect(undoPromote(ctx(), done.receipt_id!)).rejects.toMatchObject({ code: 'people_undo_refused', reason: 'purged' });
+    });
+
+    test('a second promote of a candidate with an unsettled receipt is busy', async () => {
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      await engine.executeRaw(`INSERT INTO people_promotion_receipts (id, source_id, source_incarnation, candidate_id, digest, mode, target_slug, state, step, plan)
+        VALUES ('0000000000000001', $1, '', $2, 'ffffffffffffffff', 'create', 'people/alice-example-other', 'pending', 'page', '{}'::jsonb)`, [SRC, id]);
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      await expect(promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest })).rejects.toMatchObject({ code: 'people_promote_busy' });
+    });
+
+    test('a non-owner database role reads no row of either people table, even with a grant', async () => {
+      if (backend !== 'postgres') return;
+      await buildChatBrain();
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(ctx(), { sourceId: SRC, candidate: id, dryRun: true });
+      await quiet(() => promote(ctx(), { sourceId: SRC, candidate: id, expect: preview.digest }));
+      await engine.executeRaw(`INSERT INTO people_candidate_labels (source_id, candidate_id, evidence_hash, label, model, fact_ids) VALUES ($1, $2, 'h', 'person', 'test:stub', '{1}')`, [SRC, id]);
+      const role = `people_probe_${Date.now()}`;
+      await engine.executeRaw(`CREATE ROLE ${role} NOLOGIN NOSUPERUSER NOBYPASSRLS`);
+      try {
+        await engine.executeRaw(`GRANT USAGE ON SCHEMA public TO ${role}`);
+        const as = (sql: string) => engine.transaction(async tx => { await tx.executeRaw(`SET LOCAL ROLE ${role}`); return tx.executeRaw(sql); });
+        await expect(as('SELECT * FROM people_promotion_receipts')).rejects.toThrow(/permission denied/);
+        await expect(as('SELECT * FROM people_candidate_labels')).rejects.toThrow(/permission denied/);
+        await engine.executeRaw(`GRANT SELECT ON people_promotion_receipts, people_candidate_labels TO ${role}`);
+        expect(await as('SELECT * FROM people_promotion_receipts')).toEqual([]);
+        expect(await as('SELECT * FROM people_candidate_labels')).toEqual([]);
+        expect(await engine.executeRaw('SELECT 1 FROM people_promotion_receipts')).toHaveLength(1);
+      } finally {
+        await engine.executeRaw(`REVOKE ALL ON people_promotion_receipts, people_candidate_labels FROM ${role}`);
+        await engine.executeRaw(`REVOKE USAGE ON SCHEMA public FROM ${role}`);
+        await engine.executeRaw(`DROP ROLE ${role}`);
+      }
+    });
+
+    test('only the trusted local owner runs it', async () => {
+      expect(() => assertPeopleOwner({ remote: true }, {})).toThrow(expect.objectContaining({ code: 'people_owner_only' }));
+      expect(() => assertPeopleOwner({ remote: false, viaSubagent: true }, {})).toThrow(expect.objectContaining({ code: 'people_owner_only' }));
+      expect(() => assertPeopleOwner({ remote: false, accessIdentity: [{}] }, {})).toThrow(expect.objectContaining({ code: 'people_owner_only' }));
+      expect(() => assertPeopleOwner({ remote: false }, {})).not.toThrow();
+      await expect(promote({ ...ctx(), remote: true } as OperationContext, { sourceId: SRC, candidate: 'x', dryRun: true })).rejects.toMatchObject({ code: 'people_owner_only' });
+    });
+  });
+}
+
+describe('managed brain with a repository', () => {
+  test('promote publishes the page database-only and moves rows through one receipted request; reject and undo commit nothing to git', async () => {
+    await managedBrain(async ({ engine: db, ctx: managed, root }) => {
+      engine = db;
+      const id = candidateId(SRC, 'alice-example');
+      const preview = await promote(managed, { sourceId: SRC, candidate: id, dryRun: true });
+      const done = await quiet(() => promote(managed, { sourceId: SRC, candidate: id, expect: preview.digest }));
+      expect([done.status, done.moved.length]).toEqual(['promoted', 9]);
+      const requests = await db.executeRaw<{ state: string }>(`SELECT state FROM persistence_requests WHERE intent->>'kind' = 'managed_maintenance_people_move'`);
+      expect(requests.map(r => r.state)).toEqual(['committed']);
+      expect((await facts('entity_slug = \'people/alice-example\'')).length).toBe(9);
+      expect(await identityHome(db)).not.toBeNull();
+      const verdict = await quiet(() => recordPeopleVerdict(managed, SRC, candidateId(SRC, 'first-name/carol'), 'not_a_page'));
+      expect([verdict.store, verdict.git_export]).toEqual(['database', 'never']);
+      const undone = await quiet(() => undoPromote(managed, done.receipt_id!));
+      expect([undone.restored.length, undone.page]).toEqual([9, 'deleted']);
+      expect((await reconcileDecisions(db)).written).toBe(0);
+      await settleManagedGitEffects(db);
+      expect(existsSync(join(root, 'people', 'alice-example.md'))).toBe(false);
+      expect(existsSync(join(root, '.gbrain', 'identity'))).toBe(false);
+      const log = spawnSync('git', ['-C', root, 'log', '--all', '-p', '--format=%s'], { encoding: 'utf8' });
+      expect(log.status).toBe(0);
+      const history = log.stdout;
+      expect(history).not.toMatch(/alice|carol|sister/i);
+    }, { setup: async ({ engine: db, root }) => {
+      for (const args of [['init', '-q', '-b', 'main'], ['config', 'user.email', 'test@example.com'], ['config', 'user.name', 'test'], ['commit', '-q', '--allow-empty', '-m', 'init']]) {
+        spawnSync('git', ['-C', root, ...args]);
+      }
+      engine = db;
+      await buildChatBrain();
+    } });
+  }, 180_000);
+});
