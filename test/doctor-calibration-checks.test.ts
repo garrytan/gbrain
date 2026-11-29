@@ -21,6 +21,7 @@ import {
   checkVoiceGateHealth,
 } from '../src/commands/doctor.ts';
 import type { BrainEngine } from '../src/core/engine.ts';
+import * as doctorReads from '../src/core/engine-sql/doctor-reads.ts';
 
 function buildMockEngine(opts: {
   abandonedCount?: number;
@@ -49,6 +50,14 @@ function buildMockEngine(opts: {
         return [{ applied_count: opts.gradeAppliedCount ?? 0 } as unknown as T];
       }
       return [] as T[];
+    },
+    // The abandoned-take and applied-grade counts are typed engine members; the PGLite/Postgres engines run these same
+    // helpers over executeRaw, so the mock does too and keeps answering by SQL text.
+    countAbandonedTakes(sourceIds: readonly string[] | null) {
+      return doctorReads.countAbandonedTakes((sql, params) => this.executeRaw(sql, params), sourceIds);
+    },
+    countAppliedTakeGrades(sourceIds: readonly string[] | null) {
+      return doctorReads.countAppliedTakeGrades((sql, params) => this.executeRaw(sql, params), sourceIds);
     },
     // The profile reads are typed members; `throwOn` matches their names the way it matches SQL text.
     async getLatestCalibrationProfile() {
