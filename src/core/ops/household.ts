@@ -355,7 +355,7 @@ export async function replaceHouseholdRecords(ctx: OperationContext, sourceId: s
       const fm = { ...(snap.page.frontmatter ?? {}) };
       const before = JSON.stringify([fm.household_audience ?? null, fm.readable_by ?? null]);
       if (opts.pin && fm.household_audience !== 'adults') fm.audience = 'adults';
-      await placeHouseholdFrontmatter(ctx.engine, sourceId, fm, snap.tags);
+      await placeHouseholdFrontmatter(ctx.engine, sourceId, fm, snap.tags, { slug: row.slug, type: snap.page.type, frontmatter: snap.page.frontmatter, deleted_at: snap.page.deleted_at });
       if (JSON.stringify([fm.household_audience ?? null, fm.readable_by ?? null]) === before) continue;
       assertInlineBody(snap.page, 'household_replace');
       await submitPageMutation(ctx, { operation: 'put_page', params: { slug: row.slug, source_id: sourceId, expected_revision: snap.revision,

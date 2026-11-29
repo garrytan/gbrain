@@ -360,6 +360,21 @@ describe('pre-landing review fixes', () => {
     expect(marked.status).toBe('done');
   }, 60_000);
 
+  test('household replace and household_add about_role complete after a team group is removed, with no partial write', async () => {
+    await addGroup(engine, 'crew-a', [OWNER, MEMBER_A]);
+    const team = await local('household_add', { kind: 'deadline', title: 'Crew rota', due: '2026-12-05', team: 'crew-a', about: ['people/sam-example'] });
+    const home = await local('household_add', { kind: 'bill', title: 'Gas bill', due: '2026-12-09', about: ['people/sam-example'] });
+    await removeGroup(engine, 'crew-a');
+    const all = await local('household_replace', {});
+    expect(all.checked).toBeGreaterThanOrEqual(2);
+    const about = await local('household_replace', { about: ['people/sam-example'] });
+    expect(about.checked).toBe(2);
+    const added = await local('household_add', { kind: 'deadline', title: 'Permission slip', due: '2026-12-07', about: ['people/sam-example'], about_role: 'adult' });
+    expect(added.slug).toBe('household/deadlines/permission-slip');
+    expect((await engine.getPage(team.slug))!.frontmatter.team).toBe('crew-a');
+    expect((await engine.getPage(home.slug))!.frontmatter.household_audience).toBe('adults');
+  }, 60_000);
+
   test('the digest leaves out quarantined pages, and a local pull leaves out private ones unless include_private', async () => {
     await local('household_add', { kind: 'bill', title: 'Power bill', due: '2026-11-20', recurs: 'monthly' });
     await put('household/money/bill/quarantined-bill', ['kind: bill', 'title: Quarantined bill', "due: '2026-11-20'"]);
