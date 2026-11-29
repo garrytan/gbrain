@@ -262,12 +262,14 @@ values. It fails closed: a settings write the copy has not applied yet refuses a
 a child that does not answer refuses as `read_failed`.
 
 A serving process closing with unrepaired relations waits up to 2 seconds for one last repair pass before it stops, so a
-close can take up to 2 s longer. On PGLite the wait is shortened when the close's other waits have already used its 5 second budget (the pipe flush and the database close keep 2.5 s of it). A pass that does not finish in that time is stopped, and its relations stay owed to the
-next session. The close appends an `exit_cap` pass to `reconcile/passes.jsonl` (`error` is `exit_cap`, `unreconciled`
-lists the relations it gave up on), and the status reads `reconcile.state: error` until the next pass is logged; no
-readiness criterion reads that field. When the wait runs out the close does not ask the child to confirm a seal (it would queue behind the same slow repair),
+close can take up to 2 s longer. On PGLite the drain gets at most the configured close timeout (`GBRAIN_PGLITE_CLOSE_TIMEOUT_MS`, 5 s by default) minus elapsed close time and a 2.5 s reserve for the pipe flush and database close, never less than zero or more than 2 s. This bounds the added repair wait, not the entire disconnect. A pass that does not finish in that time is stopped, and its relations stay owed to the
+next session. If the close coalesced relations still waiting for repair, hitting the bound attempts to append an `exit_cap`
+pass to `reconcile/passes.jsonl` (`error` is `exit_cap`, `unreconciled` lists only those coalesced relations). A dirty pass
+already queued or running with no newly coalesced relations writes no `exit_cap` record; a failed log write also leaves
+none. A recorded `exit_cap` makes status read `reconcile.state: error` while it is the latest pass counted in the evidence
+epoch; no readiness criterion reads that field. When the wait runs out the close does not ask the child to confirm a seal (it would queue behind the same slow repair),
 and it tells the child the seal is refused (`drain_capped`), so the close writes no seal at all: the next session starts with an invalid watermark and a full obligation. That obligation is
-not recorded per relation; only the `exit_cap` pass names them.
+not recorded per relation; only an `exit_cap` pass, when written, names the coalesced relations.
 
 On Postgres, shadow mode hooks every table in the brain's schema, including tables gbrain did not create; stop removes the
 hooks. Saves to those tables are slower and write evidence rows while shadow runs.
