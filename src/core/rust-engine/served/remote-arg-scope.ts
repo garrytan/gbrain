@@ -225,7 +225,8 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
     const s = obj(spec);
     if (grant.size === 0) return empty([]);
     const core = currentMemberClaim()?.allowedSources?.length ? grant : new Set([...grant, 'default']);
-    const sourceIds = narrowList(Array.isArray(s.sourceIds) && s.sourceIds.length > 0 ? s.sourceIds : undefined, core);
+    // An empty list reads no source, as in process; only an absent list means the whole core grant.
+    const sourceIds = narrowList(s.sourceIds, core);
     return sourceIds.length > 0 ? run({ ...s, sourceIds, excludePrivate: true, forCaller: true }, ...rest) : empty([]);
   },
   listEntityIdentityRows: (_e, grant, [filter, ...rest]) => {
