@@ -249,14 +249,19 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
       } finally { await r.close(); }
     }, 90_000);
 
-    test('a failed fingerprint check of a repaired fact keeps the repair count, names the error and restores no coverage', async () => {
+    test('a failed fingerprint check of a repaired fact names the error, restores no coverage, and the next full pass repairs and checks it again', async () => {
       const dirtied: string[] = [];
       const r = await rig({ dirty: (relation) => dirtied.push(relation) });
       try {
         const real = r.store.factFingerprints.bind(r.store);
+        let refuse = true;
+        const asked: string[][] = [];
         // Refuses only the repaired fact, so the probe the dirty pass runs still passes and cannot be what keeps coverage invalid.
         spyOn(r.store, 'factFingerprints').mockImplementation(async (texts: string[]) => {
-          if (texts.includes('Dana reviews budgets monthly.')) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          if (texts.includes('Dana reviews budgets monthly.')) {
+            asked.push(texts);
+            if (refuse) throw Object.assign(new Error('refused'), { code: 'store_refused' });
+          }
           return real(texts);
         });
         await r.wrapped.transaction(async (tx) => {
@@ -265,9 +270,18 @@ export function defineFollowScenarios(ctx: FollowScenarioContext): void {
         });
         const pass = await scheduledPass(r, dirtied);
         expect(pass.error).toBe('fact_fingerprint:store_refused');
-        expect(pass.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
         expect(status(r).fingerprints.checked_rows).toBe(0);
         expect(status(r).follower.coverage_watermark.valid).toBe(false);
+        // A transient failure: the next full pass finds the interval still different, repairs it and checks the fact again.
+        refuse = false;
+        await tick();
+        const full = await r.reconciler.run('full');
+        expect(full.error).toBeUndefined();
+        expect(asked.length).toBe(2);
+        expect(full.repaired_by_relation.facts ?? 0).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.checked_rows).toBeGreaterThanOrEqual(1);
+        expect(status(r).fingerprints.mismatches).toBe(0);
+        expect(status(r).follower.coverage_watermark.valid).toBe(true);
       } finally { await r.close(); }
     }, 90_000);
 

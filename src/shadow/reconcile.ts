@@ -14,7 +14,8 @@
  * child settles only the obligations older than that (follow-child.ts). A relation whose rewrite displaced rows
  * (the store moved a row off a natural key another row took) is marked dirty for another pass and is not restored by
  * this one. The `facts` rows an interval repairs (changed or missing in the store) are fingerprint-checked as the follower
- * checks the rows it applies, into the same epoch counts. Not done: reconcile cannot see drift that begins on the Rust
+ * checks the rows it applies, into the same epoch counts, before the interval is rewritten; a failed check leaves the
+ * interval for the next pass and restores no coverage. Not done: reconcile cannot see drift that begins on the Rust
  * side after an import (the digests it compares are the ones the store was given).
  *
  * A full pass saves its progress (`reconcile/progress.json`) after every interval. A process that closes in the middle
@@ -518,13 +519,16 @@ export class Reconciler {
       }
     });
     for (const e of entries.values()) if (!seen.has(e.sort) && e.generation <= generation) differing++;
-    const displaced = (await replace()).displaced;
-    // After the rewrite, and never thrown: a failed check must not drop the interval's repaired count. The pass records it as its error.
-    let fingerprintError: string | undefined;
+    // Before the rewrite (the check reads only the texts, not the store's rows), and never thrown. A failed check leaves the
+    // interval unrewritten, so its digest still differs and the next pass repairs and checks these rows again, after a
+    // restart too; a rewrite first would make the next pass see equal digests and skip the check for good. The pass records
+    // the error and restores no coverage.
     if (repairedFacts.length) {
-      try { await this.checkFacts(repairedFacts); } catch (error) { fingerprintError = `fact_fingerprint:${(error as { code?: string }).code ?? 'failed'}`; }
+      try { await this.checkFacts(repairedFacts); } catch (error) {
+        return { repaired: 0, displaced: 0, fingerprintError: `fact_fingerprint:${(error as { code?: string }).code ?? 'failed'}` };
+      }
     }
-    return { repaired: differing, displaced, ...(fingerprintError ? { fingerprintError } : {}) };
+    return { repaired: differing, displaced: (await replace()).displaced };
   }
 
   /**
