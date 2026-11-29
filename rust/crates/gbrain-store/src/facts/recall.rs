@@ -435,9 +435,9 @@ impl Store {
 
     /// `readFactWrittenDates(ids)` (ops/qm-memory.ts, memory_recall's date column): for each distinct id that names a fact
     /// (of any source and any state; the SQL has no other predicate), `{ id, d }` with `d` the day the fact is valid from,
-    /// in UTC, as `to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD')` writes it. `valid_from` is
-    /// NOT NULL, so the COALESCE never reaches `created_at`. A missing fact gives no row; the rows come in id order (the
-    /// SQL sets none, and the caller keys them by id).
+    /// in UTC, as `to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD')` writes it: a fact with no event
+    /// date (`valid_from` is nullable since migration v339) gets the day it was saved ([`FactRecord::at_us`]). A missing fact
+    /// gives no row; the rows come in id order (the SQL sets none, and the caller keys them by id).
     pub fn read_fact_written_dates(&self, ids: &[f64]) -> Result<Vec<Value>> {
         let mut wanted = BTreeSet::new();
         for id in ids {
@@ -449,7 +449,7 @@ impl Store {
         let mut out = Vec::new();
         for id in wanted {
             if let Some(fact) = super::read_fact(&*read, id)? {
-                out.push(json!({ "id": fact.id, "d": written_day(fact.valid_from_us) }));
+                out.push(json!({ "id": fact.id, "d": written_day(fact.at_us()) }));
             }
         }
         Ok(out)

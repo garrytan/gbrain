@@ -195,7 +195,7 @@ export async function listFactRowsByIds(raw: EngineRawRead, sourceIds: readonly 
 /** One fact's written day: `d` is `YYYY-MM-DD` in UTC, as the database writes it (a driver's timestamp parse reads years 1-99 as 19xx). */
 export interface FactWrittenDateRow { id: number | string; d: string }
 
-/** The statement `ops/qm-memory.ts` ran through `executeRaw` for memory_recall's dates, byte for byte. `valid_from` is NOT NULL, so the COALESCE never reaches `created_at`. */
+/** The statement `ops/qm-memory.ts` ran through `executeRaw` for memory_recall's dates, byte for byte. A fact with no event date (`valid_from` is nullable since migration v339) gets the day it was saved. */
 export const FACT_WRITTEN_DATES_SQL = `SELECT id, to_char(COALESCE(valid_from, created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD') AS d FROM facts WHERE id = ANY($1::bigint[])`;
 
 /** The written day of each of the facts `ids` (memory_recall's date column); a missing id has no row, and the rows come in no set order. */
