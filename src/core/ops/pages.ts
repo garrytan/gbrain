@@ -172,7 +172,7 @@ const get_page: Operation = {
         }
         return { candidates, snapshot: candidates.length === 1
           ? await tx.readPageSnapshot(candidates[0], { includeDeleted, excludePrivate, ...sourceOpts }) : null };
-      });
+      }, { readOnly: true }); // readOnly: the own-write count skips it, so SET TRANSACTION stays the first statement
       if (fallback.candidates.length > 1) return { error: 'ambiguous_slug', candidates: fallback.candidates };
       if (fallback.snapshot && !(excludePrivate && isPrivatePageForCaller(fallback.snapshot.page))) {
         snapshot = fallback.snapshot;

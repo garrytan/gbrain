@@ -390,7 +390,7 @@ async function withRoundSnapshot<T>(engine: BrainEngine, fn: (exec: Exec) => Pro
     const read = fn(tx);
     try { await isolation; } catch (error) { read.catch(() => undefined); throw error; }
     return read;
-  });
+  }, { readOnly: true }); // readOnly: the own-write count skips it, so SET TRANSACTION stays the first statement
 }
 
 /**

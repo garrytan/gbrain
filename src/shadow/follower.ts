@@ -147,6 +147,9 @@ export class ShadowFollower implements InvalidationSink {
     } finally { this.draining = null; }
   }
 
+  /** Whether the follower applies rows of `relation` (its seed plan, once read); false before the plan is read. */
+  applies(relation: string): boolean { return this.planNow?.has(relation) === true; }
+
   private plan(): Promise<Map<string, SeedRelationPlan>> {
     this.planCache ??= this.o.rpc<SeedPlan>('seedPlan', {}, 30_000).then((p) => (this.planNow = new Map(p.relations.map((r) => [r.relation, r]))), (error) => { this.planCache = null; throw error; });
     return this.planCache;

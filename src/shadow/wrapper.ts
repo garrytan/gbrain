@@ -30,6 +30,8 @@ import { sqlWrites } from './sql-writes.ts';
 import { registerShadowSibling } from './state.ts';
 import type { TxScope, WriteSampler } from './write-capture.ts';
 import { IGNORED_WRITE_MEMBERS, memberKind } from './write-map.ts';
+import { OWN_WRITE_COUNT, type OwnWriteRequest } from '../core/postgres-engine/own-writes.ts';
+import { bookCredit, type OwnWriteCredit } from './own-write-credit.ts';
 
 export interface ShadowSink {
   readonly counters: MirrorCounters;
@@ -62,10 +64,12 @@ export interface ShadowWrapperOptions {
   onCommittedWrite?: () => void;
   /** Write comparisons (write-capture.ts): sampled writes are copied, counted and replayed on a scratch store. Left out when the brain was never seeded. */
   writes?: WriteSampler;
+  /** The shadow seal's own-write credit (own-write-credit.ts): an outermost followed transaction asks the engine for its count and books it once published. */
+  ownWrites?: OwnWriteCredit;
 }
 
 /** Whether the outermost transaction saw a write, and (with write comparisons on) the sampler's scope of it; shared by the transaction engine proxies it hands out. `nested`: inside a savepoint. */
-interface TxWrites { wrote: boolean; scope?: TxScope; nested: boolean; /** Ids of the nested transactions (savepoints) this proxy runs in, outermost first: the writes it notes are dropped if one of them rolls back. */ path: number[]; /** The outermost transaction's call lane (follow.ts): a follow pre-read holds it while its savepoint is open. Set when follow is on. */ lane?: TxLane }
+interface TxWrites { wrote: boolean; scope?: TxScope; nested: boolean; /** The end stopped waiting for unawaited calls (DRAIN_MS): the transaction gets no own-write credit. */ drainTimedOut?: boolean; /** Ids of the nested transactions (savepoints) this proxy runs in, outermost first: the writes it notes are dropped if one of them rolls back. */ path: number[]; /** The outermost transaction's call lane (follow.ts): a follow pre-read holds it while its savepoint is open. Set when follow is on. */ lane?: TxLane }
 
 const TX_MEMBERS: ReadonlySet<PropertyKey> = new Set(SHADOW_TRANSACTION_MEMBERS);
 /** How long a transaction's end waits for calls its callback started and did not await (`drained`). */
@@ -348,11 +352,18 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
     const outer = txWrites;
     const scope = outer ? outer.scope : opts.writes?.scope(engine);
     const writes: TxWrites = { wrote: false, scope, nested: !!outer, path: outer && scope ? [...outer.path, scope.open()] : [], lane: outer ? outer.lane : follow ? newTxLane() : undefined };
-    const call = (scope: Frame | null) => fn.apply(engine, [
-      (tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, scope, writes) : tx), writes.scope, writes.lane, !outer), tx, outer ? undefined : writes.scope),
-      ...rest,
-    ]);
-    const out = follow ? followScope(followCtx(engine, frame, inTransaction), false, call) : call(null);
+    // Own-write credit (own-write-credit.ts): only an outermost transaction whose follow frame is published by itself asks the engine for its count.
+    const credit = !outer && follow && !frame ? opts.ownWrites : undefined, ledger = credit?.ledger;
+    const req: OwnWriteRequest | null = ledger && credit!.relations ? { counts: null } : null;
+    const bucket = ledger?.open() ?? 0;
+    let published: Frame | null = null;
+    const args = req ? [{ ...(rest[0] as object | undefined), [OWN_WRITE_COUNT]: req }, ...rest.slice(1)] : rest;
+    const call = (scope: Frame | null) => { published = scope; return fn.apply(engine, [
+      (tx: BrainEngine) => beforeCommit(drained(() => (callback as (tx: BrainEngine) => unknown)(tx && typeof tx === 'object' ? buildProxy(tx, sink, opts, true, scope, writes) : tx), writes.scope, writes.lane, !outer, writes), tx, outer ? undefined : writes.scope),
+      ...args,
+    ]); };
+    let out = follow ? followScope(followCtx(engine, frame, inTransaction), false, call) : call(null);
+    if (req && isThenable(out)) out = out.then((value: unknown) => { bookCredit(credit!, ledger!, bucket, req, published && !writes.drainTimedOut ? published.items : null); return value; });
     if (!outer) return committed(afterCommit(out, () => writes.wrote), writes.scope);
     const merge = (value: unknown): unknown => { if (writes.wrote) outer.wrote = true; return value; };
     const dropped = (error: unknown): never => { try { if (scope) scope.drop(writes.path.at(-1)!); } catch { /* the shadow never fails a call */ } throw error; }; // a rolled-back savepoint's writes are not in the final state
@@ -375,7 +386,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
    * only once its gate opens). So a held write, and a write still on its way, reach the connection before the transaction's COMMIT or ROLLBACK (or its
    * savepoint's), as they would without the shadow, never after it.
    */
-  const drained = (callback: () => unknown, scope: TxScope | undefined, lane: TxLane | undefined, outermost: boolean): unknown => {
+  const drained = (callback: () => unknown, scope: TxScope | undefined, lane: TxLane | undefined, outermost: boolean, tx?: TxWrites): unknown => {
     if (!scope && !lane) return callback();
     // A callback that throws at once is drained too: its calls may already be held or waiting, and the ROLLBACK must not go first.
     let out: unknown;
@@ -394,7 +405,7 @@ function buildProxy<E extends BrainEngine>(engine: E, sink: ShadowSink, opts: Sh
         if (lane?.gate && laneHeld(lane, mine)) { await lane.gate; continue; } // a hold that lets this nested transaction's calls through lets it end too
         const open = [...sampled(), ...laneCalls()];
         if (!open.length) return;
-        if (Date.now() >= until) { if (sampled().length) { try { scope!.unsettled('drain_timeout'); } catch { /* the shadow never fails a call */ } } return; } // the transaction ends as it would without the shadow; its unfinished samples are uncomparable
+        if (Date.now() >= until) { if (tx) tx.drainTimedOut = true; if (sampled().length) { try { scope!.unsettled('drain_timeout'); } catch { /* the shadow never fails a call */ } } return; } // the transaction ends as it would without the shadow; its unfinished samples are uncomparable
         await Promise.race([Promise.all(open.map((c) => c.done)), new Promise((r) => { setTimeout(r, Math.max(0, until - Date.now())); })]);
       }
     };

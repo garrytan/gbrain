@@ -479,6 +479,12 @@ function Postgres(a, b) {
       sql.prepare = x => prepare = x.replace(/[^a-z0-9$-_. ]/gi)
       sql.discard = reservation.discard
       sql.cancelAndDiscard = reservation.cancelAndDiscard
+      // GBrain (own-write count): `sql.aside` sends one statement whose failure is not this scope's, for a caller that
+      // confines it in a savepoint of its own and rolls that back; `sql.failed()` says a statement of this scope failed,
+      // so the scope will end in a rollback with that statement's error.
+      const asides = new WeakSet()
+      sql.aside = (...xs) => { const q = sql(...xs); asides.add(q); return q }
+      sql.failed = () => uncaughtError !== undefined
       let uncaughtError
         , result
 
@@ -518,7 +524,7 @@ function Postgres(a, b) {
       }
 
       function handler(q) {
-        q.catch(e => uncaughtError || (uncaughtError = e))
+        asides.has(q) || q.catch(e => uncaughtError || (uncaughtError = e))
         if (!reservation || c.reserved !== reservation)
           return q.reject(Errors.generic('CONNECTION_CLOSED', 'Transaction connection is no longer owned'))
         // GBrain (#6930, GBRA-156): while BEGIN is unanswered only accepted statements are sent (the first one for

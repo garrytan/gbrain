@@ -14,17 +14,19 @@ import { ShadowFollower } from './follower.ts';
 import { openReadSource, type ReadSource } from './read-pool.ts';
 import { Reconciler } from './reconcile.ts';
 import { LOST_WRITE_UNRECORDED, lostWriteRecorder } from './follow-child.ts';
-import { confirmSeal, readBasis, sealMark, type SealConfirmOutcome, type SealDeps } from './seal.ts';
+import { confirmSeal, countSealWrites, readBasis, sealMark, type SealConfirmOutcome, type SealDeps } from './seal.ts';
 import { createLsnWatch, makeAskHandler, type LsnWatch } from './checks.ts';
 import { epochWatch, readEpoch } from './evidence-epoch.ts';
 import { hasCapability } from '../core/engine-capabilities.ts';
 import { readSeedRecord } from './seed.ts';
+import { readFollowerFile } from './follow-status.ts';
 import { MirrorQueue, zeroUsage } from './mirror.ts';
 import { SampleRegistry } from './samples.ts';
 import { readShadowState, writeSampleRate, type ShadowState } from './state.ts';
 import { ShadowSupervisor, type ShadowSupervisorOptions } from './supervisor.ts';
 import { appendUsage } from './usage.ts';
 import { wrapShadowEngine } from './wrapper.ts';
+import type { OwnWriteCredit, OwnWriteCreditRecord } from './own-write-credit.ts';
 import { createWriteSampler } from './write-capture.ts';
 import { recordLost } from './write-compare.ts';
 import { WRITE_PROTOCOL, WriterObserver, type WriterIdentity } from './writer-observations.ts';
@@ -54,6 +56,8 @@ export interface AttachShadowDeps {
   recordsWriteComparisons?: boolean;
   /** Tests only: the seal's database checks (seal.ts), so a PGLite lifecycle test can reach the seal the child would take. */
   sealChecks?: { mark: typeof sealMark; confirm: typeof confirmSeal };
+  /** Tests only: told each followed transaction whose own writes the wrapper booked (own-write-credit.ts). */
+  onOwnWriteCredit?: (record: OwnWriteCreditRecord) => void;
 }
 
 export interface AttachedShadow<E extends BrainEngine> {
@@ -69,6 +73,11 @@ export interface AttachedShadow<E extends BrainEngine> {
   lsnWatch: LsnWatch;
 }
 
+/** The token of the seal on disk, if any; a file that cannot be read is no seal. */
+function readCarriedToken(dir: string): string | null {
+  try { const at = readFollowerFile(dir)?.seal?.db_at; return typeof at === 'string' && at ? at : null; } catch { return null; } // silent-read-ok: no token counts this process's writes only from the confirmation on, so they refuse
+}
+
 /** The child's argv for `dir`. */
 export function shadowChildArgv(dir: string, gbrainArgv?: string[]): string[] {
   const base = gbrainArgv ?? resolveServeGbrainCommand({ which: () => null });
@@ -76,6 +85,9 @@ export function shadowChildArgv(dir: string, gbrainArgv?: string[]): string[] {
 }
 
 export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string, state: ShadowState, deps: AttachShadowDeps = {}): AttachedShadow<E> {
+  // The seal the last close left, read before this process connects or starts a child: every write this process makes
+  // comes after it was on disk, so after the read that produced its token (seal.ts `countSealWrites`).
+  const carried = readCarriedToken(dir);
   const supervisor = new ShadowSupervisor({
     dir, argv: shadowChildArgv(dir, deps.gbrainArgv), onDirty: (relation) => reconciler?.markDirty(relation),
     onAsk: (ask) => asks(ask),
@@ -125,7 +137,36 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   watch = createLsnWatch(askReads);
   void watch.ready(); // the first freshness token, so a sample captured a moment later has one to be held to
   const asks = makeAskHandler({ engine, reads: askReads, dir, rpc, samples, watch, get follower() { return follower; } });
-  if (reads) sealDeps = { dir, reads, postgres: primaryTakesWriterHooks(state.primary_engine), primary: engine, rpc, revoking: (reason) => { revoking = reason; } };
+  // The credit the wrapper books a followed transaction's own writes into (own-write-credit.ts): empty until the count is on.
+  const credit: OwnWriteCredit = { ledger: null, relations: null, ...(deps.onOwnWriteCredit ? { onCredit: deps.onOwnWriteCredit } : {}) };
+  if (reads) {
+    const d: SealDeps = { dir, reads, postgres: primaryTakesWriterHooks(state.primary_engine), primary: engine, rpc, revoking: (reason) => { revoking = reason; } };
+    sealDeps = d;
+    // This process's own writes are counted from the moment the engine is connected (seal.ts `countSealWrites`), so a
+    // close can seal over them, and the next start's confirmation over the writes this process made before it. The
+    // factory attaches before it connects: the count starts inside connect, before any caller can write; an engine
+    // attached once connected starts it at once.
+    if (d.postgres) {
+      // One count wins: the first to finish, except that the at-once count still running when connect is called gives way
+      // to connect's, which keeps the carried token (the engine shares one ledger between them).
+      let connecting = false;
+      const count = async (from: string | null, atConnect: boolean): Promise<void> => {
+        if (d.own) return;
+        const own = await countSealWrites(d, from);
+        if (!own || !(atConnect || !connecting) || d.own) return;
+        d.own = own;
+        // From here a followed transaction asks for its count, and the wrapper books what the follower applies.
+        const copied = new Set(own.copied ?? []);
+        credit.relations = { has: (relation) => copied.has(relation) && follower?.applies(relation) === true };
+        credit.ledger = own.ledger ?? null;
+      };
+      const connect = engine.connect.bind(engine);
+      engine.connect = async (...args: Parameters<BrainEngine['connect']>): Promise<void> => { connecting = true; await connect(...args); await count(carried, true); };
+      // Already connected, this process may have written before the seal on disk was read: its token is counted only
+      // from the confirmation on.
+      void count(null, false);
+    }
+  }
   const askConfirm = (): Promise<SealConfirmOutcome | void> => {
     if (!sealDeps) return Promise.resolve();
     if (!confirm) {
@@ -219,7 +260,7 @@ export function attachShadowParts<E extends BrainEngine>(engine: E, dir: string,
   // writes the tally, whose lock could stall a write; see recordLost). With no epoch yet there is nothing to count under: the count then rides on the next line the child accepts, as it always did.
   const sampling = reads && deps.recordsWriteComparisons && hasCapability(engine, 'postgres_admin');
   const writes = sampling ? createWriteSampler({ rate: writeSampleRate(state), random: deps.random, send: (line) => supervisor.send(line), generation: writeGeneration(follower), active: () => supervisor.active(), owe: (n) => supervisor.owe(n), refuse: (n) => !!readEpoch(dir) && supervisor.oweRefused(n), lost: (reason) => { const epoch = readEpoch(dir)?.epoch_id; return epoch !== undefined && recordLost(dir, epoch, reason); } }) : undefined;
-  return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
+  return { engine: wrapShadowEngine(engine, sink, { sampleRate: state.sample_rate, random: deps.random, follow, onCommittedWrite, writes, ownWrites: credit }), queue, supervisor, follower, reconciler, observer, lsnWatch: watch };
 }
 
 /** The write sampler's count of this process's writes that can change a compared row (follower.pageLinkWrites, not every batch: `published` stays what the stable rerun in checks.ts reads). */

@@ -660,6 +660,7 @@
         "countLegacyDerivedPages",
         "countOnboardSignal",
         "countOpenLoopsByCounterpartyEmail",
+        "countOwnWrites",
         "countPagePurgeTombstones",
         "countPagesBy",
         "countPendingTextChunks",

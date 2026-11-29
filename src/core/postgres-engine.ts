@@ -1,4 +1,5 @@
 import { tryAcquirePoolLongHold, PoolCapacityError } from './pool-budget.ts';
+import { ownWriteCounter, type CountedTransactionOptions, type OwnWriteCounter, type OwnWriteLedger } from './postgres-engine/own-writes.ts';
 import { capabilitiesForEngineKind, type EngineCapabilities } from './engine-capabilities.ts';
 import { assertReservedConfigWrite, noteRequestConfigWrite, requestConfigRows, requestConfigValue } from './config-snapshot.ts';
 import { replaceDerivedLinks, replaceDerivedLinksBatch, type DerivedLinkBatchItem, type DerivedLinkOrigin, type DerivedLinkReplacementOptions } from './derived-links.ts';
@@ -337,6 +338,8 @@ export class PostgresEngine implements BrainEngine {
   }
 
   private _sql: ReturnType<typeof postgres> | null = null;
+  /** The own-write count (postgres-engine/own-writes.ts), on only after `countOwnWrites`. */
+  private _ownWrites: Promise<OwnWriteCounter | null> | OwnWriteCounter | null = null;
   /** Saved config for reconnection. */
   private _savedConfig: (EngineConfig & { poolSize?: number; parentConnectionManager?: ConnectionManager }) | null = null;
   /** Whether a reconnect is in progress (prevents concurrent reconnects). */
@@ -392,6 +395,16 @@ export class PostgresEngine implements BrainEngine {
   // Instance connection (for workers) or fall back to module global (backward compat)
   /** The database URL this engine connected with; the warm CLI socket binds its identity to it (src/core/cli-socket/server.ts). */
   get connectedDatabaseUrl(): string | undefined { return this._savedConfig?.database_url; }
+
+  /**
+   * Turns on the own-write count for the named relations (the shadow seal's) and returns its ledger, or null where the
+   * count cannot be exact (before Postgres 15, or a role that may not force a stats flush). Only an outermost
+   * transaction that asks (`OWN_WRITE_COUNT`, the shadow wrapper) is counted. Concurrent calls share one activation.
+   */
+  async countOwnWrites(names: readonly string[]): Promise<OwnWriteLedger | null> {
+    if (!this._ownWrites) this._ownWrites = ownWriteCounter(this.sql, names).then(c => (this._ownWrites = c), () => (this._ownWrites = null));
+    return (await this._ownWrites)?.ledger ?? null;
+  }
   get sql(): ReturnType<typeof postgres> {
     if (this._sql) return this._sql;
     // issue #1678: an instance-pool engine whose _sql went null (a mid-process
@@ -863,6 +876,9 @@ export class PostgresEngine implements BrainEngine {
     const inherited = !opts?.signal && opts?.readOnly && !this._pageTransaction ? requestSignal() : undefined;
     if (inherited) opts = { ...opts, signal: inherited };
     if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
+    const counter = this._pageTransaction || opts?.readOnly || !this._ownWrites || 'then' in this._ownWrites ? null : this._ownWrites;
+    const own = counter?.transaction(opts as CountedTransactionOptions, conn) ?? null; // own-write count: START before fn, END after
+    if (own) opts = own.opts;
     if (!opts?.readOnly) conn = readWriteTransactions(conn);
     // try/finally, not .finally on the chained promise: begin() can throw
     // SYNCHRONOUSLY (e.g. nested transaction on a tx clone whose conn has no
@@ -887,7 +903,7 @@ export class PostgresEngine implements BrainEngine {
         if (!this._pageTransaction) Object.defineProperty(txEngine, '_commitChecks', { value: checks });
         Object.defineProperty(txEngine, 'sql', { get: () => tx });
         Object.defineProperty(txEngine, '_sql', { value: tx as unknown as ReturnType<typeof postgres>, writable: false });
-        return fn(txEngine);
+        return own ? own.around(handle, () => fn(txEngine)) : fn(txEngine);
       }) as Promise<T>), { cancelSettleMs: cancelSettleMs() })));
     } finally {
       if (!this._pageTransaction) this.checkoutGauge.release('tx');

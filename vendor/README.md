@@ -125,6 +125,19 @@ transactions, so a scoped search read costs one round trip instead of two
 (GBRA-156, `test/e2e/pgbouncer-transaction-pipeline-6930.test.ts` and
 `test/e2e/search-read-pipeline-postgres.test.ts`).
 
+Inside `sql.begin(fn)`, the transaction handle has two more members.
+`tx.aside(...)` builds a query exactly as `tx(...)` does, but its failure
+does not fail the transaction: stock `begin` remembers the first failed
+query and, after `fn` returns, throws it and rolls back, even when `fn`
+caught it. The caller must catch an aside's failure itself and put the
+transaction back (an aside run inside a SAVEPOINT is undone with
+`ROLLBACK TO SAVEPOINT`). `tx.failed()` says whether a query that is not an
+aside has failed, so the transaction is going to roll back. GBrain's shadow
+own-write count reads its counters through asides in a savepoint of the
+caller's transaction, and sends nothing once `failed()` is true
+(`src/core/postgres-engine/own-writes.ts`,
+`docs/designs/SHADOW_OWN_WRITE_CREDIT.md`).
+
 On a reserved connection (`sql.reserve`), where the pool does not pipeline,
 `reservedTransactions().begin({ first }, fn)`
 (`src/core/postgres-engine/reserved-transactions.ts`) makes the same

@@ -327,7 +327,7 @@ export async function getPageAsOf(ctx: OperationContext, p: Record<string, unkno
     const loaded = picked.row ? await loadEdition(tx, identity, picked.row) : null;
     const amendments = picked.row?.chosen ? await amendmentsNotApplied(tx, identity.id, picked.row.valid_from, asOf, excludePrivate, scope) : [];
     return { identity, pin, picked, pinGone, loaded, amendments };
-  });
+  }, { readOnly: true }); // readOnly: the own-write count skips it, so SET TRANSACTION stays the first statement
   const { identity, pin, picked, loaded, amendments } = read;
   const row = picked.row;
   const missing = () => pageNotFoundError(ctx, slug, { includeDeleted: false, sourceIdParam });
