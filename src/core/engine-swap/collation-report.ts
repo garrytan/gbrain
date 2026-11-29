@@ -43,7 +43,7 @@ export const COLLATION_SITES: readonly CollationSite[] = [
     note: 'owner keys name page slugs; previews list rows in this order' },
   { command: 'gbrain doctor entity-duplicates', site: 'src/core/engine-sql/entity-keys.ts:77', key: 'source_id, slug (keyset pages of 5000)', class: 'capped',
     note: 'a page boundary can fall at another row; the whole scan still covers every row' },
-  { command: 'entity resolution (fuzzy match, internal)', site: 'src/core/engine-sql/entity-reads.ts:193', key: 'score, then slug (LIMIT 5)', class: 'capped',
+  { command: 'entity resolution (fuzzy match, internal)', site: 'src/core/engine-sql/entity-reads.ts:216', key: 'score, then slug (LIMIT 5)', class: 'capped',
     note: 'on an exact score tie a different slug can be kept, which can change the entity a new fact is attributed to' },
   { command: 'gbrain repair stale-atoms', site: 'src/core/engine-sql/stale-atom-reads.ts:49', key: 'fingerprint (LIMIT 1)', class: 'untraced',
     note: 'which checkpoint is picked when fingerprints tie on case was not traced to the output' },

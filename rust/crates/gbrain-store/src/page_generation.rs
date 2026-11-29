@@ -29,11 +29,16 @@ use crate::kv::{KvRead, KvWrite, for_each_prefix_paged_from, scan_prefix};
 use crate::pages::PageRecord;
 use crate::{get_json, keys, put_json};
 
+/// The store format that numbered every page with a generation: the upgrade runs [`backfill`] only for a brain older
+/// than this, so a later format's upgrade never numbers the pages again. It equals `FORMAT_VERSION` on this branch; a
+/// renumber at merge changes both.
+pub(crate) const NUMBERED_AT_FORMAT: u32 = 18;
+
 /// The name part of the index keys: `M` + this + `<generation BE8><page id BE8>`.
 pub(crate) const INDEX_NAME: &str = "page_generation/";
 
 /// The first key of the index range, and the prefix of every row in it.
-fn prefix() -> Vec<u8> {
+pub(crate) fn prefix() -> Vec<u8> {
     keys::text(keys::META, &[INDEX_NAME])
 }
 
@@ -172,7 +177,16 @@ pub(crate) fn for_each_from(
 /// The format upgrade (`upgrade_format` in lib.rs): every page record gets a generation, and every page its index
 /// row. No primary names the numbers, so the pages take 1, 2, 3, ... in page id order, soft-deleted pages included.
 /// Records are rewritten as JSON values with the one field added, so a field this build does not know survives.
+/// An index row already in the range (an older brain has none) is deleted first, so no row names an old number.
 pub(crate) fn backfill(tx: &mut dyn KvWrite) -> Result<()> {
+    let mut stale: Vec<Vec<u8>> = Vec::new();
+    scan_prefix(&*tx, &prefix(), false, &mut |key, _| {
+        stale.push(key.to_vec());
+        true
+    })?;
+    for key in stale {
+        tx.delete(&key)?;
+    }
     #[derive(serde::Deserialize)]
     struct Head {
         id: u64,

@@ -27,6 +27,7 @@ mod not_copied;
 mod privacy;
 mod questions;
 mod spend;
+mod state;
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
@@ -70,6 +71,7 @@ const GROUPS: &[&[(&str, &Relation)]] = &[
     wake::RELATIONS,
     chronicle::RELATIONS,
     questions::RELATIONS,
+    state::RELATIONS,
 ];
 
 /// One relation of the seed plan.

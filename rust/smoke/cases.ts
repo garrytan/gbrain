@@ -254,9 +254,12 @@ export const cases: Case[] = [
       assert.equal(addon.engineAbi, 1);
       assert.match(addon.engineBuild, /^[0-9a-f]{64}$/);
       assert.equal(addon.catalogVersion, 0);
-      // Formats 9 and 10 belong to other branches: the list is 1 to 8, then this build's own format (rust/docs/store/format.md).
-      assert.deepEqual(addon.formatVersions.slice(0, 8), [1, 2, 3, 4, 5, 6, 7, 8]);
-      assert.ok(addon.formatVersions.length >= 8 && addon.formatVersions.at(-1)! >= 8);
+      // Formats 1 to 9, then 12, 13 and 14, then the newest this build writes (never pinned as a literal); formats 10, 11,
+      // 15, 16 and 17 are allotted to other lanes and are not opened.
+      const newest = Math.max(...addon.formatVersions);
+      assert.ok(newest > 14, `newest store format ${newest}`);
+      const own = [...Array.from({ length: 9 }, (_, i) => i + 1), 12, 13, 14, newest];
+      assert.deepEqual(addon.formatVersions, own);
     },
   },
   {
@@ -567,7 +570,7 @@ export const cases: Case[] = [
         assert.equal(first.isOpen, false);
         const opened = await first.open(dir, { schemaVersion: 319 });
         assert.equal(opened.created, true);
-        assert.equal(opened.format_version, addon.formatVersions.at(-1)); // the store's current format, from the addon's own list (line 257 pins the whole list)
+        assert.equal(opened.format_version, addon.formatVersions.at(-1)); // the store's current format, from the addon's own list (the metadata case pins the whole list)
         assert.match(opened.brain_id, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
         assert.equal(first.isOpen, true);
 

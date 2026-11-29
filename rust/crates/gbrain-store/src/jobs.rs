@@ -96,6 +96,7 @@ pub(crate) mod wake;
 
 pub(crate) use access_tokens::bind_token_member;
 pub use access_tokens::{TokenGrantColumns, TokenInsert};
+pub(crate) use access_tokens::{TokenRecord, remove_token, seed_token, token_hash_holder};
 pub use attachments::AttachmentInput;
 pub(crate) use attachments::purge_probe_attachment_rows;
 pub use checks::{
@@ -110,6 +111,7 @@ pub(crate) use inbox::purge_probe_inbox_rows;
 pub use insight::InsightSpec;
 use mutations::add_token;
 pub use mutations::{DelayOpts, TokenDelta};
+pub(crate) use oauth_clients::dangling_clients_in as dangling_oauth_clients_in;
 pub(crate) use oauth_clients::remove_source_rows as remove_oauth_source_rows;
 pub(crate) use oauth_clients::source_client_in as source_oauth_client_in;
 pub use oauth_clients::{ClientInsert, ClientPatch, ClientPatchGuard};
@@ -296,6 +298,17 @@ pub(crate) fn live_lock_token(read: &dyn KvRead, id: &str, now: i64) -> Result<O
     Ok(get_json::<LockRecord>(read, &lock_key(id))?
         .filter(|l| l.ttl_expires_at > now)
         .map(|l| l.acquisition_token))
+}
+
+/// The holder of cycle lock `id` while its lease is live: `(holder_pid, holder_host)`.
+pub(crate) fn live_lock_holder(
+    read: &dyn KvRead,
+    id: &str,
+    now: i64,
+) -> Result<Option<(i64, Option<String>)>> {
+    Ok(get_json::<LockRecord>(read, &lock_key(id))?
+        .filter(|l| l.ttl_expires_at > now)
+        .map(|l| (l.holder_pid, l.holder_host)))
 }
 
 fn last_id(key: &[u8]) -> Option<i64> {

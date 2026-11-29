@@ -248,3 +248,34 @@ fn a_build_that_knows_only_the_earlier_formats_refuses_this_one_and_changes_noth
     assert_eq!(err.code, FORMAT_UNKNOWN, "{}", err.message);
     assert_eq!(dump(&kv), before);
 }
+
+/// The next format's upgrade (a build one format past this one) does not number the pages again: a brain at this
+/// build's format keeps every page's generation and index row through it.
+#[test]
+fn a_later_format_s_upgrade_does_not_number_the_pages_again() {
+    assert_eq!(crate::page_generation::NUMBERED_AT_FORMAT, FORMAT_VERSION);
+    assert!(FORMAT_VERSIONS.contains(&crate::page_generation::NUMBERED_AT_FORMAT));
+    let kv = old_brain(*previous_formats().last().unwrap());
+    let store = open(&kv).unwrap();
+    // A watched-column change moves one page past the numbering an upgrade would give it.
+    let input: PageInput =
+        serde_json::from_value(json!({"type": "note", "title": "d", "compiled_truth": "four"}))
+            .unwrap();
+    store
+        .put_page("notes/d", &input, &PutPageOptions::default())
+        .unwrap();
+    let moved: PageInput =
+        serde_json::from_value(json!({"type": "note", "title": "d", "compiled_truth": "five"}))
+            .unwrap();
+    store
+        .put_page("notes/d", &moved, &PutPageOptions::default())
+        .unwrap();
+    drop(store);
+    let before_rows = index_rows(&kv);
+    let before_pages = pages(&kv);
+    assert_eq!(before_rows.last().map(|r| r.0), Some(5));
+    let stored = crate::upgrade_format_to(&*kv, FORMAT_VERSION + 1).unwrap();
+    assert_eq!(stored.format_version, FORMAT_VERSION + 1);
+    assert_eq!(index_rows(&kv), before_rows);
+    assert_eq!(pages(&kv), before_pages);
+}

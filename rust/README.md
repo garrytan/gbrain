@@ -1,9 +1,14 @@
 # Rust engine (experimental)
 
-This folder holds an optional Rust engine for gbrain. Nothing in gbrain uses it yet. Today it is a
-small Node-API addon that proves the pieces a Rust engine needs: that Bun can load it, call it,
-cancel its work, survive its panics and shut it down cleanly. You do not need Rust to build, test
-or run gbrain.
+This folder holds an optional Rust engine for gbrain: a Node-API addon (`crates/gbrain-napi`) over a brain
+store (`crates/gbrain-store`, see "The brain store"). A brain whose config sets `engine: 'rust'` and an absolute
+`database_path` opens it through `src/core/engine-construct.ts` (the `rust` case), which loads only a verified
+cached addon or the development override (`src/core/rust-engine/addon-loader.ts`); no other engine loads it. The
+TypeScript engine (`src/core/rust-engine.ts`) serves the BrainEngine members listed in
+`src/core/rust-engine/store-members/index.ts` from the store and refuses every other member with
+`engine_capability_missing` (`src/core/rust-engine/members.ts`). The store has more native methods than those
+members call. The smoke scripts here prove that Bun can load the addon, call it, cancel its work, survive its panics
+and shut it down cleanly. You do not need Rust to build, test or run gbrain.
 
 ## What you need
 
@@ -156,7 +161,7 @@ chunks, version, admit, finish, link, batch link, unlink, walk, backlinks, timel
 batch, timeline read), the clock and ids the store sees, and where the disk crashes, tears
 a write, fails an fsync or lies about one. After a reboot the recovered records must equal the
 replay of a prefix of the acknowledged commits (nothing lost, the batch in flight all or nothing),
-and the store's own invariants must hold: id index, chunks against postings, index totals, journal
+and the store's own invariants must hold: id index, chunk records (and no legacy word posting, which store format 14 dropped), index totals, journal
 index and outstanding counters, each link against its three index keys and its pages, and each
 timeline entry against its dedup key, its page and the page's newest-entry time. A control run (every fsync lies, the checker is told the disk was
 honest) must report violations, or the harness is blind.

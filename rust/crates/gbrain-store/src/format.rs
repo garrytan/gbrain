@@ -40,15 +40,38 @@ use std::path::Path;
 ///   access member links, whose scans started on it (`access_key_split.rs`). The upgrade moves the
 ///   one record in the one transaction, or refuses a record under `x 0x04` it cannot classify with
 ///   `shadow_reseed_required`. A build that keeps both kinds at `x 0x04` refuses a format-8 brain.
-/// - 11: every page record carries its `generation` (`pages.generation` of the SQL engines' trigger,
-///   `page_generation.rs`), and the store keeps an index of it, `M page_generation/<generation BE8><page id BE8>`, one
-///   empty row per page. The upgrade numbers the existing pages 1, 2, 3, ... in id order and writes every row in the
-///   one transaction. A build without the counter refuses a format-11 brain, as a page it rewrote would lose its
-///   generation and leave a stale index row. Formats 9 and 10 belong to other branches (keyed lookups, the vector rank
-///   key) and are not on this base: this build opens 1 to 8 and 11, and a brain at 9 or 10 is refused as unknown.
-pub const FORMAT_VERSION: u32 = 11;
+/// - 9: the store keeps keyed lookups (`keyed_index.rs`): entries derived from page, chunk and link
+///   records that every write keeps in step, so the chunk-id, exact-title, unserved-page, supersedes,
+///   duplicate-page and transition-origin reads look rows up instead of reading every record. The upgrade builds every
+///   entry in the one transaction. A build without the lookups refuses a format-9 brain, as its
+///   writes would leave them stale.
+/// - 12 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): the keyed lookups gain the updated-order entry (`keyed_index::UPDATED`), so `listPages`
+///   sorted by `updated_at` reads only the pages it returns. The upgrade rebuilds every keyed entry
+///   in its one write transaction. A build that stops at format 9 refuses a format-12 brain.
+/// - 13 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): a write keeps one pending record per document it changed instead of rewriting that
+///   document's keyword postings, and a later write folds the pending records into the postings
+///   (`keyword/pending.rs`); every keyword read applies the pending records. The upgrade writes no
+///   record: a format-8, 9 or 12 brain has no pending record (an 8 or 9 brain still gets its keyed
+///   lookups built, as above). A build that stops at format 12 would read the postings without the
+///   pending records, so it refuses a format-13 brain.
+/// - 14 (the trunk's allotment; formats 10 and 11 belong to other lanes and are not opened by this
+///   build): the legacy word postings under `T` are gone. Chunk writes no longer keep them, and the
+///   upgrade deletes every one in its one write transaction (`legacy_postings.rs`); a format-13
+///   brain keeps its pending keyword records, which live under `R`, not `T`. The addon's
+///   `searchKeyword` answers as `searchKeywordArm` (`search.rs`). A build that stops at format 13
+///   refuses a format-14 brain.
+/// - 18 (the trunk's allotment; formats 10, 11, 15, 16 and 17 belong to other lanes and are not opened by
+///   this build): every page record carries its `generation` (`pages.generation` of the SQL engines' trigger,
+///   `page_generation.rs`), and the store keeps an index of it, `M page_generation/<generation BE8><page id BE8>`,
+///   one empty row per page. The upgrade numbers the existing pages 1, 2, 3, ... in id order and writes every row in
+///   the one transaction. A build that stops at format 14 refuses a format-18 brain, as a page it rewrote would lose
+///   its generation and leave a stale index row. The trunk may renumber this at merge by landing order: change this
+///   constant and `page_generation::NUMBERED_AT_FORMAT`; every test and the upgrade read them.
+pub const FORMAT_VERSION: u32 = 18;
 /// Every format version this build can open. Addon exports list these as `formatVersions`.
-pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, FORMAT_VERSION];
+pub const FORMAT_VERSIONS: &[u32] = &[1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 13, 14, FORMAT_VERSION];
 
 pub const FORMAT_FILE: &str = "FORMAT";
 pub const RECORDS_FILE: &str = "records.redb";
