@@ -871,6 +871,20 @@ describe('supervisor sample accounting (a sample is owed in a durable record bef
     h.done();
   });
 
+  test('samples the sampler cannot record while a disable settles (its lost-line append failed) are still owed, and sends stay refused; once the input has ended they are refused too', async () => {
+    let enabled = true; let owedWhileSettling: boolean | undefined; let sentWhileSettling: boolean | undefined;
+    const h = harness({ maxBufferedBytes: 1_000_000, stillEnabled: () => enabled, stateCheckMs: 0, settle: async () => { owedWhileSettling = h.sup.oweRefused(3); sentWhileSettling = h.sup.send(sample(9)); } }); // the settle's final handoff: the journal write failed, so the count goes to the supervisor
+    expect(h.sup.send(sample(0))).toBe(true);
+    enabled = false;
+    expect(h.sup.send(sample(1))).toBe(false); // the disable
+    await turn();
+    expect(sentWhileSettling).toBe(false); // sends are refused from the disable on
+    expect(owedWhileSettling).toBe(true); // was false: the refused count lived only in the sampler's memory, and the child's last record left it out
+    expect(h.owed()).toMatchObject({ owed: 4, closed: true }); // the accepted sample and the three the settle could not record
+    expect(h.sup.oweRefused(1)).toBe(false); // the input has ended: nothing is owed to a child that is gone
+    h.done();
+  });
+
   test('a failing owed write sends nothing: the lines stay staged, the owed count is exact, the stage is bounded for lines of every kind, and everything goes out in order once the record can be written', async () => {
     const h = harness({ maxBufferedBytes: 1_000_000, maxStagedBytes: 3_000 });
     h.sup.send(sample(0)); // creates the session
