@@ -119,6 +119,7 @@ readEmbeddingStateCounts	aggregate counts only; counted across every source and 
 readEntityAnchoredPages	no privacy clause at all: the entity title and anchored pages come back for any id the client names; add the caller's page policy or drop unreadable ids
 readEntityIdentityIdsForPages	any source and slug the client names returns its entity id for a live page, private or not; keep only pages the caller may read
 readFolderAccess	readers is a client argument and coverage rows are not filtered to readable sources; pin readers to the caller's bound identity
+readGuestRefPages	guest ref pages by ids and keys the client chose, soft-deleted pages included; the server guard (served/remote-arg-scope.ts) narrows them to the grant and forces the caller's page policy, row kept by ruling EMBER-L3:0912-PST
 readHeldCoverageRows	sync hold rows; no remote need
 readHeldHitRows	page ids and source ids are client arguments; limit them to pages and sources the caller may read
 readLedgerSource	ledger source internals; no remote need

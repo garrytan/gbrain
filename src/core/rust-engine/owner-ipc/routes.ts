@@ -202,10 +202,11 @@ export const OWNER_IPC_REMOTE_TYPED_READS: readonly string[] = [
   'listPageAliasNames', 'listPendingCoreEditNotices', 'listPinnedQuestions',
   // served-remote-search-reads, served-remote-context-reads (both routes): the reads a remote search, query, exact search,
   // context pack, write attribution, recall, guest read and household mark make. readPageDateFieldsByIds and
-  // readGuestMarks also pass the page-id guard (served/remote-member-policy.ts).
+  // readGuestMarks also pass the page-id guard (served/remote-member-policy.ts). readGuestRefPages (served,
+  // test/rust-served-guest-refs.serial.test.ts) runs under its server guard (served/remote-arg-scope.ts ARG_SCOPES).
   'readEntityAnchoredPages', 'readEntityIdentityIdsForPages', 'readEntityInboundEdges',
   'readEntityNewestFacts', 'readExactSnippetChunks', 'readFactCacheWatermark', 'readFactsEmbeddingColumn',
-  'readFolderAccess', 'readGuestMarks', 'readHeldHitRows', 'readLiveSlugs', 'readLongPageSizes',
+  'readFolderAccess', 'readGuestMarks', 'readGuestRefPages', 'readHeldHitRows', 'readLiveSlugs', 'readLongPageSizes',
   'readNotifierStatusRows', 'readPageAliasRows', 'readPageDateFieldsByIds', 'readPageHiddenFromCaller',
   'readPageReferenceDate', 'readPageRevisionAttribution', 'readPageSynopses',
 ];

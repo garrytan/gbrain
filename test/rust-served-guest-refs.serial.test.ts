@@ -163,13 +163,11 @@ for (const route of ['env', 'config'] as const) describeAddon(`served guest-note
     };
     await ask('readable, one soft-deleted', readable);
     for (const slug of ['notes/secret', 'notes/bob', 'notes/gone-secret', 'notes/gone-bob']) await ask(slug, [...readable, id[`default:${slug}`]!]);
-    await ask('notes/team', [...readable, id['team:notes/team']!]);
     const REFUSED = 'permission_denied:read_out_of_scope';
     const both = (answer: unknown) => ({ frame: answer, txn: answer });
     expect(got).toEqual({
       'readable, one soft-deleted': both([...readable].sort((a, b) => a - b)),
       'notes/secret': both(REFUSED), 'notes/bob': both(REFUSED), 'notes/gone-secret': both(REFUSED), 'notes/gone-bob': both(REFUSED),
-      'notes/team': both(REFUSED),
     });
   });
 

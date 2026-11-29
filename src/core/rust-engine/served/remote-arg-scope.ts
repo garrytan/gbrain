@@ -24,8 +24,10 @@
  * Group B (slice g1) adds: a source list left out (or null) is the grant; a reflex read's page policy is `caller` unless
  * the client sent `floor`; the notifier rows hide the owner's pid and trace path and show a fixed host id; a scope source
  * config answers only its scope mark, and its locked forms are refused; the pinned questions are refused while the brain
- * hides private pages from remote callers (as in process); the belief coverage events, which no remote path reads, are
- * refused; the fact cache watermark of a source outside the grant is the empty watermark.
+ * hides private pages from remote callers (as in process); the belief coverage events of a source outside the grant
+ * are none; the fact cache watermark of a source outside the grant is the empty watermark. The guest ref pages
+ * (coordinator rulings EMBER-L3:0912-PST red 2 and EMBER-L3-g1-cap:1313-PST note 3c) read under the caller's remote read
+ * policy and the grant, with the caller's own page check on each row.
  * The page check and the member's own read are two reads: a page whose readers change between them is answered as the
  * check saw it.
  * `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`; anything else is `read`): both
@@ -36,7 +38,7 @@
  * call paths (a call frame and a call in a transaction the caller holds).
  */
 import { currentMemberClaim } from '../../member-claim.ts';
-import { resolveExcludePrivatePages, worldOnlyFacts } from '../../search/private-visibility.ts';
+import { isPrivatePageForCaller, resolveExcludePrivatePages, worldOnlyFacts } from '../../search/private-visibility.ts';
 import { phrasePattern } from '../../search/exact-scan.ts';
 import { isScopeSourceConfig } from '../../sources-load.ts';
 import { opError } from '../../ops/contract.ts';
@@ -48,9 +50,10 @@ type Grant = ReadonlySet<string>;
 
 /**
  * A scope's verdict: the arguments the member runs with (and, when the scope changed the positions an answer row names,
- * how a row maps back onto the client's arguments), or the answer given without a read.
+ * how a row maps back onto the client's arguments; when the caller's own row check applies after the read, which rows
+ * it keeps), or the answer given without a read.
  */
-type Verdict = { args: unknown[]; mapRow?: (row: Raw) => Raw } | { empty: unknown };
+type Verdict = { args: unknown[]; mapRow?: (row: Raw) => Raw; keep?: (row: Raw) => boolean } | { empty: unknown };
 /** One member's scope for a remote caller with source grant `grant`. */
 type ArgScope = (engine: BrainEngine, grant: Grant, args: unknown[]) => Promise<Verdict> | Verdict;
 
@@ -332,6 +335,20 @@ const ARG_SCOPES: Readonly<Record<string, ArgScope>> = {
   },
   // The counts include volunteered pages the caller may not read in a granted source; no slug crosses.
   readVolunteerUsage: sourceList(),
+  // A guest stamp asks which referenced pages, live or soft-deleted, the caller may read (guests/stamp-readable.ts
+  // readableGuestRefs). An id whose page is outside the grant and a key outside the grant are left out; the page policy
+  // is the caller's remote read policy, as get_page include_deleted reads (never the flag the client sent); and each row
+  // passes the caller's own page check after the read, as in process.
+  readGuestRefPages: async (engine, grant, [ids, keys]) => {
+    const list = (Array.isArray(ids) ? ids : []).filter((v): v is number => typeof v === 'number' && Number.isSafeInteger(v));
+    const inGrant = list.length === 0 ? new Set<number>()
+      : new Set((await engine.listPageRefsByIds([...new Set(list)])).filter(r => grant.has(r.source_id)).map(r => Number(r.id)));
+    const keptIds = list.filter(v => inGrant.has(v));
+    const keptKeys = grantedRefs(keys, grant).filter(r => typeof r.slug === 'string').map(r => ({ source_id: r.source_id, slug: r.slug }));
+    if (keptIds.length === 0 && keptKeys.length === 0) return empty([]);
+    const excludePrivate = await resolveExcludePrivatePages(engine, true);
+    return { args: [keptIds, keptKeys, excludePrivate], ...(excludePrivate ? { keep: (row: Raw) => !isPrivatePageForCaller(row) } : {}) };
+  },
   scanExactBatch: (_e, grant, [opts, ...rest]) => {
     const o = obj(opts);
     const s = narrowSources(o, grant);
@@ -352,8 +369,9 @@ export function remoteArgScope(engine: object, member: string, plain: Member, is
     const verdict = await scope(engine as BrainEngine, grant, args);
     if ('empty' in verdict) return verdict.empty;
     if (grant.size === 0) throw new Error(`the ${member} scope ran a read with no granted source`);
-    const rows = await plain(...verdict.args);
-    const mapRow = verdict.mapRow;
+    const read = await plain(...verdict.args);
+    const { keep, mapRow } = verdict;
+    const rows = keep && Array.isArray(read) ? read.filter(row => keep(row as Raw)) : read;
     return mapRow && Array.isArray(rows) ? rows.map(row => mapRow(row as Raw)) : rows;
   };
 }

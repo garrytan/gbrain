@@ -13,7 +13,8 @@
  * id to its page and checks it against the caller's read scope (persistence/page-visibility.ts remotePageAccess, under the
  * caller's access record and remote mark, which the served session set for this call). One id that names no page the
  * caller may read refuses the whole call with `permission_denied`, and nothing is stamped. The same page-id pre-check guards
- * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`.
+ * the reads keyed by page ids the client chose (PAGE_ID_GUARDS), with reason `read_out_of_scope`. The guest marks read
+ * also admits a soft-deleted page the caller may read (coordinator ruling EMBER-L3-g1-cap:1313-PST, note 3a).
  *
  * Two members answer by their output or their lookup form, not by page ids: `nextLivePageAfter` (served/remote-scan-guard.ts) steps
  * past pages the caller may not read, and `readAccessMembers` answers one member by id and refuses the list and email forms, which
@@ -40,7 +41,7 @@ type PageIds = (args: readonly unknown[]) => unknown;
  * The page-id pre-check: every page id the call names must name a page the caller may read, else the whole call is
  * refused with `permission_denied` and nothing runs. An empty id list runs the member (its own empty answer).
  */
-interface PageIdGuard { ids: PageIds; reason: string; what: string }
+interface PageIdGuard { ids: PageIds; reason: string; what: string; deleted?: true }
 
 const one: PageIds = args => [args[0]];
 const list: PageIds = args => args[0];
@@ -56,7 +57,8 @@ const PAGE_ID_GUARDS: Readonly<Record<string, PageIdGuard>> = {
   readSegmentedVersionBodyBytes: read('The segmented body size read', one),
   readBodyManifestMeta: read('The body manifest read', one),
   readBodyManifestRows: read('The body manifest read', one),
-  readGuestMarks: read('The guest marks read', list),
+  // A guest mark rides on a soft-deleted page the caller may read too, as get_page include_deleted reads it.
+  readGuestMarks: { ...read('The guest marks read', list), deleted: true },
   readOldestVersionAttribution: read('The first-writer attribution read', one),
 };
 
@@ -81,12 +83,24 @@ export function remoteMemberPolicy(engine: object, member: string, method: Membe
     const refs = await typed.listPageRefsByIds([...new Set(ids as number[])]);
     const { remotePageAccess } = await import('../../persistence/page-visibility.ts');
     const { readable } = await remotePageAccess(typed, refs.map(r => ({ source_id: r.source_id, slug: r.slug })));
-    const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => r.id));
+    const allowed = new Set(refs.filter(r => readable.has(`${r.source_id}\u0000${r.slug}`)).map(r => Number(r.id)));
+    if (guard.deleted) for (const id of await readableDeleted(typed, (ids as number[]).filter(id => !allowed.has(id)))) allowed.add(id);
     const outside = (ids as number[]).filter(id => !allowed.has(id)).length;
     if (outside > 0) throw refused(member, guard, ids.length, `${outside} of the ids name no page the caller may read`);
     if (member === 'readBriefPageVersions') return readableVersions(typed, refs[0]!, await plain(...args));
     return plain(...args);
   };
+}
+
+/**
+ * The ids among `ids` (each outside the live read check) whose page, live or soft-deleted, the caller may read: the
+ * guest ref pages read under its server scope (remote-arg-scope.ts: the claim's grant, the caller's remote read policy
+ * and own page check), the rule a guest stamp reads in process (guests/stamp-readable.ts).
+ */
+async function readableDeleted(engine: BrainEngine, ids: number[]): Promise<number[]> {
+  if (ids.length === 0) return [];
+  const scoped = remoteArgScope(engine, 'readGuestRefPages', (...args) => engine.readGuestRefPages(...(args as Parameters<BrainEngine['readGuestRefPages']>)), () => true)!;
+  return ((await scoped([...new Set(ids)], [], true)) as Array<{ id: number | string }>).map(r => Number(r.id));
 }
 
 /**

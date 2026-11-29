@@ -1108,7 +1108,6 @@ readGroupSpendTotals	write path only: a write or purge operation reads it; a rem
 readGuestDeleteCheck	write path only: refuseRemoteGuestDelete (guests/admission.ts) reads it inside a delete; a remote caller's delete crosses whole and runs on the server, or is refused
 readGuestDeleteRow	ruling A default
 readGuestPromotionKept	owner process only: promote_guest_note (guests/promote.ts) is owner-only, refused for any other caller; no remote-callable read reaches it
-readGuestRefPages	write path only: the guest stamp (guests/stamp-readable.ts readableGuestRefs) reads it on a guest-marked result; a remote caller reaches it only through an operation that crosses whole, or it is refused
 readGuestSourceRow	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
 readHandoverRow	owner process only: a gbrain command, a job worker or cycle phase, or the serve process reads it as the owner; no remote-callable operation reaches it
 readHeadBlockerRows	run_doctor and write path only: run_doctor crosses whole and the brain server runs it as the owner (admin scope); a remote caller's write crosses whole and runs on the server, or is refused
