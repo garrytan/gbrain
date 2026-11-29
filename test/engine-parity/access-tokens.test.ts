@@ -48,7 +48,7 @@ import { createHash } from 'node:crypto';
 import { sqlQueryForEngine } from '../../src/core/sql-query.ts';
 import { addMember, bindCredential } from '../../src/core/access/members.ts';
 import { createSource, parityArms } from './harness.ts';
-import { migrateLegacyTokens, rescopeLegacyToken, type RescopeTokenArgs } from '../../src/core/grants/legacy-token.ts';
+import { migrateLegacyTokens, rescopeLegacyToken, resolveRescopeTarget, type RescopeTokenArgs } from '../../src/core/grants/legacy-token.ts';
 import type { Server } from 'node:http';
 import express from 'express';
 import { buildServeHttpApp } from '../../src/commands/serve-http.ts';
@@ -306,6 +306,43 @@ describe('engine parity: access_tokens members', () => {
       return out;
     });
 
+  // gbrain auth rescope <name>: the bare name is a token name, an OAuth client id or a client name; both kinds matching refuses.
+  parityTest('resolveRescopeTarget names a token, a client by id or by name, and refuses a name that matches both, two clients, or nothing',
+    { methods: ['insertAccessToken', 'insertOauthClient', 'revokeAccessToken', 'readAccessCredentials', 'readLiveOauthClients'] }, async (engine) => {
+      const client = (id: string, name: string, extra: Record<string, unknown> = {}) => engine.insertOauthClient({ client_id: id, client_name: name, ...extra });
+      await insert(engine, 'tok-only', 'h-rt-only');
+      await client('client-a', 'Client A');
+      await client('client-b', 'Client B');
+      await insert(engine, 'both-name', 'h-rt-both');
+      await client('client-both', 'both-name');
+      await insert(engine, 'client-c', 'h-rt-both-id');
+      await client('client-c', 'Client C');
+      await client('twin-1', 'twins');
+      await client('twin-2', 'twins');
+      const gone = await insert(engine, 'revoked-tok', 'h-rt-gone');
+      await engine.revokeAccessToken(gone.id);
+      await client('soft-client', 'soft', { deleted_at: new Date('2026-01-02T03:04:05Z') });
+      const out: Record<string, unknown> = {};
+      for (const name of ['tok-only', 'client-a', 'Client B', 'both-name', 'client-c', 'twins', 'revoked-tok', 'soft-client', 'soft', 'nobody', 'CLIENT-A']) {
+        out[name] = await resolveRescopeTarget(engine, name).then(r => r, (error: { code?: unknown; message: string; reasons?: unknown }) => {
+          if (error.code === 'engine_capability_missing') throw error;
+          // The client list has no promised order, so the ids a refusal names are compared sorted.
+          return { code: error.code, message: error.message.replace(/\(([^)]*)\)/, (_, ids: string) => `(${ids.split(', ').sort().join(', ')})`), reasons: error.reasons };
+        });
+      }
+      const neither = (name: string) => ({ code: 'invalid_grant', message: `No active token or OAuth client named "${name}" (see gbrain auth list and gbrain auth clients)`, reasons: [] });
+      const both = (name: string, clientId: string) => ({ code: 'invalid_grant', reasons: ['rescope_target_ambiguous'],
+        message: `"${name}" names both a legacy token and an OAuth client; pass --token ${name} or --client ${clientId}` });
+      // The same answers on every arm, and these are the answers PGLite gave before the lookup was typed.
+      expect(out).toEqual({
+        'tok-only': { kind: 'token' }, 'client-a': { kind: 'client', clientId: 'client-a' }, 'Client B': { kind: 'client', clientId: 'client-b' },
+        'both-name': both('both-name', 'client-both'), 'client-c': both('client-c', 'client-c'),
+        twins: { code: 'invalid_grant', reasons: ['rescope_target_ambiguous'], message: '"twins" names 2 OAuth clients (twin-1, twin-2); pass --client <client-id> from gbrain auth clients' },
+        'revoked-tok': neither('revoked-tok'), 'soft-client': neither('soft-client'), soft: neither('soft'), nobody: neither('nobody'), 'CLIENT-A': neither('CLIENT-A'),
+      });
+      return out;
+    });
+
   parityTest('list: every token newest first, revoked ones included, with its grant columns and never its hash',
     { methods: ['insertAccessToken', 'listAccessTokens', 'revokeAccessToken'] }, async (engine) => {
       const empty = await engine.listAccessTokens();
@@ -545,9 +582,17 @@ describe('engine parity: access_tokens members', () => {
   const failure = async (run: () => Promise<unknown>) => { try { await run(); return null; } catch (e) { return `${(e as Error).constructor.name}: ${(e as Error).message}`; } };
 
   parityTest('an authorization code is issued, exchanged for tokens once, and a second exchange is refused (OAuthGrants over the engine transaction)',
-    { methods: ['insertOauthClient', 'readOauthClient', 'readOauthClientForUpdate', 'insertOauthCode', 'readOauthCodeChallenge', 'readOauthCodeForUpdate', 'deleteOauthCode', 'issueOauthTokens', 'readOauthAccessTokenRows'] }, async (engine) => {
+    { methods: ['insertOauthClient', 'readOauthClient', 'readOauthClientForUpdate', 'insertOauthCode', 'readOauthCodeChallenge', 'readOauthCodeForUpdate', 'deleteOauthCode', 'issueOauthTokens', 'readOauthAccessTokenRows', 'transaction'] }, async (engine, backend) => {
       await engine.insertOauthClient({ client_id: 'oc-code', client_name: 'Client oc-code', scope: 'read', grant_types: ['authorization_code', 'refresh_token'],
         redirect_uris: [REDIRECT], token_endpoint_auth_method: 'none', client_id_issued_at: 1_700_000_000 });
+      // keepsRefreshFamilies() treats a handle with no capability set as a SQL store, so every transaction handle (the `tx`
+      // OAuthGrants keys on), nested ones too, must carry the set (checked before the exchange, which would otherwise stop on raw SQL), and on Rust it must lack oauth_refresh_families.
+      const txCaps = await engine.transaction(async tx => {
+        const outer = (tx as { capabilities?: unknown }).capabilities;
+        const inner = await tx.transaction(async nested => (nested as { capabilities?: unknown }).capabilities);
+        return [outer, inner].map(c => c instanceof Set ? c.has('oauth_refresh_families') : 'no capability set');
+      });
+      if (JSON.stringify(txCaps) !== JSON.stringify(backend === 'rust' ? [false, false] : [true, true])) throw new Error(`tx capabilities on ${backend}: ${JSON.stringify(txCaps)}`);
       const grants = grantsFor(engine);
       const out: Record<string, unknown> = {};
       const consent = await authorize(grants, 'oc-code');
@@ -561,7 +606,9 @@ describe('engine parity: access_tokens members', () => {
       out.wrongRedirect = await failure(() => grants.exchangeCode('oc-code', code, VERIFIER, 'https://client.example/other'));
       out.wrongVerifier = await failure(() => grants.exchangeCode('oc-code', code, 'w'.repeat(43), REDIRECT));
       const tokens = await grants.exchangeCode('oc-code', code, VERIFIER, REDIRECT);
-      out.tokens = { type: tokens.token_type, expiresIn: tokens.expires_in, scope: tokens.scope, refresh: /^gbrain_rt_/.test(tokens.refresh_token ?? '') };
+      out.tokens = { type: tokens.token_type, expiresIn: tokens.expires_in, scope: tokens.scope };
+      // Checked per backend, not compared: a store without refresh families (Rust, RUST_ENGINE.md row OA-1) issues no refresh token.
+      if (backend === 'rust' ? 'refresh_token' in tokens : !/^gbrain_rt_/.test(tokens.refresh_token ?? '')) throw new Error(`refresh token on ${backend}: ${'refresh_token' in tokens}`);
       const rows = await engine.readOauthAccessTokenRows(hashToken(tokens.access_token), 0);
       out.accessRow = rows.map(r => ({ client_id: r.client_id, scopes: r.scopes, token_type: r.token_type }));
       out.second = await failure(() => grants.exchangeCode('oc-code', code, VERIFIER, REDIRECT));

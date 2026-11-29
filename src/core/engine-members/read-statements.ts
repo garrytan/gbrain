@@ -10,8 +10,9 @@ import type { BriefEntityPageOpts, BriefEntityPageRow, ReflexPageMatch, ReflexPa
 import type * as BriefReadsSql from '../engine-sql/brief-reads.ts';
 import type * as ConceptRebuildSql from '../engine-sql/concept-rebuild.ts';
 import type * as EmbeddingCatalogSql from '../engine-sql/embedding-catalog.ts';
+import type * as GraduationDrainSql from '../engine-sql/graduation-drain.ts';
 import type * as ChronicleReadsSql from '../engine-sql/chronicle-reads.ts';
-import type { EntityAnchoredPages, EntityCardMatch, EntityCardRow, ExtractionLagCounts, ExtractionLagQuery, FuzzyEntityCandidateRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TextMentionPageRow, TrigramCandidateQuery, TrigramCandidateRow, VariantPageRow, NameVariantCardCandidateRow } from '../engine-sql/entity-reads.ts';
+import type { CoverageCountOpts, EntityAnchoredPages, EntityCardMatch, EntityCardRow, ExtractionLagCounts, ExtractionLagQuery, FuzzyEntityCandidateRow, IgnoredLabelPageRow, InboundLinkerCountRow, LivePageTypeRow, MentionDueQuery, MentionIndexRecount, MentionIndexStatusRow, NameVariantCandidateQuery, NameVariantCandidateRow, PrefixCandidateQuery, PrefixCandidateRow, PrefixTitleRow, ResolverPrivacy, RetirementHopRow, RetirementPrivacy, SiblingCandidateQuery, SiblingCandidateRow, SlugPatternPageRow, TextMentionPageRow, TrigramCandidateQuery, TrigramCandidateRow, VariantPageRow, NameVariantCardCandidateRow } from '../engine-sql/entity-reads.ts';
 import type { ExactBatchRow, ExactScanOpts } from '../search/exact-scan.ts';
 import type { ExactIdentityRow, ExactIdentityStatementOpts } from '../engine-sql/exact-identity.ts';
 import type { ExactRescanChunkRow, ExactSnippetChunkRow, ExactSnippetKey, ExtractionPendingRow, FenceOverlayIncomingRow, FenceOverlayRow, FenceRowKey, FenceRowTrust, HeldFenceCellKey, HeldFenceCellRow, LongPageSizeRow, PageTypeProbe, RankCoverageRow, UnattributedFactRow, WantedPageRow } from '../engine-sql/cli-reads-ops.ts';
@@ -101,6 +102,24 @@ export interface ReadStatementMembers {
   /** Missing link targets in scope, most-referenced first, with their total; `excludePrivate` drops private origins and private bare-name matches. */
   listWantedPages(opts: { sourceId?: string; sourceIds?: string[]; excludePrivate?: boolean; limit: number; offset: number }): Promise<{ total: number; rows: WantedPageRow[] }>;
 
+  // The engine graduation drain's blocker reads (engine-sql/graduation-drain.ts) and the recovery-resolution replay read
+  // (engine-sql/op-checkpoint.ts). Each ran through executeRaw in its caller; the Rust engine answers from its journal,
+  // topology, worktree, client and checkpoint records.
+  /** The requests queued, deferred, running or recovering, or holding a recovery record, with their worktree's owner, by sequence. */
+  listGraduationPendingRequests(): Promise<GraduationDrainSql.GraduationPendingRequest[]>;
+  /** The topology changes that are recovering or hold a recovery record, oldest first. */
+  listGraduationTopologyRecoveries(): Promise<GraduationDrainSql.GraduationTopologyRecovery[]>;
+  /** The effects that hold a recovery record, by effect id. */
+  listGraduationEffectRecoveries(): Promise<GraduationDrainSql.GraduationEffectRecovery[]>;
+  /** The host bindings of every host but `hostId`, by worktree then host, each with its worktree's byte-first source. */
+  listForeignHostBindings(hostId: string): Promise<GraduationDrainSql.ForeignHostBinding[]>;
+  /** Whether `oauth_clients` has the `bound_source_id` column. */
+  hasOAuthBoundSourceColumn(): Promise<boolean>;
+  /** The OAuth clients bound to a source that does not exist, by client id in byte order. */
+  listDanglingOAuthClients(): Promise<GraduationDrainSql.DanglingOAuthClient[]>;
+  /** The checkpoint rows of `op` whose first record names `previewHash`, by fingerprint in byte order. */
+  listPreviewHashCheckpoints(op: string, previewHash: string): Promise<Array<{ completed_keys: unknown[] }>>;
+
   // Embedding catalog (engine-sql/embedding-catalog.ts): what the embedding commands read about the vector columns. Postgres
   // and PGLite read their catalog; the Rust engine reads its per-vector records (an empty store has no column yet).
   /** A `content_chunks` vector column: whether it exists and its width (null when the type is not a vector type). */
@@ -139,15 +158,22 @@ export interface ReadStatementMembers {
   readMentionLastPass(sourceId?: string | null): Promise<string | null>;
   /** The mention-index status rows of `sourceIds` (mentions/coverage.ts), in no defined order; a source with no row has none. */
   readMentionIndexStatus(sourceIds: readonly string[]): Promise<MentionIndexStatusRow[]>;
-  /** The live (not soft-deleted) pages of one source: mention coverage's pending count for a source with no status row. */
-  countLivePagesInSource(sourceId: string): Promise<number>;
-  /** Live pages of one source written at or after `since` (`-infinity` for no bound) and not scanned at their content or `mentionVersion`. */
-  countMentionDueSince(sourceId: string, since: string, mentionVersion: number): Promise<number>;
+  /**
+   * The live (not soft-deleted) pages of one source: mention coverage's pending count for a source with no status row.
+   * `excludePrivate` leaves out the pages the caller may not read.
+   */
+  countLivePagesInSource(sourceId: string, opts?: CoverageCountOpts): Promise<number>;
+  /**
+   * Live pages of one source written at or after `since` (`-infinity` for no bound) and not scanned at their content or
+   * `mentionVersion`; `excludePrivate` leaves out the pages the caller may not read.
+   */
+  countMentionDueSince(sourceId: string, since: string, mentionVersion: number, opts?: CoverageCountOpts): Promise<number>;
   /** Writes a coverage recount on a source's status row while its fingerprint is `expectedFingerprint`; no row, no write. */
   recountMentionIndexStatus(sourceId: string, recount: MentionIndexRecount): Promise<void>;
   /**
    * Live pages due for the mention pass (no mention state, or state behind the page's content or `mentionVersion`), in
-   * one source or every source; `aliases` also counts pages of those types whose derived aliases are behind.
+   * one source or every source; `aliases` also counts pages of those types whose derived aliases are behind, and
+   * `excludePrivate` leaves out the pages the caller may not read.
    */
   countPagesDueForMentions(q: MentionDueQuery): Promise<number>;
   /**
@@ -403,9 +429,10 @@ export interface ReadStatementMembers {
   scanTextColumns(spec: EvalHarnessSql.TextScanSpec): Promise<EvalHarnessSql.TextScanHit[]>;
   /**
    * The evals' harness pause (engine-sql/eval-harness-reads.ts): pauseManagedPersistence turns managed persistence off
-   * with no mode_epoch bump and returns the prior enabled, epoch and topology change count; restoreManagedPersistence
-   * puts enabled back only while the row is still paused at that epoch with no topology change since (true when it
-   * wrote). withManagedPersistencePaused runs fn between them and reports paused_state_changed when a real mode change
+   * with no mode_epoch bump and returns the prior enabled, epoch and brain-wide topology change count;
+   * restoreManagedPersistence puts enabled back only while the row is still paused at that epoch with no brain-wide
+   * topology change since (true when it wrote), and refuses a pause token an older gbrain took
+   * (managed_pause_token_outdated), writing nothing. withManagedPersistencePaused runs fn between them and reports paused_state_changed when a real mode change
    * during fn is kept; a throw is rethrown after the restore. One pause at a time per brain (a nested one is refused).
    */
   pauseManagedPersistence(): Promise<EvalHarnessSql.ManagedPausePrior>;

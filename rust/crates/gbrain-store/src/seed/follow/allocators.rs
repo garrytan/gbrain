@@ -22,6 +22,10 @@ enum Counter {
 const ALLOCATORS: &[(&str, Counter)] = &[
     ("pages", Counter::Meta(crate::pages::NEXT_PAGE_ID)),
     (
+        "guest_promotions",
+        Counter::Meta(crate::guest_promotions::NEXT_GUEST_PROMOTION_ID),
+    ),
+    (
         "content_chunks",
         Counter::Meta(crate::chunks::NEXT_CHUNK_ID),
     ),
@@ -80,6 +84,10 @@ const ALLOCATORS: &[(&str, Counter)] = &[
     ),
     ("wake_cron_runs", Counter::Seq("wake_cron_run")),
     ("wake_forgets", Counter::Seq("wake_forget")),
+    (
+        "link_transitions",
+        Counter::Meta(crate::link_queries::link_temporal::TRANSITION_ID),
+    ),
 ];
 
 /// One relation's counter against the primary's highest id.
