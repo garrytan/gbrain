@@ -37,7 +37,7 @@ export interface FollowContext {
   engine: any;
   frame: Frame | null;
   inTransaction: boolean;
-  /** The outermost transaction's call lane (wrapper.ts): a pre-read inside the transaction takes it, so no other statement of the transaction runs while its savepoint is open. */
+  /** The outermost transaction's call lane (wrapper.ts). `plan` no longer takes it: inside a transaction no pre-read runs, so no hold is ever closed on it. */
   lane?: TxLane;
 }
 
@@ -199,9 +199,8 @@ async function resolveTargets(engine: any, targets: Target[]): Promise<Invalidat
 }
 
 /**
- * Plans a non-late write before its call. Never rejects: any failure is the relation-level answer. Inside a transaction the pre-read runs in a savepoint
- * while it holds the transaction's lane (`hold`, opened by the caller once the write is sent): it waits for the calls already running (at most PRE_READ_WAIT_MS),
- * and a call that runs a callback, or does not settle in time, leaves the write unread (`pre_read_busy`), because the savepoint's rollback would undo its statements.
+ * Plans a non-late write before its call. Never rejects: any failure is the relation-level answer. A write whose rows need a query is read before its call
+ * only outside a transaction; inside one it is relation-level (`pre_read_busy`), so no savepoint read runs and no call of the transaction waits for one.
  */
 function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[], hold: { open?: () => void } = {}): Invalidation[] | Promise<Invalidation[]> {
   const fallback = (reason: string): Invalidation[] => relationItems(spec.tables, reason);
@@ -217,40 +216,9 @@ function plan(ctx: FollowContext, spec: WriteSpec, args: unknown[], hold: { open
         : { kind: 'relation', relation: t.relation, reason: 'relation_level' });
     }
     if (!ctx.inTransaction) return resolveTargets(ctx.engine, targets).catch(() => fallback('pre_read_failed'));
-    // Inside a transaction a failed pre-read would abort it and fail the caller's write: it runs in a nested transaction (a savepoint), alone on the connection.
-    const lane = ctx.lane;
-    const inSavepoint = () => (ctx.engine.transaction((savepoint: unknown) => resolveTargets(savepoint, targets)) as Promise<Invalidation[]>).catch(() => fallback('pre_read_failed'));
-    if (!lane) return inSavepoint(); // a transaction the wrapper did not open (none today): as before
-    const self = laneCall.getStore();
-    // Never the call itself nor a transaction it runs inside: those cannot finish before it does.
-    // ... nor a call whose pre-read is waiting for a nested transaction this call runs inside (they would wait for each other until the bound).
-    const others = () => [...lane.running].filter((c) => !(self && startedWithin(self, c)) && !(self && c.waitingFor?.some((n) => startedWithin(self, n))));
-    // Takes the lane and reads, once no call that runs a callback is ahead (one could be waiting for a call the lane would hold).
-    const take = (): Invalidation[] | Promise<Invalidation[]> => {
-      const ahead = others();
-      if (ahead.some((c) => c.callback)) return fallback('pre_read_busy');
-      const waited = hold.open; // the hold taken while waiting for a nested transaction: closed only once the full one is, so no later call slips in between
-      hold.open = holdLane(lane);
-      waited?.();
-      return (async () => {
-        try {
-          if (ahead.length && !await settledWithin(ahead.map((c) => c.done), PRE_READ_WAIT_MS)) return fallback('pre_read_busy');
-          return await inSavepoint();
-        } catch { return fallback('plan_failed'); }
-      })();
-    };
-    const nested = others().filter((c) => c.callback);
-    if (!nested.length) return take();
-    // A nested transaction is running: wait for it first, as the driver's nested-transaction queue made the savepoint read wait before. Its own calls are never
-    // held, so it can finish; the transaction's later calls are, so none is sent ahead of this write (the driver queued them behind it too). Only a nested
-    // transaction still running after the bound leaves this write relation-level, sent at once, and the later calls follow it.
-    return (async () => {
-      if (self) self.waitingFor = nested;
-      hold.open = holdLane(lane, nested);
-      try { const settled = await settledWithin(nested.map((c) => c.done), PRE_READ_WAIT_MS); if (self) self.waitingFor = undefined; return settled ? await take() : fallback('pre_read_busy'); }
-      catch { return fallback('plan_failed'); }
-      finally { if (self) self.waitingFor = undefined; }
-    })();
+    // Inside a transaction there is no pre-read: a savepoint read could roll back a statement sent beside it (a store handle's), and the calls it held
+    // could change their values before they were sent. The written tables get a table-level recheck instead.
+    return fallback('pre_read_busy');
   } catch {
     return fallback('plan_failed');
   }

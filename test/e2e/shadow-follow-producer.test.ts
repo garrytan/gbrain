@@ -32,7 +32,7 @@ d('shadow follow producer on Postgres', () => {
   beforeEach(async () => { ({ engine, close } = await template.clone()); }, 60_000);
   afterEach(async () => { restoreFollowProbes(); await close(); });
 
-  test('a transaction publishes one batch after commit with the rows it touched', async () => {
+  test('a transaction publishes one batch after commit with the rows and tables it touched', async () => {
     const h = followHarness(engine);
     let inside = -1;
     await h.engine.transaction(async (tx) => {
@@ -46,12 +46,13 @@ d('shadow follow producer on Postgres', () => {
     expect(inside).toBe(0);
     expect(h.batches).toHaveLength(1);
     const items = h.batches[0]!.items;
-    const alice = String((await engine.getPage('people/alice'))!.id);
-    const acme = String((await engine.getPage('companies/acme'))!.id);
-    expect(rows(items, 'links').map((i) => i.selector)).toEqual([{ from_page_id: alice, to_page_id: acme }]);
-    expect(rows(items, 'tags').map((i) => i.selector)).toEqual([{ page_id: alice, tag: 'team' }]);
+    // Inside a transaction no pre-read runs: a link or tag write (its selector names a page) is relation-level, and so is pages.
+    for (const relation of ['pages', 'links', 'tags']) {
+      expect(rows(items, relation)).toEqual([]);
+      expect(items).toContainEqual({ kind: 'relation', relation, reason: 'pre_read_busy' });
+    }
     expect(rows(items, 'facts')).toHaveLength(1);
-    expect(items.filter((i) => i.kind !== 'rows')).toEqual([]);
+    expect(items.filter((i) => i.kind === 'invalid')).toEqual([]);
   }, 60_000);
 
   test('a transaction\'s sql handle keys the publication counter the same with shadow on as off', async () => {
