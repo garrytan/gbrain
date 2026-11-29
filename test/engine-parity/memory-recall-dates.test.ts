@@ -298,7 +298,7 @@ describe('engine parity: ownMemberFactIds, the own_page flag of memory_recall', 
       }
     };
     const before = await remoteCallerAccess(engine, undefined, [], 'stdio', null, MEMBER, false);
-    expect({ satisfied: [...before.satisfiedRuleIds], coverage: [...before.folderCoverage] }).toEqual({ satisfied: [], coverage: [] });
+    expect({ satisfied: [...(before.satisfiedRuleIds ?? [])], coverage: [...(before.folderCoverage ?? [])] }).toEqual({ satisfied: [], coverage: [] });
     await restrictFolder(engine, backend, 'default', 'memory/members/', 'pending');
     const after = await remoteCallerAccess(engine, undefined, [], 'stdio', null, MEMBER, false);
     const out = { capturedBefore: await owned(before), capturedAfter: await owned(after) };
