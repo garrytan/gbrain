@@ -7,8 +7,8 @@
  *    client sent or left out;
  *  - the sources are narrowed to the source grant of the call's member claim (member-claim.ts), read as in process
  *    (ops/context.ts sourceScopeOpts): a non-empty allowlist is the grant, else the claim's scalar source is. A call
- *    with no claim names no grant, so nothing is read (a remote operation on the client sends its caller's claim:
- *    operation-load.ts). A scope that names no granted source answers the member's empty answer, and nothing is read.
+ *    with no claim names no grant, so nothing is read (a remote operation on the client sends its caller's claim, on
+ *    the served wire and on the owner socket alike: operation-load.ts, member-claim.ts memberClaimOf). A scope that names no granted source answers the member's empty answer, and nothing is read.
  * A local caller's call runs unchanged. remote-member-policy.ts routes the members of ARG_SCOPES here on both served
  * call paths (a call frame and a call in a transaction the caller holds).
  */

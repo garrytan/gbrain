@@ -54,6 +54,7 @@ import {
 } from './routes.ts';
 import { rustMultiuserOfOwner } from '../multiuser-switch.ts';
 import { ownerEngineCapabilities, remoteFrameMark } from './remote-check.ts';
+import { currentMemberClaim } from '../../member-claim.ts';
 import { HELD_ROW_HOOK, HELD_ROW_MEMBERS, HELD_ROW_TAG, withHeldRowHook } from './held-row.ts';
 import { setDeadlineTimer, type DeadlineTimer } from './timer.ts';
 
@@ -377,10 +378,14 @@ export function connectOwner(legacySocketPath: string, opts: ConnectOwnerOptions
       // The caller's access record (who it is, what it may read) goes with the call, so the owner reads as this caller.
       const record = callerAccessRecord();
       const access = record ? encodeValue(record) : undefined;
+      // A remote call also names its caller's claim (member-claim.ts), as on the served wire: the owner narrows a remote
+      // read's sources to it (served/remote-arg-scope.ts) and checks a remote side write against it.
+      const mark = remoteFrameMark(callerIsRemote(), hello.capabilities);
+      const claim = mark.remote ? currentMemberClaim() : null;
       const line = frameLine({ t: kind, id, [kind === 'fn' ? 'name' : 'member']: member, args: wireArgs,
         ...(deadlineAt !== undefined ? { deadline_at: deadlineAt } : {}),
         ...(readDeadlineAt !== undefined ? { read_deadline_at: readDeadlineAt } : {}),
-        ...(access ? { access } : {}), ...remoteFrameMark(callerIsRemote(), hello.capabilities) });
+        ...(access ? { access } : {}), ...mark, ...(claim ? { claim } : {}) });
       if (line === null) return Promise.reject(ownerIpcRefusal(member, `its arguments are larger than ${OWNER_IPC_MAX_FRAME_BYTES} bytes, the most the owner socket carries`));
       return new Promise((resolveCall, rejectCall) => {
         let grace: DeadlineTimer | undefined;

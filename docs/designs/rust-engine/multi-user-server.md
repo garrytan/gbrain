@@ -212,7 +212,8 @@ share permits, queues, bounds and the confirming-read holds.
   large byte and float arrays; the Unix owner socket keeps JSON lines and needs no token (the kernel proved the peer).
 - `call` and `fn` frames carry `req` (UUID v7), `retry`, `remote`, `min_position`, `txn`, and `claim` when the caller set one
   (`src/core/member-claim.ts`: client id, source, allowed sources; no token; every remote operation sets its caller's,
-  `src/core/operation-load.ts`); results carry `position`
+  `src/core/operation-load.ts`, with the sources it may read in process: its token grant, else its source plus its
+  federated or bound sources; the owner socket's remote frames carry it too); results carry `position`
   for writes and `cid` (a correlation id the server logs) for an unexpected error. Over the network, errors cross
   without stacks or causes.
 - `cbcall` / `cbresult`: a function argument that returns a value (for example a job admission policy) runs on the
