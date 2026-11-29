@@ -86,6 +86,20 @@ for (const { backend, databaseUrl } of arms) {
       await engine.executeRaw('UPDATE sources SET local_path=NULL WHERE id=$1', [SOURCE]);
     }, 120_000);
 
+    test('a source recorded as no_pages that gains a root migrates at that root, with no root-changed conflict', async () => {
+      const root = join(work, `root-${backend}`);
+      mkdirSync(root, { recursive: true });
+      expect((await migrate()).stages.map(s => s.reason?.split(':')[0])).toEqual(['no_pages']);
+      await engine.executeRaw('UPDATE sources SET local_path=$2 WHERE id=$1', [SOURCE, root]);
+      try {
+        const row = await migrate();
+        expect(row.stages.filter(s => s.code === 'local_conflict').map(s => s.reason)).toEqual([]);
+        expect(row.root).toBe(root);
+      } finally {
+        await engine.executeRaw('UPDATE sources SET local_path=NULL WHERE id=$1', [SOURCE]);
+      }
+    }, 120_000);
+
     test('once it holds a page it owes the export again, and doctor warns', async () => {
       await engine.putPage('notes/first-day', { type: 'note', title: 'First day', compiled_truth: 'Archived notes.', timeline: '', frontmatter: {} }, { sourceId: SOURCE });
       await stored(recorded);

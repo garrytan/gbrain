@@ -173,7 +173,7 @@ export async function runSharedSkillsMigration(ctx: OperationContext, options: {
       row.inventory = inventorySkillpack(row.root, limits);
       if (prior && (prior.source_incarnation !== source.incarnation || prior.root !== row.root)) {
         // #5569: an inventory that never completed has nothing to preserve, so it is taken again at the current root.
-        if (prior.stages?.some(stage => stage.stage === 'inventory' && stage.status === 'complete')) {
+        if (prior.stages?.some(stage => stage.stage === 'inventory' && stage.status === 'complete' && !stage.reason?.startsWith('no_pages'))) {
           throw opError('local_conflict', 'The source root changed since migration inventory.',
             `Source ${source.id} was recreated or moved since its migration inventory was taken; review the checkpoint with the user before continuing the migration.`);
         }
