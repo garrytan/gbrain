@@ -21,3 +21,8 @@ export function readinessReadyFor(): ShadowStatus {
     eligibility: { writer_hosts_7d: 1, unknown_writer_paths: 0, team_brain: false, preview_target: true },
   };
 }
+
+/** A fresh gap count that finds no gap (the plan's `readGapEvidence`): with readinessReadyFor, criterion 1 can pass. */
+export async function noSeedGaps(): Promise<{ gaps: Record<string, number>; total: number; observed_at: string; plan_digest: string }> {
+  return { gaps: {}, total: 0, observed_at: '2026-11-30T00:00:00.000Z', plan_digest: 'test-seed-plan' };
+}

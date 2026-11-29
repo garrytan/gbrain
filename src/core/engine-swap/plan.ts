@@ -15,7 +15,8 @@ import type { BrainEngine } from '../engine.ts';
 import type { EngineCapabilities } from '../engine-capabilities.ts';
 import { readManagedMode } from '../persistence/managed-mode.ts';
 import { activeWorktreeRefreshes } from '../persistence/worktree-refresh.ts';
-import { evaluateReadiness, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
+import { evaluateReadiness, type GapEvidence, type ReadinessVerdict, type ShadowStatus } from './readiness.ts';
+import { seedBlock, type GapEvidenceReader, type SwapSeedBlock } from './seed-gap-recheck.ts';
 import { servedCapabilities } from '../rust-engine/store-capabilities.ts';
 import { capabilityReport, estimateWritePause, type CapabilityReport, type WritePauseEstimate } from './capability.ts';
 import { swapBlockers, type SwapBlocker } from './gates.ts';
@@ -64,6 +65,9 @@ export interface SwapPlan {
   collation: CollationReport;
   /** Present only for a managed brain: what managed mode does not yet do on a Rust brain (MANAGED_RUST_LOSSES). */
   managed_known_losses?: string[];
+  /** Seed completion, the plan's own gap count (fresh, or the seed's numbers when that count failed) and the named
+   * losses the seed brings (seed-gap-recheck.ts). Not bound by the plan hash: criterion 1's state carries the gap verdict. */
+  seed: SwapSeedBlock;
   plan_hash: string;
 }
 
@@ -92,6 +96,8 @@ export interface SwapPlanInputs {
   remoteMcpConfigured?: boolean;
   /** The capabilities the Rust engine serves (default: this build's member table); tests pass another. */
   rustServes?: EngineCapabilities;
+  /** The fresh gap count on the primary (seed-gap-recheck.ts freshGapEvidence). Absent or failing, criterion 1 is missing. */
+  readGapEvidence?: GapEvidenceReader;
   /** Seams for tests only: the wait below is a constant, never a setting. */
   clock?: () => number;
   sleep?: (ms: number) => Promise<void>;
@@ -167,7 +173,7 @@ export const MANAGED_RUST_LOSSES: readonly string[] = [
 ];
 
 /** The plan hash binds what a run would act on, never volatile readings (time, free space). */
-function planHash(p: Omit<SwapPlan, 'plan_hash'>): string {
+function planHash(p: Omit<SwapPlan, 'plan_hash' | 'seed'>): string {
   const bound = {
     to: p.to, from: p.from, verdict: p.verdict, reason: p.reason,
     criteria: p.criteria.map(c => [c.n, c.state]), routes: p.routes,
@@ -183,8 +189,12 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
   const now = deps.now ?? new Date();
   const inForce = policyInForce(deps.policy ?? READINESS_POLICY, await engine.readPersistenceBrainId(), now);
   const status = await readSettledStatus(engine, deps);
-  const readiness = evaluateReadiness(status, now, inForce.policy);
-  const base: Omit<SwapPlan, 'plan_hash'> = {
+  const seed = await seedBlock(engine, status?.seed, deps.readGapEvidence);
+  const evidence: GapEvidence = seed.gaps.source === 'fresh'
+    ? { source: 'fresh', total: seed.gaps.total ?? 0, summary: Object.entries(seed.gaps.by_gap).map(([g, n]) => `${g} ${n}`).join(', '), observed_at: seed.gaps.observed_at ?? '' }
+    : { source: 'unknown', error: seed.gaps.fresh_error ?? 'unknown' };
+  const readiness = evaluateReadiness(status, now, inForce.policy, evidence);
+  const base: Omit<SwapPlan, 'plan_hash' | 'seed'> = {
     schema_version: 1,
     to: 'rust',
     from: String(engine.kind),
@@ -204,7 +214,7 @@ export async function planEngineSwap(engine: BrainEngine, deps: SwapPlanInputs =
     collation: collationReport(String(engine.kind), status?.fingerprints?.probe ?? null),
     ...(managed ? { managed_known_losses: [...MANAGED_RUST_LOSSES] } : {}),
   };
-  return { ...base, plan_hash: planHash(base) };
+  return { ...base, seed, plan_hash: planHash(base) };
 }
 
 async function wayBack(engine: BrainEngine): Promise<WayBack> {

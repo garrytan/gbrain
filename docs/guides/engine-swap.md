@@ -55,6 +55,14 @@ The plan also prints:
   plus two digest passes over the brain's rows, with the inputs it used. It is printed, never bound into the plan hash.
 - **Blockers.** What the Rust engine cannot serve for this brain yet. A run refuses while any is listed:
   folder rules (`folder_rules_unserved`) and remote callers (`remote_access_unserved`).
+- **The seed block** (`seed` in the JSON plan): `completion` (the seed's id and finish time), `gaps` (the rows on the
+  primary the Rust store has no home for, counted by the plan itself: `source` `fresh`, `total`, `by_gap` and
+  `observed_at`) and `named_losses` (one plain line each in the text plan). The plan reads the seed plan from the
+  installed addon without opening the store (`Pool#seedPlan`), so it answers while the shadow runs; that read is
+  advice, and the run compares it with the store's own seed plan behind the fence and refuses when they differ. When
+  the count fails, `source` is `seed`, `fresh_error` says why, and the numbers are the seed's, which can be stale.
+- The plan hash does not bind the seed block, `seed.named_losses` included: criterion 1's state carries the gap
+  verdict, and a named loss is reported, not gated.
 
 `READY` is evidence, not permission. A `NOT READY` plan can be read but not run. There is no readiness override; the only
 dated policy change is criterion 1's shorter shadow minimum below, which the plan prints with its ruling and end.
@@ -83,12 +91,19 @@ under `.gbrain/engine-swap/`) before the next starts:
 3. **Verify.** A final reconcile copies anything the shadow missed, the Rust id counters are raised to at least the old
    brain's highest ids (sequence values included), a second reconcile must find nothing left to repair, the fingerprint
    probe must pass, and every copied relation must have the same row count and digest on both engines.
+   Before the reconcile, the run counts again, behind the fence, the rows the Rust store has no home for (every table
+   and column the seed does not copy or name as a loss); any such row refuses `verification_incomplete`, naming each gap
+   and its count, and the old engine keeps authority.
 4. **Switch and probe.** The config file is switched to the Rust store, then a fresh `gbrain` process opens the brain
    the normal way and must report the Rust engine at that store. Only then does the run report success. If the probe
    fails, the config is put back at once.
 
 A run that stops (a kill, a full disk, a failed digest, a failed probe) keeps its last state and a diagnostic id;
 `--status` shows them and `--resume` continues. Until the switch, the old engine keeps authority.
+
+Shared-skill tokens are a named loss: catalog view tokens and cursors issued before the swap stop working once, as
+after a restore. The Rust store makes its own token secret and derives its serving epoch from the brain id; holders read the catalog
+again to get new ones. The plan names this loss when the brain has a `shared_skill_state` row.
 
 <a id="checkpoint"></a>
 ### The checkpoint
@@ -233,6 +248,8 @@ never a pass. With no shadow running, every criterion is `missing`.
    no unseeded gap rows, and a follower that is caught up. "Caught up" needs the follower's current lag, queue depth
    and coverage watermark in the status; a status that leaves any of them out is `missing`, never a pass, and a
    follower with lag, a queue or an invalid watermark fails.
+   The gap count criterion 1 reads is the plan's own fresh count on the primary, not the seed's number. A count that
+   fails makes criterion 1 `missing` (`seed_gaps.fresh`), never a pass on the seed's number.
 2. Every operation class used meets its minimum of successful read comparisons, at least 10,000 reads in total, with
    no `capability_missing` in the last 7 days.
 3. Zero unresolved `rust_error` and zero unexplained `diverged` results in the last 7 days.
@@ -518,3 +535,7 @@ The run could not prove the engines equal or could not finish a state: the check
 fence could not be put in place, a reconcile failed, the id counters did not pass, or the route probe did not see the
 Rust engine. The old engine keeps authority (a failed probe undoes the switch at once), the diagnostics are in the run
 record, and `--resume` retries the step, up to three times before you report it.
+
+The run also refuses `verification_incomplete` when its count behind the fence finds rows the Rust store has no home
+for; the message names each gap and its count. A brain that took such rows after the seed (a belief ledger, a
+shared-skill catalog) waits until a seed copies that table.

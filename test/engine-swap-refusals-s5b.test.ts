@@ -18,7 +18,7 @@ import { renderCliError } from '../src/core/agent-output.ts';
 import { opError } from '../src/core/ops/contract.ts';
 import { runEngineSwap, type EngineSwapCliDeps } from '../src/commands/engine-swap.ts';
 import { brainRefFor, READINESS_POLICY, type ReadinessPolicy } from '../src/core/engine-swap/policy.ts';
-import { readinessReadyFor } from './helpers/swap-ready-status.ts';
+import { readinessReadyFor, noSeedGaps } from './helpers/swap-ready-status.ts';
 import { withEnv } from './helpers/with-env.ts';
 
 let engine: PGLiteEngine;
@@ -46,7 +46,7 @@ async function run(args: string[], extra: Partial<EngineSwapCliDeps> = {}) {
   const code = await withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, () => runEngineSwap(args, {
     openEngine: async () => Object.assign(Object.create(engine), { disconnect: async () => undefined }) as BrainEngine,
     env: { HOME: home }, home, dataDir: home, resolveBrain: () => 'host', cliBrain: null, now: READY_AT,
-    readShadowStatus: async () => readinessReadyFor(),
+    readShadowStatus: async () => readinessReadyFor(), readGapEvidence: noSeedGaps,
     out: t => { stdout += t; }, err: () => undefined,
     writeError: (e, o) => { const r = renderCliError(e, { json: o.json, command: 'engine swap', tty: false }); error = r.stdout ?? r.stderr ?? ''; return r.exitCode; },
     run: { brainInUse: () => false, addonCheck: async () => null, ...extra.run },

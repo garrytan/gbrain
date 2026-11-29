@@ -11,7 +11,7 @@
  * Needs the addon `bun run rust:build` writes; skips without it (GBRAIN_TEST_RUST_ADDON_REQUIRED=1 makes it an error).
  */
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PGLiteEngine } from '../src/core/pglite-engine.ts';
@@ -24,6 +24,8 @@ import { primaryFenced } from '../src/core/engine-swap/fence.ts';
 import { planFailback, runFailback, verifyFailback } from '../src/core/engine-swap/failback.ts';
 import { readGraduationRow } from '../src/core/persistence/graduation-schema.ts';
 import { OperationError } from '../src/core/ops/contract.ts';
+import { freshGapEvidence, seedPlanDigest } from '../src/core/engine-swap/seed-gap-recheck.ts';
+import { readSeedPlanWithoutStore, type SeedPlan } from '../src/core/rust-engine/store.ts';
 import { fillSeedFixture } from './helpers/shadow-seed-fixture.ts';
 import { openFollowRig, type FollowRig } from './helpers/follow-rig.ts';
 import { withEnv } from './helpers/with-env.ts';
@@ -39,7 +41,7 @@ interface World { home: string; primary: PGLiteEngine; rig: FollowRig; addon: Ru
 const dirs: string[] = [];
 let world: World | null = null;
 
-async function open(over: Partial<SwapRunDeps> = {}): Promise<World> {
+async function open(over: Partial<SwapRunDeps> = {}, beforeSeed?: (primary: PGLiteEngine) => Promise<void>): Promise<World> {
   const home = mkdtempSync(join(tmpdir(), 'gbrain-swap-run-'));
   dirs.push(home);
   const dbPath = join(home, '.gbrain', 'brain.pglite');
@@ -49,6 +51,7 @@ async function open(over: Partial<SwapRunDeps> = {}): Promise<World> {
   await primary.connect({ engine: 'pglite', database_path: dbPath });
   await primary.initSchema();
   await fillSeedFixture(primary);
+  await beforeSeed?.(primary);
   const addon = await loadRustAddon({ env: { GBRAIN_RUST_ENGINE_ADDON: BUILT } });
   const shadowDir = join(home, 'shadow');
   const rig = await openFollowRig(primary, addon, shadowDir, 'pglite');
@@ -220,4 +223,89 @@ async function expectRefused(p: Promise<unknown>, reason: string): Promise<void>
     expect(configEngine(w)).toBe('pglite');
     expect((await readGraduationRow(w.primary))!.state).toBe('rolled_back');
   }, 180_000);
+});
+
+/** A belief_events row: a table the Rust store has no home for (a seed gap, rust/docs/store/seed.md). */
+const BELIEF_ROW = `INSERT INTO belief_events (event_key, source_id, source_incarnation, slug, subject_kind, subject_key, event_type, trust_tier, visibility, publication_id, ord, state_hash, cause)
+  VALUES ('\\x01'::bytea, 'default', gen_random_uuid(), 'notes/x', 'page', 'notes/x', 'created', 'user', 'world', gen_random_uuid(), 0, 'h', '{}'::jsonb)`;
+
+(HAVE_ADDON ? describe : describe.skip)('the swap recounts seed gaps behind the fence (the seed count is stale)', () => {
+  beforeEach(() => { world = null; });
+  afterEach(async () => {
+    if (world) { await world.rig.close().catch(() => undefined); await world.primary.disconnect().catch(() => undefined); }
+    for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true });
+  });
+
+  test('a fresh initSchema brain with the seed fixture has no gap row: the store-free seed plan counts 0', async () => {
+    const w = await open();
+    const fresh = await freshGapEvidence(w.primary, () => readSeedPlanWithoutStore(w.addon));
+    expect(fresh.gaps).toEqual(Object.fromEntries(Object.keys(fresh.gaps).map(k => [k, 0])));
+    expect(fresh.total).toBe(0);
+  }, 120_000);
+
+  test('a gap row written after the seed (0 at seed time) refuses verification_incomplete at the fence, and authority stays', async () => {
+    const w = await open();
+    await w.primary.executeRaw(BELIEF_ROW);
+    const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+    await expectRefused(Promise.reject(error), 'verification_incomplete');
+    expect((error as Error).message).toContain('belief_events 1');
+    expect((error as Error).message).toContain('have no home in the Rust store');
+    const stopped = readSwapRecord(w.deps.recordPath)!;
+    expect(stopped.state).toBe('fenced');
+    expect(stopped.error).toMatchObject({ state: 'fenced', reason: 'verification_incomplete' });
+    expect(configEngine(w)).toBe('pglite');
+  }, 120_000);
+
+  test('a shared-skill catalog row (still a gap) refuses the same way', async () => {
+    const w = await open();
+    // Fixture write with the publication triggers off (real adoption runs through the persistence coordinator); the swap only reads it.
+    await w.primary.transaction(async tx => {
+      await tx.executeRaw('SET LOCAL session_replication_role = replica');
+      await tx.executeRaw(`INSERT INTO shared_skill_heads (source_id, source_incarnation, pack_id, name, revision, metadata, policy_epoch)
+        VALUES ('default', gen_random_uuid(), 'pack-a', 'skill-a', gen_random_uuid(), '{}'::jsonb, 'e1')`);
+    });
+    const error = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps).then(() => null, e => e));
+    await expectRefused(Promise.reject(error), 'verification_incomplete');
+    expect((error as Error).message).toContain('shared_skill_heads 1');
+    expect(configEngine(w)).toBe('pglite');
+  }, 120_000);
+
+  test('a gap row the seed counted and that is gone by the fence does not block: the run succeeds with 0 gaps', async () => {
+    const w = await open({}, async primary => { await primary.executeRaw(BELIEF_ROW); });
+    await w.primary.executeRaw('DELETE FROM belief_events');
+    const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash'), w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(done.verify!.gaps!.total).toBe(0);
+    expect(configEngine(w)).toBe('rust');
+  }, 120_000);
+
+  test('the store-free seed plan answers while the shadow child holds the store, opens nothing there, and equals the store\'s plan', async () => {
+    const w = await open();
+    await w.primary.executeRaw(BELIEF_ROW);
+    const store = join(w.deps.shadowDir, 'store');
+    const listing = () => readdirSync(store, { recursive: true }).map(String).sort().map(f => `${f}:${statSync(join(store, f)).mtimeMs}`);
+    const before = listing();
+    const fresh = await freshGapEvidence(w.primary, () => readSeedPlanWithoutStore(w.addon));
+    expect(fresh.total).toBe(1);
+    expect(fresh.gaps.belief_events).toBe(1);
+    expect(listing()).toEqual(before);
+    // The store's own plan (the authority behind the fence) is the same plan.
+    expect(seedPlanDigest(await w.rig.rpc<SeedPlan>('seedPlan'))).toBe(fresh.plan_digest);
+  }, 120_000);
+
+  test('a run whose plan counted with another seed plan refuses at the fence; the matching digest runs', async () => {
+    const w = await open();
+    const other = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash', 'not-this-plan'), w.deps).then(() => null, e => e));
+    await expectRefused(Promise.reject(other), 'verification_incomplete');
+    expect((other as Error).message).toContain('differs from the one the plan counted gaps with (not-this-plan)');
+    expect(configEngine(w)).toBe('pglite');
+  }, 120_000);
+
+  test('the matching seed plan digest is recorded and the run succeeds', async () => {
+    const w = await open();
+    const digest = seedPlanDigest(await readSeedPlanWithoutStore(w.addon));
+    const done = await inHome(w, async () => runSwapStates(startRecord(w.deps, 'planhash', 'policyhash', digest), w.deps));
+    expect(done.state).toBe('succeeded');
+    expect(done.seed_plan_digest).toBe(digest);
+  }, 120_000);
 });

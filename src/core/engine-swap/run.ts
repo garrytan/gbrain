@@ -72,7 +72,7 @@ function advance(record: SwapRecord, deps: SwapRunDeps, to: SwapState): void {
 }
 
 /** A new run record for `planHash`; refuses when a run of this brain is already recorded. */
-export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: string): SwapRecord {
+export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: string, seedPlanDigest?: string): SwapRecord {
   const existing = readSwapRecord(deps.recordPath);
   if (existing && existing.state !== 'succeeded') {
     throw opError('invalid_params', `A swap run (${existing.run_id}) of this brain stopped at ${existing.state}.`,
@@ -84,6 +84,7 @@ export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: str
     version: 1, run_id: randomUUID(), plan_hash: planHash, policy_hash: policyHash,
     brain: { key: deps.brainKey, engine: String(deps.primary.kind), database_path: String(deps.config.database_path ?? '') },
     rust_store: deps.rustStore, shadow_dir: deps.shadowDir, state: 'planned', started_at: at, updated_at: at, error: null,
+    ...(seedPlanDigest ? { seed_plan_digest: seedPlanDigest } : {}),
   };
   writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS);
   return record;
@@ -138,7 +139,7 @@ export async function runSwapStates(record: SwapRecord, deps: SwapRunDeps): Prom
     if (state === 'fenced') {
       const rust = await deps.openRust();
       try {
-        record.verify = await verifyEngines({ primary: deps.primary, reads: rust.reads, rpc: rust.rpc, dir: deps.shadowDir, intervalRows: deps.intervalRows });
+        record.verify = await verifyEngines({ primary: deps.primary, reads: rust.reads, rpc: rust.rpc, dir: deps.shadowDir, intervalRows: deps.intervalRows, seedPlanDigest: record.seed_plan_digest });
       } catch (error) {
         const reason: SwapRefusalReason = error instanceof SwapVerifyError ? error.reason : 'verification_incomplete';
         fail(record, deps, state, error instanceof SwapVerifyError ? reason : 'verify_failed', reason);
