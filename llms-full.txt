@@ -5306,8 +5306,9 @@ brain as broken. A failed probe returns a classified diagnosis (reason +
 remediation), not a raw error.
 
 A probe that reaches the brain also prints `brain_ref` (JSON `probe.brain_ref`, human line `Ref:`): a 16-character
-one-way digest of the brain's persistence identity (`persistence_brain.brain_id`), which a reviewed policy uses to
-name one brain, such as the engine swap's dated readiness override. The digest cannot be turned back into the
+one-way digest of the brain's persistence identity (`persistence_brain.brain_id`), which a reviewed policy can use to
+name one brain. The engine swap's dated readiness override names no brain (its `brain_ref` is null, so it covers every
+brain without managed storage), and the swap plan reads no brain identity. The digest cannot be turned back into the
 identity, and the command never prints the identity itself. While `gbrain serve` holds a PGLite brain, the probe
 reads the reference that serve recorded at start and after each reconnect (`<data dir>.gbrain-brain-ref.json`, 0600, holding the reference and
 a digest of the serve's lock token, never the identity); a file another lock holder wrote is refused
