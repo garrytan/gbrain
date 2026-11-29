@@ -6280,7 +6280,7 @@ gbrain engine shadow stop [--delete]               # turn it off; --delete remov
   PGLite the `tx.db.sql` template) goes through the lane and the follower as `executeRaw` does, however it is started
   (awaited, `execute()`, `forEach()` or a cursor), as the text the driver sends. A structural value the shadow cannot
   render makes that write an invalidation, and `describe()` counts as a read. Such a write is followed; when it is
-  sampled it counts as `capability_missing` in the `raw_sql` family and is not compared. The handle's other members
+  sampled it counts as `capability_missing` under the first table it writes (the `raw_sql` family only when its text cannot be read) and is not compared. The handle's other members
   are not seen, including ones that send a statement: postgres.js `begin` (its callback runs on a child handle that is
   not wrapped), `savepoint`, `file` and `notify`, and PGLite `transaction` and `listen`. The coverage watermark says whether every
   committed write is in the store. It goes invalid on a shed, a gap in the write sequence, a failed read, a relation

@@ -208,6 +208,20 @@ describe('raw SQL and unmapped writes', () => {
     expect(h.batches[0]!.items).toEqual([{ kind: 'invalid', reason: 'schema_change:runMigration' }]);
   });
 
+  // A Postgres serve start calls onCheckout to add a pool listener: no statement runs, so nothing may invalidate the
+  // follower's coverage watermark. A member nobody listed (here onPoolRelease) still publishes unmapped_write.
+  test('onCheckout publishes nothing, and an unlisted member beside it still publishes unmapped_write', async () => {
+    expect(memberKind('onCheckout')).toBe('ignored');
+    const listener = (): void => undefined;
+    const fake = { kind: 'postgres', onCheckout: async (fn: unknown) => (fn === listener ? 'added' : 'wrong'), onPoolRelease: async () => 'done', registerBeforeDisconnect() {} };
+    const h = followHarness(fake as never);
+    const e = h.engine as unknown as { onCheckout(fn: unknown): Promise<string>; onPoolRelease(): Promise<string> };
+    expect(await e.onCheckout(listener)).toBe('added');
+    expect(h.batches.flatMap((b) => b.items)).toEqual([]);
+    expect(await e.onPoolRelease()).toBe('done');
+    expect(h.batches.flatMap((b) => b.items)).toEqual([{ kind: 'invalid', reason: 'unmapped_write:onPoolRelease' }]);
+  });
+
   test('a write member missing from the map publishes unmapped_write', async () => {
     const fake = { kind: 'pglite', mysteryMutate: async () => 'done', registerBeforeDisconnect() {} };
     const h = followHarness(fake as never);
@@ -381,6 +395,8 @@ describe('raw SQL write targets', () => {
     ['plain select', 'SELECT * FROM pages WHERE id = 1', []],
     ['select for update', 'SELECT id FROM pages WHERE id = 1 FOR UPDATE', []],
     ['select for no key update', 'SELECT id FROM pages FOR NO KEY UPDATE SKIP LOCKED', []],
+    ['share update exclusive lock', 'LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE', []],
+    ['share update exclusive lock, then a write', 'LOCK TABLE content_chunks IN SHARE UPDATE EXCLUSIVE MODE; UPDATE takes SET weight = 1', rel('takes')],
     ['transaction control', 'BEGIN', []],
     ['ddl create', 'CREATE TABLE x (a int)', [{ kind: 'invalid', reason: 'ddl:create' }]],
     ['ddl alter', 'ALTER TABLE pages ADD COLUMN z int', [{ kind: 'invalid', reason: 'ddl:alter' }]],
