@@ -8,7 +8,8 @@
  *
  * 1. Protects (hostile client, both served routes: an ordinary call frame and a call in a transaction the caller holds):
  *    - getPage of a private page and of a page readable only by another member, with the flag missing and false, answers
- *      null for the caller; a page whose readers name the caller, and an open page, still answer their text;
+ *      null for the caller; a page whose readers name the caller, and an open page, still answer their text (the caller
+ *      is a plain member under the access record her bound credential gets, as in process);
  *    - getAllConfig (the whole config table, across every caller) is refused for a remote caller.
  * 2. Fails on: a server that runs getPage with the privacy flag the client sent, or that serves getAllConfig to a remote
  *    caller.
@@ -23,6 +24,13 @@ import { listenServed, type ServedListener } from '../src/core/rust-engine/serve
 import { servedConnectionOf } from '../src/core/rust-engine/served/store-returning.ts';
 import { withRemoteCaller } from '../src/core/remote-caller.ts';
 import { withCallerAccess } from '../src/core/search/private-visibility.ts';
+import { remoteCallerAccess } from '../src/core/access/caller.ts';
+import { addMember, bindCredential } from '../src/core/access/members.ts';
+import { setOwner } from '../src/core/access/owner.ts';
+import { mintLegacyToken } from '../src/core/token-mint.ts';
+import { GBrainOAuthProvider } from '../src/core/oauth-provider.ts';
+import { sqlQueryForEngine } from '../src/core/sql-query.ts';
+import type { AuthInfo } from '../src/core/ops/contract.ts';
 import { loadRustArmAddon, rustArmAddonPath } from './engine-parity/rust-arm.ts';
 
 const HAVE_ADDON = existsSync(rustArmAddonPath());
@@ -36,6 +44,7 @@ let dir = '';
 let owner: RustEngine;
 let listener: ServedListener;
 let client: RustEngine;
+let aliceAccess: unknown;
 
 type Conn = {
   request(kind: 'call', member: string, args: unknown[], opts?: { txn?: string }): Promise<unknown>;
@@ -43,8 +52,8 @@ type Conn = {
 };
 type Outcome = { code: string; value: unknown };
 const settle = (p: Promise<unknown>): Promise<Outcome> => p.then(value => ({ code: 'ok', value }), (e: { code?: string; message?: string }) => ({ code: e.code ?? String(e.message), value: null }));
-/** A remote caller whose identity is alice-example. */
-const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess({ identity: ['alice-example'], audience: null, audienceIdentities: [] } as never, fn));
+/** A remote caller: the plain member alice-example, under the access record her bound credential gets. */
+const asAlice = <T>(fn: () => Promise<T>) => withRemoteCaller(true, () => withCallerAccess(aliceAccess as never, fn));
 
 /** The member sent as alice-example on an ordinary frame and inside a transaction she holds. */
 async function sendMember(member: string, args: unknown[]): Promise<{ plain: Outcome; held: Outcome }> {
@@ -71,6 +80,14 @@ describeAddon('served hand reads with hostile scope arguments', () => {
     await owner.putPage('notes/secret', NOTE('Secret', 'Private text.', { visibility: 'private' }));
     await owner.putPage('notes/bob', NOTE('Bob', 'Bob text.', { readable_by: ['bob-example'] }));
     await owner.putPage('notes/alice', NOTE('Alice', 'Alice text.', { readable_by: ['alice-example'] }));
+    await addMember(owner, 'dana-member');
+    await setOwner(owner, 'dana-member');
+    await addMember(owner, 'alice-example');
+    await addMember(owner, 'bob-example');
+    const minted = await mintLegacyToken(owner, { name: 'alice-key', scopes: ['read'], takesHolders: ['world'], sourceGrant: ['default'] });
+    await bindCredential(owner, { kind: 'token', id: minted.id }, { member: 'alice-example' });
+    const auth = await new GBrainOAuthProvider({ sql: sqlQueryForEngine(owner), engine: owner }).verifyAccessToken(minted.token) as unknown as AuthInfo;
+    aliceAccess = await remoteCallerAccess(owner, auth, undefined, 'http');
     listener = await listenServed(owner.ownerServer()!, { host: '127.0.0.1', port: 0 });
     client = openRustEngine({ addon: await loadRustArmAddon(), databasePath: dir, served: { url: `gbrain+tcp://127.0.0.1:${listener.port}`, token: TOKEN } });
     await client.connect({ engine: 'rust', database_path: dir } as never);
