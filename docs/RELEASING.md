@@ -1170,10 +1170,11 @@ older batch procedure; steps 4 to 7 still apply to any rebuild PR.
    read the diff, understand the fix, and write it yourself if needed.
 4. **Test the wave** — verify with `bun test && bun run test:e2e` (full E2E lifecycle).
    Every fix in the wave must have test coverage. Run
-   `bun run audit:contributors <base>..<collector-head> --prs <manifest>` to re-prove,
-   per merged change and per open PR (trial-merged), that its tests fail with its product
-   hunks reversed; the tool pins the PR heads into `prs.pinned.json` so a rerun tests the
-   same code, and its Markdown table keeps mechanical results apart from your verdicts
+   `bun run audit:contributors <base>..<collector-head>` over the collector branch's
+   own, already-read commits to re-prove, per merged change, that its tests fail with its
+   product hunks reversed. Never pass `--prs` with open outside PR heads: it trial-merges
+   those heads and runs their tests, and outside code is never run. Its Markdown table
+   keeps mechanical results apart from your verdicts
    (see [Contributor audit](TESTING.md#contributor-audit)). Paste the table into the wave
    PR body.
 5. **Security review** — run `bun run wave-security-scan <base>..<collector-head>` over the
