@@ -112,6 +112,8 @@ export interface RustTransactionScope {
 /** An open transaction as the writer gate holds it (RustEngine `_writer`). */
 interface OpenWriter {
   scope: RustTransactionScope;
+  /** The number `transaction()` was called as (`RustEngine._transactionsCalled`), counted before its first await. */
+  called: number;
   done: Promise<void>;
   release: () => void;
   forceEnd: (error: unknown) => void;
@@ -140,6 +142,11 @@ interface AdmittedWrite { readonly engine: RustEngine; live: boolean; counted: b
  */
 interface EngineContext { readonly transactions: readonly RustTransactionScope[]; readonly writes: readonly AdmittedWrite[] }
 const engineContext = new AsyncLocalStorage<EngineContext>();
+/**
+ * The number a root `transaction()` call was counted as, from the served call before its first await to where its
+ * writer opens (`_openTransaction`); the transaction's callback runs outside it.
+ */
+const transactionCallNumber = new AsyncLocalStorage<number>();
 /** How long `disconnect` waits for an open transaction to finish before it rolls it back (milliseconds). */
 const TRANSACTION_SHUTDOWN_WAIT_MS = 5_000;
 
@@ -196,6 +203,8 @@ export class RustEngine implements BrainEngine {
   private _writer: OpenWriter | null = null;
   /** Settles when the next transaction takes the writer; made on demand by `_nextWriter`. */
   private _writerOpened: { promise: Promise<void>; resolve: () => void } | null = null;
+  /** Root `transaction()` calls so far, counted at the call (`served`): `disconnect` bounds the ones made before it began. */
+  _transactionsCalled = 0;
   /** Root writes and transactions now waiting at the gate for an open transaction to end. */
   private _gateWaiters = 0;
   /** The transaction executor's pool, made on the first transaction and shut down by `disconnect`. */
@@ -341,12 +350,14 @@ export class RustEngine implements BrainEngine {
     this._opening = null;
     const stops = [...this._beforeDisconnect];
     this._beforeDisconnect.clear();
+    // Taken before a hook runs: a transaction called before this point is bounded even when its writer opens later.
+    const calledBefore = this._transactionsCalled;
     const hooks = (async () => {
       for (const stop of stops) {
         try { await stop(); } catch { /* a stop barrier never blocks shutdown */ }
       }
     })();
-    await this._endStuckWritersDuring(hooks);
+    await this._endStuckWritersDuring(hooks, calledBefore);
     // An open still in flight owns its role until it settles: it sees the new generation, closes the store it made and
     // leaves the role itself. Reading `_owner` before that would release the owner lock while the store is still
     // opening, and another process could then open the same brain.
@@ -533,6 +544,7 @@ export class RustEngine implements BrainEngine {
    */
   async _openTransaction<T>(opts: TransactionOptions | undefined, run: (scope: RustTransactionScope) => Promise<T>): Promise<T> {
     if (opts?.signal?.aborted) throw transactionAborted(opts.signal);
+    const called = transactionCallNumber.getStore() ?? ++this._transactionsCalled;
     await this._admit('transaction');
     // The live writes this call runs inside (an adapter that opens its own transaction) lend their count to it; a write
     // whose call has already settled (a timer it started) lends nothing, so its transaction waits for every running write.
@@ -543,14 +555,14 @@ export class RustEngine implements BrainEngine {
       this._uncount(admitted);
     }
     try {
-      return await this._openGatedTransaction(opts, run);
+      return await this._openGatedTransaction(opts, run, called);
     } finally {
       for (const admitted of lent) admitted.loans--;
       for (const admitted of lent) await this._recount(admitted);
     }
   }
 
-  private async _openGatedTransaction<T>(opts: TransactionOptions | undefined, run: (scope: RustTransactionScope) => Promise<T>): Promise<T> {
+  private async _openGatedTransaction<T>(opts: TransactionOptions | undefined, run: (scope: RustTransactionScope) => Promise<T>, called: number): Promise<T> {
     const signal = opts?.signal;
     // Every await can let another transaction take the writer, so the check that the writer is free and the claim of
     // it run with no await between them. Otherwise two transactions pass the gate together, and the second one's
@@ -578,7 +590,7 @@ export class RustEngine implements BrainEngine {
     let forceEnd!: (error: unknown) => void;
     const forced = new Promise<never>((_, reject) => { forceEnd = reject; });
     forced.catch(() => undefined);
-    this._writer = { scope, done, release, forceEnd };
+    this._writer = { scope, called, done, release, forceEnd };
     const opened = this._writerOpened;
     this._writerOpened = null;
     opened?.resolve();
@@ -593,7 +605,7 @@ export class RustEngine implements BrainEngine {
         // A forced shutdown rejects here even when the callback never returns, so transaction() always settles.
         const context = engineContext.getStore();
         const inside = { transactions: [scope, ...(context?.transactions ?? [])], writes: context?.writes ?? [] };
-        value = await Promise.race([engineContext.run(inside, () => run(scope)), forced]);
+        value = await Promise.race([transactionCallNumber.exit(() => engineContext.run(inside, () => run(scope))), forced]);
         // A nested transaction that failed and could not be rolled back alone, or whose release was refused, leaves its
         // writes in this one: it rolls back (the catch below) instead of committing them.
         if (scope.savepointRollbackFailed !== undefined) {
@@ -678,13 +690,12 @@ export class RustEngine implements BrainEngine {
    * a write queued behind an open transaction would wait as long as that transaction does, and `disconnect` would never
    * reach the forced rollback that ends it (nor release the owner lock). So while the hooks run, a transaction that is
    * still open after the shutdown wait, with a write or transaction queued behind it (here or on the owner socket), is
-   * rolled back as `disconnect` would roll it back after the hooks; the queued writes then run. The transaction that
-   * was already open when `disconnect` began gets the same bound with nothing queued, since a hook may wait for it
-   * itself; a transaction a hook opens is bounded only by the writes queued behind it. Hooks that wait on nothing a
-   * transaction holds are not bounded, as on PGLite and Postgres.
+   * rolled back as `disconnect` would roll it back after the hooks; the queued writes then run. A transaction called
+   * before `disconnect` began (`calledBefore`), open then or opened later, gets the same bound with nothing queued,
+   * since a hook may wait for it itself; a transaction a hook opens is bounded only by the writes queued behind it.
+   * Hooks that wait on nothing a transaction holds are not bounded, as on PGLite and Postgres.
    */
-  private async _endStuckWritersDuring(hooks: Promise<void>): Promise<void> {
-    const openAtStart = this._writer;
+  private async _endStuckWritersDuring(hooks: Promise<void>, calledBefore: number): Promise<void> {
     let finished = false;
     const hooksDone = hooks.then(() => { finished = true; return 'hooks' as const; });
     while (!finished) {
@@ -694,7 +705,7 @@ export class RustEngine implements BrainEngine {
         continue;
       }
       const outcome = await settleWithin(Promise.race([hooksDone, open.done.then(() => 'done' as const)]), TRANSACTION_SHUTDOWN_WAIT_MS);
-      if (outcome === 'timeout' && this._writer === open && (open === openAtStart || this._waitersOnWriter() > 0)) await this._forceEnd(open);
+      if (outcome === 'timeout' && this._writer === open && (open.called <= calledBefore || this._waitersOnWriter() > 0)) await this._forceEnd(open);
     }
   }
 
@@ -739,9 +750,14 @@ for (const [member, impl] of Object.entries(STORE_MEMBERS)) {
     configurable: true,
     writable: true,
     enumerable: false,
-    value: async function served(this: RustEngine, ...args: unknown[]): Promise<unknown> {
-      const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
-      return this._runAdmitted(member, () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args));
+    value: function served(this: RustEngine, ...args: unknown[]): Promise<unknown> {
+      const run = async () => {
+        const store = this.openStoreIfOpen(member) ?? await this.storeFor(member, args);
+        return this._runAdmitted(member, () => (impl as (this: RustEngine, brain: unknown, ...rest: unknown[]) => Promise<unknown>).call(this, store.brain, ...args));
+      };
+      // A root transaction is counted here, before any await: `disconnect` bounds the ones called before it began.
+      return !this._txScope && (member === 'transaction' || member === 'transactionDirect')
+        ? transactionCallNumber.run(++this._transactionsCalled, run) : run();
     },
   });
 }

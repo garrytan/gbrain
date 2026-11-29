@@ -297,4 +297,15 @@ describe('Rust engine writer gate', () => {
     // As on PGLite and Postgres: a setting nobody set reads null before and after.
     expect(read).toEqual({ before: [null, null], after: [null, null] });
   }, 30_000);
+
+  withAddon('disconnect ends a transaction called before it began that a stop hook waits for, even when its writer opens later', async () => {
+    const brain = await openRustBrain();
+    brains.push(brain);
+    // Called just before disconnect: the call has not opened its writer yet when disconnect begins.
+    const tx = brain.engine.transaction(async () => new Promise<never>(() => undefined));
+    tx.catch(() => undefined);
+    brain.engine.registerBeforeDisconnect(async () => { await tx.catch(() => undefined); });
+    expect(await within(brain.engine.disconnect(), 15_000)).toBe('resolved');
+    expect(await within(tx, 1_000)).toBe('rejected:engine_closed');
+  }, 30_000);
 });
