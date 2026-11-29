@@ -1082,4 +1082,86 @@ x('the seal on a dual-pool brain whose direct connections are not proven its own
       }
     }, 120_000);
   }
+
+  /**
+   * A gateway in front of the direct URL that refuses its first login with a startup FATAL 42501 (`refuseFirst`) and
+   * forwards every later one, or forwards every login but drops the connection when the client sends a message that holds
+   * `dropOn`. Plaintext only (`rewriting`): it reads the client's messages.
+   */
+  async function directGateway(o: { refuseFirst?: boolean; dropOn?: string }): Promise<{ via: (was: string) => string; logins: () => number; dropped: () => number; close: () => Promise<void> }> {
+    const target = new URL(url());
+    const open: Socket[] = [];
+    let logins = 0, dropped = 0;
+    const server = createServer((client) => {
+      const i = ++logins;
+      open.push(client);
+      client.on('error', () => undefined);
+      if (o.refuseFirst && i === 1) {
+        client.once('data', () => { // the startup message: answer it as a server refusing the login
+          const body = Buffer.from('SFATAL\0VFATAL\0C42501\0Mpermission denied for database\0\0');
+          const length = Buffer.alloc(4);
+          length.writeUInt32BE(body.length + 4);
+          client.end(Buffer.concat([Buffer.from('E'), length, body]));
+        });
+        return;
+      }
+      const up = netConnect({ host: target.hostname, port: Number(target.port || 5432) });
+      open.push(up);
+      up.on('error', () => undefined);
+      client.on('data', (c: Buffer) => {
+        if (o.dropOn && c.includes(o.dropOn)) { dropped++; client.destroy(); up.destroy(); return; }
+        up.write(c);
+      });
+      up.on('data', (c: Buffer) => client.write(c));
+      client.on('close', () => up.destroy());
+      up.on('close', () => client.destroy());
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const port = (server.address() as AddressInfo).port;
+    return {
+      via: (was) => { const u = new URL(was); u.hostname = '127.0.0.1'; u.port = String(port); return u.toString(); },
+      logins: () => logins,
+      dropped: () => dropped,
+      close: async () => { for (const sk of open) sk.destroy(); await new Promise<void>((resolve) => server.close(() => resolve())); },
+    };
+  }
+
+  rewriting(`a direct login the server refuses at startup with 42501 fails the open, even when a second login would get through${tlsSkip}`, async () => {
+    const gateway = await directGateway({ refuseFirst: true });
+    const dual = await dualTo(url(), await databaseName(), (was) => gateway.via(was));
+    try {
+      await expect(dual.executeRawDirect('SELECT 1')).rejects.toMatchObject({ code: '42501' });
+      expect(gateway.logins()).toBe(1); // no second login hid the refusal
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+    } finally {
+      await dual.disconnect();
+      await gateway.close();
+    }
+  }, 120_000);
+
+  rewriting(`a direct connection lost during the open's identity read fails the open${tlsSkip}`, async () => {
+    const gateway = await directGateway({ dropOn: 'system_identifier' });
+    const dual = await dualTo(url(), await databaseName(), (was) => gateway.via(was));
+    try {
+      await expect(dual.executeRawDirect('SELECT 1')).rejects.toThrow();
+      expect(gateway.dropped()).toBe(1); // the identity read was sent, and its connection was lost
+      expect(dual.connectionManager!.peekDirectProbe()).toBeNull();
+    } finally {
+      await dual.disconnect();
+      await gateway.close();
+    }
+  }, 120_000);
+
+  rewriting(`a direct open where nothing is refused still opens through the same gateway and records its probe${tlsSkip}`, async () => {
+    const gateway = await directGateway({});
+    const dual = await dualTo(url(), await databaseName(), (was) => gateway.via(was));
+    try {
+      expect(await dual.executeRawDirect<{ one: number }>('SELECT 1 AS one')).toEqual([{ one: 1 }]);
+      expect(gateway.logins()).toBe(1);
+      expect(dual.connectionManager!.peekDirectProbe()).toMatchObject({ pid: expect.any(Number), systemIdentifier: expect.any(String) });
+    } finally {
+      await dual.disconnect();
+      await gateway.close();
+    }
+  }, 120_000);
 });
