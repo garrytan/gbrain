@@ -471,12 +471,17 @@ Slice g0 (coordinator ruling EMBER-L3-a1-guards) took 26 of the 27 group-A rows 
 (served/remote-arg-scope.ts, `test/rust-served-arg-scope.serial.test.ts` on both served routes). For a remote caller the
 server sets each member's page privacy flag to true (the caller's own page policy), a fact read's visibility to what an
 in-process remote caller sends, an inbound-link read's origin rule to same-source (as a remote entity card sends in
-process), and a brief read's page policy `none` to `caller`. It narrows the sources to the claim's
-grant, leaves out a source, ref or target outside the grant, and drops a page id the caller may not read. A call that
-names no granted source, or no ref or id that is left, answers the member's empty answer (not an error) and reads
-nothing. `listRelationshipNoteRows` keeps its row: the server keeps only granted subjects and sets the page policy, but
-the store read does not filter a relationship's target by source, so a granted subject's relationship to a page in
-another source still names that page. The row leaves when the store read takes the caller's target sources. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
+process), and a brief read's page policy `none` to `caller`. An inbound-link read of a target the caller may not read
+answers nothing. It narrows the sources to the claim's
+grant, leaves out a source, ref or target outside the grant, and drops a page id or relationship-note subject the caller
+may not read. A call that names no granted source, or no ref or id that is left, answers the member's empty answer (not
+an error) and reads nothing: that answer is the value the store gives for a scope that reads no page, so a member never
+runs with an empty source list, which some members read as every source. The one exception is the link-target list of a
+record read (`referrerSources`): both stores read an empty list as no source, so its readable pages still answer their
+status. The page check and the member's own read are two reads: a page whose readers change between them is answered as
+the check saw it. `listRelationshipNoteRows` keeps its row: the server keeps only granted and readable subjects and sets
+the page policy, but the store read does not filter a relationship's target by source, so a granted subject's
+relationship to a page in another source still names that page. The row leaves when the store read takes the caller's target sources. The A1 guard slices name two losses, both fail-closed: on a brain whose operator relaxed privacy for remote
 reads, these members answer less than `get_page` does (they keep the caller's own page policy); and a filtered prefix scan can return fewer rows than its limit (no group-A member is a
 prefix scan). `readPageHiddenFromCaller` keeps the policy part the client chose (`read` or `access`) and
 answers hidden for a source outside the grant; within the grant it still tells its caller whether a page it may not read
