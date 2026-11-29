@@ -21,6 +21,12 @@
  *    and its callback never runs.
  *  - A write inside a read-only transaction rejects with SQLSTATE 25006 and the member's name, as on Postgres, and
  *    writes nothing. Before the fix it rejected with the store's own code, which callers that look for 25006 missed.
+ *  - A write a nested transaction's callback left pending is rolled back with it, and a parent write made while a
+ *    nested transaction is open waits for it, as on PGLite, so that nested transaction's rollback never takes it. Before
+ *    the fixes the first committed with the parent and the second was lost.
+ *  - Rolling back a nested transaction leaves a trust setting nobody set reading null. Before the fix it read ''.
+ *  - `disconnect` bounds a transaction called before it began even when that transaction's writer opens after, while a
+ *    stop hook waits for it. Before the fix `disconnect` and the owner lock waited forever.
  *
  * The test needs the addon `bun run rust:build` writes and skips without it. GBRAIN_TEST_REQUIRE_RUST_ADDON=1 makes a
  * missing addon an error: the rust-store lane in .github/workflows/rust-engine.yml sets it and fails when no test ran,
