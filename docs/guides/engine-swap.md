@@ -35,7 +35,8 @@ status --json` prints for this brain; with no shadow for it, the verdict is `NOT
   sets, by name only. A definition the plan could not read is marked `unread: "read_failed"` in the JSON plan and
   "unreadable, names unknown" in the text plan; it is not listed as setting none, so read it yourself;
 - the free disk space where the brain lives;
-- a plan hash that binds the verdict, each criterion's state and the routes, and ignores the time and the free space.
+- a plan hash that binds the verdict, each criterion's state, the routes and the readiness policy in force (an override
+  applying or expiring changes it), and ignores the time and the free space.
 
 Two plan items wait for the run's machinery, and the plan names them instead of guessing:
 
@@ -52,7 +53,9 @@ Two plan items wait for the run's machinery, and the plan names them instead of 
 The plan reads the shadow status (`gbrain engine shadow status --json`). A missing or malformed field is `missing`,
 never a pass. With no shadow running, every criterion is `missing`.
 
-1. At least 14 days of shadowing in the epoch, follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
+1. At least 14 days of shadowing in the epoch (a dated override can lower this: until the end of 2026-12-08 PST, 5 days count
+   for a brain without managed storage; the swap report prints the minimum in force and its source under this criterion, and `gbrain engine shadow status` and `gbrain engine shadow report` use the same minimum for their earliest READY date and time, in UTC, rounded up to the next minute (when rounding up would reach the override's expiry, they print the exact time to the millisecond instead, since the brain is not ready at the expiry, and name the time the override ends); when `start`
+   recorded managed storage, they label a shortened date "applies only to brains without managed mode"), follower lag p99 under 60 s (a write the follower rechecks table by table counts from its commit to the reconcile pass that settles its table), three consecutive clean reconcile passes,
    the newest of which finished under 24 hours ago (`reconcile.last_clean_full_pass_at`; only a finished clean full
    pass counts, never a carried seal or a half-done pass, and a status without the field is `missing`), no unseeded gap
    rows, and a follower that is caught up. "Caught up" needs the follower's current lag, queue depth
@@ -203,7 +206,8 @@ Every refusal leaves the current engine in charge and writes nothing. The `reaso
 
 The brain uses managed storage (`persistence_brain.enabled` is true). The Rust engine never holds managed storage, so
 the cutover could not carry it and would fail after writes are fenced. This is checked before the refresh journal and
-before any readiness criterion. Needs the user's decision: keep the brain on its current engine, or turn managed
+before any readiness criterion, and again after the wait for a settled shadow status, so managed storage turned on
+during that wait still refuses. Needs the user's decision: keep the brain on its current engine, or turn managed
 storage off for it first. There is no override. A persistence state that is missing or malformed refuses with
 `storage_error` instead; it never reads as unmanaged.
 
@@ -214,6 +218,18 @@ A worktree refresh (`gbrain sources refresh`) is draining, fenced, merged, synci
 engine does not resume a refresh, so a carried row would fence its sources for good. This is checked before any
 readiness criterion. Fix: `gbrain sources refresh <source> --resume` for each listed source (abandoning one with
 `--abandon` needs the user), then read the plan again. Retry once per refresh.
+
+<a id="evidence_epoch_changed"></a>
+### `evidence_epoch_changed`
+
+A new shadow evidence epoch opened while the plan was read. The plan reads the shadow status, checks the storage mode
+again, then reads the epoch id from the shadow's epoch file: the status is a file and the storage mode is a database
+row, so no single snapshot covers both. That last read is synchronous, so the plan awaits nothing between the check
+and the verdict. Another process is not locked out. Another Postgres session can turn on managed storage between
+the final storage-mode check and the verdict, and the plan does not see it (a known gap, recorded as a ruled note on
+this release). A follow-up due Dec 4, 2026 closes it with a lock shared with storage activation. A different epoch id means the evidence the plan read no longer counts, so the plan refuses
+instead of judging the old epoch. Retryable: read the plan again right away, up to 3 times; if the epoch keeps
+changing, report it. Nothing was written.
 
 <a id="no_shadow"></a>
 ### `no_shadow`
