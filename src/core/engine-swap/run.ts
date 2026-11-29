@@ -62,6 +62,8 @@ export interface SwapRunDeps {
   prober: RouteProber;
   /** A plan with a served destination: the probe token the brain server check presents (probe-token.ts). */
   probeCredential?: ProbeCredential;
+  /** The brain server the plan bound for the probe; `startRecord` writes it into the record, which a resume reads back. */
+  probeTarget?: { listen: string; expectedBrainId: string } | null;
   /**
    * The Rust store fence call (read, install or accept for this run). Production goes through the store's owner (a
    * brain server or the shadow child), or opens the store when none runs (engine-swap.ts `defaultStoreFence`); unset,
@@ -137,6 +139,7 @@ export function startRecord(deps: SwapRunDeps, planHash: string, policyHash: str
     version: 1, run_id: randomUUID(), plan_hash: planHash, policy_hash: policyHash,
     brain: { key: deps.brainKey, engine: String(deps.primary.kind), database_path: String(deps.config.database_path ?? '') },
     rust_store: deps.rustStore, shadow_dir: deps.shadowDir, state: 'planned', started_at: at, updated_at: at, error: null,
+    probe_target: deps.probeTarget ? { listen: deps.probeTarget.listen, expectedBrainId: deps.probeTarget.expectedBrainId, plan_hash: planHash } : null,
   };
   writeSwapRecord(deps.recordPath, record, deps.fs ?? REAL_FS);
   return record;
