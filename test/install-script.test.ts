@@ -41,6 +41,7 @@ let root: string;
 let files: Record<string, Buffer>;
 let server: ReturnType<typeof Bun.serve>;
 let attestCalls = 0;
+let bearerCalls = 0;
 
 function statement(name: string, digest: string, builder: string, reordered = false): string {
   if (reordered) {
@@ -87,6 +88,7 @@ beforeAll(() => {
       const at = path.match(/^\/attest\/sha256:([0-9a-f]{64})$/);
       if (at) {
         attestCalls++;
+        if (req.headers.get('authorization')?.startsWith('Bearer ')) bearerCalls++;
         const digest = at[1]!;
         if (mode.refuseToken && req.headers.get('authorization')) return new Response('{"message":"Bad credentials"}', { status: 401 });
         if (mode.attest === 'rate-limited') return new Response('{"message":"API rate limit exceeded"}', { status: 403 });
@@ -198,6 +200,24 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     expect(readFileSync(join(shim, 'argv.log'), 'utf8')).not.toContain('not-a-real-token');
   });
 
+  test('a token never goes to a look-alike loopback URL whose real host comes after userinfo', async () => {
+    mode = { archive: false, raw: true, attest: 'ok' };
+    const before = bearerCalls;
+    const r = await run(['--json', '--no-init'], { env: { GH_TOKEN: 'not-a-real-token', GBRAIN_INSTALL_ATTESTATION_API: `http://127.0.0.1:1@127.0.0.1:${server.port}/attest` } });
+    expect(r.code).toBe(0);
+    expect(bearerCalls - before).toBe(0);
+  });
+
+  test('a directory where the binary belongs is refused, and nothing is moved into it', async () => {
+    mode = { archive: false, raw: true, attest: 'ok' };
+    const home = mkdtempSync(join(root, 'home-'));
+    mkdirSync(join(home, 'bin', 'gbrain'), { recursive: true });
+    const r = await sh(['bash', SCRIPT, '--prefix', join(home, 'bin'), '--json', '--no-init'], envFor(home));
+    expect(r.code).toBe(24);
+    expect(JSON.parse(r.stdout.trim())).toMatchObject({ ok: false, code: 'prefix_not_writable' });
+    expect(existsSync(join(home, 'bin', 'gbrain', 'gbrain'))).toBe(false);
+  });
+
   test('an attestation with other key order, whitespace and extra subjects still verifies', async () => {
     mode = { archive: false, raw: true, attest: 'reordered' };
     const r = await run(['--json', '--no-init']);
@@ -306,5 +326,21 @@ describe.skipIf(TARGET === null)('scripts/install.sh', () => {
     const un = await sh(['bash', SCRIPT, '--prefix', join(r.home, 'bin'), '--uninstall', '--json'], envFor(r.home));
     expect(un.code).toBe(0);
     expect(existsSync(r.bin)).toBe(false);
+  });
+});
+
+describe('scripts/install.sh network bounds and published command', () => {
+  test('every curl call has a total time limit, so a stalled server cannot hang an unattended install', () => {
+    const script = readFileSync(SCRIPT, 'utf8');
+    const calls = script.split('\n').filter(l => !l.trimStart().startsWith('#') && /\bcurl -/.test(l));
+    expect(calls.length).toBeGreaterThanOrEqual(4);
+    for (const line of calls) expect(line).toContain('--max-time');
+    expect(script).toContain('--speed-limit');
+  });
+
+  test('the README downloads the installer to a file before running it, so a failed fetch fails loudly', () => {
+    const readme = readFileSync(join(import.meta.dir, '..', 'README.md'), 'utf8');
+    expect(readme).not.toMatch(/install\.sh \| (ba)?sh/);
+    expect(readme).toContain('scripts/install.sh -o "$f" && bash "$f"');
   });
 });

@@ -232,7 +232,7 @@ test/import-calls.test.ts	operations filter guard	1	exec-scan
 test/import-private-hold-callers-7897.test.ts	import entry points hold a non-canonical private request (#7897)	2	readFileSync
 test/init-mode-picker.test.ts	cost matrix: newest models, priced from model-pricing	6	readFileSync
 test/install-no-postinstall.test.ts	GST-2732: installing gbrain runs no lifecycle script	2	readFileSync
-test/install-script.test.ts	(file-level)	12	readFileSync
+test/install-script.test.ts	scripts/install.sh network bounds and published command	2	readFileSync
 test/integrations-install.test.ts	installRecipeIntoHostRepo — happy path	6	readFileSync
 test/integrations.test.ts	CLI integration	3	source-surface-helper
 test/jobs-embed-background-parity.serial.test.ts	embed job background parity (D7)	2	readFileSync,source-surface-helper

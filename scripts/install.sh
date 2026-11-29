@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # gbrain one-line installer.
 #
-#   curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh | bash
+#   f="$(mktemp)" && curl -fsSL https://raw.githubusercontent.com/garrytan/gbrain/stable/scripts/install.sh -o "$f" && bash "$f"
 #
 # Installs the gbrain release binary for darwin-arm64 or linux-x64 (glibc) into ~/.local/bin (or --prefix), then
 # creates a keyless local brain (PGLite, no embedding provider) unless one exists; with --setup, gbrain setup
@@ -132,7 +132,7 @@ if printf 'YQ==' | base64 -d >/dev/null 2>&1; then b64d() { base64 -d; }; else b
 if [ -n "$want" ]; then
   case "$want" in v*) tag="$want" ;; *) tag="v$want" ;; esac
 else
-  latest="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "$RELEASES/latest" 2>/dev/null)" || fail 21 download_failed "could not reach $RELEASES/latest" 'check your network, then run this again'
+  latest="$(curl -fsSLI --connect-timeout 20 --max-time 60 -o /dev/null -w '%{url_effective}' "$RELEASES/latest" 2>/dev/null)" || fail 21 download_failed "could not reach $RELEASES/latest" 'check your network, then run this again'
   tag="${latest##*/}"
 fi
 printf '%s' "$tag" | grep -Eq '^v[0-9]+(\.[0-9]+){2,3}$' || fail 21 download_failed "could not read a release version (got '$tag')" 'pass --version v<version> from https://github.com/garrytan/gbrain/releases'
@@ -144,7 +144,7 @@ mkdir -p "$prefix" 2>/dev/null && [ -w "$prefix" ] || fail 24 prefix_not_writabl
 tmp="$(mktemp -d "$prefix/.gbrain-install.XXXXXX" 2>/dev/null)" || fail 24 prefix_not_writable "cannot create a staging directory in $prefix" 'pass --prefix with a directory you own'
 
 if [ -t 2 ] && [ "$json" = 0 ]; then progress='-#'; else progress='-sS'; fi
-fetch() { curl -fL --retry 2 --connect-timeout 20 "$progress" -o "$2" "$1"; }
+fetch() { curl -fL --retry 2 --connect-timeout 20 --max-time 1800 --speed-limit 1024 --speed-time 60 "$progress" -o "$2" "$1"; }
 
 # attested FILE NAME: 0 when the file's SHA-256 is a subject named NAME of a SLSA provenance statement from BUILDER,
 # 22 when the attestation API gave no answer, 23 when it answered without one. A token only goes to GitHub (or a
@@ -154,13 +154,13 @@ attested() {
   code=''
   printf '%s' "$digest" | grep -Eq '^[0-9a-f]{64}$' || return 23
   token=''
-  case "$ATTEST_API" in "$GITHUB_ATTEST_API"|http://127.0.0.1:*) token="${GH_TOKEN:-${GITHUB_TOKEN:-}}" ;; esac
+  if [ "$ATTEST_API" = "$GITHUB_ATTEST_API" ] || printf '%s' "$ATTEST_API" | grep -Eq '^http://127\.0\.0\.1:[0-9]+(/[^@]*)?$'; then token="${GH_TOKEN:-${GITHUB_TOKEN:-}}"; fi
   for auth in yes no; do
     if [ "$auth" = yes ]; then
       [ -n "$token" ] || continue
-      code="$(curl -sS -o "$tmp/attestations.json" -w '%{http_code}' --connect-timeout 20 -H 'Accept: application/vnd.github+json' -H @<(printf 'Authorization: Bearer %s\n' "$token") "$ATTEST_API/sha256:$digest" 2>/dev/null)"
+      code="$(curl -sS -o "$tmp/attestations.json" -w '%{http_code}' --connect-timeout 20 --max-time 60 -H 'Accept: application/vnd.github+json' -H @<(printf 'Authorization: Bearer %s\n' "$token") "$ATTEST_API/sha256:$digest" 2>/dev/null)"
     else
-      code="$(curl -sS -o "$tmp/attestations.json" -w '%{http_code}' --connect-timeout 20 -H 'Accept: application/vnd.github+json' "$ATTEST_API/sha256:$digest" 2>/dev/null)"
+      code="$(curl -sS -o "$tmp/attestations.json" -w '%{http_code}' --connect-timeout 20 --max-time 60 -H 'Accept: application/vnd.github+json' "$ATTEST_API/sha256:$digest" 2>/dev/null)"
     fi
     [ "$code" = 200 ] && break
   done
@@ -192,6 +192,8 @@ verify() {
 
 # reports_version FILE: the binary exits 0 and its --version names exactly this release.
 reports_version() { out="$("$1" --version 2>/dev/null)" || return 1; [ "${out##* }" = "$version" ]; }
+
+[ -d "$bin" ] && fail 24 prefix_not_writable "$bin is a directory, so gbrain cannot be installed there" 'move that directory away, or pass --prefix with another directory'
 
 via=''
 if [ -x "$bin" ] && [ -z "$want" ] && attested "$bin" "$asset" && reports_version "$bin"; then
