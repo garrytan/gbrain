@@ -43,6 +43,9 @@ import { engineStallProbe } from '../src/core/persistence/sync-drain.ts';
 import { retireOrphanSliceRecords } from '../src/core/persistence/sync-cursor-key.ts';
 import { resolveSlugRootMode } from '../src/core/sync-anchor.ts';
 import { eachStoredTimelineRow } from '../src/core/timeline-extract.ts';
+import { CONNECTOR_SYNC_STATEMENTS } from '../src/core/engine-sql/managed-connector-statements.ts';
+import { emptyConnectorState, readManagedConnectorState, writeManagedConnectorState } from '../src/core/persistence/connector-state.ts';
+import { sourceCanonicalGit } from '../src/core/persistence/git-door.ts';
 
 const refusal = (run: () => Promise<unknown>) => run().then(() => null, (e: { code?: string; detail?: unknown }) => ({
   code: e?.code ?? String(e), member: /member=(\w+)/.exec(String(e?.detail ?? ''))?.[1] ?? null, capability: /capability=(\w+)/.exec(String(e?.detail ?? ''))?.[1] ?? null }));
@@ -201,6 +204,20 @@ describe.skipIf(!rustArmRequested())('an engine without the managed_persistence 
       expect(Object.values(out).every(value => JSON.stringify(value) === JSON.stringify(RAW))).toBe(true);
       expect(Object.keys(out).length).toBe(names.length + reads.length + 5);
       expect(await engine.getPage('notes/alice-example', { sourceId: 'work' })).toBeNull();
+    }), 120_000);
+
+  test('the managed connector statements (row 70) and their callers refuse as the executeRaw they replaced did; no state row appears', () =>
+    withEnv({ GBRAIN_HOME: home, DATABASE_URL: undefined, GBRAIN_DATABASE_URL: undefined }, async () => {
+      expect(engine.capabilities.has('managed_persistence')).toBe(false);
+      const out: Record<string, unknown> = {};
+      for (const name of Object.keys(CONNECTOR_SYNC_STATEMENTS) as SyncStatementName[]) out[name] = await refusal(() => engine.runSyncStatement(name, ['x', 'y', 'z', 'w', 'v', 'u']));
+      const incarnation = '00000000-0000-4000-8000-000000000001';
+      out.readState = await refusal(() => readManagedConnectorState(engine, 'work', incarnation));
+      out.writeState = await refusal(() => writeManagedConnectorState(engine, 'work', incarnation, emptyConnectorState()));
+      out.strict = await refusal(() => sourceCanonicalGit(engine, 'work'));
+      out.strictShared = await refusal(() => sourceCanonicalGit(engine, 'work', true));
+      expect(Object.entries(out).filter(([, value]) => JSON.stringify(value) !== JSON.stringify(RAW))).toEqual([]);
+      expect(Object.keys(out).length).toBe(Object.keys(CONNECTOR_SYNC_STATEMENTS).length + 4);
     }), 120_000);
 
   test('a page with a source_path in a source-root source below its repository root is refused as before, and nothing is written', () =>

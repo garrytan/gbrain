@@ -155,7 +155,7 @@ disconnect	lifecycle	yes	3	yes	yes	yes	serves
 reconnect	lifecycle	yes	1	no	yes	yes	serves
 initSchema	lifecycle	yes	4	yes	yes	yes	serves
 holdSchemaMigrationLock	lifecycle	yes	1	no	n/a:postgres-only	yes	serves
-transaction	lifecycle	yes	419	no	yes	yes	serves
+transaction	lifecycle	yes	420	no	yes	yes	serves
 transactionDirect	lifecycle	yes	30	no	yes	yes	serves
 registerBeforeDisconnect	lifecycle	yes	2	no	yes	yes	serves
 withReservedConnection	lifecycle	yes	1	no	yes	yes	refuses:raw_sql
@@ -200,7 +200,7 @@ listRestrictedIdentityMembers	pages	yes	1	no	yes	yes	serves
 applyIdentityDecisions	pages	yes	12	no	yes	yes	serves
 listAllPageRefs	pages	yes	5	yes	yes	yes	serves
 listAllSources	pages	yes	28	no	yes	yes	serves
-updateSourceConfig	pages	yes	23	no	yes	yes	serves
+updateSourceConfig	pages	yes	24	no	yes	yes	serves
 renameSource	pages	yes	1	no	yes	yes	serves
 readFederationExposedPages	pages	yes	1	no	yes	yes	serves
 getSource	pages	yes	45	no	yes	yes	serves
@@ -985,8 +985,8 @@ readAccessTokenWriteGrant	persistence_journal	yes	4	no	yes	yes	serves
 shareLockWriteCredential	persistence_journal	yes	1	no	yes	yes	serves
 readCounterRows	persistence_journal	yes	16	no	yes	yes	serves
 readAdmissionRate	persistence_journal	yes	3	no	yes	yes	serves
-lockPersistenceCounters	persistence_journal	yes	113	no	yes	yes	serves
-insertWriteRequest	persistence_journal	yes	148	no	yes	yes	serves
+lockPersistenceCounters	persistence_journal	yes	114	no	yes	yes	serves
+insertWriteRequest	persistence_journal	yes	149	no	yes	yes	serves
 insertWriteRequestGroup	persistence_journal	yes	2	no	yes	yes	serves
 readOwnerHostBinding	persistence_journal	yes	1	no	yes	yes	serves
 stampWriteClaim	persistence_journal	yes	62	no	yes	yes	serves
@@ -1266,9 +1266,9 @@ readImageSealProbe	entity_reads	yes	1	no	yes	yes	serves
 readPageChunkerVersion	entity_reads	yes	2	no	yes	yes	serves
 readPrefixAnchoredPages	entity_reads	yes	2	no	yes	yes	serves
 readTextMentionPages	entity_reads	yes	2	no	yes	yes	serves
-acquireCycleLock	cycle_locks	yes	19	no	yes	yes	serves
+acquireCycleLock	cycle_locks	yes	20	no	yes	yes	serves
 refreshCycleLock	cycle_locks	yes	2	no	yes	yes	serves
-releaseCycleLock	cycle_locks	yes	2	no	yes	yes	serves
+releaseCycleLock	cycle_locks	yes	3	no	yes	yes	serves
 readCycleLocks	cycle_locks	yes	15	no	yes	yes	serves
 deleteCycleLock	cycle_locks	yes	1	no	yes	yes	serves
 deleteCycleLockIfStale	cycle_locks	yes	1	no	yes	yes	serves
@@ -1604,7 +1604,7 @@ listWithdrawalSlugs	facts_purge	yes	5	no	yes	yes	serves
 expireFactsByWithdrawal	facts_purge	yes	9	no	yes	yes	serves
 insertFactPurge	facts_purge	yes	32	no	yes	yes	serves
 insertTakePurge	facts_purge	yes	16	no	yes	yes	serves
-upsertPagePurges	facts_purge	yes	7	no	yes	yes	serves
+upsertPagePurges	facts_purge	yes	8	no	yes	yes	serves
 expireFactsOfGonePages	facts_purge	yes	1	no	yes	yes	serves
 readPurgeSourceLocalPath	facts_purge	yes	2	no	yes	yes	serves
 listGitEffectsCarryingReason	facts_purge	yes	1	no	yes	yes	serves
@@ -2158,7 +2158,7 @@ topologyStore	write_misc	yes	9	no	yes	yes	serves
 refreshStore	write_misc	no	0	no	-	-	-
 groupPublishStore	write_misc	no	0	no	-	-	-
 manualLinkStore	write_misc	no	0	no	-	-	-
-runSyncStatement	write_misc	yes	8	no	yes	yes	serves
+runSyncStatement	write_misc	yes	13	no	yes	yes	serves
 listAppliedPolicyRevisions	write_misc	yes	6	no	yes	yes	serves
 readLiveMember	write_misc	yes	13	no	yes	yes	serves
 readFolderAccess	write_misc	yes	13	no	yes	yes	serves

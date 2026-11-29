@@ -97,6 +97,7 @@ mod lane_head;
 mod lane_head_tests;
 #[cfg(test)]
 mod lease_order_tests;
+mod managed_connector_store;
 mod managed_sync_run_store;
 mod managed_sync_status;
 mod managed_sync_store;

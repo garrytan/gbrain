@@ -32,6 +32,7 @@ import { isTerminal, type WriteRequest } from './model.ts';
 import { databaseOnlyPublication, prepareFileTarget, preparePrivateTransition } from './page-prepare.ts';
 import { materializedSnapshot } from './segmented-apply.ts';
 import { sourceCanonicalGit } from './git-door.ts';
+import { SYNC_STATEMENTS, syncRows, type SyncStatementName, type SyncStatementOptions } from '../engine-sql/managed-sync-store.ts';
 import { isPrivacyPrivatePage } from '../search/private-visibility.ts';
 import { assertPhysicalRoot } from './physical-root.ts';
 import type { PageSnapshot } from '../page-state/types.ts';
@@ -74,17 +75,15 @@ export const connectorWaitBudget = { ms: CONNECTOR_WAIT_BUDGET_MS };
 const WAIT_RESERVE_MS = 1_000;
 const COMMIT_GRACE_MS = 1_000;
 const ITEM_WAIT_MS = 5_000;
-const LEASE_SQL = `SELECT id FROM gbrain_cycle_locks
-      WHERE id=$1 AND acquisition_token=$2::uuid AND extract(epoch from acquired_at)::text=$3
-        AND ttl_expires_at>now() FOR SHARE`;
-const SOURCE_SQL = 'SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1';
 /**
  * #9990: plain reads of rows that stay put for a whole run (the lease, the source row, the owner binding, the writer
  * grant, the mirror and slug-root modes), which one connector call (a page read, an import, a delete) used to send up to
  * nine times each; far from the database that was most of an item's cost. Admission and publication re-check them under
  * their locks.
  */
-const CALL_STABLE_READS = new Set([LEASE_SQL, SOURCE_SQL, WORKTREE_BINDING_SQL]
+const CALL_STABLE_NAMES: ReadonlySet<SyncStatementName> = new Set(['connector_lease', 'connector_source_row']);
+/** The same reads as SQL text: PGLite and Postgres send a named statement's text through the call view's `executeRaw`. */
+const CALL_STABLE_READS = new Set([...[...CALL_STABLE_NAMES].map(name => SYNC_STATEMENTS[name].sql), WORKTREE_BINDING_SQL]
   .map(sql => sql.replace(/\s+/g, ' ').trim()));
 const FORGET_CALL_READS = Symbol('forgetCallReads');
 /** `engine` for one connector call: each read in CALL_STABLE_READS is sent once for the call; every other statement goes through. */
@@ -111,6 +110,10 @@ function callReads(engine: BrainEngine): BrainEngine {
       }
       return rows.then(found => structuredClone(found));
     };
+    // A Rust brain answers the named statements by name (syncRows -> runSyncStatement): the call-stable ones once per call too.
+    if (key === 'runSyncStatement') return (name: SyncStatementName, params?: readonly unknown[], opts?: SyncStatementOptions) =>
+      !CALL_STABLE_NAMES.has(name) || opts?.signal ? target.runSyncStatement(name, params, opts)
+        : once(JSON.stringify(['runSyncStatement', name, params ?? null]), () => target.runSyncStatement(name, params, opts)).then(rows => structuredClone(rows));
     // The typed form of the local writer read master memoized as a statement (authority.ts `sharedWriterRow`): once per call, a missing row read again.
     if (key === 'readLocalWriterRow') return sharedWriterRow(target, typedReads, once);
     // The typed forms of the owner binding, mirror-mode and slug-root-mode reads master memoized as statements
@@ -125,6 +128,8 @@ function callReads(engine: BrainEngine): BrainEngine {
     return typeof value === 'function' ? value.bind(target) : value;
   } }), engine);
 }
+/** The per-call view, for the parity test that counts what one call sends (test/engine-parity/connector-statements-on-rust.test.ts). */
+export { callReads as connectorCallView };
 
 /**
  * #6831: the pages guard refused this connector item because its content matches a page purge tombstone. That is the
@@ -353,7 +358,7 @@ export async function beginConnectorSync(engine: BrainEngine, sourceId: string, 
     `Connector credentials stay on the brain host, so ${sourceId} syncs only from the gbrain CLI there: gbrain sync --source ${sourceId}. Ask the brain host's operator to run it.`,
     { fix: { ...connectorSyncFix(sourceId, 'Only the trusted local CLI on the brain host can read connector credentials.'), actor: 'host_admin',
       user_message: `The ${connector} connector source ${sourceId} has to sync on the machine that hosts the brain. Please ask whoever runs it to run the command shown there.` } });
-  const [source] = await engine.executeRaw<ConnectorSource>('SELECT incarnation,archived,local_path,config FROM sources WHERE id=$1', [sourceId]);
+  const [source] = await syncRows<ConnectorSource>(engine, 'connector_source_row', [sourceId]);
   if (!source || source.archived) throw opError('source_changed', 'The connector source is not active.',
     `Source ${sourceId} is missing or archived, so nothing was synced. Check it in gbrain sources list --json; an archived connector source syncs again only after gbrain sources restore ${sourceId}.`,
     { fix: { argv: ['gbrain', 'sources', 'list', '--json'], consent: [], actor: 'agent', why: 'Lists every source with its archived state.', requires_exclusive: false } });
@@ -525,7 +530,7 @@ export class ManagedConnectorSync {
     if (!this.lease) return;
     this.lease.signal.throwIfAborted();
     const { handle } = this.lease;
-    const [owned] = await engine.executeRaw(LEASE_SQL, [handle.id, handle.acquisitionToken, handle.acquiredAt]);
+    const [owned] = await syncRows(engine, 'connector_lease', [handle.id, handle.acquisitionToken, handle.acquiredAt]);
     if (!owned) throw new LockStolenError(handle.id);
     this.lease.signal.throwIfAborted();
   }
@@ -550,16 +555,13 @@ export class ManagedConnectorSync {
     this.outstandingCap = Math.max(1, Math.min(90, limits.principalOutstanding - 10));
     this.intentByteCap = Math.max(1024 ** 2, Math.floor(Math.min(limits.principalIntentBytes, PERSISTENCE_IPC_MAX_BYTES) / 2));
     this.connectorState = await readManagedConnectorState(this.engine, this.sourceId, this.source.incarnation);
-    this.hasPagePurges = (await this.engine.executeRaw('SELECT 1 FROM page_purges WHERE source_id=$1 LIMIT 1', [this.sourceId])).length > 0;
+    this.hasPagePurges = (await syncRows(this.engine, 'source_has_page_purges', [this.sourceId])).length > 0;
     await this.resolvePendingSet();
-    const rows = await this.engine.executeRaw<StoredCheckpoint>(`SELECT fingerprint,completed_keys,extract(epoch from updated_at)::float8 AS at
-      FROM op_checkpoints WHERE op='managed-connector' AND fingerprint=ANY($1::text[])`, [this.checkpointKeys]);
+    const rows = await syncRows<StoredCheckpoint>(this.engine, 'connector_checkpoints', [this.checkpointKeys]);
     const stable = rows.find(row => row.fingerprint === this.checkpointKey) ?? null;
     this.checkpointRow = stable?.completed_keys ?? [];
     this.checkpoint = resumeCheckpoint(stable, rows.filter(row => row.fingerprint !== this.checkpointKey));
-    const pointers = await this.engine.executeRaw<{ completed_keys: ConnectorRetry[] }>(`SELECT completed_keys FROM op_checkpoints
-      WHERE op='managed-connector-retry' AND completed_keys->0->>'checkpointKey'=ANY($1::text[])
-      AND completed_keys->0->>'principalId'=$2 AND completed_keys->0->>'principalKind'=$3`,
+    const pointers = await syncRows<{ completed_keys: ConnectorRetry[] }>(this.engine, 'connector_retry_pointers',
     [this.checkpointKeys, this.authority.writer.principal.id, this.authority.writer.principal.kind]);
     this.retryApprovals = new Map(pointers.map(row => [row.completed_keys[0].baseRequestId, row.completed_keys[0].requestId]));
   }
@@ -573,7 +575,7 @@ export class ManagedConnectorSync {
   private async resolvePendingSet(): Promise<void> {
     for (const entry of this.connectorState.pending) {
       // By source incarnation, not the current principal: a replaced writer registration must not orphan the ledger.
-      let [row] = await this.engine.executeRaw<WriteRequest>('SELECT * FROM persistence_requests WHERE request_id=$1::uuid AND source_id=$2 AND source_incarnation=$3::uuid',
+      let [row] = await syncRows<WriteRequest>(this.engine, 'request_by_request_source',
         [entry.requestId, this.sourceId, this.source.incarnation]);
       if (!row) { this.carried.push(entry); continue; }
       if (row && entry.itemRef === CHECKPOINT_SLUG && !isTerminal(row)) row = await this.budgetedWait(row, connectorWaitBudget.ms);
@@ -647,7 +649,7 @@ export class ManagedConnectorSync {
   private async validate(engine: BrainEngine, slug: string): Promise<WorktreeBinding | null> {
     await this.assertLease(engine);
     await validateSyncAuthority(engine, this.authority, slug);
-    const [source] = await engine.executeRaw<ConnectorSource>(SOURCE_SQL, [this.sourceId]);
+    const [source] = await syncRows<ConnectorSource>(engine, 'connector_source_row', [this.sourceId]);
     if (!source || source.archived || source.incarnation !== this.source.incarnation || source.local_path !== this.source.local_path ||
         source.config.kind !== this.connector || connectorIdentity(this.connector, source.config, source.local_path).digest !== this.identity.digest) {
       throw opError('source_changed', 'The connector source changed during the sweep.',
