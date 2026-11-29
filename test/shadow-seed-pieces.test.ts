@@ -285,6 +285,125 @@ describe('crash accounting', () => {
   });
 });
 
+describe('crash recovery receipts', () => {
+  class Crash extends Error {}
+
+  /** A seed run whose store replaceInterval calls are recorded. */
+  async function seedCounting(dir: string, extra: Partial<PieceSeedOptions>) {
+    const store = await open(dir);
+    const replays: number[] = [];
+    const real = store.replaceInterval.bind(store);
+    store.replaceInterval = async (...a: Parameters<typeof real>) => { replays.push(a[5].length); return await real(...a); };
+    try {
+      const res = await runPieceSeed(primary, store, opts(dir, extra));
+      const relations = Object.keys(res.record.relations).filter(r => !res.record.relations[r]!.absent);
+      return { ...res, replays, digests: await storeDigests(store, res.record.seed_id, relations) };
+    } finally {
+      await store.close();
+    }
+  }
+
+  /** Crashes right after the `n`th committed pages call; returns the crashed call's interval (ids after `before`, up to `last`). */
+  async function crashAtPagesCall(dir: string, seedId: string, n: number): Promise<{ ids: number[] }> {
+    let calls = 0;
+    await expect(seedOnce(dir, { seedId, faults: { afterImport: r => { if (r === 'pages' && ++calls === n) throw new Crash('kill'); } } })).rejects.toBeInstanceOf(Crash);
+    const read = readSeedProgress(dir, null, { keep: true });
+    if (read.kind !== 'ok' || !read.progress.intent) throw new Error('no intent');
+    const { cursor_before, last_key } = read.progress.intent;
+    const rows = await primary.executeRaw<{ id: number }>(`SELECT id FROM pages WHERE id > $1 AND id <= $2 ORDER BY id`, [Number(cursor_before?.[0] ?? 0), Number(last_key[0])]);
+    return { ids: rows.map(r => Number(r.id)) };
+  }
+
+  withAddon('a second crash after the replay committed, with the interval\'s first row deleted, still settles on the next run', async () => {
+    await fillMany();
+    const dir = tempDir();
+    const { ids } = await crashAtPagesCall(dir, 'seed-rr1', 3);
+    await primary.executeRaw(`DELETE FROM pages WHERE id = $1`, [ids[0]!]);
+    let replayed = 0;
+    await expect(seedOnce(dir, { seedId: 'seed-rr1', faults: { afterReplay: () => { if (++replayed === 1) throw new Crash('second kill'); } } })).rejects.toBeInstanceOf(Crash);
+    const res = await seedOnce(dir, { seedId: 'seed-rr1' });
+    const one = await seedOnce(tempDir(), { seedId: 'seed-rr1' });
+    expect(res.digests).toEqual(one.digests);
+    expect(res.record.relations.pages!.rows_read).toBe(one.record.relations.pages!.rows_read);
+  });
+
+  withAddon('a replayed page that takes an earlier copied page\'s slug displaces it and the inventory still balances', async () => {
+    await fillMany();
+    const dir = tempDir();
+    const { ids } = await crashAtPagesCall(dir, 'seed-rr2', 3);
+    const earlier = await primary.executeRaw<{ id: number; slug: string }>(`SELECT id, slug FROM pages WHERE id < $1 ORDER BY id DESC LIMIT 1`, [ids[0]!]);
+    await primary.executeRaw(`DELETE FROM pages WHERE id = $1`, [earlier[0]!.id]);
+    await primary.executeRaw(`UPDATE pages SET slug = $1 WHERE id = $2`, [earlier[0]!.slug, ids[ids.length - 1]!]);
+    const res = await seedOnce(dir, { seedId: 'seed-rr2' });
+    const held = (await primary.executeRaw<{ n: number }>(`SELECT count(*)::int AS n FROM pages`))[0]!.n;
+    expect(res.digests.pages!.startsWith(`${held}:`)).toBe(true);
+    expect(res.record.copy.uncertain.some(u => (u.displaced ?? 0) > 0)).toBe(true);
+  });
+
+  withAddon('a recount of a committed config call counts the rows the store committed, not the rows the primary holds now', async () => {
+    await fillLossy();
+    const dir = tempDir();
+    await expect(seedOnce(dir, { seedId: 'seed-rr3', scratchStore: scratch, faults: { afterImport: r => { if (r === 'config') throw new Crash('kill'); } } })).rejects.toBeInstanceOf(Crash);
+    const keys = await primary.executeRaw<{ key: string }>(`SELECT key FROM config WHERE key NOT IN ('chunk_strategy','embedding_dimensions','embedding_model','engine','version') ORDER BY key`);
+    await primary.executeRaw(`DELETE FROM config WHERE key = $1`, [(keys[0] ?? { key: 'embedding_model' }).key]);
+    const res = await seedOnce(dir, { seedId: 'seed-rr3', scratchStore: scratch });
+    expect(res.digests.config!.startsWith(`${res.record.relations.config!.rows_read}:`)).toBe(true);
+  });
+
+  withAddon('a replay re-reads and replaces an interrupted call in bounded pieces', async () => {
+    await fillMany();
+    const dir = tempDir();
+    const { ids } = await crashAtPagesCall(dir, 'seed-rr4', 2);
+    expect(ids.length).toBeGreaterThan(1);
+    const res = await seedCounting(dir, { seedId: 'seed-rr4', pieceMaxBytes: 1 });
+    const one = await seedOnce(tempDir(), { seedId: 'seed-rr4' });
+    expect(res.digests).toEqual(one.digests);
+    expect(res.replays.length).toBeGreaterThan(1);
+    expect(Math.max(...res.replays)).toBe(1);
+  });
+});
+
+describe('counts', () => {
+  withAddon('a gap table counted empty by a stopped run and filled before the resume is counted again', async () => {
+    await fillMany(6);
+    await primary.executeRaw(`CREATE TABLE IF NOT EXISTS zz_gap_probe (id integer PRIMARY KEY)`);
+    try {
+      const dir = tempDir();
+      const ac = new AbortController();
+      await expect(seedOnce(dir, { seedId: 'seed-gap', signal: ac.signal, onEvent: e => { if (e.kind === 'count' && e.relation === 'gap:zz_gap_probe') ac.abort(); } })).rejects.toBeInstanceOf(SeedStop);
+      const read = readSeedProgress(dir, null, { keep: true });
+      expect(read.kind === 'ok' && read.progress.counts['gap:zz_gap_probe']).toMatchObject({ done: true, n: 0 });
+      await primary.executeRaw(`INSERT INTO zz_gap_probe (id) VALUES (1)`);
+      const res = await seedOnce(dir, { seedId: 'seed-gap' });
+      expect(res.record.unseeded_gap_rows.zz_gap_probe).toBe(1);
+    } finally {
+      await primary.executeRaw(`DROP TABLE IF EXISTS zz_gap_probe`);
+    }
+  });
+
+  withAddon('a filtered count is bounded by the key range, and counts the same across many ranges', async () => {
+    await fillMany(2);
+    const statuses = ['completed', 'completed', 'waiting', 'completed', 'completed', 'completed', 'active', 'completed', 'completed'];
+    for (const [i, status] of statuses.entries()) await primary.executeRaw(`INSERT INTO minion_jobs (submission_authority, name, status, data, queue, priority) VALUES ('{"version":1,"kind":"application"}'::jsonb, $1, $2, '{}'::jsonb, 'default', 0)`, [`job-${i}`, status]);
+    const statements: string[] = [];
+    const dir = tempDir();
+    const store = await open(dir);
+    try {
+      const res = await runPieceSeed(primary, store, opts(dir, {
+        seedId: 'seed-filter', countRangeRows: 2,
+        faults: { inPiece: (relation, tx) => { if (relation === 'minion_jobs') { const real = tx.executeRaw.bind(tx); tx.executeRaw = (async (sql: string, params?: unknown[]) => { statements.push(sql); return await real(sql, params); }) as typeof tx.executeRaw; } } },
+      }));
+      expect(res.record.non_terminal_jobs).toBe(2);
+    } finally {
+      await store.close();
+    }
+    // The statement that reads the range's edge never carries the filter: a sparse filter cannot make it scan the table.
+    const edges = statements.filter(q => /OFFSET/.test(q));
+    expect(edges.length).toBeGreaterThan(1);
+    expect(edges.every(q => !/status/.test(q))).toBe(true);
+  });
+});
+
 describe('readPiece', () => {
   test('the byte budget keeps the first row, stops before the budget and says it cut the read', async () => {
     await fillMany(10);

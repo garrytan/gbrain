@@ -38,6 +38,8 @@ export interface SeedProgressRelation {
   dropped: number;
   calls: number;
   unmapped_columns: string[];
+  /** Digest entries a replay of an interrupted call removed outside its own interval (rows it displaced, and the tags they carried): `rows_read` still counts them. Absent when none. */
+  displaced_entries?: number;
 }
 
 /** The import call in flight when the file was written; settled on resume (see the file comment). */
@@ -50,6 +52,8 @@ export interface SeedProgressIntent {
   last_key: string[];
   rows: number;
   at: string;
+  /** Written before a replay starts: the digest entries the store held then (per relation the replay can change) and how many were in the interval. A replay that crashes is repeated from this baseline. */
+  replay?: { held: Record<string, number>; interval: number };
 }
 
 /** One count of the finalization phase, kept per keyset range so a budget stop keeps what was counted. */
@@ -97,6 +101,8 @@ export interface SeedUncertainCall {
   deleted?: number;
   dropped?: number;
   displaced?: number;
+  /** A `witness` recount: committed rows the primary no longer holds as they were, so their counters could not be recounted. */
+  unverified?: number;
 }
 
 export interface SeedProgressBinding {
@@ -181,6 +187,7 @@ export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number
     if (r.upper !== null && !isKey(r.upper, n)) return `bad finish line for ${name}`;
     if (r.cursor !== null && !isKey(r.cursor, n)) return `bad cursor for ${name}`;
     for (const k of ['rows_read', 'imported', 'skipped', 'dropped', 'calls'] as const) if (!isCount(r[k])) return `bad counter ${k} for ${name}`;
+    if (r.displaced_entries !== undefined && !isCount(r.displaced_entries)) return `bad counter displaced_entries for ${name}`;
     if (!Array.isArray(r.unmapped_columns) || !r.unmapped_columns.every(isText)) return `bad unmapped columns for ${name}`;
   }
   if (!isCounts(o.values)) return 'bad value losses';
@@ -191,7 +198,8 @@ export function progressShapeError(p: unknown, arity: ReadonlyMap<string, number
     const i = o.intent;
     const n = i ? (arity ? arity.get(i.relation) : null) : undefined;
     if (!i || n === undefined || !isCount(i.call) || !isCount(i.rows) || !isKey(i.last_key, n)
-      || (i.cursor_before !== null && !isKey(i.cursor_before, n)) || (i.first_sort !== null && !/^[0-9a-f]{0,16384}$/.test(String(i.first_sort)))) return 'bad intent';
+      || (i.cursor_before !== null && !isKey(i.cursor_before, n)) || (i.first_sort !== null && !/^[0-9a-f]{0,16384}$/.test(String(i.first_sort)))
+      || (i.replay !== undefined && !(typeof i.replay === 'object' && i.replay !== null && isCount(i.replay.interval) && isCounts(i.replay.held)))) return 'bad intent';
   }
   if (typeof o.counts !== 'object' || o.counts === null) return 'bad counts';
   for (const c of Object.values(o.counts)) {

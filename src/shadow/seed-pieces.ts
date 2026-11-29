@@ -83,6 +83,17 @@ const RACE_CODES = new Set(['page_not_found', 'constraint_violation']);
  * defaults, instead of replayed (`sources` rows cannot be removed, and a replay cannot tell a skipped row from a written one).
  */
 const BOOTSTRAP_RELATIONS = new Set(['sources', 'config']);
+/** The relations whose digest entries a removed row takes with it (rust/crates/gbrain-store/src/seed/follow.rs `CARRIED`): a displaced page takes its tags. */
+const DISPLACE_CARRIES: Readonly<Record<string, readonly string[]>> = { pages: ['tags'] };
+
+/** The store's sort-key range `[lo, hi)` of an import call's interval `(cursor_before, last_key]`. */
+function intervalBounds(intent: SeedProgressIntent, key: DigestPlan['key'] | undefined): { lo: string | null; hi: string | null } {
+  if (!key) return { lo: null, hi: null };
+  return {
+    lo: intent.cursor_before ? `${sortKey(key, intent.cursor_before).toString('hex')}00` : null,
+    hi: `${sortKey(key, intent.last_key).toString('hex')}00`,
+  };
+}
 
 /** The store calls the piece seed makes: `RustStore`'s seed methods. */
 export interface PieceTarget extends SeedTarget {
@@ -122,6 +133,8 @@ export interface PieceEvent {
 export interface PieceFaults {
   beforeImport?(relation: string, call: number): void | Promise<void>;
   afterImport?(relation: string, call: number): void | Promise<void>;
+  /** Runs after a replay of an interrupted call committed and before its progress is saved (a test throws to simulate a second crash). */
+  afterReplay?(relation: string): void | Promise<void>;
   /** Runs inside each piece transaction before its read (a test stalls it to prove the cap). */
   inPiece?(relation: string, tx: BrainEngine): void | Promise<void>;
   /** Runs before each progress write; a test throws to simulate a failed write. */
@@ -154,6 +167,8 @@ export interface PieceSeedOptions {
   pieceDeadlineMs?: number;
   onEvent?: (e: PieceEvent) => void;
   faults?: PieceFaults;
+  /** The keyset range of a count, in rows (a test shrinks it); defaults to `SEED_COUNT_RANGE_ROWS`. */
+  countRangeRows?: number;
   /** Checked between pieces with the share of rows left; throws `SeedStop('seed_disk_short')` to stop. */
   diskFloor?: () => void;
   seedId?: string;
@@ -697,8 +712,14 @@ class PieceRunner {
     const info = this.pre.reads.get(intent.relation);
     let committed: boolean;
     try {
-      const entries = intent.first_sort === null ? [] : await this.target.relationEntries(this.progress.seed_id, intent.relation, intent.first_sort, null, 1);
-      committed = intent.first_sort !== null && entries[0]?.sort === intent.first_sort;
+      // Committed: the store holds an entry anywhere in the call's interval. The first row's witness is not enough: a
+      // replay that already ran may have removed that row, and a second crash must settle the same way as the first.
+      const { lo, hi } = intervalBounds(intent, info?.read.key);
+      // (A relation the primary no longer has is judged by the witness alone: there is no key to bound the interval by.)
+      const entries = intent.first_sort === null ? []
+        : info ? await this.target.relationEntries(this.progress.seed_id, intent.relation, lo, hi, 1)
+          : await this.target.relationEntries(this.progress.seed_id, intent.relation, intent.first_sort, null, 1);
+      committed = info ? entries.length > 0 : entries[0]?.sort === intent.first_sort;
     } catch (e) {
       throw this.checkpointFailure('receipt_read', e);
     }
@@ -710,7 +731,10 @@ class PieceRunner {
       rel.dropped += count.result.dropped;
       rel.unmapped_columns = [...new Set([...rel.unmapped_columns, ...count.result.unmapped_columns])].sort();
       for (const [kind, n] of Object.entries(count.result.losses ?? {})) this.progress.values[kind] = (this.progress.values[kind] ?? 0) + n;
-      this.progress.uncertain.push({ relation: intent.relation, call: intent.call, rows: count.rows, outcome: 'witness', upserted: count.result.imported, dropped: count.result.dropped });
+      this.progress.uncertain.push({
+        relation: intent.relation, call: intent.call, rows: count.rows, outcome: 'witness', upserted: count.result.imported, dropped: count.result.dropped,
+        ...(count.unmatched > 0 ? { unverified: count.unmatched } : {}),
+      });
       this.runRows += count.rows;
     } else if (committed && info && !BOOTSTRAP_RELATIONS.has(intent.relation)) {
       const replay = await this.replayInterval(intent, info);
@@ -719,6 +743,10 @@ class PieceRunner {
       rel.dropped += replay.result.dropped;
       rel.unmapped_columns = [...new Set([...rel.unmapped_columns, ...replay.result.unmapped_columns])].sort();
       for (const [kind, n] of Object.entries(replay.result.losses)) this.progress.values[kind] = (this.progress.values[kind] ?? 0) + n;
+      for (const [name, n] of Object.entries(replay.removed)) {
+        const r = this.progress.relations[name];
+        if (r && n > 0) r.displaced_entries = (r.displaced_entries ?? 0) + n;
+      }
       this.progress.uncertain.push({
         relation: intent.relation, call: intent.call, rows: replay.rows, outcome: 'replayed',
         upserted: replay.result.upserted, deleted: replay.result.deleted, dropped: replay.result.dropped, displaced: replay.result.displaced,
@@ -738,52 +766,129 @@ class PieceRunner {
     this.checkpoint();
   }
 
-  /** A committed crashed call in `sources` or `config`: its rows, read again, imported into a new scratch store for the counts. */
-  private async recountOnScratch(intent: SeedProgressIntent, info: RelationRead): Promise<{ rows: number; result: SeedImportResult }> {
-    const rows = await this.readInterval(intent, info);
+  /**
+   * A committed crashed call in `sources` or `config`: the rows the store committed (its own entries in the interval, so
+   * the count is the store's whatever the primary holds now) that the primary still holds unchanged, imported into a new
+   * scratch store for the counters. A committed row the primary no longer holds as it was cannot be recounted: it is
+   * counted in `rows` and reported as `unmatched`.
+   */
+  private async recountOnScratch(intent: SeedProgressIntent, info: RelationRead): Promise<{ rows: number; unmatched: number; result: SeedImportResult }> {
+    const { lo, hi } = intervalBounds(intent, info.read.key);
+    const committed = new Map<string, string>();
+    try {
+      for (let from = lo; ;) {
+        const page = await this.target.relationEntries(this.progress.seed_id, intent.relation, from, hi, 5000);
+        for (const e of page) committed.set(e.sort, e.digest);
+        if (page.length < 5000) break;
+        from = `${page[page.length - 1]!.sort}00`;
+      }
+    } catch (e) {
+      throw this.checkpointFailure('receipt_read', e);
+    }
+    const total: SeedImportResult = { imported: 0, skipped: 0, dropped: 0, unmapped_columns: [], losses: {} } as SeedImportResult;
+    let matched = 0;
     let scratch: Awaited<ReturnType<NonNullable<PieceSeedOptions['scratchStore']>>> | null = null;
     try {
       scratch = await this.opts.scratchStore!();
       await scratch.importRelation(this.progress.seed_id, intent.relation, [], []);
-      const digests = rows.map((r): SeedDigest => ({ sort: sortKey(info.read.key, r.key).toString('hex'), digest: rowDigest(r.values).toString('hex') }));
-      return { rows: rows.length, result: await scratch.importRelation(this.progress.seed_id, intent.relation, rows.map(r => r.values), digests) };
+      await this.readIntervalPieces(intent, info, async rows => {
+        const keep = rows.filter(r => committed.get(sortKey(info.read.key, r.key).toString('hex')) === rowDigest(r.values).toString('hex'));
+        if (!keep.length) return;
+        const digests = keep.map((r): SeedDigest => ({ sort: sortKey(info.read.key, r.key).toString('hex'), digest: rowDigest(r.values).toString('hex') }));
+        const part = await scratch!.importRelation(this.progress.seed_id, intent.relation, keep.map(r => r.values), digests);
+        matched += keep.length;
+        total.imported += part.imported;
+        total.skipped += part.skipped;
+        total.dropped += part.dropped;
+        total.unmapped_columns = [...new Set([...total.unmapped_columns, ...part.unmapped_columns])].sort();
+        for (const [kind, n] of Object.entries(part.losses ?? {})) total.losses[kind] = (total.losses[kind] ?? 0) + n;
+      });
+      return { rows: committed.size, unmatched: committed.size - matched, result: total };
     } catch (e) {
+      if (e instanceof SeedStop) throw e;
       throw this.importFailure(intent.relation, e, 'recount');
     } finally {
       await scratch?.close().catch(() => undefined);
     }
   }
 
-  /** The rows of `(cursor_before, last_key]` as the primary holds them now, in capped pieces. */
-  private async readInterval(intent: SeedProgressIntent, info: RelationRead): Promise<KeysetRow[]> {
+  /**
+   * Reads the rows of `(cursor_before, last_key]` as the primary holds them now, one capped piece at a time, and hands each
+   * piece to `each` with the end of the store range it covers (`null` for the last piece: the interval's own end), so
+   * memory holds one piece however large the interval has grown since the crash.
+   */
+  private async readIntervalPieces(intent: SeedProgressIntent, info: RelationRead, each: (rows: KeysetRow[], end: string | null) => Promise<void>): Promise<void> {
     const { read } = info;
-    const rows: KeysetRow[] = [];
     let after: readonly string[] | null = intent.cursor_before;
     for (;;) {
       const limit = Math.max(SEED_PIECE_MIN_ROWS, this.batchRows);
       const from = after;
       const res = await this.piece(intent.relation, 'replaying an interrupted import of', tx => readPiece(tx, read, from, intent.last_key, limit, this.pieceMaxBytes));
       if (!res.ok) throw this.stop('seed_piece_timeout', `re-reading an interrupted import of ${intent.relation} did not finish inside the piece cap`, { phase: 'replay', relation: intent.relation, code: res.code }, 'replay');
-      rows.push(...res.value.rows);
-      if (res.value.rows.length < limit && !res.value.truncated) break;
-      after = res.value.rows[res.value.rows.length - 1]!.key;
+      const rows = res.value.rows;
+      const last = rows.length < limit && !res.value.truncated;
+      await each(rows, last ? null : `${sortKey(read.key, rows[rows.length - 1]!.key).toString('hex')}00`);
+      if (last) return;
+      after = rows[rows.length - 1]!.key;
     }
-    return rows;
   }
 
-  /** Reads `(cursor_before, last_key]` again and makes the store's entries in that interval exactly those rows. */
-  private async replayInterval(intent: SeedProgressIntent, info: RelationRead): Promise<{ rows: number; result: SeedFollowResult }> {
+  /**
+   * Reads `(cursor_before, last_key]` again, piece by piece, and makes the store's entries in that interval exactly those
+   * rows. Before the first piece it writes the digest entry counts the store holds (the intent's `replay` baseline), so a
+   * replay that crashes and is repeated still knows how many entries it removed outside the interval (rows it displaced,
+   * with their tags): `removed` per relation.
+   */
+  private async replayInterval(intent: SeedProgressIntent, info: RelationRead): Promise<{ rows: number; result: SeedFollowResult; removed: Record<string, number> }> {
     const { read } = info;
-    const rows = await this.readInterval(intent, info);
-    const lo = intent.cursor_before ? `${sortKey(read.key, intent.cursor_before).toString('hex')}00` : null;
-    const hi = `${sortKey(read.key, intent.last_key).toString('hex')}00`;
-    const digests = rows.map((r): SeedDigest => ({ sort: sortKey(read.key, r.key).toString('hex'), digest: rowDigest(r.values).toString('hex') }));
+    const { lo, hi } = intervalBounds(intent, read.key);
+    const affected = [intent.relation, ...(DISPLACE_CARRIES[intent.relation] ?? [])];
     try {
-      const result = await this.target.replaceInterval(this.progress.seed_id, intent.relation, nextGeneration(), lo, hi, rows.map(r => r.values), digests);
-      return { rows: rows.length, result };
+      if (!intent.replay) {
+        const held: Record<string, number> = {};
+        for (const name of affected) held[name] = (await this.target.relationDigest(this.progress.seed_id, name, null, null)).rows;
+        intent.replay = { held, interval: (await this.target.relationDigest(this.progress.seed_id, intent.relation, lo, hi)).rows };
+        this.checkpoint();
+      }
     } catch (e) {
-      throw this.importFailure(intent.relation, e, 'replay');
+      if (e instanceof SeedStop) throw e;
+      throw this.checkpointFailure('receipt_read', e);
     }
+    const sum: SeedFollowResult = { upserted: 0, deleted: 0, skipped_older: 0, displaced: 0, dropped: 0, unmapped_columns: [], losses: {} };
+    let rows = 0;
+    let from = lo;
+    await this.readIntervalPieces(intent, info, async (piece, end) => {
+      const upto = end ?? hi; // the last piece runs to the interval's end, so deletions after the final row go too
+      const digests = piece.map((r): SeedDigest => ({ sort: sortKey(read.key, r.key).toString('hex'), digest: rowDigest(r.values).toString('hex') }));
+      let part: SeedFollowResult;
+      try {
+        part = await this.target.replaceInterval(this.progress.seed_id, intent.relation, nextGeneration(), from, upto, piece.map(r => r.values), digests);
+      } catch (e) {
+        throw this.importFailure(intent.relation, e, 'replay');
+      }
+      rows += piece.length;
+      sum.upserted += part.upserted;
+      sum.deleted += part.deleted;
+      sum.skipped_older += part.skipped_older;
+      sum.displaced += part.displaced;
+      sum.dropped += part.dropped;
+      sum.unmapped_columns = [...new Set([...sum.unmapped_columns, ...part.unmapped_columns])].sort();
+      for (const [kind, n] of Object.entries(part.losses)) sum.losses[kind] = (sum.losses[kind] ?? 0) + n;
+      from = upto;
+    });
+    await this.opts.faults?.afterReplay?.(intent.relation);
+    // What the replay changed outside its interval is the entries the store lost beyond the rows it was given.
+    const removed: Record<string, number> = {};
+    try {
+      for (const name of affected) {
+        const now = (await this.target.relationDigest(this.progress.seed_id, name, null, null)).rows;
+        const expected = intent.replay!.held[name]! + (name === intent.relation ? rows - intent.replay!.interval : 0);
+        removed[name] = Math.max(0, expected - now);
+      }
+    } catch (e) {
+      throw this.checkpointFailure('receipt_read', e);
+    }
+    return { rows, result: sum, removed };
   }
 
   /** On resume: the store holds no entry past each unfinished relation's cursor (anything there was written outside this seed). */
@@ -1000,6 +1105,11 @@ class PieceRunner {
     const plan = this.plan;
     const tables = this.pre.tables;
     const covered = new Set<string>([...plan.relations.map(r => r.relation), ...plan.carried.map(([t]) => t), ...plan.not_copied.map(n => n.table)]);
+    // A gap table this run's probe found populated is not empty, whatever an earlier run counted: count it again.
+    for (const t of this.pre.gapTables) {
+      const old = this.progress.counts[`gap:${t}`];
+      if (old?.done && old.n === 0) delete this.progress.counts[`gap:${t}`];
+    }
     for (const t of [...tables].filter(t => !covered.has(t)).sort()) await this.count(`gap:${t}`, t, '', []);
     for (const n of plan.not_copied) {
       if (!tables.has(n.table)) continue;
@@ -1033,7 +1143,7 @@ class PieceRunner {
     });
     if (!keyRes.ok) throw this.countUnknown(name, table, keyRes.code);
     const key = keyRes.value;
-    let range = SEED_COUNT_RANGE_ROWS;
+    let range = this.opts.countRangeRows ?? SEED_COUNT_RANGE_ROWS;
     for (;;) {
       this.stopIfDue('counting', table);
       const res = await this.piece(table, 'counting', async tx => {
@@ -1041,18 +1151,24 @@ class PieceRunner {
           const agg = await tx.executeRaw<{ n: string }>(`SELECT count(*)::bigint::text AS n FROM ${quoteIdent(table)} AS t${filter ? ` WHERE ${filter}` : ''}`, params);
           return { n: agg.length === 1 ? Number(agg[0]!.n) : NaN, last: null as string[] | null, full: false };
         }
+        // The range is bounded by the primary key alone (the range'th key past the cursor), and the filter is applied
+        // inside that range, so a filter that matches nothing costs one range per piece, not the rest of the table.
         const order = keyOrder(key);
-        const where = [filter, c.cursor ? `(${order}) > (${keyParams(key, params.length + 1)})` : ''].filter(Boolean);
-        const cols = key.map((k, i) => `t.${quoteIdent(k.name)} AS ${quoteIdent(`o${i}`)}, t.${quoteIdent(k.name)}::text AS ${quoteIdent(`k${i}`)}`).join(', ');
-        const rangeSql = `SELECT ${cols} FROM ${quoteIdent(table)} AS t${where.length ? ` WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order} LIMIT ${range}`;
-        const desc = key.map((k, i) => `${collate(k, `r.${quoteIdent(`o${i}`)}`)} DESC`).join(', ');
-        const keys = key.map((_, i) => `r.${quoteIdent(`k${i}`)}`).join(', ');
-        const rows = await tx.executeRaw<Record<string, string>>(
-          `WITH r AS MATERIALIZED (${rangeSql}) SELECT (SELECT count(*) FROM r)::bigint::text AS n, ${keys} FROM r ORDER BY ${desc} LIMIT 1`,
-          [...params, ...(c.cursor ?? [])]);
-        const row = rows[0];
-        const n = row ? Number(row.n) : 0;
-        return { n, last: row ? key.map((_, i) => row[`k${i}`]!) : null, full: n >= range };
+        const cursor = c.cursor ?? [];
+        const cur = c.cursor ? `(${order}) > (${keyParams(key, 1)})` : '';
+        const cols = key.map((k, i) => `t.${quoteIdent(k.name)}::text AS ${quoteIdent(`k${i}`)}`).join(', ');
+        const edge = await tx.executeRaw<Record<string, string>>(
+          `SELECT ${cols} FROM ${quoteIdent(table)} AS t${cur ? ` WHERE ${cur}` : ''} ORDER BY ${order} OFFSET ${Math.max(0, range - 1)} LIMIT 1`, cursor);
+        const upper = edge[0] ? key.map((_, i) => edge[0]![`k${i}`]!) : null;
+        const shift = params.length;
+        const where = [
+          filter,
+          c.cursor ? `(${order}) > (${keyParams(key, shift + 1)})` : '',
+          upper ? `(${order}) <= (${keyParams(key, shift + cursor.length + 1)})` : '',
+        ].filter(Boolean);
+        const agg = await tx.executeRaw<{ n: string }>(
+          `SELECT count(*)::bigint::text AS n FROM ${quoteIdent(table)} AS t${where.length ? ` WHERE ${where.join(' AND ')}` : ''}`, [...params, ...cursor, ...(upper ?? [])]);
+        return { n: agg.length === 1 ? Number(agg[0]!.n) : NaN, last: upper, full: upper !== null };
       });
       if (!res.ok) {
         if (key && range > 1_000) { range = Math.max(1_000, Math.floor(range / 4)); continue; }
@@ -1096,9 +1212,10 @@ class PieceRunner {
       if (rel.state === 'absent') continue;
       const deferred = Object.values(this.progress.deferred[relation] ?? {}).reduce((x, y) => x + y, 0);
       const held = (await this.target.relationDigest(this.progress.seed_id, relation, null, null)).rows;
-      if (held !== rel.rows_read - deferred) {
-        throw this.progressStop('inventory', `the Rust store holds ${held} ${relation} entries but this seed stored ${rel.rows_read - deferred}, so no seed.json was written`,
-          'Make sure no other process wrote to this store (gbrain engine shadow status), then ask the owner whether to start over with gbrain engine shadow seed --restart.', { relation, held, stored: rel.rows_read - deferred });
+      const expected = rel.rows_read - deferred - (rel.displaced_entries ?? 0);
+      if (held !== expected) {
+        throw this.progressStop('inventory', `the Rust store holds ${held} ${relation} entries but this seed stored ${expected}, so no seed.json was written`,
+          'Make sure no other process wrote to this store (gbrain engine shadow status), then ask the owner whether to start over with gbrain engine shadow seed --restart.', { relation, held, stored: expected });
       }
     }
   }
