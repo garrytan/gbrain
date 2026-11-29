@@ -249,6 +249,10 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
       await owner.addLink(from, 'companies/acme-example', 'works at', 'works_at', 'manual', undefined, undefined, { fromSourceId: 'default', toSourceId: 'default' });
       await writeManualTransitions(owner, { from, to: 'companies/acme-example', linkType: 'works_at', sourceId: 'default' }, { validFrom: '2020-01-01', validUntil: '2022-06-30' });
     }
+    // A page outside alice-example's grant also left a company: its relationship note is real, so only the grant hides it.
+    await put('companies/widget-co', NOTE('Widget', 'Widget text.', {}, 'company'), 'team');
+    await owner.addLink('notes/team', 'companies/widget-co', 'works at', 'works_at', 'manual', undefined, undefined, { fromSourceId: 'team', toSourceId: 'team' });
+    await writeManualTransitions(owner, { from: 'notes/team', to: 'companies/widget-co', linkType: 'works_at', sourceId: 'team' }, { validFrom: '2020-01-01', validUntil: '2022-06-30' });
     await owner.addTimelineEntry('notes/team', { date: '2026-01-02', summary: 'Team event' }, { sourceId: 'team' });
     await owner.insertFact({ fact: 'Eve private fact', entity_slug: 'people/eve', visibility: 'private', source: 'test', embedding: null } as never, { source_id: 'default' });
     await owner.insertFact({ fact: 'Eve team fact', entity_slug: 'people/eve', visibility: 'world', source: 'test', embedding: null } as never, { source_id: 'team' });
@@ -310,6 +314,8 @@ describeAddon('served A1 members (group A) with hostile scope arguments', () => 
     const conn = servedConnectionOf(client) as unknown as Conn;
     const count = await settle(conn.request('call', 'countInboundLinks', ['notes/open', 'default', { excludePrivate: false, originSameSource: false }]));
     const slugs = await settle(conn.request('call', 'listReadablePageSlugs', ['team', ['notes/team'], {}, 10]));
-    expect({ count: view(count), slugs: view(slugs) }).toEqual({ count: 1, slugs: ['notes/team'] });
+    const notes = await settle(conn.request('call', 'listRelationshipNoteRows', [[{ source_id: 'team', slug: 'notes/team' }], { excludePrivate: false }]));
+    expect({ count: view(count), slugs: view(slugs), notes: view(notes, field('from_slug', 'to_slug')) })
+      .toEqual({ count: 1, slugs: ['notes/team'], notes: ['notes/team:companies/widget-co'] });
   });
 });

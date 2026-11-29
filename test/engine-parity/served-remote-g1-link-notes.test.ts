@@ -30,6 +30,7 @@ import { withMemberClaim } from '../../src/core/member-claim.ts';
 import { loadRelationshipNotes, relationshipNoteKey } from '../../src/core/link-relationship-notes.ts';
 import { readRecordMetadata } from '../../src/core/mentions/referrers.ts';
 import { writeManualTransitions } from '../../src/core/link-temporal-apply.ts';
+import { servedConnectionOf } from '../../src/core/rust-engine/served/store-returning.ts';
 
 const { parityTest } = parityArms(testBackends());
 
@@ -80,5 +81,7 @@ parityTest('a remote world-only read of the record metadata carries the amends l
   const view = [...ids].filter(([slug]) => slug !== 'contracts/recmark-private-amend').map(([slug, id]) => ({ slug, amends: meta.get(id)?.amends?.map(a => a.slug) ?? null }));
   expect(view.find(r => r.slug === 'contracts/recmark-amend')?.amends).toEqual(['contracts/recmark-msa']);
   expect(JSON.stringify(view)).not.toContain('recmark-hidden-original');
+  // On the served arm the brain server answers nothing for the private referrer: no status and no link.
+  if (servedConnectionOf(engine)) expect(meta.has(ids.get('contracts/recmark-private-amend')!)).toBe(false);
   return view;
 });
